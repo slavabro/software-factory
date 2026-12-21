@@ -612,7 +612,7 @@ def _reasons(project: sdlc.Project, run: runlog.Run, entry: dict[str, Any]) -> l
                 or prev.cause not in ((by.get(prev.step) or {}).get("exits") or {}):
             return []
         said = next((str(o.get("note") or "").strip() for o in runlog.outputs(run.id) if o["seq"] == prev.seq), "")
-        return [f"- {by[prev.step]['name']} failed" + (f": {said[:700]}" if said else "") + "."]
+        return [f"- {by[prev.step]['name']} failed" + (f": {_clip(said)}" if said else "") + "."]
     by = {e["id"]: e for e in plan(project, run.process)}
     notes = {o["seq"]: str(o.get("note") or "").strip() for o in runlog.outputs(run.id)}
     why = []
@@ -627,7 +627,7 @@ def _reasons(project: sdlc.Project, run: runlog.Run, entry: dict[str, Any]) -> l
                        "request's comments (`factory task show`, `gh pr view --comments`) and in the design's Open "
                        "Questions, then do that.")
         elif r.result in ("failed", "rejected"):
-            why.append(f"- {name} {r.result}" + (f": {said[:700]}" if said else "") + ".")
+            why.append(f"- {name} {r.result}" + (f": {_clip(said)}" if said else "") + ".")
     return why[:REASONS_SHOWN]
 
 
@@ -664,7 +664,7 @@ def feedback(project: sdlc.Project, run: runlog.Run, entry: dict[str, Any]) -> s
     """The paragraph a step that runs again is told first, in its prompt and in feedback.md: why it runs again, what
     the factory did before it, and the check it owes. A stage whose work is done on paper (every item ticked) would
     otherwise report done and send the run round again. Only a step whose block `changes_code` is told to run the
-    project's gate: it has nothing to judge in any other's work. "" the first time, unless an outcome route sent the run
+    tests it names: they have nothing to judge in any other's work. "" the first time, unless an outcome route sent the run
     to it (`_reasons`). Pure: reads the run log only."""
     mine = [r for r in run.steps if r.ended and r.step == entry["id"]]
     why = _reasons(project, run, entry)
@@ -676,9 +676,10 @@ def feedback(project: sdlc.Project, run: runlog.Run, entry: dict[str, Any]) -> s
               "Resolve any conflict it leaves (`git status`) and do not merge or commit it yourself: the factory commits."
               if why and catches_up(project, run, entry) else "")
     lines = cut + why or ["- Nothing sent it back: the run came round to it again."]
-    gate = ", and run the project's gate (`factory verify`)," if entry.get("changes_code") else ""
+    tests = (", and run the tests you name for what you change (the full suite is a step of the flow),"
+             if entry.get("changes_code") else "")
     return "This step runs again. What sent it back:\n" + "\n".join(lines) + merged + (
-        f"\nThe work may be done on paper (a ticked checklist): check it against this{gate} before you report it done.")
+        f"\nThe work may be done on paper (a ticked checklist): check it against this{tests} before you report it done.")
 
 
 def _previous_text(run: runlog.Run, last: runlog.StepRow, record: dict[str, Any]) -> str:
@@ -797,9 +798,10 @@ def _close_outputs(project: sdlc.Project, run: runlog.Run, row: runlog.StepRow, 
                 "kept": kept, "summary": summary, "links": links, "note": found["note"]}
 
 
-def run_action(root: Path, action: dict[str, Any], env: dict[str, str]) -> dict[str, Any]:
+def run_action(root: Path, action: dict[str, Any], env: dict[str, str], log: Path | None = None) -> dict[str, Any]:
     """One `before`/`after` action or command, in the repo's root: its name, kind, exit code, time and the tail of
-    its output (for whoever runs the step; the run log keeps only the code and the time)."""
+    its output (for whoever runs the step; the run log keeps only the code and the time). `log`: where the full output
+    of one that failed is kept."""
     if "run" in action:
         argv, kind = ["sh", "-c", action["run"]], "command"
     else:
@@ -811,20 +813,28 @@ def run_action(root: Path, action: dict[str, Any], env: dict[str, str]) -> dict[
         done = subprocess.run(argv, cwd=root, env=env, capture_output=True, text=True, timeout=timeout,
                               stdin=subprocess.DEVNULL)
         code, output = done.returncode, (done.stdout or "") + (done.stderr or "")
-    except subprocess.TimeoutExpired:
-        code, output = 124, f"timed out after {timeout} s"
+    except subprocess.TimeoutExpired as exc:  # what it had written comes as bytes, or None
+        wrote = "".join(x.decode(errors="replace") if isinstance(x, bytes) else x or "" for x in (exc.stdout, exc.stderr))
+        code, output = 124, wrote + ("\n" if wrote and not wrote.endswith("\n") else "") + f"timed out after {timeout} s"
     except OSError as e:
         code, output = 127, f"could not run: {e.strerror or e}"
-    return {"name": name, "kind": kind, "code": code, "seconds": round(time.monotonic() - started, 3),
-            "blocking": action.get("blocking", True), "tail": output.splitlines()[-TAIL_LINES:]}
+    result = {"name": name, "kind": kind, "code": code, "seconds": round(time.monotonic() - started, 3),
+              "blocking": action.get("blocking", True), "tail": output.splitlines()[-TAIL_LINES:]}
+    if log is not None and code != 0:
+        with contextlib.suppress(OSError):
+            log.parent.mkdir(parents=True, exist_ok=True)
+            log.write_text(f"$ {name}\n{output}")
+            result["log"] = str(log)
+    return result
 
 
 def _actions(run: runlog.Run, seq: int, attempt: int, step: str, phase: str,
              actions: list[dict[str, Any]], given: dict[str, str] | None = None) -> tuple[bool, list[dict[str, Any]]]:
     """Run the actions in order, each recorded; stop at the first blocking failure. (all blocking ones passed, results)"""
     results = []
+    log = outputs.folder(run.id, step, attempt) / "log.txt" if phase == "run" else None
     for action in actions:
-        result = run_action(Path(run.root), action, _env(run, step, phase, attempt, given))
+        result = run_action(Path(run.root), action, _env(run, step, phase, attempt, given), log)
         runlog.hook(run.id, seq, phase, str(result["name"]), result["kind"], result["code"], result["seconds"])
         results.append(result)
         if result["code"] != 0 and result["blocking"]:
@@ -839,7 +849,19 @@ def _why(results: list[dict[str, Any]]) -> str:
     if failed is None:
         return ""
     said = "\n".join(failed["tail"][-WHY_LINES:]).strip()
-    return f"`{failed['name']}` failed (exit {failed['code']})" + (f":\n{said}" if said else "")[:1500]
+    head = f"`{failed['name']}` failed (exit {failed['code']})"
+    if failed.get("log"):
+        head += f"\nFull output: {failed['log']}"
+    return head + (f":\n{said}" if said else "")[:1500]
+
+
+def _clip(said: str, limit: int = 700) -> str:
+    """A step's note as the next agent is told it: the first two lines (what failed, where its full output is) and
+    the end, where a test run says what broke."""
+    if len(said) <= limit:
+        return said
+    head = "\n".join(said.splitlines()[:2])[:limit // 2]
+    return f"{head}\n…\n{said[-(limit - len(head)):]}"
 
 
 CAUSE = re.compile(r"error|cannot|can't|not found|no such|no rule|failed|refused|denied|missing|not permitted", re.I)
@@ -870,6 +892,8 @@ def begin(project: sdlc.Project, run_id: str, step: str, model: str = "", own_se
 def _begin(project: sdlc.Project, run_id: str, step: str, model: str, own_session: bool) -> dict[str, Any]:
     run = _reload(run_id)
     entry = _expect(project, run, step, ("agent",))
+    if unlanded := [why for sid, why in sdlc.landing_problems(project, run.process) if sid == step]:
+        raise FlowError("; ".join(unlanded))  # a resumed run passes no `starts.check`
     if (open_row := run.open_step) is not None:
         _write_reentry(project, run, entry, open_row)  # a begin cut off before it wrote them
         return {"step": step, "ok": True, "already": True, "hooks": [], "attempt": open_row.attempt,
@@ -1023,6 +1047,29 @@ def changed_paths(root: str, default_branch: str) -> list[str]:
         if done.returncode == 0:
             return done.stdout.split()
     return []
+
+
+def changed_since_tests(project: sdlc.Project, run: runlog.Run, step: str, own: str) -> tuple[bool, str]:
+    """(whether `step` changed files since a test step last passed in the run, its name). `step` is named as the flow
+    of the asking step (`own`) names it. An attempt whose tree could not be read counts as a change; a step the flow
+    does not have is an error, never "nothing changed"."""
+    entries = {e["id"]: e for e in plan(project, run.process)}
+    target = callflow.sibling(own, step)
+    if target not in entries:
+        raise FlowError(f"no step `{target}` in this flow: the input `step` names an earlier step")
+    tests = {i for i, e in entries.items() if e.get("run_from") == "verify"}
+    proved = max((s.seq for s in run.steps if s.result == "ok" and s.step in tests), default=0)
+    changed = any(o["seq"] > proved and o["step"] == target and (o["files"] or not o["after"])
+                  for o in runlog.outputs(run.id))
+    return changed, entries[target]["name"]
+
+
+def branch_changed(project: sdlc.Project, run: runlog.Run) -> bool:
+    """Whether the run's checkout differs from the default branch, work not committed yet included."""
+    got = lenses.diff(Path(run.root), project.cfg.default_branch, work_tree=True)
+    if got is None:
+        raise FlowError(f"git cannot tell what changed against {project.cfg.default_branch}")
+    return bool(got[0])
 
 
 def step_commands(project: sdlc.Project, run: runlog.Run, entry: dict[str, Any]) -> list[str]:
@@ -1581,6 +1628,8 @@ def _structure(process: dict[str, Any], op: Op, name_of: Any) -> tuple[str, str,
         _flatten(process, groups)
         return name_of(op.step), "—", f"added to {_stage_word(groups, op.stage)}, at {position + 1}"
     if isinstance(op, Remove):
+        if _find(process, op.step).get("side") is True:
+            sdlc._drop_routes_to(process["steps"], {op.step})
         if users := _referrers(process, op.step):
             raise FlowError(f"{', '.join(name_of(_find(process, u)) for u in users)} leads back to "
                             f"{name_of(_find(process, op.step))}: change that first")
@@ -1653,6 +1702,13 @@ def preview(project: sdlc.Project, pid: str, ops: Iterable[Op]) -> tuple[dict[st
         block = project.blocks.get(step.get("block", ""))
         return block.name if block and block.ref.startswith("repo:") else str(step.get("id", "")).replace("-", " ").capitalize()
 
+    def left_out(process: dict[str, Any]) -> set[str]:
+        return {str(s.get("id")).split(callflow.SEP)[0] for s in callflow.expand(project, pid, process).left_out}
+
+    def routes(process: dict[str, Any]) -> list[tuple[str, str, str]]:
+        return [(str(s.get("id")), word, to) for s in sdlc._all_steps(process)
+                for word, to in (s.get("exits") or {}).items()]
+
     for op in ops:
         if isinstance(op, Change):
             old = _get(changed, op)
@@ -1661,7 +1717,16 @@ def preview(project: sdlc.Project, pid: str, ops: Iterable[Op]) -> tuple[dict[st
                 where = name_of(_find(changed, op.step)) if op.step else "The flow"
                 done.append(Done(op, old, f"{where} {op.key}", _words(old), _words(op.value)))
         else:
+            removing = isinstance(op, Remove)
+            was_out, led = (left_out(changed), routes(changed)) if removing else (set(), [])
             what, before, after = _structure(changed, op, name_of)
+            if removing:
+                gone = left_out(changed) - was_out
+                for sid in sorted(gone):
+                    after += f"; {name_of(_find(changed, sid))} no longer runs either"
+                for sid, word, to in led:
+                    if to in gone | {op.step} and sid not in gone | {op.step}:
+                        after += f"; \"{word}\" from {name_of(_find(changed, sid))} no longer changes where the run goes"
             done.append(Done(op, None, what, before, after))
     if not done:
         raise FlowError("nothing changes")

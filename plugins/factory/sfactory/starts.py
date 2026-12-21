@@ -54,6 +54,10 @@ def check(project: sdlc.Project, process_id: str, executor: str, target: str, su
         return str(e)
     if unmet := sdlc.unmet_needs(project, process_id):
         return f"{process_id} cannot start here: " + "; ".join(unmet)
+    broken = [*(p for _, p in sdlc.landing_problems(project, process_id)),
+              *sdlc.step_input_problems(sdlc.process_steps(project, process_id, process)["steps"], project)]
+    if broken:
+        return f"{process_id} cannot start here ({project.paths[process_id]}): " + "; ".join(broken)
     return ""
 
 

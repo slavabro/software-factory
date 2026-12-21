@@ -1006,69 +1006,69 @@ This project sets no `[look] serve`, so the look step records "not taken" and th
 
 ## Implementation Checklist
 
-1. Extend calls in `plugins/factory/sfactory/callflow.py`.
-2. Create `plugins/factory/sdlc/flows/test-suite.json`.
-3. Create `plugins/factory/sdlc/flows/deprecation-check.json`.
-4. Create `plugins/factory/sdlc/blocks/changed-since.toml`.
-5. Create `plugins/factory/sdlc/blocks/deprecations.toml`.
-6. Add `simple_commands` to `plugins/factory/sfactory/runenv.py`.
-7. Add `check_deprecations` to `plugins/factory/sfactory/upgrade.py`.
-8. Add `changed_since_tests`, `branch_changed`, the side step's removal and its note, the failed log, the check in `_begin`, the clip and the feedback wording to `plugins/factory/sfactory/flow.py`.
-9. Add the two `factory step` actions to `plugins/factory/sfactory/cli.py`.
-10. Add `needs_after`, `step_inputs` and `run begin --session` to `plugins/factory/sfactory/sdlc.py`, and the start refusal to `plugins/factory/sfactory/starts.py`.
-11. Add `drive`, `undrive` and `driven` to `plugins/factory/sfactory/runlog.py`.
-12. Create `plugins/factory/sfactory/suite.py`.
-13. Extend `plugins/factory/sfactory/guard.py`.
-14. Update `plugins/factory/hooks/hooks.json`.
-15. Remove the `upgrade` capability in `plugins/factory/sfactory/runner.py`.
-16. Change `plugins/factory/sdlc/flows/feature-delivery.json`.
-17. Change `plugins/factory/sdlc/flows/quick-change.json`.
-18. Extend the `skip` list in `plugins/factory/sdlc/flows/design-to-main.json`.
-19. Update `plugins/factory/sdlc/blocks/upgrade.toml`.
-20. Replace the steps in `plugins/factory/sdlc/processes/upgrade.json`.
-21. Add Move and Remove to the called panel, the refused-change line and the routes in a script's sentence in `engine/engine/desk/pages.py`.
-22. Update `plugins/factory/skills/implement-feature/SKILL.md`.
-23. Update `plugins/factory/skills/quick-change/SKILL.md`.
-24. Update `plugins/factory/skills/review-code/SKILL.md`.
-25. Update `plugins/factory/skills/upgrade/SKILL.md`.
-26. Update `plugins/factory/skills/upgrade/references/playbook.md`.
-27. Update `plugins/factory/skills/design-task/SKILL.md`.
-28. Update `plugins/factory/skills/review-design/SKILL.md`.
-29. Update the fix text in `plugins/factory/sfactory/merge/decide.py`.
-30. Update the fix text in `plugins/factory/sfactory/merge/land.py`.
-31. Update `CLAUDE.md`.
-32. Document the QA flow, what a call may say and `needs_after` in `docs/factory-sdlc.md`.
-33. Remove `factory run upgrade` and describe the upgrade's steps in `docs/factory-toml.md`.
-34. Update the upgrade line of `README.md`.
-35. Create `tests/test_suite_rule.py` (cases 1 to 3).
-36. Create `tests/test_suite_flows.py` (cases 4 to 8).
-37. Add case 9 to `tests/test_sfactory.py`, and use `efficiency` for `factory run`.
-38. Add case 11 to `engine/tests/test_flow_desk.py`.
-39. Update `tests/test_callflow.py`.
-40. Update `tests/test_sdlc.py` and add case 10.
-41. Update `tests/test_delivery_flow.py`.
-42. Update `tests/test_cost.py`.
-43. Update `tests/test_launcher.py`.
-44. Update `tests/test_reentry.py`.
-45. Update `tests/test_script_outcomes.py`.
-46. Update `engine/tests/test_api.py`.
-47. Update `engine/tests/test_flows_desk.py`.
-48. Update `engine/tests/test_backlog_engine.py`.
-49. Update `tests/test_flow.py`.
-50. Run every test module named in Testing Approach and `tests/test_doctor.py` (it owns the `_words` cases), by name, `factory skillcheck . --strict` and `factory sdlc check`; fix what they report (`sdlc check` warns of this repo's old upgrade copy: expected).
+1. [x] Extend calls in `plugins/factory/sfactory/callflow.py`.
+2. [x] Create `plugins/factory/sdlc/flows/test-suite.json`.
+3. [x] Create `plugins/factory/sdlc/flows/deprecation-check.json`.
+4. [x] Create `plugins/factory/sdlc/blocks/changed-since.toml`.
+5. [x] Create `plugins/factory/sdlc/blocks/deprecations.toml`.
+6. [x] Add `simple_commands` to `plugins/factory/sfactory/runenv.py`.
+7. [x] Add `check_deprecations` to `plugins/factory/sfactory/upgrade.py`.
+8. [x] Add `changed_since_tests`, `branch_changed`, the side step's removal and its note, the failed log, the check in `_begin`, the clip and the feedback wording to `plugins/factory/sfactory/flow.py`.
+9. [x] Add the two `factory step` actions to `plugins/factory/sfactory/cli.py`.
+10. [x] Add `needs_after`, `step_inputs` and `run begin --session` to `plugins/factory/sfactory/sdlc.py`, and the start refusal to `plugins/factory/sfactory/starts.py`.
+11. [x] Add `drive`, `undrive` and `driven` to `plugins/factory/sfactory/runlog.py`.
+12. [x] Create `plugins/factory/sfactory/suite.py`.
+13. [x] Extend `plugins/factory/sfactory/guard.py`.
+14. [x] Update `plugins/factory/hooks/hooks.json`.
+15. [x] Remove the `upgrade` capability in `plugins/factory/sfactory/runner.py`.
+16. [x] Change `plugins/factory/sdlc/flows/feature-delivery.json`.
+17. [x] Change `plugins/factory/sdlc/flows/quick-change.json`.
+18. [x] Extend the `skip` list in `plugins/factory/sdlc/flows/design-to-main.json`.
+19. [x] Update `plugins/factory/sdlc/blocks/upgrade.toml`.
+20. [x] Replace the steps in `plugins/factory/sdlc/processes/upgrade.json`.
+21. [x] Add Move and Remove to the called panel, the refused-change line and the routes in a script's sentence in `engine/engine/desk/pages.py`.
+22. [x] Update `plugins/factory/skills/implement-feature/SKILL.md`.
+23. [x] Update `plugins/factory/skills/quick-change/SKILL.md`.
+24. [x] Update `plugins/factory/skills/review-code/SKILL.md`.
+25. [x] Update `plugins/factory/skills/upgrade/SKILL.md`.
+26. [x] Update `plugins/factory/skills/upgrade/references/playbook.md`.
+27. [x] Update `plugins/factory/skills/design-task/SKILL.md`.
+28. [x] Update `plugins/factory/skills/review-design/SKILL.md`.
+29. [x] Update the fix text in `plugins/factory/sfactory/merge/decide.py`.
+30. [x] Update the fix text in `plugins/factory/sfactory/merge/land.py`.
+31. [x] Update `CLAUDE.md`.
+32. [x] Document the QA flow, what a call may say and `needs_after` in `docs/factory-sdlc.md`.
+33. [x] Remove `factory run upgrade` and describe the upgrade's steps in `docs/factory-toml.md`.
+34. [x] Update the upgrade line of `README.md`.
+35. [x] Create `tests/test_suite_rule.py` (cases 1 to 3).
+36. [x] Create `tests/test_suite_flows.py` (cases 4 to 8).
+37. [x] Add case 9 to `tests/test_sfactory.py`, and use `efficiency` for `factory run`.
+38. [x] Add case 11 to `engine/tests/test_flow_desk.py`.
+39. [x] Update `tests/test_callflow.py`.
+40. [x] Update `tests/test_sdlc.py` and add case 10.
+41. [x] Update `tests/test_delivery_flow.py`.
+42. [x] Update `tests/test_cost.py`.
+43. [x] Update `tests/test_launcher.py`.
+44. [x] Update `tests/test_reentry.py`.
+45. [x] Update `tests/test_script_outcomes.py`.
+46. [x] Update `engine/tests/test_api.py`.
+47. [x] Update `engine/tests/test_flows_desk.py`.
+48. [x] Update `engine/tests/test_backlog_engine.py`.
+49. [x] Update `tests/test_flow.py`.
+50. [x] Run every test module named in Testing Approach and `tests/test_doctor.py` (it owns the `_words` cases), by name, `factory skillcheck . --strict` and `factory sdlc check`; fix what they report (`sdlc check` warns of this repo's old upgrade copy: expected).
 
 ## Acceptance Criteria
 
-- [ ] `test-suite.json` is a `quality` flow, and every full-suite run of feature delivery, quick change and upgrade is a call of it (the deprecation run a call of `deprecation-check.json`).
-- [ ] Feature delivery and quick change have a condition step and a call after the review gate; an unchanged gate runs no tests and the condition's result says so.
-- [ ] On the Desk a called flow can be removed and added, saved as a PR; a removed run happens nowhere else (tests 7 and 11).
-- [ ] `git diff main -- engine/engine` shows only `desk/pages.py`.
-- [ ] No skill, playbook, flow instruction or factory prompt asks for the full suite.
-- [ ] `suite.full_run` refuses the forms of test 1 and allows those of test 2.
-- [ ] The refusal holds in an unattended and in a session-driven agent step, and not in an ordinary chat.
-- [ ] A condition that names a step the flow does not have is refused, never read as "nothing changed" (test 5).
-- [ ] An upgrade flow that never opens a PR does not start (test 10).
-- [ ] No new `.factory.toml` setting exists, and CI configuration is unchanged.
+- [x] `test-suite.json` is a `quality` flow, and every full-suite run of feature delivery, quick change and upgrade is a call of it (the deprecation run a call of `deprecation-check.json`).
+- [x] Feature delivery and quick change have a condition step and a call after the review gate; an unchanged gate runs no tests and the condition's result says so.
+- [x] On the Desk a called flow can be removed and added, saved as a PR; a removed run happens nowhere else (tests 7 and 11).
+- [x] `git diff main -- engine/engine` shows only `desk/pages.py`.
+- [x] No skill, playbook, flow instruction or factory prompt asks for the full suite.
+- [x] `suite.full_run` refuses the forms of test 1 and allows those of test 2.
+- [x] The refusal holds in an unattended and in a session-driven agent step, and not in an ordinary chat.
+- [x] A condition that names a step the flow does not have is refused, never read as "nothing changed" (test 5).
+- [x] An upgrade flow that never opens a PR does not start (test 10).
+- [x] No new `.factory.toml` setting exists, and CI configuration is unchanged.
 - [ ] The feature delivery flow page shows the Full test suite steps and the condition step with its `changed` route (test 11; look:delivery-flow when a look is taken).
 
 ## Open Questions
@@ -1088,3 +1088,6 @@ This project sets no `[look] serve`, so the look step records "not taken" and th
 - [ ] A linter or build listed in `[verify]` under an unknown name (`make build`) is refused too. Recommended: yes, because the list is the project's gate.
 - [ ] A script step cut off at its one-hour limit leaves the processes it started running, today and after this. Recommended: a task of its own, because it holds for every script step and a safe fix also has to cover a worker that is stopped.
 - [ ] Only Claude agents are refused (the guard is the plugin's hook). Recommended: accept it, because there is no second client's hook yet.
+- [ ] (Build) May the build also change `plugins/factory/skills/sync-docs/SKILL.md`, which is not in the files table? Its line "Do not run the project's gate: the flow does." fails this design's own test 3. Recommended: yes; the line now says the full suite is a step of the flow, never the agent's.
+- [ ] (Build) The start check as written above passes the whole process to `step_input_problems`, which takes its list of steps, so it refused nothing. Built with `["steps"]` added; test 10 covers it. Recommended: keep the fix.
+- [ ] (Build) The build skill this run loaded still asks for `factory verify`; this design says the build proves its work with the named tests. Recommended: the named tests, as done; the flow's own verify step runs the full suite next.

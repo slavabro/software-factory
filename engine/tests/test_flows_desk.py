@@ -167,6 +167,9 @@ class Fixture(Isolated, Served):
         return body
 
 
+UPGRADE = ["upgrade", "moved", "verify.run", "deprecations.run", "open-pr"]  # the shipped flow's plan
+
+
 def text(page: str) -> str:
     return " ".join(html.unescape(re.sub(r"<[^>]+>", " ", page)).split())
 
@@ -269,7 +272,7 @@ class FlowsPageTest(Fixture, unittest.TestCase):
         view = ops.flows_view(self.settings)
         entry = next(x for x in view.entries if x.id == "upgrade")
         broken = replace(view, roots={WEB: str(self.base / "gone"), API: str(self.base / "gone")})
-        self.assertEqual([x["id"] for x in ops.base_flow_view(self.settings, broken, entry).plan], ["upgrade"])
+        self.assertEqual([x["id"] for x in ops.base_flow_view(self.settings, broken, entry).plan], UPGRADE)
         # no form token: the same rows, no box
         html = flows_pages.flow_entry_page(self.settings, view, entry, ops.base_flow_view(self.settings, view, entry),
                                            "", [], {}, {}, "")
@@ -948,8 +951,8 @@ class BaseFlowPageTest(Fixture, unittest.TestCase):
         self.assertIn("Approves itself since 2026-11-30.", project)
         self.assertIn("Stop trusting", project)
         facts_of = {sid: re.search(r'Depends on the project</span><span class="sub-fact">([^<]*)<',
-                                   drawer_of(page, sid)).group(1) for sid in ("design", "verify", "approve")}
-        self.assertEqual(facts_of, {"design": "spend, runs, access, last output", "verify": "runs, last output",
+                                   drawer_of(page, sid)).group(1) for sid in ("design", "verify.run", "approve")}
+        self.assertEqual(facts_of, {"design": "spend, runs, access, last output", "verify.run": "runs, last output",
                                     "approve": "runs"})
         self.assertIn("Its recent runs depend on the project", text(approve))
 
@@ -1027,7 +1030,7 @@ class BaseFlowPageTest(Fixture, unittest.TestCase):
         nobody = replace(self.settings, repos=())
         alone = ops.flows_view(nobody)
         lone = ops.base_flow_view(nobody, alone, self.entry("upgrade", view=alone))
-        self.assertEqual(([x["id"] for x in lone.plan], lone.used_by), (["upgrade"], ()))
+        self.assertEqual(([x["id"] for x in lone.plan], lone.used_by), (UPGRADE, ()))
         self.assertIn('<aside class="drawer" id="step-upgrade"', pages.flow_body(nobody, lone, None, "", []))
         mine = self.page(f"/flows/one?id=mine&home={WEB}")
         self.assertIn('<aside class="drawer" id="step-a"', mine)

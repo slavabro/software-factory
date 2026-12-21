@@ -12,7 +12,7 @@ from __future__ import annotations
 import re
 import time
 from collections import Counter
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
 from pathlib import Path
 from collections.abc import Iterable
@@ -1008,10 +1008,12 @@ def step_sentence(view: ops.FlowView, entry: dict[str, Any], names: dict[str, st
     then = (f"; a failure goes back to {e(names.get(fail['back_to'], fail['back_to']))}, up to "
             f"{e(fail.get('retries', 1))}×" if isinstance(fail, dict) else "; a failure is noted and the flow goes on"
             if fail == "continue" else "; a failure stops the flow")
+    ways = "".join(f'; {"a pass" if o == "ok" else e(o)} → {"the flow ends" if t == "end" else e(names.get(t, t))}'
+                   for o, t in (entry.get("exits") or {}).items() if t != "next")
     touches = f' It touches {e(entry["touches"].replace("deploy: ", ""))}.' if entry.get("touches") else ""
     announce = (f'{" Then a" if commands else "A"}nnounces <code>{e(entry["announce"])}</code>: every flow that starts '
                 "on it runs." if entry.get("announce") else "")
-    return (f"Runs {commands}{then}.{touches}{announce}{when}" if commands else (announce or "Runs nothing.") + when)
+    return (f"Runs {commands}{then}{ways}.{touches}{announce}{when}" if commands else (announce or "Runs nothing.") + when)
 
 
 def field_control(f: ops.Field, value: str, label_for: str) -> str:
@@ -1134,8 +1136,9 @@ def skill_html(view: ops.FlowView, entry: dict[str, Any]) -> str:
     return f'<p>{e(entry.get("does", "")) or "—"}</p><p class="note">From {e(source)}{read}</p>'
 
 
-def place_html(view: ops.FlowView, entry: dict[str, Any], form: str) -> str:
-    """Where the step sits, and moving or removing it: each into the draft, undoable there."""
+def place_html(view: ops.FlowView, entry: dict[str, Any], form: str, whole: str = "") -> str:
+    """Where the step sits, and moving or removing it: each into the draft, undoable there. `whole`: the called flow
+    the step stands for, named on the button."""
     where = {"project": view.project_id, "process": view.process, "step": entry["id"]}
     stages = [name for name, ids in view.stages if ids]
     here = next((g for g, (_, ids) in enumerate(view.stages) if entry["id"] in ids), 0)
@@ -1154,7 +1157,7 @@ def place_html(view: ops.FlowView, entry: dict[str, Any], form: str) -> str:
         {**where, "op": "split-stage"}, '<div class="setting"><label>Start a new stage here, named</label>'
         '<input type="text" name="name" required placeholder="Review"></div>', "Start the stage", form,
         css="settings inline-form")
-    remove = draft_button({**where, "op": "remove"}, "Remove from the flow", form, danger=True)
+    remove = draft_button({**where, "op": "remove"}, f"Remove {f'{whole} ' if whole else ''}from the flow", form, danger=True)
     stage_name = view.stages[here][0] if view.stages else ""
     body = (f'<div class="change place-row">{moves}{move_to}</div>{split}<div class="change danger-zone">{remove}'
             '<span class="note">Into the draft, like every change here: undo it there.</span></div>')
@@ -1367,7 +1370,7 @@ def _panel(view: ops.FlowView, entry: dict[str, Any], spend: dict[str, Any], est
     same panel in both scopes: what depends on a project is those parts in a project's, one pointer in the base's."""
     parts = [f'<p class="sentence">{step_sentence(view, entry, names)}</p>']
     if entry.get("calls"):  # a called step is the called flow's: changed there, read only here
-        return _called_panel(view, entry, spend, est, names, settings, parts)
+        return _called_panel(view, entry, spend, est, names, settings, parts, form)
     if prs:
         parts.append(f'<p class="note">{mark("running", "Change open")} ' +
                      " ".join(link(pr.url, f"PR #{pr.number}", external=True) for pr in prs) +
@@ -1433,9 +1436,10 @@ def _depends_section(view: ops.FlowView, entry: dict[str, Any]) -> str:
 
 
 def _called_panel(view: ops.FlowView, entry: dict[str, Any], spend: dict[str, Any], est: dict[str, Any] | None,
-                  names: dict[str, str], settings: EngineSettings, parts: list[str]) -> str:
+                  names: dict[str, str], settings: EngineSettings, parts: list[str], form: str) -> str:
     """A called step's panel: its sentence, access, spend, output and runs; where its settings were, the flow it is
-    part of, to change it there (in the base scope: to read it there, with what depends on a project pointed to)."""
+    part of, to change it there (in the base scope: to read it there, with what depends on a project pointed to). The
+    first step's panel moves and removes the whole call, which is this flow's own step."""
     owner = entry["calls"][-1][1]
     verb = "read" if view.base else "change"
     parts.append(f'<p>Part of {e(view.title_of(owner))}. '
@@ -1447,6 +1451,13 @@ def _called_panel(view: ops.FlowView, entry: dict[str, Any], spend: dict[str, An
     if entry["kind"] != "human":
         parts.append(output_part(view, entry, settings))
     parts.append(_depends_section(view, entry) if view.base else _runs_section(view, entry, settings))
+    call, flow_id = entry["calls"][0]  # the call that is this flow's own step
+    held = [x["id"] for x in view.plan if x.get("calls") and x["calls"][0][0] == call]
+    if form and not view.base and held[0] == entry["id"]:
+        folded = replace(view, stages=tuple((name, tuple(dict.fromkeys(i.split(".", 1)[0] for i in ids)))
+                                            for name, ids in view.stages))
+        whole = view.title_of(flow_id) + (f" (all {len(held)} steps)" if len(held) > 1 else "")
+        parts.append(place_html(folded, {**entry, "id": call}, form, whole))
     return f'<div class="panel">{"".join(parts)}</div>'
 
 
@@ -1781,7 +1792,8 @@ def flow_body(settings: EngineSettings, view: ops.FlowView, prs: Reading[tuple[P
         blocks += (f'<p><a class="add-tile" href="{e(add_url(view, "0"))}">+ Add a step</a></p>')
     hint = (BASE_HINT if view.base else "Open a step for how it runs, what it costs and what you can change.")
     under = "" if view.base else runs_html(view, view.spend.get("runs", []), settings)  # the base: Projects says where
-    return (f'{flow_settings_html(view, scheduled, settings, form)}'
+    lost = draft_strip(view, form, False, refused[1]) if refused and refused[0] and refused[0] not in by_id else ""
+    return (f'{lost}{flow_settings_html(view, scheduled, settings, form)}'
             f'<p class="note hint">{hint}</p>{blocks}'
             + (f'<p><a class="add-stage" href="{e(add_url(view, "new"))}">+ Add a step in a new stage</a></p>'
                if form else "") + under + drawers)

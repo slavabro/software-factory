@@ -157,8 +157,8 @@ does not, do nothing about specs and do not mention them in your output.
 Re-read the whole design and make it consistent end to end:
 
 - Every file in the code examples, the checklist and the testing table is in the Files table, and the reverse.
-- The checklist is flat, starts each item with a verb, follows dependency order, and ends with running the project's
-  gate (`factory verify --list` shows what it runs; name no tool of your own).
+- The checklist is flat, starts each item with a verb, follows dependency order, and ends with running the tests named
+  in Testing Approach. No item and no constraint asks the build for a full run: that is the flow's own test step.
 - Names, signatures and keys agree across sections.
 - No two lenses left conflicting instructions; each acceptance criterion is verifiable.
 - It meets the factory's engineering rules (`factory rules engineering`): the generic base and its contract tests

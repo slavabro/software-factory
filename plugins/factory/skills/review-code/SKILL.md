@@ -112,7 +112,7 @@ The author must not drop, merge away or downgrade a finding they disagree with. 
 
 Present the findings by severity, each as `[lens] place: finding. Fix: ...`, and the lenses that ran and were skipped
 with reasons. If nothing is blocking, say so in one line. Ask whether to fix now, fix later or go on as is. Apply the
-requested fixes, then run `factory verify`.
+requested fixes, then run the tests that cover each fix, by name.
 
 ## 7b. Gate mode: no questions
 
@@ -125,7 +125,8 @@ For each blocking finding, in order:
 - **Cannot fix** (needs a decision, or a larger change than a fix): record `unresolved: <why>`. State it plainly in the
   block; never hide it.
 
-If you committed any fix, run `factory verify` again; a failure is fixed before you go on.
+If you committed any fix, run the tests that cover it, by name; a failure is fixed before you go on. The full suite is a
+step of the flow, never yours, here or in a subagent.
 If it cannot be fixed, say so in the block under the finding it came from.
 
 Save the block as `review-gate.md` in the folder your prompt names for kept files ("Save any file worth keeping ...
@@ -171,10 +172,9 @@ is unresolved.
 
 ### Tests
 
-<What proves the change works, from the lenses' findings and the `factory verify` result after the fixes; what is not
-covered.>
+<What proves the change works, from the lenses' findings; what is not covered.>
 
-- [x] or [ ] `factory verify` passes
+- tests run for the fixes: <each by name, and its result> (or: no fix was made)
 - [x] or [ ] No blocking finding is unresolved
 ```
 

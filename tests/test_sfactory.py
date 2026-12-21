@@ -3,17 +3,20 @@ Run: python3 -m unittest discover -s tests"""
 
 import contextlib
 import io
+import json
+import os
 import subprocess
 import sys
 import tempfile
 import textwrap
 import unittest
 from pathlib import Path
+from unittest import mock
 
 import isolation  # noqa: F401,E402 — the user's state is never touched (tests/isolation.py)
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "plugins" / "factory"))
 
-from sfactory import config, costconfig, deprecations, guard, manifests, runner, upgrade, versions  # noqa: E402
+from sfactory import config, costconfig, deprecations, guard, manifests, runlog, runner, upgrade, versions  # noqa: E402
 
 # `factory run` checks budgets first: never against the developer's own budget file (tests/isolation.py points
 # FACTORY_USER_CONFIG at the tests' own state).
@@ -213,6 +216,88 @@ class GuardTests(unittest.TestCase):
             self.assertIsNone(guard.check(cmd, "main"), cmd)
 
 
+class TheFullSuiteIsRefusedInAnAgentStep(Repo):
+    """The guard's second rule (suite.py), by where the call comes from: an unattended run, or a chat that has an agent
+    step of a run open. Every other session runs what it likes."""
+    SUITE = "python3 -m unittest discover -s tests"
+    PLUGIN = Path(__file__).resolve().parents[1] / "plugins" / "factory"
+
+    def setUp(self):
+        super().setUp()
+        write(self.root, ".factory.toml", '[verify]\ncommands = ["make ci"]\n[agent.sandbox]\nmust_run = ["make ci"]\n')
+        subprocess.run(["git", "init", "-q", "-b", "main", str(self.root)], check=True)
+        self.addCleanup(lambda: [m.unlink() for m in runlog.driven_dir().glob("*")])
+
+    def verdict(self, command: str, session: str = "", tool: str = "Bash") -> tuple[int, str]:
+        event = json.dumps({"tool_name": tool, "tool_input": {"command": command}, "session_id": session, "cwd": str(self.root)})
+        err = io.StringIO()
+        with mock.patch.object(sys, "stdin", io.StringIO(event)), contextlib.redirect_stderr(err):
+            return guard.main(), err.getvalue()
+
+    def open_step(self) -> str:
+        run = runlog.start("shop", str(self.root), "feature", subject=self.id())
+        runlog.begin(run.id, "build", "m")
+        return run.id
+
+    def test_an_unattended_step_is_refused_and_told_to_name_its_tests(self):
+        with mock.patch.dict(os.environ, {"FACTORY_RUN": "x"}):
+            for tool in ("Bash", "Monitor"):
+                code, said = self.verdict(self.SUITE, tool=tool)
+                self.assertEqual(code, 2)
+                self.assertIn("run only the tests you name", said)
+            self.assertEqual(self.verdict("python3 -m unittest tests.test_a")[0], 0)
+            self.assertEqual(self.verdict("make ci")[0], 0)  # the project lists it under must_run
+            self.assertEqual(self.verdict("make ci V=1")[0], 2)  # that very command only
+
+    def test_a_chat_is_refused_while_it_has_an_agent_step_open_and_says_how_to_end_it(self):
+        run = self.open_step()
+        runlog.drive(run, "chat-1")
+        code, said = self.verdict(self.SUITE, "chat-1")
+        self.assertEqual(code, 2)
+        self.assertIn(f"factory sdlc run stop {run}", said)
+        self.assertEqual(self.verdict(self.SUITE, "chat-2")[0], 0)
+        self.assertEqual(self.verdict("git push origin main", "chat-1")[0], 0)  # the git rules are the unattended run's
+        runlog.end(run, "ok")
+        self.assertEqual(self.verdict(self.SUITE, "chat-1")[0], 0)  # a human step, or none, is open now
+        self.assertEqual(list(runlog.driven_dir().glob("*")), [])
+
+    def test_a_run_resumed_in_another_chat_is_that_chats(self):
+        run = self.open_step()
+        runlog.drive(run, "chat-1")
+        runlog.drive(run, "chat-2")
+        self.assertEqual([self.verdict(self.SUITE, s)[0] for s in ("chat-1", "chat-2")], [0, 2])
+
+    def test_an_ended_run_and_a_marker_left_behind_hold_no_chat(self):
+        run = self.open_step()
+        runlog.drive(run, "chat-1")
+        runlog.finish(run, "stopped")
+        self.assertEqual(self.verdict(self.SUITE, "chat-1")[0], 0)
+        (runlog.driven_dir() / "chat-1").write_text(run)  # as a crash would leave it
+        self.assertEqual(self.verdict(self.SUITE, "chat-1")[0], 0)
+        (runlog.driven_dir() / "chat-1").write_text("no-such-run")
+        self.assertEqual(self.verdict(self.SUITE, "chat-1")[0], 0)
+
+    def test_the_hook_starts_no_python_until_a_chat_drives_a_step(self):
+        hooks = json.loads((self.PLUGIN / "hooks/hooks.json").read_text())["hooks"]["PreToolUse"]
+        command = hooks[0]["hooks"][0]["command"]
+        fake, ran = self.root / "plugin", self.root / "ran"
+        fake.mkdir()
+        (fake / "launch").write_text(f'echo "$@" >> "{ran}"\n')
+        env = {**os.environ, "CLAUDE_PLUGIN_ROOT": str(fake)}
+
+        def hook(**more: str) -> None:
+            done = subprocess.run(["sh", "-c", command], env={**env, **more}, input="{}", capture_output=True, text=True)
+            self.assertEqual((done.returncode, done.stdout, done.stderr), (0, "", ""))
+
+        hook()
+        self.assertFalse(ran.exists())
+        hook(FACTORY_RUN="x")
+        self.assertEqual(ran.read_text(), "sfactory.guard\n")
+        runlog.drive(self.open_step(), "chat-1")
+        hook()
+        self.assertEqual(ran.read_text(), "sfactory.guard\n" * 2)
+
+
 class RunnerAndScheduleTests(Repo):
     def test_agent_command_is_configurable(self):
         write(self.root, ".factory.toml", '[agent]\ncommand = ["my-agent", "--task", "{prompt}"]\nextra_allowed_tools = ["Bash(./x *)"]\n')
@@ -253,7 +338,7 @@ class RunnerAndScheduleTests(Repo):
         old = runner.HOME
         runner.HOME = home
         try:
-            code = runner.run(config.load(repo), "upgrade")
+            code = runner.run(config.load(repo), "efficiency")
         finally:
             runner.HOME = old
         trees = subprocess.run(["git", "worktree", "list"], cwd=repo, capture_output=True, text=True).stdout
@@ -269,9 +354,9 @@ class RunnerAndScheduleTests(Repo):
         repo = self._origin({".factory.toml": cfg, ".gitignore": "setup-ran\n"})
         code, trees, home = self._run(repo)
         self.assertEqual((code, trees), (0, 1))  # nothing pushed -> worktree removed
-        said = next((home / "logs").rglob("upgrade-*.agent.md")).read_text()
-        self.assertIn("agent-ran /factory:upgrade", said)
-        self.assertEqual(next((home / "logs").rglob("upgrade-*.report.md")).read_text(), said)  # last message = digest
+        said = next((home / "logs").rglob("efficiency-*.agent.md")).read_text()
+        self.assertIn("agent-ran /factory:efficiency", said)
+        self.assertEqual(next((home / "logs").rglob("efficiency-*.report.md")).read_text(), said)  # last message = digest
         self.assertFalse(list((home / "runs").rglob("*.lock")))
 
     def test_the_report_file_in_the_worktree_is_collected_and_never_tracked(self):
@@ -280,8 +365,8 @@ class RunnerAndScheduleTests(Repo):
         repo = self._origin({".factory.toml": cfg})
         code, _, home = self._run(repo)
         self.assertEqual(code, 0)
-        self.assertIn("clean", next((home / "logs").rglob("upgrade-*.agent.md")).read_text())
-        self.assertEqual(next((home / "logs").rglob("upgrade-*.report.md")).read_text(), "digest\n")
+        self.assertIn("clean", next((home / "logs").rglob("efficiency-*.agent.md")).read_text())
+        self.assertEqual(next((home / "logs").rglob("efficiency-*.report.md")).read_text(), "digest\n")
 
     def test_the_run_folder_is_excluded_and_the_sdlc_folder_never_is(self):
         repo = self._origin({".factory.toml": "", ".factory/processes/p.json": "{}\n"})
@@ -320,13 +405,13 @@ class RunnerAndScheduleTests(Repo):
         (repo / ".factory.toml").unlink()  # the checkout lags; the run (and its preview) follow origin
         out = io.StringIO()
         with contextlib.redirect_stdout(out):
-            self.assertEqual(runner.run(config.load(repo), "upgrade", dry_run=True), 0)
+            self.assertEqual(runner.run(config.load(repo), "efficiency", dry_run=True), 0)
         self.assertIn("setup     echo from-main", out.getvalue())
         self.assertNotIn("not opted in", out.getvalue())
 
     def test_dry_run_changes_nothing(self):
         cfg = config.load(self.root)
-        self.assertEqual(runner.run(cfg, "upgrade", dry_run=True), 0)
+        self.assertEqual(runner.run(cfg, "efficiency", dry_run=True), 0)
         self.assertEqual(subprocess.run(["git", "worktree", "list"], cwd=self.root, capture_output=True, text=True).stdout.count("\n"), 1)
 
 

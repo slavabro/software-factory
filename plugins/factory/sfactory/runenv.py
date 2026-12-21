@@ -41,6 +41,7 @@ KEYWORDS = frozenset({"if", "then", "else", "elif", "fi", "for", "do", "done", "
                       "time"})  # shell syntax that precedes a command or ends a block, not a command itself
 SEPARATORS = frozenset({"&&", "||", ";", "|", "&", ";;", "(", ")", "&&&"})  # what ends one simple command in a shell line
 ASSIGNMENT = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=")
+HEREDOC = re.compile(r"(?<!<)<<-?\s*(['\"]?)([A-Za-z_]\w*)\1")
 
 
 def start(cfg: Config, worktree: Path, name: str, branch: str) -> dict[str, str]:
@@ -65,37 +66,68 @@ def with_tools(cfg: Config, worktree: Path, env: dict[str, str]) -> dict[str, st
     return {**env, "PATH": path(cfg, worktree, env.get("PATH", ""))}
 
 
-def _words(command: str) -> list[tuple[str, str]]:
-    """The first word of each simple command in a shell line, with the folder a `cd` before it moved to ("" for the worktree's
-    own): what has to be found for the line to run at all. Quote-aware (an `&&` inside quotes is text), line by line;
-    `VAR=x tool` is `tool`; `cd runtime && ../.venv/bin/python` looks for `../.venv/bin/python` from `runtime`."""
-    found: list[tuple[str, str]] = []
+def _lex(text: str) -> list[str] | None:
+    """A line's tokens, or None while a quote is still open."""
+    lexer = shlex.shlex(text, posix=True, punctuation_chars=True)
+    lexer.whitespace_split = True
+    lexer.commenters = "#"
+    try:
+        return list(lexer)
+    except ValueError:
+        return None
+
+
+def _logical_lines(command: str) -> list[list[str]]:
+    """The tokens of each shell line: a quote left open or a trailing backslash joins the next; a heredoc's body is
+    left out."""
+    found: list[list[str]] = []
+    held, until = "", ""
     for line in command.splitlines():
-        lexer = shlex.shlex(line, posix=True, punctuation_chars=True)
-        lexer.whitespace_split = True
-        lexer.commenters = "#"
-        try:
-            tokens = list(lexer)
-        except ValueError:
-            continue  # a quote the lexer cannot close: leave it to the shell
-        starts, cwd, after_cd = True, "", False
-        for token in tokens:
+        if until:
+            until = "" if line.strip() == until else until
+            continue
+        held = f"{held}\n{line}" if held else line
+        if held.endswith("\\"):
+            held = held[:-1] + " "
+            continue
+        tokens = _lex(held)
+        if tokens is None:
+            continue
+        if opened := HEREDOC.search(held):
+            until = opened.group(2)
+        found.append(tokens)
+        held = ""
+    return found
+
+
+def simple_commands(command: str) -> list[tuple[list[str], str]]:
+    """Each simple command of a shell text as its words, with the folder a `cd` before it moved to ("" for the
+    worktree's own). `VAR=x` and `if`/`then`/`do` before a command are not part of it."""
+    found: list[tuple[list[str], str]] = []
+    for tokens in _logical_lines(command):
+        words: list[str] = []
+        cwd, after_cd, in_cd = "", False, False
+        for token in [*tokens, ";"]:
             if token in SEPARATORS:
-                starts = True
-                after_cd = False
+                if words:
+                    found.append((words, cwd))
+                words, after_cd, in_cd = [], False, False
             elif after_cd:
-                # where the next commands run: a `cd` adds to the one before it, and a `cd` the factory cannot follow (`$VAR`) is not guessed
+                # a `cd` adds to the one before it; a `cd` the factory cannot follow (`$VAR`) is not guessed
                 moved = "" if token.startswith(("$", "~", "-")) else os.path.normpath(os.path.join(cwd or ".", token))
                 cwd, after_cd = ("" if moved == "." else moved), False
-            elif starts and (ASSIGNMENT.match(token) or token in KEYWORDS):
-                continue  # `VAR=x tool` and `if`/`then`/`do`: the next word is the command
-            elif starts:
-                if token == "cd":
-                    after_cd = True
-                else:
-                    found.append((token, cwd))
-                starts = False
+            elif in_cd or not words and (ASSIGNMENT.match(token) or token in KEYWORDS):
+                continue
+            elif not words and token == "cd":
+                after_cd, in_cd = True, True
+            else:
+                words.append(token)
     return found
+
+
+def _words(command: str) -> list[tuple[str, str]]:
+    """The first word of each simple command in a shell line, with its folder: what has to be found for it to run."""
+    return [(words[0], cwd) for words, cwd in simple_commands(command)]
 
 
 def findable(word: str, worktree: Path, env: dict[str, str], cwd: str = "") -> bool:
