@@ -2408,6 +2408,11 @@ pre.text{white-space:pre-wrap;overflow-wrap:anywhere;font:var(--size-note)/1.45 
 background:var(--card);border:1px solid var(--border);border-radius:var(--radius);padding:12px}
 pre.text.brief{max-height:60vh;overflow:auto}
 section.view h3{margin:0 0 6px}
+.full-page{margin:0}
+.full-page a{display:inline-flex;align-items:center;min-height:var(--tap)}
+iframe.kept-page{display:block;width:100%;height:70vh;resize:vertical;border:1px solid var(--border);border-radius:var(--radius)}
+.drawer.has-page .drawer-panel{width:min(960px,100vw)}
+.panel-foot .q-acts,.decide .q-acts{justify-content:flex-start}
 label.check{display:flex;gap:8px;align-items:center;min-height:44px}
 label.check input{width:20px;height:20px}
 fieldset.boxes,fieldset.setting{border:1px solid var(--border);border-radius:var(--radius);padding:8px 12px;margin:8px 0}

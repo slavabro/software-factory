@@ -524,14 +524,15 @@ starts again at the run that refreshes it). Nothing is searched for or worked ou
 there is none yet (the engine's first run on the work makes it; a run in a developer's own session never passes through the engine,
 so it has none). The Backlog's task panel and the Inbox link to a report only where the file is readable.
 
-**The report before an approval** is a document, not a block of that file. Feature delivery's step *Write the report* (block
-`factory:report`, skill `report`) `makes` `brief.md`: plain Markdown the agent shapes to the task, so the principal can decide
-without remembering anything (where things stand, the decision with what each option costs, what is proven and what is not known,
-the words explained, how it is built, where to look). The approval that follows lists it in `review.files`, so the decision page and
-the terminal brief show it in full beside the design, its review and the mockup, or the change and its checks. A step that makes no
-`brief.md`, or an empty one, fails. A project's own copy of feature delivery that still has the old `after` hook
-(`factory report check --written`) must delete it and add `makes` and `review.files`: the copy's `copied_from` drift mark says it is
-behind.
+**The report before an approval** is a page, not a block of that file. Feature delivery's step *Write the report* (block
+`factory:report`, skill `report`; the block carries what it makes and the check) makes `brief.html`, a visual page the
+agent designs for the task from short guidelines and no template, and `finding.txt`, what is asked in one sentence. The approval that follows lists the page in
+`review.files`: the Inbox draws it in place under the ask, folds everything else and shows small answer buttons; the terminal brief prints the finding and the page's
+path. The page is shown sandboxed (no script, nothing loaded from elsewhere; pictures kept beside it are inlined), and
+`factory page check`, run after the step, sends back what would not draw (`sfactory/keptpage.py`). Any flow that wants to
+present something to a person adds the same step. A step that leaves either file missing or empty fails. A project's
+own copy of feature delivery that still asks for `brief.md` keeps working and shows as text; one with the old `after` hook
+(`factory report check --written`) must delete it: the copy's `copied_from` drift mark says it is behind.
 
 **Document templates** say what a document must contain, never where it lives. A template is Markdown:
 - a paragraph before the first section says who it is for;
@@ -723,7 +724,8 @@ The catalog owns both lists (`[views]`, `[review_sets]`); a project picks from t
 Either executor keeps the brief when a run starts waiting, while its worktree is there (Where a run executes, above). Where it shows:
 - `factory brief RUN` prints it;
 - `factory inbox` lists every decision that waits, from sessions and the engine, each with its answer command;
-- the Desk's decision page (`/decide`, linked from the overview) shows the same brief;
+- the Desk's decision page (`/decide`, linked from the overview) shows the same brief; a page under review is drawn at the top and
+  the rest is folded;
 - the run skill shows it before it asks.
 
 A form's boxes are ticked before Approve:
