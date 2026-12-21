@@ -12,15 +12,16 @@ import os
 import re
 from collections.abc import Iterable, Iterator
 
-from . import runenv
+from . import hostos, runenv
 
 REFUSED = ("the full test suite is a step of the flow, never an agent's: run only the tests you name "
            "(for example `python3 -m unittest tests.test_name`, `pytest tests/test_name.py`)")
 
 CHECKERS = frozenset({"mypy", "ruff", "flake8", "pylint", "pyright", "tsc", "eslint", "prettier", "skillcheck"})
 WRAPPERS = {"timeout": ("-k", "-s"), "gtimeout": ("-k", "-s"), "nice": ("-n",), "env": ("-u", "-C"),  # name: its
-            "stdbuf": ("-i", "-o", "-e"), "caffeinate": ("-t",), "xargs": ("-I", "-n", "-P", "-L"),  # options with a value
-            "nohup": (), "time": (), "command": (), "exec": ()}
+            "stdbuf": ("-i", "-o", "-e"), "xargs": ("-I", "-n", "-P", "-L"),  # options with a value
+            "nohup": (), "time": (), "command": (), "exec": (),
+            **{name: valued for each in hostos.AWAKE_WRAPPERS.values() for name, valued in each.items()}}
 THROUGH = (("uv", "run"), ("poetry", "run"), ("pipenv", "run"), ("pnpm", "exec"), ("npx",))
 SHELLS = frozenset({"sh", "bash", "zsh", "dash"})
 PYTHON = re.compile(r"python(\d(\.\d+)?)?\Z")

@@ -12,7 +12,7 @@ ROOT = Path(__file__).resolve().parents[1]
 FACTORY = ROOT / "plugins" / "factory"
 sys.path.insert(0, str(FACTORY))
 
-from sfactory import runenv, sdlc, suite  # noqa: E402
+from sfactory import hostos, runenv, sdlc, suite  # noqa: E402
 
 GATE = ["python3 -m unittest discover -s tests", "make ci", "PYTHONPATH=plugins/factory python3 -m skillcheck . --strict",
         "PYTHONPATH=plugins/factory python3 -m sfactory os check",
@@ -47,6 +47,14 @@ class TheRule(unittest.TestCase):
         for command in REFUSED:
             with self.subTest(command):
                 self.assertTrue(suite.full_run(command, GATE))
+
+    def test_a_run_is_found_behind_every_os_program_that_keeps_the_machine_awake(self):
+        for os_name, programs in hostos.AWAKE_WRAPPERS.items():
+            for name, valued in programs.items():
+                before = " ".join([name, *(f"{option} 5" for option in valued)])
+                with self.subTest(os_name, program=name):
+                    self.assertTrue(suite.full_run(f"{before} pytest", []))
+                    self.assertEqual(suite.full_run(f"{before} pytest a.py::t", []), "")
 
     def test_named_tests_checks_and_text_are_not(self):
         for command in ALLOWED:
