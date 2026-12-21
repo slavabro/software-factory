@@ -12,27 +12,37 @@ from __future__ import annotations
 import re
 import time
 from collections import Counter
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, fields, replace
 from datetime import datetime, timezone
 from pathlib import Path
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from typing import Any
-from urllib.parse import quote, urlencode, urlsplit
+from urllib.parse import parse_qsl, quote, urlencode, urlsplit
 from zoneinfo import ZoneInfo
 
 from engine import delivery, health as engine_health, ops, production, registry, schedules
 from engine.desk.repos import CI, PR, RepoGitHub
 from engine import readings
 from engine.readings import Reading
-from engine.factory import deploy_policy, enginesource, flowgraph, flowlib, identity, install, outputs, report_model, runlog, sdlc, status, ui, ui_fmt
+from engine.factory import deploy_policy, enginesource, flowgraph, flowlib, identity, install, outputs, report_model, runlog, sdlc, status, ui, ui_fmt, ui_frame
 from engine.factory import targets as factory_targets
 from engine.settings import NAMESPACE, EngineSettings, config_path
 
 RECENT_RUNS = 20  # on the runs page
 TEXT_CHARS = 512 * 1024  # a deploy's log shows its last this many characters
-NAV = (("/", "Overview"), ("/inbox", "Inbox"), ("/projects", "Projects"), ("/flows", "Flows"),
-       ("/backlog", "Backlog"), ("/runs", "Runs"), ("/ci", "CI"), ("/production", "Production"), ("/fleet", "Fleet"),
-       ("/costs", "Costs"), ("/engine", "Engine"))
+NAV = (
+    ui_frame.NavSection((ui_frame.NavItem("/", "Overview", "overview"), ui_frame.NavItem("/inbox", "Inbox", "inbox"))),
+    ui_frame.NavSection((ui_frame.NavItem("/backlog", "Backlog", "backlog"),
+                         ui_frame.NavItem("/runs", "Runs", "runs")), "Work"),
+    ui_frame.NavSection((ui_frame.NavItem("/projects", "All projects", "projects"),), "Projects"),
+    ui_frame.NavSection((ui_frame.NavItem("/ci", "CI", "ci"),
+                         ui_frame.NavItem("/production", "Production", "production")), "Shipping"),
+    ui_frame.NavSection((ui_frame.NavItem("/flows", "Flows", "flows"), ui_frame.NavItem("/costs", "Costs", "costs"),
+                         ui_frame.NavItem("/engine", "System", "system")), "Factory"))
+PROJECT_TABS = (("backlog", "Backlog", "/backlog"), ("runs", "Runs", "/runs"), ("flows", "Flows", "/flows"),
+                ("ci", "CI", "/ci/project"), ("production", "Production", "/production/project"),
+                ("setup", "Setup", "/projects"))  # the first is where the sidebar's project leads
+SYSTEM_TABS = (("Engine", "/engine"), ("Machines", "/fleet"))
 DAYS = ("Sundays", "Mondays", "Tuesdays", "Wednesdays", "Thursdays", "Fridays", "Saturdays")
 
 
@@ -287,25 +297,121 @@ def change_started(subject: str = "") -> str:
 
 # ---- page frame ---------------------------------------------------------------------------------------------------
 
-def layout(title: str, here: str, settings: EngineSettings, live: Live | None, body: str, crumbs: str = "") -> str:
-    current = ' aria-current="page"'
-    nav = "".join(f'<a href="{href}"{current if href == here else ""}>{e(name)}</a>' for href, name in NAV)
-    top = ""
+FINE = ' class="fine"'  # on a phone the top bar leaves out what is well
+
+
+def _s(n: int) -> str:
+    """The verb's ending: "1 waits", "2 wait"."""
+    return "s" if n == 1 else ""
+
+
+@dataclass(frozen=True)
+class DeskSettings(EngineSettings):
+    """The engine's settings with what every page's frame shows, as the server read it (a page reads nothing)."""
+    shell: ops.FrameState = ops.FrameState()
+
+
+def framed(settings: EngineSettings, shell: ops.FrameState) -> DeskSettings:
+    return DeskSettings(**{f.name: getattr(settings, f.name) for f in fields(EngineSettings)}, shell=shell)
+
+
+def project_url(project: str, tab: str = "backlog") -> str:
+    """A project's place. The one builder of these addresses: `backlog_url`, `production_url` and `ci_pages.ci_url`
+    start from it."""
+    path = next(path for key, _, path in PROJECT_TABS if key == tab)
+    return f"{path}?{urlencode({'project': project})}"
+
+
+def place_url(shell: ops.FrameState, project: str) -> str:
+    """Where a project's sidebar item leads: its Backlog; its Setup, which says what to fix, while it can't be read."""
+    return project_url(project, "setup" if project in shell.broken else "backlog")
+
+
+def sections(shell: ops.FrameState) -> list[ui_frame.NavSection]:
+    """`NAV` with the projects listed and the waiting counts on their items."""
+    waiting = dict(shell.waiting)
+    names = identity.labels(set(shell.projects))
+    out = []
+    for section in NAV:
+        items = [replace(x, count=sum(waiting.values())) if x.href == INBOX else x for x in section.items]
+        if section.label == "Projects":
+            items = [ui_frame.NavItem(place_url(shell, p), names[p], "project", waiting.get(p, 0))
+                     for p in shell.projects] + items
+        out.append(ui_frame.NavSection(items, section.label))
+    return out
+
+
+def system_tabs(here: str) -> str:
+    return str(ui.tabs("System", [ui.Tab(label, href, current=href == here) for label, href in SYSTEM_TABS]))
+
+
+def document(title: str, here: str, main: str, nav: Sequence[ui_frame.NavSection], status: str = "") -> str:
+    """The one HTML document every page is, the preview's included (desk/preview.py)."""
+    return ('<!doctype html><html lang="en"><head><meta charset="utf-8">'
+            '<meta name="viewport" content="width=device-width,initial-scale=1">'
+            f'<title>{e(title)} · Factory Desk</title><link rel="stylesheet" href="/desk.css">'
+            '<script src="/desk.js" defer></script></head><body>'
+            f'{ui_frame.frame("Factory Desk", nav, here, main, status)}</body></html>')
+
+
+def layout(title: str, here: str, settings: EngineSettings, live: Live | None, body: str, *,
+           head: Callable[..., str] = ui_frame.page_head, project: str = "", tab: str = "",
+           back: tuple[str, str] = ("", "")) -> str:
+    """A page of the Desk. `here`: the sidebar item it belongs to when it is no project's. `project`: whose page it is;
+    one of the engine's lights its own item, anything else (a filter's "none", an unknown id) is not a place. With
+    `tab` the page is that tab, under the project's name; with `back` (label, address) it is a page below one, with its
+    own title and the way back above it. `head`: `frame.page_head` with what the page adds (`partial(page_head,
+    primary=…, read=…)`); a tab's goes beside the project's name, without `count` (that is the project's line)."""
+    shell = settings.shell if isinstance(settings, DeskSettings) else ops.FrameState()
+    status = ""
+    if total := sum(n for _, n in shell.waiting):
+        status += f'<a href="{INBOX}">{mark("waiting", f"{total} wait{_s(total)} for you")}</a>'
+    if not shell.read:
+        status += f'<a href="{INBOX}">{mark("unknown", "What waits is not read")}</a>'
+    if n := len(shell.broken):
+        status += f'<a href="/projects">{mark("failed", f"{plural(n, 'project')} can’t be read")}</a>'
+    if not settings.unattended:
+        status += f'<a href="/">{mark("paused", "Runs off")}</a>'
+    key, word, why = health(live) if live is not None else (*shell.health, "")
+    if key:
+        status += f'<a href="/engine"{FINE if key == "running" else ""}>{mark(key, word)}</a>'
     if lost := install.settings_problem(config_path()):
         body = f'<p class="alert">{mark("failed", "Settings missing")} {e(lost)}</p>' + body
-    if live is not None:
-        key, word, why = health(live)
-        top = f'<div class="health"><a href="/engine">{mark(key, word)}</a></div>'
-        if why:
-            body = f'<p class="alert">{mark(key, word)} {e(why)}</p>' + body
-    return (
-        '<!doctype html><html lang="en"><head><meta charset="utf-8">'
-        '<meta name="viewport" content="width=device-width,initial-scale=1">'
-        f'<title>{e(title)} · Factory Desk</title><link rel="stylesheet" href="/desk.css">'
-        '<script src="/desk.js" defer></script></head><body>'
-        f'<header class="top"><div class="wrap"><a class="brand" href="/">Factory Desk</a><nav>{nav}</nav>{top}'
-        f'</div></header><main class="wrap">{crumbs}<h1>{e(title)}</h1>{body}</main></body></html>'
-    )
+    if why:
+        body = f'<p class="alert">{mark(key, word)} {e(why)}</p>' + body
+    top = ""
+    if project in shell.projects:
+        here = place_url(shell, project)
+        if tab:
+            places = [ui.Tab(label, project_url(project, key), current=key == tab) for key, label, _ in PROJECT_TABS]
+            n = dict(shell.waiting).get(project, 0)
+            waits = (f'<a href="{INBOX}?{urlencode({"project": project})}">'
+                     f'{mark("waiting", f"{n} wait{_s(n)} for you")}</a>') if n else ""
+            top = str(head(project_label(project), pills=waits)) + str(ui.tabs("Project", places))
+    return document(title, here, (top or str(head(title, back=back))) + body, sections(shell), status)
+
+
+def tab_back(project: str, tab: str) -> tuple[str, str]:
+    """The way back from a page below a project's tab: "shop · Runs" and its address."""
+    return f"{project_label(project)} · {next(x for key, x, _ in PROJECT_TABS if key == tab)}", project_url(project, tab)
+
+
+BELOW = {"/run": "/runs", "/decide": "/inbox", "/flow": "/flows", "/add-step": "/flows", "/skill": "/flows", "/setup": "/flows",
+         "/templates": "/projects", "/template": "/projects", "/fleet": "/engine", "/deploy": "/engine"}
+
+
+def place_of(address: str) -> tuple[str, str]:
+    """(`here`, `project`) for a page that has no place of its own (a confirm step, an error, a file), from the
+    address it goes back to."""
+    url = urlsplit(address)
+    top = "/" + url.path.strip("/").split("/")[0]
+    return BELOW.get(top, top), dict(parse_qsl(url.query)).get("project", "")
+
+
+def design_page(settings: EngineSettings, args: Mapping[str, str]) -> str:
+    """Every component with sample data (desk/design_page.py)."""
+    from engine.desk import design_page as design
+    return layout("Sample runs", "", settings, None, design.body(args), head=design.head)
 
 
 def unreachable(live: Live) -> str:
@@ -455,9 +561,8 @@ def templates_page(settings: EngineSettings, project_id: str, found: list[Any], 
                    "(<code>.factory/templates/</code>), or adds its own there. Override opens that copy as a PR.")
     body = note + lede(f"{e(finding)} {explain}") + table(
         [Col("Template", phone=False), Col("For"), Col("Sections", num=True), Col("Whose"), Col("", phone=False)], rows)
-    crumbs = (f'<p class="crumbs">{link("/projects", "Projects")} › '
-              f'{link("/projects#" + anchor(project_id), project_label(project_id))} › Templates</p>')
-    return layout("Templates", "/projects", settings, None, body, crumbs)
+    return layout("Templates", "/projects", settings, None, body, project=project_id,
+                  back=tab_back(project_id, "setup"))
 
 
 def template_url(project_id: str, name: str) -> str:
@@ -473,9 +578,8 @@ def template_page(settings: EngineSettings, project_id: str, t: Any) -> str:
     body = (lede(e(t.purpose)) + facts([("Whose", e(TEMPLATE_SOURCE.get(t.source, t.source))),
                                                           ("Name in a step", f'<code>{{"template": "{e(t.name)}"}}</code>')])
             + f'<h2>Sections</h2><ol>{sections}</ol>{boxes}<h2>The file</h2><pre class="text">{e(t.text)}</pre>')
-    crumbs = (f'<p class="crumbs">{link("/projects", "Projects")} › {link("/projects#" + anchor(project_id), project_label(project_id))}'
-              f' › {link(templates_url(project_id), "Templates")} › {e(t.name)}</p>')
-    return layout(f"Template · {t.name}", "/projects", settings, None, body, crumbs)
+    return layout(f"Template · {t.name}", "/projects", settings, None, body, project=project_id,
+                  back=("Templates", templates_url(project_id)))
 
 
 def confirm_template_override(settings: EngineSettings, project_id: str, name: str, form: str) -> str:
@@ -602,27 +706,33 @@ def add_repo_form(form: str, machine: str) -> str:
 
 
 def projects(settings: EngineSettings, live: Live, github: dict[str, RepoGitHub],
-             pins: dict[str, tuple[str, ...] | None], form: str = "", notice: str = "") -> str:
+             pins: dict[str, tuple[str, ...] | None], form: str = "", notice: str = "", only: str = "") -> str:
+    """Every repo of the engine with what is set up in it; `only`: one project's (its Setup tab), without the form that
+    adds a repo."""
     snap = live.snap
-    adding = add_repo_form(form, ops.here(settings).label) if form else ""
+    title = f"{project_label(only)} setup" if only else "All projects"
+    adding = add_repo_form(form, ops.here(settings).label) if form and not only else ""
     if snap is None:
         rows = "".join(f"<li><code>{e(r)}</code></li>" for r in settings.repos)
-        body = (notice + unreachable(live) + f'<section><h2>Repos in engine.toml</h2><ul class="plain">{rows}</ul>'
-                f'</section>')
-        return layout("Projects", "/projects", settings, live, body)
-    unreadable = [r.label for r in snap.repos if r.problem is not None]
-    paused = sum(1 for r in snap.repos for f in r.flows if f.schedule.paused)
-    finding = (f"{plural(len(snap.repos), 'project')} on this engine"
-               + (f"; {e(', '.join(unreadable))} can't be read" if unreadable else "")
+        body = notice + unreachable(live) + ("" if only else (
+            f'<section><h2>Repos in engine.toml</h2><ul class="plain">{rows}</ul></section>'))
+        return layout(title, "/projects", settings, live, body, project=only, tab="setup")
+    repos = [r for r in snap.repos if not only or r.project == only]
+    unreadable = [r.label for r in repos if r.problem is not None]
+    paused = sum(1 for r in repos for f in r.flows if f.schedule.paused)
+    lead = (plural(sum(len(r.processes) for r in repos), "flow") if only else
+            f"{plural(len(repos), 'project')} on this engine")
+    finding = (lead + (f"; {e(', '.join(unreadable))} can't be read" if unreadable else "")
                + (f"; {plural(paused, 'schedule')} paused" if paused else "") + ".")
-    body = notice + lede(finding) + (f'<p class="note">Schedules are in the engine\'s time zone, '
-                                     f'{e(settings.time_zone)}; each flow sets its own in <code>.factory/processes</code>.</p>')
-    for repo in snap.repos:
+    body = notice + (lede(finding) + (f'<p class="note">Schedules are in the engine\'s time zone, '
+                                      f'{e(settings.time_zone)}; each flow sets its own in <code>.factory/processes</code>.</p>')
+                     if repos or not only else empty(f"{e(only)} is not one of the engine's repos."))
+    for repo in repos:
         body += project_card(repo, github.get(repo.root), pins.get(repo.root), full=True, settings=settings, form=form,
                              departments=snap.department_names)
-    if not snap.repos:
+    if not snap.repos and not only:
         body += '<p class="note">No repos yet: add one below, or <code>factory engine repo add PATH</code>.</p>'
-    return layout("Projects", "/projects", settings, live, body + adding)
+    return layout(title, "/projects", settings, live, body + adding, project=only, tab="setup")
 
 
 def runlog_holds(held: str) -> str:
@@ -631,10 +741,11 @@ def runlog_holds(held: str) -> str:
     return said[:1].upper() + said[1:]
 
 
-def flow_runs_html(runs: list[Any], settings: EngineSettings) -> str:
-    """Every project's latest flow runs, from the run log: in a session or in the engine, newest first."""
+def flow_runs_html(runs: list[Any], settings: EngineSettings, project: str = "") -> str:
+    """The latest flow runs (`project`: whose), from the run log: in a session or in the engine, newest first."""
     if not runs:
-        return ('<p class="note">No flow has run yet. Start one with <code>/factory:run</code> in a session, or '
+        on = f" on {e(project_label(project))}" if project else ""
+        return (f'<p class="note">No flow has run{on} yet. Start one with <code>/factory:run</code> in a session, or '
                 '<code>factory engine flow run</code>.</p>')
     rows = []
     for r in runs:
@@ -654,14 +765,15 @@ def flow_runs_html(runs: list[Any], settings: EngineSettings) -> str:
                   Col("Took", num=True)], rows)
 
 
-def runs_page(settings: EngineSettings, flow_runs: list[Any]) -> str:
-    """Every project's latest flow runs, from the run log."""
+def runs_page(settings: EngineSettings, flow_runs: list[Any], project: str = "") -> str:
+    """The latest flow runs, from the run log: every project's, or one's (its Runs tab)."""
     older = info(f"The latest {RECENT_RUNS}, newest first. Each run's steps, spend and log are on its page.")
     said = tally_words(run_tally(flow_runs))
     finding = ((f"{plural(len(flow_runs), 'recent run')}: " + ", ".join(said) if said
                 else f"{plural(len(flow_runs), 'recent run')}, all finished well") if flow_runs else "")
-    body = (lede(e(finding.rstrip(": ")) + ".") if finding else "") + part("Flow runs", flow_runs_html(flow_runs, settings), older)
-    return layout("Runs", "/runs", settings, None, body)
+    body = (lede(e(finding.rstrip(": ")) + ".") if finding else "") + part("Flow runs", flow_runs_html(flow_runs, settings, project), older)
+    return layout(f"{project_label(project)} runs" if project else "Runs", "/runs", settings, None, body,
+                  project=project, tab="runs")
 
 
 def build_rows(live: Live) -> str:
@@ -804,10 +916,10 @@ def engine_page(settings: EngineSettings, live: Live, plan: ops.DeployPlan | Non
         ("Settings file", f"<code>{e(install.home_form(install.SETTINGS))}</code>"),
     ])
     upkeep = facts([("Leftover test servers", sweeps_html(ops.test_server_sweeps(settings), settings))])
-    body = (lede(finding) + part("Builds", build_rows(live)) + part("Deploying new code", source_section(plan, deploys, form))
+    body = (system_tabs("/engine") + lede(finding) + part("Builds", build_rows(live)) + part("Deploying new code", source_section(plan, deploys, form))
             + (part("Feeds", feeds_html(feeds)) if feeds is not None else "")
             + part("Upkeep", upkeep) + part("Settings", settings_facts + plumbing))
-    return layout("Engine", "/engine", settings, live, body)
+    return layout("System", "/engine", settings, live, body)
 
 
 # ---- a process's flow -------------------------------------------------------------------------------------------
@@ -1573,8 +1685,6 @@ def run_page(settings: EngineSettings, view: ops.FlowView, run: dict[str, Any], 
     head_line = (f'{e(view.name)} on <strong>{e(on)}</strong>{by}: {state} '
             f'{"in " + length if run["ended"] else length} · {usd(run["cost"])} '
             f'<span class="note">({e(run["billing"])})</span> · {count(run["tokens"])} tokens.')
-    crumbs = (f'<p class="crumbs">{link("/projects", "Projects")} › {link("/projects#" + anchor(view.project_id), project_label(view.project_id))}'
-              f' › {link(flow_url(view.project_id, view.process), view.name)} › {e(run["subject"] or run["id"])}</p>')
     why = f'<p class="alert">{mark("failed", "Why it ended")} {e(run["why"])}</p>' if run.get("why") else ""
     because = f'<p class="note">Why it started: {e(run["started_because"])}</p>' if run.get("started_because") else ""
     body = lede(head_line) + because + why + part("Steps", (run_picture(plan, run["steps"]) if plan else "") + table([Col("#", num=True, phone=False), Col("Step", phone=False),
@@ -1591,7 +1701,8 @@ def run_page(settings: EngineSettings, view: ops.FlowView, run: dict[str, Any], 
         body += actions(confirm_button("flow-resume", {"run": run["id"]}, "Resume…"))
     if not run["ended"]:  # quiet: ending a run is never the page's main thing
         body += actions(confirm_button("flow-stop", {"run": run["id"]}, "Stop…", quiet=True))
-    return layout(f"Run · {run['subject'] or run['id']}", "/projects", settings, None, body, crumbs)
+    return layout(f"Run · {run['subject'] or run['id']}", "/runs", settings, None, body,
+                  project=view.project_id, back=tab_back(view.project_id, "runs"))
 
 
 def schedule_words(scheduled: list[ops.FlowSchedule], settings: EngineSettings, form: str) -> str:
@@ -1699,14 +1810,13 @@ def add_step_page(settings: EngineSettings, view: ops.FlowView, stage: str,
                'name="announce" placeholder="design.ready"></div>')
     fields = {"project": view.project_id, "process": view.process, "step": "", "op": "insert"}
     back = flow_url(view.project_id, view.process)
-    crumbs = (f'<p class="crumbs">{link("/projects", "Projects")} › {link(back, view.name)} › Add a step</p>')
     body = (f'<form method="post" action="/act/draft-add" class="add-step">{hidden({**fields, "form": form})}'
             f'<section><h2>What it does</h2>{filter_box}{options}</section>'
             f'<section><h2>Where it goes</h2><div class="settings">{details}</div></section>'
             '<div class="sticky-submit"><button type="submit">Add to the draft</button>'
             f'{link(back, "Cancel")}<span class="note">Nothing is published until you review the draft.</span></div>'
             '</form>')
-    return layout("Add a step", "/projects", settings, None, body, crumbs)
+    return layout("Add a step", "/flows", settings, None, body, project=view.project_id, back=(view.name, back))
 
 
 def draft_strip(view: ops.FlowView, form: str, just_added: bool, refused: str = "") -> str:
@@ -1828,13 +1938,12 @@ def flow_page(settings: EngineSettings, view: ops.FlowView, prs: Reading[tuple[P
     meta = (f'<div class="meta">{trigger_words(view)} · {e(view.department or "No department")}'
             f' · {count(total["tokens"])} tokens · {e(plural(total["sessions"], "session"))}'
             f'{billed} · {last} {info(explain)}</div>')
-    crumbs = (f'<p class="crumbs">{link("/projects", "Projects")} › '
-              f'{link("/projects#" + anchor(view.project_id), project_label(view.project_id))} › {e(view.name)}</p>')
     body = (notice + lede(finding) + (as_of(spend_read) if spend_read else "") + meta
             + flow_body(settings, view, prs, form, scheduled or [], just_added, refused))
     if form:
         body = draft_bar(view, form) + body
-    return layout(view.name, "/projects", settings, None, body, crumbs)
+    return layout(view.name, "/flows", settings, None, body, project=view.project_id,
+                  back=tab_back(view.project_id, "flows"))
 
 
 STEPS_EXAMPLE = "design-task, review-design:opus, approve, implement-feature:opus, verify"
@@ -1856,13 +1965,11 @@ def setup_page(settings: EngineSettings, project_id: str, skills: dict[str, str]
               f'<label class="field wide">Steps, in order <span class="note">— a skill, or <code>skill:model</code> to '
               f'run it on its own context with that model</span><input type="text" name="steps" '
               f'value="{e(v["steps"])}" placeholder="{e(STEPS_EXAMPLE)}" required></label>')
-    crumbs = (f'<p class="crumbs">{link("/projects", "Projects")} › '
-              f'{link("/projects#" + anchor(project_id), project_label(project_id))} › Add a flow</p>')
     body = (lede(f"A flow is the order {e(project_id)}’s work goes through, from its own skills. You choose the steps; "
                  "the next page shows what it makes, and confirming opens a PR in the repo.")
             + part("Your flow", post_form("sdlc-init", {"project": project_id}, "Preview…", form, fields))
             + part("What it can use", table([Col("Step", phone=False), Col("What it does")], rows)))
-    return layout("Add a flow", "/projects", settings, None, body, crumbs)
+    return layout("Add a flow", "/flows", settings, None, body, project=project_id, back=tab_back(project_id, "flows"))
 
 
 def confirm_setup(settings: EngineSettings, project_id: str, values: dict[str, str], process: dict[str, Any],
@@ -1933,10 +2040,9 @@ def confirm_flow_change(settings: EngineSettings, view: ops.FlowView, step: str,
 def skill_page(settings: EngineSettings, view: ops.FlowView, step: str, skill: str, source: str, text: str) -> str:
     """A step's skill as its repo or the factory has it: what it says, escaped, as it is."""
     back = flow_url(view.project_id, view.process) + f"#step-{step}"
-    crumbs = (f'<p class="crumbs">{link("/projects", "Projects")} › {link(back, view.name)} › /{e(skill)}</p>')
     body = (f'<p class="note">From {e(source)}, as {e(view.ref)} has it. A change to it is a change to the skill, '
             f'made in its repo.</p><pre class="text">{e(text)}</pre>')
-    return layout(f"/{skill}", "/projects", settings, None, body, crumbs)
+    return layout(f"/{skill}", "/flows", settings, None, body, project=view.project_id, back=(view.name, back))
 
 
 # What scripts add where they run: Esc closes an open panel, and focus moves into it and back. Every page works
@@ -1968,7 +2074,7 @@ document.querySelectorAll("form[data-dirty]").forEach((f) => {
 // live regions (ui.live): read-only parts of a page, read again while the page is visible; each region's new HTML is
 // put in place. A region holding the focus is left alone (and the page is asked for again next time, not as
 // unchanged), unless the focus is on a group's fold, which gets it back;
-// disclosures and folded groups stay; each region's new interval applies, and
+// disclosures, folded groups, ticks and folded rows (data-keep) stay; a region with an open row menu waits; each region's new interval applies, and
 // "factory:updated" tells the other scripts. One refresh at a time; it backs off when the Desk doesn't answer.
 (() => {
   const regions = () => [...document.querySelectorAll("[data-live]")];
@@ -1992,12 +2098,17 @@ document.querySelectorAll("form[data-dirty]").forEach((f) => {
           if (at && !at.dataset.band) { all = false; continue; }
           const was = new Map([...region.querySelectorAll("details > summary")].map((s) => [s.textContent, s.parentElement.open]));
           const folded = [...region.querySelectorAll("input[data-band]")].filter((b) => !b.checked).map((b) => b.dataset.band);
+          if (region.querySelector(":popover-open")) { all = false; continue; }  // a row's menu is being used
+          const ticked = new Map([...region.querySelectorAll("input[data-keep]")].map((b) => [b.dataset.keep, b.checked]));
           region.innerHTML = next.innerHTML;
           region.dataset.every = next.dataset.every;
           region.querySelectorAll("details > summary").forEach((s) => {
             if (was.has(s.textContent)) s.parentElement.open = was.get(s.textContent);
           });
           region.querySelectorAll("input[data-band]").forEach((b) => { if (folded.includes(b.dataset.band)) b.checked = false; });
+          region.querySelectorAll("input[data-keep]").forEach((b) => {
+            if (ticked.has(b.dataset.keep)) b.checked = ticked.get(b.dataset.keep);
+          });
           if (at) [...region.querySelectorAll("input[data-band]")].find((b) => b.dataset.band === at.dataset.band)?.focus({preventScroll: true});
         }
         tag = all ? res.headers.get("ETag") : null;
@@ -2091,18 +2202,22 @@ def text_page(settings: EngineSettings, title: str, back: str, text: str, note: 
     """A file of a run as text: a document (`markdown`) set to be read, anything else escaped as it is."""
     body = (f'<p>{link(back, "Back to the run")}</p>' + (f'<p class="note">{e(note)}</p>' if note else "")
             + (str(ui.prose(text)) if markdown else f'<pre class="text">{e(text)}</pre>'))
-    return layout(title, "", settings, None, body)
+    here, project = place_of(back)
+    return layout(title, here, settings, None, body, project=project)
 
 
-def message_page(settings: EngineSettings, title: str, text: str) -> str:
-    return layout(title, "", settings, None, f"<p>{e(text)}</p>")
+def message_page(settings: EngineSettings, title: str, text: str, back: str = "") -> str:
+    """One sentence. `back`: the page it answers, whose place it is; a page that is not there has none."""
+    here, project = place_of(back) if back else ("", "")
+    return layout(title, here, settings, None, f"<p>{e(text)}</p>", project=project)
 
 
 def error_page(settings: EngineSettings, what: str, reason: str, back: str = "/") -> str:
     """An action that did not happen, and why (never a traceback)."""
     body = (f'<p class="alert">{mark("failed", "Not done")} {e(reason)}</p>'
             f'<p>{link(back, "Back")}</p>')
-    return layout(what, "", settings, None, body)
+    here, project = place_of(back)
+    return layout(what, here, settings, None, body, project=project)
 
 
 # ---- what an action changed (read back after the redirect, never echoed from the form) ---------------------------
@@ -2118,7 +2233,7 @@ def spend_notice(settings: EngineSettings) -> str:
 def repo_notice(done: str, args: dict[str, str], settings: EngineSettings, live: Live) -> str:
     snap = live.snap
     if done == "add-repo":
-        repo = next((r for r in snap.repos if r.project == args.get("project")), None) if snap else None
+        repo = next((r for r in snap.repos if r.project == args.get("about")), None) if snap else None
         if repo is None:
             return notice("unknown", "Unknown", "The repo could not be read back from the engine.")
         return notice("done", "Added", f"{repo.label} is one of the engine's repos; its flows' new schedules are "
@@ -2126,7 +2241,7 @@ def repo_notice(done: str, args: dict[str, str], settings: EngineSettings, live:
     entry = args.get("entry", "")
     if any(install.same_repo(entry, r) for r in settings.repos):
         return notice("unknown", "Still there", f"{entry} is still one of the engine's repos.")
-    name = args.get("project", "")
+    name = args.get("about", "")
     left = [r for r in runlog.open_runs() if r.project == name]
     runs = f" {len(left)} of its runs are still open: they finish, nothing new starts." if left else ""
     return notice("done", "Removed", f"{entry} is no longer one of the engine's repos; its schedules are deleted.{runs}")
@@ -2139,8 +2254,9 @@ def confirm_page(settings: EngineSettings, title: str, body: str, action: str, f
     """A change shown before it is made; `inputs`: what the person gives with their yes (HTML fields)."""
     busy = "Opening the PR…" if label == "Open the PR" else ""
     go = post_form(action, {**fields, "confirmed": "yes"}, label, form, inputs=inputs, busy=busy)
-    return layout(title, "", settings, None, f'<section class="card confirm">{body}'
-                                             f'{actions(go, link(back, "Cancel"))}</section>')
+    here, project = place_of(back)
+    return layout(title, here, settings, None,
+                  f'<section class="card confirm">{body}{actions(go, link(back, "Cancel"))}</section>', project=project)
 
 
 def confirm_spend_on(settings: EngineSettings, form: str) -> str:
@@ -2195,7 +2311,8 @@ def confirm_remove_repo(settings: EngineSettings, live: Live, entry: str, form: 
         body = (f'<p class="alert">{mark("unknown")} The engine\'s state could not be read ({e(live.error)}), so '
                 "the schedules this would delete and the runs still open can't be listed. Try again when it "
                 "answers.</p>")
-        return layout(f"Remove {entry}?", "", settings, live, body + f'<p>{link("/projects", "Back")}</p>')
+        return layout(f"Remove {entry}?", place_of("/projects")[0], settings, live,
+                      body + f'<p>{link("/projects", "Back")}</p>')
     repo = next((r for r in snap.repos if r.entry == entry), None)
     project = repo.project if repo else ""
     name = repo.label if repo else Path(entry).name
@@ -2237,18 +2354,10 @@ def deploy_page(settings: EngineSettings, run: ops.DeployRun) -> str:
     cut = f'<p class="note">The last {TEXT_CHARS // 1024} K characters.</p>' if len(run.log) > TEXT_CHARS else ""
     body = (f'{facts(rows)}{note}{cut}<pre class="text">{e(text)}</pre>'
             f'<p>{link("/engine", "Back to the engine")}</p>')
-    return layout(f"Deploy {run.deploy_id}", "", settings, None, body)
+    return layout(f"Deploy {run.deploy_id}", "/engine", settings, None, body, back=("Engine", "/engine"))
 
 
-STYLE: str = ui.CSS + """
-header.top{border-bottom:1px solid var(--border);background:var(--card)}
-header.top .wrap{display:flex;flex-wrap:wrap;align-items:center;gap:8px 20px}
-.brand{font-family:var(--serif);font-size:var(--size-finding);font-weight:600;color:var(--fg);text-decoration:none}
-header.top nav{display:flex;flex-wrap:wrap;gap:4px}
-header.top nav a{display:inline-flex;align-items:center;min-height:44px;padding:0 12px;border-radius:var(--radius);color:var(--fg);
-text-decoration:none}
-header.top nav a[aria-current=page]{background:var(--fg);color:var(--bg);font-weight:600}
-.health{display:flex;flex-wrap:wrap;align-items:center;gap:6px 14px;margin-left:auto;font-size:var(--size-body);color:var(--muted)}
+STYLE: str = ui.CSS + ui_frame.FRAME_CSS + """
 section{margin:22px 0}
 .alert{border:1px solid var(--border);border-radius:var(--radius);padding:10px 14px;background:var(--card)}
 .grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(300px,1fr));gap:12px}
@@ -2270,12 +2379,7 @@ form.act{display:flex;flex-wrap:wrap;align-items:flex-end;gap:8px;margin:0}
 .field.wide input{width:100%}
 table.plain-table{min-width:0}
 td.nowrap code{white-space:nowrap;overflow-wrap:normal}
-input[type=text]{font:inherit;color:var(--fg);background:var(--bg);border:1px solid var(--border);border-radius:var(--radius);
-min-height:44px;padding:0 10px;min-width:min(320px,100%)}
-button{font:inherit;font-weight:600;color:var(--bg);background:var(--fg);border:0;border-radius:var(--radius);min-height:44px;
-padding:0 16px;cursor:pointer}
 .actions a{display:inline-flex;align-items:center;min-height:44px}
-.crumbs{font-size:var(--size-note);color:var(--muted);margin:18px 0 -14px}
 figure.days{margin:8px 0 0}
 figure.days svg{width:100%;height:120px;display:block}
 figure.days rect{fill:var(--ink)}
@@ -2358,11 +2462,10 @@ label.choice input{margin-top:4px;grid-row:1/3}
 -webkit-box-orient:vertical;overflow:hidden}
 details.add>summary{cursor:pointer;color:var(--ink);font-size:var(--size-body);min-height:44px;display:flex;align-items:center}
 ul.chips{list-style:none;padding:0;margin:4px 0 10px;display:flex;flex-wrap:wrap;gap:6px}
-ul.chips li code{font-size:var(--size-label);border:1px solid var(--border);border-radius:var(--radius-s);padding:2px 6px;display:inline-block}
+ul.chips li code{font-size:var(--size-label);border:1px solid var(--border);border-radius:var(--radius);padding:2px 6px;display:inline-block}
 pre.text.small{font-size:var(--size-label);padding:8px 10px;margin:4px 0}
 .panel .change{display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin-top:10px}
 .panel .change .label{font-size:var(--size-note);color:var(--muted)}
-.pill{font-size:var(--size-label)}
 details.info{display:inline-block;position:relative}
 details.info>summary{list-style:none;cursor:pointer;display:inline-flex;align-items:center;justify-content:center;
 min-width:28px;min-height:28px;border-radius:var(--radius);color:var(--ink)}
@@ -2376,7 +2479,7 @@ box-shadow:0 6px 24px var(--shadow)}
 .face-agent{color:var(--ink)}.face-gate{color:var(--warn)}.face-production{color:var(--danger)}
 .face-script,.face-event{color:var(--muted)}
 table.flowt{font-size:var(--size-body);min-width:980px}
-table.flowt th,table.flowt td{padding:10px 10px 10px 0;vertical-align:top}
+table.flowt th,table.flowt td{padding:10px;vertical-align:top}
 table.flowt td.num,table.flowt th.num{text-align:right;font-variant-numeric:tabular-nums;white-space:nowrap}
 table.flowt td.n{padding-right:12px;padding-top:12px}
 .share{display:inline-flex;align-items:center;gap:6px}
@@ -2386,24 +2489,16 @@ svg.bar rect.track{fill:var(--track)}
 .pct{font-size:var(--size-label);color:var(--muted);font-variant-numeric:tabular-nums;min-width:30px}
 form.inline{display:flex;flex-wrap:nowrap;align-items:center;gap:6px;margin:0}
 form.inline select{min-height:36px}
-button.secondary{background:transparent;color:var(--ink);border:1px solid var(--ink);font-weight:600}
-button[aria-busy="true"]{cursor:progress;opacity:.75}
 button[aria-busy="true"]::before{content:"";display:inline-block;width:.8em;height:.8em;margin-right:.45em;
 vertical-align:-.1em;border:2px solid currentColor;border-right-color:transparent;border-radius:50%;
 animation:spin .8s linear infinite}
 @keyframes spin{to{transform:rotate(360deg)}}
 @media (prefers-reduced-motion:reduce){button[aria-busy="true"]::before{animation:none;border-right-color:currentColor}}
-button.secondary:disabled{color:var(--muted);border-color:var(--border);cursor:default}
-button.danger{background:transparent;color:var(--danger);border:1px solid var(--danger);font-weight:600}
 .place-row{gap:8px}
 form.move-to{display:inline-flex;gap:6px;align-items:center;margin:0}
 form.move-to select{min-height:44px}
 .strip-act{margin:8px 0 14px}
 .strip-line{display:flex;flex-wrap:wrap;align-items:baseline;gap:4px 8px}
-button.quiet{background:transparent;color:var(--ink);border:1px solid var(--border);min-height:36px;padding:0 10px;
-font-weight:500}
-select{font:inherit;color:var(--fg);background:var(--bg);border:1px solid var(--border);border-radius:var(--radius);
-min-height:44px;padding:0 10px}
 pre.text{white-space:pre-wrap;overflow-wrap:anywhere;font:var(--size-note)/1.45 var(--mono);
 background:var(--card);border:1px solid var(--border);border-radius:var(--radius);padding:12px}
 pre.text.brief{max-height:60vh;overflow:auto}
@@ -2422,16 +2517,15 @@ form.decide .actions{display:flex;flex-wrap:wrap;gap:8px;margin-top:8px}
 form.settings,div.settings{grid-template-columns:1fr}
 ul.actions-list li{grid-template-columns:1fr}
 ul.actions-list code,ul.actions-list .note,ul.actions-list form{grid-column:1;grid-row:auto}
-.health{margin-left:0}
 table.flowt{min-width:0}
 table.flowt thead{display:none}
-table.flowt tr{display:block;padding:10px 0;border-bottom:1px solid var(--border)}
+table.flowt tr{display:block;padding:10px var(--space-s);border-bottom:1px solid var(--border)}
 table.flowt td,table.flowt th{display:block;border:0;padding:2px 0;text-align:left}
 table.flowt td.num{text-align:left}
 table.flowt td.n{display:none}
 table.flowt td[data-label]::before{content:attr(data-label) ": ";color:var(--muted);font-size:var(--size-label)}
 }
-p.finding{font-family:var(--serif);font-size:var(--size-finding);max-width:72ch;margin:6px 0 14px}
+p.finding{font-size:var(--size-finding);margin:6px 0 14px}
 .progress{display:inline-flex;flex-wrap:wrap;align-items:center;gap:2px 6px}
 .progress .arrow{color:var(--muted);font-size:var(--size-label)}
 .progress .step.gate .mark{color:var(--ink)}
@@ -2459,6 +2553,7 @@ border-radius:var(--radius)}
 .trow .run{fill:var(--fg);opacity:.75}
 .trow .wait{stroke:var(--warn);stroke-width:3;stroke-dasharray:6 5}
 .trow .num{text-align:right;font-variant-numeric:tabular-nums}
+@media (max-width:900px){.sticky-submit{bottom:var(--top-height)}}
 """
 
 
@@ -2544,7 +2639,7 @@ def fleet_page(settings: EngineSettings, machines: list[Any], form: str, now: fl
                         Col("Reported"),
                         Col("")], rows)
     every = readings.READERS["machine.report"].fresh
-    body = notice_html + live_region("fleet-now", every, lede(e(finding))) + part("Machines", table_html)
+    body = system_tabs("/fleet") + notice_html + live_region("fleet-now", every, lede(e(finding))) + part("Machines", table_html)
     if code:
         body += part("Join a machine", f'<p>On the new machine, within {code["valid_minutes"]} minutes:</p>'
                                        f'<pre class="text">{e(code["command"])}</pre>'
@@ -2557,7 +2652,7 @@ def fleet_page(settings: EngineSettings, machines: list[Any], form: str, now: fl
                                                                                   form, css="secondary")))
     body += mechanics([("Registry", f"<code>{e(install.home_form(settings.state / 'registry.db'))}</code>"),
                        ("Machines report", f"every minute; silent after {ui_fmt.duration(readings.READERS['machine.report'].stale)}")])
-    return layout("Fleet", "/fleet", settings, None, body)
+    return layout("System", "/engine", settings, None, body)
 
 
 # ---- production: every product's environments, instances, releases and health (docs/designs/deployments.md) -------
@@ -2569,7 +2664,7 @@ HEALTH_MARK = {"healthy": ("done", "Healthy"), "degraded": ("degraded", "Degrade
 
 
 def production_url(project: str) -> str:
-    return "/production/project?" + urlencode({"project": project})
+    return project_url(project, "production")
 
 
 def place_words(inst: Any, machines: dict[str, str]) -> str:
@@ -3095,7 +3190,6 @@ def product_production_page(settings: EngineSettings, p: Any, machines: dict[str
     (serving, releases, running, machine, agent spend); its actions, one primary by its state; what runs now; the
     flows that run on it; its instances when it has several. Then the rollouts, how releases reach each environment,
     the findings, and the mechanics folded."""
-    crumbs = f'<p class="crumbs">{link("/production", "Production")} ›</p>'
     reads = [x for v in p.instances for x in ([v.rollouts] + ([v.health] if v.health else []))]
     if not p.instances:
         why = p.problem or (f"its instances can't be read from the record: {p.inventory.error}"
@@ -3103,7 +3197,8 @@ def product_production_page(settings: EngineSettings, p: Any, machines: dict[str
                             "no instance has joined yet: run factory machine setup "
                             f"{p.project}:{p.deploy.environments[0].name if p.deploy.environments else 'production'} "
                             "on the machine that should run it")
-        return layout(f"{p.label} · Production", "/production", settings, None, empty(e(why)), crumbs)
+        return layout(f"{p.label} · Production", "/production", settings, None, empty(e(why)),
+                      project=p.project, tab="production")
     at = time.time() if now is None else now
     fleet = list(fleet)
     labels = delivery.names(p)  # how each release is named, once for the page
@@ -3181,7 +3276,22 @@ def product_production_page(settings: EngineSettings, p: Any, machines: dict[str
         ("Addresses", ", ".join(f"<code>{e(v.instance.url)}</code>" for v in p.instances if v.instance.url) or "none"),
         ("Health checks", ", ".join(f"<code>{e(v.instance.health.url)}</code>" for v in p.instances
                                      if v.instance.health) or "none")])
-    return layout(f"{p.label} · Production", "/production", settings, None, body, crumbs)
+    return layout(f"{p.label} · Production", "/production", settings, None, body, project=p.project,
+                  tab="production")
+
+
+def unreadable_page(settings: EngineSettings, project: str, tab: str) -> str:
+    """A tab of a project whose merged setup can't be read: its Setup says why and what to do."""
+    return layout(f"{project_label(project)} can’t be read", "/projects", settings, None,
+                  empty("Its setup on the default branch can’t be read, so this page has nothing to show.",
+                        link(project_url(project, "setup"), "See what is wrong and how to fix it")),
+                  project=project, tab=tab)
+
+
+def no_production_page(settings: EngineSettings, project: str) -> str:
+    """A project that deploys nothing: its Production tab says so."""
+    return layout(f"{project_label(project)} · Production", "/production", settings, None, empty(
+        "This project declares no [deploy], so nothing of it runs in production."), project=project, tab="production")
 
 
 PREVIEW_WORDS = {"now": "Runs now", "back_to": "Goes back to", "release": "Release", "environment": "Environment",

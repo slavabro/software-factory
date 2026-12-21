@@ -1,6 +1,6 @@
 ---
 name: run
-description: Runs one of the project's SDLC processes in this session, step by step, as merged on the default branch — each agent step in this conversation or as a subagent on the step's own model, script steps and the deterministic actions before and after each agent through `factory sdlc run`, human steps asked here — and records every step so its tokens and cost show per step. Use when asked to run a process or flow (e.g. "run feature delivery for task 2.61"), or when the user types /factory:run.
+description: Runs one of the project's SDLC processes in this session, step by step, as merged on the default branch — agent steps here or as subagents on their own model, scripts and before/after actions through `factory sdlc run`, human steps asked here — and records each step's tokens and cost. Use when asked to run a process or flow (e.g. "run feature delivery for task 2.61"), or when the user types /factory:run.
 argument-hint: "PROCESS [--task ID]"
 metadata:
   department: engineering

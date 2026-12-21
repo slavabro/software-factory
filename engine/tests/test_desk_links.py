@@ -31,15 +31,17 @@ SHOWN = {"/flows": ("view", "group", "sort")}  # a list's presentation (keys_of)
 
 
 def keys_of(target: str) -> tuple[str, ...]:
-    """For a list whose address holds its presentation and its filters: a key for each. A link is read unless both
-    were already read, so every filter combination and every presentation is opened, not their product."""
+    """For a list whose address holds its presentation and its filters: a key for each. A link is read unless all
+    were already read, so every filter combination, presentation, page, page size and hidden column is opened, not their
+    product."""
     url = urlsplit(target)
     if url.path not in SHOWN:
         return ()
     pairs = sorted(parse_qsl(url.query))
     shown = [p for p in pairs if p[0] in SHOWN[url.path]]
-    filters = [p for p in pairs if p[0] not in SHOWN[url.path]]
-    return (f"{url.path} shown {urlencode(shown)}", f"{url.path} filters {urlencode(filters)}")
+    filters = [p for p in pairs if p[0] not in (*SHOWN[url.path], "per", "page", "hide")]
+    paging = [f"{url.path} {k} {value}" for k, v in pairs if k in ("per", "page", "hide") for value in v.split(",")]
+    return (f"{url.path} shown {urlencode(shown)}", f"{url.path} filters {urlencode(filters)}", *paging)
 
 
 class Links(HTMLParser):
@@ -50,6 +52,9 @@ class Links(HTMLParser):
         super().__init__()
         self.hrefs: list[tuple[str, str]] = []  # (href, what the link says)
         self.ids: set[str] = set()
+        self.sidebar = False  # the frame draws this page
+        self.lit: list[str] = []  # the sidebar's items marked as where the reader is
+        self._nav = False
         self.title = ""
         self._a: list[str] | None = None
         self._href = ""
@@ -62,6 +67,10 @@ class Links(HTMLParser):
         a = {k: v or "" for k, v in attrs}
         if a.get("id"):
             self.ids.add(a["id"])
+        if tag == "nav" and a.get("id") == "side":
+            self._nav = self.sidebar = True
+        elif tag == "a" and self._nav and a.get("aria-current") == "page":
+            self.lit.append(a.get("href", ""))
         if tag == "title" and not self.title:
             self._in_title = True  # the page's own: an SVG's <title> is a tooltip
         elif tag == "a" and "href" in a:
@@ -80,6 +89,8 @@ class Links(HTMLParser):
     def handle_endtag(self, tag: str) -> None:
         if tag == "title":
             self._in_title = False
+        elif tag == "nav":
+            self._nav = False
         elif tag == "a" and self._a is not None:
             self.hrefs.append((self._href, " ".join("".join(self._a).split())))
             self._a = None
@@ -170,6 +181,15 @@ class CrawlTest(unittest.TestCase):
         self.assertEqual(c.problems, [])
         self.assertEqual(set(c.landed), {"/flows", *links[:4]})
 
+    def test_a_page_a_page_size_and_a_hidden_column_are_each_read_once(self) -> None:
+        """Test 16: each value of a long list's address is opened, not their product."""
+        once = ["/flows?page=2", "/flows?per=25", "/flows?hide=cost", "/flows?hide=runs"]
+        again = ["/flows?hide=cost%2Cruns", "/flows?page=2&per=25", "/flows?hide=runs&page=2&per=25"]
+        body = "".join(f'<a href="{href}">x</a>' for href in once + again)
+        c = crawl(lambda target: (200, {}, body), "localhost:1", "/flows")
+        self.assertEqual(c.problems, [])
+        self.assertEqual(set(c.landed), {"/flows", *once})
+
 
 class DeskLinksTest(unittest.IsolatedAsyncioTestCase, Isolated, Served):
     """The Desk against a real local Temporal server, with a run in the log, one waiting for a person's decision,
@@ -220,9 +240,14 @@ class DeskLinksTest(unittest.IsolatedAsyncioTestCase, Isolated, Served):
         for path in ("/", "/inbox", "/projects", "/backlog", "/runs", "/ci", "/production", "/fleet", "/costs",
                      "/engine", "/flow", "/run", "/decide", "/confirm"):
             self.assertIn(path, reached, f"the crawl never reached {path}")
-        for href, name in pages.NAV:  # each nav item opens its own page, never the Overview by another name
-            page = c.pages[c.landed[href]]
-            self.assertEqual(page.title, f"{name} · Factory Desk", f"the nav's {name} opened {page.title!r}")
+        for item in (x for section in pages.NAV for x in section.items):  # each opens its own page, never the Overview
+            page = c.pages[c.landed[item.href]]
+            self.assertEqual(page.title, f"{item.label} · Factory Desk", f"the nav's {item.label} opened {page.title!r}")
+        framed = {address: page for address, page in c.pages.items() if page.sidebar}
+        self.assertGreater(len(framed), 20)
+        for address, page in framed.items():  # one place lit: none only where a page is nowhere in the sidebar
+            nowhere = urlsplit(address).path == "/design" or page.title == "Not found · Factory Desk"
+            self.assertEqual(len(page.lit), 0 if nowhere else 1, f"{address} lights {page.lit}")
         # the Flows list: filters are opened together too, and every way to show it that a link offers
         opened = [dict(parse_qsl(urlsplit(t).query)) for t in c.landed if urlsplit(t).path == "/flows"]
         self.assertTrue(any({"department", "project"} <= set(q) for q in opened), opened)

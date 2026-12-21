@@ -413,11 +413,10 @@ def decide_page(settings: EngineSettings, b: dict[str, Any], form: str, waiting:
         parts.insert(0, f'<p class="note">Some parts could not be written: {e(b["written"])}</p>')
     if nothing and not drawn:
         parts.append(nothing)
-    crumbs = (f'<p class="crumbs">{link(INBOX, "Inbox")} › {e(b["name"])} · {e(b["subject"] or b["run"])}</p>')
     if drawn:
         top = f'<p class="finding">{e(_ask(case, b["step_name"]))}</p>'
     else:
         top = case_html(case, b["shows"]) if case.get("headline") else lede(head_line)
     page = "".join(_file_html(b["run"], f) for f in drawn)
     body = f'<div class="case">{top}</div>{page}{"".join(parts)}<section class="card confirm">{act}</section>'
-    return layout(f'{b["step_name"]} · {b["name"]}', INBOX, settings, None, body, crumbs)
+    return layout(f'{b["step_name"]} · {b["name"]}', INBOX, settings, None, body, back=("Inbox", INBOX))

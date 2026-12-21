@@ -45,4 +45,5 @@ claude plugin validate --strict . && claude plugin validate --strict plugins/fac
   a row in the rules reference with its source.
 - **A skill for every repo:** `plugins/factory/skills/<name>/SKILL.md` (invoked as `/factory:<name>`).
 - **A user skill that must keep a bare `/name` or fixed paths:** `home/skills/<name>/` (install.sh links it).
+- **A Desk page or a UI part:** from `plugins/factory/sfactory/ui/`, as `docs/designs/design-system.md` says; a new component gets a sample on `/design`.
 - **A CLI:** `home/bin/<name>` (POSIX sh, resolves the repo from its own real path).

@@ -27,7 +27,8 @@ from engine.backlog import BoardView, SettingsView, runnable
 from engine.desk.act_pages import input_html
 from engine.desk.pages import flow_url, has_report, report_url, run_url_of as run_url
 from engine.desk.pages import (Col, actions, ago, change_started, confirm_button, confirm_page, details, e, empty, facts, hidden, info, layout, lede,
-                               link, mark, mechanics, notice, part, plural, post_form, project_label, table)
+                               link, mark, mechanics, notice, part, plural, post_form, project_label,
+                               project_url, tab_back, table)
 from engine.factory import bindings as factory_bindings, ui
 from engine.factory import board as factory_board
 from engine.factory import identity, tasks_model, tasks_port, tasks_settings
@@ -52,7 +53,8 @@ ISO = re.compile(r"\d{4}-\d{2}-\d{2}(T\d{2}:\d{2}(:\d{2}(\.\d+)?)?(Z|[+-]\d{2}:?
 # ---- links ------------------------------------------------------------------------------------------------------
 
 def backlog_url(project_id: str, query: Mapping[str, str] | None = None, anchor: str = "") -> str:
-    return "/backlog?" + urlencode({"project": project_id, **(query or {})}) + (f"#{anchor}" if anchor else "")
+    more = f"&{urlencode(query)}" if query else ""
+    return project_url(project_id) + more + (f"#{anchor}" if anchor else "")
 
 
 def settings_url(project_id: str) -> str:
@@ -633,10 +635,9 @@ def backlog_page(settings: EngineSettings, view: BoardView, project_id: str, arg
             card = whole.card(key)
         if card is not None:
             drawer = drawer_html(view, b, card, project_id, args.get("expand") == "1", form)
-    crumbs = (f'<p class="crumbs">{link("/projects", "Projects")} › {e(project_label(project_id))}</p>')
     return layout(f"{project_label(project_id)} backlog", "/backlog", settings, None,
                   done_notice(args, project_id) + finding(b, project_id) + dispatch + problems + head
-                  + f'<div class="bview view-{e(b.filters.view)}">{body}</div>' + drawer, crumbs)
+                  + f'<div class="bview view-{e(b.filters.view)}">{body}</div>' + drawer, project=project_id, tab="backlog")
 
 
 @dataclass(frozen=True)
@@ -754,11 +755,10 @@ def backlog_index(settings: EngineSettings, projects: list[ProjectBacklog]) -> s
 def no_tracker_page(settings: EngineSettings, project_id: str) -> str:
     """A project that keeps no tasks in a tracker yet: what that means and where to choose one (never an error)."""
     name = project_label(project_id)
-    crumbs = f'<p class="crumbs">{link("/backlog", "Backlog")} › {e(name)}</p>'
     body = lede(f"{e(name)} keeps no tasks in a tracker yet, so it has no backlog to show.") + empty(
         "Its Tasks settings choose a tracker; the choice opens as a PR.", link(settings_url(project_id),
                                                                                "Open its Tasks settings"))
-    return layout(f"{name} backlog", "/backlog", settings, None, body, crumbs)
+    return layout(f"{name} backlog", "/backlog", settings, None, body, project=project_id, tab="backlog")
 
 
 # ---- the new task form (an action's confirm page is act_pages.py's) ---------------------------------------------
@@ -803,9 +803,7 @@ def new_task_page(settings: EngineSettings, p: Plan, form: str, words: Plan | No
               f'</div></form>')
     body = fields if words is None else (lede("Say what you want in your own words.") + words_form(words, form, back)
                                          + '<h2>Or fill the fields yourself</h2>' + fields)
-    crumbs = (f'<p class="crumbs">{link("/projects", "Projects")} › {link(back, project_label(p.project) + " backlog")}'
-              "</p>")
-    return layout("New task", "/backlog", settings, None, body, crumbs)
+    return layout("New task", "/backlog", settings, None, body, project=p.project, back=tab_back(p.project, "backlog"))
 
 
 # ---- the Tasks settings page -----------------------------------------------------------------------------------
@@ -1006,10 +1004,9 @@ def settings_page(settings: EngineSettings, v: SettingsView, view: BoardView | N
         acts = details("What each action runs", table(
             [Col("Action", phone=False), Col("Does"), Col("Runs"), Col("Per kind")], arows),
             fact=plural(len(arows), "action"))
-    crumbs = (f'<p class="crumbs">{link("/backlog", "Backlog")} › '
-              + (link(backlog_url(v.project), name) if ts else e(name)) + " › Tasks settings</p>")
     body = done_notice(args, v.project) + lede(finding_text) + status + problems + body_form + acts
-    return layout(f"{name} · Tasks settings", "/backlog", settings, None, body, crumbs)
+    return layout(f"{name} · Tasks settings", "/backlog", settings, None, body, project=v.project,
+                  back=tab_back(v.project, "backlog"))
 
 
 def read_age_of(iso: str) -> str:
@@ -1026,7 +1023,8 @@ def confirm_settings(settings: EngineSettings, project_id: str, before: str, aft
     if not changes and before == after:
         return layout("Nothing to change", "/backlog", settings, None,
                       f'<section class="card confirm"><p>The form matches the project&rsquo;s settings.</p>'
-                      f'{actions(link(settings_url(project_id), "Back to the settings"))}</section>')
+                      f'{actions(link(settings_url(project_id), "Back to the settings"))}</section>',
+                      project=project_id, back=tab_back(project_id, "backlog"))
 
     def lines(text: str) -> str:
         return "<br>".join(e(x) for x in text.splitlines()) or '<span class="note">—</span>'
@@ -1053,7 +1051,7 @@ align-items:start}
 box-shadow:0 1px 2px var(--shadow)}
 .pcard:hover{border-color:var(--ink)}
 .pcard.waits{border-left:3px solid var(--warn)}
-.pcard h2{margin:0;font-family:var(--serif);font-size:var(--size-finding);font-weight:600;line-height:1.25;overflow-wrap:anywhere}
+.pcard h2{margin:0;font-size:var(--size-finding);font-weight:600;line-height:1.25;overflow-wrap:anywhere}
 .pcard h2 a{color:var(--fg);text-decoration:none}
 .pcard h2 a:hover,.pcard h2 a:focus-visible{text-decoration:underline}
 .pcard p{margin:0}
@@ -1067,7 +1065,7 @@ box-shadow:0 1px 2px var(--shadow)}
 border-bottom:1px solid var(--border);padding:6px 0}
 .pfig{display:grid;gap:0;padding-right:6px}
 .pfig+.pfig{padding-left:8px;border-left:1px solid var(--border)}
-.pnum{font-family:var(--serif);font-size:var(--size-finding);line-height:1.2;font-variant-numeric:tabular-nums}
+.pnum{font-size:var(--size-finding);line-height:1.2;font-variant-numeric:tabular-nums}
 .pnum a{color:inherit;text-decoration:none}
 .pnum a:hover,.pnum a:focus-visible{text-decoration:underline}
 .plabel{font-size:var(--size-label);color:var(--muted);line-height:1.25}
@@ -1120,7 +1118,7 @@ details.lane>summary::-webkit-details-marker{display:none}
 details.lane>summary::before{content:"▸";color:var(--muted);width:1em;transition:transform .12s}
 details.lane[open]>summary::before{transform:rotate(90deg)}
 details.lane>summary:hover .lname{color:var(--ink)}
-.lname{font-family:var(--serif);font-size:var(--size-body);font-weight:600}
+.lname{font-size:var(--size-body);font-weight:600}
 .lcount{font-size:var(--size-label);color:var(--muted);font-variant-numeric:tabular-nums;border:1px solid var(--border);
 border-radius:999px;padding:0 7px}
 .lnote{font-size:var(--size-label);color:var(--muted)}
@@ -1146,16 +1144,16 @@ a.tlink:focus-visible{outline:none}
 .tkey{font-family:var(--mono);font-size:var(--size-label);color:var(--muted)}
 .ttitle{font-size:var(--size-body);line-height:1.35;display:-webkit-box;-webkit-line-clamp:3;-webkit-box-orient:vertical;
 overflow:hidden;overflow-wrap:anywhere}
-.prio{font-size:var(--size-label);font-weight:600;border:1px solid var(--border);border-radius:var(--radius-s);padding:0 5px;color:var(--muted)}
+.prio{font-size:var(--size-label);font-weight:600;border:1px solid var(--border);border-radius:var(--radius);padding:0 5px;color:var(--muted)}
 .prio-p0{border-color:var(--fg);color:var(--bg);background:var(--fg)}
 .prio-p1{border-color:var(--fg);color:var(--fg)}
 .tmeta{font-size:var(--size-label);color:var(--muted);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 ul.tmarks{list-style:none;margin:0;padding:0;display:grid;gap:2px;font-size:var(--size-label)}
 ul.tmarks .mark svg{width:14px;height:14px}
-.pr{font-size:var(--size-label);border:1px solid var(--ink);color:var(--ink);border-radius:var(--radius-s);padding:0 5px}
+.pr{font-size:var(--size-label);border:1px solid var(--ink);color:var(--ink);border-radius:var(--radius);padding:0 5px}
 details.runmenu{position:relative;z-index:1;justify-self:start}
 details.runmenu>summary{list-style:none;cursor:pointer;font-size:var(--size-label);font-weight:600;color:var(--ink);
-min-height:24px;display:inline-flex;align-items:center;padding:0 6px;margin-left:-6px;border-radius:var(--radius-s)}
+min-height:24px;display:inline-flex;align-items:center;padding:0 6px;margin-left:-6px;border-radius:var(--radius)}
 details.runmenu>summary::-webkit-details-marker{display:none}
 details.runmenu>summary:hover,details.runmenu[open]>summary{background:var(--track)}
 details.runmenu>ul{position:absolute;z-index:6;top:26px;left:-6px;min-width:220px;list-style:none;margin:0;padding:6px;
@@ -1185,7 +1183,7 @@ margin:22px 0 6px}
 .body-text p{margin:0 0 10px}
 .body-text ul{margin:0 0 10px;padding-left:20px}.body-text li{margin:0 0 4px}
 .body-text h4{font-size:var(--size-body);margin:14px 0 6px}
-.body-text code{font-family:var(--mono);font-size:var(--size-note);background:var(--track);padding:0 3px;border-radius:var(--radius-s)}
+.body-text code{font-family:var(--mono);font-size:var(--size-note);background:var(--track);padding:0 3px;border-radius:var(--radius)}
 .act-inputs{margin:14px 0 4px}
 .tstatus{gap:6px 16px;margin:0 0 14px}
 fieldset.choices{border:0;padding:0;margin:0 0 14px;display:grid;grid-template-columns:repeat(auto-fill,minmax(220px,1fr));gap:8px}
@@ -1204,7 +1202,7 @@ table.sedit input.pos{width:4.5em;min-width:0;text-align:right;font-variant-nume
 table.sedit input.mono{min-width:230px}
 table.sedit select[name$=".place"]{max-width:190px}
 .settings-form .setting input.mono{max-width:560px}
-input.mono{font-family:var(--mono)!important;font-size:var(--size-note)!important}
+input.mono{font-family:var(--mono);font-size:var(--size-note)}
 label.rm{display:inline-flex;gap:5px;align-items:center;font-size:var(--size-note);color:var(--muted);white-space:nowrap}
 form.new-task{margin-top:10px}
 @media (max-width:700px){

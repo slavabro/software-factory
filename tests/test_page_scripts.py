@@ -34,6 +34,8 @@ const MATCH = {
   "[data-row]": has("data-row"), "[data-why]": has("data-why"), "[data-list]": has("data-list"),
   "[data-group]": has("data-group"), "[data-nomatch]": has("data-nomatch"), "[data-found]": has("data-found"),
   "[data-live]": has("data-live"), "[data-close]": has("data-close"), "summary": (el) => el.tag === "summary",
+  ".row-panel": (el) => cls(el, "row-panel"), ".toolbar": (el) => cls(el, "toolbar"),
+  ":popover-open": (el) => el.popped, "input[data-keep]": (el) => el.tag === "input" && "data-keep" in el.attrs,
   "input:checked": (el) => el.tag === "input" && el.checked,
   "input[data-band]": (el) => el.tag === "input" && "data-band" in el.attrs,
   "input.filter[data-filter]": (el) => el.tag === "input" && cls(el, "filter") && "data-filter" in el.attrs,
@@ -45,6 +47,7 @@ const MATCH = {
 };
 const matcher = (s) => {
   if (MATCH[s]) return MATCH[s];
+  if (s.includes(", ")) { const any = s.split(", ").map(matcher); return (el) => any.some((test) => test(el)); }
   const facet = /^\[data-facet=([\w-]+)\] li$/.exec(s);
   if (facet) return (el) => el.tag === "li" && inside(el, (p) => p.attrs["data-facet"] === facet[1]);
   const link = /^a\[href="(#[\w-]+)"\]$/.exec(s);
@@ -53,7 +56,8 @@ const matcher = (s) => {
 };
 class Element {
   constructor(node, parent) {
-    this.tag = node.tag; this.attrs = {...node.attrs}; this.parentElement = parent; this.value = "";
+    this.tag = node.tag; this.attrs = {...node.attrs}; this.parentElement = parent;
+    this.value = this.attrs.value || "";
     this.checked = "checked" in this.attrs; this.clicked = 0;
     this.nodes = (node.nodes || []).map((n) => (typeof n === "string" ? n : make(n, this)));
     const el = this;
@@ -72,6 +76,8 @@ class Element {
   set innerHTML(nodes) { this.nodes = nodes.map((n) => (typeof n === "string" ? n : make(n, this))); }
   hasAttribute(k) { return k in this.attrs; }
   toggleAttribute(k, on) { if (on) this.attrs[k] = ""; else delete this.attrs[k]; }
+  get form() { for (let p = this.parentElement; p; p = p.parentElement) if (p.tag === "form") return p; return null; }
+  closest(s) { for (let p = this; p; p = p.parentElement) if (matcher(s)(p)) return p; return null; }
   matches(s) { return matcher(s)(this); }
   all() { return this.nodes.flatMap((n) => (typeof n === "string" ? [] : [n, ...n.all()])); }
   querySelectorAll(s) { return this.all().filter(matcher(s)); }
@@ -145,14 +151,16 @@ def run(html: str, script: str, scenario: str, **given: Any) -> dict[str, Any]:
 ITEMS = [("Upgrade", "ops", "web-app"), ("Deliver", "build", "api"), ("Review", "build", "web-app")]
 SPEC = Spec("/flows", name=lambda x: x[0],
             facets=(Facet("team", "Team", [Choice("ops", "Operations"), Choice("build", "Building")], lambda x: (x[1],)),),
-            groupings=(Grouping("team", "Team", lambda x: Band(0, x[1], x[1])), ONE_LIST), sorts=(Sort("name", "Name"),))
+            groupings=(Grouping("team", "Team", lambda x: Band(0, x[1], x[1])), ONE_LIST), sorts=(Sort("name", "Name"),),
+            words=lambda x: (x[2],))
 
 
-def page(view: str, group: str = "team") -> str:
+def page(view: str, group: str = "team", **args: str) -> str:
     """A toolbar and its list, each item found by its project too, which it does not show."""
-    state = State.read(SPEC, {"group": group})
+    state = State.read(SPEC, {"group": group, **args})
     bands = state.arranged(ITEMS)
-    made = (ui.list_table(state, bands, [ui.ListCol("Flow", lambda x: f'<a href="/f">{x[0]}</a>')], "flow", lambda x: [x[2]])
+    made = (ui.list_table(state, bands, [ui.ListCol("Flow", lambda x: f'<a href="/f">{x[0]}</a>')], "flow",
+                          actions=lambda x: ['<a href="/s">Stop it</a>'])
             if view == "table" else
             ui.list_cards(state, bands, lambda xs: ui.flow_cards([ui.FlowCard("/f", x[0], x[0].lower(), ["agent"], [], [x[2]])
                                                                   for x in xs]), "flow"))
@@ -210,6 +218,18 @@ class ListScriptTest(unittest.TestCase):
             self.assertTrue(selector.strip().startswith("[data-list]:not([data-searching]) "), selector)
         self.assertIn("tbody:has(>.band", hiding[0])  # rows and cards alike
         self.assertIn(".band-cards:has(>.band", hiding[0])
+
+    def test_a_page_of_a_longer_list_says_so_and_one_opened_by_a_search_says_why(self):
+        """Test 9."""
+        got = run(page("table", q="web-app"), ui.JS, r"""
+  const rows = document.querySelectorAll("[data-row]"), said = () => document.querySelector("[data-found]").textContent;
+  out.loaded = [rows.map((r) => r.querySelector("[data-why]").textContent), said()];
+  const box = document.querySelectorAll("input.filter[data-filter]")[0];
+  box.value = "stop"; fire("input", {target: box});
+  out.action = rows.filter((r) => !r.hidden).length;
+""")
+        self.assertEqual(got["loaded"], [["matches web-app"] * 2, "2 match the search on this page. Enter searches all"])
+        self.assertEqual(got["action"], 0)  # what a row's menu says is not what the row is
 
     def test_esc_and_a_click_outside_close_a_menu(self):
         """Test 24a."""
@@ -293,6 +313,36 @@ class LiveScriptTest(unittest.TestCase):
         self.assertEqual({k: got["fold"][k] for k in kept}, kept)
         self.assertEqual((got["same"]["asked"], got["same"]["wait"], got["same"]["updates"]), ("t3", 60_000, 3))
         self.assertEqual([got[k]["wait"] for k in ("offline", "failed", "back")], [120_000, 240_000, 60_000])
+
+    def test_a_refresh_keeps_folds_and_ticks_by_their_row_and_waits_for_an_open_menu(self):
+        """Test 14."""
+        def desk(age: str, names: tuple[str, ...]) -> str:
+            items = [(n, "ops", "web-app") for n in names]
+            state = State.read(SPEC, {"group": "none"})
+            listed = ui.list_table(state, state.arranged(items), [ui.ListCol("Flow", lambda x: f"{x[0]} {age}")], "flow",
+                                   select=lambda x: x[0], bulk=ui.Bulk("/confirm", {}, (("Stop", "stop", "danger"),)),
+                                   actions=lambda x: ['<a href="/s">Stop</a>'])
+            steps = ui.table([ui.Col("Step")], [ui.Fold([f"Step {n} {age}"], "x", n) for n in names])
+            return ui.live("list", 5, listed) + ui.live("steps", 5, steps)
+
+        got = run(desk("old", ("A", "B", "C")), STUBS + live_script(), r"""
+  const tick = async (answer) => { answers.push(answer); await timers.at(-1).f(); };
+  const page = (tree, tag) => ({status: 200, tag, tree});
+  const kept = () => Object.fromEntries(document.querySelectorAll("input[data-keep]").map((b) => [b.dataset.keep, b.checked]));
+  const set = (key) => { document.querySelectorAll("input[data-keep]").find((b) => b.dataset.keep === key).checked = true; };
+  const text = () => document.getElementById("live-list").querySelector("[data-row]").textContent;
+  set("pick:A"); set("pick:B"); set("fold:C");
+  const menu = document.querySelector(".row-panel");
+  menu.popped = true;
+  await tick(page(given.next, "t1"));
+  out.menu = [text().includes("old"), document.getElementById("live-steps").textContent.includes("new"), kept()];
+  menu.popped = false;
+  await tick(page(given.next, "t2")); out.asked = asked.at(-1); out.read = [text().includes("new"), kept()];
+""", next=Tree(desk("new", ("D", "B", "C"))).root)
+        folds = {"fold:B": False, "fold:C": True, "fold:D": False}
+        self.assertEqual(got["menu"], [True, True, {"pick:A": True, "pick:B": True, "pick:C": False, **folds}])
+        self.assertEqual(got["asked"], "")  # that page was not taken as read
+        self.assertEqual(got["read"], [True, {"pick:B": True, "pick:C": False, "pick:D": False, **folds}])
 
 
 if __name__ == "__main__":

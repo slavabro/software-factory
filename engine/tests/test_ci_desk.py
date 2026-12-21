@@ -173,7 +173,7 @@ class CiServedTest(unittest.TestCase, Isolated, Served):
     def test_the_ci_pages_are_served_and_a_stranger_repo_is_not(self):
         status, _, body = self.get("/ci")
         self.assertEqual(status, 200)
-        self.assertIn('aria-current="page">CI', body)
+        self.assertRegex(body, r'<a href="/ci" aria-current="page">(?:(?!</a>).)*<span>CI</span>')
         self.assertEqual(self.get("/ci/project?project=local/demo")[0], 200)
         self.assertEqual(self.get("/ci/project?project=elsewhere")[0], 404)
 
