@@ -16,6 +16,9 @@ commands = [
 setup = ["python3 -m venv .venv && .venv/bin/python -m pip install -q -r engine/requirements.lock -e runtime -e engine mypy==2.4.1 && .venv/bin/python -m factory_runtime.testing.binaries provision"]
 path = [".venv/bin"]
 
+[look]                     # the Desk's design page, with sample data and no engine (engine/desk/preview.py)
+serve = "cd engine && ../.venv/bin/python -m engine.desk.preview --port $PORT"
+
 [agent]                    # what an unattended run may also run: exactly this repo's own checks (its venv, its tests)
 extra_allowed_tools = [
   "Bash(python3 -m unittest *)",
