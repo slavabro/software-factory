@@ -1,6 +1,6 @@
 # #456: Revise at a human step: the author changes just that, or you discuss it with them
 
-**Design:** awaiting review
+**Design:** reviewed
 
 ## Description
 
@@ -18,15 +18,15 @@ Paths: `sf/` = `plugins/factory/sfactory/`, `sdlc/` = `plugins/factory/sdlc/`, `
 | 1 | `sf/agentclients.py` | Create | The agent-client port as data: one `Client` per client (claude, codex, custom) |
 | 2 | `sf/agentsession.py` | Create | Session IDs as files in the state folder, per run and step |
 | 3 | `sf/config.py` | Modify | `[agent] client`, `session_args`, `resume_args` with `{session}`, `interactive_command`, `interactive_isolation_args` |
-| 4 | `sf/runner.py` | Modify | `agent_argv` takes a session; `interactive_argv`; `FLOW_DENIED` adds discuss |
+| 4 | `sf/runner.py` | Modify | `agent_argv` takes a session and `interactive`; `FLOW_DENIED` adds discuss |
 | 5 | `sf/agentresult.py` | Modify | `AgentResult.session`; `codex-json` reader |
 | 6 | `sf/agentsandbox.py` | Modify | An interactive rendering: same box and denies, the person approves prompts |
-| 7 | `sf/hostos.py` | Modify | `TERMINALS`, `open_terminal` |
+| 7 | `sf/hostos.py` | Modify | `TERMINALS`, `open_terminal`, `start_here` |
 | 8 | `sf/terminals.py` | Create | Where a discussion opens: `terminal` or `orca`, one interface |
 | 9 | `sf/sdlc.py` | Modify | `exits` and `resume` on agent steps, inheritance, validation, pass target |
 | 10 | `sf/callflow.py` | Modify | `resume` renamed with the other step references; inheritance applied |
 | 11 | `sf/flow.py` | Modify | Outcomes per step, answer rules, notes, re-entry, kept files of a revision, `SetRevise`, `begin(base=)` |
-| 12 | `sf/brief.py` | Modify | Kept files by work; `approve_note` and `discuss` in a waiting item |
+| 12 | `sf/brief.py` | Modify | Kept files by work; the answer facts in a waiting item; "Revised as you asked" |
 | 13 | `sdlc/catalog.toml` | Modify | `revise` in `human_outcomes` |
 | 14 | `sdlc/flows/feature-delivery.json` | Modify | `revise-design`, `revise-merge` |
 | 15 | `sdlc/flows/design-to-main.json` | Modify | Its merge revise resumes the design |
@@ -36,12 +36,12 @@ Paths: `sf/` = `plugins/factory/sfactory/`, `sdlc/` = `plugins/factory/sdlc/`, `
 | 19 | `sdlc/flows/task-intake.json` | Modify | `revise-draft` |
 | 20 | `sdlc/processes/architecture-doc.json` | Modify | `revise-write` |
 | 21 | `sdlc/processes/release-notes.json` | Modify | `revise-write` |
-| 22 | `eng/models.py` | Modify | New fields on `FlowInput`, `FlowNext`, `StepInput`, `FlowStepInput` |
+| 22 | `eng/models.py` | Modify | New fields on `FlowNext`, `StepInput`, `FlowStepInput`, `FlowStepResult`, each with a default |
 | 23 | `eng/workflows/flow.py` | Modify | Check feedback by session ID; a discussed step skips its first session |
 | 24 | `eng/activities/agent.py` | Modify | Resume by ID, keep the ID early, fall back to fresh |
-| 25 | `eng/activities/flows.py` | Modify | Pass `resume_from`, the discussed base |
+| 25 | `eng/activities/flows.py` | Modify | Pass `resume_from`; begin, check and end a discussed step |
 | 26 | `eng/discuss.py` | Create | The discussion: checks, the session, what changed, the answer |
-| 27 | `eng/ops.py` | Modify | `answer_flow` refuses during a discussion; `SetRevise` from the form |
+| 27 | `eng/ops.py` | Modify | `answer_flow` and `stop_run` refuse during a discussion; `SetRevise` from the form |
 | 28 | `eng/api.py` | Modify | `discuss` action; `Ctx.local` |
 | 29 | `eng/cli.py` | Modify | `factory engine flow discuss RUN` |
 | 30 | `eng/settings.py` | Modify | `discuss_in` |
@@ -60,7 +60,17 @@ Paths: `sf/` = `plugins/factory/sfactory/`, `sdlc/` = `plugins/factory/sdlc/`, `
 | 43 | `engine/tests/test_flow_engine.py` | Modify | Revise end to end, resume, fallback |
 | 44 | `engine/tests/test_discuss.py` | Create | The discussion |
 | 45 | `engine/tests/test_flow_desk.py` | Modify | Buttons and the Revise section |
-| 46 | `tests/test_sfactory.py` | Modify | The argv test: resume by ID |
+| 46 | `tests/test_sfactory.py` | Modify | The argv test: resume by ID; `[agent]` with and without `client` |
+| 47 | `sf/runlog.py` | Modify | `streak` ends at an approval that carried a note |
+| 48 | `tests/test_runlog.py` | Modify | The streak and a note |
+| 49 | `tests/test_terminals.py` | Create | The contract every opener passes |
+| 50 | `engine/tests/test_ops.py` | Modify | An answer refused before any flow starts |
+| 51 | `sf/ui/html.py` | Modify | Answer boxes at the input size |
+| 52 | `tests/test_callflow.py` | Modify | `resume` renamed and inherited in an expansion |
+| 53 | `tests/test_agentsandbox.py` | Modify | The interactive document |
+| 54 | `tests/test_brief.py` | Modify | A revised file where the original was |
+| 55 | `engine/tests/test_activities.py` | Modify | A session kept while its agent runs; when a resume runs again |
+| 56 | `tests/fixtures/agent-sessions/` | Create | What each client prints, trimmed: Claude's as captured, Codex's from its docs |
 
 ## Technical Design
 
@@ -96,17 +106,20 @@ No new block kind, no engine routing change: `_after` already routes `exits.ok` 
 
 | Decision | Choice | Rationale |
 |---|---|---|
-| Approve with a note | `approved` plus a note, not a new outcome | It is an approval: trust (D-7), `requires`, `preapproved` and the production rule keep working |
+| Approve with a note | `approved` plus a note, not a new outcome | It is an approval: `requires`, `preapproved` and the production rule keep working. It is not an approval *as is*, so the trust streak (D-7) ends there, as at a change |
 | Where it is offered | Every human step except `binds: head` | A merge approval is for the work as it is; nothing changes after it |
 | Where Revise is offered | Only a step with `exits.revise` (entry `outcomes`) | No revise path, no Revise and no Discuss |
 | Session identity | `{client, session}` in `<state>/sessions/<run>/<step>.json` | No run log schema change; the sandbox does not let an agent write there |
 | Who names the ID | The factory when the client allows (`--session-id`), else read from the output | Kept before the process starts, so a dead worker loses nothing |
 | Which session a revision resumes | The newest record among the step itself and the step it names, same client | A second revision continues the first one, not the original |
 | Client differences | A table of `Client` data, chosen by `[agent] client` | Flows and engine know only: name/report an ID, resume, open interactively. #370 extends the same table |
+| Codex | Its entry and contract tests ship; `[agent] client = "codex"` is refused until #370 | The task names it as the second client to prove, but its commands cannot carry the deny list yet, and the deny list holds in every mode |
+| Where an answer's rules live | One pure function, asked by the service before it starts the flow and again by `flow.answer` | A refusal inside the `flow_answer` activity ends the run failed |
 | Resume failed | A resumed session that exits non-zero having changed nothing runs once more, fresh | No client's error text is parsed |
 | `--continue` | Removed | It resumes whichever session ran last in the folder |
 | Kept files of a revision | They count as the resumed step's (`work`) | Later steps and the decision's page must read the revised `incident.md`, not the old one |
 | Discuss | The person runs the session; the engine then records and commits it as the revise step | No workflow holds a terminal open; the change of state is still a flow run |
+| What a discussion started from | A record in the state folder, until the revise step has ended | A run held, failed or resumed between the answer and the step still credits and commits the person's changes; a workflow input would lose it |
 | Desk terminal | Not built; a remote viewer is shown the command | A web terminal is a remote shell surface and a new dependency (Open Questions) |
 | `discuss_in` | `engine.toml`, set by hand, default `terminal` | A machine preference; the file's own rule for new keys |
 
@@ -141,6 +154,7 @@ class Client:
     resume_args: tuple[str, ...] = ()  # continues `{session}`; () = this client cannot resume
     interactive_command: tuple[str, ...] = ()  # opens it for a person; () = no Discuss
     interactive_isolation_args: tuple[str, ...] = ()
+    fenced: bool = True  # False: its commands do not carry the deny list yet, so `[agent] client` refuses it
 
 
 CLIENTS: dict[str, Client] = {
@@ -163,9 +177,12 @@ CLIENTS: dict[str, Client] = {
         model_args=("--model", "{model}"),
         dir_args=("--add-dir", "{dir}"),
         resume_args=("resume", "{session}"),
-        interactive_command=("codex", "{args}", "{resume}", "{prompt}"),
+        interactive_command=("codex", "--sandbox", "workspace-write", "{args}", "{resume}", "{prompt}"),
+        fenced=False,  # until #370 gives it its deny list
     ),
-    "custom": Client(),  # a `[agent] command` of the project's own: only what its other keys say
+    # a `[agent] command` of the project's own: the arguments it was always given, and no session until its keys say how
+    "custom": Client(model_args=("--model", "{model}"), dir_args=("--add-dir", "{dir}"),
+                     isolation_args=("--settings", "{settings}", "--permission-mode", "dontAsk")),
 }
 ```
 
@@ -178,6 +195,14 @@ In `config.load`, the `[agent]` block takes its client-shaped defaults from the 
     spec = agentclients.CLIENTS.get(cfg.agent_client)
     if spec is None:
         raise ConfigError(f"{path}: agent.client must be one of {', '.join(agentclients.CLIENTS)}")
+    if not spec.fenced:
+        raise ConfigError(f"{path}: agent.client `{cfg.agent_client}` cannot run a step yet: its commands do not carry "
+                          "the deny list")
+    _client_keys(cfg, agent, spec, path)
+
+
+def _client_keys(cfg: Config, agent: dict[str, Any], spec: agentclients.Client, path: Path) -> None:
+    """The client-shaped `[agent]` keys: the project's own, else the client's."""
 
     def parts(key: str) -> list[str]:
         return [str(a) for a in agent.get(key, getattr(spec, key))]
@@ -193,7 +218,13 @@ In `config.load`, the `[agent]` block takes its client-shaped defaults from the 
                           "folder would resume another step's")
     cfg.agent_isolation = str(agent.get("isolation", spec.isolation))
     cfg.agent_result = str(agent.get("result", spec.result))
+    if cfg.agent_isolation == "sandbox" and not any("{settings}" in a for a in cfg.agent_isolation_args):
+        raise ConfigError(f"{path}: agent.isolation \"sandbox\" needs {{settings}} in agent.isolation_args: without it "
+                          "the agent would run with every command allowed and no sandbox")
 ```
+
+(The rest of the `[agent]` block stays in `load`, as it is.) The contract tests build a `Config` from each entry through
+`_client_keys`, so Codex is proven without being selectable.
 
 `Config` gains `agent_client: str = "claude"`, `agent_session_args`, `agent_interactive_command`,
 `agent_interactive_isolation_args`; every client-shaped field's default comes from `CLIENTS["claude"]`, and
@@ -294,6 +325,7 @@ agent's box lets it write there), never a dependency (a run's record is enough t
 from __future__ import annotations
 
 import json
+import shutil
 import time
 import uuid
 from collections.abc import Sequence
@@ -307,15 +339,20 @@ def folder(run_id: str) -> Path:
     return runlog.db_path().parent / "sessions" / run_id
 
 
-def keep(run_id: str, step: str, client: str, session: str) -> None:
-    """Record the session `step` runs in. An empty ID records nothing."""
+def keep(run_id: str, step: str, client: str, session: str, at: int = 0) -> None:
+    """Record the session `step` runs in, at `at` (now; a test names its own). An empty ID records nothing."""
     if not session:
         return
     path = folder(run_id) / f"{step}.json"
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_suffix(".tmp")
-    tmp.write_text(json.dumps({"client": client, "session": session, "at": time.time_ns()}))
+    tmp.write_text(json.dumps({"client": client, "session": session, "at": at or time.time_ns()}))
     tmp.replace(path)
+
+
+def forget(run_id: str) -> None:
+    """The run is over: its session records go (the client's own transcripts are the client's)."""
+    shutil.rmtree(folder(run_id), ignore_errors=True)
 
 
 def latest(run_id: str, steps: Sequence[str], client: str) -> str:
@@ -354,8 +391,8 @@ def choose(run_id: str, step: str, resume_from: str, own: bool, client: str, can
 
 ### The agent activity
 
-`StepInput` gains `run_id`, `step`, `resume_from: str = ""` and `fallback_prompt: str = ""` (the prompt when a resume
-was wanted and there is no session). `resume` keeps meaning "continue this step's own session".
+`StepInput` gains `run_id: str = ""`, `step: str = ""`, `resume_from: str = ""` and `fallback_prompt: str = ""` (the
+prompt when a resume was wanted and there is no session). `resume` keeps meaning "continue this step's own session".
 
 ```python
 # eng/activities/agent.py  (inside `run_agent_session`, before the argv is built; again with fresh=True on a failed resume)
@@ -367,7 +404,7 @@ was wanted and there is no session). `resume` keeps meaning "continue this step'
 
 Rules inside `run_agent_session`:
 
-- `agentsession.keep(...)` right after the process starts when the ID is known. Else, in the heartbeat loop, read
+- `agentsession.keep(...)` before the process starts when the ID is known. Else, in the heartbeat loop, read
   the new output with `agentresult.read` until `.session` is set, and keep it. After settle, keep
   `result.session or chosen.session`.
 - Resumed, ended on its own (`stop is None`) with `code != 0` and `runner.did_work(...)` false: log it and run once
@@ -381,18 +418,16 @@ In `_drive`, the agent branch changes in two places (the rest is as it is):
 
 ```python
 # eng/workflows/flow.py  (FlowWorkflow._drive)
-        discussed = inp.discussed  # the tree a person's own session started from: that step's work is done
-
-        # ... in the agent branch, `this` carries the base for flow_begin:
-            began = await self._state("flow_begin", this.model_copy(update={"base": discussed}), FlowStepResult)
+            began = await self._state("flow_begin", this, FlowStepResult)
             assert isinstance(began, FlowStepResult)
             if not began.ok:
                 continue
+            this = this.model_copy(update={"discussed": began.discussed})  # flow_check and flow_end read it too
             assert paths is not None
             budget = timedelta(minutes=nxt.budget_minutes)
             agents += 1
             timed_out, problem, prompt, resume = False, "", nxt.prompt, False
-            fallback, done, discussed = "", bool(discussed), ""
+            fallback, done = "", began.discussed  # a person's own session did this step's work
             began_at, turns = workflow.now(), 0
             while True:
                 left = budget - (workflow.now() - began_at)
@@ -422,8 +457,10 @@ In `_drive`, the agent branch changes in two places (the rest is as it is):
 Workflow code changes are safe: `FlowWorkflow` is `PINNED` and every answer starts a new workflow.
 
 `flow_answer` passes `inp.outcome`, `inp.note` as today. `flow_next` sets `FlowNext.resume_from =
-entry.get("resume", "")`. `flow_begin` passes `base=inp.base` to `factory_flow.begin`, and with a base skips the cost
-cap (ending the run would lose uncommitted work).
+entry.get("resume", "")`. `flow_begin` reads the discussion's record (`discuss.pending`): when it is
+`answered` and names this step, it passes its base to `factory_flow.begin`, skips the cost cap (ending the run would lose
+uncommitted work) and returns `discussed=True`. It only reads, so a second try, or a run resumed after a failure, gets the
+same answer. `flow_end` removes the file, once `factory_flow.end` has committed the work.
 
 ### Outcomes, answers, notes
 
@@ -437,6 +474,23 @@ cap (ending the run would lose uncommitted work).
 
 ```python
 # plugins/factory/sfactory/flow.py
+def takes_note(entry: dict[str, Any]) -> bool:
+    """An approval here may carry a note: not one bound to the head, since nothing changes the work after it."""
+    return entry.get("binds") != "head"
+
+
+def answer_refusal(outcomes: Sequence[str], approve_note: bool, outcome: str, person: bool, note: str) -> str:
+    """Why this answer cannot be taken, in words; "" when it can. The one rule: the service asks before it starts the
+    flow, `answer` asks again as it records."""
+    if outcome not in outcomes:
+        return f"an answer is one of {', '.join(outcomes)}"
+    if outcome == "revise" and not (person and note.strip()):
+        return "revise is a person's, with what to change (--note)"
+    if outcome == "approved" and note.strip() and not approve_note:
+        return "this approval takes no note: the work is not changed after it (revise it, or approve with no note)"
+    return ""
+
+
 def answer(project: sdlc.Project, run_id: str, step: str, outcome: str, who: str = "",
            person: bool = False, note: str = "", again: bool = False) -> dict[str, Any]:
     """A human step's answer: one of the step's outcomes, which picks its exit; recorded with who gave it and whether
@@ -448,12 +502,8 @@ def answer(project: sdlc.Project, run_id: str, step: str, outcome: str, who: str
         _keep_words(run_id, last, step, note)
         return {"step": step, "ok": True, "result": outcome}
     entry = _expect(project, run, step, ("human",))
-    if outcome not in entry["outcomes"]:
-        raise FlowError(f"an answer is one of {', '.join(entry['outcomes'])}")
-    if outcome == "revise" and not (person and note.strip()):
-        raise FlowError("revise is a person's, with what to change (--note)")
-    if outcome == "approved" and note.strip() and entry.get("binds") == "head":
-        raise FlowError("this approval takes no note: the work is not changed after it (revise it, or approve as is)")
+    if said := answer_refusal(entry["outcomes"], takes_note(entry), outcome, person, note):
+        raise FlowError(said)
     if run.open_step is None:
         runlog.begin(run_id, step)
     basis = version(run) if entry.get("binds") == "head" else ""
@@ -474,6 +524,11 @@ def approval_notes(project: sdlc.Project, run: runlog.Run) -> list[str]:
             lines.append(f"- {entry['name']}: {notes[row.seq]}")
     return lines
 ```
+
+`ops.answer_flow` calls `answer_refusal(item["outcomes"], item["approve_note"], outcome, person, note)` in place of its
+own outcomes check and raises `OpError`, so a wrong answer from the Desk, the API or the CLI is refused with the run
+still waiting. `runlog.streak` reads each answer's note (`LEFT JOIN outputs`) and ends the count at an approval that has
+one.
 
 `context()` adds, before the re-entry paragraph:
 
@@ -523,7 +578,9 @@ def _open_outputs(run: runlog.Run, row: runlog.StepRow, base: str = "") -> None:
 ```
 
 `begin(..., base: str = "")` passes it to `_begin`, which calls `_open_outputs(run, row, base)` and skips
-`catches_up` when `base` is set.
+`catches_up` when `base` is set. Its "already open" branch calls `_open_outputs(run, open_row, base)` too when the attempt
+has no output record: a worker that died between the step's row and that record must not make `_close_outputs` start from
+a tree that already holds the work.
 
 ### A revision's kept files count as the work they revise
 
@@ -555,6 +612,9 @@ pass the project (`deliverables` callers follow).
 - Problems, each worded for the flow's author: an agent step's `exits` has a key other than `ok`; `resume` is not an
   earlier agent step of the flow with the same block; a `resume` step is not `side: true` or has no `exits.ok`; a
   human `exits.revise` does not name a `resume` step.
+- `side_pruned` also leaves out a side path whose `resume` names a step the flow does not have, with its usual note:
+  a project's flow that extends a shipped one and skips the resumed step keeps checking clean, without Revise there.
+  `_referrers` (the editor's Remove) counts `resume` as leading to the step.
 - Inheritance, applied by `process_problems` before its step checks and by `callflow.expand` on the expanded steps
   (after `_rewrite`, which also renames `resume`):
 
@@ -626,18 +686,30 @@ that kept the first reviewed file that is not the report, else `exits.changes` i
 nearest earlier agent step. *Then continue from* = the last `factory:report` step before the human step, else the
 human step; for `binds: head`, the first `factory:verify` after *Who revises*. Its label in `CHANGE_LABELS`: "Revise".
 
+The section's states: **On** (the two choices, filled in), **Off** (the box unticked, the choices hidden, "A small change
+goes through Ask for changes."), **no author** (no earlier agent step, as in `move-tasks`: "No agent step comes before
+this one, so there is nobody to revise.", nothing to press) and **read only** (no form token: the choices as words). The
+button is the product's "Add to the draft".
+
 ### Discuss
 
 ```python
 # eng/discuss.py
 def held(run_id: str) -> Path:
     """The lock a discussion holds while its session is open."""
-    return agentsession.folder(run_id) / "discuss.lock"
+    return agentsession.folder(run_id) / "discussion" / "lock"  # a folder: a step may be called anything
 
 
 def pending(run_id: str) -> Path:
-    """{"step", "base"}: the tree the first unrecorded discussion started from, kept until its changes are."""
-    return agentsession.folder(run_id) / "discuss.json"
+    """{"step", "attempt", "base", "since", "answered"}: the tree and the time the first unrecorded discussion started
+    from, kept until the revise step that records its changes has ended (`flow_end`). `answered`: the person's answer was
+    given, so `flow_begin` takes the step's work as done."""
+    return agentsession.folder(run_id) / "discussion" / "record.json"
+
+
+def changed(run_id: str, worktree: Path) -> bool:
+    """The pending discussion changed something: the tree, or a file in the revise attempt's output folder (some flows'
+    work is only a kept file, `incident.md`). `runner.did_work` is the rule."""
 
 
 def refusal(settings: EngineSettings, run_id: str) -> str:
@@ -651,9 +723,11 @@ machine; a discussion is already open (`locks.held(..., blocking=False)`).
 `discuss(client, settings, run_id, who)`, run only by the CLI in the person's terminal:
 
 1. `refusal` → `OpError`. Hold `held(run_id)` and `process.WorktreeLock(worktree)`.
-2. `base` = the one in `pending`, else `outputs.snapshot(worktree)`; write `pending`.
-3. Prompt: `/<skill> <subject>`, the revise step's instructions, `flow.context(...)` for attempt
-   `run.attempts(step) + 1`, then "The person is here. Ask what to change, change only that, and leave the rest.
+2. Keep the `pending` there is, else write one: the revise step, its next attempt, `outputs.snapshot(worktree)`, now.
+   Make that attempt's output folder and its inputs (`flow.prepare_inputs`); a problem there refuses the discussion.
+3. Prompt: `/<skill> <subject>`, the revise step's instructions, `flow.context(..., again=False)` for that attempt
+   (`again=False` leaves out the re-entry paragraph and its files: nothing has sent the step back yet, and `begin` has
+   not written them), then "The person is here. Ask what to change, change only that, and leave the rest.
    Do not commit and do not answer the decision; when they are done, tell them to exit." With no session to resume,
    it names the files under review (the brief's `files`) and the resumed step's kept folder.
 4. argv: `agent_invocation(..., interactive=True, session=…, resume=…)` from `agentsession.choose(run, revise step,
@@ -661,14 +735,21 @@ machine; a discussion is already open (`locks.held(..., blocking=False)`).
    `FACTORY_FLOW_RUN=<run>`, so every CLI refuses to answer. The parent ignores `SIGINT` and `SIGHUP` while the child
    runs, so closing the terminal still reaches step 5. A resumed session that exits non-zero with nothing changed
    runs once more, fresh.
-5. A changed protected rule (`rulesguard.violations`) → say which, record nothing, keep `pending`. Tree equal to
-   `base` → delete `pending`, print "Nothing changed: the decision still waits." Else
+5. A changed protected rule (`rulesguard.violations`) → say which, record nothing, keep `pending`. Not `changed(...)`
+   → delete `pending`, print "Nothing changed: the decision still waits." Else
    `ops.answer_flow(..., "revise", note="We discussed it in a session; changes.md has what changed.",
-   discussed=base)`, then delete `pending`.
+   discussed=True)` and print "Recorded: <N> files changed. The run goes on and asks you again."
 
-`ops.answer_flow` gains `discussed: str = ""` (into `FlowInput.discussed`). Without it, it refuses while `held` is
-taken ("a discussion is open on this run: end it first") or while `pending` exists and the tree differs from its
-base ("a discussion left changes that are not recorded: run `factory engine flow discuss RUN` again").
+A file the step `makes` that the discussion did not leave (`build.md` at a merge) must not end the run: with
+`FlowStepInput.discussed` set, `flow_check` passes `discussed=True` to `flow.check`, which then also fails on a missing
+`makes`, with the feedback "Save <files> in <folder>; change nothing else." It goes to the discussion's own session
+like any failed check.
+
+`ops.answer_flow` gains `discussed: bool = False`. With it, once its checks pass and before it starts the flow, it marks
+`pending` `answered`. Without it, it refuses while `held` is taken ("a discussion is open on this run: end it first") or
+while `pending` exists and `changed(...)` ("a discussion left changes that are not recorded: run `factory engine flow
+discuss RUN` again"), and removes a `pending` that changed nothing. `ops.stop_preview` and `ops.stop_run` refuse while `held` is taken, in the same words
+(stopping removes the worktree under the person's session), and `stop_run` calls `agentsession.forget`.
 
 **Opening it.**
 
@@ -678,18 +759,40 @@ def _applescript(text: str) -> str:
     return '"' + text.replace("\\", "\\\\").replace('"', '\\"') + '"'
 
 
-TERMINALS: dict[str, Callable[[str], list[str]]] = {  # a shell line -> the command that runs it in a new terminal
-    "darwin": lambda line: ["osascript", "-e", f'tell application "Terminal" to do script {_applescript(line)}',
-                            "-e", 'tell application "Terminal" to activate'],
-    "linux": lambda line: ["x-terminal-emulator", "-e", "sh", "-c", line],
+def start_here(argv: list[str], settle: float = 2.0) -> tuple[int, str]:
+    """A Runner for a command that lives as long as its window: started in a session of its own and never waited for,
+    past the moment it takes to fail (`settle` seconds)."""
+    try:
+        child = subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                                 start_new_session=True)
+        return child.wait(timeout=settle), ""
+    except subprocess.TimeoutExpired:
+        threading.Thread(target=child.wait, name="reap-terminal", daemon=True).start()
+        return 0, ""
+    except OSError as exc:
+        return 127, str(exc)
+
+
+@dataclass(frozen=True)
+class Terminal:
+    argv: Callable[[str], list[str]]  # a shell line -> the command that runs it in a new window
+    run: Runner  # `run_here` for a command that returns at once, `start_here` for one that is the window
+
+
+TERMINALS: dict[str, Terminal] = {
+    "darwin": Terminal(lambda line: ["osascript", "-e", f'tell application "Terminal" to do script {_applescript(line)}',
+                                     "-e", 'tell application "Terminal" to activate'], run_here),
+    "linux": Terminal(lambda line: ["x-terminal-emulator", "-e", "sh", "-c", line], start_here),
 }
 
 
-def open_terminal(line: str, run: Runner = run_here) -> bool:
+def open_terminal(line: str, run: Runner | None = None) -> bool:
     """Run a shell line in a new terminal window of this machine; False where it has none or it failed."""
-    make = TERMINALS.get(PLATFORM)
-    cmd = make(line) if make else None
-    return bool(cmd) and shutil.which(cmd[0]) is not None and run(cmd)[0] == 0
+    terminal = TERMINALS.get(PLATFORM)
+    if terminal is None:
+        return False
+    cmd = terminal.argv(line)
+    return shutil.which(cmd[0]) is not None and (run or terminal.run)(cmd)[0] == 0
 ```
 
 ```python
@@ -710,20 +813,20 @@ def _line(folder: Path, argv: list[str]) -> str:
     return f"cd {shlex.quote(str(folder))} && {shlex.join(argv)}"
 
 
-def _terminal(folder: Path, argv: list[str], title: str, run: hostos.Runner) -> bool:
+def _terminal(folder: Path, argv: list[str], title: str, run: hostos.Runner | None) -> bool:
     return hostos.open_terminal(_line(folder, argv), run)
 
 
-def _orca(folder: Path, argv: list[str], title: str, run: hostos.Runner) -> bool:
+def _orca(folder: Path, argv: list[str], title: str, run: hostos.Runner | None) -> bool:
     orca = hostos.find_tool("orca")
-    return bool(orca) and run([orca, "terminal", "create", "--worktree", "active", "--title", title,
+    return bool(orca) and (run or hostos.run_here)([orca, "terminal", "create", "--worktree", "active", "--title", title,
                                "--command", _line(folder, argv), "--json"])[0] == 0
 
 
-OPENERS: dict[str, Callable[[Path, list[str], str, hostos.Runner], bool]] = {"terminal": _terminal, "orca": _orca}
+OPENERS: dict[str, Callable[[Path, list[str], str, hostos.Runner | None], bool]] = {"terminal": _terminal, "orca": _orca}
 
 
-def open_in(where: str, folder: Path, argv: list[str], title: str, run: hostos.Runner = hostos.run_here) -> bool:
+def open_in(where: str, folder: Path, argv: list[str], title: str, run: hostos.Runner | None = None) -> bool:
     return OPENERS[where](folder, argv, title, run)
 ```
 
@@ -737,9 +840,20 @@ run_id], title, run)` and logs `discuss-open`; returns `{"opened": bool, "comman
 loopback (not `public_url`); `factory engine do` sets it; API tokens never do. CLI: `fs.add_parser("discuss")` with
 `run`, refusing inside a flow step.
 
-**Desk.** A waiting item carries `approve_note` (`binds != "head"`) and `discuss` (revise path, engine run, client
-with `interactive_command`). Buttons in order: Approve, "Approve with a note…", "Revise…", Discuss, "Ask for
-changes…", "Reject…", each only when it applies (a form's boxes still move Approve to its page).
+**Desk.** A waiting item carries `approve_note` (`takes_note`), `author` (the name of the step a revision resumes, ""
+with no revise path), `goes_on` (the name of the step the revision's `exits.ok` leads to, "" when it is this decision),
+`goes_to` (the name of the step `exits.changes` leads to), `discuss` (revise path, engine run,
+client with `interactive_command`) and `discussion`: `""`, `"open"` (`discuss.held` is taken) or `"unrecorded"`
+(`pending` exists and `discuss.changed`), the last two added by the engine's `extra` in `ops.inbox`.
+
+Buttons in order: Approve, "Approve with a note…", "Revise…", Discuss, "Ask for changes…", "Reject…", each only when
+it applies (a form's boxes still move Approve to its page). A row of the Inbox shows the first ones a person needs in
+passing, Approve and "Revise…" ("Ask for changes…" where there is no Revise), then "More answers", a link that opens the
+decision; the panel and the page show all. Revise and Ask for changes each say, above their box, what they do.
+
+A discussion replaces the answers while it needs the person: `open` shows "In discussion on <machine>: exit the session
+there to go on."; `unrecorded` shows "A discussion left changes that are not recorded yet." with the button "Continue the
+discussion" (the same action) and the command.
 
 ```python
 # eng/desk/inbox_pages.py
@@ -747,37 +861,74 @@ ANSWERS = ("approved", "revise", "changes", "rejected")
 NEEDS_WORDS = {"revise": "Revise…", "changes": "Ask for changes…"}
 
 
+def effect(item: dict[str, Any], outcome: str) -> str:
+    """What an answer that needs words does, in one plain line above its box."""
+    if outcome == "revise":
+        on = f'The run goes on from “{item["goes_on"]}” and asks you again.' if item.get("goes_on") else "Then you are asked again."
+        return f'The agent of “{item["author"]}” changes only this. {on}'
+    back = f'“{item["goes_to"]}”' if item.get("goes_to") else "an earlier step"
+    return f"The work goes back to {back} and through every step after it. Then you are asked again."
+
+
+def _discuss(item: dict[str, Any], form: str, then: str, keep: str, label: str = "Discuss") -> str:
+    fields = {"run": item["run"], "then": then or key_of(item), "keep": keep, "form": form}
+    return (f'<form method="post" action="/act/discuss">{hidden(fields)}'
+            f'<button type="submit" class=secondary>{e(label)}</button></form>')
+
+
 def _choices(item: dict[str, Any], form: str, then: str = "", keep: str = "", at: str = "",
-             css: str = "") -> str:
+             css: str = "", row: str = "") -> str:
     """The answers one decision takes: Approve is one press, or with a note; Revise and a change need their words;
     Discuss opens the author's session; Reject asks again. `css`: how Approve looks; `at`: tells a row's fields from
-    the panel's."""
+    the panel's; `row`: the decision's own address, on a row, which shows the first answers and leads to the rest."""
+    if item.get("discussion"):
+        return _in_discussion(item, form, then, keep)
     outcomes = [o for o in ANSWERS if o in item.get("outcomes", [])]
+    words_for = [o for o in NEEDS_WORDS if o in outcomes]
     out = ""
     if "approved" in outcomes and not item.get("boxes"):
         out += _form(item, form, then, keep, "approved", "", OUTCOME_LABELS["approved"], css)
-        if item.get("approve_note"):
+        if item.get("approve_note") and not row:
             words = note_field(at + "ok-" + item["run"], "A note for later steps")
             out += ui.reveal("Approve with a note…", _form(item, form, then, keep, "approved", words,
                                                            "Approve with this note"))
-    for outcome, opens in NEEDS_WORDS.items():
-        if outcome in outcomes:
-            words = note_field(at + outcome + "-" + item["run"]).replace("<textarea ", "<textarea required ")
-            out += ui.reveal(opens, _form(item, form, then, keep, outcome, words, OUTCOME_LABELS[outcome]))
-        if outcome == "revise" and item.get("discuss"):
-            out += (f'<form method="post" action="/act/discuss">{hidden({"run": item["run"], "form": form})}'
-                    '<button type="submit" class=secondary>Discuss</button></form>')
+    for outcome in words_for[:1] if row else words_for:
+        words = (f'<p class="note">{e(effect(item, outcome))}</p>'
+                 + note_field(at + outcome + "-" + item["run"]).replace("<textarea ", "<textarea required "))
+        out += ui.reveal(NEEDS_WORDS[outcome], _form(item, form, then, keep, outcome, words, OUTCOME_LABELS[outcome]))
+        if outcome == "revise" and item.get("discuss") and not row:
+            out += _discuss(item, form, then, keep)
+    if row:
+        return out + link(row, "More answers")
     if "rejected" in outcomes:
         sure = f'<p>Reject “{e(item["step_name"])}” for this run?</p>'
         out += ui.reveal("Reject…", _form(item, form, then, keep, "rejected", sure, "Yes, reject", " class=danger"))
     return out
 ```
 
-`pages.py`: `note_field(key: str, label: str = "What to change")`; `OUTCOME_LABELS["revise"] = "Revise"`,
-`OUTCOME_WORDS["revise"] = "Revise"`, `STEP_STATES["revise"] = ("degraded", "Revision asked")` and the same entry in
-the run-state map beside `changes`; `"discuss"` in `ACTIONS`; a notice: opened → "Opened on <machine>: talk, then
-exit.", else "Cannot be opened from here. On <machine> run: <code>command</code>". `decide_page` draws Revise and
-Discuss from the same outcomes, with one shared note field. `server.py`: the words check covers `revise`.
+`_in_discussion` draws the two states above. `pages.py`: `note_field(key: str, label: str = "What to change", name:
+str = "note")`; `OUTCOME_LABELS["revise"] = "Revise"`, `OUTCOME_WORDS["revise"] = "Revise"`, `STEP_STATES["revise"] =
+("degraded", "Revision asked")` and the same entry in the run-state map beside `changes`; `"discuss"` in `ACTIONS`.
+
+`server.py`: `discuss` reads `then` and `keep` as `answer` does, and `after` returns to the Inbox with that decision open
+and `done=discuss`. Its notice, `pages.discuss_notice(opened, machine, command)`: "Opened on <machine>: talk to the agent,
+then exit.", else "Cannot be opened from here. On <machine>, run:" followed by the command in a `<code>` of its own that
+selects in one press and wraps on a phone (`notice()` escapes its text, so it is not used for this one).
+
+`decide_page` keeps its one answers form with two note fields of their own names: `approve_note` ("A note for later
+steps (sent with Approve)", only where the item takes one) and `note` ("What to change (sent with Revise or Ask for
+changes)"), with the effect line of each answer under it. Discuss is a form of its own after it, never inside. The
+server sends `approve_note` with an approval and `note` with the other answers. Words in the other field are never
+dropped: the answer is refused ("You wrote what to change: press Revise or Ask for changes, or clear it to approve"; "Your
+words are in the note for later steps: move them to What to change") on the same page, with both fields as typed. The
+words check covers `revise`.
+
+A decision asked again after a revision leads with it: `brief.case` sets `revised` to the summary of the
+`resume` step that ended ok since this step's last answer (the count of files it changed when it left no summary, as a
+discussion may; "" when none ended ok), and `case_html` shows "Revised as you asked: <summary>" above the finding.
+
+`sf/ui/html.py`: `details.answer textarea` and the decision page's text areas use `font-size:var(--size-input)`, so a
+phone does not zoom in when one is focused.
 
 ## Constraints & Verification
 
@@ -785,14 +936,22 @@ Discuss from the same outcomes, with one shared note field. `server.py`: the wor
   readers in `agentresult.py` do.
 - Never parse a client's transcript files. Never store a session ID in the run log, the worktree or `outputs/`.
 - OS commands only in `hostos.py` (`factory os check`). No red-against-green in the new buttons or states.
-- Errors: unknown `[agent] client`, a custom client with no command, `resume_args` without `{session}` →
-  `ConfigError`. A missing or damaged session record → fresh. A terminal that cannot open → show the command. A
+- Errors: unknown `[agent] client`, a client not `fenced`, a custom client with no command, `resume_args`
+  without `{session}`, a sandbox without `{settings}` → `ConfigError`. A missing or damaged session record → fresh. A terminal that cannot open → show the command. A
   refused discussion → its reason, nothing changed.
-- Behaviour that changes for a project with its own `[agent] command` and no `client`: it no longer gets
-  `--continue`; a failed check goes to a fresh session with the full prompt. Say so in `docs/factory-toml.md`.
+- Behaviour that changes for a project, all three said in `docs/factory-toml.md`: with its own `[agent] command` and no
+  `client` it no longer gets `--continue` (a failed check goes to a fresh session with the full prompt); an explicit
+  `resume_args` without `{session}`, the old documented `["--continue"]` among them, is refused with what to write;
+  `isolation = "sandbox"` without `{settings}` in `isolation_args` is refused. Its model, folder and isolation
+  arguments stay as they were.
+- `flow_close` calls `agentsession.forget` when the run did not end failed (a failed one can be resumed).
 - Do not: add a block kind or an outcome for "approve with a note"; let a face write the run log; add a web
   terminal; change `sync`/`recheck`.
-- Verify against the installed clients before relying on them, and fix the `Client` entry to what they print:
+- Verify once, by hand, against the installed client before relying on it (a paid call: never in `factory verify` or CI),
+  fix the `Client` entry to what it prints, and keep the trimmed output as the sample T3 reads. Codex and Orca are not
+  installed here: their lines stay as documented until #370 and until a machine with Orca runs them. A build that may not
+  start the client writes the Claude sample from its documented events, says so in the pull request, and the person runs
+  the two commands before the merge:
   `claude -p --session-id <uuid>` then `claude -p --resume <uuid>`; `codex exec … resume <id> "<prompt>"` and
   `codex resume <id> "<prompt>"` flag order; `orca terminal create --worktree`.
 - Gate: `factory verify`.
@@ -801,22 +960,42 @@ Discuss from the same outcomes, with one shared note field. `server.py`: the wor
 
 No test starts a real agent: the engine tests' stand-in agent command records its argv and prints events. Reuse the
 fixtures of `tests/test_flow.py`, `tests/test_reentry.py`, `engine/tests/test_flow_engine.py` and
-`engine/tests/test_flow_desk.py`.
+`engine/tests/test_flow_desk.py`. The engine fixture's agent is a `[agent] command` of its own: it gains `session_args`
+and `resume_args` that name `{session}`, else no test there could resume.
+
+Tests that hold today's behaviour and are rewritten: `test_a_failing_check_goes_back_to_the_agent_in_the_same_session_and_passes`
+(`engine/tests/test_flow_engine.py`) and `test_a_resumed_prompt_appends_the_clients_resume_args`
+(`tests/test_sfactory.py`), from `--continue` to the ID; `test_every_library_flow_expands_to_its_own_steps`
+(`tests/test_callflow.py`), which compares with `sdlc.resumed_steps(data["steps"])`.
+
+The two looks are not taken by the flow: this repo has no `[look] serve`. A person checks both pages at 390 px and at
+desk width, in both themes, before the merge; T12 holds what a test can.
 
 | # | Test | File | Kind or tier | Description |
 |---|---|---|---|---|
-| T1 | client contract | `tests/test_agentsession.py` | unit | For every entry of `CLIENTS`: resume args name `{session}`; argv with and without resume places args once; `custom` offers nothing |
-| T2 | store | `tests/test_agentsession.py` | unit | Newest among steps wins; another client, a damaged file and no record give "" |
-| T3 | readers | `tests/test_agentresult.py` | unit | `claude-stream` and `codex-json` report the session; every format still never raises |
-| T4 | terminals | `tests/test_hostos.py` | unit | Every OS has a terminal; a quote in the line is escaped; no tool → False |
+| T1 | client contract | `tests/test_agentsession.py` | unit | For every entry of `CLIENTS`: resume args name `{session}` and never `--continue`; argv with and without resume places args once; a `fenced` entry's commands carry `{disallowed_tools}`; `custom` offers no session and no Discuss |
+| T2 | store | `tests/test_agentsession.py` | unit | Newest among steps wins, by the recorded time and not the order written; another client, a damaged file and no record give ""; `forget` removes a run's records |
+| T2b | config | `tests/test_sfactory.py` | unit | A command with no `client` keeps its model, folder and isolation args; codex, `--continue` and a sandbox without `{settings}` are refused in words |
+| T3 | readers | `tests/test_agentresult.py` | unit | From the kept samples, `claude-stream` and `codex-json` report the session; every format still never raises |
+| T4 | terminals | `tests/test_hostos.py` | unit | Every OS has a terminal; a quote in the line is escaped; no tool → False; `start_here` returns while its command still runs, and reports one that fails at once |
+| T4b | openers | `tests/test_terminals.py` | unit | Every entry of `OPENERS`, through a recorded runner: opened, tool missing, command failed; a space or quote in the folder survives |
+| T4c | interactive box | `tests/test_agentsandbox.py` | unit | The interactive document has the unattended one's `sandbox` block and `deny` list, no `defaultMode` and no `denyInsteadOfPrompting`; its argv uses `interactive_isolation_args` and denies both discuss commands |
 | T5 | outcomes and notes | `tests/test_flow.py` | unit | Revise only with a route; it needs a person and words; a head decision refuses an approve note; a note reaches a later step's context |
+| T5b | refused before it starts | `engine/tests/test_ops.py` | integration | Revise without words or by a script's token, and a note with a head-bound approval: `OpError`, no flow started, the run still waiting |
+| T5c | trust | `tests/test_runlog.py` | unit | An approval with a note ends the streak; one without counts |
 | T6 | routing and files | `tests/test_flow.py` | unit | revise → side step → `exits.ok`; a later `from` input reads the revision's file |
+| T6b | a merge revision | `tests/test_flow.py` | unit | The shipped feature delivery from `approve-merge`: `revise-merge`, `verify`, `look`, `complete`, `gate`, then `approve-merge` again; the earlier approval does not count and the new one's `basis` is the new head |
+| T6c | what is shown | `tests/test_brief.py` | unit | After `revise-write` keeps a new `incident.md`, the brief and the deliverables show its text once, under `write`; `revised` is its summary, "" with no revision |
+| T6d | a called flow | `tests/test_callflow.py` | unit | `resume` and `exits.revise` come out prefixed, with the resumed step's settings |
 | T7 | `SetRevise` | `tests/test_flow.py` | unit | On writes route and side step; off removes both; round-trips through `op_to_dict` |
 | T8 | what it is told | `tests/test_reentry.py` | unit | The revise step gets the words, the resumed step's `previous.md` and `changes.md` |
-| T9 | validation | `tests/test_sdlc.py` | unit | Each new problem; inheritance; every shipped flow checks clean and offers Revise as the table says |
-| T10 | revise end to end | `engine/tests/test_flow_engine.py` | integration | The design review does not run again; argv carries `--resume <design's id>`; no record → `--session-id`, the run says so; a failing resume runs fresh once; check feedback resumes by ID |
-| T11 | discuss | `engine/tests/test_discuss.py` | integration | Unchanged → still waiting; changed → revise step ok with no agent session, committed, asked again; the child has `FACTORY_FLOW_RUN`; an answer is refused while open or with unrecorded changes; a remote request only shows the command |
-| T12 | pages | `engine/tests/test_flow_desk.py` | integration | Buttons per step (merge: no note button; no route: no Revise, no Discuss); the Revise section and its defaults |
+| T9 | validation | `tests/test_sdlc.py` | unit | Each new problem; inheritance; a patch that skips the resumed step checks clean and offers no Revise; every shipped flow checks clean and offers Revise as the table says |
+| T10 | revise end to end | `engine/tests/test_flow_engine.py` | integration | The design review does not run again; argv carries `--resume <design's id>`; no record → `--session-id`, the run says so; a failing resume runs fresh once; check feedback resumes by ID; a client that cannot resume gets the full prompt plus the feedback; the design's session ID is in no run log row, worktree file or outputs file; a closed run's records are gone |
+| T10b | the session itself | `engine/tests/test_activities.py` | integration | A named ID is on disk while the agent still runs; a reported one before it ends; a resume that failed after changing a file does not run again |
+| T11 | discuss | `engine/tests/test_discuss.py` | integration | Unchanged → still waiting; a change only to a kept file (incident) is recorded; a missing `build.md` goes back to the session and the run goes on; changed → revise step ok with no agent session, committed, asked again; the child has `FACTORY_FLOW_RUN`; an answer is refused while open or with unrecorded changes; a remote request only shows the command |
+| T11b | discuss, refused or cut short | `engine/tests/test_discuss.py` | integration | One row per `refusal` reason: its words, nothing changed; a changed rule records nothing and keeps `pending`; a second discussion keeps the first one's base; a failed resume runs once more, fresh; `SIGHUP` still records the work; stopping the run is refused while one is open |
+| T11c | a discussion survives a failure | `engine/tests/test_discuss.py` | integration | A failure between `flow_answer` and `flow_begin`, then resume: the changes are committed by the revise step and no first session runs; `flow_begin` tried again after the row was written keeps the base |
+| T12 | pages | `engine/tests/test_flow_desk.py` | integration | Buttons per step (merge: no note button; no route: no Revise, no Discuss); a row's short set; the effect lines; both discussion states in place of the answers; words in the wrong field are refused and kept; the command in the notice; "Revised as you asked"; the Revise section's four states and defaults; the answer boxes use `--size-input` |
 
 ## Looks
 
@@ -827,7 +1006,7 @@ page = "/inbox"
 
 [[look]]
 id = "flow-revise"
-page = "/flows"
+page = "/flow?project=slavabro/software-factory&process=feature-delivery#step-approve"
 ```
 
 ## Capability changes
@@ -837,52 +1016,59 @@ The repo has no specs folder.
 ## Implementation Checklist
 
 1. Add `revise` to `human_outcomes` in `sdlc/catalog.toml`.
-2. Create `sf/agentclients.py`, then `sf/agentsession.py`.
-3. Read the new `[agent]` keys in `sf/config.py`.
-4. Add `session` and the `codex-json` reader to `sf/agentresult.py`.
-5. Add the interactive rendering to `sf/agentsandbox.py`.
-6. Change `agent_argv`, `agent_invocation` and `FLOW_DENIED` in `sf/runner.py`.
-7. Add `exits`, `resume`, inheritance and validation to `sf/sdlc.py`.
-8. Rename `resume` and apply inheritance in `sf/callflow.py`.
-9. Change `sf/flow.py`: outcomes and `answer`, `approval_notes`, `_mine`, `produced`, `begin(base=)`, `SetRevise`.
-10. Change `sf/brief.py`: files by work, `approve_note`, `discuss`.
-11. Add the revise steps to `sdlc/flows/feature-delivery.json`, `design-to-main.json`, `quality-fix.json`, `quick-change.json`, `incident.json`, `task-intake.json`.
-12. Add the revise steps to `sdlc/processes/architecture-doc.json` and `release-notes.json`.
-13. Add the fields to `eng/models.py`.
-14. Resume by ID in `eng/activities/agent.py`.
-15. Pass `resume_from` and `base` in `eng/activities/flows.py`.
-16. Change `eng/workflows/flow.py`.
-17. Add `TERMINALS` to `sf/hostos.py`, then create `sf/terminals.py`.
-18. Add `discuss_in` to `eng/settings.py`.
-19. Create `eng/discuss.py`; add `discussed` and the refusals to `eng/ops.py`, and the Revise form ops there.
-20. Add the `discuss` action and `Ctx.local` to `eng/api.py`, and the command to `eng/cli.py`.
-21. Change `eng/desk/inbox_pages.py`, `eng/desk/pages.py`, `eng/desk/server.py`.
-22. Update `plugins/factory/skills/run/SKILL.md` (offer the step's listed outcomes; a note with approval; revise needs words), `docs/factory-sdlc.md`, `docs/factory-toml.md`.
-23. Write `tests/test_agentsession.py`; extend `tests/test_agentresult.py`, `test_hostos.py`, `test_flow.py`, `test_reentry.py`, `test_sdlc.py`, `test_sfactory.py`.
-24. Extend `engine/tests/test_flow_engine.py`, `test_flow_desk.py`; write `engine/tests/test_discuss.py`.
-25. Run `factory verify` and fix what it reports.
+2. Create `sf/agentclients.py`, then `sf/agentsession.py`, with their contract in `tests/test_agentsession.py`.
+3. Run `claude -p --session-id` and `--resume` once by hand and keep the samples in `tests/fixtures/agent-sessions/`.
+4. Read the new `[agent]` keys in `sf/config.py`.
+5. End the streak at an approval with a note in `sf/runlog.py`.
+6. Add `session` and the `codex-json` reader to `sf/agentresult.py`.
+7. Add the interactive rendering to `sf/agentsandbox.py`.
+8. Change `agent_argv`, `agent_invocation` and `FLOW_DENIED` in `sf/runner.py`.
+9. Add `exits`, `resume`, inheritance and validation to `sf/sdlc.py`.
+10. Rename `resume` and apply inheritance in `sf/callflow.py`.
+11. Change `sf/flow.py`: outcomes and `answer`, `approval_notes`, `_mine`, `produced`, `begin(base=)`, `SetRevise`.
+12. Change `sf/brief.py`: files by work, `approve_note`, `author`, `goes_on`, `goes_to`, `discuss`, `revised`.
+13. Add the revise steps to `sdlc/flows/feature-delivery.json`, `design-to-main.json`, `quality-fix.json`, `quick-change.json`, `incident.json`, `task-intake.json`.
+14. Add the revise steps to `sdlc/processes/architecture-doc.json` and `release-notes.json`.
+15. Add the fields to `eng/models.py`.
+16. Create `eng/discuss.py` with `held`, `pending` and `changed`.
+17. Resume by ID in `eng/activities/agent.py`.
+18. Pass `resume_from`, read and remove the discussion's record, and forget a closed run's sessions in `eng/activities/flows.py`.
+19. Change `eng/workflows/flow.py`.
+20. Add `TERMINALS` to `sf/hostos.py`, then create `sf/terminals.py`, with their contracts in `tests/test_hostos.py` and `tests/test_terminals.py`.
+21. Add `discuss_in` to `eng/settings.py`.
+22. Add `refusal` and the session to `eng/discuss.py`; add `discussed` and the refusals to `eng/ops.py`, and the Revise form ops there.
+23. Add the `discuss` action and `Ctx.local` to `eng/api.py`, and the command to `eng/cli.py`.
+24. Change `eng/desk/inbox_pages.py`, `eng/desk/pages.py`, `eng/desk/server.py`, `sf/ui/html.py`.
+25. Update `plugins/factory/skills/run/SKILL.md` (offer the step's listed outcomes; a note with approval; revise needs words), `docs/factory-sdlc.md`, `docs/factory-toml.md`.
+26. Extend `tests/test_agentresult.py`, `test_flow.py`, `test_reentry.py`, `test_sdlc.py`, `test_sfactory.py`, `test_runlog.py`, `test_callflow.py`, `test_agentsandbox.py`, `test_brief.py`.
+27. Extend `engine/tests/test_flow_engine.py`, `test_flow_desk.py`, `test_ops.py`, `test_activities.py`; write `engine/tests/test_discuss.py`.
+28. Run `factory verify` and fix what it reports.
 
 ## Acceptance Criteria
 
 - [ ] An approval with a note goes on, and each later agent step's context holds the note (T5).
 - [ ] `flow.answer` refuses a note with an approval at a `binds: head` step (T5).
 - [ ] `revise` at `approve` runs `revise-design`, `report`, `approve`; `review` and `look-plan` do not run (T10).
-- [ ] `revise` at `approve-merge` runs checks, looks and the review gate again, and the approval binds the new head (T6, T10).
+- [ ] `revise` at `approve-merge` runs checks, looks and the review gate again, and the approval binds the new head (T6b).
 - [ ] A revision resumes the writing step's session by ID; with none it starts fresh, and the step's note says which (T10).
-- [ ] No session ID is in the run log schema, the worktree or `outputs/` (`sf/agentsession.py`, T2).
-- [ ] No `--continue` remains in `sf/` or `eng/`.
-- [ ] `[agent] client = "codex"` builds resume and interactive argv and reads its thread id, with no client name in flows or engine (T1, T3).
+- [ ] No session ID is in the run log schema, the worktree or `outputs/` (T10).
+- [ ] No `--continue` remains in `sf/` or `eng/` (T1, T2b).
+- [ ] The `codex` entry builds resume and interactive argv and its thread id is read, with no client name in flows or engine; `client = "codex"` is refused until #370 (T1, T2b, T3).
 - [ ] A step without `exits.revise` offers neither Revise nor Discuss (T12).
 - [ ] A discussion that changes nothing leaves the run waiting; one that changes something is committed by the revise step and asked again (T11).
 - [ ] The discussion's agent cannot answer the decision (T11).
+- [ ] A discussion that changed only a kept file is recorded, and one that left a `makes` file out does not end the run (T11).
+- [ ] An answer the rules refuse starts no flow and leaves the run waiting (T5b).
+- [ ] Revise and Ask for changes each say what they do before the person writes (T12, look:inbox-answers).
+- [ ] An open or unrecorded discussion shows on the decision in place of its answers (T12).
 - [ ] The person sets Revise with on/off, who revises and where to continue, and nothing else (T7, T12).
-- [ ] The inbox's answers fit a phone and read in both themes (look:inbox-answers).
-- [ ] The flow page's Revise section fits a phone and reads in both themes (look:flow-revise).
+- [ ] The inbox's answers fit a phone and read in both themes (look:inbox-answers, by a person).
+- [ ] The flow page's Revise section fits a phone and reads in both themes (look:flow-revise, by a person).
 
 ## Open Questions
 
-- [ ] Should this be three tasks, in the issue's build order (approve with a note; Revise; Discuss)? Recommended: yes if you want something usable sooner, since each stands alone (checklist items: note 1, 9 partly, 21 partly; Revise 1–16; Discuss 17–21). Designed whole here because an unattended run does not split.
-- [ ] Is "codex proven by contract tests on its documented output" enough, given codex is not installed here and running whole flows with it needs #370 (skills and prompt form)? Recommended: yes, and check the three command lines on a machine with codex when #370 lands.
+- [ ] Should this be three tasks, in the issue's build order (approve with a note; Revise; Discuss)? Recommended: yes if you want something usable sooner, since each stands alone (checklist items: note 5, 11 and 24 partly; Revise 1–19; Discuss 16 and 20–24). Designed whole here because an unattended run does not split.
+- [ ] Is "codex proven by contract tests on its documented output, and refused in `[agent] client` until #370" enough? It is not installed here, it needs #370 for skills and the prompt form, and its commands cannot carry the deny list yet. Recommended: yes, and check the three command lines on a machine with codex when #370 lands.
 - [ ] A Desk viewed from another machine: show the command only? Recommended: yes for now; a terminal in the Desk or the client's remote sessions is its own task, with its own security design.
 - [ ] Does resuming save time and tokens (sessions end at 135k–305k tokens, often with an expired cache)? Recommended: ship resume and compare the revise steps' spend and duration after about ten revisions, using the step's "resumed / started fresh" note; if it does not pay, a `resume_args = []` turns it off.
 - [ ] Should `sync` also resume the build session? Recommended: no, not asked, and it resolves a conflict from the tree itself.
