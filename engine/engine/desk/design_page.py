@@ -1,0 +1,91 @@
+"""`/design`: every component of the design system with sample data, so a page is built from what is seen here and the
+look step has something to open with no engine (desk/preview.py). No figure here is real."""
+
+from __future__ import annotations
+
+from collections.abc import Mapping
+from typing import Any
+
+from engine.factory import flowgraph, ui, ui_fmt, ui_frame, ui_list as listview
+
+PLAN: list[dict[str, Any]] = [
+    {"id": "build", "kind": "agent", "face": "agent", "name": "Build", "calls": (), "group": ""},
+    {"id": "verify", "kind": "script", "face": "script", "name": "Verify", "calls": (), "group": "",
+     "on_fail": {"back_to": "build"}},
+    {"id": "approve", "kind": "human", "face": "gate", "name": "Approve", "calls": (), "group": ""}]
+Row = tuple[str, str, str, str, "float | None"]
+ROWS: tuple[Row, ...] = (
+    ("Add a health check", "running", "Running", "feature-delivery", 312.0),
+    ("Fix the flaky login test", "failed", "Failed", "quick-change", 95.0),
+    ("Upgrade every dependency of the shop, the site and the shared library they both use", "done", "Done", "upgrade",
+     1240.0),
+    ("Approve the merge", "waiting", "Waits for you", "feature-delivery", None),
+    ("Nightly cleanup", "paused", "Paused", "doctor", None),
+    *((f"Health check {n}", "done", "Done", "doctor", 40.0 + n) for n in range(1, 26)))  # enough for a second page
+STATES = {k: w for _, k, w, _, _ in ROWS}
+
+
+def spec() -> listview.Spec[Row]:
+    states = [listview.Choice(k, w) for k, w in STATES.items()]
+    return listview.Spec(
+        "/design", name=lambda x: x[0], words=lambda x: (x[3],),
+        facets=(listview.Facet("state", "State", states, lambda x: (x[1],)),),
+        groupings=(listview.ONE_LIST,), sorts=(listview.Sort("name", "Name"),), per=25,
+        quick=(listview.Quick("all", "All"), listview.Quick("failed", "Failures", {"state": "failed"}),
+               listview.Quick("running", "Running", {"state": "running"})))
+
+
+def head(title: str, **more: Any) -> str:
+    return str(ui_frame.page_head(
+        title, count=len(ROWS), refresh="/design", read='<span>read 2 s ago</span>', **more,
+        primary=ui.button_link("Start a run", "/design"), more=(ui.button_link("Export", "/design", "quiet"),)))
+
+
+def body(args: Mapping[str, str]) -> str:
+    state = listview.State.read(spec(), args)
+    page = state.paged(ROWS)
+    cols = [ui.ListCol("Run", lambda x: f'<a href="/design">{ui.e(x[0])}</a>', sort="name"),
+            ui.ListCol("State", lambda x: ui.pill(x[1], x[2])),
+            ui.ListCol("Flow", lambda x: ui.e(x[3])),
+            ui.ListCol("Took", lambda x: ui.e(str(ui_fmt.duration(x[4]))), num=True)]
+    listed = ui.toolbar(state, ROWS, "run", "Search runs or flows") + ui.list_table(
+        state, page.bands, cols, "run", page, actions=lambda x: ['<a href="/design">Open</a>'],
+        select=lambda x: x[0], bulk=ui.Bulk("/design", {}, (("✕ Stop", "stop", "danger"),)))
+    detail = (ui.tabs("Run", [ui.Tab("Steps", "/design", 3, True), ui.Tab("Outputs", "/design", 2)])
+              + ui.facts([("Flow", "feature-delivery"), ("Started", "18:02"), ("Model", "<code>sonnet</code>")],
+                         grid=True)
+              + ui.table([ui.Col("Step", phone=False), ui.Col("Result"), ui.Col("Took", num=True)],
+                         [ui.Fold(["Design", ui.pill("done"), "4 min"], "<p>One commit.</p>", "Design", True),
+                          ui.Fold(["Build", ui.pill("running"), "—"], "<p>Still running.</p>", "Build")]))
+    controls = ui.actions(
+        '<button type="button">Primary</button>', '<button type="button" class="secondary">Secondary</button>',
+        '<button type="button" class="quiet">Quiet</button>', '<button type="button" class="danger">✕ Danger</button>',
+        ui.menu("More actions", '<ul><li><a href="/design">Export</a></li></ul>', name="sample"),
+        '<label>Choose <select><option>One</option></select></label>')
+    counts = ui.status_counts([(k, w.lower(), sum(x[1] == k for x in ROWS), f"/design?state={k}", args.get("state") == k)
+                               for k, w in STATES.items()])  # what a list with no quick views has in its head
+    states = " ".join(ui.pill(k) for k in ("running", "done", "failed", "paused", "waiting", "unknown"))
+    return str(ui.lede(f"{ui.mark('failed', '1 sample run failed')} and 1 waits for you.") + listed + ui.section("Pills", f"<p>{states}</p>{counts}")
+            + ui.section("Buttons", controls) + ui.section("A detail page", detail)
+            + ui.card("The part you act from", "<p>One box on a page.</p>") + kept())
+
+
+def kept() -> str:
+    """The components that keep their duty, in the new tokens."""
+    drawn = ui.flowchart(flowgraph.nodes(PLAN, [("", [p["id"] for p in PLAN])], str), lambda n: ui.NodeFace(),
+                         {"failure": "If it fails"})
+    picks = [ui.Pick("acme/shop", "shop", on=True), ui.Pick("acme/site", "site", unset="Needs setup")]
+    waits = [ui.QueueRow("Approve the merge", "#sample", "2 h ago", "Ship it?", ("feature-delivery",))]
+    side = ui.bars([3, 5, 2, 6], "Runs a day", "6 today")
+    shares = ui.shares([("feature-delivery", 8.0, "80%"), ("upgrade", 2.0, "20%")], "Spend by flow")
+    return str(ui.section("Nothing, old and failed", ui.empty("No runs yet.") + ui.as_of(40, "GitHub")
+                       + ui.as_of(7200, "GitHub", stale=True) + ui.as_of(7200, "GitHub", error="timed out"))
+            + ui.section("Figures", ui.strip([("Runs", "16", "this week"), ("Spend", "$42", "of $100")]))
+            + ui.section("Windows", ui.tiles(ui.tile("Runs", "/design", side, "6"), ui.tile("Spend", "/design", shares)))
+            + ui.section("Work moving", ui.rail([ui.Stage("Backlog", "/design", "9"), ui.Stage("Runs", "/design", "2")],
+                                                "Work by stage"))
+            + ui.section("A flow", ui.flow_key() + drawn)
+            + ui.split(ui.section("What waits", ui.queue(waits)),
+                       ui.section("Giving it to projects", ui.picker("Projects", picks, "", {})))
+            + ui.panel("sample", "Waits for you", "Approve the merge", "<p>Opened beside the list.</p>")
+            + ui.mechanics([("Build", "<code>6a21797</code>")]))

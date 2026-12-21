@@ -16,7 +16,7 @@ class StatusTest(unittest.TestCase):
     def test_every_state_has_a_word_a_glyph_and_an_icon(self):
         for s in status.STATUSES.values():
             self.assertTrue(s.word and s.glyph and "<" in s.icon, s.key)
-            self.assertIn(s.tone, (status.NEUTRAL, status.INFO, status.ATTENTION, status.NEGATIVE))
+            self.assertIn(s.tone, status.URGENCY)
 
     def test_states_in_the_same_tone_still_differ_by_shape_or_word(self):
         seen: dict[tuple[str, str], str] = {}
@@ -38,14 +38,22 @@ class StatusTest(unittest.TestCase):
         self.assertIn("&lt;script&gt;", html)
         self.assertNotIn("<script>", html)
 
+    def test_what_went_well_has_a_tone_of_its_own_and_a_pill_is_a_mark(self):
+        """Test 10."""
+        self.assertEqual({s.key for s in status.STATUSES.values() if s.tone == status.DONE}, {"done", "passed"})
+        self.assertIn('class="mark done pill"', status.mark("passed", cls="pill"))
+        self.assertIn('class="mark done"', status.mark("done"))
+        self.assertNotIn("<b>", status.mark("done", cls="<b>"))
+
     def test_an_unknown_state_reads_as_unknown(self):
         self.assertEqual(status.status("exploded").key, "unknown")
         self.assertEqual(status.text("exploded"), "? Unknown")
         self.assertEqual(status.text("paused", "Paused after 3 failures"), "‖ Paused after 3 failures")
 
     def test_the_stylesheet_styles_every_tone_in_light_and_dark(self):
-        for tone in (status.NEUTRAL, status.INFO, status.ATTENTION, status.NEGATIVE):
-            self.assertIn(f".mark.{tone}", status.MARK_CSS)
+        for tone in status.URGENCY:
+            self.assertIn(f".mark.{tone}{{", status.MARK_CSS)
+            self.assertIn(f".mark.pill.{tone}{{", status.MARK_CSS)
         from sfactory.ui import html as ui
 
         self.assertIn(status.MARK_CSS, ui.CSS)  # every page takes the marks with the tokens

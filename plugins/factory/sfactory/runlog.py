@@ -622,12 +622,13 @@ def open_runs() -> list[Run]:
         con.close()
 
 
-def recent(limit: int = 20) -> list[Run]:
-    """The latest runs of every project and process on this machine, newest first."""
+def recent(limit: int = 20, project: str = "") -> list[Run]:
+    """The latest runs of every process on this machine, newest first; of one project when named."""
+    where, args = ("WHERE project = ? ", (project,)) if project else ("", ())
     con = connect()
     try:
         return [_load(con, row) for row in con.execute(
-            f"SELECT {RUN_COLUMNS} FROM runs ORDER BY started DESC LIMIT ?", (limit,)).fetchall()]
+            f"SELECT {RUN_COLUMNS} FROM runs {where}ORDER BY started DESC LIMIT ?", (*args, limit)).fetchall()]
     finally:
         con.close()
 

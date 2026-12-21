@@ -96,7 +96,7 @@ class RenderTest(unittest.TestCase):
                     "since": NOW.isoformat(), "executor": "engine"}
             page = inbox_pages.inbox_page(settings, [item], ops.answered(settings), "tok", open_="qa-2.approve")
         self.assertIn("<title>Inbox · Factory Desk</title>", page)
-        self.assertIn('<a href="/inbox" aria-current="page">Inbox</a>', page)
+        self.assertRegex(page, r'<a href="/inbox" aria-current="page">(?:(?!</a>).)*<span>Inbox</span>')
         self.assertIn("1 decision waits for you", page)
         self.assertIn('action="/act/answer"', page)  # answered with one click
         self.assertIn("/run?project=owner%2Fdemo&amp;process=qa&amp;id=qa-1", page)  # what was answered, and its run
@@ -562,7 +562,7 @@ class SafetyTest(unittest.TestCase, Isolated, Served):
         self.assertEqual(status, 200)
         self.assertIn("demo · qa", confirm)
         self.assertIn("its agent steps wait", confirm)
-        self.assertIn('data-state="paused"><svg', confirm)
+        self.assertIn('data-state="paused"><svg', confirm.split("<main")[1])  # the top bar says it on every page
         install.set_setting("unattended", True)
         self.assertNotIn("its agent steps wait", self.get(headers["location"])[2])
         self.assertEqual(self.get("/confirm?action=flow-run&project=local/demo&process=nobody")[0], 404)
@@ -806,7 +806,7 @@ class DeskServerTest(unittest.IsolatedAsyncioTestCase, Isolated, Served):
                 self.assertIn("gh failed: no network", overview)  # CI and PRs unknown, the page still renders
 
                 projects = await self.page("/projects")
-                self.assertIn('data-state="paused"', projects)  # its flow's schedule
+                self.assertIn('data-state="paused"', projects.split("<main")[1])  # its flow's schedule
                 self.assertIn("/flow?project=local%2Fdemo&amp;process=qa", projects)
 
                 flow = await self.page("/flow?project=local/demo&process=qa")
@@ -832,7 +832,7 @@ class DeskServerTest(unittest.IsolatedAsyncioTestCase, Isolated, Served):
              mock.patch.object(ops, "pollers", side_effect=RuntimeError("pollers unreadable")):
             projects = await self.page("/projects")
             engine = await self.page("/engine")
-        self.assertIn('data-state="paused"', projects)  # the snapshot is still there
+        self.assertIn('data-state="paused"', projects.split("<main")[1])  # the snapshot is still there
         self.assertIn("offline", projects)
         self.assertIn("pollers unreadable", engine)
         self.assertIn("<span>Reachable</span>", engine)
@@ -888,11 +888,15 @@ class DeskServerTest(unittest.IsolatedAsyncioTestCase, Isolated, Served):
         self.assertEqual((await ops.snapshot(self.client, settings_mod.load())).schedules, ())
         self.assertIn("<span>Removed</span>", page)
         self.assertIn("1 of its runs are still open: they finish", page)
+        self.assertIn("<title>All projects · Factory Desk</title>", page)  # not the place of a project that is gone
+        self.assertIn('action="/act/add-repo"', page)
 
         page = await asyncio.to_thread(self.follow, "add-repo", path=entry)
         self.assertIn("<span>Added</span>", page)
         self.assertIn("demo is one of the engine&#x27;s repos", page)
         self.assertIn("paused until each flow has run once by hand", page)
+        self.assertIn("<title>All projects · Factory Desk</title>", page)
+        self.assertIn('action="/act/add-repo"', page)
         s = await self.scheduled()
         self.assertEqual((s.paused, s.note), (True, schedules.NEW_FLOW_NOTE))
         self.assertEqual([(c.who, c.action) for c in ops.read_actions(self.settings) if c.action.endswith("-repo")],
@@ -902,7 +906,7 @@ class DeskServerTest(unittest.IsolatedAsyncioTestCase, Isolated, Served):
         git("remote", "set-url", "origin", "git@git.example.com:team/sub/app.git", cwd=self.repo)
         flow = await self.page(pages.flow_url("git.example.com/team/sub/app", "qa"))
         self.assertIn("app", flow)
-        self.assertIn("/projects#repo-git.example.com~team~sub~app", flow)
+        self.assertIn('<a class="back" href="/flows?project=git.example.com%2Fteam%2Fsub%2Fapp">', flow.split("<main")[1])
 
 
 class DeskRestartTest(unittest.TestCase, Served):
