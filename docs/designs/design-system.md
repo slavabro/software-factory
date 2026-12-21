@@ -154,7 +154,7 @@ or ticked by its own key (`data-keep`).
 A page is three layers, in order: **the decision** (`lede` or the page head), **the meaning** (tables, facts, strips,
 each figure with what it is compared to), **the mechanics** (`mechanics`, folded).
 
-## Lists: filtering
+## A list page
 
 A page declares a `listview.Spec` (path, `Facet`s, `Grouping`s, `Sort`s, views, `Quick` views, the words a row is
 found by). No page writes a control, a band or a list table of its own.
@@ -202,4 +202,5 @@ table by hand, boxes a section, draws a list control, or restates a rule or the 
 stylesheet; it checks that every token reaches both themes, that text and pills read (4.5:1), that step tints stay apart
 without red and green, that a table and a list stack on a phone, that the sidebar folds, that no stylesheet uses a token
 that is gone, and (`engine/tests/test_desk_design.py`) that every component named here has its sample on `/design` and
-that every page lights one sidebar item.
+that no page lights more than one sidebar item, and each but `/design` and "Not found" lights one
+(`engine/tests/test_desk_links.py`).
