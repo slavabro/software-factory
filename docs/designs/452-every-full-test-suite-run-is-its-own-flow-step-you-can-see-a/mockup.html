@@ -25,18 +25,36 @@ h2 { font-size:15px; margin:20px 0 4px; }
   <div class="step"><b>Review gate</b> <span class="tag">agent</span></div>
   <div class="step new"><b>The project's gate on what the review gate changed</b> <span class="tag">script · NEW</span><br>
     <span class="muted">Only when <code>Review gate</code> changed files since this check last passed; else it is skipped.</span></div>
-  <h2>A run</h2>
+  <h2>A feature delivery run</h2>
   <div class="step"><b>Review gate</b> · ✓ Passed · 9 min</div>
-  <div class="step new"><b>Gate on the gate's changes</b> · – Skipped<br><span class="muted">Skipped: `gate` changed no file</span></div>
+  <div class="step new"><b>The project's gate on what the review gate changed</b> · – Skipped<br>
+    <span class="muted">Skipped: Review gate changed no files since this check last passed</span></div>
   <h2>Draft: remove the merged-tree check</h2>
-  <div class="step new"><b>Remove: The project's gate on the merged tree</b><br>
-    <span class="muted">sync also no longer runs, so what was routed there stops the run</span></div>
+  <div class="step new"><b>The project's gate on the merged tree</b><br>
+    <span class="muted">removed; Merge main and resolve the conflict no longer runs either, so "conflict" from Wait for the merge gate: CI green on the exact head counts as an ordinary failure</span></div>
+  <h2>Draft: remove the review gate (refused)</h2>
+  <div class="step new"><b>! Refused</b><br>
+    <span class="muted">The project's gate on what the review gate changed only checks what Review gate changed: remove it first</span></div>
   <h2>Flow page: Upgrade</h2>
-  <div class="step">1 · Upgrade agent <span class="tag">agent</span></div>
-  <div class="step new">2 · The project's gate on each branch <span class="tag">script · NEW</span><br>
-    <span class="muted">factory/upgrade-20261221-0600-pip: passes (598 s); factory/upgrade-20261221-0600-npm: passes (41 s)</span></div>
+  <div class="step">1 · Upgrade <span class="tag">agent</span></div>
+  <div class="step new">2 · The project's gate on each branch <span class="tag">script · NEW</span></div>
   <div class="step new">3 · No deprecations from our code <span class="tag">script · NEW</span></div>
   <div class="step new">4 · Open a PR per branch <span class="tag">script · NEW</span></div>
+  <h2>An upgrade run: one branch fails, then it is fixed</h2>
+  <div class="step"><b>Upgrade</b> · ✓ Passed · 41 min</div>
+  <div class="step new"><b>The project's gate on each branch</b> · ✕ Failed · 11 min<br>
+    <span class="muted">Failed: factory/upgrade-20261221-0600-npm, under 1 min: `npm test` failed<br>
+    Passed: factory/upgrade-20261221-0600-pip, 10 min</span></div>
+  <div class="step"><b>Upgrade</b> · ✓ Passed · 6 min</div>
+  <div class="step new"><b>The project's gate on each branch</b> · ✓ Passed · 11 min<br>
+    <span class="muted">Passed: factory/upgrade-20261221-0600-pip, 10 min<br>
+    Passed: factory/upgrade-20261221-0600-npm, 1 min</span></div>
+  <div class="step new"><b>No deprecations from our code</b> · ✓ Passed<br>
+    <span class="muted">Not checked: this project sets no deprecation check ([upgrade] deprecation_check)</span></div>
+  <div class="step new"><b>Open a PR per branch</b> · ✓ Passed<br>
+    <span class="muted">2 upgrade PRs</span></div>
+  <h2>A chat that drives a run, refused</h2>
+  <div class="step new"><span class="muted">factory guard: blocked `pytest` — the full test suite is a step of the flow, never an agent's: run only the tests you name (for example `python3 -m unittest tests.test_name`, `pytest tests/test_name.py`). This chat has an agent step of flow run feature-delivery-20261221-070008-d70a open: end the step, or end the run with `factory sdlc run stop feature-delivery-20261221-070008-d70a`, and this chat runs what it likes again</span></div>
 </template>
 <script>
 for (const [cls, label] of [["frame", "Desk width"], ["frame phone", "390 px"]]) {
