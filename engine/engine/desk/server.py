@@ -61,7 +61,7 @@ from engine.factory import targets as factory_targets
 from engine.readings import Readings
 from engine.factory import agent as factory_agent
 from engine.factory import flow as factory_flow
-from engine.factory import install, outputs, runlog
+from engine.factory import install, keptpage, outputs, runlog, ui
 from engine.models import FlowRef, FlowResult
 from engine.settings import EngineSettings
 
@@ -73,11 +73,9 @@ ACTION_TIMEOUT = 300.0  # seconds a change may take (adding a repo fetches it an
 BODY_LIMIT = 512 * 1024  # bytes a form may have (a task's description, url-encoded, with what it was)
 REQUEST_TIMEOUT = 30  # seconds a client may take to send its request
 TEXT_LIMIT = 512 * 1024  # a log or notebook shows its last this many bytes
-KEPT_LIMIT = 8 * 1024 * 1024  # a kept file shows at most this many bytes
+KEPT_LIMIT = keptpage.LIMIT  # a kept file shows at most this many bytes
 # Kept files served as they are (in a sandbox); every other kept file shows as text.
-KEPT_TYPES = {".html": "text/html; charset=utf-8", ".htm": "text/html; charset=utf-8", ".png": "image/png",
-              ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".gif": "image/gif", ".webp": "image/webp",
-              ".svg": "image/svg+xml", ".pdf": "application/pdf"}
+KEPT_TYPES = {**dict.fromkeys(keptpage.PAGES, "text/html; charset=utf-8"), **keptpage.PICTURES, ".pdf": "application/pdf"}
 COOKIE_MAX_AGE = 30 * 24 * 3600
 MARKER = "X-Factory-Desk"
 HEADERS = {
@@ -493,15 +491,21 @@ class Desk:
 
     def framed(self, settings: EngineSettings) -> pages.DeskSettings:
         """The settings with what every page's sidebar and top bar show. A change expires the reading (it is local), so
-        an answered decision leaves the count at once; a read that fails shows no projects and says so."""
+        an answered decision leaves the count at once. A read that fails keeps the projects last read, so they can still
+        be opened, and says the count is not read instead of showing the old one."""
         read = self.readings.get("frame", settings.repos, partial(ops.frame_state, settings))
         # never waits: a page that reads the engine itself passes `live`, the others show what was last read
         health = self.readings.ask("frame.health", "engine", lambda: pages.health(self.live(settings))[:2])
         shell = read.value or ops.FrameState(read=False)
+        if read.error:
+            shell = replace(shell, waiting=(), read=False)
         return pages.framed(settings, replace(shell, health=health.value or ("unknown", "Engine not read yet")))
 
     def page(self, path: str, args: dict[str, str], settings: pages.DeskSettings, form: str) -> Response:
         done = args.get("done", "")
+        tab = next((key for key, _, at in pages.PROJECT_TABS if at == path), "")
+        if args.get("project") in settings.shell.broken and tab in ("backlog", "ci", "production"):  # read from its setup
+            return Response(200, pages.unreadable_page(settings, args["project"], tab))
         if path == "/desk.js":
             return Response(200, assets.SCRIPT, "text/javascript; charset=utf-8")
         if path == "/desk.css":
@@ -1213,7 +1217,7 @@ class Desk:
         if run is None or path is None:
             return Response(404, pages.message_page(settings, "Not found", "No such kept file."))
         back = pages.run_url_of(run.project, run.process, run.id)
-        return self.shown_file(settings, run, args.get("name", ""), path.read_bytes(), back)
+        return self.shown_file(settings, run, args.get("name", ""), path.read_bytes(), back, kept=path)
 
     def changed(self, args: dict[str, str], settings: EngineSettings) -> Response:
         """A document, page or picture a run wrote in the repo, as it is at the run's head commit, found from the run's
@@ -1226,17 +1230,21 @@ class Desk:
                                if run.open_step else pages.run_url_of(run.project, run.process, run.id))
 
     @staticmethod
-    def shown_file(settings: EngineSettings, run: Any, name: str, whole: bytes, back: str) -> Response:
-        """A file of a run as the Desk shows it: a page or a picture as it is, sandboxed (no script, no form, no
-        network); text as a page of text with a way back."""
+    def shown_file(settings: EngineSettings, run: Any, name: str, whole: bytes, back: str,
+                   kept: Path | None = None) -> Response:
+        """A file of a run as the Desk shows it: a page or a picture sandboxed (no script, no form, no network); text as
+        a page of text with a way back. A page a step kept (`kept`: its file) has the pictures beside it inlined and
+        may open its links."""
+        suffix = Path(name).suffix.lower()
+        kind = KEPT_TYPES.get(suffix)
+        if kind and kept is not None and suffix in keptpage.PAGES:
+            return Response(200, keptpage.shown(kept), kind, dict(keptpage.HEADERS))
         data = whole[:KEPT_LIMIT]
-        kind = KEPT_TYPES.get(Path(name).suffix.lower())
         if kind:
-            return Response(200, data, kind, {"Content-Security-Policy": "sandbox; default-src 'none'; img-src data:; "
-                                                                         "style-src 'unsafe-inline'"})
+            return Response(200, data, kind, dict(keptpage.STRICT))
         note = f"The first {KEPT_LIMIT // 1024} KB." if len(whole) > KEPT_LIMIT else ""
         return Response(200, pages.text_page(settings, f"{run.process} · {name}", back, data.decode(errors="replace"),
-                                             note, markdown=Path(name).suffix.lower() == ".md"))
+                                             note, markdown=suffix == ".md"))
 
     def log(self, run_id: str, settings: EngineSettings) -> Response:
         """An engine flow run's agent log, found from its run in the run log, never from a client path."""

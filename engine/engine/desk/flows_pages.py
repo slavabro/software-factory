@@ -8,7 +8,7 @@ from typing import Any
 from urllib.parse import urlencode
 
 from engine import ops, readings
-from engine.desk.pages import (base_flow_url, cron_words, e, empty, facts, flow_body, flow_url, layout, lede, link,
+from engine.desk.pages import (PROJECT_HOW, base_flow_url, cron_words, e, empty, facts, flow_body, flow_url, layout, lede, link,
                                live_region, mark, part, plural, project_label, project_links, read_note)
 from engine.desk.repos import RepoGitHub
 from engine.factory import flow, flowlib, sdlc, ui, ui_fmt, ui_list
@@ -68,17 +68,31 @@ def sort_value(f: flow.Figures | None, sort: str) -> float | None:
             "avg": f.avg_cost}.get(sort)
 
 
-def flows_list(view: ops.FlowsView, fig: Callable[[flowlib.Entry], flow.Figures | None]) -> ui_list.Spec[flowlib.Entry]:
-    """The Flows list's registry: a new filter is one more `Facet`, a new grouping one more `Grouping`."""
+def composed(entry: flowlib.Entry, by_key: Mapping[tuple[str, str], str]) -> list[str]:
+    """What the flow calls and what calls it, a line each; plain text, the caller escapes."""
+    return [f"{word} {', '.join(names)}" for word, names in
+            (("Calls", [by_key.get(c, c[1]) for c in entry.calls]), ("Called by", entry.called_by)) if names]
+
+
+def flows_list(view: ops.FlowsView, fig: Callable[[flowlib.Entry], flow.Figures | None],
+               failed: bool = False) -> ui_list.Spec[flowlib.Entry]:
+    """The Flows list's registry: a new filter is one more `Facet`, a new grouping one more `Grouping`. `failed`: the
+    figures' read did, which the cards say and a search finds."""
     names = dict(view.departments)
     departments = [ui_list.Choice(d, name) for d, name in view.departments] + [ui_list.Choice("none", NONE)]
     projects = [ui_list.Choice(p, project_label(p)) for p in view.projects] + [ui_list.Choice("none", "No project")]
     by_key = {(x.home, x.id): x.name for x in view.entries}
 
     def words(x: flowlib.Entry) -> list[str]:
-        """What a flow is found by besides its name: its department, projects, and the flows it calls or is called by."""
+        """What a flow is found by besides its name: all its card and its row say, so Enter finds what typing does."""
+        f = fig(x)
+        tokens = [ui_fmt.tokens(f.tokens), ui_fmt.tokens(f.avg_tokens)] if f and f.runs else []
         return [department_words(x, names), *(project_label(u.project) for u in x.uses),
-                *(by_key.get(c, c[1]) for c in x.calls), *x.called_by]
+                *(by_key.get(c, c[1]) for c in x.calls), *x.called_by, *composed(x, by_key), x.id,
+                *dict.fromkeys(PROJECT_HOW[u.how] for u in x.uses if u.how in PROJECT_HOW),
+                *([] if x.uses else ["No project"]), from_words(x), f"Starts {starts_words(x)}",
+                steps_words(x), figures_words(f, ops.FIGURES_DAYS, failed), *tokens,
+                *(["no agent"] if no_agent(x) else [])]
 
     return ui_list.Spec(
         "/flows", name=lambda x: x.name, views=VIEWS, words=words,
@@ -191,7 +205,7 @@ def starts_words(entry: flowlib.Entry) -> str:
 
 def from_words(entry: flowlib.Entry) -> str:
     if entry.home:
-        return e(f"{project_label(entry.home)}’s own")
+        return f"{project_label(entry.home)}’s own"
     return "Library: every project" if entry.everywhere else "Library"
 
 
@@ -231,24 +245,32 @@ def flows_page(settings: EngineSettings, view: ops.FlowsView, github: dict[str, 
     window = ops.FIGURES_DAYS
     read = figures.value if figures is not None else None
     failed = read is None and figures is not None and bool(figures.error)
-    by_flow = read.by_flow if read is not None else {}
+    project = args.get("project", "") if args.get("project") != "none" else ""  # a project's own place, or ""
 
     def fig(x: flowlib.Entry) -> flow.Figures | None:
-        return by_flow.get((x.home, x.id))
+        """The flow's figures: in the project whose place this is, else over every project that has it."""
+        if read is None:
+            return None
+        return read.by_project.get((project, x.home, x.id)) if project else read.by_flow.get((x.home, x.id))
 
-    state = ui_list.State.read(flows_list(view, fig), args)
+    state = ui_list.State.read(flows_list(view, fig, failed), args)
     cards = state.view == "cards"
     names = dict(view.departments)
-    everywhere = sum(x.everywhere for x in view.entries)
-    own = sum(bool(x.home) for x in view.entries)
-    unused = sum(not x.uses for x in view.entries)
-    total = plural(len(view.entries), "flow")
-    finding = ("No flows yet." if not view.entries else f"{total} · {unused} attached to no project" if unused
-               else f"{total}, each attached to a project")
+    here = [x for x in view.entries if not project or any(u.project == project for u in x.uses)]
+    everywhere = sum(x.everywhere for x in here)
+    own = sum(bool(x.home) for x in here)
+    unused = sum(not x.uses for x in here)
+    total = plural(len(here), "flow")
+    if project:
+        finding = f"{total} on {project_label(project)}" if here else f"No flows on {project_label(project)}."
+    else:
+        finding = ("No flows yet." if not here else f"{total} · {unused} attached to no project" if unused
+                   else f"{total}, each attached to a project")
     method = [line.format(days=window) for line in METHOD]
-    method.append(f"By where they come from: {everywhere} in every project, {len(view.entries) - everywhere - own} "
+    method.append(f"By where they come from: {everywhere} in every project, {len(here) - everywhere - own} "
                   f"more in the library, {own} a project’s own.")
-    fresh = read_note(figures, f"Spend at list rates over {window} days")
+    fresh = read_note(figures, "Spend " + (f"on {project_label(project)} " if project else "")
+                      + f"at list rates over {window} days")
     every = readings.every(*([figures] if figures is not None else []))
     body = notices(args, open_changes(view, github))
     body += str(ui.summary(e(finding), "".join(f"<p>{e(line)}</p>" for line in method) if view.entries else "",
@@ -264,12 +286,10 @@ def flows_page(settings: EngineSettings, view: ops.FlowsView, github: dict[str, 
         return [department_words(x, names)] if state.group == "department" else []
 
     def card(x: flowlib.Entry) -> ui.FlowCard:
-        composed = [f'{word} {e(", ".join(names_))}' for word, names_ in
-                    (("Calls", [by_key.get(c, c[1]) for c in x.calls]), ("Called by", x.called_by)) if names_]
         return ui.FlowCard(entry_url(x), x.name, x.id, x.shape,
                            [" · ".join([*([] if state.group == "department" else [e(department_words(x, names))]),
-                                        from_words(x), flow_projects(x, len(view.projects), "card")]),
-                            f"Starts {e(starts_words(x))} · {steps_words(x)}", *composed,
+                                        e(from_words(x)), flow_projects(x, len(view.projects), "card")]),
+                            f"Starts {e(starts_words(x))} · {steps_words(x)}", *map(e, composed(x, by_key)),
                             e(figures_words(fig(x), window, failed))],
                            (*banded(x), *(project_label(u.project) for u in x.uses)))
 
@@ -290,7 +310,8 @@ def flows_page(settings: EngineSettings, view: ops.FlowsView, github: dict[str, 
     if view.entries:
         body += live_region("flows-list", every, live)
     if form and view.projects:
-        options = "".join(f'<option value="{e(p)}">{e(project_label(p))}</option>' for p in view.projects)
+        options = "".join(f'<option value="{e(p)}"{" selected" if p == project else ""}>{e(project_label(p))}</option>'
+                          for p in view.projects)
         body += part("New flow", '<p class="note">Built from one project’s own skills.</p>'
                      f'<form method="get" action="/setup" class="act"><label>Project <select name="project">{options}'
                      '</select></label><button type="submit" class="secondary">New flow…</button></form>')
@@ -375,7 +396,7 @@ def flow_entry_page(settings: EngineSettings, view: ops.FlowsView, entry: flowli
     body += lede(e(f"{entry.description} " if entry.description else "")
                  + e(f"Used by {len(entry.uses)} of {plural(len(view.projects), 'project')}."))
     body += facts([*([("Projects", flow_projects(entry, len(view.projects), "head"))] if entry.uses else []),
-                   ("Department", e(names.get(entry.department, NONE))), ("From", from_words(entry)),
+                   ("Department", e(names.get(entry.department, NONE))), ("From", e(from_words(entry))),
                    ("Starts", e(starts_words(entry))),
                    *([("Based on", e(entry.based_on))] if entry.based_on else [])])
     body += part("The flow", flow_body(settings, flow, None, form, [])  # can_edit blanks the form for the base

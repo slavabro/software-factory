@@ -2,7 +2,9 @@
 
 A row says what is decided, in one sentence, and how long it has waited: nothing to click but the row. The panel leads
 with the finding and the question, then what each answer does and the files under review in full, what is not known and
-what to read; the rest of the brief and the files the run kept are folded. Answering opens the next decision, so a long queue is worked through in one pass."""
+what to read; the rest of the brief and the files the run kept are folded. When a step made a page for the decision (the
+report step's `brief.html`), the panel is the ask in one sentence, the page, one fold with everything else and small
+answers. Answering opens the next decision, so a long queue is worked through in one pass."""
 
 from __future__ import annotations
 
@@ -10,7 +12,7 @@ from typing import Any
 from urllib.parse import quote, urlencode
 from datetime import datetime, timezone
 
-from engine.factory import ui
+from engine.factory import keptpage, ui
 from engine.settings import EngineSettings
 
 from .pages import (INBOX, OUTCOME_LABELS, answered_html, confirm_button, decide_url, details, doc_url, e, has_report, hidden, info, kept_url, layout, lede, link, note_field, project_label,
@@ -125,14 +127,40 @@ def case_html(case: dict[str, Any], shows: str) -> str:
     return body
 
 
+FOLDED = "documents, looks, checks, kept files"  # what "Everything else" holds, read while it is closed
+
+
+def _drawn(files: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """The files under review that are drawn in place: the report's page."""
+    return [f for f in files if f.get("kind") == "page" and not f["missing"]]
+
+
+def _ask(case: dict[str, Any], step_name: str) -> str:
+    """What is asked, in one sentence, above a page: the report's own; else the decision's name ("Approve the design").
+    Never the summary's first line, which says what was done."""
+    return case.get("finding") or step_name
+
+
+def _said(case: dict[str, Any], shows: str) -> str:
+    """What a step wrote for the decision besides the finding (its words, an open question; with no finding, what the
+    decision step says it shows), for the fold: a page takes their place, and nothing a step said is lost."""
+    note = f"<p>{e(shows[:1].upper() + shows[1:])}.</p>" if shows and not case.get("finding") else ""
+    return note + case_html(case | {"headline": ""}, "")
+
+
 def _file_html(run: str, f: dict[str, Any]) -> str:
     """A file the decision's review names, in full: it is what is being decided about, so it is never a link only."""
+    url = "" if f["missing"] else kept_url(run, f["seq"], f["name"])
     if f["missing"]:
         body = '<p class="note">Not kept in this run.</p>'
+    elif _drawn([f]):  # drawn in place; the frame and the file's own policy let it run nothing
+        return (f'<section class="part view"><p class="full-page"><a href="{e(url)}" target="_blank" rel="noopener">'
+                f'Open the page full size</a></p><iframe class="kept-page" sandbox="{e(keptpage.SANDBOX)}" '
+                f'src="{e(url)}" title="Report page: what you are deciding"></iframe></section>')
     elif f["text"] is not None:
         body = _brief_text(f["text"])
     else:
-        body = f'<p>{link(kept_url(run, f["seq"], f["name"]), "Open " + f["name"])}</p>'
+        body = f'<p>{link(url, "Open " + f["name"])}</p>'
     return (f'<section class="part view"><h3>📄 {e(f["name"])} <span class="note">from {e(f["from"])}</span>'
             f'</h3>{body}</section>')
 
@@ -167,21 +195,24 @@ def _trust(item: dict[str, Any], form: str) -> str:
     return out + f" (it offers to stop asking after {after})</p>"
 
 
-def _answers(item: dict[str, Any], form: str, then: str) -> str:
-    """The answers, at the foot of the panel: Approve is one press; a change needs its words; Reject asks again."""
-    page = link(decide_url(item["run"], item["step"]),
-                "Review and approve…" if item.get("boxes") else "Open the whole brief")
+def _answers(item: dict[str, Any], form: str, then: str, drawn: bool = False) -> str:
+    """The answers, at the foot of the panel: Approve is one press; a change needs its words; Reject asks again. Beside
+    a report page (`drawn`) they are the small ones, and the link to the whole brief is in the fold, unless it is where
+    the boxes are ticked."""
+    page = "" if drawn and not item.get("boxes") else link(
+        decide_url(item["run"], item["step"]), "Review and approve…" if item.get("boxes") else "Open the whole brief")
     if item.get("executor") != "engine":
         return f'<p>This run is in a developer’s session: answer it there.</p>{page}'
     if not form:
         return page
-    out = _choices(item, form, then)
-    return f'<div class="answers">{out}</div><p class="note">{page}</p>'
+    note = f'<p class="note">{page}</p>' if page else ""
+    return f'<div class="answers{" q-acts" if drawn else ""}">{_choices(item, form, then)}</div>{note}'
 
 
 def panel(item: dict[str, Any], detail: dict[str, Any], items: list[dict[str, Any]], chosen: dict[str, str],
           titles: dict[tuple[str, str], str], form: str) -> str:
-    """One decision, ready to answer: the finding first, the files and the brief folded after it."""
+    """One decision, ready to answer: the finding first. With a report page: the ask, the page, one fold, the answers.
+    Without one, the case, the files under review and the rest folded."""
     case = item.get("case", {})
     at = next(n for n, i in enumerate(items) if key_of(i) == key_of(item))
     around = [inbox_url(chosen, key_of(items[n])) if 0 <= n < len(items) else "" for n in (at - 1, at + 1)]
@@ -191,25 +222,38 @@ def panel(item: dict[str, Any], detail: dict[str, Any], items: list[dict[str, An
     if item.get("subject"):
         words = f'#{item["subject"]}' if item["subject"].isdigit() else ""
         on = subject_html(item["project"], item.get("target", ""), item["subject"], words) + " · "
+    files = detail.get("files", [])
+    drawn = _drawn(files)
     body = move + f'<p class="note">{on}waiting {e(since_words(item.get("since")))}</p>'
-    body += case_html(case, item.get("shows", ""))
-    body += "".join(_file_html(item["run"], f) for f in detail.get("files", []))
-    read, files = _read(item, detail.get("outputs", {}))
+    if drawn:  # the ask in one sentence; the page says the rest, and nothing explains the answers
+        body += f'<p class="finding">{e(_ask(case, item["step_name"]))}</p>'
+    else:
+        body += case_html(case, item.get("shows", ""))
+    body += "".join(_file_html(item["run"], f) for f in drawn)
+    more = _said(case, item.get("shows", "")) if drawn else ""
+    more += "".join(_file_html(item["run"], f) for f in files if f not in drawn)
+    read, kept = _read(item, detail.get("outputs", {}))
     if read:
-        body += f'<h3>Read</h3><ul class="plain reading-list">{read}</ul>'
+        more += f'<h3>Read</h3><ul class="plain reading-list">{read}</ul>'
     if case.get("unknown"):
-        body += details("Not known yet", '<ul>' + "".join(f"<li>{e(u)}</li>" for u in case["unknown"]) + "</ul>",
+        more += details("Not known yet", '<ul>' + "".join(f"<li>{e(u)}</li>" for u in case["unknown"]) + "</ul>",
                         str(len(case["unknown"])))
     for v in detail.get("views", []):
         if v["applies"] and not v.get("pending") and not v.get("items") and v["text"].strip():
-            body += details(v["name"], str(ui.prose(v["text"])))
-    if files:
-        body += details("Files the steps kept", files, str(len(detail.get("outputs", {}).get("kept", []))))
-    run = run_url_of(item["project"], item["process"], item["run"])
-    body += f'<p class="note">{link(run, "Open the run")}</p>{_trust(item, form)}'
-    body += f'<footer class="panel-foot">{_answers(item, form, then)}</footer>'
+            more += details(v["name"], str(ui.prose(v["text"])))
+    if kept:
+        more += details("Files the steps kept", kept, str(len(detail.get("outputs", {}).get("kept", []))))
+    run = link(run_url_of(item["project"], item["process"], item["run"]), "Open the run")
+    if drawn:  # the links are reference too: the panel shows the ask, the page and the answers
+        more += f'<p>{link(decide_url(item["run"], item["step"]), "Open the whole brief")}</p><p>{run}</p>'
+        body += details("Everything else", more, FOLDED) + _trust(item, form)
+    else:
+        body += more + f'<p class="note">{run}</p>{_trust(item, form)}'
+    foot = _answers(item, form, then, bool(drawn))
+    body += f'<footer class="panel-foot">{foot}</footer>' if foot else ""
     kicker = " · ".join(e(x) for x in (item["step_name"], item["name"], project_label(item["project"])))
-    return str(ui.panel("decision", kicker, title_of(item, titles), f'<div class="case">{body}</div>', close=inbox_url(chosen), opened=True))
+    return str(ui.panel("decision", kicker, title_of(item, titles), f'<div class="case">{body}</div>',
+                        close=inbox_url(chosen), opened=True, cls="has-page" if drawn else ""))
 
 
 def narrowed(items: list[dict[str, Any]], chosen: dict[str, str]) -> list[dict[str, Any]]:
@@ -265,7 +309,14 @@ def decide_page(settings: EngineSettings, b: dict[str, Any], form: str, waiting:
         else:
             body = _brief_text(v["text"])
         parts.append(f'<section class="part view"><h3>{e(v["name"])}</h3>{body}</section>')
-    parts += [_file_html(b["run"], f) for f in b["files"]]
+    drawn, case = _drawn(b["files"]), b.get("case") or {}
+    if drawn:
+        parts.insert(0, _said(case, b["shows"]))
+    parts += [_file_html(b["run"], f) for f in b["files"] if f not in drawn]
+    nothing = f'<p class="note">Nothing to show for: {e(", ".join(skipped))}.</p>' if skipped else ""
+    if drawn:  # the page is what is read; a form, what could not be written and the answers stay in the open
+        folded = "".join(parts) + nothing
+        parts = [details("Everything else", folded, FOLDED)] if folded else []
     boxes = ""
     if b["form"]:
         answers = "".join(f'<h3>{e(s["title"])}</h3>' + (_brief_text(s["answer"]) or '<p class="note">Not answered.</p>')
@@ -287,15 +338,18 @@ def decide_page(settings: EngineSettings, b: dict[str, Any], form: str, waiting:
         act = (f'<form method="post" action="/act/answer" class="decide">'
                f'{hidden({"run": b["run"], "step": b["step"], "form": form})}{tick}'
                + (note_field(b["run"]) if "changes" in b["outcomes"] else "")
-               + f'<div class="actions">{buttons}</div></form>')
+               + f'<div class="actions{" q-acts" if drawn else ""}">{buttons}</div></form>')
     else:
         act = ""
-    case = b.get("case") or {}
     head_line = (e(b["shows"][:1].upper() + b["shows"][1:] + ".") if b["shows"] else e(b["step_name"]))
     if b["written"]:
         parts.insert(0, f'<p class="note">Some parts could not be written: {e(b["written"])}</p>')
-    if skipped:
-        parts.append(f'<p class="note">Nothing to show for: {e(", ".join(skipped))}.</p>')
-    top = case_html(case, b["shows"]) if case.get("headline") else lede(head_line)
-    body = f'<div class="case">{top}</div>{"".join(parts)}<section class="card confirm">{act}</section>'
+    if nothing and not drawn:
+        parts.append(nothing)
+    if drawn:
+        top = f'<p class="finding">{e(_ask(case, b["step_name"]))}</p>'
+    else:
+        top = case_html(case, b["shows"]) if case.get("headline") else lede(head_line)
+    page = "".join(_file_html(b["run"], f) for f in drawn)
+    body = f'<div class="case">{top}</div>{page}{"".join(parts)}<section class="card confirm">{act}</section>'
     return layout(f'{b["step_name"]} · {b["name"]}', INBOX, settings, None, body, back=("Inbox", INBOX))

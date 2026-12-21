@@ -165,7 +165,7 @@ class ModelTest(unittest.TestCase):
         self.assertEqual((page.number, page.pages, page.total, page.first), (3, 6, 130, 51))
         self.assertEqual([(b.key, names(found)[0], names(found)[-1], len(found)) for b, found in page.bands],
                          [("b", "Book 050", "Book 059", 10), ("a", "Book 060", "Book 074", 15)])
-        self.assertEqual({b.key: n for b, n in page.totals.items()}, {"b": 60, "a": 70})  # whole, not this page's
+        self.assertEqual({b.key: len(found) for b, found in page.whole.items()}, {"b": 60, "a": 70})  # whole, not this page's
         last = state(per="25", page="99").paged(many)
         self.assertEqual((last.number, last.first, sum(len(f) for _, f in last.bands)), (6, 126, 5))
         st = state(per="25", page="3")
@@ -228,6 +228,18 @@ class ComponentsTest(unittest.TestCase):
         self.assertIn('<td data-label="Lent">ann</td>', biology)
         self.assertNotIn("all no", biology)
         self.assertIn('<td class="said"><span class="sr">no</span></td>', archive)
+        # a band split across pages says what all its rows have in common, not only this page's
+        split = [Book(f"Book {n:03}", "b", lent="ann" if n > 24 else "no") for n in range(40)]
+        st = state(per="25")
+        page = st.paged(split)
+        self.assertEqual({x.lent for x in page.bands[0][1]}, {"no"})
+        out = ui.list_table(st, page.bands, COLS, "book", page)
+        self.assertIn("40 books", out)
+        self.assertNotIn("all no", out)
+        self.assertEqual(out.count('<td data-label="Lent">no</td>'), 25)
+        same = [replace(b, lent="no") for b in split]
+        page = st.paged(same)
+        self.assertIn("40 books · all no", ui.list_table(st, page.bands, COLS, "book", page))
         bad = table(state(replace(SPEC, words=lambda x: ['"q"'])), [Book("<i>", "b")])
         self.assertNotIn("<i>", bad)
         self.assertIn('data-search="&quot;q&quot;"', bad)

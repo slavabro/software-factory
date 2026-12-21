@@ -322,6 +322,11 @@ def project_url(project: str, tab: str = "backlog") -> str:
     return f"{path}?{urlencode({'project': project})}"
 
 
+def place_url(shell: ops.FrameState, project: str) -> str:
+    """Where a project's sidebar item leads: its Backlog; its Setup, which says what to fix, while it can't be read."""
+    return project_url(project, "setup" if project in shell.broken else "backlog")
+
+
 def sections(shell: ops.FrameState) -> list[ui_frame.NavSection]:
     """`NAV` with the projects listed and the waiting counts on their items."""
     waiting = dict(shell.waiting)
@@ -330,7 +335,7 @@ def sections(shell: ops.FrameState) -> list[ui_frame.NavSection]:
     for section in NAV:
         items = [replace(x, count=sum(waiting.values())) if x.href == INBOX else x for x in section.items]
         if section.label == "Projects":
-            items = [ui_frame.NavItem(project_url(p), names[p], "project", waiting.get(p, 0))
+            items = [ui_frame.NavItem(place_url(shell, p), names[p], "project", waiting.get(p, 0))
                      for p in shell.projects] + items
         out.append(ui_frame.NavSection(items, section.label))
     return out
@@ -363,6 +368,8 @@ def layout(title: str, here: str, settings: EngineSettings, live: Live | None, b
         status += f'<a href="{INBOX}">{mark("waiting", f"{total} wait{_s(total)} for you")}</a>'
     if not shell.read:
         status += f'<a href="{INBOX}">{mark("unknown", "What waits is not read")}</a>'
+    if n := len(shell.broken):
+        status += f'<a href="/projects">{mark("failed", f"{plural(n, 'project')} can’t be read")}</a>'
     if not settings.unattended:
         status += f'<a href="/">{mark("paused", "Runs off")}</a>'
     key, word, why = health(live) if live is not None else (*shell.health, "")
@@ -374,7 +381,7 @@ def layout(title: str, here: str, settings: EngineSettings, live: Live | None, b
         body = f'<p class="alert">{mark(key, word)} {e(why)}</p>' + body
     top = ""
     if project in shell.projects:
-        here = project_url(project)
+        here = place_url(shell, project)
         if tab:
             places = [ui.Tab(label, project_url(project, key), current=key == tab) for key, label, _ in PROJECT_TABS]
             n = dict(shell.waiting).get(project, 0)
@@ -2496,6 +2503,11 @@ pre.text{white-space:pre-wrap;overflow-wrap:anywhere;font:var(--size-note)/1.45 
 background:var(--card);border:1px solid var(--border);border-radius:var(--radius);padding:12px}
 pre.text.brief{max-height:60vh;overflow:auto}
 section.view h3{margin:0 0 6px}
+.full-page{margin:0}
+.full-page a{display:inline-flex;align-items:center;min-height:var(--tap)}
+iframe.kept-page{display:block;width:100%;height:70vh;resize:vertical;border:1px solid var(--border);border-radius:var(--radius)}
+.drawer.has-page .drawer-panel{width:min(960px,100vw)}
+.panel-foot .q-acts,.decide .q-acts{justify-content:flex-start}
 label.check{display:flex;gap:8px;align-items:center;min-height:44px}
 label.check input{width:20px;height:20px}
 fieldset.boxes,fieldset.setting{border:1px solid var(--border);border-radius:var(--radius);padding:8px 12px;margin:8px 0}
@@ -3266,6 +3278,14 @@ def product_production_page(settings: EngineSettings, p: Any, machines: dict[str
                                      if v.instance.health) or "none")])
     return layout(f"{p.label} · Production", "/production", settings, None, body, project=p.project,
                   tab="production")
+
+
+def unreadable_page(settings: EngineSettings, project: str, tab: str) -> str:
+    """A tab of a project whose merged setup can't be read: its Setup says why and what to do."""
+    return layout(f"{project_label(project)} can’t be read", "/projects", settings, None,
+                  empty("Its setup on the default branch can’t be read, so this page has nothing to show.",
+                        link(project_url(project, "setup"), "See what is wrong and how to fix it")),
+                  project=project, tab=tab)
 
 
 def no_production_page(settings: EngineSettings, project: str) -> str:

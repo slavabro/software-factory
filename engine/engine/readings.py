@@ -54,7 +54,8 @@ READERS: dict[str, Reader] = {r.kind: r for r in (
     Reader("backlog.counts", "the tracker", fresh=60, stale=600, local=True),  # a project's tasks: open, waiting, blocked
     Reader("production", "each product's record and health check", fresh=30, stale=300),  # every product, at once
     Reader("frame", "the repos and the run log", fresh=15, stale=120, retry=15, local=True),  # the sidebar and top bar
-    Reader("frame.health", "the engine", fresh=30, stale=120, retry=15, local=True),  # its health, on every page
+    Reader("frame.health", "the engine", fresh=30, stale=120, retry=15),  # its health, on every page: not `local`, since
+    # a change would make every next page wait for the engine to answer
 )}
 
 

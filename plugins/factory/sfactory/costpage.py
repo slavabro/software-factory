@@ -551,7 +551,7 @@ th.num{text-align:right}
 .share{white-space:nowrap}.share .caption{display:inline-block;width:36px;text-align:right}
 .minibar{display:inline-block;width:72px;height:6px;background:var(--track);vertical-align:middle}
 .minibar span{display:block;height:100%;background:var(--ink)}
-.chart{width:100%;height:auto;display:block}
+.chart{width:100%;max-width:1000px;height:auto;display:block}
 .chart .bar{fill:var(--ink)}.chart .grid{stroke:var(--border);stroke-width:1}
 .chart .axis{fill:var(--muted);font-size:var(--size-label);font-family:var(--sans)}
 .chart .pace{stroke:var(--muted);stroke-width:1;stroke-dasharray:5 4}

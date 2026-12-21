@@ -124,7 +124,7 @@ Light and dark follow the system setting. No state is told by colour alone: ever
 | Part | Rule |
 |---|---|
 | Sidebar | Sections as above; an app declares them, the frame draws them |
-| Top bar | The same on every page: how many wait for you (a link to the Inbox), "Runs off" while unattended runs are off, the engine's health. A phone leaves out an engine that runs well |
+| Top bar | The same on every page: how many wait for you (a link to the Inbox), "Runs off" while unattended runs are off, the engine's health. "What waits is not read" and "1 project can’t be read" when so. A phone leaves out an engine that runs well |
 | Page head (`page_head`) | A list: the count is the title ("128 Runs"), Refresh and read time, one primary button at the right, and status count pills only when the list has no quick views. A project's tab: the project's name, what waits there, and the tab's own button and read time. A detail page: back link, status and name, one button and "More actions" |
 | Content | Full width; running prose and notes stay under 62ch |
 

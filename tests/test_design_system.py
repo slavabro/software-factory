@@ -225,6 +225,12 @@ class DesignSystemTest(unittest.TestCase):
         self.assertIn("display:none", declared(at_width(frame.FRAME_CSS, "max-width:640px"), ".top-right .fine"))
         for holder in (".page-head", ".table-foot", ".actions", ".toolbar"):  # a menu's panel is placed from it
             self.assertIn("position:relative", declared(ui.CSS + frame.FRAME_CSS, holder), holder)
+        side = declared(frame.FRAME_CSS, "nav.side[popover]")
+        self.assertIn("position:sticky", side)
+        self.assertRegex(side, r"inset:auto;(.*;)?top:0")  # `inset` after `top` would reset it: the sidebar would scroll away
+        self.assertIn("min-height:var(--control)", declared(frame.FRAME_CSS, ".page-head>a,.head-read a"))  # 44px on a phone
+        for size in ("min-width:var(--control)", "min-height:var(--control)"):
+            self.assertIn(size, declared(ui.CSS, "label.tick"))
         self.assertIn("max-width:62ch", declared(ui.CSS, "p,.note"))
         self.assertIn("width:min(var(--panel-width),100vw)", ui.CSS)
         desk = (ROOT / "engine" / "engine" / "desk" / "pages.py").read_text()

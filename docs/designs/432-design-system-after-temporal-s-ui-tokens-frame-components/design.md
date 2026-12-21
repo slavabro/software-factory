@@ -10,10 +10,29 @@ tool. This is part 1 of #431: the system is defined and put in the shared parts 
 `ui/listview.py`, a new `ui/frame.py`). Every page takes the new colour, type, frame, sidebar, project places and table
 style at once; rearranging each page's own content is #434.
 
-The approval artifacts are [mockup.html](mockup.html) (Inbox, Overview, Backlog, Runs, a project, Flows, one run, All
-projects, System; light, dark, phone) and the proposed [design-system.md](../design-system.md), which replaces
+The approval artifacts are [mockup.html](mockup.html) (every main screen; see "The mockup" below) and the proposed [design-system.md](../design-system.md), which replaces
 `docs/designs/design-system.md`. The second file holds the reasoning: what the Desk is for, what is taken from Temporal
 and what is not, navigation, how a thing opens, table or cards, and each list's views and grouping.
+
+### The mockup
+
+The principal's comment at the merge decision (2026-12-21, also on issue #432):
+
+> I want a mockup as close as possible to our real system, to see how it would look, not just one screen; today I can't
+> even see the mockup, it is broken.
+
+It was broken because it switched screens by script, and the Desk shows a page with no script. Now:
+
+- **Drawn by the Desk itself.** The real server and page functions of this branch, over two sample repos (ours by name)
+  with a sample run log, tasks, CI, production and spend; so it uses the shared UI parts and the Desk's own stylesheet.
+  Times, results and costs are made up.
+- **Every main screen:** Overview, Inbox (and one decision open), Backlog, Runs, a project (Backlog, Setup, CI and
+  Production tabs), All projects, CI, Production, Flows, one run, Costs, System and Machines, a bad day (engine stopped,
+  runs off), and the phone's menu open.
+- **Nothing to switch.** Each screen is drawn at desk (1280px) and phone (390px) width, in light and dark, one under the
+  other, with a list of links at the top. No script, form, frame or load: `factory page check` passes on it.
+- **What ships now and what comes later is said on each screen.** Backlog, Runs and All projects are arranged as #434
+  proposes; Flows is today's table view, which #434 makes the first one; the rest is what this change ships.
 
 ### What this rests on
 
@@ -31,7 +50,8 @@ and what is not, navigation, how a thing opens, table or cards, and each list's 
 | Seen in the mockup | Built by |
 |---|---|
 | Colours, type, sidebar with its sections and projects, waiting count, project tabs, bottom bar on a phone, System tabs, the lit item, framed tables, wider panel | #432 (every page at once) |
-| Quick views, paging, grouping by day, row menus, the Flows table (one list) as default, all Backlog as one list of tasks, All projects as a table, Costs as tabs, Inbox's Waiting and Answered tabs | components in #432, shown on `/design`; put on those pages by #434 and #400 to #404 |
+| Quick views, paging, grouping by day, row menus, the Flows table (one list) as default, all Backlog as one list of tasks, All projects as a table | components in #432, shown on `/design`; put on those pages by #434 and #400 to #404 |
+| Not drawn: Costs as tabs, the Inbox's Waiting and Answered tabs | #434 |
 
 ## Files to Create/Modify
 
@@ -1354,6 +1374,22 @@ titles and figures" → "one display size for titles and figures";
 "breadcrumbs above the title" and "breadcrumbs at the top" → "a back link (or breadcrumbs) above the title" and "the way
 back at the top".
 
+### Changed after the code review
+
+Where these differ from the code examples above, these hold.
+
+| Finding | Now |
+|---|---|
+| Every change made the next page wait for the engine | `frame.health` is not `local`: a page shows the health last read, and the read goes on behind it |
+| The sidebar did not stick | `inset:auto` comes before `top:0` |
+| A band split across pages said "all …" from one page's rows | `listview.Page.whole` holds each band's items (it replaces `totals`); `list_table` reads what they share from it |
+| A project whose setup can't be read left the sidebar | `frame_state` lists every configured repo; `FrameState.broken` names the unreadable ones. The project's item opens its Setup, the top bar says "1 project can’t be read", and its Backlog, CI and Production tabs link to Setup (`unreadable_page`) |
+| A project's Flows tab showed the whole factory's figures | It counts this project's flows and spend (`FlowsFigures.by_project`), says so, and New flow has the project selected |
+| The daily spend chart grew with the window | At most 1000px wide, so its labels stay at their size |
+| Phone targets under 44px | Links in the page head, and a label around each bulk tick box, are `--control` high |
+| A failed frame read after a good one showed the old count | The projects stay, the counts go, and the top bar says "What waits is not read" |
+| Enter found less than typing on Flows | The list's `words` are all that a card or a row says |
+
 ## Constraints & Verification
 
 - No colour, font, type size or radius outside `ui/tokens.py`; `frame.py` and `design_page.py` are held by the same
@@ -1425,6 +1461,11 @@ def keys_of(target: str) -> tuple[str, ...]:
 
 Reuse `tests/test_listview.py`'s `BOOKS`/`SPEC`/`state`, `tests/isolation.py`, and the server fixture of
 `engine/tests/test_desk.py`.
+
+Added after the code review: a page after a change while the engine is blocked; a frame read that fails after a good one;
+an unreadable project's item, tabs and top bar (`test_desk_design.py`); `?q=` finds a flow by every word its card or row
+shows, and a project's tab has its own figures (`test_flows_desk.py`); a band split across two pages (`test_listview.py`);
+the order of the sidebar's `inset` and `top`, and the target sizes (`test_design_system.py`).
 
 ## Looks
 
@@ -1513,9 +1554,7 @@ page = "/"
 - [ ] One PR or one per migration step (the task's "one PR each")? A run delivers one PR. Recommended: one PR for part 1, committed in the checklist's order.
 - [ ] The data-presentation skill (used by every product) names the serif. Recommended: reword it as listed, so the factory's rule and its design system agree.
 - [ ] No split into sub-tasks although 41 files change: tokens, frame and navigation only work as one. Recommended: keep as one.
-- [x] Checklist item 17 is not built: a build may not edit `.factory.toml` (its own rule, and its sandbox refuses the write). Until it is there the look step has nothing to open. Recommended: a person adds these lines before the look runs:
-  ```toml
-  [look]                     # the Desk's design page, with sample data and no engine (engine/desk/preview.py)
-  serve = "cd engine && ../.venv/bin/python -m engine.desk.preview --port $PORT"
-  ```
+- [x] `[look] serve` in `.factory.toml` (item 17): a person added it in commit 2d28f14.
+- [ ] Should a design step refuse a mockup the Desk can't draw? Today only a report's page is checked. Recommended: yes, as its own task: the design step runs `factory page check` on a new `mockup.html`, so a mockup that needs a script never reaches you again.
+- [ ] Thirteen of the code review's 15 minor findings are still open (you asked for the nine major ones; the stale note about item 17 and the literal count of tabs in a test are corrected). Recommended: one follow-up task.
 - [ ] Two addresses the caller table leaves out: a confirm or error page that goes back to `/decide` lights Inbox, and "Nothing to change" after an unchanged CI or project form lights the page it came from (the table has it light nothing, test 22 allows that only for "Not found"). Recommended: yes, built so.

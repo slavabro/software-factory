@@ -106,9 +106,9 @@ class Spec(Generic[T]):
 
 @dataclass(frozen=True)
 class Page(Generic[T]):
-    """One page of the arranged list: its bands with the items on it, how many each band has in all, and where it is."""
+    """One page of the arranged list: its bands with the items on it, each band's items in all, and where it is."""
     bands: list[tuple[Band | None, list[T]]]
-    totals: Mapping[Band, int]
+    whole: Mapping[Band, Sequence[T]]
     total: int
     number: int
     pages: int
@@ -185,8 +185,8 @@ class State(Generic[T]):
             at += len(found)
             if part:
                 out.append((band, part))
-        totals = {band: len(found) for band, found in bands if band is not None}
-        return Page(out, totals, total, number, pages, start + 1 if total else 0)
+        whole = {band: found for band, found in bands if band is not None}
+        return Page(out, whole, total, number, pages, start + 1 if total else 0)
 
     def counts(self, facet: Facet[T], items: Sequence[T]) -> Counter[str]:
         """How many items each of `facet`'s values would show, under the other dimensions' choices."""

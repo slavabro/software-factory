@@ -185,6 +185,12 @@ class FrameTest(DeskOf):
                     break
                 time.sleep(0.05)
             self.assertIn("Engine stopped", top)
+            release.clear()  # the engine is slow again, and the next page is drawn after a change
+            desk.readings.changed()
+            started = time.monotonic()
+            self.assertIn("Engine stopped", top_of(self.page("/runs")))
+            self.assertLess(time.monotonic() - started, 10)  # `slow` holds the engine's answer for 30 s
+            release.set()
 
     def test_a_frame_that_cant_be_read_says_so_and_comes_back(self) -> None:
         """Test 21."""
@@ -198,8 +204,39 @@ class FrameTest(DeskOf):
         self.desk.readings.changed()
         page = self.page(f"/runs?project={quote(SHOP, safe='')}")
         self.assertEqual(lit(page), [pages.project_url(SHOP)])
-        self.assertEqual(len(tabs_of(page, "Project")), 6)
+        self.assertEqual(len(tabs_of(page, "Project")), len(pages.PROJECT_TABS))
         self.assertNotIn("not read", top_of(page).replace("Engine not read yet", ""))
+
+    def test_a_frame_read_that_fails_after_a_good_one_never_shows_the_old_count(self) -> None:
+        self.waits(SHOP, "T-1")
+        self.desk.readings.changed()
+        self.assertIn("<span>1 waits for you</span>", top_of(self.page("/runs")))
+        with mock.patch.object(ops, "frame_state", side_effect=OSError("the run log is locked")):
+            self.desk.readings.changed()
+            page = self.page(f"/runs?project={quote(SHOP, safe='')}")
+        self.assertIn("What waits is not read", top_of(page))
+        self.assertNotIn("waits for you", page)
+        self.assertEqual({count for _, count in sidebar(page).values()}, {""})
+        self.assertEqual(lit(page), [pages.project_url(SHOP)])  # the projects last read can still be opened
+
+    def test_a_project_that_cant_be_read_keeps_its_place_and_says_so(self) -> None:
+        lab = self.roots[LAB]
+        (lab / ".factory.toml").write_text("[nonsense\n")
+        git("commit", "-qam", "break it", cwd=lab)
+        git("update-ref", "refs/remotes/origin/main", "HEAD", cwd=lab)
+        self.desk.readings.changed()
+        page = self.page("/costs")
+        setup = pages.project_url(LAB, "setup")
+        self.assertEqual(sidebar(page)[setup][0], "lab")  # it opens on what is wrong
+        self.assertIn("1 project can’t be read", top_of(page))
+        for key, label, path in pages.PROJECT_TABS:
+            with self.subTest(label):
+                page = self.page(f"{path}?project={quote(LAB, safe='')}")
+                self.assertEqual(lit(page), [setup])
+                self.assertIn((label, True), tabs_of(page, "Project"))
+                if key in ("backlog", "ci", "production"):
+                    self.assertIn("See what is wrong and how to fix it", main_of(page))
+        self.assertEqual(lit(self.page(f"/runs?project={quote(SHOP, safe='')}")), [pages.project_url(SHOP)])
 
 
 class PlacesTest(DeskOf):

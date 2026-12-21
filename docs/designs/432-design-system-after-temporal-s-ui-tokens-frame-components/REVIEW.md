@@ -1,6 +1,6 @@
 # Review: #432 — Design system after Temporal's UI: tokens, frame, navigation, components
 
-**Design:** [design.md](design.md) · **Look at this first:** [mockup.html](mockup.html) (Inbox, Overview, Backlog, Runs, a project, Flows, one run, All projects, System; switches for dark, phone and a bad day) · [design-system.md](../design-system.md) (why it is arranged this way, and the rules)
+**Design:** [design.md](design.md) · **Look at this first:** [mockup.html](mockup.html) (every main screen, CI, Production and Costs too; each at desk and phone width, light and dark, with nothing to switch) · [design-system.md](../design-system.md) (why it is arranged this way, and the rules)
 
 ## What changed since you asked for a rethink
 
@@ -71,7 +71,9 @@ Totals: 5 new, 35 modified, 1 removed
 - One PR for part 1, one task, although 41 files change. Recommended: yes.
 - Reword the two "serif" lines in the data-presentation skill, which other products also use. Recommended: yes.
 
-**Not checked:** nobody has seen the new mockup rendered; the sandbox does not let a browser start. Its structure and script were checked, not its look.
+**The mockup was made again** after your comment on 2026-12-21. The Desk's own page code draws it with sample data, and it needs no script, so the Desk shows it. Each screen says whether it ships now or comes with #434.
+
+**Not checked:** nobody has seen the new mockup rendered; the sandbox does not let a browser start. `factory page check` passes, and its structure was checked, not its look.
 
 ## Approval
 

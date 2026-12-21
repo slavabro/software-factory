@@ -375,10 +375,11 @@ def flows_view(settings: EngineSettings) -> FlowsView:
 
 @dataclass(frozen=True)
 class FlowsFigures:
-    """Each catalogue flow's runs and spend over the window, summed over the projects that have it."""
+    """Each catalogue flow's runs and spend over the window: summed over the projects that have it, and in each."""
     since: datetime
     by_flow: dict[tuple[str, str], factory_flow.Figures]  # (home, id) → figures; `missing` names what was not counted
     unread: tuple[str, ...]  # "project: why", for a project whose spend could not be counted
+    by_project: dict[tuple[str, str, str], factory_flow.Figures] = field(default_factory=dict)  # (project, home, id) → its own
 
 
 def flows_figures(settings: EngineSettings, view: FlowsView, now: datetime | None = None) -> FlowsFigures:
@@ -412,9 +413,10 @@ def flows_figures(settings: EngineSettings, view: FlowsView, now: datetime | Non
     def one(project: str, pid: str) -> factory_flow.Figures:  # a project not counted is named, never a zero
         return per_project.get(project, {}).get(pid) or factory_flow.Figures(missing=(project,))
 
-    by_flow = {(x.home, x.id): sum((one(u.project, x.id) for u in x.uses), factory_flow.Figures())
+    by_project = {(u.project, x.home, x.id): one(u.project, x.id) for x in view.entries for u in x.uses}
+    by_flow = {(x.home, x.id): sum((by_project[u.project, x.home, x.id] for u in x.uses), factory_flow.Figures())
                for x in view.entries}
-    return FlowsFigures(since, by_flow, tuple(unread))
+    return FlowsFigures(since, by_flow, tuple(unread), by_project)
 
 
 @dataclass(frozen=True)
@@ -1889,14 +1891,17 @@ class FrameState:
     """What every page's frame shows: the engine's projects and how many decisions wait, by project."""
     projects: tuple[str, ...] = ()
     waiting: tuple[tuple[str, int], ...] = ()  # (project id, how many), only projects with one
+    broken: tuple[str, ...] = ()  # the repos whose merged setup can't be read, as RepoView.key names them; those with an
+    # id are among `projects` too
     health: tuple[str, str] = ("", "")  # (status key, word); ("", "") outside the Desk's server: not drawn
     read: bool = True  # False: the projects and the waiting count could not be read
 
 
 def frame_state(settings: EngineSettings) -> FrameState:
     waits = Counter(str(i["project"]) for i in factory_brief.waiting(resolve=_resolver(settings)))
-    projects = tuple(sorted({name for _, name in flow_acts.repo_refs(settings)}))
-    return FrameState(projects, tuple(sorted(waits.items())))
+    repos = [schedules.read_committed(root) for root in settings.repo_paths()]
+    return FrameState(tuple(sorted({r.project for r in repos if r.project})), tuple(sorted(waits.items())),
+                      tuple(sorted(r.project or str(r.root) for r in repos if r.problem is not None)))
 
 
 @dataclass(frozen=True)

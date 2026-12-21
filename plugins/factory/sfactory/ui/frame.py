@@ -86,8 +86,8 @@ def page_head(title: str, *, count: int | None = None, back: tuple[str, str] = (
 FRAME_CSS = """
 .app{display:grid;grid-template-columns:var(--side-width) minmax(0,1fr);grid-template-rows:var(--top-height) 1fr;
 min-height:100vh}
-nav.side[popover]{display:flex;flex-direction:column;gap:1px;grid-column:1;grid-row:1/3;position:sticky;top:0;
-inset:auto;align-self:start;width:auto;height:100vh;margin:0;overflow-y:auto;padding:var(--space-s);border:0;
+nav.side[popover]{display:flex;flex-direction:column;gap:1px;grid-column:1;grid-row:1/3;position:sticky;
+inset:auto;top:0;align-self:start;width:auto;height:100vh;margin:0;overflow-y:auto;padding:var(--space-s);border:0;
 border-right:1px solid var(--border);background:var(--card);color:var(--fg)}
 nav.side a{display:flex;flex:none;align-items:center;gap:var(--space-s);min-height:var(--control);
 padding:0 var(--space-s);border-radius:var(--radius);color:var(--fg);text-decoration:none}
@@ -110,7 +110,8 @@ main.wrap{grid-column:2;grid-row:2;min-width:0}
 .page-head{position:relative;display:flex;flex-wrap:wrap;align-items:center;gap:var(--space-s) var(--space-m);
 margin:0 0 var(--space-m)}
 .page-head h1{margin:0}
-.head-read{display:inline-flex;gap:var(--space-s);font-size:var(--size-note);color:var(--muted)}
+.page-head>a,.head-read a{display:inline-flex;align-items:center;min-height:var(--control)}
+.head-read{display:inline-flex;align-items:center;gap:var(--space-s);font-size:var(--size-note);color:var(--muted)}
 .head-actions{margin-left:auto;display:flex;flex-wrap:wrap;gap:var(--space-s)}
 @media (max-width:900px){
 .app{grid-template-columns:minmax(0,1fr);grid-template-rows:1fr minmax(var(--top-height),auto)}

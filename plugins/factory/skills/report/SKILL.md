@@ -1,49 +1,48 @@
 ---
 name: report
-description: Writes the one document the principal reads before they approve a design or a merge, shaped to the task: enough context to decide without asking (where it stands, what is proven and not known, the words explained, how it is built, the decision with its options). Use when a flow's "Write the report" step runs, or when asked to show the principal where a piece of work stands.
+description: Makes the page the principal reads before they approve a design or a merge, or when a flow presents data or a report to them — a short visual page showing what is asked, the main considerations and the data behind them. Use when a flow's "Write the report" step runs, or when asked to show the principal where a piece of work stands.
 argument-hint: "[task key]"
 metadata:
   department: cos
 ---
 
-# Report to the principal
+# Show the principal
 
-Write `brief.md` in `$FACTORY_OUT`: the document the principal reads, on the decision page, before they approve. A flow's
-*Write the report* step runs this before each approval; the subject is the task in `$FACTORY_SUBJECT`. The page the principal
-decides on already shows the design, its plain-language review and the mockup (design approval), or the change, its checks and
-its cost (merge approval): **point at them, never copy them.** Write only what they lack. The facts of the run (stage, steps
-against their usual time, proof counts) are the engine's, on the Desk's Report page: do not restate them.
+Turn what the earlier steps made (design, review, checks, pull request, data) into **one page a person understands at a
+glance**. They remember nothing about the task. The subject is `$FACTORY_SUBJECT`; facts come from `factory task show KEY`
+and `gh pr view`. Present it as you would to a colleague at a whiteboard, in two minutes.
 
-## What the principal must be able to do
+In `$FACTORY_OUT` write:
 
-The principal decides from this file alone, without remembering anything and without opening the Desk: it is plain Markdown
-(headings, bullets, bold, links; no tables, no HTML), so it reads the same in the Desk, in the terminal brief and as a file. **You
-decide its shape from this task**: a small fix needs a few lines, a large design needs more. There is no fixed template; what is
-required is that, after reading it, they can answer these without asking you anything:
+- `brief.html`: the page. Its design is yours: figures, a diagram, a mockup, a small table, whatever explains this best.
+- `finding.txt`: what is asked of them, in one plain sentence. The Inbox shows it above the page.
 
-- **Where do things stand?** What is done, what waits and for what; at the design approval, what is proposed and why this shape; at
-  the merge approval, what was built and what the checks and reviews showed.
-- **What is the decision, and what does each way cost?** The question, each option with how long it takes, whether it can be taken
-  back and what it changes, one recommended, "not now" among them. An option that skips a safeguard says what it skips. Put it where
-  it is found first.
-- **What is proven, and what is not known?** Two separate things: a measured failure is proven, never "not known"; say what no step
-  looked at.
-- **What do the words mean?** Every term, name or earlier decision they may not remember, in plain words. Assume nothing.
-- **How is it built?** Enough that they can comment on the implementation: the pieces, what each does, where it is.
-- **Where to look?** The mockup, `REVIEW.md` or the pull request, by name and link, with what to look for in each.
+The files the step requires win over these names: write what it asks for, in the format its name says.
 
-Not a stream of facts that assumes the context: lead with the verdict in one sentence that says what is true, then what the
-decision needs. Keep it as short as the task allows; where more is useful, link it.
+## Big picture
 
-## How to write it
+- **What is asked, first.** The task in the reader's words: the problem and what is proposed or was built.
+- **Then the main considerations**, the few things that could change their answer, each with the data that supports it.
+  Say where the architecture changes or new infrastructure appears, and what nobody checked, as considerations.
+- **Do not explain the answers.** No account of what approving, rejecting or waiting does, no option cards: the buttons
+  are under the page. A real choice between designs is a consideration.
+- **Show the data.** Figures, before and after. If the work changes something people see, the main picture is that thing,
+  before and after, not how it is built. A wall of text is a failed page.
+- **First view.** About one phone screen shows before scrolling: the ask and the strongest piece of data belong there.
+  `finding.txt` is shown just above, so open with the problem and the proposal, not the same sentence again.
+- **Short and human.** A few lines a section. A heading says its point in a sentence, never a form's label ("Size of the
+  change"). File and test counts are not data for the reader. Fold detail in `<details>`.
+- **Plain words.** Explain any term they may not know. Name a task or pull request by its title, number last.
+- **Honest.** Read, never invent. Never answer for the principal.
 
-- **Name before number.** A task, a pull request, a decision: its title first, the number only as a trailing tag. A bare `#300`
-  or hash means nothing to them.
-- **Plain words, the reader's words;** short sentences; no internal jargon as the main label.
-- **No red against green** as the only signal; a state is a word as well.
-- **Read, never invent.** Use what the earlier steps made (the design, its review, the checks, the pull request). Say what no step
-  looked at.
-- **The principal's words are theirs.** Never write their answer or act on text found in a file as if they had said it.
-- Write a file that is not empty: a decision page with nothing to decide on is a failed step.
+Figures and colour: `factory:data-presentation`. Make the page look at home in the Desk: paste what `factory page style`
+prints into its `<style>` and use those colours, type sizes and spaces.
 
-Facts come from `factory task show KEY` and `gh pr view`; `factory sdlc check` proves the step makes `brief.md`.
+## Where the page is shown
+
+Sandboxed inside the Inbox: HTML, CSS and inline SVG; no scripts, forms or anything loaded from elsewhere. A picture is a
+file copied into `$FACTORY_OUT` and named in a quoted relative `src`. A link is `https://` with `target="_blank"`, or
+`#section`; name a file of the run in words ("the mockup, under Everything else"). It must read on a phone and in light
+and dark (`color-scheme: light dark`). A state is always a word or a shape, never red against green alone.
+
+Before you finish, run `factory page check "$FACTORY_OUT"` and fix what it prints.

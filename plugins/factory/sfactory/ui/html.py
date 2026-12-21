@@ -1402,10 +1402,12 @@ def list_table(state: listview.State[T], bands: Sequence[tuple[listview.Band | N
     """The list as one table: one header row, each group a band that folds (a checkbox: no script), one line a row.
     The first column names the row; `actions` (links or forms, HTML) sit behind an icon before it; `select` is a row's own key
     (two rows may share a name); with `bulk` too, a tick box per row and a bar that shows while one is ticked. `page` (`state.paged`): the bands are
-    its, and the footer offers page size, paging and columns; a band still says its whole count. A row is also found
+    its, and the footer offers page size, paging and columns; a band still says its whole count and what all its rows, on
+    any page, have in common. A row is also found
     by the spec's `words`; a search that finds it by one says which."""
     one = any(band is None for band, _ in bands)
-    folded = {} if one else {i: [len({c.cell(x) for x in found}) == 1 for _, found in bands]
+    whole = [page.whole.get(band, found) if page and band else found for band, found in bands]
+    folded = {} if one else {i: [len({c.cell(x) for x in every}) == 1 for every in whole]
                              for i, c in enumerate(cols) if c.fold and i and c.band != state.group}
     offered = [i for i, c in enumerate(cols) if c.band != state.group and not (i in folded and all(folded[i]))]
     kept = [i for i in offered if not i or column_key(cols[i].label) not in state.hidden]
@@ -1425,8 +1427,9 @@ def list_table(state: listview.State[T], bands: Sequence[tuple[listview.Band | N
                 label = f' data-label="{e(col.label)}"' if i else ""
                 if i == 0:
                     key = select(x) if select else state.spec.name(x)
-                    tick = (f'<input type="checkbox" name="pick.{e(key)}" value="yes" data-keep="pick:{e(key)}" '
-                            f'aria-label="Select {e(state.spec.name(x))}"> ' if bulk and select else "")
+                    tick = (f'<label class="tick"><input type="checkbox" name="pick.{e(key)}" value="yes" '
+                            f'data-keep="pick:{e(key)}" aria-label="Select {e(state.spec.name(x))}"></label>'
+                            if bulk and select else "")
                     acts = row_menu(state.spec.name(x), actions(x), key) if actions else ""
                     cells += f'<td class="title">{tick}{acts}{value} <span class="note" data-why></span></td>'
                 elif i in folded and folded[i][at]:
@@ -1439,9 +1442,9 @@ def list_table(state: listview.State[T], bands: Sequence[tuple[listview.Band | N
         if band is None:
             out += f"<tbody>{rows}</tbody>"
             continue
-        total = page.totals.get(band, len(found)) if page else len(found)
+        total = len(whole[at])
         said = [fmt.plural(total, noun)]
-        said += [("all " if len(found) > 1 else "") + cols[i].cell(found[0])
+        said += [("all " if total > 1 else "") + cols[i].cell(found[0])
                  for i, same in folded.items() if same[at]]
         anchor = e(_anchor(state, band))
         out += (f'<tbody id="{anchor}" data-group><tr class="band"><th colspan="{len(kept)}" scope="rowgroup">'
@@ -1552,6 +1555,8 @@ button.row-menu{min-width:var(--control);padding:0;margin-right:var(--space-xs);
 color:var(--fg)}
 .row-panel[popover]{position:fixed;inset:auto;margin:0;width:max-content;min-width:180px;max-width:280px;
 color:var(--fg);position-area:bottom span-right;position-try-fallbacks:flip-block}
+label.tick{display:inline-flex;align-items:center;justify-content:center;vertical-align:middle;
+min-width:var(--control);min-height:var(--control);cursor:pointer}
 .table-foot{position:relative;display:flex;flex-wrap:wrap;align-items:center;gap:var(--space-s) var(--space-m);margin-top:var(--space-s);
 font-size:var(--size-note)}
 .table-foot nav.move{margin:0;gap:var(--space-s)}
