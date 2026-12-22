@@ -27,7 +27,7 @@ conflicts in it. You finish the resolution; the factory checks it, commits it an
 
 ## 3. When you must not
 
-Stop and fail the step, saying which file and why, when:
+Stop and return the step's result as blocked, naming the file and why as your question, when:
 
 - the two sides want different behaviour and keeping both is not possible: that choice is a person's;
 - the conflict is in a file you may not write.

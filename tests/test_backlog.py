@@ -212,7 +212,7 @@ class Board(unittest.TestCase):
             runlog.begin(r.id, "start")
             b = self.make([task("1", status="approved")], [runlog.get(r.id)])
             self.assertEqual((b.card("1").column, b.counts["approved"]), ("stage:Design", 0))
-            runlog.end(r.id, "failed")
+            runlog.end(r.id, "failed", cause=runlog.CHANGE)
             runlog.finish(r.id, "failed")
             b = self.make([task("1", status="approved")], [runlog.get(r.id)])
         self.assertEqual((b.card("1").column, b.card("1").stopped.result), ("approved", "failed"))

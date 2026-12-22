@@ -89,7 +89,7 @@ class WorkThatNothingLands(Project):
         project = sdlc.load(config.load(self.root))
         run = runlog.start("old", str(self.root), "upgrade", executor="engine")
         runlog.begin(run.id, "upgrade", "m")
-        runlog.end(run.id, "failed")
+        runlog.end(run.id, "failed", cause=runlog.CHANGE)
         runlog.finish(run.id, "failed")
         runlog.reopen(run.id)
         self.assertEqual(flow.advance(project, runlog.get(run.id))["step"]["id"], "upgrade")
@@ -389,7 +389,7 @@ class ScriptOutcomes(Project):
         self.assertProblem("exits.conflict: `nowhere` is not a step of this process")
 
     def test_a_bad_outcomes_word_is_refused(self):
-        for bad in ('"conflict"', '["Conflict"]', '["transient"]', '["engine"]', '["resumed"]', '["ok"]', '["failed"]',
+        for bad in ('"conflict"', '["Conflict"]', '["world"]', '["change"]', '["engine"]', '["resumed"]', '["ok"]', '["failed"]',
                     '["a", "a"]', "[1]"):
             self.gate(bad)
             self.proc("sample", process(steps=self.steps({"ok": "end"})))

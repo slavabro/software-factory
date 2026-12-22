@@ -18,7 +18,7 @@ from unittest import mock
 import isolation  # noqa: F401 — the user's state is never touched (tests/isolation.py)
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "plugins" / "factory"))
 
-from sfactory import config, flow, flowstats, sdlc  # noqa: E402
+from sfactory import config, flow, flowstats, runlog, sdlc  # noqa: E402
 
 from test_flow import SHOP, git, make_project  # noqa: E402
 from test_runlog import write_run  # noqa: E402
@@ -56,17 +56,17 @@ def task(subject: str) -> dict[str, str]:
 STORE = [
     # task 1, one run: a failed verify sends it back through build (both repeats: 100 + 60 s), a person approves
     # (300 s), it lands, and the deploy watch fails. Machine 520, person 300, queue 1000 - 820 = 180, repeated 160.
-    r("a1", 0, 1000, "ok", [s("build", 0, 100, "ok"), s("verify", 100, 160, "failed"), s("build", 160, 260, "ok"),
+    r("a1", 0, 1000, "ok", [s("build", 0, 100, "ok"), s("verify", 100, 160, "failed", cause="change"), s("build", 160, 260, "ok"),
                             s("verify", 260, 320, "ok"), s("approve", 400, 700, "approved", person=True),
                             s("merge", 700, 710, "ok"), s("watch", 710, 900, "failed")], **task("1")),
-    # task 2, two runs: the first fails on the world (`transient`), the second builds again (a repeat: 100 s) and
+    # task 2, two runs: the first fails on the world (a row of before the class had its name: `transient`), the second builds again (a repeat: 100 s) and
     # lands. Elapsed 3500 - 2000 = 1500, machine 200 + 100 + 50 + 10 + 40 = 400, person 100, queue 1000, repeated 100.
     r("b1", 2000, 2300, "failed", [s("build", 2000, 2200, "failed", cause="transient")], **task("2")),
     r("b2", 3000, 3500, "ok", [s("build", 3000, 3100, "ok"), s("verify", 3100, 3150, "ok"),
                                s("approve", 3150, 3250, "approved", person=True), s("merge", 3250, 3260, "ok"),
                                s("watch", 3260, 3300, "ok")], **task("2")),
-    # a run on no task: its own unit, failed with no cause. Elapsed 100, machine 50, queue 50.
-    r("c1", 4000, 4100, "failed", [s("build", 4000, 4050, "failed")]),
+    # a run on no task: its own unit, failed on the contract (no result). Elapsed 100, machine 50, queue 50.
+    r("c1", 4000, 4100, "failed", [s("build", 4000, 4050, "failed", cause="contract")]),
     # task 3, open at the window's end: a person has had the approval for 900 s. Elapsed 1000, machine 100.
     r("d1", 5000, None, None, [s("build", 5000, 5100, "ok"), s("approve", 5100, None, None)], **task("3")),
     # left out: a refused start, a run before the window, a run after it, and another flow's run
@@ -128,14 +128,14 @@ class RulerTest(unittest.TestCase):
         self.assertEqual((ship["runs"], ship["tasks_ended"]), (5, 3))
         self.assertEqual(ship["median"], {"seconds": 1000, "machine": 400, "person": 100, "queue": 180})
         self.assertEqual((ship["runs_ended"], ship["runs_failed"], ship["failed_share"]), (4, 2, 0.5))
-        self.assertEqual(ship["classes"], {"transient": 1, flowstats.UNCLASSIFIED: 1})
+        self.assertEqual(ship["classes"], {"world": 1, "contract": 1})
         self.assertAlmostEqual(ship["repeated_share"], 260 / 1070)
         self.assertEqual((ship["landings"], ship["rollouts_failed"], ship["rollout_failed_share"]), (2, 1, 0.5))
         steps = {k: (v["kind"], v["attempts"], v["failed"], v["classes"], v["seconds"], v["waited"])
                  for k, v in ship["steps"].items()}
         self.assertEqual(steps, {
-            "build": ("agent", 6, 2, {"transient": 1, flowstats.UNCLASSIFIED: 1}, 650, 0),
-            "verify": ("script", 3, 1, {flowstats.UNCLASSIFIED: 1}, 170, 0),
+            "build": ("agent", 6, 2, {"world": 1, "contract": 1}, 650, 0),
+            "verify": ("script", 3, 1, {"change": 1}, 170, 0),
             "approve": ("human", 3, 0, {}, 0, 400),
             "merge": ("script", 2, 0, {}, 20, 0),
             "watch": ("script", 2, 1, {flowstats.UNCLASSIFIED: 1}, 230, 0),
@@ -165,9 +165,32 @@ class RulerTest(unittest.TestCase):
         with contextlib.redirect_stdout(text):
             sdlc.main(["ruler", "--since", BASE.isoformat(), "--until", UNTIL.isoformat()], cfg)
         printed = text.getvalue()
-        self.assertIn("runs failed 2 of 4 (50%) · by class: transient 1, unclassified 1", printed)
+        self.assertIn("runs failed 2 of 4 (50%) · by class: contract 1, world 1", printed)
         self.assertIn("landings 2, rollout failed 1 (50%)", printed)
         self.assertIn("Settings changes that landed in the window: 3", printed)
+
+
+class FailureClass(unittest.TestCase):
+    """A failed run's class is the one its failed step recorded where it failed: never read from words."""
+
+    @staticmethod
+    def run_of(*steps: tuple[str, str, str]) -> runlog.Run:
+        run = runlog.Run("r", SHOP, "/", "ship", "task", "1", "cli", "", "engine", "plan", "2026-12-01", "2026-12-01",
+                         "failed")
+        run.steps = [runlog.StepRow(n, step, 1, "2026-12-01", "2026-12-01", result, cause=cause)
+                     for n, (step, result, cause) in enumerate(steps, 1)]
+        return run
+
+    def test_each_class_is_read_as_recorded_and_a_blocks_word_is_the_changes(self) -> None:
+        for cause, want in (("world", "world"), ("budget", "budget"), ("contract", "contract"), ("change", "change"),
+                            ("engine", "world"), ("transient", "world"), ("conflict", "change"),
+                            ("", flowstats.UNCLASSIFIED), ("resumed", flowstats.UNCLASSIFIED)):
+            with self.subTest(cause=cause or "none"):
+                run = self.run_of(("build", "failed", "change"), ("build", "ok", ""), ("verify", "failed", cause))
+                self.assertEqual(flowstats.failure_class(run), want)  # the last failed step's
+
+    def test_a_run_that_failed_outside_any_step_is_the_worlds(self) -> None:
+        self.assertEqual(flowstats.failure_class(self.run_of(("build", "ok", ""))), "world")
 
 
 if __name__ == "__main__":

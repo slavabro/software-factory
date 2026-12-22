@@ -645,7 +645,7 @@ class Guards(Department):
                 self.assertEqual((await self.run_flow("flaky"))["state"], "failed")
             await self.until(lambda: self.log.get(2), "the refused one's case")
         crashed, refused = self.case(1), self.case(2)
-        self.assertEqual((crashed.data["cause"], crashed.data["world"]), ("engine", "yes"))
+        self.assertEqual((crashed.data["cause"], crashed.data["world"]), ("world", "yes"))
         self.assertEqual((refused.data["cause"], refused.data["world"]), ("refused", ""))
         settings = config.load_committed(self.repo).support
         told = [model.next_step(c, [], catalog.operations(settings), catalog.policy(settings)) for c in (crashed, refused)]
@@ -723,10 +723,10 @@ class Guards(Department):
             if cause == "engine":
                 return runlog.finish(run.id, "failed", says="the engine failed: no worker")
             runlog.begin(run.id, "check")
-            runlog.end(run.id, "failed", cause="" if cause == "work" else cause)
+            runlog.end(run.id, "failed", cause=cause)
             return runlog.finish(run.id, "failed")
-        for process, causes, said in (("world", ("transient", "engine", "transient"), "transient"),
-                                      ("mixed", ("transient", "work", "engine"), "work")):
+        for process, causes, said in (("world", ("world", "engine", "world"), "world"),
+                                      ("mixed", ("world", "change", "engine"), "change")):
             with self.subTest(process):
                 last = [failed(process, c) for c in causes][-1]
                 self.assertEqual(flow_acts._cause_of_all(last, 3), said)
@@ -771,7 +771,7 @@ class Catalog(unittest.TestCase):
         ci = {"workflow": "CI", "branch": "main", "run": "5"}
         there = {"environment": "production", "instance": "eu"}
         for event, data, key, clears, says in (
-                ("run.failed", {**run, "cause": "transient"}, "run:works:7", False, "Works failed on #7"),
+                ("run.failed", {**run, "cause": "world"}, "run:works:7", False, "Works failed on #7"),
                 ("run.stuck", run, "run:works:7", False, "Works is stuck on #7"),
                 ("schedule.paused", run, "run:works:7", False, "Works is paused after repeated failures on #7"),
                 ("run.succeeded", run, "run:works:7", True, None),
@@ -794,7 +794,8 @@ class Catalog(unittest.TestCase):
                     self.assertEqual(got.summary, says)
         self.assertIsNone(read(kinds, "release.paused", there, "i", at))
         self.assertIsNone(read(kinds, "run.failed", {"run": "r1"}, "i", at))
-        for data, world in (({"cause": "transient"}, "yes"), ({"cause": "engine"}, "yes"), ({"cause": "work"}, ""),
+        for data, world in (({"cause": "world"}, "yes"), ({"cause": "interrupted"}, "yes"), ({"cause": "change"}, ""),
+                            ({"cause": "budget"}, ""), ({"cause": "contract"}, ""),
                             ({"cause": "refused"}, ""), ({"held": "spend"}, "yes")):
             with self.subTest(data):
                 got = read(kinds, "run.failed", {**run, **data}, "i", at)

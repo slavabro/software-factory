@@ -41,6 +41,8 @@ from tests.repo_fixture import git
 
 AGENT = ("printf '%s\\036' \"$*\" >> \"$REPO/../agent-calls.log\"; "
          "case \"$*\" in *fail-resume*--resume*) exit 4 ;; esac; "  # a resume the client could not make
+         # an agent that crashes on its first call (an API error: the world's), then works
+         "case \"$*\" in *crash-once*) test -e \"$REPO/../crashed\" || { touch \"$REPO/../crashed\"; exit 1; } ;; esac; "
          "case \"$*\" in *build-note*) echo built > built ;; esac; "
          "case \"$*\" in *'The check `gate`'*) echo fixed > fixed ;; esac; "  # a check sent back: the agent fixes it
          # a file the step must make, in the folder it is told to keep files in; or one a check asks for
@@ -64,6 +66,7 @@ BLOCKS = {
     "ask.toml": 'kind = "agent"\nname = "Ask"\ndoes = "Asks."\nskill = "ask-note"\nruns_in = ["engine"]\n',
     "silent.toml": 'kind = "agent"\nname = "Silent"\ndoes = "Says nothing."\nskill = "say-nothing"\nruns_in = ["engine"]\n',
     "late.toml": 'kind = "agent"\nname = "Late"\ndoes = "Says it late."\nskill = "late-result"\nruns_in = ["engine"]\n',
+    "crash.toml": 'kind = "agent"\nname = "Crash"\ndoes = "Crashes once."\nskill = "crash-once"\nruns_in = ["engine"]\n',
 }
 RESULTS = {  # one agent step each: blocked until answered, then the run goes on; no result ever; a result once asked again
     "asks": {"name": "Asks", "runs_in": ["engine"], "triggers": [{"manual": True}],
@@ -72,6 +75,8 @@ RESULTS = {  # one agent step each: blocked until answered, then the run goes on
                "steps": [{"id": "look", "block": "repo:silent"}]},
     "late": {"name": "Late", "runs_in": ["engine"], "triggers": [{"manual": True}],
              "steps": [{"id": "look", "block": "repo:late"}]},
+    "crash": {"name": "Crash", "runs_in": ["engine"], "triggers": [{"manual": True}],
+              "steps": [{"id": "look", "block": "repo:crash"}]},
 }
 DEMO = {
     "name": "Demo delivery", "runs_in": ["engine", "session"], "triggers": [{"manual": True, "on": "task"}],
@@ -137,7 +142,7 @@ def make_flow_repo(base: Path) -> Path:
     (repo / ".factory.toml").write_text(
         f'\n[verify]\ncommands = ["test -f built"]\n\n[agent]\n'
         f'command = ["sh", "-c", {json.dumps(AGENT)}, "agent", "{{prompt}}"]\n' + SESSION_ARGS)
-    for skill in ("write-plan", "build-note", "ask-note", "say-nothing", "late-result"):
+    for skill in ("write-plan", "build-note", "ask-note", "say-nothing", "late-result", "crash-once"):
         (repo / ".claude/skills" / skill).mkdir(parents=True)
         (repo / ".claude/skills" / skill / "SKILL.md").write_text(f"---\nname: {skill}\ndescription: x\n---\n")
     (repo / ".factory/blocks").mkdir(parents=True)
@@ -178,7 +183,8 @@ class EngineCase(unittest.IsolatedAsyncioTestCase):
         self.toml.write_text(f'repos = ["{self.repo}"]\ntime_zone = "UTC"\nunattended = true\n')
         for patch in (mock.patch.object(install, "SETTINGS", self.toml),
                       mock.patch.dict(os.environ, {"FACTORY_ENGINE_STATE": str(self.base / "state"),
-                                                   "FACTORY_RUNS_DB": str(self.base / "runs.db")})):
+                                                   "FACTORY_RUNS_DB": str(self.base / "runs.db")}),
+                      mock.patch.object(factory_flow, "WORLD_PAUSE", 1)):  # the world's pause: a second, not a minute
             patch.start()
             self.addCleanup(patch.stop)
         self.settings = EngineSettings(repos=(str(self.repo),), time_zone="UTC")
@@ -349,7 +355,7 @@ class FlowEngineTest(EngineCase):
         self.assertIn("runs again", said["then"])
         broke = runlog.start("local/demo", str(self.repo), "demo", target="task", subject="T-11", executor="engine")
         runlog.begin(broke.id, "build", "")
-        runlog.end(broke.id, "failed")
+        runlog.end(broke.id, "failed", cause=runlog.CHANGE)
         runlog.finish(broke.id, "failed")
         self.assertIn("step `build` runs again", ops.resume_preview(self.settings, broke.id)["then"])
         with mock.patch.object(factory_flow, "plan", return_value=[{"id": "build", "face": "production"}]):
@@ -614,7 +620,7 @@ class FlowEngineTest(EngineCase):
         res, run = await self.checked_run("stubborn")
         self.assertEqual(res["state"], "failed")
         self.assertEqual((len(self.prompts()), self.gates(run.id)), (3, [3, 3, 3]))  # 2 extra turns: the default
-        self.assertEqual([(s.step, s.result, s.cause) for s in run.steps], [("plan", "failed", "")])  # cause: the work
+        self.assertEqual([(s.step, s.result, s.cause) for s in run.steps], [("plan", "failed", "change")])  # the change's
         why = "`gate` failed (exit 3):\nline one of why\nthe gate says no\n(2 sends back did not satisfy it)"
         self.assertEqual([o["note"] for o in runlog.outputs(run.id)], [why])  # the step's note
         self.assertIn(why, self.engine_log(run.id))  # the engine log
@@ -759,6 +765,51 @@ class StepResultTest(EngineCase):
             res = await self.run_of("late")
         self.assertEqual((res["state"], len(self.prompts())), ("ok", 2))
         self.assertEqual([(s.step, s.result) for s in runlog.get(res["run_id"]).steps], [("look", "ok")])
+
+
+class FailureClassTest(EngineCase):
+    """A failure's class is set where it happens. The world's is tried again after a pause and uses none of the
+    change's tries: an agent session that crashed goes on in its own session (Temporal's retry), a script step the world
+    failed runs again (its `transient_retries`). The change's counts against them; the contract's ends the step
+    (StepResultTest)."""
+
+    async def test_an_agent_that_crashed_goes_on_in_its_own_session_without_using_a_try(self):
+        async with self.worker:
+            await self.current()
+            res = await self.result(await ops.run_flow(self.client, self.settings, str(self.repo), "crash"))
+        self.assertEqual(res["state"], "ok")
+        crashed, again = self.prompts()
+        self.assertEqual(self.session(again), ("resume", self.session(crashed)[1]))  # its own session, by its ID
+        run = runlog.get(res["run_id"])
+        self.assertEqual([(s.step, s.result, s.attempt) for s in run.steps], [("look", "ok", 1)])  # no try of the change
+
+    async def test_a_script_step_the_world_failed_runs_again_after_a_pause_and_counts_no_failure(self):
+        flaky = f"test -e {self.base}/flaked || {{ touch {self.base}/flaked; exit 75; }}"
+        self.commit({".factory/blocks/flaky.toml": light(flaky),
+                     ".factory/processes/flaky.json": json.dumps({
+                         "name": "Flaky", "runs_in": ["engine"], "triggers": [{"manual": True}],
+                         "steps": [{"id": "check", "block": "repo:flaky"}]})})
+        async with self.worker:
+            await self.current()
+            res = await self.result(await ops.run_flow(self.client, self.settings, str(self.repo), "flaky"))
+        self.assertEqual(res["state"], "ok")
+        run = runlog.get(res["run_id"])
+        self.assertEqual([(s.result, s.cause) for s in run.steps], [("failed", runlog.WORLD), ("ok", "")])
+        self.assertEqual((run.failures("check"), run.transients("check")), (0, 1))
+        waited = (runlog.parse_ts(run.steps[1].begun) - runlog.parse_ts(run.steps[0].ended)).total_seconds()
+        self.assertGreaterEqual(waited, 1)  # the pause
+
+    async def test_a_failure_of_the_change_counts_against_its_tries(self):
+        self.commit({".factory/blocks/broken.toml": light("exit 1"),
+                     ".factory/processes/broken.json": json.dumps({
+                         "name": "Broken", "runs_in": ["engine"], "triggers": [{"manual": True}],
+                         "steps": [{"id": "check", "block": "repo:broken"}]})})
+        async with self.worker:
+            await self.current()
+            res = await self.result(await ops.run_flow(self.client, self.settings, str(self.repo), "broken"))
+        run = runlog.get(res["run_id"])
+        self.assertEqual((res["state"], [(s.result, s.cause) for s in run.steps]), ("failed", [("failed", "change")]))
+        self.assertEqual(run.failures("check"), 1)
 
 
 WATCHER = {"name": "Watcher", "runs_in": ["engine"], "coalesce": True,
@@ -1300,7 +1351,7 @@ class StartsAndWaits(unittest.TestCase):
         (folder / ".git").mkdir(parents=True)
         self.assertEqual(asked(), ("plan", True))  # left by a setup that failed, or stopped half way
         runlog.begin(run.id, "plan")
-        runlog.end(run.id, "failed")
+        runlog.end(run.id, "failed", cause=runlog.CHANGE)
         runlog.finish(run.id, "failed", says="it broke")
         runlog.reopen(run.id)
         runlog.begin(run.id, "plan")

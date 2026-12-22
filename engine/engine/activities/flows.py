@@ -55,7 +55,7 @@ from engine.factory import agentsession, config, identity, install
 from engine.factory import brief as factory_brief
 from engine.factory import flow as factory_flow
 from engine.factory import events as factory_events
-from engine.factory import runlog, targets
+from engine.factory import flowstats, runlog, targets
 from engine.factory import starts as factory_starts
 from engine.models import (
     EmitInput,
@@ -125,23 +125,20 @@ def _flow_error(e: Exception) -> ApplicationError:
 
 
 def _cause(run: Any) -> str:
-    """Why a run that did not end well ended so: `engine`, `interrupted`, `budget`, its last step's own cause, or
-    `work`."""
-    last = run.steps[-1] if run.steps else None
-    if run.result == "budget":
-        return "budget"
-    if run.says.startswith("the engine failed"):
-        return "engine"
-    return "interrupted" if run.result == "interrupted" else last.cause if last and last.cause else "work"
+    """Why a run that did not end well ended so: `interrupted` (the machine slept: no verdict), `budget` (its cost cap),
+    or its failure's class as the run log recorded it where it happened (flowstats.failure_class)."""
+    if run.result == "interrupted":
+        return "interrupted"
+    return str(runlog.BUDGET if run.result == "budget" else flowstats.failure_class(run))
 
 
 def _cause_of_all(run: Any, failures: int) -> str:
-    """Of the flow's last failed runs, `transient` when the world failed every one, else `work`."""
+    """Of the flow's last failed runs, `world` when the world failed every one, else `change`."""
     from engine.support import catalog
 
     ended = sorted((r for r in runlog.runs(run.project, run.process) if r.result == "failed" and r.executor == "engine"
                     and r.ended), key=lambda r: str(r.ended))
-    return "transient" if all(_cause(r) in catalog.WORLD_RUN for r in ended[-failures:]) else "work"
+    return str(runlog.WORLD if all(_cause(r) in catalog.WORLD_RUN for r in ended[-failures:]) else runlog.CHANGE)
 
 
 def started_by(run: Any) -> str:
@@ -268,7 +265,8 @@ class FlowActivities:
                     # a person answered the step's question: their words go back to its own session
                     prompt, fallback = answered, f"{prompt}\n\n{answered}"
             return FlowNext(state="step", step=entry["id"], kind=entry["kind"], how=nxt["how"], prompt=prompt,
-                            resume=bool(fallback), fallback_prompt=fallback,
+                            resume=bool(fallback), fallback_prompt=fallback, world_pause=factory_flow.WORLD_PAUSE,
+                            after_world=not nxt["open"] and factory_flow.world_retry(run, entry["id"]),
                             attempt=int(nxt["attempt"]), resume_from=resume_from,
                             model=model, edits_rules=bool(entry.get("edits_rules")),
                             read_only=bool(entry.get("read_only")), budget_minutes=minutes, paths=paths,

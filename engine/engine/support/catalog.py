@@ -15,8 +15,8 @@ from factory_runtime.support.core.signals import Kind, events
 
 from engine.factory import flow as flow_mod, supportsettings
 
-# run causes that say the world failed, not the work
-WORLD_RUN = frozenset({"transient", "engine", "interrupted"})
+# run causes that say the world failed, not the change: its class (sfactory/causes.py), or the machine slept
+WORLD_RUN = frozenset({"world", "interrupted"})
 # their signals are ignored: no loops
 OWN_FLOWS = frozenset({"support", "support-diagnose", "support-sync", "support-close"})
 

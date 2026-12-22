@@ -285,11 +285,11 @@ result = "claude-stream"
         await self.refused('on_denied = "note"\n')
         self.assertTrue((await self.env.run(agent.run_agent_session, self.step)).ok)
 
-    async def test_a_failing_agent_is_not_retried(self):
+    async def test_an_agent_that_crashed_is_the_worlds_failure_and_tried_again(self):
         await self.setup_repo("exit 3")
         with self.assertRaises(ApplicationError) as caught:
             await self.env.run(agent.run_agent_session, self.step)
-        self.assertEqual((caught.exception.type, caught.exception.non_retryable), ("AgentFailed", True))
+        self.assertEqual((caught.exception.type, caught.exception.non_retryable), ("AgentFailed", False))
 
     async def test_heartbeats_while_running_and_cancel_kills_the_whole_group(self):
         worktree = await self.setup_repo("sleep 60 & sleep 60; wait")

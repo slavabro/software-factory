@@ -38,7 +38,7 @@ class StepResult(BaseModel):
     message: str = ""
     permanent: bool = False  # not ok, and trying again cannot help (the repo is not opted in, its config is invalid)
     # a flow step's agent session: the result it returned (agentresult.Answer), "done" or "blocked" with its question;
-    # not ok with a `cause` when the failure was not the work (runlog.CONTRACT: it returned none), and with `feedback`,
+    # not ok with the failure's `cause` (causes.py: world, contract when it returned none, change), and with `feedback`,
     # the prompt that asks the same session once more
     status: str = ""
     question: str = ""
@@ -108,6 +108,10 @@ class FlowNext(BaseModel):
     resume_from: str = ""  # an agent step that revises another (its `resume`): that step's session is continued
     resume: bool = False  # an agent step a person answered: `prompt` (their answer) continues its own session
     fallback_prompt: str = ""  # with `resume`: the prompt when there is no session to continue
+    # a failure of the world, not the change, is tried again after this pause, never counted against the change's tries:
+    # an agent session by Temporal's retry, a step the world failed (`after_world`, flow.world_retry) by the flow
+    world_pause: int = 60
+    after_world: bool = False  # this step runs again because the world failed its last try: it waits `world_pause` first
 
 
 class FlowStepInput(BaseModel):
@@ -122,7 +126,7 @@ class FlowStepInput(BaseModel):
     person: bool = False
     timed_out: bool = False  # an agent step's session ran out of time (interrupted when the machine slept through it)
     problem: str = ""  # why an agent step failed, in words: kept with the step's outputs, where a person reads it
-    cause: str = ""  # why it failed when not the work (runlog.CONTRACT); with flow_wait: nothing
+    cause: str = ""  # the failure's class where it happened (causes.py: world, contract); none is the change's
     checked: bool = False  # the step's `after` checks already ran (`flow_check`): end it on their result
     permanent: bool = False  # with flow_fail: trying again cannot help (`StepResult.permanent`, a non-retryable error)
     discussed: bool = False  # a person's own session did the step's work (engine/discuss.py): `flow_check` asks for its files

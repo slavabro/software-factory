@@ -37,7 +37,7 @@ def _line(id: int, kind: str, event: str, data: dict[str, str], tried: tuple[str
 
 
 SUPPORT = (service.Board("acme/shop", True, (), (
-    _line(1, "run", "run.failed", {"run": "qa-9", "flow": "qa", "subject": "9", "cause": "engine"}, ("resume-run",),
+    _line(1, "run", "run.failed", {"run": "qa-9", "flow": "qa", "subject": "9", "cause": "world"}, ("resume-run",),
           state=model.HANDLING, run="support-3", count=2),
     _line(2, "ci", "ci.failed", {"workflow": "lint", "branch": "main", "url": "https://example.com/acme/shop/actions/5"},
           ("rerun-ci",), state=model.WAITING, waiting_on=model.VERIFY, since=AT, until="2026-11-18T14:01:00+00:00"),

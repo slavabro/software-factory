@@ -1,7 +1,29 @@
 """The run log's own causes of a failed step (`runlog.StepRow.cause`), apart from the run store so `sdlc` can refuse
-them as a block's outcome words without loading it. Standard library only, no I/O."""
+them as a block's outcome words without loading it. Standard library only, no I/O.
 
-TRANSIENT = "transient"  # a step failure cause: the world failed (a cancelled runner, a network), not the work
-RESUMED = "resumed"  # a step cause: it ended interrupted (the machine slept) and a person resumed the run: it runs again
-ENGINE = "engine"  # a step failure cause: the engine failed while the step was open, not the work nor the world
-CONTRACT = "contract"  # a step failure cause: the agent returned no result (agentresult.Answer), asked once more
+Every failed step records its class where it fails, never read from its words afterwards: `world` (the sandbox, a
+network, an agent that crashed, a test server: not the change), `budget` (it ran past its time budget and a person said
+stop), `contract` (the agent returned no result) or `change` (the change itself: a check, a test, a missing file). A
+script step may record instead a word its block reports (its `outcomes`, routed by its `exits`): that is the change's.
+`class_of` is the one reading of a cause as a class."""
+
+WORLD = "world"  # a failure class: the world failed (a sandbox, a network, an agent crash, a test server), not the change
+BUDGET = "budget"  # a failure class: the step ran past its time budget, and a person said stop
+CONTRACT = "contract"  # a failure class: the agent returned no result (agentresult.Answer), asked once more
+CHANGE = "change"  # a failure class: the change itself failed (a check, a test, its own work)
+CLASSES = (WORLD, BUDGET, CONTRACT, CHANGE)
+
+ENGINE = "engine"  # a step failure cause, of the world's class: the engine failed while the step was open
+RESUMED = "resumed"  # a step cause: it ended interrupted or failed and a person resumed the run: it runs again
+
+_WORLD_ROWS = (ENGINE, "transient")  # "transient": the world's class in rows written before it had its name
+
+
+def class_of(cause: str) -> str:
+    """The class of a failed step's cause; "" when its row recorded none (a row written before every failure had a
+    class) or a person's resume replaced it (`RESUMED`)."""
+    if cause in CLASSES:
+        return cause
+    if cause in _WORLD_ROWS:
+        return WORLD
+    return "" if cause in ("", RESUMED) else CHANGE  # any other word is one a block reports about the change
