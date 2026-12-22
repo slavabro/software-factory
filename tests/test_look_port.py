@@ -190,6 +190,10 @@ def edit(scenario: str, session: list[dict]) -> None:
         response["params"]["response"]["status"] = 404
     elif scenario == "no_response":
         events.remove(response)
+    elif scenario == "frame_404":  # an iframe's document, on its own loader, answering after the page's own
+        events.insert(events.index(response) + 1, {"method": "Network.responseReceived", "params": {
+            "requestId": "L2", "loaderId": "L2", "frameId": "F2", "type": "Document",
+            "response": {"url": BASE + "/kept", "status": 404, "headers": {}, "mimeType": "text/plain"}}})
     elif scenario == "no_load":
         events[:] = [e for e in events if e["method"] != "Page.loadEventFired"]
     elif scenario == "selector_missing":
@@ -224,6 +228,11 @@ class ChromeDriverTest(Conformance, unittest.TestCase):
         self.assertEqual(dest.read_bytes(), base64.b64decode(SESSION[-1]["result"]["data"]))
         self.assertEqual(shot.height, 1200)
         self.assertTrue(self.replay.closed)
+
+    def test_a_frame_inside_the_page_that_answers_404_does_not_fail_the_page(self):
+        shot, _ = self.shoot("frame_404")
+        self.assertEqual(shot.status, 200)
+        self.assertTrue(shot.ok, shot.why)
 
 
 if __name__ == "__main__":

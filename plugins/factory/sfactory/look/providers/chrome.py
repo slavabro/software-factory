@@ -43,11 +43,13 @@ class ChromeDriver:
         self._metrics(width, HEIGHT)
         cdp.call("Emulation.setEmulatedMedia", {"features": [{"name": "prefers-color-scheme", "value": scheme}]})
         cdp.forget()
-        cdp.call("Page.navigate", {"url": base + look.page})
+        loader = cdp.call("Page.navigate", {"url": base + look.page}).get("loaderId")
         if cdp.event("Page.loadEventFired", LOAD_SECONDS) is None:
             shot.why = f"the page did not finish loading in {LOAD_SECONDS} s"
             return shot
-        documents = [e for e in cdp.seen("Network.responseReceived") if e.get("type") == "Document"]
+        # the page's own response, not a frame's inside it (an iframe's document is a Document too, on its own loader)
+        documents = [e for e in cdp.seen("Network.responseReceived")
+                     if e.get("type") == "Document" and (loader is None or e.get("loaderId") == loader)]
         shot.status = documents[-1]["response"]["status"] if documents else None
         if shot.status is None:
             shot.why = "the page sent no response"
