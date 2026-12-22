@@ -715,7 +715,7 @@ class ShippedFlows(Base):
     def test_a_conflict_at_the_merge_gate_takes_the_short_path_in_feature_delivery_and_quality_fix(self):
         for pid in ("feature-delivery", "quality-fix"):
             with self.subTest(pid):
-                order = [e["id"] for e in flow.plan(self.p, pid) if not e["side"]]  # the gate changed nothing
+                order = [e["id"] for e in flow.plan(self.p, pid) if not e["side"]]  # a side step is entered by a route
                 before = order[:order.index("name-in-pr") + 1]
                 run_id = runlog.start(SHOP, str(self.repo), pid).id
                 self.walk(run_id, before)
@@ -734,7 +734,7 @@ class ShippedFlows(Base):
         self.assertFalse({"sync", "recheck.run"} & set(plan))
         self.assertEqual(plan["merge-gate"]["exits"], {})
         self.assertEqual(flow.cause(plan["merge-gate"], [], "conflict"), "")  # the word is not routed: a plain failure
-        order = list(plan)
+        order = [i for i, e in plan.items() if not e["side"]]  # a side step is entered by a route
         run_id = runlog.start(SHOP, str(self.repo), "design-to-main").id
         self.walk(run_id, order[:order.index("merge-gate")])
         self.fails(run_id, "merge-gate")

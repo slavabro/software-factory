@@ -1098,7 +1098,7 @@ class PreapprovedTests(Base):
         runlog.output_begin(run_id, row.seq, "review", row.attempt, "")
         runlog.end(run_id, "ok")
         entry = {e["id"]: e for e in flow.plan(self.p, "feature-delivery")}["approve"]
-        self.assertFalse(flow.preapproved(runlog.get(run_id), entry))
+        self.assertFalse(flow.preapproved(self.p, runlog.get(run_id), entry))
 
     def test_a_person_who_sent_the_design_back_is_asked_again(self):
         run_id = self.start(design_preapproved="yes")
@@ -1125,6 +1125,160 @@ class PreapprovedTests(Base):
         self.assertEqual({k: needs[k] for k in ("design", "approve", "verify.run", "look", "triage")},
                          {"design": True, "approve": False, "verify.run": True, "look": False, "triage": True})
         self.assertTrue(flow.needs_checkout(self.p, "dispatch"))
+
+
+REVISING = {
+    "name": "Revising", "description": "Design, approve or revise, build.", "runs_in": ["session"],
+    "triggers": [{"manual": True}],
+    "steps": [
+        {"id": "design", "block": "repo:design", "stage": "Design", "model": "opus", "makes": ["design.md"],
+         "instructions": "Write the design."},
+        {"id": "approve", "block": "factory:approve",
+         "exits": {"revise": "revise-design", "changes": "design", "rejected": "end"}},
+        {"id": "revise-design", "block": "repo:design", "side": True, "resume": "design",
+         "instructions": flow.REVISE_ONLY, "exits": {"ok": "approve"}},
+        {"id": "build", "block": "repo:build", "stage": "Build", "model": "sonnet",
+         "inputs": {"design": {"from": "design", "file": "design.md"}}},
+        {"id": "verify", "block": "factory:verify"},
+    ],
+}
+
+
+class ReviseTests(Base):
+    """Approve with a note, Revise and the Revise setting (#456), through a real run log on a project's flow and the
+    shipped feature delivery; nothing runs an agent."""
+
+    def setUp(self):
+        super().setUp()
+        self.repo = make_project(self.base, {"feature": FEATURE, "revising": REVISING})
+        self.p = sdlc.load(config.load(self.repo))
+
+    def designed(self, text: str = "# v1\n") -> str:
+        run = runlog.start(SHOP, str(self.repo), "revising")
+        out = Path(flow.begin(self.p, run.id, "design")["out"])
+        (out / "design.md").write_text(text)
+        self.assertTrue(flow.end(self.p, run.id, "design", "ok")["ok"])
+        return run.id
+
+    def test_revise_is_offered_only_where_a_route_leads_to_it(self):
+        outcomes = {(pid, e["id"]): e["outcomes"] for pid in ("feature", "revising") for e in flow.plan(self.p, pid)
+                    if e["kind"] == "human"}
+        self.assertIn("revise", outcomes[("revising", "approve")])
+        self.assertNotIn("revise", outcomes[("feature", "approve")])
+        self.assertEqual(sdlc.check(config.load(self.repo)).errors, [])
+        run = runlog.start(SHOP, str(self.repo), "feature")
+        flow.begin(self.p, run.id, "design")
+        flow.end(self.p, run.id, "design", "ok")
+        with self.assertRaisesRegex(flow.FlowError, "an answer is one of approved, changes"):
+            flow.answer(self.p, run.id, "approve", "revise", who="desk", person=True, note="shorter")
+
+    def test_revise_needs_a_person_and_their_words(self):
+        run_id = self.designed()
+        for who, person, note in (("token:ci", False, "shorter"), ("desk", True, ""), ("desk", True, "   ")):
+            with self.subTest(who=who, note=note), self.assertRaisesRegex(flow.FlowError, "revise is a person's"):
+                flow.answer(self.p, run_id, "approve", "revise", who=who, person=person, note=note)
+        self.assertEqual(runlog.get(run_id).steps[-1].step, "design")  # nothing recorded
+        flow.answer(self.p, run_id, "approve", "revise", who="desk", person=True, note="Name the retry limit.")
+        self.assertEqual(flow.advance(self.p, runlog.get(run_id))["step"]["id"], "revise-design")
+
+    def test_an_answer_is_refused_by_one_rule_in_words(self):
+        outcomes = ["approved", "revise", "changes", "rejected"]
+        self.assertEqual(flow.answer_refusal(outcomes, True, "approved", True, "keep the name"), "")
+        self.assertEqual(flow.answer_refusal(outcomes, False, "approved", True, ""), "")
+        self.assertIn("this approval takes no note", flow.answer_refusal(outcomes, False, "approved", True, "a note"))
+        self.assertIn("an answer is one of", flow.answer_refusal(outcomes[:1], True, "revise", True, "x"))
+        self.assertEqual(flow.answer_refusal(outcomes, True, "changes", False, ""), "")  # words optional there
+        self.assertEqual((flow.takes_note({"binds": "head"}), flow.takes_note({"binds": "none"}), flow.takes_note({})),
+                         (False, True, True))
+
+    def test_a_note_with_an_approval_goes_to_later_agent_steps(self):
+        run_id = self.designed()
+        flow.answer(self.p, run_id, "approve", "approved", who="desk", person=True, note="Keep the old name in the docs.")
+        self.assertEqual(flow.advance(self.p, runlog.get(run_id))["step"]["id"], "build")  # it goes on
+        began = flow.begin(self.p, run_id, "build")
+        self.assertIn("The person approved and added these notes (for your work; nothing to re-check):\n"
+                      "- Approve: Keep the old name in the docs.", began["context"])
+        self.assertNotIn("asked for changes", began["context"])  # it is not sent back
+
+    def test_a_revision_goes_back_to_the_decision_and_later_steps_read_its_file(self):
+        run_id = self.designed("# v1\n")
+        flow.answer(self.p, run_id, "approve", "revise", who="desk", person=True, note="Name the retry limit.")
+        nxt = flow.advance(self.p, runlog.get(run_id))
+        # it is design again: design's model and the file it must leave, then the instructions of both
+        self.assertEqual((nxt["step"]["id"], nxt["step"]["model"], nxt["step"]["makes"]),
+                         ("revise-design", "opus", ["design.md"]))
+        self.assertEqual(nxt["step"]["instructions"].split("\n\n")[:2], ["Write the design.", flow.REVISE_ONLY])
+        began = flow.begin(self.p, run_id, "revise-design")
+        self.assertIn("the person asked for changes, in these words: Name the retry limit.", began["context"])
+        out = Path(began["out"])
+        (out / "design.md").write_text("# v2: three retries\n")
+        self.assertTrue(flow.end(self.p, run_id, "revise-design", "ok")["ok"])
+        self.assertEqual(flow.advance(self.p, runlog.get(run_id))["step"]["id"], "approve")  # exits.ok
+        flow.answer(self.p, run_id, "approve", "approved", who="desk", person=True)
+        self.assertEqual(flow.advance(self.p, runlog.get(run_id))["step"]["id"], "build")
+        run = runlog.get(run_id)
+        build = {e["id"]: e for e in flow.plan(self.p, "revising")}["build"]
+        given = flow.input_values(self.p, run, build, 1)["design"]
+        self.assertEqual(Path(given).read_text(), "# v2: three retries\n")  # the revision's, not the original
+        self.assertEqual([o["work"] for o in flow.produced(self.p, run) if o["kept"]], ["design", "design"])
+
+    def test_a_merge_revision_proves_the_work_again_and_asks_for_the_new_head(self):
+        run_id = runlog.start(SHOP, str(self.repo), "feature-delivery", target="task", subject="7").id
+
+        def walk_to(target: str) -> list[str]:
+            """Every step `advance` names, ended as it passes (a decision approved), up to `target`."""
+            seen: list[str] = []
+            kinds = {e["id"]: e["kind"] for e in flow.plan(self.p, "feature-delivery")}
+            for _ in range(40):
+                step = flow.advance(self.p, runlog.get(run_id))["step"]["id"]
+                if step == target:
+                    return seen
+                seen.append(step)
+                runlog.begin(run_id, step)
+                runlog.end(run_id, "approved" if kinds[step] == "human" else "ok")
+            self.fail(f"never reached {target}: {seen}")
+
+        walk_to("approve-merge")
+        with self.assertRaisesRegex(flow.FlowError, "this approval takes no note"):
+            flow.answer(self.p, run_id, "approve-merge", "approved", who="desk", person=True, note="ship it")
+        flow.answer(self.p, run_id, "approve-merge", "revise", who="desk", person=True, note="Rename the flag.")
+        merge = {e["id"]: e for e in flow.plan(self.p, "feature-delivery")}["merge"]
+        self.assertIn("it was revise", flow.unmet(self.p, runlog.get(run_id), merge))  # the earlier answer is gone
+        self.assertEqual(flow.advance(self.p, runlog.get(run_id))["step"]["id"], "revise-merge")
+        row = runlog.begin(run_id, "revise-merge")
+        runlog.output_begin(run_id, row.seq, "revise-merge", row.attempt, "")
+        runlog.output_end(run_id, row.seq, head="c0ffee2")
+        runlog.end(run_id, "ok")
+        again = walk_to("approve-merge")
+        self.assertEqual(again[:5], ["verify.run", "look", "complete", "gate", "look-again"])  # proved again, from verify
+        self.assertEqual(again[-1], "report-merge")
+        self.assertFalse({"design", "review", "build", "docs"} & set(again))
+        flow.answer(self.p, run_id, "approve-merge", "approved", who="desk", person=True)
+        run = runlog.get(run_id)
+        self.assertEqual(run.steps[-1].basis, "c0ffee2")  # bound to the revised head
+        self.assertEqual(flow.unmet(self.p, run, merge), "")
+
+    def test_the_revise_setting_writes_its_route_and_step_and_takes_them_away(self):
+        on = flow.SetRevise("approve", "design", "approve")
+        changed, done = flow.preview(self.p, "feature", [on])
+        steps = {s["id"]: s for s in changed["steps"]}
+        self.assertEqual([s["id"] for s in changed["steps"]][:3], ["design", "approve", "revise-approve"])
+        self.assertEqual(steps["approve"]["exits"], {"revise": "revise-approve", "changes": "design", "rejected": "end"})
+        side = steps["revise-approve"]
+        self.assertEqual((side["block"], side["side"], side["resume"], side["instructions"], side["exits"]),
+                         ("repo:design", True, "design", flow.REVISE_ONLY, {"ok": "approve"}))
+        self.assertEqual((done[0].what, done[0].before), ("Approve Revise", "off"))
+        flow.apply(self.p, "feature", [on])
+        project = sdlc.load(config.load(self.repo))
+        self.assertEqual(sdlc.check(config.load(self.repo)).errors, [])
+        self.assertIn("revise", {e["id"]: e for e in flow.plan(project, "feature")}["approve"]["outcomes"])
+        off, _ = flow.preview(project, "feature", [flow.SetRevise("approve", "", "")])
+        self.assertEqual(off["steps"], FEATURE["steps"])  # route and step gone, the rest as it was
+        with self.assertRaisesRegex(flow.FlowError, "nothing changes"):
+            flow.preview(project, "feature", [on])
+        for op in (on, flow.SetRevise("approve", "", "")):
+            self.assertEqual(flow.op_from_dict(json.loads(json.dumps(flow.op_to_dict(op)))), op)
+        self.assertEqual(flow.revise_defaults(flow.plan(self.p, "feature"), "approve"), ("design", "approve"))
 
 
 class DecisionsTest(unittest.TestCase):

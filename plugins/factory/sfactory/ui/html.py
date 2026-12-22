@@ -999,8 +999,8 @@ padding:0 14px;border:1px solid var(--border);border-radius:var(--radius);color:
 details.answer>summary::-webkit-details-marker{display:none}
 details.answer[open]{flex:1 1 100%;order:1}
 details.answer form{display:grid;gap:var(--space-s);justify-items:start;margin-top:var(--space-s)}
-details.answer textarea{width:100%;box-sizing:border-box;font:inherit;color:var(--fg);background:var(--bg);
-border:1px solid var(--border);border-radius:var(--radius);padding:8px 10px}
+details.answer textarea,form.decide textarea{width:100%;box-sizing:border-box;font:inherit;font-size:var(--size-input);
+color:var(--fg);background:var(--bg);border:1px solid var(--border);border-radius:var(--radius);padding:8px 10px}
 .prose{overflow-wrap:anywhere}
 .prose p,.prose ul,.prose ol{margin:0 0 var(--space-s)}
 .prose ul,.prose ol{padding-left:1.3em}

@@ -386,7 +386,7 @@ class BacklogEngineTest(unittest.IsolatedAsyncioTestCase, Isolated, Served):
             second = actions.plan(self.settings, PROJECT, "task.capture", given={"ask": "another"})
             self.assertEqual(second.refused, "")
             [item] = ops.inbox(self.settings)
-            self.assertEqual((item["step"], sorted(k["name"] for k in ops.inbox_detail(item["run"], item["step"])["outputs"]["kept"])[1:2]),
+            self.assertEqual((item["step"], sorted(k["name"] for k in ops.inbox_detail(self.settings, item["run"], item["step"])["outputs"]["kept"])[1:2]),
                              ("approve", ["draft.json"]))
             self.serve(self, self.settings)
             self.sign_in()

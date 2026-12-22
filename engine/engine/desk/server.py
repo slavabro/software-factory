@@ -112,6 +112,32 @@ def served_hosts(settings: EngineSettings, port: int) -> dict[str, str]:
     return {f"localhost:{port}": "http", f"127.0.0.1:{port}": "http", public.netloc: public.scheme}
 
 
+def on_this_machine(settings: EngineSettings, host: str, port: int) -> bool:
+    """The request came from this machine: its Host is loopback and not the public address (a person at another
+    machine reaches the Desk by `public_url`), so a terminal opened here is in front of them."""
+    public = urlsplit(settings.public_url).netloc if settings.public_url else ""
+    return host in (f"localhost:{port}", f"127.0.0.1:{port}") and host != public
+
+
+def answer_words(given: dict[str, str]) -> dict[str, str]:
+    """An answer's words as the service takes them (`note`), refused when they are in the wrong box. The decision
+    page sends two: `approve_note` (a note for later steps, with Approve) and `note` (what to change, with the other
+    answers); words in the box the answer does not send are never dropped. Revise and Ask for changes need words."""
+    given = dict(given)
+    outcome = given.get("outcome", "")
+    if "approve_note" in given:
+        kept, note = given.pop("approve_note").strip(), given.get("note", "").strip()
+        if outcome == "approved" and note:
+            raise ops.OpError(inbox_pages.CHANGE_WORDS)
+        if outcome != "approved" and kept:
+            raise ops.OpError(inbox_pages.NOTE_WORDS)
+        if outcome == "approved":
+            given["note"] = kept
+    if outcome in inbox_pages.NEEDS_WORDS and not given.get("note", "").strip():
+        raise ops.OpError("say what to change: the step that runs again reads your words")
+    return given
+
+
 def cookie_value(token: str) -> str:
     """What the cookie holds: derived from the token, so an app on another localhost port that receives the cookie
     still can't make the sign-in link."""
@@ -240,6 +266,7 @@ class Desk:
         self.github = github or repos.GitHub(self.readings)
         self._flows_lock = threading.Lock()
         self._refused: dict[tuple[str, str, str], str] = {}  # a draft change refused: shown once, in its panel
+        self._discussed: dict[str, dict[str, Any]] = {}  # run -> what Discuss answered: its notice, never from a URL
         self._closing = threading.Event()
         self.loop = asyncio.new_event_loop()
         self._thread = threading.Thread(target=self.loop.run_forever, name="desk-temporal", daemon=True)
@@ -428,13 +455,19 @@ class Desk:
         if args.get("done") == "answer":
             still = any(i["run"] == args.get("run") and i["step"] == args.get("step") for i in items)
             notice = pages.answer_notice(args, recorded=not still)
+        elif args.get("done") == "discuss":
+            with self._flows_lock:
+                said = self._discussed.get(args.get("run", ""))
+            if said is not None:
+                notice = pages.discuss_notice(bool(said.get("opened")), str(said.get("machine", "")),
+                                              str(said.get("command", "")))
         chosen = {f: args[f] for f, _ in inbox_pages.FILTERS if args.get(f)}
         open_ = args.get("open", "")
         detail: dict[str, Any] = {}
         found = next((i for i in items if inbox_pages.key_of(i) == open_), None)
         if found is not None:
             try:
-                detail = ops.inbox_detail(found["run"], found["step"])
+                detail = ops.inbox_detail(settings, found["run"], found["step"])
             except Exception as e:  # noqa: BLE001 — the files can't be read: the decision is still shown and answered
                 notice += pages.notice("unknown", "Couldn’t read", f"the run’s files: {_short(e)}")
         titles: dict[tuple[str, str], str] = {}
@@ -444,6 +477,15 @@ class Desk:
                 titles |= {(name, k): t for k, t in read.value.titles.items()}
         return inbox_pages.inbox_page(settings, items, ops.answered(settings), form, notice, chosen, open_, detail,
                                       titles)
+
+    def decide(self, settings: EngineSettings, decision: dict[str, Any], form: str,
+               typed: dict[str, str] | None = None, refused: str = "") -> str:
+        """A decision's page, with whether it still waits and whether a discussion holds it (the inbox's reader)."""
+        run_id, step = decision["run"], decision["step"]
+        item = next((i for i in self.waiting() if i["run"] == run_id and i["step"] == step), None)
+        decision = decision | {"case": ops.decision_case(run_id, decision),
+                               "discussion": (item or {}).get("discussion", "")}
+        return inbox_pages.decide_page(settings, decision, form, item is not None, typed, refused)
 
     def waiting(self) -> list[dict[str, Any]]:
         try:
@@ -499,7 +541,8 @@ class Desk:
                 return refused(403, "Factory Desk: this form's token is missing or out of date; reload the page and "
                                     "try again.\n")
         if method == "POST":
-            return self.post(parts.path, form, settings, came_from(req.referer, scheme, host))
+            return self.post(parts.path, form, settings, came_from(req.referer, scheme, host), on_this_machine(
+                settings, host or "", port))
         args = {k: v[-1] for k, v in query.items()}
         return self.page(parts.path, args, self.framed(settings), form_token(token))
 
@@ -568,9 +611,7 @@ class Desk:
                 decision = ops.decision_brief(settings, run_id, step)
             except ops.OpError as e:
                 return Response(404, pages.error_page(settings, "Decision", str(e), pages.INBOX))
-            waiting = any(i["run"] == run_id and i["step"] == step for i in self.waiting())
-            decision = decision | {"case": ops.decision_case(run_id, decision)}
-            return Response(200, inbox_pages.decide_page(settings, decision, form, waiting))
+            return Response(200, self.decide(settings, decision, form))
         if path in ("/templates", "/template"):
             project_id = args.get("project", "")
             try:
@@ -969,10 +1010,12 @@ class Desk:
         except (EngineDown, TimeoutError):
             return None
 
-    def post(self, path: str, form: dict[str, str], settings: EngineSettings, back: str = "/") -> Response:
+    def post(self, path: str, form: dict[str, str], settings: EngineSettings, back: str = "/",
+             local: bool = False) -> Response:
         """A change, then a redirect to the page that reads it back (post-redirect-get). A refusal or an engine that
         can't be reached is a page with the reason and a way back to the page it was sent from, never a
-        traceback."""
+        traceback; an answer refused on a decision's page is that page again, with the words as they were typed.
+        `local`: the request came from this machine (a discussion opens in front of the person)."""
         shown = self.framed(settings)
         action = path.removeprefix("/act/") if path.startswith("/act/") else ""
         if action not in pages.ACTIONS:
@@ -989,8 +1032,15 @@ class Desk:
             return Response(200, pages.fleet_page(shown, ops.fleet(settings), form.get("form", ""), time.time(), code),
                             headers={"Cache-Control": "no-store"})
         try:
-            location = self.act(action, fields, settings)
+            location = self.act(action, fields, settings, local)
         except ops.OpError as e:
+            if action == "answer" and ("approve_note" in fields or back.startswith("/decide?")):
+                try:
+                    decision = ops.decision_brief(settings, fields.get("run", ""), fields.get("step", ""))
+                except ops.OpError:
+                    return Response(409, pages.error_page(shown, "Not done", str(e), back))
+                typed = {k: fields.get(k, "") for k in ("note", "approve_note")}
+                return Response(409, self.decide(shown, decision, form.get("form", ""), typed, str(e)))
             if action == "draft-add" and fields.get("project") and fields.get("process"):
                 # back into the panel it came from, with the reason (kept here once, never read from a URL)
                 key = (fields["project"], fields["process"], fields.get("step", ""))
@@ -1010,19 +1060,19 @@ class Desk:
             return Response(500, pages.error_page(shown, "Not done", _short(e), back))
         return Response(303, "", headers={"Location": location})
 
-    def act(self, action: str, fields: dict[str, str], settings: EngineSettings) -> str:
+    def act(self, action: str, fields: dict[str, str], settings: EngineSettings, local: bool = False) -> str:
         """Make the change through the one table of actions (engine/api.py, as the API and the CLI do), logged as the
-        desk's; where to go next."""
+        desk's; where to go next. `local`: the request came from this machine."""
         entry = api.ACTIONS.get(action)
         if entry is None:
             raise ops.OpError(f"no such change: {action}")
         given = changed_only(fields) if action == "act" else dict(fields)
-        then = given.pop("then", "") if action == "answer" else ""
+        then = given.pop("then", "") if action in ("answer", "discuss") else ""
         to = given.pop("to", "") if action in ("pause", "resume") else ""
-        keep = dict(parse_qsl(given.pop("keep", ""))) if action == "answer" else {}
-        if action == "answer" and given.get("outcome") == "changes" and not given.get("note", "").strip():
-            raise ops.OpError("say what to change: the step that runs again reads your words")
-        ctx = api.Ctx(settings, "desk", lambda op: self.on_engine(settings, op))
+        keep = dict(parse_qsl(given.pop("keep", ""))) if action in ("answer", "discuss") else {}
+        if action == "answer":
+            given = answer_words(given)
+        ctx = api.Ctx(settings, "desk", lambda op: self.on_engine(settings, op), local=local)
         try:
             result = api.perform(entry, ctx, given)
         except api.Refused as e:
@@ -1064,6 +1114,10 @@ class Desk:
         if action == "answer":
             return pages.INBOX + "?" + urlencode({"done": "answer", "run": f.get("run", ""), "step": step,
                                                   "outcome": f.get("outcome", "")})
+        if action == "discuss":  # its notice is kept here (the command is never read back from a URL)
+            with self._flows_lock:
+                self._discussed[f.get("run", "")] = dict(result)
+            return pages.INBOX + "?" + urlencode({"done": "discuss", "run": f.get("run", "")})
         if action == "sdlc-init":
             self.github.forget(ops.repo_root(settings, project))
             return "/projects?" + urlencode({"done": "sdlc-init", "project": project, "process": process.strip(),

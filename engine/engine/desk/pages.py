@@ -26,6 +26,7 @@ from engine.desk.repos import CI, PR, RepoGitHub
 from engine import readings
 from engine.readings import Reading
 from engine.factory import deploy_policy, enginesource, flowgraph, flowlib, flowstats, identity, install, outputs, report_model, runlog, sdlc, status, ui, ui_fmt, ui_frame
+from engine.factory import flow as factory_flow
 from engine.factory import targets as factory_targets
 from engine.settings import NAMESPACE, EngineSettings, config_path
 
@@ -229,7 +230,7 @@ ACTIONS = ("production-deploy", "production-approve", "production-rollback", "pr
            "fleet-code", "fleet-set", "fleet-remove", "spend-on", "spend-off", "deploy-source-set", "pause", "resume", "add-repo",
            "remove-repo", "deploy", "flow-change",
            "draft-add", "draft-undo", "draft-discard", "draft-publish",
-           "sdlc-init", "answer", "trust-stop", "flow-run", "flow-stop", "flow-resume", "template-override", "ci-use", "ci-tick", "ci-settings",
+           "sdlc-init", "answer", "discuss", "trust-stop", "flow-run", "flow-stop", "flow-resume", "template-override", "ci-use", "ci-tick", "ci-settings",
            "act", "flow-projects", "task-sync", "tasks-settings")
 CONFIRM = ("production-deploy", "production-approve", "production-rollback", "production-pause", "production-retire",
            "production-resume", "production-settings", "deploy-source-set", "fleet-remove", "spend-on", "remove-repo", "deploy", "flow-change", "sdlc-init", "flow-run", "flow-stop", "flow-resume",
@@ -612,7 +613,8 @@ def project_card(repo: ops.RepoView, gh: RepoGitHub | None, pins: tuple[str, ...
     return part(repo.label, facts(rows) + plumbing + more, anchor=anchor(repo.key))
 
 
-OUTCOME_LABELS = {"approved": "Approve", "changes": "Ask for changes", "rejected": "Reject", "timeout": "Let it lapse"}
+OUTCOME_LABELS = {"approved": "Approve", "revise": "Revise", "changes": "Ask for changes", "rejected": "Reject",
+                  "timeout": "Let it lapse"}
 
 
 def subject_html(project: str, target: str, subject: str, title: str = "") -> str:
@@ -625,10 +627,11 @@ def subject_html(project: str, target: str, subject: str, title: str = "") -> st
     return e(words)
 
 
-def note_field(key: str) -> str:
-    """The person's words with their answer, for the step that runs again."""
-    return (f'<label class="help" for="note-{e(key)}">What to change (sent with “Ask for changes”)</label>'
-            f'<textarea id="note-{e(key)}" name="note" rows="3"></textarea>')
+def note_field(key: str, label: str = "What to change", name: str = "note", value: str = "") -> str:
+    """The person's words with their answer: what to change, for the step that changes it, or (`name` approve_note) a
+    note for later steps. `value`: the words as typed, when an answer was refused."""
+    return (f'<label class="help" for="note-{e(key)}">{e(label)}</label>'
+            f'<textarea id="note-{e(key)}" name="{e(name)}" rows="3">{e(value)}</textarea>')
 
 
 INBOX = "/inbox"
@@ -692,6 +695,15 @@ def answer_notice(args: dict[str, str], recorded: bool = True) -> str:
     if not recorded:  # sent, and no worker has written it yet: said, never shown as done
         return notice("queued", "Sent", f"{said} — the engine has not recorded it yet, so it still shows below.")
     return notice("running", "Answered", f"{said} — the run goes on.")
+
+
+def discuss_notice(opened: bool, machine: str, command: str) -> str:
+    """What pressing Discuss did: the session opened on the engine's machine, or the command to run there (in a code of
+    its own, selected in one press and wrapped on a phone; `notice` escapes its text, so it is not used here)."""
+    if opened:
+        return notice("running", "Opened", f"Opened on {machine}: talk to the agent, then exit.")
+    return (f'<div class="notice" role="status">{mark("degraded", "Not opened")} Cannot be opened from here. On '
+            f'{e(machine)}, run:<code class="cmd">{e(command)}</code></div>')
 
 
 def unread(reason: str) -> str:
@@ -949,8 +961,8 @@ HOW_WORDS = {"conversation": "Agent, in your conversation", "subagent": "Agent, 
 FACE_WORDS = {"agent": "Agent", "script": "Script", "gate": "You decide", "production": "Touches production"}
 FACE_ICONS = {"agent": "◆", "script": "▸", "gate": "✋", "production": "⚠"}
 RESULT_MARKS = {"ok": ("done", "Done"), "approved": ("done", "Approved"), "failed": ("failed", "Failed"),
-                "changes": ("paused", "Changes asked"), "rejected": ("stopped", "Rejected"),
-                "stopped": ("stopped", "Stopped"), "timeout": ("interrupted", "No answer"),
+                "changes": ("paused", "Changes asked"), "revise": ("paused", "Revision asked"),
+                "rejected": ("stopped", "Rejected"), "stopped": ("stopped", "Stopped"), "timeout": ("interrupted", "No answer"),
                 "interrupted": ("interrupted", "Interrupted"), "budget": ("stopped", "Cost cap reached"),
                 "skipped": ("skipped", "Skipped")}  # a step: its `when` wasn't set
 RUN_RESULT_MARKS = {**RESULT_MARKS, "skipped": ("skipped", "Didn’t start")}  # a run: refused at its start, says why
@@ -1012,7 +1024,7 @@ def since_words(iso: str | None) -> str:
 def took(seconds: float | None) -> str:
     """A duration as HTML (sfactory/ui/fmt.py owns how it reads)."""
     return e(ui_fmt.duration(seconds))
-OUTCOME_WORDS = {"approved": "Approve", "changes": "Changes", "rejected": "Reject", "timeout": "No answer",
+OUTCOME_WORDS = {"approved": "Approve", "revise": "Revise", "changes": "Changes", "rejected": "Reject", "timeout": "No answer",
                  "failure": "If it fails"}
 
 
@@ -1436,6 +1448,60 @@ def review_html(view: ops.FlowView, entry: dict[str, Any], form: str) -> str:
     return shown_now + '<details class="add"><summary>Change what you see…</summary>' + change + "</details>"
 
 
+def revise_now(view: ops.FlowView, entry: dict[str, Any]) -> tuple[str, str]:
+    """(who revises, where the run goes on) as a human step has them now; ("", "") when it offers no Revise."""
+    side = next((x for x in view.plan if x["id"] == (entry.get("exits") or {}).get("revise")), None)
+    if side is None or not side.get("resume"):
+        return "", ""
+    return str(side["resume"]), str((side.get("exits") or {}).get("ok", ""))
+
+
+def revise_fact(view: ops.FlowView, entry: dict[str, Any]) -> str:
+    """The Revise section closed: on with who revises, off, or nobody to revise."""
+    names = {x["id"]: x["name"] for x in view.plan}
+    by, _ = revise_now(view, entry)
+    if by:
+        return e(f"On: {names.get(by, by)} revises")
+    return "Off" if factory_flow.revise_defaults(view.plan, entry["id"])[0] else "No agent step before it"
+
+
+def revise_html(view: ops.FlowView, entry: dict[str, Any], form: str) -> str:
+    """A human step's Revise: on or off, who revises (an earlier agent step) and where the run then goes on, into the
+    draft as one change (flow.SetRevise); the person never edits the routes. Read only without the form token."""
+    names = {x["id"]: x["name"] for x in view.plan}
+    by, then = revise_now(view, entry)
+    if not by and not factory_flow.revise_defaults(view.plan, entry["id"])[0]:
+        return '<p class="note">No agent step comes before this one, so there is nobody to revise.</p>'
+    if not form:
+        if not by:
+            return '<p class="note">Off: a small change goes through Ask for changes.</p>'
+        return f'<p>{e(names.get(by, by))} revises, then the run goes on from {e(names.get(then, then))}.</p>'
+    on = " checked" if by else ""
+    if not by:
+        by, then = factory_flow.revise_defaults(view.plan, entry["id"])
+    at = next(i for i, x in enumerate(view.plan) if x["id"] == entry["id"])
+    own = [x for x in view.plan[:at + 1] if not x.get("side") and not x.get("calls")]
+    authors = [x["id"] for x in own if x["kind"] == "agent" and x["block"] != "factory:report"]
+    authors += [] if by in authors else [by]
+    steps = [x["id"] for x in own] + ([] if then in {x["id"] for x in own} else [then])
+
+    def options(ids: list[str], chosen: str) -> str:
+        return "".join(f'<option value="{e(i)}"{" selected" if i == chosen else ""}>{e(names.get(i, i))}</option>'
+                       for i in ids)
+
+    fid = f'{entry["id"]}-revise'
+    inner = ('<p class="setting wide note">A small change is made by the agent that wrote the work; you are then asked '
+             'again.</p>'
+             f'<label class="check setting wide"><input type="checkbox" name="on" value="yes"{on}> Offer Revise</label>'
+             '<p class="setting wide note revise-off">A small change goes through Ask for changes.</p>'
+             f'<div class="setting revise-choice"><label for="{e(fid)}-by">Who revises</label>'
+             f'<select name="by" id="{e(fid)}-by">{options(authors, by)}</select></div>'
+             f'<div class="setting revise-choice"><label for="{e(fid)}-then">Then continue from</label>'
+             f'<select name="then" id="{e(fid)}-then">{options(steps, then)}</select></div>')
+    return draft_form({"project": view.project_id, "process": view.process, "step": entry["id"], "op": "set-revise"},
+                      inner, "Add to the draft", form, css="settings revise")
+
+
 def inputs_html(view: ops.FlowView, entry: dict[str, Any], form: str) -> str:
     """A step's inputs, each with what it is and Remove; a form to give one, picked from lists (through the draft)."""
     names = {x["id"]: x["name"] for x in view.plan}
@@ -1538,6 +1604,7 @@ def _panel(view: ops.FlowView, entry: dict[str, Any], spend: dict[str, Any], est
         parts.append(section("What you see", e(f"{sees.get('set_name', 'Quick look')}, {len(sees.get('views', []))} "
                                                "views" + (f", form {sees['form']}" if sees.get("form") else "")),
                              review_html(view, entry, form)))
+        parts.append(section("Revise", revise_fact(view, entry), revise_html(view, entry, form)))
     if entry["kind"] != "human":
         given = entry.get("inputs") or {}
         missing = [t for t in entry.get("takes") or [] if t not in given]
@@ -1661,6 +1728,7 @@ def runs_html(view: ops.FlowView, runs: list[dict[str, Any]], settings: EngineSe
 
 
 STEP_STATES = {"ok": ("done", "Done"), "approved": ("done", "Approved"), "changes": ("degraded", "Changes asked"),
+               "revise": ("degraded", "Revision asked"),
                "rejected": ("stopped", "Rejected"), "failed": ("failed", "Failed"), "skipped": ("skipped", "Skipped")}
 CALL_WORDS = {"waiting": "Waiting for you", "running": "Running", "failed": "Failed", "done": "Done"}
 
@@ -2568,6 +2636,12 @@ label.check{display:flex;gap:8px;align-items:center;min-height:44px}
 label.check input{width:20px;height:20px}
 fieldset.boxes,fieldset.setting{border:1px solid var(--border);border-radius:var(--radius);padding:8px 12px;margin:8px 0}
 form.decide .actions{display:flex;flex-wrap:wrap;gap:8px;margin-top:8px}
+form.decide label.help{display:block;margin:10px 0 4px}
+form.decide .effect{margin:4px 0 0}
+form.revise:has(input[name=on]:not(:checked)) .revise-choice{display:none}
+form.revise:has(input[name=on]:checked) .revise-off{display:none}
+code.cmd{display:block;user-select:all;overflow-wrap:anywhere;white-space:pre-wrap;margin-top:6px;padding:8px 10px;
+border:1px solid var(--border);border-radius:var(--radius)}
 @media (max-width:640px){
 .strip-act button.quiet{min-height:var(--tap)}
 form.settings,div.settings{grid-template-columns:1fr}

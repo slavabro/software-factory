@@ -356,9 +356,9 @@ class Removal(Suite):
         gh.chmod(0o755)
         return str(gh)
 
-    def published(self, pid: str, steps: list[str]) -> tuple[list[flow.Done], sdlc.Project]:
+    def published(self, pid: str, steps: list[str], first: tuple[flow.Op, ...] = ()) -> tuple[list[flow.Done], sdlc.Project]:
         cfg, gh = config.load(self.repo), self.gh()
-        ops = [flow.Remove(s) for s in steps]
+        ops = [*first, *(flow.Remove(s) for s in steps)]
         _, done = flow.preview(self.project(), pid, ops)
         made = flow.publish(cfg, pid, ops, gh=gh)
         self.assertEqual(Path(gh + ".log").read_text().count("pr create"), 1)
@@ -368,7 +368,9 @@ class Removal(Suite):
 
     def test_every_test_run_of_feature_delivery_leaves_in_one_pr(self):
         self.make({"feature-delivery": {"extends": "factory:feature-delivery"}})
-        done, after = self.published("feature-delivery", ["verify", "recheck", "tests-after-gate"])
+        # The merge's Revise goes on from the tests; it must go on from elsewhere before they can leave.
+        done, after = self.published("feature-delivery", ["verify", "recheck", "tests-after-gate"],
+                                     (flow.SetRevise("approve-merge", "build", "look"),))
         self.assertFalse([e["id"] for e in flow.plan(after, "feature-delivery") if e.get("run_from") == "verify"])
         self.assertEqual(sdlc.check(config.load(self.repo)).errors, [])
         rows = {d.op.step: d.after for d in done}
