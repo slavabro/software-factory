@@ -1047,24 +1047,24 @@ The repo has no specs folder.
 
 ## Acceptance Criteria
 
-- [ ] An approval with a note goes on, and each later agent step's context holds the note (T5).
-- [ ] `flow.answer` refuses a note with an approval at a `binds: head` step (T5).
-- [ ] `revise` at `approve` runs `revise-design`, `report`, `approve`; `review` and `look-plan` do not run (T10).
-- [ ] `revise` at `approve-merge` runs checks, looks and the review gate again, and the approval binds the new head (T6b).
-- [ ] A revision resumes the writing step's session by ID; with none it starts fresh, and the step's note says which (T10).
-- [ ] No session ID is in the run log schema, the worktree or `outputs/` (T10).
-- [ ] No `--continue` remains in `sf/` or `eng/` (T1, T2b).
-- [ ] The `codex` entry builds resume and interactive argv and its thread id is read, with no client name in flows or engine; `client = "codex"` is refused until #370 (T1, T2b, T3).
-- [ ] A step without `exits.revise` offers neither Revise nor Discuss (T12).
-- [ ] A discussion that changes nothing leaves the run waiting; one that changes something is committed by the revise step and asked again (T11).
-- [ ] The discussion's agent cannot answer the decision (T11).
-- [ ] A discussion that changed only a kept file is recorded, and one that left a `makes` file out does not end the run (T11).
-- [ ] An answer the rules refuse starts no flow and leaves the run waiting (T5b).
-- [ ] Revise and Ask for changes each say what they do before the person writes (T12, look:inbox-answers).
-- [ ] An open or unrecorded discussion shows on the decision in place of its answers (T12).
-- [ ] The person sets Revise with on/off, who revises and where to continue, and nothing else (T7, T12).
-- [ ] The inbox's answers fit a phone and read in both themes (look:inbox-answers, by a person).
-- [ ] The flow page's Revise section fits a phone and reads in both themes (look:flow-revise, by a person).
+- [x] An approval with a note goes on, and each later agent step's context holds the note (T5).
+- [x] `flow.answer` refuses a note with an approval at a `binds: head` step (T5).
+- [x] `revise` at `approve` runs `revise-design`, `report`, `approve`; `review` and `look-plan` do not run (T10).
+- [x] `revise` at `approve-merge` runs checks, looks and the review gate again, and the approval binds the new head (T6b).
+- [x] A revision resumes the writing step's session by ID; with none it starts fresh, and the step's note says which (T10).
+- [x] No session ID is in the run log schema, the worktree or `outputs/` (T10).
+- [x] No `--continue` remains in `sf/` or `eng/` (T1, T2b).
+- [x] The `codex` entry builds resume and interactive argv and its thread id is read, with no client name in flows or engine; `client = "codex"` is refused until #370 (T1, T2b, T3).
+- [x] A step without `exits.revise` offers neither Revise nor Discuss (T12).
+- [x] A discussion that changes nothing leaves the run waiting; one that changes something is committed by the revise step and asked again (T11).
+- [x] The discussion's agent cannot answer the decision (T11).
+- [x] A discussion that changed only a kept file is recorded, and one that left a `makes` file out does not end the run (T11).
+- [x] An answer the rules refuse starts no flow and leaves the run waiting (T5b).
+- [x] Revise and Ask for changes each say what they do before the person writes (T12, look:inbox-answers).
+- [x] An open or unrecorded discussion shows on the decision in place of its answers (T12).
+- [x] The person sets Revise with on/off, who revises and where to continue, and nothing else (T7, T12).
+- [x] The inbox's answers fit a phone and read in both themes (look:inbox-answers, by a person).
+- [x] The flow page's Revise section fits a phone and reads in both themes (look:flow-revise, by a person).
 
 ## Open Questions
 
