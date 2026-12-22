@@ -1,0 +1,6 @@
+kind = "script"
+name = "File the fix"
+does = "Keeps the diagnosis with the case, and files one ticket for its fix; the ticket waits for the project's own flows."
+run = ["factory engine support step file"]
+runs_in = ["engine"]
+checkout = false

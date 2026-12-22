@@ -95,6 +95,15 @@ def record(run: runlog.Run, tracker: Tracker, task: Task, env: Mapping[str, str]
     return [e["event"] for e in events]
 
 
+def create_once(run: runlog.Run, tracker: Tracker, draft: Draft, env: Mapping[str, str]) -> Task:
+    """The tracker's task that carries the draft's marker, or a new one; recorded as `apply` records what it makes, so
+    a step run again finds the task it made."""
+    made = next((t for t in tracker.tasks() if t.marker == draft.marker), None) if draft.marker else None
+    task = made or tracker.create(draft)
+    record(run, tracker, task, env)
+    return task
+
+
 def apply(env: Mapping[str, str], cwd: Path) -> str:
     run, _, settings, tracker = context(env, cwd)
     given = data(env)

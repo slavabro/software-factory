@@ -36,6 +36,7 @@ from engine.factory import runlog as factory_runlog
 from engine.readings import Reading
 from engine.settings import MACHINE_ID
 from engine.settings import EngineSettings
+from engine.support import service as support_service
 
 T = TypeVar("T")
 Scope = Literal["read", "act", "machine"]
@@ -454,6 +455,17 @@ def _act(ctx: Ctx, f: dict[str, str]) -> Any:
                                                f.get("flow", ""), _given(f), who=ctx.who, person=ctx.person))
 
 
+def _support_close(f: dict[str, str]) -> dict[str, str]:
+    """Closing a case is the catalog's `support.close` action on the project, with the case and the reason as given."""
+    case, reason = _need(f, "case", "reason")
+    return {"project": f.get("project", ""), "act": "support.close", "in.case": case, "in.reason": reason}
+
+
+def _support(ctx: Ctx, p: dict[str, str]) -> Any:
+    root = ops.repo_root(ctx.settings, _project(ctx, p))
+    return support_service.as_data(support_service.board(ctx.settings, root, ops.waiting_ids(ctx.settings)))
+
+
 def _ticks(f: dict[str, str]) -> tuple[str, str, frozenset[str], frozenset[str], dict[tuple[str, str], str]]:
     [flow_id] = _need(f, "flow_id")
 
@@ -723,6 +735,11 @@ ACTIONS: dict[str, Action] = {a.name: a for a in (
             Field("flow", "run this flow instead of the bound one (Run ▸)", False),
             Field("in.<input>", "each of the action's inputs, e.g. in.title", False)),
            preview=_act_plan),
+    Action("support-close", "/projects/{project}/support/close",
+           "close a support case by hand: starts the flow bound to it",
+           lambda ctx, f: _act(ctx, _support_close(f)),
+           (P, Field("case", "the case's number"), Field("reason", "why it is closed")),
+           preview=lambda ctx, f: _act_plan(ctx, _support_close(f))),
     Action("flow-projects", "/flows/projects",
            "attach or detach a library flow across projects, and set what each needs: each change opens its own PR",
            _flow_projects,
@@ -846,6 +863,9 @@ READS: dict[str, Read] = {r.name: r for r in (
     Read("costs", "/costs", "agent spend over the last days (days, up to 366)",
          lambda ctx, p: ops.costs_view(ctx.settings, _bounded(p, "days", 30, 366))),
     Read("actions", "/actions", "every change made, by whom", lambda ctx, p: ops.read_actions(ctx.settings)[-200:]),
+    Read("support", "/projects/{project}/support",
+         "a project's open support cases, what support may do there and how each is set, and why it is not working",
+         _support),
     Read("backlog", "/projects/{project}/backlog",
          "a project's backlog: every task where it sits (view, lane and the filters as parameters)",
          lambda ctx, p: factory_board.board_json(backlog.board(ctx.settings, _project(ctx, p),

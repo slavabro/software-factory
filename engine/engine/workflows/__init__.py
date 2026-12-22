@@ -6,9 +6,10 @@ from engine.workflows.events import EventPoll
 from engine.workflows.feed import MOVE, FeedWorkflow
 from engine.workflows.flow import FlowWorkflow
 from engine.workflows.rollout import RolloutWorkflow
+from engine.workflows.support import SupportSignal
 from engine.workflows.upkeep import TestServerSweep
 
-WORKFLOWS = [FlowWorkflow, EventPoll, CiControl, TestServerSweep, FeedWorkflow, RolloutWorkflow]
+WORKFLOWS = [FlowWorkflow, EventPoll, CiControl, TestServerSweep, FeedWorkflow, RolloutWorkflow, SupportSignal]
 
 # The engine's own upkeep: never a person's run nor a flow's, so none may keep an old build alive. At a deploy each
 # moves to the new build (ops.move_upkeep): an entity that runs on (a feed) takes the MOVE signal and continues as new
@@ -21,4 +22,4 @@ MOVES = tuple(w for w in UPKEEP if callable(getattr(w, MOVE, None)))  # those th
 UPKEEP_LONGEST: timedelta = max(sys.modules[w.__module__].LONGEST for w in UPKEEP)
 
 __all__ = ["MOVE", "MOVES", "UPKEEP", "UPKEEP_LONGEST", "WORKFLOWS", "CiControl", "EventPoll", "FeedWorkflow",
-           "FlowWorkflow", "RolloutWorkflow", "TestServerSweep"]
+           "FlowWorkflow", "RolloutWorkflow", "SupportSignal", "TestServerSweep"]

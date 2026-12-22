@@ -23,6 +23,7 @@ import json
 import os
 import re
 import subprocess
+import sys
 import tarfile
 import tempfile
 import threading
@@ -33,6 +34,7 @@ from pathlib import Path
 from typing import Any
 
 from . import config as config_mod
+from . import engine as engine_mod
 from . import lenses
 from . import agentsession, callflow, closed, delivery, flowstats, locks, outputs, runenv, runlog, sdlc, sources, targets, templates
 from .config import Config
@@ -87,6 +89,7 @@ def _entry(project: sdlc.Project, step: dict[str, Any], group: str) -> dict[str,
                      model=value.get("model", ""),
                      instructions=sdlc.with_guidance(project, block, value.get("instructions", "")),
                      guidance=sdlc.guidance_path(project, block), edits_rules=block.edits_rules,
+                     read_only=block.read_only, merges_main=block.merges_main,
                      changes_code=block.changes_code,
                      before=value.get("before", []), after=value.get("after", []),
                      exits=dict(value.get("exits") or {}), resume=str(value.get("resume") or ""))
@@ -192,8 +195,8 @@ def _first(by: dict[str, dict[str, Any]], order: list[str]) -> str | tuple[str, 
 def _after(run: runlog.Run, by: dict[str, dict[str, Any]], order: list[str],
            sleep_retries: int, max_retries: int) -> str | tuple[str, str]:
     """The step after the run's last ended step, or ("end", result). One table (`exits`) routes a person's answer, an
-    agent's `ok` and a script's `ok` or the word its block reports (at most `max_retries` times per step and word); `on_fail` routes any
-    other failure of a script."""
+    agent's `ok` and a script's `ok` or the word its block reports, passed or failed (at most `max_retries` times per
+    step and word); `on_fail` routes any other failure of a script."""
     last = run.steps[-1]
     entry = by.get(last.step)
     if entry is None and (last.cause in (runlog.RESUMED, runlog.ENGINE)
@@ -219,11 +222,11 @@ def _after(run: runlog.Run, by: dict[str, dict[str, Any]], order: list[str],
     if kind == "human":
         return _go(by, order, last.step, routes.get(result, "next" if result == "approved" else "end"),
                    "ok" if result == "approved" else result)
-    if result == "ok":  # a word the step's block reported on success routes it, else `ok`
-        word = last.cause if last.cause in routes else ""
-        if word and sum(s.step == last.step and s.cause == word for s in run.steps) > max_retries:
-            return ("end", "failed")  # bounded like a failure's word: a pass that leads back never goes round for ever
-        return _go(by, order, last.step, routes[word] if word else routes.get("ok", "next"), "ok")
+    if result == "ok":
+        if last.cause and last.cause in routes:  # a word an ok step reports: the table says where, bounded
+            return _go(by, order, last.step, routes[last.cause], "ok") \
+                if run.routed(last.step, last.cause) <= max_retries else ("end", "failed")
+        return _go(by, order, last.step, routes.get("ok", "next"), "ok")
     if last.cause == runlog.TRANSIENT:  # the world failed, not the work: the same step again, never back to earlier work
         return last.step if run.transients(last.step) <= entry.get("transient_retries", 0) else ("end", "failed")
     if kind == "script" and last.cause and last.cause in routes:  # a word the block reports: the table says where, bounded
@@ -391,6 +394,7 @@ def _env(run: runlog.Run, step: str, phase: str, attempt: int,
     env = dict(os.environ, FACTORY_RUN=run.id, FACTORY_PROCESS=run.process, FACTORY_STEP=step, **{IN_FLOW: run.id},
                 FACTORY_PHASE=phase, FACTORY_TARGET=run.target, FACTORY_SUBJECT=run.subject,
                 FACTORY_ATTEMPT=str(attempt),
+                **({engine_mod.RUN_PYTHON: sys.executable} if run.executor == "engine" else {}),  # its own build's CLI
                 FACTORY_OUT=str(out), FACTORY_RESULT=str(outputs.result_path(out)), FACTORY_PROJECT=run.project,
                 **{f"FACTORY_DATA_{k.upper()}": str(v) for k, v in data.items() if INPUT_NAME.fullmatch(k)},
                 **{f"FACTORY_IN_{k.upper()}": v for k, v in (given or {}).items()})
@@ -415,6 +419,12 @@ def step_needs_checkout(project: sdlc.Project, entry: dict[str, Any]) -> bool:
     """Whether a step needs the repo's code checked out: an agent step, or a script block that says so."""
     block = project.blocks.get(entry.get("block", ""))
     return entry["kind"] == "agent" or (block is not None and block.kind == "script" and block.checkout)
+
+
+def used_checkout(project: sdlc.Project, run: runlog.Run) -> bool:
+    """Whether a step that needs the code has run: only that proves the run's worktree was ever prepared."""
+    needs = {e["id"] for e in plan(project, run.process) if step_needs_checkout(project, e)}
+    return any(s.step in needs and s.result != "skipped" for s in run.steps)
 
 
 def needs_checkout(project: sdlc.Project, pid: str) -> bool:
@@ -944,7 +954,9 @@ def _begin(project: sdlc.Project, run_id: str, step: str, model: str, own_sessio
                 "context": context(project, entry, run, open_row.attempt)}
     used = entry["model"] if entry["runs"] == "subagent" or own_session else model
     behind = ""
-    if not base and catches_up(project, run, entry):  # sent back: it works on the branch as it is now
+    # it works on the branch as it is now: sent back, or its block is there to bring the branch up to date; never
+    # when a person's own session already did the step's work (`base`)
+    if not base and (entry.get("merges_main") or catches_up(project, run, entry)):
         try:
             outputs.catch_up(Path(run.root), project.cfg.default_branch)
         except OSError as e:
@@ -1075,14 +1087,15 @@ def _execute(project: sdlc.Project, run_id: str, step: str, act: Act | None) -> 
     else:
         actions = [{"run": c, "name": c, "timeout_seconds": COMMAND_TIMEOUT} for c in step_commands(project, run, entry)]
         ok, results = (False, []) if problem else _actions(run, row.seq, row.attempt, step, "run", actions, given)
-    passed = ok  # the commands' own result
-    # the word is the commands' own account of how they ended: not read when the step never ran them
+    # the word is the commands' own account of how they ended: read when they ran, never when a `file` it `makes` is
+    # missing (that is the work's failure, which `on_fail` counts)
     word = "" if problem else outputs.read_outcome(outputs.folder(run.id, step, row.attempt))
+    commands_ok = ok
     ok, found = _close_outputs(project, run, row, entry, ok, problem or ("" if ok else _why(results)))
     if ok:
         why = word if word in entry.get("outcomes", ()) and word in (entry.get("exits") or {}) else ""
-    else:  # commands that passed and then lost the step (a file it `makes` missing): the work's failure
-        why = cause(entry, results, "" if passed else word)
+    else:
+        why = cause(entry, results, "" if commands_ok else word)
     runlog.end(run_id, "ok" if ok else "failed", cause=why)
     out = outputs.folder(run.id, step, row.attempt)
     return {"step": step, "ok": ok, "result": "ok" if ok else "failed", "hooks": results, "outputs": found,

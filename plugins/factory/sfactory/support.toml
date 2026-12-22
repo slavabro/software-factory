@@ -1,0 +1,77 @@
+# The factory's own support signal kinds and operations: the one list. The stdlib side reads it to check a project's
+# `[support]` (sfactory/supportsettings.py: the config check and a settings change); the engine builds its catalog
+# from it (engine/engine/support/catalog.py), which adds how each kind is read and how each operation is done.
+# A project's own kinds and operations are its `[[support.signal]]` and `[[support.operation]]` (docs/factory-toml.md).
+
+# A kind: the events that raise a case and that clear it; `recurs`, when the cause shows again only then.
+[[kind]]
+name = "run"
+raises = ["run.failed", "run.stuck", "schedule.paused"]
+clears = ["run.succeeded"]
+recurs = "the next run"
+
+[[kind]]
+name = "ci"
+raises = ["ci.failed", "ci.branch_failed"]
+clears = ["ci.passed", "ci.branch_passed"]
+recurs = "the next CI run"
+
+[[kind]]
+name = "pr"
+raises = ["pr.conflicted", "pr.behind"]
+clears = ["pr.clean", "pr.merged"]
+
+[[kind]]
+name = "production"
+raises = ["production.down", "production.degraded"]
+clears = ["production.recovered"]
+
+[[kind]]
+name = "rollout"
+raises = ["rollout.failed"]
+clears = ["rollout.succeeded"]
+
+[[kind]]
+name = "reported"
+raises = ["support.reported"]
+clears = ["support.cleared"]
+
+# An operation: what it does (reads after "Tried:" and "Approve:"), the kinds it is for, when it runs with no model
+# asked (`known`: world, always or triage), the data a case must carry (`needs`), the raising events it fits
+# (`events`, else any of its kinds'), and data that must have these values (`when`).
+[[operation]]
+id = "resume-run"
+says = "resume the run"
+kinds = ["run"]
+known = "world"
+needs = ["run"]
+events = ["run.failed"]
+
+[[operation]]
+id = "resume-schedule"
+says = "resume the paused schedules"
+kinds = ["run"]
+known = "world"
+events = ["schedule.paused"]
+
+[[operation]]
+id = "release-hold"
+says = "release the held run"
+kinds = ["run"]
+known = "world"
+needs = ["run"]
+when = { held = "spend" }
+
+[[operation]]
+id = "rerun-ci"
+says = "run CI again"
+kinds = ["ci"]
+known = "world"
+needs = ["run"]
+
+[[operation]]
+id = "sync-branch"
+says = "bring the branch up to date"
+kinds = ["pr"]
+known = "always"
+needs = ["pr", "branch"]

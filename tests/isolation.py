@@ -16,7 +16,7 @@ import unittest
 # sets is cleared before any module reads it; IN_A_RUN keeps whether the tests were launched from one, for the few that need the host
 # (the processes, the memory) and cannot have it inside a box.
 RUN_VARS = ("FACTORY_RUN", "FACTORY_FLOW_RUN", "FACTORY_TARGET", "FACTORY_SUBJECT", "FACTORY_BRANCH", "FACTORY_REPORT",
-            "FACTORY_DEFAULT_BRANCH", "FACTORY_ATTEMPT", "FACTORY_OUT")
+            "FACTORY_DEFAULT_BRANCH", "FACTORY_ATTEMPT", "FACTORY_OUT", "FACTORY_ENGINE_PYTHON")
 IN_A_RUN = any(os.environ.get(name) for name in RUN_VARS)
 for name in [*RUN_VARS, *(n for n in os.environ if n.startswith(("FACTORY_IN_", "FACTORY_DATA_")))]:
     os.environ.pop(name, None)
@@ -30,7 +30,7 @@ os.environ["FACTORY_HOME"] = os.path.join(STATE, "cache")  # the usage store and
 _OWN = os.path.join(os.path.dirname(os.path.dirname(os.path.realpath(__file__))), "plugins", "factory")
 if os.path.realpath(os.environ.get("FACTORY_CODE") or os.devnull) != _OWN:
     os.environ.pop("FACTORY_CODE", None)
-for name in ("FACTORY_RUNS_DB", "FACTORY_TASKS_DB"):  # an override in the user's shell names the user's files
+for name in ("FACTORY_RUNS_DB", "FACTORY_TASKS_DB", "FACTORY_SUPPORT_DB"):  # an override in the user's shell names the user's files
     os.environ.pop(name, None)
 # the engine's settings (engine.toml: the spend switch, the repos), its builds and the user's factory.toml: the
 # tests' own, never the ones the installed engine and the user read

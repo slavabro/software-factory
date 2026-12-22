@@ -1998,7 +1998,7 @@ def inbox(settings: EngineSettings) -> list[dict[str, Any]]:
     def extra(project: Any, run: factory_runlog.Run, item: dict[str, Any]) -> None:
         item["boxes"] = factory_brief.form_boxes(project, run.process, item["step"])
         item["case"] = factory_brief.case(run, factory_brief.load(run.id, item["step"]))
-        item["title"] = _subject_title(run.project, run.target, run.subject)
+        item["title"] = _subject_title(run.project, run.target, run.subject) or str(run.data.get("title", ""))
         # a discussion that needs the person shows in place of the answers: its session is open, or left changes
         item["discussion"] = discuss.state(run.id, Path(run.root)) if run.executor == "engine" else ""
 
@@ -2113,7 +2113,7 @@ def answered(settings: EngineSettings, days: int = ANSWERED_DAYS) -> list[dict[s
             continue
         project, process, run_id = parts
         run = factory_runlog.get(run_id)
-        title = _subject_title(project, run.target, run.subject) if run else ""
+        title = (_subject_title(project, run.target, run.subject) or str(run.data.get("title", ""))) if run else ""
         out.append({"time": c.time, "who": c.who, "project": project, "process": process, "run": run_id,
                     "step": step, "outcome": str(c.after), "title": title,
                     "subject": run.subject if run else ""})
@@ -2155,8 +2155,19 @@ def stop_preview(settings: EngineSettings, run_id: str) -> dict[str, Any]:
             "then": "it ends `stopped`; a session already running is stopped; unpushed work in its worktree is kept"}
 
 
+def worktree_lost(settings: EngineSettings, run: Any) -> bool:
+    """Whether a run can no longer go on where it was: its worktree is gone and a step that needed it has run. A run
+    that never used one is made a worktree before its next step that needs it, so it resumes."""
+    if Path(run.root).is_dir():
+        return False
+    with flow_acts.merged(FlowRef(repo=str(flow_root(settings, run.project)), project_id=run.project,
+                                  process=run.process), run.id) as project:
+        return bool(factory_flow.used_checkout(project, run))
+
+
 def resume_preview(settings: EngineSettings, run_id: str) -> dict[str, Any]:
-    """What resuming a run would do: one that failed or that the machine's sleep cut short, whose worktree is there."""
+    """What resuming a run would do: one that failed or that the machine's sleep cut short, whose worktree is there, or
+    that had not yet run a step needing one (it is made before that step)."""
     run = factory_runlog.get(run_id)
     if run is None:
         raise OpError(f"no run {run_id}")
@@ -2168,7 +2179,7 @@ def resume_preview(settings: EngineSettings, run_id: str) -> dict[str, Any]:
     if flow_acts.coalesced(FlowRef(repo=str(flow_root(settings, run.project)), project_id=run.project,
                                    process=run.process)):
         raise OpError("this flow runs one at a time and reads the state afresh: start it again instead")
-    if not Path(run.root).is_dir():
+    if worktree_lost(settings, run):
         raise OpError(f"run {run_id}'s worktree is gone: start a new run")
     if holder := factory_runlog.busy(run.project, run.process, run.target, run.subject):
         raise OpError(f"{holder.process} is running on it ({holder.id}): it finishes first")

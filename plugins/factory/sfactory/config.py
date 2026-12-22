@@ -15,7 +15,7 @@ from dataclasses import asdict, dataclass, field, fields, is_dataclass
 from typing import Any
 from pathlib import Path
 
-from . import agentclients, costconfig, envcache, identity, oscheck
+from . import agentclients, costconfig, envcache, identity, oscheck, supportsettings
 from .branches import settings as branches_settings
 from .ci import settings as ci_settings
 from .deploy import settings as deploy_settings
@@ -289,6 +289,7 @@ class Config:
     os: oscheck.OsSettings = field(default_factory=oscheck.OsSettings)  # [os]: where OS-specific code lives
     branches: branches_settings.BranchSettings = field(default_factory=branches_settings.BranchSettings)  # [branches]
     look: look_settings.LookSettings = field(default_factory=look_settings.LookSettings)  # [look]: sfactory/look/settings.py
+    support: supportsettings.SupportSettings = field(default_factory=supportsettings.SupportSettings)  # [support]
 
 
 
@@ -322,10 +323,10 @@ def _check(raw: dict, path: Path) -> None:
     for section, body in raw.items():
         if section == "lens":
             continue  # parse() checks it: an array of tables
-        if section in COST_SECTIONS or section in ("ci", "deploy", "machine", "os", "branches", "look"):
-            continue  # parse() checks them through costconfig, ci.settings, deploy.settings, machine.settings, oscheck, branches.settings, look.settings
+        if section in COST_SECTIONS or section in ("ci", "deploy", "machine", "os", "branches", "look", "support"):
+            continue  # parse() checks them through costconfig, ci.settings, deploy.settings, machine.settings, oscheck, branches.settings, look.settings, supportsettings
         if section not in SECTIONS:
-            known = sorted(set(SECTIONS) | set(COST_SECTIONS) | {"ci", "deploy", "machine", "os", "branches", "look", "lens"})
+            known = sorted(set(SECTIONS) | set(COST_SECTIONS) | {"ci", "deploy", "machine", "os", "branches", "look", "support", "lens"})
             raise ConfigError(f"{path}: unknown section [{section}] (known: {', '.join(known)})")
         if not isinstance(body, dict):
             raise ConfigError(f"{path}: [{section}] must be a table")
@@ -833,6 +834,10 @@ def parse(root: Path, text: str | None, path: Path, project: str | None = None) 
     try:
         cfg.look = look_settings.parse(raw.get("look"), path)
     except look_settings.LookSettingsError as exc:
+        raise ConfigError(str(exc)) from None
+    try:
+        cfg.support = supportsettings.parse(raw.get("support", {}), str(path))
+    except supportsettings.SupportSettingsError as exc:
         raise ConfigError(str(exc)) from None
     return cfg
 

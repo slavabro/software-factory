@@ -1,0 +1,7 @@
+kind = "script"
+name = "Ask a person"
+does = "Makes the case a person's: tells them, and writes what is wrong, what was tried and what support recommends."
+run = ["factory engine support step escalate"]
+runs_in = ["engine"]
+checkout = false
+outcomes = ["nothing"]

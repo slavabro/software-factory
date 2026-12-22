@@ -15,7 +15,8 @@ atexit.register(shutil.rmtree, STATE, True)
 os.environ["FACTORY_ENGINE_STATE"] = STATE
 os.environ["FACTORY_HOME"] = os.path.join(STATE, "cache")  # the usage store and run logs, not ~/.cache
 os.environ.pop("FACTORY_CODE", None)  # a run pins it to the engine's build: the tests run the code under test
-for _name in ("FACTORY_RUNS_DB", "FACTORY_TASKS_DB"):  # an override in the user's shell names the user's files
+# an override in the user's shell names the user's files; a run names the interpreter of the build it belongs to
+for _name in ("FACTORY_RUNS_DB", "FACTORY_TASKS_DB", "FACTORY_SUPPORT_DB", "FACTORY_ENGINE_PYTHON"):
     os.environ.pop(_name, None)
 # the engine's settings (engine.toml: the spend switch, the repos), its builds and the user's factory.toml: the
 # tests' own, never the ones the installed engine and the user read

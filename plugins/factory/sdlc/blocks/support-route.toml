@@ -1,0 +1,7 @@
+kind = "script"
+name = "Settle the triage"
+does = "Reads the triage's proposal and lets the rules decide: an operation, a diagnosis, a person, or another open case."
+run = ["factory engine support step route"]
+runs_in = ["engine"]
+checkout = false
+outcomes = ["operate", "ask", "merged", "nothing"]

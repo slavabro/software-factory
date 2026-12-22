@@ -43,16 +43,14 @@ field. No new page: the Backlog gets a status strip (dispatch on or off, "runnin
    start    flow    starts the chosen flow on the task (one run per task: the existing claim)
  DELIVERY flows (feature-delivery, quick-change, bug-fix …): the design approval's `asks` comes from the project's
  autonomy setting; the merge keeps its trust rule (D-7). A run that ends badly emits run.failed.
- SUPPORT flow (started by run.failed, run.stuck, schedule.paused, ci.failed, production.*; one case per cause)
-   open     script  opens or joins the case (dedup), loads evidence; already handled ends the run
-   triage   AGENT   skill support-triage: names the level and the runbook, or says it does not know
-   L1       flow    support-runbook: allowlisted script steps (resume a transient failure, re-run CI, resume
-                    paused schedules, clear a stale hold); no model
-   L2       flow    support-diagnose: a read-only AGENT step on trimmed failure logs writes a diagnosis and files
-                    the fix through the task.create flow; it waits for approval unless the project lets that
-                    fix kind auto-approve
-   L3       flow    support-ask: a human step (decisions, the Inbox): diagnosis, options, a recommendation
-   close    script  closes the case when the signal clears
+ SUPPORT (built: docs/factory-sdlc.md "Support"; design: docs/designs/417-…). Every signal (a run failed or stuck, a
+ schedule paused, CI red, a pull request behind or in conflict, production) joins one case per cause; a sweep starts
+ the flow the case needs next (support.due), in order, within a capacity; a clear signal closes it.
+   support           no model: L1 does the known operation (resume the run or its schedules, release a hold, run CI
+                     again, bring the branch up to date); L3 asks you, with the diagnosis and a recommendation
+   support-diagnose  L2: a read-only AGENT triages, then finds the cause; the fix is filed as a task that waits
+   support-sync      the operation for a branch: merge, resolve, gate, push to the same branch
+   support-close     a case closed by hand
 ```
 
 Every agent flow begins with a script `look` that ends the run when there is nothing to do (D-62), so ticks without
@@ -69,7 +67,8 @@ The switch is the flow's schedule: the Backlog's strip turns it on and off.
 **Configure and see it.** Each step is on the Flows page with its skill and model. The numbers (runs at once per
 project and per machine, interval, kinds the dispatcher may take, failures before a task is parked, support's
 allowlist and auto-approve kinds) are settings kinds saved by `settings.change`. The words (how to pick, route and
-triage) are skills and step instructions, so changing the policy is editing a skill, never code.
+triage) are skills and step instructions, so changing the policy is editing a skill, never code. What support may do is
+`[support] operations`, each `auto`, `ask` or `off`.
 
 ## 3. What stays in code, and why
 
@@ -92,7 +91,7 @@ triage) are skills and step instructions, so changing the policy is editing a sk
 | D-58 | The design approval under dispatch | A setting by kind and size: skipped up to a size (default S and M), asked above it or on a blocking review finding; the merge keeps D-7 |
 | D-59 | Concurrency | `max_parallel` per project and per machine, default 1, from a minimal slot ledger (a slice of #154); the parallel task graph stays #148 |
 | D-60 | Safety | Off until a project turns it on; the spend switch and budgets apply; a task failing N times (default 2) is parked and escalated; a kill switch on the Desk and CLI |
-| D-61 | Support levels, written once for every project | L1 a known cause, an allowlisted runbook, no model. L2 a read-only diagnosis; the fix is a task through the same queue and gates. L3 a decision to the principal. A case moves up only after the lower level is tried and recorded |
+| D-61 | Support levels, written once for every project | L1 a known cause, an operation from a closed list, no model. L2 a read-only diagnosis; the fix is a task through the same queue and gates, never approved by support. L3 a decision to the principal. A case moves up only after the lower level is tried and recorded |
 | D-62 | Idle cost | Every agent flow starts with a script `look` that ends the run when there is nothing to do |
 
 ## 5. The tasks (four, in order)

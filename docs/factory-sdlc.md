@@ -121,14 +121,17 @@ now…** on the Desk). The factory's templates `efficiency` and `skills-review` 
 `issue.opened` or `issue.labeled`, the engine reads them every two minutes with `gh` (the schedule `events/poll`;
 `sfactory/events.py`): each event once (`pr.merged:#12`), the first read of a repo only taking stock, and only names,
 numbers, branches, titles and links read. Each starts every flow listening for it in that repo, with its data
-(`pr`, `branch`, `title`, `url`; `workflow`, `commit` for CI; `issue`, `label`).
+(`pr`, `branch`, `title`, `url`; `workflow`, `commit` for CI; `issue`, `label`). `ci.branch_failed`,
+`ci.branch_passed`, `pr.conflicted`, `pr.behind` and `pr.clean` are about `factory/…` branches only, and are read the
+same way, for a flow that listens or for [support](#support).
 
 **Events from production.** While some flow listens for `production.down`, `production.degraded`, `rollout.failed`
 or `release.paused`, the engine's delivery control (every minute, `engine/watch.py`) reads that project's
 production as the Production page does and sends each change: an instance's health getting worse into down or
 degraded (not while it stays there, and not when it gets better), a rollout its deploy record says failed and that
 wasn't seen failed before (by the record's id, else its release and start), an instance's releases becoming paused
-(by a person, a flow or its deployer). The rule that keeps a change one event, never a storm:
+(by a person, a flow or its deployer). It also sends `production.recovered` (healthy again) and `rollout.succeeded`
+(the first after a failed one), and reads a project whose [support](#support) is on. The rule that keeps a change one event, never a storm:
 - each kind of reading (health, pause, rollouts) takes stock on its first good read for an instance, and is compared
   only after: a record unreadable at first sends none of its history once it can be read; a read that failed
   changes nothing;
@@ -269,7 +272,9 @@ touches = "deploy"               # what its steps touch (its steps name their en
 takes = ["template"]             # inputs every step of it must give
 changes_code = true              # agent: the gate judges its work, so a step run again is told to run the tests it names
 production = "pause"             # only the factory's production blocks (below): what it does through the deploy record
-outcomes = ["conflict"]          # script: the words its command may report, failing or passing (below)
+read_only = true                 # agent: its session gets reading tools only (`runner.READ_ONLY_TOOLS`), whatever the project allows
+merges_main = true               # agent: the default branch is merged in before it starts, its conflicts left open for it
+outcomes = ["conflict"]          # script: the words its command may report, passed or failed (below)
 hands_over = ["task.start"]      # script: the catalog's actions its step may start (below)
 needs_after = "factory:open-pr"  # the block that lands this one's work: a flow with no later step of it does not start
 step_inputs = ["step"]           # inputs that name an earlier step of the flow: `check` refuses any other
@@ -299,6 +304,9 @@ model = "sonnet"
 - **Triggers:** exactly one of `event` (a catalog event, an `[sdlc] extra_events` name, or one a process emits),
   `schedule` (five numeric cron fields, in the engine's time zone) or `manual: true` (by hand); each may say what
   it acts on with `on` (a target, below) and narrow it with that target's filter.
+- **`starts_at`** names the run data that holds a branch (`"starts_at": "branch"`): the run's worktree starts at that
+  branch on origin, not at the default branch, and a run given none is refused at start. `support-sync`
+  uses it, and its own steps refuse a branch that is not `factory/…` or that an open run owns.
 - **Targets** (`sfactory/targets.py`, one registry): what a run acts on. A run keeps its target and its subject (the
   run log's `target` and `subject`), and its steps see the subject as `$FACTORY_SUBJECT` and under the target's data
   name. A target may refuse an action for the state its subject is in (`Target.refuses`), so the preview says why
@@ -519,7 +527,7 @@ to an earlier step). Both are settings of the step, its block or the catalog's `
 flaky dependency lists its code and a flow with an expensive step sets `transient_retries: 0`. A script says which it is
 by how it exits (`exit 75`), in any language; the factory reads no output for it.
 
-**A script step reports a named outcome, and its `exits` route it.** A script block declares the words its command may report (`outcomes = ["conflict"]`: plain lowercase words, never `ok`, `failed` or a cause of the run log's own). The command writes the word beside its summary in its result file (`$FACTORY_RESULT`: `{"summary": …, "outcome": "conflict"}`) and exits non-zero. When its commands failed, the block declares the word and the step's `exits` route it, the row stays `failed` with the word as its cause, and the run goes to `exits[word]`, up to the catalog's `max_retries` times per step and word (then it ends failed); `on_fail.retries` is not used up. Any other failure (no word, a word not declared or not routed here, a step that failed after its commands passed) is the work's, and `on_fail` takes it as before. `exits.ok` sends a pass somewhere other than the next step. **A pass may report a word too**: when the step is ok, its block declares the word and its `exits` route it, the row stays `ok` with the word as its cause and the run takes that exit (`"exits": {"idle": "end"}` ends a run that found nothing to do, ok); a word that leads back to an earlier step is taken at most `max_retries` times, then the pass goes on as `ok`, and an undeclared or unrouted word on a pass is ignored. `factory sdlc check` refuses a word the block does not declare and a lap of steps that goes round when each passes, through a side step or a script's `exits.ok`, with no human step that always asks in it: a failure's way back is bounded and a person's answer is theirs, a pass is neither (a lap of a person's own routes is checked as before: not at all). `factory:merge-gate` reports `conflict` when the pull request conflicts with the base (only then: a branch update the forge refused may be auth or the network). `feature-delivery` routes it to a short path of two side steps (above): `sync` (Build's skill, on `sonnet`, after the factory's own catch-up merge, told why) resolves the open merge and nothing else, `recheck` runs the project's gate on the merged tree (its `on_fail.retries` count over the whole run, every round together), then the PR is pushed and named again and you are asked again, since the merge changed the head your yes was for. The catch-up merge runs before the round's first agent step only, so no step after the round's push merges again, and a later agent step of a round sent back (a person's changes, a failure) does not see commits main gained after the round began. A round starts at a row that sends the run back: a failure the world caused (`transient`), one the engine caused (`engine`), a step a person resumed (`resumed`), or one `on_fail: continue` goes past starts none, and an agent step skipped for its `when` has not begun one. `design-to-main` builds nothing, so it leaves the path out and a conflict goes back to Design. A project with no `[verify] commands`, or whose patch drops the PR steps or the merge gate, or replaces the gate with a block that does not report `conflict`, runs without the path, as before.
+**A script step reports a named outcome, and its `exits` route it.** A script block declares the words its command may report (`outcomes = ["conflict"]`: plain lowercase words, never `ok`, `failed` or a cause of the run log's own). The command writes the word beside its summary in its result file (`$FACTORY_RESULT`: `{"summary": …, "outcome": "conflict"}`) and exits non-zero. When its commands failed, the block declares the word and the step's `exits` route it, the row stays `failed` with the word as its cause, and the run goes to `exits[word]`, up to the catalog's `max_retries` times per step and word (then it ends failed); `on_fail.retries` is not used up. Any other failure (no word, a word not declared or not routed here, a step that failed after its commands passed) is the work's, and `on_fail` takes it as before. A command that passes may report a word too: the row stays `ok` with the word as its cause, and the run goes to `exits[word]` (`"exits": {"idle": "end"}` ends a run that found nothing to do, ok), under the same limit; an undeclared word, or one its step does not route, is ignored. `exits.ok` sends any other pass somewhere other than the next step. `factory sdlc check` refuses a word the block does not declare and a lap of steps that goes round when each passes, through a side step or a script's `exits.ok`, with no human step that always asks in it: a failure's way back is bounded and a person's answer is theirs, a pass is neither (a lap of a person's own routes is checked as before: not at all). `factory:merge-gate` reports `conflict` when the pull request conflicts with the base (only then: a branch update the forge refused may be auth or the network). `feature-delivery` routes it to a short path of two side steps (above): `sync` (Build's skill, on `sonnet`, after the factory's own catch-up merge, told why) resolves the open merge and nothing else, `recheck` runs the project's gate on the merged tree (its `on_fail.retries` count over the whole run, every round together), then the PR is pushed and named again and you are asked again, since the merge changed the head your yes was for. The catch-up merge runs before the round's first agent step only, so no step after the round's push merges again, and a later agent step of a round sent back (a person's changes, a failure) does not see commits main gained after the round began. A round starts at a row that sends the run back: a failure the world caused (`transient`), one the engine caused (`engine`), a step a person resumed (`resumed`), or one `on_fail: continue` goes past starts none, and an agent step skipped for its `when` has not begun one. `design-to-main` builds nothing, so it leaves the path out and a conflict goes back to Design. A project with no `[verify] commands`, or whose patch drops the PR steps or the merge gate, or replaces the gate with a block that does not report `conflict`, runs without the path, as before.
 
 **A human step may pass on an approval given before (`preapproved`).** `"preapproved": {"data": "design_preapproved",
 "if_kept": {"from": "review", "file": "auto-ok.md"}}`: the step passes `approved` by itself, recorded as automatic, when the
@@ -709,7 +717,9 @@ injection**:
   answer a decision and to change production, and a run or an event the CLI starts is no person's.
 - Every agent the factory runs is denied `factory engine flow answer`, `factory sdlc run answer`,
   `factory engine do answer`, `factory engine do production-*`, `factory engine do flow-*`, `env`, `printenv`,
-  `export`, `unset` and anything naming `FACTORY_FLOW_RUN` (`runner.FLOW_DENIED`), whatever a project's `[agent]`
+  `export`, `unset`, any `factory engine` command naming support (`support`, `do support-close`, `act --action
+  support.close`) and anything naming `FACTORY_FLOW_RUN`
+  (`runner.FLOW_DENIED`, which also guards held pull requests and git plumbing), whatever a project's `[agent]`
   allows: a deny wins over an allow such as `Bash(factory *)`. The brief writer gets no Bash at all: it only reads
   and replies.
 
@@ -806,6 +816,37 @@ approval, a task done and a run that ended or waits, with a check every 30 minut
 [`[dispatch]`](factory-toml.md#dispatch)).
 
 Each passes `factory sdlc check` in a fresh repo; a test runs each through every step with a stand-in agent.
+
+## Support
+
+A project that sets `[support] enabled` ([factory-toml.md](factory-toml.md#support-support)) has a support case for each
+cause of trouble: a run that failed or is stuck, a paused schedule, a red CI, a pull request that conflicts or is behind,
+production that went down, or a signal of the project's own. The rules are a runtime module
+(`runtime/factory_runtime/support`, [designs/modules.md](designs/modules.md)); the engine composes it
+(`engine/engine/support`). Which kinds and operations the factory has, the events that raise and clear each kind and
+when each operation fits, is data, `plugins/factory/sfactory/support.toml`: the engine's `catalog.py` is built from it,
+and `factory sdlc check` and a settings change check a project's `[support]` against it.
+
+- **In:** every event passes `emit`; one that raises or clears a case starts a `SupportSignal` workflow, which writes it
+  into the case log once per event. A failure on a branch an open run owns is recorded and left to that run.
+- **What starts:** the project's `support` feed sweeps the cases and emits `support.due` for the next one, within
+  `max_handling` and only with the spend switch on. A start that is refused (a spend cap, a slot, a start check) stops
+  the case with that reason, so it is not woken again without end.
+
+| Flow | Runs | Does |
+|------|------|------|
+| `support` | no model, no checkout | does the known operation, or asks you |
+| `support-diagnose` | two read-only agents | triages, then does the operation chosen, or finds the cause and files a task that waits for you |
+| `support-sync` | a checkout, an agent on a conflict | merges the default branch into a `factory/…` branch, runs the gate, pushes (tried again once origin has it, it stands) |
+| `support-close` | no model | closes one case with your reason (the action `support.close`) |
+
+- **How far it goes** (D-61): at most `attempts` operations, one diagnosis, then you. A clear signal closes a case; an
+  operation that ran never does by itself. The same cause within `reopen_hours` is the same case, with what was tried.
+- **Where you see it:** the Inbox's "Open support cases" and "What support may do", `GET
+  /api/v1/projects/{project}/support`, and `factory engine support list | show CASE | operations | close CASE --reason R
+  | report --key K --title T`.
+- **Your own:** `[support.flows]` gives a kind another flow; `[[support.signal]]` and `[[support.operation]]` add a
+  trouble and what may be done about it. No factory code changes.
 
 ## The library
 

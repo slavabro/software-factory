@@ -12,6 +12,8 @@ branch and applies the fields to that, never to a copy a face read earlier.
     verify         [verify] commands in .factory.toml, one per line (`commands`)
     template       a copy of one of the factory's document templates, for the project to change (`name`)
     executors      [sdlc] runs_in in .factory.toml: where a flow that does not say may run (`runs_in`, space-separated)
+    support        [support] in .factory.toml: `enabled` (yes or no), its numbers, and `operations` (id=mode,
+                   space-separated)
     dispatch       [dispatch] in .factory.toml: what the dispatch flow may start (numbers; lists space-separated)
 """
 
@@ -24,7 +26,7 @@ from pathlib import Path
 
 from . import config as config_mod
 from . import flow as flow_mod
-from . import identity, templates, tomledit
+from . import identity, supportsettings, templates, tomledit
 from . import sdlc as sdlc_mod
 from .ci import control as ci_control
 from .ci.settings import CiSettingsError
@@ -157,6 +159,50 @@ def _executors(cfg: Config, name: str, fields: dict[str, str]) -> Change:
     return change
 
 
+def _support(cfg: Config, name: str, fields: dict[str, str]) -> Change:
+    _no_name("support", name)
+    known = ("enabled", "operations", *supportsettings.NUMBERS)
+    if unknown := sorted(set(fields) - set(known)):
+        raise KindError(f"a support change takes only {', '.join(known)} (given {', '.join(unknown)})")
+    changes: list[tuple[tuple[str, ...], str, str | int | bool]] = []
+    if "enabled" in fields:
+        if fields["enabled"] not in ("yes", "no"):
+            raise KindError("support: enabled is yes or no")
+        changes.append((("support",), "enabled", fields["enabled"] == "yes"))
+    for number in supportsettings.NUMBERS:
+        if number in fields:
+            if not (fields[number].isascii() and fields[number].isdigit()):
+                raise KindError(f"support: {number} is a whole number above 0")
+            changes.append((("support",), number, int(fields[number])))
+    for item in fields.get("operations", "").split():
+        id, _, mode = item.partition("=")
+        if not id or mode not in supportsettings.MODES:
+            raise KindError(f"support: operations are id=mode, space-separated, each mode one of "
+                            f"{', '.join(supportsettings.MODES)} (given {item!r})")
+        changes.append((("support", "operations"), id, mode))
+
+    def change(tree: Path) -> tuple[list[str], str, str]:
+        path = tree / CONFIG_NAME
+        text = path.read_text() if path.is_file() else ""
+        new, said = text, []
+        for table, key, value in changes:
+            after = tomledit.set_key(new, table, key, value, create=True)
+            if after != new:
+                said.append(f"{'.'.join((*table, key))} = {tomledit.value(value)}")
+            new = after
+        support = config_mod.parse(tree, new, path).support  # what is written is what support reads
+        if wrong := supportsettings.problems(support):
+            raise KindError(f"support: {'; '.join(wrong)}")
+        if new == text:
+            raise KindError("nothing to change: [support] already says that")
+        path.write_text(new)
+        shown = "\n".join(said)
+        return [CONFIG_NAME], f"support: {said[0]}" if len(said) == 1 else f"support: {len(said)} settings", (
+            f"Changes `[support]` in `{CONFIG_NAME}`:\n\n```\n{shown}\n```\n\nSupport reads the default branch, so it "
+            "applies once this merges.")
+    return change
+
+
 def _ci(cfg: Config, name: str, fields: dict[str, str]) -> Change:
     return ci_control.settings_change(cfg, name, fields)
 
@@ -199,6 +245,7 @@ KINDS: dict[str, Kind] = {k.key: k for k in (
     Kind("verify", "factory/verify-settings", _verify),
     Kind("template", "factory/template", _template),
     Kind("executors", "factory/executors-settings", _executors),
+    Kind("support", "factory/support-settings", _support),
     Kind("dispatch", "factory/dispatch-settings", _dispatch),
 )}
 

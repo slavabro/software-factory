@@ -1,0 +1,6 @@
+kind = "script"
+name = "Close the case"
+does = "Closes the support case it is given, with the reason."
+run = ["factory engine support step close"]
+runs_in = ["engine"]
+checkout = false
