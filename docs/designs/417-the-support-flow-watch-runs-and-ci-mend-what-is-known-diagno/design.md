@@ -1951,6 +1951,19 @@ schemes = ["light", "dark"]
 - [ ] From the build: `steps.main` is async and takes the client and the settings, which its steps need; the three skills' descriptions are short, to stay inside the 8000 characters all skills share. Recommended: accept.
 - [ ] From the build: `escalate` writes its files also when there is nothing to ask, since a step that passes must leave what it `makes`. Recommended: accept.
 - [ ] From the build: `tests/test_starts.py` is changed though not listed: it took every shipped flow to have a manual trigger, and `support` and `support-diagnose` start on an event only. It now starts each flow by its own trigger. Recommended: accept.
+- [ ] From the review fixes (#447): the Inbox's reveal is called "What support may do", not "What support does on its own",
+  since it also lists what asks first or is off. Recommended: accept.
+- [ ] From the review fixes: a board whose cases could not be read has `lines = None` and says they are not known; with
+  support off, open cases say "stays as it is: support is off"; a question whose support run is still open says "being
+  handled". `as_data` moved beside `Board` in `service.py`. Recommended: accept.
+- [ ] From the review fixes: the factory's own kind and operation names are also data in `supportsettings` (a test keeps
+  them equal to the catalog's), so `factory sdlc check` and the `support` settings change refuse a name nothing has; a
+  signal is still recorded while the settings have such a problem, and the sweep acts on nothing until they are fixed.
+  Recommended: accept.
+- [ ] From the review fixes: a project's `[[support.operation]]` runs in a detached tree of the default branch's commit,
+  made for it and removed after, not in the served checkout. Recommended: accept.
+- [ ] From the review fixes: a signal that arrives while the repo is ahead of the engine build waits 10 minutes and
+  continues as new on the newest build (`AUTO_UPGRADE`), for at most 2 days, then fails and says so. Recommended: accept.
 - [ ] Open-case count on the Backlog strip, and a `dispatch.stalled` signal? Recommended: both with #415.
 - [ ] From completion: this run's passing `verify` step left "merge conflict with main" in its result file, though the branch merges cleanly. Likely cause (from the code, not reproduced): `tests/isolation.py` does not clear `FACTORY_RESULT`, so a merge-gate test writes into the real step's file; `main` has the same gap. It changed nothing here (`verify` declares no outcome words). Recommended: its own quick task, clearing it in `tests/isolation.py` with a test.
 - [x] Should a filed fix auto-approve? No (the principal): it waits; the task flows decide what takes it on.

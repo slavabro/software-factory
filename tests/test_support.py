@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import io
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -69,6 +70,17 @@ class Settings(unittest.TestCase):
         found = self.config(FEED).support
         self.assertEqual([found.flow("feed", t) for t in (False, True)], ["mend-feed", "mend-feed"])
         self.assertEqual([found.flow("ci", t) for t in (False, True)], ["support", "support-diagnose"])
+
+    def test_a_name_nothing_has_is_a_problem_the_config_check_reports(self):
+        self.assertEqual(supportsettings.problems(self.config(FEED).support), [])
+        typo = FEED.replace('rerun-ci = "off"', 'rerunci = "off"').replace('feed = "mend-feed"', 'fead = "mend-feed"')
+        said = ["support.operations: there is no operation rerunci", "support.flows: there is no signal kind fead"]
+        self.assertEqual(supportsettings.problems(self.config(typo).support), said)
+        with tempfile.TemporaryDirectory() as tmp:
+            (Path(tmp) / ".factory.toml").write_text(typo)
+            errors = sdlc.check(config.load(Path(tmp))).errors
+        for line in (*said, "support.flows: fead names mend-feed, which is not a flow of this project"):
+            self.assertTrue(any(e.endswith(line) for e in errors), (line, errors))
 
     def test_a_bad_value_is_refused_in_words_that_name_it(self):
         signal = '[[support.signal]]\nkind = "feed"\nsays = "x"\nraise = "feed.stale"\n'
@@ -158,7 +170,14 @@ class Keys(Base):
     def test_no_agent_may_use_the_support_verbs(self):
         argv = runner.agent_argv(self.cfg, "x")
         denied = argv[argv.index("--disallowedTools") + 1].split(",")
-        self.assertLessEqual({"Bash(factory engine support*)", "Bash(factory support close*)"}, set(denied))
+        self.assertIn("Bash(factory engine*support*)", denied)
+        self.assertNotIn("Bash(factory support close*)", denied)
+        pattern = re.compile("^" + ".*".join(map(re.escape, "factory engine*support*".split("*"))) + "$")
+        for route in ("factory engine support close --project o/r --case c1 --reason r",
+                      "factory engine do support-close project=o/r case=c1 reason=r",
+                      "factory engine act --project o/r --action support.close --input case=c1",
+                      "factory engine do act project=o/r act=support.close"):
+            self.assertRegex(route, pattern)
 
     def test_a_step_that_merges_main_finds_the_conflict_open_the_first_time(self):
         for tree, text in ((self.base / "seed", "theirs"), (self.repo, "ours")):

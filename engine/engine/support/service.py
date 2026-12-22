@@ -106,10 +106,17 @@ class Line:
     busy: bool
     spend: bool
     task_title: str  # the title of the ticket filed for it, "" when not known
+    running: bool = False  # the case's own support run is still open
+    on: bool = True  # support is on for its project: off, nothing moves it
 
     def state(self, when: Callable[[str], str]) -> str:
-        """`when`: the face's own time words."""
-        return model.state_words(self.case, bool(self.asking), self.spend, self.busy, when)
+        """`when`: the face's own time words. With support off an open case stays as it is, whatever it last said."""
+        if not self.on and self.case.state != model.CLOSED:
+            return OFF_WORDS
+        return model.state_words(self.case, bool(self.asking), self.spend, self.busy, when, self.running)
+
+
+OFF_WORDS = "stays as it is: support is off"
 
 
 @dataclass(frozen=True)
@@ -118,8 +125,30 @@ class Board:
     project: str
     enabled: bool
     problems: tuple[str, ...]  # why it is not working
-    lines: tuple[Line, ...] = ()
+    lines: tuple[Line, ...] | None = ()  # None: the cases could not be read, so how many are open is not known
     operations: tuple[tuple[Operation, str], ...] = ()  # each with its mode
+
+    @property
+    def shown(self) -> bool:
+        """Whether a face lists it: support is on, it has cases, or what it has is not known."""
+        return self.enabled or self.lines is None or bool(self.lines)
+
+
+def when(at: str) -> str:
+    """A time in the words the CLI and the API share."""
+    return at[:16].replace("T", " ") + " UTC"
+
+
+def as_data(board: Board) -> dict[str, Any]:
+    """A project's support as data, in the words the CLI and the API share. `cases` is None when they are not known."""
+    return {
+        "project": board.project, "enabled": board.enabled, "problems": list(board.problems),
+        "cases": None if board.lines is None else [
+            {"id": x.case.id, "kind": x.case.kind, "summary": x.case.summary, "tried": x.tried,
+             "state": x.state(when), "count": x.case.count, "since": x.case.opened, "seen": x.case.seen,
+             "run": x.case.run, "task": x.case.task, "data": dict(x.case.data)} for x in board.lines],
+        "operations": [{"id": o.id, "says": o.says, "kinds": list(o.kinds), "mode": mode,
+                        "mode_says": MODE_WORDS[mode]} for o, mode in board.operations]}
 
 
 def _busy(settings: EngineSettings, case: model.Case) -> bool:
@@ -140,19 +169,19 @@ def board(settings: EngineSettings, root: Path, waiting: frozenset[str], closed:
         rules = catalog.policy(cfg.support)
         may = tuple((o, mode(o, rules)) for o in catalog.operations(cfg.support))
     except Exception as e:  # noqa: BLE001 — another project's trouble never takes the page
-        return Board(project, True, (str(e)[:300],))
+        return Board(project, True, (str(e)[:300],), None)
     problems = tuple(wrong) if enabled else ()
     try:
         log, lines, spend = case_log(settings), [], settings_mod.load().unattended
         for case in log.cases(project, closed):
-            run = runlog.get(case.run) if case.run in waiting else None
+            run = runlog.get(case.run) if case.run else None
+            asking = run.open_step.step if run is not None and case.run in waiting and run.open_step else ""
             task = tasks_store.TaskStore().get(project, case.task) if case.task else None
-            lines.append(Line(case, model.handled(case, log.attempts(case.id)),
-                              run.open_step.step if run is not None and run.open_step else "",
+            lines.append(Line(case, model.handled(case, log.attempts(case.id)), asking,
                               case.kind in ON_A_BRANCH and bool(case.data.get("branch")) and _busy(settings, case),
-                              spend, task.title if task else ""))
+                              spend, task.title if task else "", run is not None and run.ended is None, enabled))
     except Exception as e:  # noqa: BLE001 — said on the page
-        return Board(project, enabled, (*problems, f"its case log could not be read: {str(e)[:200]}"), (), may)
+        return Board(project, enabled, (*problems, f"its case log could not be read: {str(e)[:200]}"), None, may)
     return Board(project, enabled, problems, tuple(lines), may)
 
 
@@ -171,7 +200,8 @@ def _takes(root: Path, inp: EmitInput, at: dt.datetime) -> str | None:
     except Exception:  # noqa: BLE001 — whatever the reader refuses
         return str(identity.of(root))
     support = cfg.support
-    if not support.enabled or catalog.problems(support) or inp.data.get("flow") in support.flows.values():
+    # settings with a problem still record the signal: the sweep acts on nothing until they are fixed
+    if not support.enabled or inp.data.get("flow") in support.flows.values():
         return None
     return cfg.project if read(catalog.kinds(support), inp.event, inp.data, inp.id, at) else None
 
@@ -247,12 +277,12 @@ async def facts(client: Client, settings: EngineSettings, support: Support, repo
     closes or starts on a guess."""
     cfg = await asyncio.to_thread(config.load_committed, repo)
     cases = await asyncio.to_thread(support.log.cases, cfg.project)
-    ended = set()
+    ended: set[tuple[int, str]] = set()  # (case, the run or watch it was read for)
     waiting = await asyncio.to_thread(ops.waiting_ids, settings) if cases else frozenset()
     for case in cases:
         if case.run and (case.state == model.HANDLING or case.state == model.WAITING and case.waiting_on == model.PERSON):
             if await _support_run_over(client, case.run, waiting):
-                ended.add(case.id)
+                ended.add((case.id, case.run))
 
     def rest() -> Facts:
         provider = ci_providers.for_project(repo, cfg.ci)  # it keeps what it read: one read a sweep
@@ -260,7 +290,7 @@ async def facts(client: Client, settings: EngineSettings, support: Support, repo
             if case.state == model.WAITING and case.watch:
                 try:
                     if _watched_ended(case, cfg.project, lambda: provider.pipelines(100)):
-                        ended.add(case.id)
+                        ended.add((case.id, case.watch))
                 except ci_providers.ProviderError:
                     pass  # not known: it goes on waiting
         on_branch = [c for c in cases if c.kind in ON_A_BRANCH and c.data.get("branch")]
@@ -327,7 +357,7 @@ async def _start(client: Client, settings: EngineSettings, repo: Path, cfg: Any,
         with flow_acts.merged(ref) as project:
             return flow in project.processes and DUE in factory_flow.events_listened({flow: project.processes[flow]})
     if not await asyncio.to_thread(listens):
-        why = f"there is no flow {flow} that starts on {DUE}"
+        why = f"this project has no flow {flow} that support can start"
         await asyncio.to_thread(support.stop, wake.case.id, why, now)
         return f"case {wake.case.id}: stopped, {why}"
     data = {"case": str(wake.case.id), "step": wake.step, "title": wake.case.summary}

@@ -10,6 +10,10 @@ from typing import Any
 NUMBERS = ("max_handling", "attempts", "verify_minutes", "reopen_hours", "stuck_minutes", "log_lines")
 MODES = ("auto", "ask", "off")
 LIGHT_FLOW, AGENT_FLOW = "support", "support-diagnose"  # an operation or a question; a triage and a diagnosis
+# The factory's own signal kinds and operations, by name: what the engine's catalog defines (a test keeps the two in step),
+# here so the config check and a settings change refuse a name nothing has before it is merged.
+OWN_KINDS = ("run", "ci", "pr", "production", "rollout", "reported")
+OWN_OPERATIONS = ("resume-run", "resume-schedule", "release-hold", "rerun-ci", "sync-branch")
 
 
 class SupportSettingsError(ValueError):
@@ -107,3 +111,17 @@ def parse(raw: Any, where: str) -> SupportSettings:
                              tuple(item.get("key", []))))
     commands = tuple(_command(item, where) for item in raw.get("operation", []))
     return SupportSettings(modes=dict(modes), flows=dict(flows), signals=tuple(signals), commands=commands, **values)
+
+
+def problems(settings: SupportSettings) -> list[str]:
+    """What the parse cannot see, in words: names that clash with the factory's, or that nothing has. Said by the config
+    check and refused by a settings change; the engine acts on no case of a project whose settings have one."""
+    ids = [*OWN_OPERATIONS, *(c.id for c in settings.commands)]
+    named = set(OWN_KINDS) | {s.kind for s in settings.signals}
+    return [*(f"support.signal: {s.kind} is one of the factory's own kinds" for s in settings.signals
+              if s.kind in OWN_KINDS),
+            *(f"support.operation: {i} is defined twice" for i in sorted({i for i in ids if ids.count(i) > 1})),
+            *(f"support.operation {c.id}: nothing raises {k}" for c in settings.commands for k in c.kinds
+              if k not in named),
+            *(f"support.operations: there is no operation {i}" for i in settings.modes if i not in ids),
+            *(f"support.flows: there is no signal kind {k}" for k in settings.flows if k not in named)]

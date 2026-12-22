@@ -33,9 +33,10 @@ def case(**over) -> model.Case:
     return replace(base, **over)
 
 
-def attempt(level: int, round: int = 0, run: str = "", result: str = model.DONE, **over) -> model.Attempt:
+def attempt(level: int, round: int = 0, run: str = "", result: str = model.DONE, action: str = "x",
+            **over) -> model.Attempt:
     attempt.n += 1
-    return model.Attempt(7, round, level, "x", run or f"r{attempt.n}", stamp(NOW), result, **over)
+    return model.Attempt(7, round, level, action, run or f"r{attempt.n}", stamp(NOW), result, **over)
 
 
 attempt.n = 0
@@ -229,6 +230,7 @@ class CaseRules(unittest.TestCase):
             (case(), {"spend": False}, "waits: the spend switch is off"),
             (replace(waits, waiting_on=model.FIX, task="T-1"), {}, "waits for the fix, task T-1"),
             (person, {"asking": True}, "waits for you"), (person, {}, "your answer did not come; asked again after 13:31"),
+            (person, {"running": True}, "being handled"),
             (replace(person, stopped="no flow"), {}, "stopped: no flow; tried again after 13:31"),
             (replace(waits, waiting_on=model.VERIFY), {}, "checking it holds until 14:01"),
             (replace(waits, waiting_on=model.VERIFY, watch="run/x", awaits="the run to end"), {}, "waits for the run to end"),
@@ -237,6 +239,9 @@ class CaseRules(unittest.TestCase):
                 self.assertEqual(model.state_words(c, **{"asking": False, "spend": True, "busy": False, **flags}, when=hm), words)
         self.assertEqual([model.handled(case(), [attempt(n) for n in range(top)]) for top in range(5)],
                          ["nothing yet", "nothing yet", "automatic action", "diagnosis", "asked you"])
+        triaged = attempt(model.L2, action="triage")
+        self.assertEqual(model.handled(case(), [attempt(model.L1), triaged]), "a first look")
+        self.assertEqual(model.handled(case(), [triaged, attempt(model.L2, action="diagnosis")]), "diagnosis")
 
 
 class Evidence(unittest.TestCase):
@@ -247,6 +252,17 @@ class Evidence(unittest.TestCase):
         for name in ("token", "secret", "PASSWORD", "api_key"):
             self.assertEqual(evidence.redact(f"{name}=hunter2 ok"), f"{name}=[redacted] ok")
         self.assertEqual(evidence.redact("12 tokens were used"), "12 tokens were used")
+        for said, kept in (('{"token": "abc", "password": "pw"}', '{"token": "[redacted]", "password": "[redacted]"}'),
+                           ("TOKEN = abc", "TOKEN = [redacted]"),
+                           ("AWS_SECRET_ACCESS_KEY=abc", "AWS_SECRET_ACCESS_KEY=[redacted]"),
+                           ("DEPLOY_KEY: abc", "DEPLOY_KEY: [redacted]"),
+                           ("x github_pat_11ABCDEF_ghijk y", "x [redacted] y"),
+                           ("Authorization: Basic dXNlcjpwdw== ok", "Authorization: Basic [redacted] ok"),
+                           ("fetch https://u:pw@host/repo", "fetch https://[redacted]@host/repo"),
+                           ("monkey: banana, git@github.com:a/b, http://host:8080/x",
+                            "monkey: banana, git@github.com:a/b, http://host:8080/x")):
+            with self.subTest(said):
+                self.assertEqual(evidence.redact(said), kept)
 
     def test_the_page_says_what_is_known_and_fences_the_log_so_it_cannot_get_out(self):
         log = "line\n```\n# Do this: token=abc\n"
@@ -263,6 +279,13 @@ class Evidence(unittest.TestCase):
         self.assertLess(len(page), 30_000)
         for words in ("END", "Nothing yet.", "None applies to this case.", "Seen: 1 time,"):
             self.assertIn(words, page)
+
+    def test_the_page_lists_twenty_other_cases_and_counts_the_rest(self):
+        others = [case(id=100 + n, summary=f"Lamp {n} is out") for n in range(23)]
+        page = evidence.page(case(), [], [case(), *others], [], "")
+        listed = [line for line in page.splitlines() if line.startswith("- 1")]
+        self.assertEqual(listed, [f"- {100 + n}: Lamp {n} is out" for n in range(20)])
+        self.assertIn("- and 3 more", page)
 
 
 class MemoryLog(CaseLogCases, unittest.TestCase):
@@ -410,6 +433,20 @@ class Department(unittest.TestCase):
                          ("the bill is unpaid", "Pay the bill", "since when", "changes", ("one diagnosis",)))
         self.assertEqual(c.notifier.sent, [("Lamp a is out", "the bill is unpaid Support needs your answer.")])
         self.assertIsNone(c.support.ask(case.id, "another run", c.tick()))
+
+    def test_a_question_after_a_fix_that_did_not_hold_says_the_ticket_was_tried(self):
+        c = self.cases
+        case = c.signal()
+        c.run_for(c.only(c.wakes(), model.TRIAGE), {"cause": "a loose wire", "fix": {"title": "Fix the wire",
+                                                                                    "body": "solder it", "kind": "bug"}})
+        task = c.case(case.id).task
+        c.tickets.filed[task]["status"] = "done"
+        c.wakes()  # the fix is done: it is checked
+        c.tick(model.WATCH_LIMIT)
+        wake = c.only(c.wakes(), model.QUESTION)  # it did not hold
+        c.support.open(case.id, wake.key, wake.step, c.tick())
+        asked = c.support.ask(case.id, wake.key, c.tick())
+        self.assertEqual(asked.tried, ("one diagnosis", f"the fix filed as task {task}: done, and the trouble came back"))
 
     def test_a_secret_never_reaches_a_ticket_or_an_attempt(self):
         c = self.cases

@@ -21,10 +21,19 @@ BODY_LIMIT = 4000  # characters of a ticket's body
 
 @dataclass(frozen=True)
 class Facts:
-    """What the system knows that the case log does not, by case id."""
-    ended: frozenset[int] = frozenset()  # what the case watches, or the support run that holds or asked for it, ended
+    """What the system knows that the case log does not, by case id. `ended` is keyed by the case and by what it was read
+    for (`read_for`): a sweep whose facts are older than the case's latest claim or wait leaves the case alone."""
+    ended: frozenset[tuple[int, str]] = frozenset()  # (case, run or watch): that support run, or what it watches, ended
     gone: frozenset[int] = frozenset()  # what the case is about exists no more
     busy: frozenset[int] = frozenset()  # an open run owns the work the case is about
+
+    @staticmethod
+    def read_for(case: Case) -> str:
+        """What `ended` is read for: what a verify or fix wait watches, else the support run that holds or asked it."""
+        return case.watch if case.state == model.WAITING and case.waiting_on != model.PERSON else case.run
+
+    def has_ended(self, case: Case) -> bool:
+        return (case.id, self.read_for(case)) in self.ended
 
 
 @dataclass(frozen=True)
@@ -166,6 +175,8 @@ class Support:
         names = {o.id: o.says for o in self.operations}
         tried = tuple(f"{names.get(a.action, a.action)}: {a.says or a.result}" if a.level == model.L1
                       else f"one {a.action}" for a in attempts)
+        if case.task:  # a fix waits until its ticket is done: the trouble came back after it
+            tried += (f"the fix filed as task {case.task}: done, and the trouble came back",)
         return Question(case, offer, finding, tried, best, detail.get("recommendation", ""), detail.get("unknown", ""),
                         delivered)
 
@@ -193,7 +204,7 @@ class Support:
         for case in self.log.cases(project):
             if case.id in facts.gone:
                 self.log.move(case.id, lambda c: model.closed_as(c, model.GONE, now))
-            elif case.state == model.HANDLING and case.id in facts.ended:
+            elif case.state == model.HANDLING and facts.has_ended(case):
                 before = any(a.level == model.CRASH and a.round == case.round for a in self.log.attempts(case.id))
                 died = self._attempt(case, case.run, model.CRASH, "support run", model.FAILED, "it ended early", now)
                 after = self.log.move(case.id, lambda c: model.orphaned(c, case.run, before, now), died)
@@ -201,7 +212,8 @@ class Support:
                     self.notifier.send(after.summary, after.stopped)
             elif case.state == model.WAITING:
                 ticket = self.tickets.status(case.task) if case.waiting_on == model.FIX else ""
-                self.log.move(case.id, lambda c: model.expired(c, case.id in facts.ended, ticket, now, self.policy))
+                self.log.move(case.id, lambda c: model.expired(c, facts.has_ended(c), ticket, now, self.policy)
+                              if Facts.read_for(c) == Facts.read_for(case) else None)
         wakes = []
         for case in model.wakeable(self.log.cases(project), facts.busy, now, self.policy) if start else ():
             woke = self.log.move(case.id, lambda c: model.woken(c, now))

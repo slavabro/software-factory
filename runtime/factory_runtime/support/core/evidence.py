@@ -14,12 +14,17 @@ NOTE_LIMIT = 4_000
 OTHERS = 20  # other open cases listed
 
 _SECRETS = (
+    re.compile(r"\b[a-z]+_pat_\w{10,}"),  # a fine-grained personal access token, whoever issued it
     re.compile(r"gh[pousr]_\w+"),
     re.compile(r"sk-[\w-]{16,}"),
     re.compile(r"AKIA[0-9A-Z]{16}"),
-    re.compile(r"(?<=Bearer )\S+", re.I),
+    re.compile(r"(?<=\bBearer )\S+", re.I),
+    re.compile(r"(?<=\bBasic )[\w+/=.-]+", re.I),
+    re.compile(r"(?<=://)[^/\s:@]+:[^/\s@]+(?=@)"),  # user:password@ in a URL
 )
-_NAMED = re.compile(r"((?:token|secret|password|api_key)[=:]\s*)\S+", re.I)
+# A name that says it holds a secret, quoted or not, then `=` or `:` with spaces or quotes around it: its value.
+_NAMED = re.compile(r"""(["']?[\w.-]*(?:token|secret|passw(?:or)?d|pwd|apikey|(?:\b|_|-)key)["']?"""
+                    r"""\s*[=:]\s*["']?)([^\s"',;}]+)""", re.I)
 
 
 def redact(text: str) -> str:

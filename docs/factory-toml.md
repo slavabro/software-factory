@@ -468,9 +468,11 @@ when = "always"               # always | triage (only when the triage chooses it
 mode = "auto"
 ```
 
-The numbers shown are the defaults. `factory engine support operations` lists every operation with its mode. The settings
-kind `support` (`settings.change`) changes `enabled`, the numbers and the modes through a pull request. An event the
-project sends itself goes in `[sdlc] extra_events`.
+A project's operation runs in a tree of the default branch's commit (the one its settings were read at), made for it and
+removed after, never in the served checkout. The numbers shown are the defaults. `factory engine support operations` lists
+every operation with its mode. The settings kind `support` (`settings.change`) changes `enabled`, the numbers and the modes
+through a pull request, and refuses an operation or a kind nothing has (as `factory sdlc check` does). An event the project
+sends itself goes in `[sdlc] extra_events`.
 
 ## Capability specs (`[specs]`)
 

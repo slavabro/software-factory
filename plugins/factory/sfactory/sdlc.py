@@ -37,6 +37,7 @@ from collections.abc import Container, Mapping, Sequence
 
 from . import causes
 from . import config as config_mod
+from . import supportsettings
 from . import targets
 from .config import CONFIG_NAME, Config
 
@@ -1863,6 +1864,9 @@ def check(cfg: Config) -> Report:
                                    "can't move")
     report.errors += bindings.problems(cfg, project)
     report.errors += catalog_table_problems(project.catalog, cfg)
+    report.errors += [f"{cfg.root / CONFIG_NAME}: {p}" for p in supportsettings.problems(cfg.support)]
+    report.errors += [f"{cfg.root / CONFIG_NAME}: support.flows: {kind} names {flow}, which is not a flow of this project"
+                      for kind, flow in cfg.support.flows.items() if flow not in project.processes]
     for cycle in event_cycles(project):
         report.warnings.append(f"processes start each other in a loop: {' → '.join(cycle)}; the engine stops a "
                                f"chain at depth {project.catalog.chain_depth}")

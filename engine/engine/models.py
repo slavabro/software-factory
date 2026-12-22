@@ -133,6 +133,9 @@ class FlowHold(BaseModel):
     says: str = ""
 
 
+BEHIND = "behind"  # support_take: the repo's config needs a newer engine build, which SupportSignal waits for
+
+
 class SignalInput(BaseModel):
     repo: str
     project: str
@@ -140,6 +143,7 @@ class SignalInput(BaseModel):
     data: dict[str, str] = {}
     id: str
     at: str  # when it happened (ISO, UTC); fixed here, so a retry writes the same
+    until: str = ""  # (ISO, UTC) set by SupportSignal on its first turn: how long a repo ahead of the build is waited for
 
 
 class SweepInput(BaseModel):

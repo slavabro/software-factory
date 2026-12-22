@@ -82,14 +82,10 @@ def operations(settings: supportsettings.SupportSettings) -> list[Operation]:
 
 
 def problems(settings: supportsettings.SupportSettings) -> list[str]:
-    """What the parse cannot see, in words: names that clash with the factory's, or that nothing has."""
-    own, ids = {k.name for k in KINDS}, [o.id for o in operations(settings)]
-    named = own | {s.kind for s in settings.signals}
-    return [*(f"support.signal: {s.kind} is one of the factory's own kinds" for s in settings.signals if s.kind in own),
-            *(f"support.operation: {i} is defined twice" for i in sorted({i for i in ids if ids.count(i) > 1})),
-            *(f"support.operation {c.id}: nothing raises {k}" for c in settings.commands for k in c.kinds
-              if k not in named),
-            *(f"support.operations: there is no operation {i}" for i in settings.modes if i not in ids)]
+    """What the parse cannot see, in words: the stdlib side's answer (`supportsettings.problems`), which names the
+    factory's own kinds and operations as data kept in step with `KINDS` and `OPERATIONS`."""
+    said: list[str] = supportsettings.problems(settings)
+    return said
 
 
 def policy(settings: supportsettings.SupportSettings) -> Policy:

@@ -35,11 +35,13 @@ from factory_runtime.support.testing.cases import NotifierCases, OperatorCases, 
 from factory_runtime.temporal import build_workflow_runner, data_converter
 from factory_runtime.testing import make_worker as make_test_worker, time_skipping_env
 
-from engine import api, ops, schedules, steps, watch
+from engine import api, feeds, ops, schedules, steps, watch
 from engine.activities import flows as flow_acts
 from engine.activities.flows import FlowActivities
-from engine.factory import config, flow, hostos, outputs, runlog, runner, stores, supportsettings, tasks_store
-from engine.models import EmitInput, EmitResult, FlowRef, FlowStepInput, RunPaths, SignalInput, SweepInput
+from engine.activities.support import SupportActivities
+from engine.factory import config, flow, hostos, install, outputs, runlog, runner, stores, supportsettings, tasks_store
+from engine.models import (BEHIND, EmitInput, EmitResult, FeedRef, FlowRef, FlowStepInput, RunPaths, SignalInput,
+                           SweepInput)
 from engine.settings import EngineSettings
 from engine.cli import parser
 from engine.support import adapters, catalog, cli as support_cli, service
@@ -673,6 +675,45 @@ class Guards(Department):
         self.assertEqual(kept.result, "failed")
         await self.count(1)
 
+    def signal(self, id: str = "s1") -> SignalInput:
+        return SignalInput(repo=str(self.repo), project=PROJECT, event="run.failed", id=id,
+                           data={"flow": "broken", "run": "r", "cause": "work"}, at=stamp(service.now()))
+
+    async def test_a_config_this_build_cannot_read_waits_for_the_next_build_and_is_then_written(self) -> None:
+        toml = (self.repo / ".factory.toml").read_text()
+        self.merge({".factory.toml": toml.replace("[support]", "[tomorrow]\nx = 1\n\n[support]")})
+        take = SupportActivities(self.client, self.settings).support_take
+        with mock.patch.object(install, "newer_reads", return_value=True):  # a newer build reads it
+            self.assertEqual(await ActivityEnvironment().run(take, self.signal()), BEHIND)
+        with mock.patch.object(install, "newer_reads", return_value=False), \
+                self.assertRaises(ApplicationError) as wrong:  # no build reads it: simply wrong
+            await ActivityEnvironment().run(take, self.signal())
+        self.assertTrue(wrong.exception.non_retryable)
+        self.assertIsNone(self.log.get(1))
+        self.merge({".factory.toml": toml})  # the next build reads it
+        await ActivityEnvironment().run(take, self.signal())
+        self.assertEqual(self.case().data["flow"], "broken")
+
+    async def test_settings_with_a_problem_still_record_the_signal(self) -> None:
+        self.merge({".factory.toml": (self.repo / ".factory.toml").read_text()
+                    + '\n[support.operations]\nrerunci = "off"\n'})
+        await ActivityEnvironment().run(SupportActivities(self.client, self.settings).support_take, self.signal())
+        self.assertEqual(self.case().data["flow"], "broken")
+
+    def test_a_paused_schedule_is_the_worlds_only_when_the_world_failed_every_run(self) -> None:
+        def failed(process: str, cause: str) -> Any:
+            run = runlog.start(PROJECT, str(self.repo), process, executor="engine")
+            if cause == "engine":
+                return runlog.finish(run.id, "failed", says="the engine failed: no worker")
+            runlog.begin(run.id, "check")
+            runlog.end(run.id, "failed", cause="" if cause == "work" else cause)
+            return runlog.finish(run.id, "failed")
+        for process, causes, said in (("world", ("transient", "engine", "transient"), "transient"),
+                                      ("mixed", ("transient", "work", "engine"), "work")):
+            with self.subTest(process):
+                last = [failed(process, c) for c in causes][-1]
+                self.assertEqual(flow_acts._cause_of_all(last, 3), said)
+
     async def test_one_repos_failed_send_holds_back_no_other(self) -> None:
         other = self.base / "other"
         git("clone", "-q", str(self.base / "origin.git"), str(other), cwd=self.base)
@@ -756,6 +797,10 @@ class Catalog(unittest.TestCase):
         self.assertEqual(catalog.wanted(processes, supportsettings.SupportSettings()), {"pr.opened"})
         self.assertTrue({"pr.opened", "ci.failed", "production.recovered", "feed.fresh"}
                         <= catalog.wanted(processes, self.OWN))
+
+    def test_the_stdlib_side_names_the_same_kinds_and_operations(self) -> None:
+        self.assertEqual(supportsettings.OWN_KINDS, tuple(k.name for k in catalog.KINDS))
+        self.assertEqual(supportsettings.OWN_OPERATIONS, tuple(o.id for o in catalog.OPERATIONS))
 
     def test_what_the_parse_cannot_see_is_a_problem_in_words(self) -> None:
         self.assertEqual(catalog.problems(self.OWN), [])
@@ -924,8 +969,12 @@ class Sweeps(Department):
         return [w async for w in self.client.list_workflows("WorkflowType = 'FlowWorkflow'")]
 
     async def test_a_run_that_stands_still_is_signalled_once(self) -> None:
-        stuck, held = (runlog.start(PROJECT, str(self.repo), p, executor="engine") for p in ("broken", "flaky"))
+        self.merge({".factory/processes/asks.json": json.dumps(
+            {**WORKS, "name": "Asks", "steps": [{"id": "approve", "block": "factory:approve"}]})})
+        stuck, held, asks = (runlog.start(PROJECT, str(self.repo), p, executor="engine")
+                             for p in ("broken", "flaky", "asks"))
         runlog.begin(stuck.id, "check")
+        runlog.begin(asks.id, "approve")  # it waits for a person: never stuck, however long
         runlog.hold(held.id, "spend")
         sent: list[EmitInput] = []
 
@@ -942,6 +991,20 @@ class Sweeps(Department):
             sent.clear()
             await self.sweep(dt.timedelta(hours=6))
         self.assertEqual(({e.id for e in sent}, {e.data.get("held", "") for e in sent}), (ids, {"", "spend"}))
+
+    async def test_the_support_feed_sweeps_each_project_with_support_on_or_a_question_open(self) -> None:
+        kind = feeds.kinds()["support"]
+        self.assertEqual(await kind.subjects(self.settings), [feeds.Subject(PROJECT, str(self.repo))])
+        case = self.took("support.reported", key="bill", title="The bill bounced")
+        ref = FeedRef(repo=str(self.repo), project_id=PROJECT, kind="support")
+        got, _ = await kind.read(feeds.Context(self.client, self.settings, None), ref, False)  # type: ignore[arg-type]
+        self.assertEqual((got.ok, got.changed, self.case(case.id).wakes), (True, 1, 1))
+        self.merge({".factory.toml": (self.repo / ".factory.toml").read_text().replace("enabled = true", "")})
+        self.assertEqual(await kind.subjects(self.settings), [])
+        asking = runlog.start(PROJECT, str(self.repo), "support", executor="engine", event=service.DUE,
+                              data={"case": str(case.id)})
+        runlog.begin(asking.id, model.QUESTION)  # a question still open, with support off
+        self.assertEqual(await kind.subjects(self.settings), [feeds.Subject(PROJECT, str(self.repo))])
 
     async def test_a_case_whose_branch_is_gone_is_closed_and_not_when_origin_cannot_be_asked(self) -> None:
         self.switch(False)
@@ -970,15 +1033,44 @@ class Sweeps(Department):
                     + '\n[support.flows]\nreported = "nowhere"\n'})
         self.took("support.reported", key="bill", title="The bill bounced")
         [said] = await self.sweep()
-        self.assertEqual(said, "case 1: stopped, there is no flow nowhere that starts on support.due")
+        self.assertEqual(said, "case 1: stopped, this project has no flow nowhere that support can start")
         self.assertEqual((self.case().stopped, len(self.called(self.notifier))),
-                         ("there is no flow nowhere that starts on support.due", 1))
+                         ("this project has no flow nowhere that support can start", 1))
+
+    async def test_a_question_whose_run_is_still_open_is_being_handled_on_the_board(self) -> None:
+        case = self.took("support.reported", key="bill", title="The bill bounced")
+        run = runlog.start(PROJECT, str(self.repo), "support", executor="engine")
+        self.log.move(case.id, lambda c: dataclasses.replace(c, state=model.WAITING, waiting_on=model.PERSON,
+                                                             run=run.id, since=stamp(service.now())))
+        [line] = service.board(self.settings, self.repo, frozenset()).lines or ()
+        self.assertEqual(line.state(service.when), "being handled")  # answered, its next step not yet open
+        runlog.finish(run.id, "ok")
+        [line] = service.board(self.settings, self.repo, frozenset()).lines or ()
+        self.assertTrue(line.state(service.when).startswith("your answer did not come"), line.state(service.when))
+
+    async def test_a_board_that_cannot_be_read_says_its_cases_are_not_known(self) -> None:
+        self.took("support.reported", key="bill", title="The bill bounced")
+        with mock.patch.object(service.config, "load_committed", side_effect=ValueError("no such table")):
+            broken = service.board(self.settings, self.repo, frozenset())
+        with mock.patch.object(service, "case_log", side_effect=sqlite3.OperationalError("database is locked")):
+            locked = service.board(self.settings, self.repo, frozenset())
+        self.assertEqual((broken.lines, broken.problems, broken.shown), (None, ("no such table",), True))
+        self.assertEqual((locked.lines, locked.problems), (None, ("its case log could not be read: database is locked",)))
+        self.assertIsNone(service.as_data(locked)["cases"])
+
+    async def test_with_support_off_an_open_case_stays_as_it_is(self) -> None:
+        self.took("support.reported", key="bill", title="The bill bounced")
+        self.merge({".factory.toml": (self.repo / ".factory.toml").read_text().replace("enabled = true",
+                                                                                      "enabled = false")})
+        board = service.board(self.settings, self.repo, frozenset())
+        [line] = board.lines or ()
+        self.assertEqual((board.enabled, board.shown, line.state(service.when)), (False, True, service.OFF_WORDS))
 
     async def test_a_support_run_nothing_runs_any_more_frees_its_case(self) -> None:
         case = self.took("support.reported", key="bill", title="The bill bounced")
         run = runlog.start(PROJECT, str(self.repo), "support", executor="engine", workflow="flow/local/demo/support/gone")
         self.log.move(case.id, lambda c: model.claimed(c, run.id, service.now()))
-        self.assertEqual((await self.facts()).ended, {case.id})
+        self.assertEqual((await self.facts()).ended, {(case.id, run.id)})
         with mock.patch.object(service, "_alive", mock.AsyncMock(return_value=None)):  # Temporal could not be asked
             self.assertEqual((await self.facts()).ended, frozenset())
         await self.sweep()
@@ -1000,7 +1092,8 @@ class Sweeps(Department):
         runlog.finish(run.id, "failed")
         (self.base / "gh.json").write_text(json.dumps({"actions/runs": {"workflow_runs": [
             {**pipe, "status": "completed", "conclusion": "success"}]}}))
-        self.assertEqual((await self.facts()).ended, {1, 2, 3, 4})
+        self.assertEqual((await self.facts()).ended,
+                         {(1, f"run/{run.id}"), (2, "pipeline/5"), (3, model.NEXT), (4, model.NEXT)})
 
     async def test_a_question_a_day_old_ends_and_is_asked_again_also_with_support_off(self) -> None:
         day = dt.timedelta(hours=25)
@@ -1056,6 +1149,21 @@ class TheEnginesOperator(Adapters, OperatorCases):
                 "data that is missing": self.about("rerun-ci", "ci")}
 
 
+class AProjectsCommand(Adapters):
+    def test_it_runs_in_the_default_branchs_tree_not_the_served_checkout(self) -> None:
+        cfg = dataclasses.replace(config.load(self.repo), support=supportsettings.parse({"operation": [
+            {"id": "here", "says": "look", "kinds": ["lamp"], "run": ["test", "-e", "only-here"]},
+            {"id": "committed", "says": "look", "kinds": ["lamp"], "run": ["test", "-e", ".factory.toml"]}]}, "x"))
+        (self.repo / "only-here").write_text("a person's edit, never committed")
+        operator = adapters.EngineOperator(mock.Mock(), EngineSettings(repos=(str(self.repo),)), cfg, self.repo,
+                                           loop=mock.Mock())
+        case = model.Case(1, PROJECT, "k", "lamp", "s", "", "")
+        self.assertFalse(operator.run(Operation("here", "look", ("lamp",)), case).done)
+        self.assertTrue(operator.run(Operation("committed", "look", ("lamp",)), case).done)
+        trees = adapters.git(self.repo, "worktree", "list", "--porcelain").stdout.count("worktree ")
+        self.assertEqual(trees, 1)  # the tree it ran in is gone
+
+
 class TheEnginesTickets(Adapters, TicketCases):
     def setUp(self) -> None:
         super().setUp()
@@ -1093,27 +1201,29 @@ class Signal(unittest.IsolatedAsyncioTestCase):
     """SupportSignal alone, on stand-in activities and a clock that jumps."""
 
     async def run_signal(self, take: Exception | None = None, sweep: Exception | None = None,
-                         cancel: bool = False) -> tuple[Any, list[str]]:
+                         cancel: bool = False, said: tuple[str, ...] = ("opened",),
+                         until: str = "") -> tuple[Any, list[str]]:
+        """`said`: what each take answers in turn (the last repeats)."""
         called: list[str] = []
-        sweeping = asyncio.Event()
+        sweeping, released = asyncio.Event(), asyncio.Event()
 
         @activity.defn(name="support_take")
         async def support_take(inp: SignalInput) -> str:
             called.append("take")
             if take:
                 raise take
-            return "opened"
+            return said[min(called.count("take"), len(said)) - 1]
 
         @activity.defn(name="support_sweep")
         async def support_sweep(inp: SweepInput) -> list[str]:
             called.append("sweep")
             sweeping.set()
             if cancel:
-                await asyncio.sleep(5)
+                await released.wait()
             if sweep:
                 raise sweep
             return []
-        given = SignalInput(repo="/r", project=PROJECT, event="e", id="i", at="2026-03-02T13:31:00+00:00")
+        given = SignalInput(repo="/r", project=PROJECT, event="e", id="i", at="2026-03-02T13:31:00+00:00", until=until)
         async with await time_skipping_env() as env:
             async with make_test_worker(env.client, task_queue="t", workflows=[SupportSignal],
                                         activities=[support_take, support_sweep]):
@@ -1125,6 +1235,8 @@ class Signal(unittest.IsolatedAsyncioTestCase):
                     return await handle.result(), called
                 except WorkflowFailureError as e:
                     return e.cause, called
+                finally:
+                    released.set()  # the cancelled sweep ends, so the worker can stop
 
     async def test_a_wrong_config_fails_at_once_and_a_failed_sweep_does_not(self) -> None:
         got, called = await self.run_signal(take=ApplicationError("no such kind", non_retryable=True))
@@ -1136,6 +1248,16 @@ class Signal(unittest.IsolatedAsyncioTestCase):
     async def test_a_cancelled_one_is_cancelled(self) -> None:
         got, _ = await self.run_signal(cancel=True)
         self.assertIsInstance(got, CancelledError)
+
+    async def test_a_repo_ahead_of_the_build_is_waited_for_and_the_signal_written_on_the_next(self) -> None:
+        got, called = await self.run_signal(said=(BEHIND, BEHIND, "opened"))
+        self.assertEqual((got, called), ("opened", ["take", "take", "take", "sweep"]))
+
+    async def test_a_repo_still_ahead_at_the_deadline_fails_and_says_so(self) -> None:
+        got, called = await self.run_signal(said=(BEHIND,), until="2026-01-01T00:00:00+00:00")
+        self.assertIsInstance(got, ApplicationError)
+        self.assertIn("stayed ahead of this engine build", str(got))
+        self.assertEqual(called, ["take"])
 
 
 class Preparation(SupportTest):

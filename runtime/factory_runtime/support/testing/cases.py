@@ -287,7 +287,7 @@ class SupportCases(_Cases):
         self.tick(model.ASK_AGAIN)
         self.assertTrue(model.question_is_old(self.case(case.id), self.now))
         self.assertEqual(self.wakes(), [])  # its run still asks
-        self.run_for(self.only(self.wakes(Facts(ended=frozenset({case.id}))), model.QUESTION))
+        self.run_for(self.only(self.wakes(Facts(ended=frozenset({(case.id, case.run)}))), model.QUESTION))
         self.assertEqual(len(self.notifier.sent), 2)
 
     def test_a_mend_cut_off_and_run_again_acts_once(self) -> None:
@@ -367,7 +367,7 @@ class SupportCases(_Cases):
         self.assertEqual(self.wakes(), [])
         self.tick(model.WAKE_LEASE)
         [again] = self.wakes()
-        self.assertIn(again.case.id, (first.id, second.id))
+        self.assertEqual((again.case.id, again.case.wakes), (first.id, 2))
         self.assertEqual(self.support.sweep(PROJECT, Facts(), self.tick(model.WAKE_LEASE), start=False), [])
 
     def test_a_run_that_dies_twice_is_stopped_and_a_person_told(self) -> None:
@@ -375,11 +375,26 @@ class SupportCases(_Cases):
         for _ in range(2):
             wake = self.only(self.wakes(), model.TRIAGE)
             self.support.open(case.id, wake.key, wake.step, self.tick())
-            self.support.sweep(PROJECT, Facts(ended=frozenset({case.id})), self.tick(), start=False)
+            self.support.sweep(PROJECT, Facts(ended=frozenset({(case.id, wake.key)})), self.tick(), start=False)
         stopped = self.case(case.id)
         self.assertEqual((stopped.state, stopped.waiting_on, stopped.stopped),
                          (model.WAITING, model.PERSON, "support failed twice"))
         self.assertEqual(len(self.notifier.sent), 1)
+
+    def test_facts_read_for_a_run_that_no_longer_holds_the_case_leave_it_alone(self) -> None:
+        case = self.signal()
+        first = self.only(self.wakes(), model.TRIAGE)
+        self.support.open(case.id, first.key, first.step, self.tick())
+        stale = Facts(ended=frozenset({(case.id, first.key)}))  # an older sweep saw the first run end
+        self.support.sweep(PROJECT, stale, self.tick(), start=False)
+        second = self.only(self.wakes(), model.TRIAGE)
+        self.support.open(case.id, second.key, second.step, self.tick())
+        self.support.sweep(PROJECT, stale, self.tick(), start=False)  # the older sweep's facts, applied late
+        held = self.case(case.id)
+        self.assertEqual((held.state, held.run, held.stopped), (model.HANDLING, second.key, ""))
+        self.assertEqual(self.levels(case.id), [model.CRASH])
+        self.assertEqual(self.support.choose(case.id, second.key, {"next": "diagnose", "why": "x"}, self.tick()),
+                         model.DIAGNOSE)
 
     def test_what_is_gone_is_closed(self) -> None:
         case = self.signal()

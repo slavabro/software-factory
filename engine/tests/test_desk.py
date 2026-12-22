@@ -322,6 +322,8 @@ class CasesTest(unittest.TestCase):
                 ({}, {"busy": True}, "waits: an open run is on it"), ({}, {"spend": False}, "waits: the spend switch is off"),
                 # a question asked at 13:31 and left: the same time the next day; a 30-minute check begun at 13:31: 14:01
                 ({**waiting, "waiting_on": model.PERSON}, {}, "your answer did not come; asked again after Thu 19 Nov 13:31"),
+                # answered, or escalated, and its run not yet at the next step: it is not a question left unanswered
+                ({**waiting, "waiting_on": model.PERSON}, {"running": True}, "being handled"),
                 ({**waiting, "waiting_on": model.VERIFY, "until": stamp(datetime.fromisoformat(since) + timedelta(minutes=30))},
                  {}, "checking it holds until Wed 18 Nov 14:01")):
             with self.subTest(said):
@@ -359,7 +361,7 @@ class CasesTest(unittest.TestCase):
         mine = self.board(support_line(support_case(1)), operations=mends)
         other = self.board(support_line(support_case(2, project="owner/other")), project="owner/other")
         page = self.page(mine, other)
-        self.assertIn("What support does on its own", page)
+        self.assertIn("What support may do", page)
         for id, how in (("a", "automatic"), ("b", "asks you first"), ("c", "off")):
             self.assertIn(f'<td data-label="Operation">Does {id}</td>'
                           f'<td data-label="For">runs, CI, pull requests, feed</td>'
@@ -376,6 +378,23 @@ class CasesTest(unittest.TestCase):
         self.assertIn("No open support cases.", page)
         for boards in ((), (self.board(enabled=False),)):
             self.assertNotIn("upport", re.sub("<style.*?</style>", "", self.page(*boards)))
+
+    def test_cases_that_could_not_be_read_are_not_known_not_none(self):
+        page = self.page(self.board(lines=None, problems=("its case log could not be read: locked",)))
+        self.assertIn("The open support cases of demo are not known: they could not be read.", page)
+        self.assertNotIn("No open support cases.", page)
+        self.assertIn("No open support cases could be read.", page)
+        self.assertIn("not known", self.page(self.board(lines=None, enabled=False)))
+
+    def test_with_support_off_its_open_cases_say_they_stay_as_they_are(self):
+        line = support_line(support_case(1, state=model.HANDLING), on=False)
+        page = self.page(self.board(line, enabled=False))
+        self.assertIn("Support is off for demo: its open cases stay as they are until you close them or turn support on.",
+                      page)
+        cell = re.search(r'<td data-label="State">(.*?)</td>', page)
+        self.assertEqual(cell[1], service.OFF_WORDS)
+        self.assertNotIn("being handled", page)
+        self.assertNotIn("Support is off", self.page(self.board(support_line(support_case(1)))))
 
     def test_closing_needs_a_reason_and_the_desks_form(self):
         line = support_line(support_case(7))

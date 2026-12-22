@@ -198,6 +198,7 @@ class EveryKindKeepsOneContract(Fixture):
         for fields, said in (({"enabled": "true"}, "yes or no"), ({"attempts": "two"}, "whole number above 0"),
                              ({"attempts": "0"}, "whole number above 0"), ({"attempts": ""}, "whole number above 0"),
                              ({"operations": "resume-run=maybe"}, "id=mode"), ({"operations": "ask"}, "id=mode"),
+                             ({"operations": "rerunci=off"}, "there is no operation rerunci"),
                              ({"flows": "x"}, "takes only"), ({}, "nothing to change")):
             with self.subTest(fields), self.assertRaisesRegex(settingskinds.REFUSALS, said):
                 change(self.cfg, "", fields)(tree)

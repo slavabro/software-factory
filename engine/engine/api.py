@@ -35,7 +35,6 @@ from engine.factory import runlog as factory_runlog
 from engine.readings import Reading
 from engine.settings import MACHINE_ID
 from engine.settings import EngineSettings
-from engine.support import cli as support_cli
 from engine.support import service as support_service
 
 T = TypeVar("T")
@@ -438,7 +437,7 @@ def _support_close(f: dict[str, str]) -> dict[str, str]:
 
 def _support(ctx: Ctx, p: dict[str, str]) -> Any:
     root = ops.repo_root(ctx.settings, _project(ctx, p))
-    return support_cli.as_data(support_service.board(ctx.settings, root, ops.waiting_ids(ctx.settings)))
+    return support_service.as_data(support_service.board(ctx.settings, root, ops.waiting_ids(ctx.settings)))
 
 
 def _ticks(f: dict[str, str]) -> tuple[str, str, frozenset[str], frozenset[str], dict[tuple[str, str], str]]:

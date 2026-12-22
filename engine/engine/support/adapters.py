@@ -6,7 +6,9 @@ from __future__ import annotations
 import asyncio
 import os
 import subprocess
-from collections.abc import Callable, Coroutine, Mapping
+import tempfile
+from collections.abc import Callable, Coroutine, Iterator, Mapping
+from contextlib import contextmanager
 from pathlib import Path
 from typing import Any, TypeVar
 
@@ -18,13 +20,13 @@ from factory_runtime.support.core.operations import Operation, Outcome
 
 from engine import ops
 from engine.activities import flows as flow_acts
-from engine.factory import ci_providers, hostos, runenv, runlog, tasks_model, tasks_steps, tasks_store
+from engine.factory import ci_providers, config, events as factory_events, hostos, runenv, runlog, tasks_model, tasks_steps
+from engine.factory import tasks_store
 from engine.models import FlowRef
 from engine.settings import EngineSettings
 
 WHO = "support"
 SYNC_FLOW = "support-sync"
-FACTORY_HEADS = "factory/"  # the branches the factory's own runs push: the only ones support may touch
 RUN, PIPELINE = "run/", "pipeline/"  # what an `Outcome.watch` names
 PIPELINES_READ = 50
 T = TypeVar("T")
@@ -67,6 +69,21 @@ def scrubbed() -> dict[str, str]:
     return {k: v for k, v in os.environ.items() if k not in runenv.SCRUB}
 
 
+@contextmanager
+def committed_tree(repo: Path) -> Iterator[Path]:
+    """A detached tree of the commit the project's settings were read at (`config.governing_ref`), removed after: what
+    a project's own command runs in, never the served checkout with whatever branch or edits a person has there."""
+    with tempfile.TemporaryDirectory(prefix="support-") as tmp:
+        tree = Path(tmp) / "tree"
+        done = git(repo, "worktree", "add", "--detach", "--quiet", str(tree), config.governing_ref(repo))
+        if done.returncode:
+            raise RuntimeError(f"no tree at the default branch: {(done.stderr or done.stdout).strip()[-200:]}")
+        try:
+            yield tree
+        finally:
+            git(repo, "worktree", "remove", "--force", str(tree))
+
+
 class EngineOperator:
     """The factory's operations through `ops`, a project's through its declared commands. `run` is called off the event
     loop (a step and a sweep call `Support` in a thread); what it asks of Temporal runs on `loop`."""
@@ -75,10 +92,9 @@ class EngineOperator:
                  loop: asyncio.AbstractEventLoop | None = None) -> None:
         self.client, self.settings, self.cfg, self.repo = client, settings, cfg, repo
         self.loop = loop or asyncio.get_running_loop()
-        commands = {c.id: c.run for c in cfg.support.commands}
-        command = CommandOperator(commands, repo, scrubbed())
+        self._commands = {c.id: c.run for c in cfg.support.commands}
         self._does: dict[str, Callable[[Operation, Case], Outcome]] = {
-            **{id: command.run for id in commands},
+            **{id: self._command for id in self._commands},
             "resume-run": lambda _, case: self.resume(case.data["run"]),
             "rerun-ci": self._rerun_ci,
             "resume-schedule": self._resume_schedule,
@@ -91,6 +107,11 @@ class EngineOperator:
             return self._does[operation.id](operation, case)
         except Exception as e:  # noqa: BLE001 — the port's contract: what cannot be done is said, never raised
             return Outcome(False, f"could not {operation.says}: {str(e)[:300]}")
+
+    def _command(self, operation: Operation, case: Case) -> Outcome:
+        """A project's own command, run in the default branch's tree: what its committed settings declared."""
+        with committed_tree(self.repo) as tree:
+            return CommandOperator(self._commands, tree, scrubbed()).run(operation, case)
 
     def _wait(self, work: Coroutine[Any, Any, T]) -> T:
         return asyncio.run_coroutine_threadsafe(work, self.loop).result()
@@ -178,7 +199,7 @@ class EngineOperator:
 
 def refused_branch(settings: EngineSettings, root: Path, branch: str) -> str:
     """Why support may not push to the branch, or "": only the factory's own, that is there, and no open run owns."""
-    if not branch.startswith(FACTORY_HEADS):
+    if not branch.startswith(factory_events.FACTORY_HEADS):  # the factory's own runs' branches: all support may touch
         return f"{branch or 'no branch'} is not one of the factory's branches"
     there = heads(root)
     if there is None or branch not in there:
@@ -207,6 +228,7 @@ class TrackerTickets:
 class DesktopNotifier:
     def send(self, title: str, message: str) -> bool:
         try:
-            return bool(hostos.notify(title, f"{message} Open the Inbox."))
+            said = message.strip().rstrip(".")
+            return bool(hostos.notify(title, f"{said}. Open the Inbox."))
         except Exception:  # noqa: BLE001 — telling a person is best effort: the question waits on the Inbox either way
             return False

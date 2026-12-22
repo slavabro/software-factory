@@ -102,8 +102,9 @@ FLOW_DENIED = (
     # rewrites either would let a step change what judges it without touching a file
     "Bash(factory pr release*)", "Bash(gh pr edit*remove-label*)", "Bash(git update-ref*)", "Bash(git commit-tree*)",
     "Bash(git symbolic-ref*)", "Bash(git update-index*)",
-    # what support does is the factory's: an agent proposes, and a script step acts
-    "Bash(factory engine support*)", "Bash(factory support close*)",
+    # what support does is the factory's: an agent proposes, and a script step acts. Every route that names it: the
+    # `support` command, the `support-*` actions (`do support-close`) and the `support.*` catalog actions (`act`, `do act`)
+    "Bash(factory engine*support*)",
 )
 
 # All an agent step whose block is `read_only` may use, in place of `[agent] allowed_tools`: it looks, and writes its

@@ -190,7 +190,9 @@ def _support(cfg: Config, name: str, fields: dict[str, str]) -> Change:
             if after != new:
                 said.append(f"{'.'.join((*table, key))} = {tomledit.value(value)}")
             new = after
-        config_mod.parse(tree, new, path)  # what is written is what support reads
+        support = config_mod.parse(tree, new, path).support  # what is written is what support reads
+        if wrong := supportsettings.problems(support):
+            raise KindError(f"support: {'; '.join(wrong)}")
         if new == text:
             raise KindError("nothing to change: [support] already says that")
         path.write_text(new)

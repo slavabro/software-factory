@@ -268,14 +268,20 @@ def question_is_old(case: Case, now: dt.datetime) -> bool:
 
 
 def handled(case: Case, attempts: Sequence[Attempt]) -> str:
-    """How far support got in this round, for a person: the highest level tried."""
-    return {CRASH: "nothing yet", L1: "automatic action", L2: "diagnosis", L3: "asked you"}[
-        max((a.level for a in attempts if a.round == case.round), default=CRASH)]
+    """How far support got in this round, for a person: the highest level tried. A triage that went no further (it chose
+    to ask you) is a first look, not a diagnosis."""
+    now = [a for a in attempts if a.round == case.round]
+    top = max((a.level for a in now), default=CRASH)
+    if top == L2 and all(a.action == "triage" for a in now if a.level == L2):
+        return "a first look"
+    return {CRASH: "nothing yet", L1: "automatic action", L2: "diagnosis", L3: "asked you"}[top]
 
 
-def state_words(case: Case, asking: bool, spend: bool, busy: bool, when: Callable[[str], str]) -> str:
+def state_words(case: Case, asking: bool, spend: bool, busy: bool, when: Callable[[str], str],
+                running: bool = False) -> str:
     """The case's state for a person, the same on every face. `asking`: its question is open; `busy`: an open run owns
-    its work; `when`: the face's time."""
+    its work; `running`: the case's own support run is still open (between its answer, or its escalation, and the next
+    step); `when`: the face's time."""
     again = when(stamp(dt.datetime.fromisoformat(case.since) + ASK_AGAIN)) if case.since else ""
     if case.state == CLOSED:
         return f"closed: {case.closed_why}"
@@ -288,6 +294,8 @@ def state_words(case: Case, asking: bool, spend: bool, busy: bool, when: Callabl
     if case.waiting_on == PERSON:
         if asking:
             return "waits for you"
+        if running:
+            return "being handled"
         return f"stopped: {case.stopped}; tried again after {again}" if case.stopped \
             else f"your answer did not come; asked again after {again}"
     return f"waits for {case.awaits}" if case.watch else f"checking it holds until {when(case.until)}"

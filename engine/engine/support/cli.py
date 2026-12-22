@@ -35,19 +35,7 @@ def add_parser(sub: Any) -> None:
     verbs.add_parser("step", help="a support flow's step (what its blocks run)").add_argument("name", choices=steps.STEPS)
 
 
-def when(at: str) -> str:
-    return at[:16].replace("T", " ") + " UTC"
-
-
-def as_data(board: service.Board) -> dict[str, Any]:
-    """A project's support as data, in the words the CLI and the API share."""
-    return {
-        "project": board.project, "enabled": board.enabled, "problems": list(board.problems),
-        "cases": [{"id": x.case.id, "kind": x.case.kind, "summary": x.case.summary, "tried": x.tried,
-                   "state": x.state(when), "count": x.case.count, "since": x.case.opened, "seen": x.case.seen,
-                   "run": x.case.run, "task": x.case.task, "data": dict(x.case.data)} for x in board.lines],
-        "operations": [{"id": o.id, "says": o.says, "kinds": list(o.kinds), "mode": mode,
-                        "mode_says": service.MODE_WORDS[mode]} for o, mode in board.operations]}
+when = service.when
 
 
 def boards(settings: EngineSettings, closed: bool = False) -> list[service.Board]:
@@ -56,23 +44,28 @@ def boards(settings: EngineSettings, closed: bool = False) -> list[service.Board
 
 
 def _list(settings: EngineSettings, a: argparse.Namespace) -> int:
-    found = [as_data(b) for b in boards(settings, a.all) if b.enabled or b.lines]
+    found = [service.as_data(b) for b in boards(settings, a.all) if b.shown]
     if a.json:
         print(json.dumps(found, indent=1))
         return 0
     for b in found:
         for problem in b["problems"]:
             print(f"Support is not working for {b['project']}: {problem}")
+        if b["cases"] is None:
+            print(f"The {'' if a.all else 'open '}cases of {b['project']} are not known: they could not be read.")
+            continue
+        if not b["enabled"] and b["cases"]:
+            print(f"Support is off for {b['project']}: its cases stay as they are until closed or support is on.")
         for c in b["cases"]:
             print(f"{c['id']}  {b['project']}  {c['summary']}\n    {c['state']}; tried: {c['tried']}; seen {c['count']} "
                   f"time{'' if c['count'] == 1 else 's'}, since {when(c['since'])}")
-    if not any(b["cases"] for b in found):
+    if not any(b["cases"] or b["cases"] is None for b in found):
         print("No support cases." if a.all else "No open support cases." if found else "No project has support on.")
     return 0
 
 
 def _operations(settings: EngineSettings, a: argparse.Namespace) -> int:
-    found = [as_data(b) for b in boards(settings) if b.enabled]
+    found = [service.as_data(b) for b in boards(settings) if b.enabled]
     if a.json:
         print(json.dumps([{k: b[k] for k in ("project", "problems", "operations")} for b in found], indent=1))
         return 0

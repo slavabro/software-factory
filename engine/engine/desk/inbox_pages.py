@@ -304,24 +304,29 @@ def _close(line: service.Line, chosen: dict[str, str], form: str) -> str:
 
 def support_html(boards: Sequence[service.Board], settings: EngineSettings, chosen: dict[str, str], form: str) -> str:
     """The open support cases of the projects shown, and what support may do there; nothing where none has support."""
-    shown = [b for b in boards if (b.enabled or b.lines) and chosen.get("project", b.project) == b.project]
+    shown = [b for b in boards if b.shown and chosen.get("project", b.project) == b.project]
     if not shown:
         return ""
     said = "".join(f'<p class="alert">Support is not working for {e(project_label(b.project))}: {e(p)}</p>'
                    for b in shown for p in b.problems)
+    said += "".join(f'<p class="alert">The open support cases of {e(project_label(b.project))} are not known: they '
+                    "could not be read.</p>" for b in shown if b.lines is None)
+    said += "".join(f'<p class="note">Support is off for {e(project_label(b.project))}: its open cases stay as they '
+                    "are until you close them or turn support on.</p>" for b in shown if not b.enabled and b.lines)
     rows = [[_cause(x), e(x.tried), _state(x, settings),
              f'{x.case.count} time{"" if x.case.count == 1 else "s"}, since '
              f'{when(datetime.fromisoformat(x.case.opened), settings)}', _close(x, chosen, form) if form else ""]
-            for b in shown for x in b.lines]
+            for b in shown for x in b.lines or ()]
+    known = all(b.lines is not None for b in shown)
     cases = table([Col("Cause"), Col("Tried"), Col("State"), Col("Seen"), Col("")], rows,
-                  empty_text="No open support cases.")
+                  empty_text="No open support cases." if known else "No open support cases could be read.")
     may = "".join(f"<h3>{e(project_label(b.project))}</h3>" + table(
         [Col("Operation"), Col("For"), Col("How")],
         [[e(o.says[:1].upper() + o.says[1:]), e(", ".join(KIND_WORDS.get(k, k) for k in o.kinds)),
           e(service.MODE_WORDS[mode])] for o, mode in b.operations])
         for b in shown if b.enabled and b.operations)
     return (f'<section class="part"><h2>Open support cases</h2>{said}{cases}'
-            + (ui.reveal("What support does on its own", may) if may else "") + "</section>")
+            + (ui.reveal("What support may do", may) if may else "") + "</section>")
 
 
 def inbox_page(settings: EngineSettings, items: list[dict[str, Any]], answered: list[dict[str, Any]], form: str = "",

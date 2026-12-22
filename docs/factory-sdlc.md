@@ -668,7 +668,8 @@ injection**:
   answer a decision and to change production, and a run or an event the CLI starts is no person's.
 - Every agent the factory runs is denied `factory engine flow answer`, `factory sdlc run answer`,
   `factory engine do answer`, `factory engine do production-*`, `factory engine do flow-*`, `env`, `printenv`,
-  `export`, `unset`, `factory engine support`, `factory support close` and anything naming `FACTORY_FLOW_RUN`
+  `export`, `unset`, any `factory engine` command naming support (`support`, `do support-close`, `act --action
+  support.close`) and anything naming `FACTORY_FLOW_RUN`
   (`runner.FLOW_DENIED`, which also guards held pull requests and git plumbing), whatever a project's `[agent]`
   allows: a deny wins over an allow such as `Bash(factory *)`. The brief writer gets no Bash at all: it only reads
   and replies.
@@ -788,7 +789,7 @@ production that went down, or a signal of the project's own. The rules are a run
 
 - **How far it goes** (D-61): at most `attempts` operations, one diagnosis, then you. A clear signal closes a case; an
   operation that ran never does by itself. The same cause within `reopen_hours` is the same case, with what was tried.
-- **Where you see it:** the Inbox's "Open support cases" and "What support does on its own", `GET
+- **Where you see it:** the Inbox's "Open support cases" and "What support may do", `GET
   /api/v1/projects/{project}/support`, and `factory engine support list | show CASE | operations | close CASE --reason R
   | report --key K --title T`.
 - **Your own:** `[support.flows]` gives a kind another flow; `[[support.signal]]` and `[[support.operation]]` add a

@@ -117,7 +117,8 @@ def file(job: Job) -> Said:
 def _options(asked: Question, quiet_hours: int) -> list[dict[str, object]]:
     names = {"approved": f"Approve: {asked.offer.says if asked.offer else 'try again'}",
              "changes": "Ask for changes: try again with your note", "rejected": "Reject: leave it"}
-    does = {"approved": (f"Support will {asked.offer.says}, then look for the cause if that does not hold." if asked.offer
+    does = {"approved": (f"Support will {asked.offer.says}. If that does not hold, it tries again, looks for the cause "
+                         "or asks you, by the project's rules." if asked.offer
                          else "A new round: an operation if one fits, then a new diagnosis, which may file a new ticket."),
             "changes": "The same, and the diagnosis reads your words.",
             "rejected": f"The case closes, and the same cause stays quiet for {quiet_hours} hours."}
