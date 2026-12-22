@@ -15,7 +15,7 @@ findings to the design yourself, then make the whole coherent. The task key is t
 
 **Review only.** Write no implementation code and create no source file. You write the design file, `REVIEW.md` and
 `mockup.html` in the design folder and, in a flow, `review-findings.md` in the folder your prompt names for kept
-files, nothing else.
+files, and the body of a `The bar:` task in a temporary file, nothing else.
 
 Follow the repo's rules (root `CLAUDE.md` and those of the folders the design touches) and the project's guidance for
 this stage if it is given below or in `<sdlc dir>/guidance/review-design.md`.
@@ -57,7 +57,13 @@ Review in full (sections 3 to 5 as written) when any of these holds, and say whi
 - `changes.md` says the change could not be told;
 - `changes.md` shows the design file with more changed lines (added plus removed) than half of its lines now.
 
-Otherwise review incrementally, as a reviewer of a new push does:
+Otherwise review incrementally, as a reviewer of a new push does (below).
+
+In a full review and an incremental one alike, the person's reasons are a lesson for the bar: record each as the
+`principles` practice's habit says (`factory practices show principles`, "The habit"). A reason one of its rules covers
+runs the `principles` lens again; one none covers is filed, or raised when given twice, as a `The bar:` task.
+
+The incremental review:
 
 1. Read the earlier `review-findings.md` (in the folder `previous.md` names) and the design's patch: the `git diff`
    command `changes.md` gives, for the design folder. That command compares with the work as it is now, so once you
@@ -161,6 +167,8 @@ Re-read the whole design and make it consistent end to end:
   in Testing Approach. No item and no constraint asks the build for a full run: that is the flow's own test step.
 - Names, signatures and keys agree across sections.
 - No two lenses left conflicting instructions; each acceptance criterion is verifiable.
+- The `## Principles` section answers every rule of the `principles` practice, and the answers still hold for the
+  design as the lenses left it.
 - It meets the factory's engineering rules (`factory rules engineering`): the generic base and its contract tests
   before the first implementation, each layer to its duty, every change of state a workflow run.
 

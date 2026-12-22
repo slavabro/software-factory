@@ -116,6 +116,9 @@ acting on. `sync-docs` keeps an addendum true. The reviewer's full read stays in
 | `frontend` | frontend-development | phone first, one component tree, tokens not literals, one formatter per kind of value, missing is not zero, data hooks, tests for figures; framework sections | Pages Router and Tailwind v4 facts, `design-system.js`, `where-to-look.md` |
 | `testing` | testing-patterns | one tier per test, no paid calls in CI, invariants not inventory, no "what it returns today", fixture factories, deterministic time | the markers (`standalone`, `temporal`), `make_worker`, `TESTING_GUIDE.md`, `fixture-index.md` |
 
+**Added since:** `principles`, the principal's standing principles drawn from the send-backs: no markers and no triggers, so
+it reviews every design in every project; each rule is `fixed`, so a project adds to it and waives none.
+
 **Not practices** (an owner already exists): `architecture` (the general part is `engineering.md` §2 to §4 and the `architect` lens;
 the product's critical rules are its CLAUDE.md, handed to that lens by guidance); `data-presentation` (the `designer` lens reviews what
 people see, applying the factory's `data-presentation` skill, the one owner of colour and figures; FamilyOffice's token paths are

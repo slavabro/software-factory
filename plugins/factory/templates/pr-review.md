@@ -14,9 +14,14 @@ The change in two or three sentences, as the reviewer understood it.
 
 Each defect that blocks the merge (bug, missing test, broken rule), with its file and line.
 
-## Should consider (optional)
+## Reviewers (optional)
 
-Improvements that don't block.
+Each reviewer (lens) and when it read the change: "ran at attempt N", or "carried forward from attempt M" when a
+re-review found nothing it judges had moved; and those skipped, with why.
+
+## Left (optional)
+
+Findings below the review's bar, or at it and still open after two rounds, and the task they were filed in.
 
 ## Tests
 
