@@ -1,6 +1,6 @@
 # #450: Flow figures in the Desk: see where time, money and rework go, and act on them
 
-**Design:** awaiting review
+**Design:** reviewed
 
 ## Description
 
@@ -24,7 +24,7 @@ task carry a baseline and a target that the page compares with the figure now.
 | 7 | `engine/engine/desk/flows_pages.py` | Modify | Three sorts, three columns and the card line for time, finish share and send-back share |
 | 8 | `engine/engine/desk/pages.py` | Modify | Flow page: the "Time and rework" part (finding, figures, goals) above the steps; step panel (`_panel`): the section; run page: a step anchor and the reason; `runs_page` takes the filter |
 | 9 | `engine/engine/desk/server.py` | Modify | `/runs` reads `process`, `step`, `figure` and one of `project` or `home`, and lists the runs behind that figure |
-| 10 | `engine/engine/desk/design_page.py` | Modify | Samples on `/design` (the one page the look server serves) of the `goal` component, a list row's figure cells and card line, the flow page's "Time and rework" part and a step's section (a long reason opened) |
+| 10 | `engine/engine/desk/design_page.py` | Modify | Samples on `/design` (the one page the look server serves), linking to `/design`, of the `goal` component, the figure columns in the list sample and card lines, the flow page's "Time and rework" part, step sections and the runs-behind head, in the states the Looks section lists |
 | 11 | `engine/engine/ops.py` | Modify | `flow_goals` (open and done tasks of the project that track this flow) and `runs_behind` (the service read behind `/runs`) |
 | 12 | `engine/engine/api.py` | Modify | `encode` encodes a value with `as_dict` by it (the figures, never the samples); `READS["flows"]` and the flow read describe the new fields |
 | 13 | `tests/test_flowstats.py` | Create | The model's contract: every figure worked out by hand |
@@ -41,6 +41,7 @@ task carry a baseline and a target that the page compares with the figure now.
 | 24 | `docs/designs/desk.md` | Modify | The figures on the Flows pages, the `/runs` filter |
 | 25 | `engine/engine/factory.py` | Modify | Export `flowstats` and `goals` like the other `sfactory` modules |
 | 26 | `engine/tests/test_ops.py` | Modify | `moves` are step fields; `runs_behind` over one project and over a catalogue flow two projects use |
+| 27 | `engine/tests/test_desk_design.py` | Modify | `/design` carries every sampled state of the figures, and their links answer `/design` |
 
 ## Technical Design
 
@@ -613,6 +614,8 @@ PROGRESS_WORDS = {"unknown": "No figure yet", "reached": "Target reached", "unch
                   "worse": "Moved the other way"}
 REASON_CHARS = 160
 RunHref = Callable[[flowstats.Why], str]  # a reason's run, at its step (pages.run_url_of + "#step-N")
+Href = Callable[[str], str]  # a metric key → the page of its runs; every figure link comes from the caller, so a
+# sample on /design links to /design and no function here builds a live URL itself (the crawl opens every link)
 
 
 def _a(href: str, html: str) -> str:
@@ -670,19 +673,20 @@ def reason_html(why: flowstats.Why, run_href: RunHref) -> str:
     return f'<li>{ui.mark(*word)} {_a(run_href(why), f"<code>{ui.e(why.run)}</code>")}: {text}{full}</li>'
 
 
-def step_section(project: str, process: str, entry: dict[str, Any], times: flowstats.StepTimes,
-                 fields: Sequence[ops.Field], run_href: RunHref, window: int) -> str:
+def step_section(entry: dict[str, Any], times: flowstats.StepTimes, fields: Sequence[ops.Field],
+                 href: Href, run_href: RunHref, window: int) -> str:
     """The step's panel part, closed: the figures beside Spend, each linked to its runs, what was said about the bad
-    ones, and the settings that move them. `fields`: `ops.step_fields` of the step. Which figures show is
-    `Metric.kinds`. The closed fact is the step's first time and first share (median and failed; wait and sent back),
-    so a failing step says so without opening."""
+    ones, and the settings that move them. `fields`: `ops.step_fields` of the step. `href`: a metric key → its runs
+    for this step (the panel passes `behind_url(process, key, step, project=...)`; `/design` passes its own URL).
+    Which figures show is `Metric.kinds`. The closed fact is the step's first time and first share (median and
+    failed; wait and sent back), so a failing step says so without opening."""
     if not times.runs:
         return str(ui.details("Time and rework", f'<p class="note">This step has not run in the last {window} days.</p>',
                               "no runs"))
     shown = flowstats.of_kind(entry["kind"])
-    rows = [(m.label, cell(m, times, behind_url(process, m.key, entry["id"], project=project))) for m in shown]
+    rows = [(m.label, cell(m, times, href(m.key))) for m in shown]
     if times.answered:
-        back = behind_url(process, "step-sent-back", entry["id"], project=project)
+        back = href("step-sent-back")
         rows.append(("Answers", " · ".join(
             _a(back, f"{ui.e(ANSWER_WORDS[k])} {n}") if k == flowstats.SENT_BACK and n
             else f"{ui.e(ANSWER_WORDS[k])} {n}"
@@ -702,20 +706,20 @@ def step_section(project: str, process: str, entry: dict[str, Any], times: flows
     return str(ui.details("Time and rework", body, ui.e(fact)))
 
 
-def flow_cells(times: flowstats.FlowTimes, href: Callable[[str], str]) -> list[tuple[flowstats.Metric, str]]:
+def flow_cells(times: flowstats.FlowTimes, href: Href) -> list[tuple[flowstats.Metric, str]]:
     """The flow's figures as linked cells, in registry order; `href`: a metric key → its runs (`behind_url`)."""
     return [(m, cell(m, times, href(m.key))) for m in flowstats.METRICS if not m.step]
 
 
-def card_line(times: flowstats.FlowTimes, href: Callable[[str], str]) -> str:
+def card_line(times: flowstats.FlowTimes, href: Href) -> str:
     """The card's figures line: each figure that has a value, linked, with its word ("43% finished"); "" when none."""
     return " · ".join(f"{c} {ui.e(m.label.lower())}" for m, c in flow_cells(times, href) if m.value(times) is not None)
 
 
-def flow_section(project: str, process: str, times: flowstats.FlowTimes, kinds: Mapping[str, str],
-                 names: Mapping[str, str], rows: Sequence[ops.GoalView], unusable: Sequence[str], window: int) -> str:
-    """The flow page's "Time and rework" part: where the time goes, the flow's figures, and the goals tracking it."""
-    href = lambda key: behind_url(process, key, project=project)  # noqa: E731
+def flow_section(times: flowstats.FlowTimes, kinds: Mapping[str, str], names: Mapping[str, str],
+                 rows: Sequence[ops.GoalView], unusable: Sequence[str], href: Href, window: int) -> str:
+    """The flow page's "Time and rework" part: where the time goes, the flow's figures, and the goals tracking it.
+    `href`: a metric key → its runs (the flow page passes `behind_url(process, key, project=...)`)."""
     body = f"<p>{ui.e(finding_words(times, kinds, names, window))}</p>"
     body += str(ui.facts([(m.label, c) for m, c in flow_cells(times, href)]))
     if rows or unusable:
@@ -785,9 +789,10 @@ def runs_behind(settings: EngineSettings, process: str, figure: str, step: str =
 ```
 
 The page changes name these call sites: `pages.flow_page` leaves its cost `lede` as it is and puts
-`figures.flow_section(...)` after the meta line, before `flow_body`; `pages._panel` (the step's panel) inserts
-`figures.step_section(..., run_href=lambda w: run_url_of(w.project, process, w.run) + f"#step-{w.seq}",
-window=FLOW_WINDOW_DAYS)` just before the Settings section for every kind in a project's scope (not the base);
+`figures.flow_section(..., href=lambda key: figures.behind_url(process, key, project=project))` after the meta line,
+before `flow_body`; `pages._panel` (the step's panel) inserts `figures.step_section(...,
+href=lambda key: figures.behind_url(process, key, step, project=project),
+run_href=lambda w: run_url_of(w.project, process, w.run) + f"#step-{w.seq}", window=FLOW_WINDOW_DAYS)` just before the Settings section for every kind in a project's scope (not the base);
 `flows_pages.figures_columns` adds the three flow figures through `figures.cell`, each linked with
 `figures.behind_url(entry.id, key, home=entry.home)` (the row sums the projects that use the flow, so its runs are
 theirs); the card (`FlowCard.lines`, which takes HTML) gains a line `figures.card_line(...)` of the same linked cells; the sorts come from `[m for m in METRICS if not m.step]`; `pages.run_page` writes `<a id="step-{seq}"></a>` in
@@ -865,6 +870,8 @@ failing step says so without being opened.
   the page is a read and changes nothing. A Flows list figure links with `home` (the runs of every project the row
   sums); a flow page or step panel figure links with `project`.
 - `engine/engine/desk/figures.py` imports no Desk page module; the pages import it.
+- A `figures.py` function that writes a figure or reason link takes it from its caller (`href`, `run_href`); only
+  the pages call `behind_url`, so the `/design` samples link to `/design` and the crawl finds no dead link.
 - The API carries a figure's value and backing (`as_dict`), never the samples (`took`, `waits`, `walls`); a reason it
   carries names its project.
 - No colour pair carries a meaning: results use `mark()` (shape and word); the goal bar is monochrome with words.
@@ -905,6 +912,7 @@ failing step says so without being opened.
 | 26 | `test_runs_behind_project_and_home` | `engine/tests/test_ops.py` | integration | A catalogue flow two projects use: with `home` the runs of both, matching the list row's summed figure, each with its own project; with `project` that project's only; both or neither, a flow figure with a step, a step figure without → OpError |
 | 27 | `test_figures_imports_no_page` | `engine/tests/test_flow_desk.py` | unit | `engine.desk.figures` imports first in a fresh interpreter, and its source names no `engine.desk` module |
 | 28 | `test_figure_block_described_once` | `tests/test_goals.py` | unit | `docs/tasks.md` holds the block's section once and its example parses with `goals.parse`; `draft-task/SKILL.md` links to that section |
+| 29 | `test_design_samples_figures` | `engine/tests/test_desk_design.py` | integration | `/design` holds each state the Looks section lists: "Moved 50% of the way", "Target reached", "Not moved", "Moved the other way", "No figure yet", the unusable-block note, "Only 2 runs finished", "2 runs", "2 answers", a "—" figure cell, "no reason recorded", "This step has not run", an Answers row, "Listed:"; every figure and reason link in those samples is `/design` |
 
 Time is fixed in every test. The model tests (1 to 10a) build `runlog.Run` and `runlog.StepRow` values in memory with
 given timestamps; no store. The store and page tests write runs, steps and notes with given `started`/`begun`/`ended`
@@ -929,10 +937,26 @@ schemes = ["light", "dark"]
 
 The look server (`[look] serve`, `engine/engine/desk/preview.py`) serves `/design` alone, with sample data and no
 engine, so the Flows list and the flow page, which read live runs, cannot be looked at: their text is proved by the
-Desk tests, and what a person sees of them is on `/design`, built by the same `figures.py` functions the pages call:
-a list row of figure cells (table) and a card line (phone), the flow page's "Time and rework" part, and a step's
-section with a reason longer than `REASON_CHARS` opened, so the look shows the full words wrapping (`pre.text`
-already has `white-space:pre-wrap`).
+Desk tests, and what a person sees of them is on `/design`, built by the same `figures.py` functions the pages call,
+with `href` and `run_href` answering `/design` (as every other sample's links do), so the crawl of `/design` finds no
+dead link. The samples, from sample `FlowTimes`/`StepTimes` built in `design_page.py`, carry the states that matter at
+390 px:
+
+- the list: the three figure columns added to the existing `ui.list_table` sample in `design_page.body`, so they
+  stack into labelled rows on a phone as the real Flows table does; one row with every figure, one with a "—" cell,
+  one with a figure carrying its "2 runs" and "2 answers" note;
+- a card line with every figure, and one with a figure left off;
+- the flow page's part twice: with the finding sentence and a goal in each state ("Moved 50% of the way", "Target
+  reached", "Not moved", "Moved the other way", "No figure yet") plus the unusable-block note; and with the "Only 2
+  runs finished…" sentence;
+- a step's section for an agent step with a reason longer than `REASON_CHARS` opened, so the look shows the full
+  words wrapping (`pre.text` already has `white-space:pre-wrap`), and one "no reason recorded"; a person's step with
+  its Answers row; a step that has not run;
+- the runs-behind page's head (`behind_body`).
+
+The runs-behind page's runs table (the existing `flow_runs_html` with a Reason column) and the run page's reason note
+under a step row are not sampled: they are the existing runs table and `note` markup, read from live runs, and their
+words are proved by tests 21 and 22.
 
 ## Implementation Checklist
 
@@ -951,9 +975,9 @@ already has `white-space:pre-wrap`).
 13. Modify `engine/engine/desk/flows_pages.py`: columns and sorts from the registry, the card's figures line.
 14. Modify `engine/engine/desk/pages.py`: the flow page's "Time and rework" part, the step section in `_panel`, the run page's anchor and reason, `runs_page` for the filter.
 15. Modify `engine/engine/desk/server.py`: `/runs` with `process`, `step`, `figure` and one of `project` or `home`.
-16. Modify `engine/engine/desk/design_page.py`: samples of `ui.goal`, of a list row's figure cells and card line, of the flow page's "Time and rework" part and of a step's section with a long reason opened, each built by the `figures.py` function the page calls.
+16. Modify `engine/engine/desk/design_page.py`: the samples and states the Looks section lists (the figure columns in the existing `ui.list_table` sample, card lines, the flow page's part, step sections, the runs-behind head, `ui.goal`), each built by the `figures.py` function the page calls with `href` and `run_href` answering `/design`.
 17. Modify `engine/engine/api.py`: `encode` encodes a value with `as_dict` by it; the descriptions of the reads that carry `times`.
-18. Modify `tests/test_design_system.py` (test 24) and the five engine test files (`test_flows_desk.py`, `test_flow_desk.py`, `test_desk_links.py`, `test_api.py`, `test_ops.py`) for tests 17 to 23 and 25 to 27.
+18. Modify `tests/test_design_system.py` (test 24) and the six engine test files (`test_flows_desk.py`, `test_flow_desk.py`, `test_desk_links.py`, `test_api.py`, `test_ops.py`, `test_desk_design.py`) for tests 17 to 23, 25 to 27 and 29.
 19. Modify `docs/tasks.md`, `plugins/factory/skills/draft-task/SKILL.md` and `docs/designs/desk.md`, and add test 28 to `tests/test_goals.py`.
 20. Run the tests named in Testing Approach and fix what they report.
 
@@ -968,14 +992,14 @@ already has `white-space:pre-wrap`).
 - [ ] A failed step and a sent-back approval show their recorded words or "no reason recorded" (`test_step_section`, `test_whys_carry_the_words`).
 - [ ] The panel names the step settings that move each figure, and every one is a field the Settings form offers (`test_moves_are_step_fields`).
 - [ ] A task body with a `[figure]` block shows on its flow's page with baseline, now, target and whether it moved; an unusable block is reported by task (`test_parse_goal`, `test_progress`, `test_flow_page_finding_and_goals`).
-- [ ] `ui.goal` and a step section have a sample on `/design`; the samples of the list's figure cells and card line, the flow page's part and a step's section read at 1280 and 390 px, light and dark, with no sideways scroll (look:design-figures).
+- [ ] `/design` samples `ui.goal`, the list's figure columns and card lines, the flow page's part, step sections and the runs-behind head in the states the Looks section lists; they read at 1280 and 390 px, light and dark, with no sideways scroll, and every link on `/design` answers (`test_design_samples_figures`, look:design-figures, `test_desk_links.py`'s existing crawl).
 - [ ] No store, table or column is added; `runlog.reasons` reads the existing `outputs.note` (`tests/test_runlog.py`).
 - [ ] No result or state is told by red against green alone (`tests/test_design_system.py`).
 - [ ] `docs/tasks.md` describes the `[figure]` block once and `draft-task` points at it (`test_figure_block_described_once`).
 
 ## Open Questions
 
-- [ ] Split? The design touches about 24 files in four slices: the model and its tests, the list, the flow and step pages, and the goals. Recommended: do not split. The slices share one registry and none is usable alone as the principal asked for it ("no dead-end number"); if the build is judged too large, the cut is (1) model + list, (2) step section + runs-behind page, (3) goals.
+- [ ] Split? The design touches about 27 files in four slices: the model and its tests, the list, the flow and step pages, and the goals. Recommended: do not split. The slices share one registry and none is usable alone as the principal asked for it ("no dead-end number"); if the build is judged too large, the cut is (1) model + list, (2) step section + runs-behind page, (3) goals.
 - [ ] Should the figures be a projection a flow writes (a table kept current by a flow) instead of figures worked out when read? Recommended: no. Rule 9 asks that reads come from projections flows keep current; the Spend figures beside these are read through the same `flows.figures` reading and rebuilt by reading the run log again, in well under a second for 30 days. A stored projection would be a second record of the run log that could drift.
 - [ ] "Skip when" is not a setting a person can change in the Desk today (`ops.step_fields` has no `when` field), so the step's section cannot name it. Recommended: a separate task makes `when` a settings kind (`sfactory/settingskinds.py`); the section then lists it by adding the key to the `moves` of the right metrics.
 - [ ] Every failure path must leave its words (`FlowStepInput.problem`), or the page says "no reason recorded". The baseline's "5 steps failed for a missing hand-off file" suggests some paths do not. Recommended: after this lands, read the figures for steps that show "no reason recorded" and file a task per path.

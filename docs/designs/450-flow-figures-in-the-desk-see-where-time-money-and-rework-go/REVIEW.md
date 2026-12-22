@@ -34,7 +34,7 @@ Puts the figures you need to decide which steps to cut or change on the pages th
 - `plugins/factory/sfactory/flow.py`
   Measure the runs it already reads and carry the result with the spend.
 - `plugins/factory/sfactory/ui/html.py`, `engine/engine/desk/design_page.py`
-  One new part (baseline, now, target) and its sample on the design page.
+  One new part (baseline, now, target), and samples on the design page of everything new a person sees: the list's figure columns and card lines, the flow page's part, step sections and the head of the runs page, each in its hard states (no figure, few runs, a long reason, a goal in every state). The screenshot server can open only the design page, so these samples stand in for screenshots of the live pages, and a test checks that every state is there and every sample link works.
 - `engine/engine/desk/flows_pages.py`, `engine/engine/desk/pages.py`, `engine/engine/desk/server.py`, `engine/engine/ops.py`
   The list columns and card line, the flow page part, the step section, the run page's step anchor, and the page of runs behind a figure.
 - `engine/engine/api.py`, `engine/engine/factory.py`
@@ -43,7 +43,7 @@ Puts the figures you need to decide which steps to cut or change on the pages th
   Describe the goal block once, and point the task-drafting skill at it.
 - Tests in `tests/` and `engine/tests/` for each of the above, all on a fixed clock.
 
-Totals: 5 new, 21 modified
+Totals: 5 new, 22 modified
 
 ## Key Decisions
 
@@ -51,6 +51,8 @@ Totals: 5 new, 21 modified
   A second record could drift from the log. The spend figures beside them already work this way.
 - The goal is a small block in the task's own text, not a new tracker field.
   It travels with the task in any tracker. This is a new format other tools read, so it is described in one place, `docs/tasks.md`.
+- The live Flows list and flow page are not screenshotted; their samples on the design page are.
+  The screenshot server runs with sample data and serves only the design page. The samples are built by the same code the live pages call, and the Desk tests check the live pages' words.
 - A figure that few runs back says how few, in what it counts ("2 answers"). Below three finished runs, the where-the-time-goes sentence does not name a step.
 
 ## Open Questions
