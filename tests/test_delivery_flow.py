@@ -394,8 +394,9 @@ class QuickChange(unittest.TestCase):
         self.assertEqual(self.ids[:2], ["start", "build"])
 
     def test_it_keeps_every_gate_to_the_merge(self):
-        self.assertEqual(self.ids, ["start", "build", "verify", "gate", "open-pr", "name-in-pr", "sync", "recheck",
-                                    "approve-merge", "revise-merge", "release", "merge-gate", "merge", "watch"])
+        self.assertEqual(self.ids, ["start", "build", "verify", "gate", "gate-changed", "tests-after-gate", "open-pr",
+                                    "name-in-pr", "sync", "recheck", "approve-merge", "revise-merge", "release",
+                                    "merge-gate", "merge", "watch"])
         main = next(s for s in self.project.processes["feature-delivery"]["steps"] if s["id"] == "approve-merge")
         mine = next(s for s in self.flow["steps"] if s["id"] == "approve-merge")
         self.assertEqual((mine["asks"], mine["binds"]), (main["asks"], main["binds"]))
@@ -1033,8 +1034,12 @@ class TheShippedStageSkills(unittest.TestCase):
 
 class TheShippedFlow(unittest.TestCase):
     IDS = ["start", "design", "review", "look-plan", "report", "approve", "revise-design", "build", "docs", "verify", "look",
-           "complete", "gate", "look-again", "open-pr", "name-in-pr", "sync", "recheck", "report-merge", "approve-merge",
-           "revise-merge", "release", "merge-gate", "merge", "watch"]
+           "complete", "gate", "look-again", "gate-changed", "tests-after-gate", "open-pr", "name-in-pr", "sync", "recheck",
+           "report-merge", "approve-merge", "revise-merge", "release", "merge-gate", "merge", "watch"]
+    PLAN = ["start", "design", "review", "look-plan", "report", "approve", "revise-design", "build", "docs", "verify.run",
+            "look", "complete", "gate", "look-again", "gate-changed", "tests-after-gate.run", "open-pr", "name-in-pr", "sync",
+            "recheck.run", "report-merge", "approve-merge", "revise-merge", "release", "merge-gate", "merge", "watch"]
+    # the calls as the steps they run
 
     def project(self, text='[verify]\ncommands = ["true"]\n[ci]\ngate = "Tests"\n', **kw):
         return sdlc.load(repo_with(self, text, **kw))
@@ -1048,7 +1053,7 @@ class TheShippedFlow(unittest.TestCase):
         self.assertIn("feature-delivery", project.processes)
         self.assertIn("feature-delivery", project.factory_flows)
         self.assertEqual(sdlc.check(project.cfg).errors, [])
-        self.assertEqual([e["id"] for e in flow.plan(project, "feature-delivery")], self.IDS)
+        self.assertEqual([e["id"] for e in flow.plan(project, "feature-delivery")], self.PLAN)
 
     def test_a_project_without_a_gate_is_told_what_to_state_by_name_before_a_run(self):
         project = self.project("")
@@ -1089,7 +1094,7 @@ class TheShippedFlow(unittest.TestCase):
         project = sdlc.load(cfg)
         self.assertEqual(sdlc.check(cfg).errors, [])
         ids = [e["id"] for e in flow.plan(project, "feature-delivery")]
-        self.assertEqual(ids, [i for i in self.IDS if i != "docs"])
+        self.assertEqual(ids, [i for i in self.PLAN if i != "docs"])
         self.assertEqual(next(e for e in flow.plan(project, "feature-delivery") if e["id"] == "build")["model"], "sonnet")
         self.assertNotIn("feature-delivery", project.factory_flows)  # the project's patch is its own flow of that id
 

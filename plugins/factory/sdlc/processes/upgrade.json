@@ -1,6 +1,6 @@
 {
   "name": "Upgrade",
-  "description": "Moves the repo's dependencies forward: grouped PRs for safe upgrades, tasks for risky ones.",
+  "description": "Moves the repo's dependencies forward: one tested PR per run, tasks for risky upgrades.",
   "department": "upkeep",
   "runs_in": [
     "engine",
@@ -21,7 +21,51 @@
     {
       "id": "upgrade",
       "block": "factory:upgrade",
-      "stage": "Upgrade"
+      "stage": "Upgrade",
+      "makes": [
+        "pr.md"
+      ]
+    },
+    {
+      "id": "moved",
+      "block": "factory:changed-since",
+      "description": "Is there an upgrade to land?",
+      "exits": {
+        "unchanged": "end"
+      }
+    },
+    {
+      "id": "verify",
+      "block": "factory:flow",
+      "flow": "test-suite",
+      "description": "Tests on the upgrade",
+      "on_fail": {
+        "back_to": "upgrade",
+        "retries": 2
+      }
+    },
+    {
+      "id": "deprecations",
+      "block": "factory:flow",
+      "flow": "deprecation-check",
+      "description": "No deprecations in our code",
+      "on_fail": {
+        "back_to": "upgrade",
+        "retries": 1
+      }
+    },
+    {
+      "id": "open-pr",
+      "block": "factory:open-pr",
+      "description": "Open the upgrade PR",
+      "stage": "Land",
+      "inputs": {
+        "title": "Upgrade dependencies",
+        "body": {
+          "from": "upgrade",
+          "file": "pr.md"
+        }
+      }
     }
   ]
 }

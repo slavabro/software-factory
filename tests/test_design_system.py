@@ -14,12 +14,14 @@ ROOT = Path(__file__).resolve().parents[1]
 import isolation  # noqa: F401,E402 — the user's state is never touched (tests/isolation.py)
 sys.path.insert(0, str(ROOT / "plugins" / "factory"))
 
-from sfactory import sdlc  # noqa: E402
-from sfactory.ui import flowgraph, fmt, html as ui, tokens  # noqa: E402
+from sfactory import sdlc, status  # noqa: E402
+from sfactory.reports import page as report_page  # noqa: E402
+from sfactory.ui import flowgraph, fmt, frame, html as ui, tokens  # noqa: E402
 
 PAGES = [ROOT / "engine" / "engine" / "desk" / "pages.py", ROOT / "engine" / "engine" / "desk" / "ci_pages.py",
          ROOT / "engine" / "engine" / "desk" / "backlog_pages.py", ROOT / "engine" / "engine" / "desk" / "overview.py",
          ROOT / "engine" / "engine" / "desk" / "inbox_pages.py", ROOT / "engine" / "engine" / "desk" / "flows_pages.py",
+         ROOT / "engine" / "engine" / "desk" / "design_page.py",
          ROOT / "plugins" / "factory" / "sfactory" / "costpage.py", ROOT / "plugins" / "factory" / "sfactory" / "status.py"]
 COLOUR = re.compile(r"\b(?:hsla?|rgba?)\(|(?<![&\w])#[0-9a-fA-F]{3,8}\b")
 FONT_STACK = re.compile(r"(?:Menlo|Georgia|Palatino|Roboto|Segoe UI|system-ui)")
@@ -33,6 +35,7 @@ LIST_PART = re.compile(r'class="(?:toolbar|menu|active-filters|list-summary)\b' 
                        r'|<(?:tbody|div|input)\b[^>]*\bdata-(?:group|band|row)\b')
 OLD_FILTERS = {"ui.chips(": "inbox_pages.py", 'class="bfilters': "backlog_pages.py"}  # until each moves to ui.toolbar
 UI = ROOT / "plugins" / "factory" / "sfactory" / "ui" / "html.py"
+FRAME_PY = UI.with_name("frame.py")
 
 
 def rules(css: str) -> list[tuple[str, str]]:
@@ -66,32 +69,57 @@ def stylesheets(path: Path) -> list[str]:
     return STYLESHEET.findall(path.read_text())
 
 
-def contrast(a: str, b: str) -> float:
-    """The WCAG contrast ratio of two `hsl(H S% L%)` tokens."""
+def rgb(token: str) -> tuple[float, float, float]:
+    """A `#rrggbb` or an `hsl(H S% L%)` token as red, green and blue from 0 to 1."""
     import colorsys
 
-    def luminance(token: str) -> float:
-        h, s, light = map(float, re.findall(r"[\d.]+", token)[:3])
-        rgb = colorsys.hls_to_rgb(h / 360, light / 100, s / 100)
-        lin = [v / 12.92 if v <= 0.03928 else ((v + 0.055) / 1.055) ** 2.4 for v in rgb]
-        return 0.2126 * lin[0] + 0.7152 * lin[1] + 0.0722 * lin[2]
+    if token.startswith("#"):
+        if len(token) != 7:
+            raise ValueError(f"not an opaque colour: {token}")
+        return tuple(int(token[i:i + 2], 16) / 255 for i in (1, 3, 5))
+    h, s, light = map(float, re.findall(r"[\d.]+", token)[:3])
+    return colorsys.hls_to_rgb(h / 360, light / 100, s / 100)
 
-    hi, lo = sorted((luminance(a), luminance(b)), reverse=True)
+
+def linear(token: str) -> list[float]:
+    return [v / 12.92 if v <= 0.04045 else ((v + 0.055) / 1.055) ** 2.4 for v in rgb(token)]
+
+
+def contrast(a: str, b: str) -> float:
+    """The WCAG contrast ratio of two opaque tokens."""
+    hi, lo = sorted((sum(w * v for w, v in zip((0.2126, 0.7152, 0.0722), linear(x))) for x in (a, b)), reverse=True)
     return (hi + 0.05) / (lo + 0.05)
 
 
 def seen(token: str, sight: tuple) -> tuple[float, float, float]:
-    """An `hsl(H S% L%)` token in CIE Lab as `sight` sees it (a matrix on linear RGB)."""
-    import colorsys
-
-    h, s, light = map(float, re.findall(r"[\d.]+", token)[:3])
-    rgb = colorsys.hls_to_rgb(h / 360, light / 100, s / 100)
-    lin = [v / 12.92 if v <= 0.04045 else ((v + 0.055) / 1.055) ** 2.4 for v in rgb]
+    """An opaque token in CIE Lab as `sight` sees it (a matrix on linear RGB)."""
+    lin = linear(token)
     r, g, b = (min(1.0, max(0.0, sum(a * v for a, v in zip(row, lin)))) for row in sight)
     xyz = ((.4124 * r + .3576 * g + .1805 * b) / .95047, .2126 * r + .7152 * g + .0722 * b,
            (.0193 * r + .1192 * g + .9505 * b) / 1.08883)
     x, y, z = (t ** (1 / 3) if t > 0.008856 else 7.787 * t + 16 / 116 for t in xyz)
     return 116 * y - 16, 500 * (x - y), 200 * (y - z)
+
+
+def at_width(css: str, query: str) -> str:
+    """What every `@media (query)` block of a stylesheet holds, joined."""
+    out = ""
+    for part in css.split(f"@media ({query})")[1:]:
+        depth = 0
+        for i, c in enumerate(part):
+            depth += (c == "{") - (c == "}")
+            if c == "}" and not depth:
+                out += part[part.index("{") + 1:i] + "\n"
+                break
+    return out
+
+
+def declared(css: str, selector: str) -> str:
+    """The declarations of every rule with exactly this selector."""
+    found = re.findall(r"(?:^|[}\n{])" + re.escape(selector) + r"\{([^}]*)\}", css)
+    if not found:
+        raise AssertionError(f"no rule for {selector}")
+    return ";".join(found)
 
 
 SIGHTS = {"full": ((1, 0, 0), (0, 1, 0), (0, 0, 1)),  # Machado et al. 2009, severity 1
@@ -122,12 +150,12 @@ class DesignSystemTest(unittest.TestCase):
             self.assertEqual(CARD_SECTION.findall(text), [], f"{path.name}: a page section is part(); the part you act from is ui.card()")
 
     def test_sizes_and_radii_are_tokens_only(self):
-        for path in [*PAGES, UI]:
+        for path in [*PAGES, UI, FRAME_PY]:
             found = SIZE.findall(path.read_text())
             self.assertEqual(found, [], f"{path.name}: a type size or a radius belongs in sfactory/ui/tokens.py")
 
     def test_every_stylesheet_parses(self):
-        sheets = [(path.name, css) for path in [*PAGES, UI] for css in stylesheets(path)]
+        sheets = [(path.name, css) for path in [*PAGES, UI, FRAME_PY] for css in stylesheets(path)]
         self.assertGreaterEqual(len(sheets), 4)  # ui, the desk's, the backlog's, the costs page's
         for name, css in sheets:
             try:
@@ -138,8 +166,10 @@ class DesignSystemTest(unittest.TestCase):
             rules("a{color:red}\nborder-radius:999px;color:var(--fg)}\nb{color:blue}")
 
     def test_a_page_never_restates_a_rule_the_design_system_owns(self):
-        owned = {r for css in stylesheets(UI) for r in rules(css)}
+        parts = {r for css in stylesheets(UI) for r in rules(css)}
+        framed = parts | {r for css in stylesheets(FRAME_PY) for r in rules(css)}  # served on the Desk's pages only
         for path in PAGES:
+            owned = framed if path.parent.name == "desk" else parts
             for css in stylesheets(path):
                 again = [sel for ctx, sel in rules(css) if (ctx, sel) in owned]
                 self.assertEqual(again, [], f"{path.name}: sfactory/ui owns these rules; change them there")
@@ -160,16 +190,140 @@ class DesignSystemTest(unittest.TestCase):
         self.assertEqual(opened.count('href="/x"'), 2)  # the backdrop and the ×
 
     def test_every_page_has_the_one_frame(self):
-        self.assertIn(".wrap{max-width:var(--page-width);margin:0 auto;", ui.CSS)
-        self.assertIn(f"--page-width:{tokens.PAGE_WIDTH}", ui.CSS)
+        """Test 2: the frame's parts, its item in use, and how it folds."""
+        self.assertNotIn("max-width", declared(ui.CSS, ".wrap"))  # the content takes the full width
         self.assertIn("html{scrollbar-gutter:stable}", ui.CSS)
         for path in PAGES:
             for css in stylesheets(path):
                 self.assertEqual(FRAME.findall(css), [], f"{path.name}: the page frame belongs to sfactory/ui")
+        self.assertIn('<main class="wrap">', FRAME_PY.read_text())
+        self.assertIn('<main class="wrap">', (ROOT / "plugins" / "factory" / "sfactory" / "costpage.py").read_text())
+        nav = [frame.NavSection((frame.NavItem("/", "Overview", "overview"), frame.NavItem("/inbox", "Inbox", "inbox", 1234))),
+               frame.NavSection((frame.NavItem("/backlog", "Work <1>", "backlog"),), "Doing & done")]
+        out = frame.frame("Desk", nav, "/inbox", "<p>body</p>", "<i>state</i>")
+        self.assertEqual(len(re.findall(r"<nav\b[^>]* popover\b", out)), 1)
+        self.assertEqual(out.count('aria-current="page"'), 1)
+        self.assertIn('<a href="/inbox" aria-current="page"><svg class="icon"', out)
+        self.assertEqual(out.count('<svg class="icon"'), 4)  # three items and the menu button
+        self.assertIn('<span class="count">1,234<span class="sr"> waiting</span></span>', out)
+        self.assertEqual(out.count('class="count"'), 1)  # none for an item where nothing waits
+        self.assertEqual(out.count('class="side-head"'), 1)
+        self.assertIn("Doing &amp; done", out)
+        self.assertIn("Work &lt;1&gt;", out)
+        self.assertIn('popovertarget="side"', out)
+        self.assertIn('id="side"', out)
+        self.assertIn('<main class="wrap"><p>body</p></main>', out)
+        rules(frame.FRAME_CSS)
+        narrow = at_width(frame.FRAME_CSS, "max-width:900px")
+        self.assertIn("display:none", declared(narrow, "nav.side[popover]:not(:popover-open)"))
+        self.assertIn("display:inline-flex", declared(narrow, ".navbtn"))
+        bar = declared(narrow, "header.top")
+        for said in ("grid-row:2", "bottom:0", "position:sticky"):  # the last row, under the page
+            self.assertIn(said, bar)
+        self.assertIn("grid-template-rows:1fr minmax(var(--top-height),auto)", declared(narrow, ".app"))
+        self.assertIn("flex-wrap:wrap", declared(frame.FRAME_CSS, ".top-right"))
+        self.assertIn("display:none", declared(at_width(frame.FRAME_CSS, "max-width:640px"), ".top-right .fine"))
+        for holder in (".page-head", ".table-foot", ".actions", ".toolbar"):  # a menu's panel is placed from it
+            self.assertIn("position:relative", declared(ui.CSS + frame.FRAME_CSS, holder), holder)
+        side = declared(frame.FRAME_CSS, "nav.side[popover]")
+        self.assertIn("position:sticky", side)
+        self.assertRegex(side, r"inset:auto;(.*;)?top:0")  # `inset` after `top` would reset it: the sidebar would scroll away
+        self.assertIn("min-height:var(--control)", declared(frame.FRAME_CSS, ".page-head>a,.head-read a"))  # 44px on a phone
+        for size in ("min-width:var(--control)", "min-height:var(--control)"):
+            self.assertIn(size, declared(ui.CSS, "label.tick"))
+        self.assertIn("max-width:62ch", declared(ui.CSS, "p,.note"))
+        self.assertIn("width:min(var(--panel-width),100vw)", ui.CSS)
         desk = (ROOT / "engine" / "engine" / "desk" / "pages.py").read_text()
-        costs = (ROOT / "plugins" / "factory" / "sfactory" / "costpage.py").read_text()
-        self.assertIn('<main class="wrap">', desk)
-        self.assertIn('<main class="wrap">', costs)
+        self.assertIn("bottom:var(--top-height)", declared(at_width(desk, "max-width:900px"), ".sticky-submit"))
+
+    def test_only_the_phone_rule_forces_a_text_boxs_size(self):
+        forced = []
+        for path in [*PAGES, UI, FRAME_PY]:
+            for css in stylesheets(path):
+                forced += re.findall(r"([^{}]+)\{[^{}]*font-size:[^;}]*!important", css)
+        self.assertEqual([x.strip() for x in forced], ["input:not([type=checkbox],[type=radio]),select,textarea"])
+        self.assertIn(forced[0].strip(), at_width(ui.CSS, "max-width:640px"))
+
+    def test_a_page_head_says_what_the_page_is_and_what_acts_on_it(self):
+        """Test 3."""
+        out = frame.page_head("Schedules", count=6, refresh="/s?a=1&b=2", read="read now", primary="<b>Go</b>",
+                              more=('<a href="/x">Export</a>',))
+        self.assertIn("<h1>6 Schedules</h1>", out)
+        self.assertIn('<a href="/s?a=1&amp;b=2">Refresh</a>read now', out)
+        actions = out.split('<div class="head-actions">')[1]
+        self.assertLess(actions.index("<b>Go</b>"), actions.index("More actions"))
+        self.assertLess(actions.index("More actions</summary>"), actions.index("Export"))
+        plain = frame.page_head("<i>", back=("A & b", '/x"y'))
+        self.assertIn('<a class="back" href="/x&quot;y">‹ A &amp; b</a>', plain)
+        self.assertIn("<h1>&lt;i&gt;</h1>", plain)
+        for absent in ("More actions", "head-read"):
+            self.assertNotIn(absent, plain)
+        self.assertNotIn('class="back"', frame.page_head("x"))
+        self.assertIn("<h1>0 Runs</h1>", frame.page_head("Runs", count=0))
+
+    def test_no_stylesheet_uses_a_token_that_is_gone(self):
+        """Test 1: every `var()` without a fallback names a token, or a property the stylesheets set."""
+        sheets = {path.name: "".join(stylesheets(path)) for path in [*PAGES, UI, FRAME_PY]}
+        sheets |= {"html.CSS": ui.CSS, "reports/page.py": report_page.HOST_CSS}
+        known = set(re.findall(r"(--[\w-]+):", tokens.css_vars() + "".join(sheets.values())))
+        for name, css in sheets.items():
+            self.assertEqual(set(re.findall(r"var\((--[\w-]+)\)", css)) - known, set(), name)
+        self.assertNotIn("serif", tokens.FONTS)
+
+    def test_text_tones_and_pills_read_in_both_themes(self):
+        """Test 1."""
+        pills = {status.NEUTRAL: "muted", status.INFO: "ink", status.ATTENTION: "warn", status.NEGATIVE: "danger",
+                 status.DONE: "done"}
+        self.assertEqual(set(pills), set(status.URGENCY))
+        for theme in (0, 1):
+            colour = {name: pair[theme] for name, pair in tokens.COLOURS.items()}
+            for ground in ("bg", "card", "stripe", "head"):
+                for text in ("fg", *pills.values()):
+                    self.assertGreaterEqual(contrast(colour[text], colour[ground]), 4.5, (text, ground, theme))
+            for tone, text in pills.items():
+                self.assertGreaterEqual(contrast(colour[text], colour[f"pill-{tone}"]), 4.5, (tone, theme))
+            self.assertGreaterEqual(contrast(colour["on-accent"], colour["accent"]), 4.5, theme)
+        self.assertAlmostEqual(contrast("#ffffff", "hsl(0 0% 0%)"), 21.0)  # both forms are read
+
+    def test_a_pill_is_a_mark_and_counts_open_their_filter(self):
+        """Test 4."""
+        self.assertIn('class="mark negative pill"', ui.pill("failed"))
+        self.assertIn("<svg", ui.pill("failed"))
+        self.assertIn("<span>Didn&#x27;t</span>", ui.pill("failed", "Didn't"))
+        out = ui.status_counts([("failed", "failed", 1234, "/x?a=1&b=2", False), ("done", "done", 0, "/y", True)])
+        self.assertIn("1,234 failed", out)
+        self.assertIn('<a href="/x?a=1&amp;b=2"><span', out)
+        self.assertIn('<a href="/y" aria-current="true">', out)
+        self.assertEqual(out.count("aria-current"), 1)
+        self.assertEqual(ui.status_counts([]), "")
+        tabs = ui.tabs("Run", [ui.Tab("Steps", "/a", 0, True), ui.Tab("Files", "/b")])
+        self.assertIn('<a href="/a" aria-current="page">Steps <span class="count">0</span></a>', tabs)
+        self.assertIn('<a href="/b">Files</a>', tabs)
+        self.assertEqual(ui.tabs("Run", []), "")
+
+    def test_a_row_opens_its_detail_and_holds_its_actions_behind_one_icon(self):
+        """Test 4."""
+        cols = [ui.Col("Step", phone=False), ui.Col("Took", num=True)]
+        out = ui.table(cols, [["a", "1"], ui.Fold(["Build", "2"], "<p>one</p>", "Build"),
+                              ui.Fold(["Ship", "3"], "<p>two</p>", "Ship <it>", True, "s-3"), ["z", "4"]])
+        self.assertEqual(out.count("<tbody"), 4)  # what is between two folds keeps its order in a body of its own
+        self.assertEqual(out.count('<tbody class="fold">'), 2)
+        self.assertLess(out.index(">a</td>"), out.index("Build</td>"))
+        self.assertLess(out.index("Ship</td>"), out.index(">z</td>"))
+        self.assertIn('data-keep="fold:Build" aria-label="Details of Build"', out)
+        self.assertIn('checked data-keep="fold:s-3" aria-label="Details of Ship &lt;it&gt;"', out)
+        self.assertEqual(out.count(" checked"), 1)  # open only when asked
+        self.assertEqual(ui.row_menu("x", []), "")
+        menu = ui.row_menu("a <b>", ["<i>Stop</i>"], "o/a 1")
+        self.assertIn('popovertarget="row-o-a-1" aria-label="Actions for a &lt;b&gt;"', menu)
+        self.assertIn('id="row-o-a-1" popover', menu)
+        self.assertIn("tbody.fold:nth-of-type(even)>tr{background:var(--stripe)}", ui.CSS)
+        self.assertIn("padding:var(--space-xs) var(--space-s)", declared(ui.CSS, "td"))
+        self.assertIn("padding:10px var(--space-s)", declared(at_width(ui.CSS, "max-width:640px"), "table.t tr"))
+        self.assertIn('class="facts grid"', ui.facts([("a", "b")], grid=True))
+        self.assertIn('class="button danger" href="/a&amp;b">x &gt;</a>', ui.button_link("x >", "/a&b", "danger"))
+        named = ui.menu("<svg></svg>", "b", label="More", name="")
+        self.assertIn('<details class="menu"><summary aria-label="More">', named)
 
     def test_every_token_reaches_the_stylesheet_in_both_themes(self):
         css = ui.CSS
@@ -211,7 +365,7 @@ class DesignSystemTest(unittest.TestCase):
         self.assertLess(out.index("review"), out.index("check"))  # largest first
         self.assertIn('<rect width="100.0"', out)
         self.assertIn('<rect width="11.1"', out)  # each against the largest
-        phone = ui.CSS.split("@media (max-width:640px)")[1]
+        phone = at_width(ui.CSS, "max-width:640px")
         self.assertIn("ul.shares li>.note{grid-column:2", phone)  # on a phone the note goes under its bar
 
     def test_a_sorted_heading_says_its_direction(self):
@@ -274,10 +428,10 @@ class DesignSystemTest(unittest.TestCase):
                       "work")
         self.assertIn('<a class="rail-name" href="/backlog">Backlog</a>', out)  # each stage opens its page
         self.assertIn('<li class="rail-stage flagged">', out)
-        phone = ui.CSS.split("@media (max-width:640px)")[1]
+        phone = at_width(ui.CSS, "max-width:640px")
         self.assertIn("ol.rail{grid-template-columns:1fr}", phone)
         self.assertIn('content:"↓"', phone)
-        mid = ui.CSS.split("@media (max-width:900px)")[1].split("}\n}")[0]
+        mid = at_width(ui.CSS, "max-width:900px")
         self.assertIn(".split{grid-template-columns:minmax(0,1fr)}", mid)
         self.assertIn("repeat(4,minmax(0,1fr))", mid)  # wraps four to a row, the first of each without an arrow
         self.assertIn(".rail-stage:nth-child(4n+1)::before{content:none}", mid)
@@ -446,7 +600,7 @@ class ProjectsTest(unittest.TestCase):
         self.assertIn(".projects a{display:inline-flex;align-items:center;min-height:var(--tap);overflow-wrap:anywhere}",
                       ui.CSS)
         self.assertIn("td .projects a,td details.projects>summary{min-height:var(--tap)}",
-                      ui.CSS.split("@media (max-width:640px)")[1])
+                      at_width(ui.CSS, "max-width:640px"))
         self.assertIn("details.projects:not([open]) ul", ui.JS)
 
 

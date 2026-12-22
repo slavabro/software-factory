@@ -133,14 +133,14 @@ def pinned_view() -> ops.FlowView:
 # sha256 of the project page's HTML for pinned_view(), captured before #367 moved a line of it: a change that alters
 # a project's panel or body re-pins here, in the same change, on purpose
 PINNED = {
-    "build/": "6a091bb98f2a1a6a4cabcf468ec9e1f587127dd026ca577a305501b143469ab3",
-    "build/tok": "c7ce48179d5e6beed3b4cf652147dc6d30551e33565070ecca7d7a74d7b288cb",
+    "build/": "69f7605966696d236e3515788832d296952f4dee1496a1cc9a892a5d5e23d241",  # #432: done is teal
+    "build/tok": "eb72bf0e95e86c1edcfe71d4c517845930f097678e50cf42d523d00323d9b64c",  # #432: done is teal
     "approve/": "abb56a0eb71215831532eec473ae7415f1f5e7145d47ff6e3c47f7f3e965da88",  # #456: the Revise section
     "approve/tok": "ea6cf301d25b0a097bb9e6545cf4c79b36dad8b7a4f687c3ccdb58ef5501ddd7",  # #456
     "check/": "2cba4c78800b82c8a512d133c387440e5de60e850e72941286e00d93442298c3",
-    "check/tok": "2cba4c78800b82c8a512d133c387440e5de60e850e72941286e00d93442298c3",
-    "body/": "1e89685d9719c33f3349cb100e92ccc7d17b1b127af1d524a15dd34aaf1c3e5b",  # #425: the legend's shapes carry their kind's tint
-    "body/tok": "e254cd29019b78194b0c4556385845a48b828b58efcbf12d133d988925ddaf53",  # #387: Runs in offers the project default; #398
+    "check/tok": "6d774a7afe67aab45a689774a5c9c7df6ab24eea450f5e82ca2423a3a3cd79bc",
+    "body/": "c1d43b60e73631487fad34e898bb3ee453768dd6a2aba80784997338270952a9",  # #425: the legend's shapes carry their kind's tint; #432: done is teal; #456
+    "body/tok": "c706fc8c8a35da8cbbc9e85749ac6b64d2ee06b811c1da1a04b236e3a7cd8ef2",  # #387: Runs in offers the project default; #398; #432: done is teal; #456
 }
 
 
@@ -249,7 +249,8 @@ class FlowRenderTest(unittest.TestCase):
         html = pages.flow_page(settings, view(), None, form="tok")
         self.assertIn("3 steps, from Design to Build", html)  # the finding first
         self.assertIn("<strong>Build</strong> takes the most, 100% of $1.75 in 30 days", html)
-        self.assertIn('<p class="crumbs">', html.split("<h1>")[0])  # the way back, above the title
+        above = html.split("<main")[1].split("<h1>")[0]  # the way back, above the title
+        self.assertIn('<a class="back" href="/flows?project=demo">', above)
         blocks = html.split('<div class="flowchart">')[1].split("</div>")[0]  # the steps, in order
         self.assertLess(blocks.index('href="#step-design"'), blocks.index('href="#step-approve"'))
         self.assertLess(blocks.index('href="#step-approve"'), blocks.index('href="#step-build"'))
@@ -294,7 +295,7 @@ class FlowRenderTest(unittest.TestCase):
         self.assertIn("Feature delivery on <strong>task T-7</strong>", run_html)
         self.assertIn("in 4 min", run_html)
         self.assertIn("after: skills check · exit 0 · 2 s", run_html)
-        self.assertIn('<p class="crumbs">', run_html.split("<h1>")[0])
+        self.assertIn('<a class="back" href="/runs?project=demo">', run_html.split("<main")[1].split("<h1>")[0])
         shown = ops.ChangePreview((("Model · Build", "Sonnet", "Haiku"),), True,
                                   (factory_flow.Change("build", "model", "haiku"),))
         confirm = pages.confirm_flow_change(settings, v, "build", shown, {"project": "demo"}, "tok")
@@ -1257,6 +1258,52 @@ class FlowDeskTest(unittest.TestCase, Isolated, Served):
         body = self.follow("draft-discard", project="local/demo", process="feature")
         self.assertNotIn("not published", body)
 
+    def test_a_called_flow_is_moved_and_removed_from_its_first_steps_panel(self):
+        script = {"block": "factory:verify"}
+        two = {"name": "Two checks", "runs_in": ["session"], "triggers": [{"manual": True}],
+               "steps": [{"id": "one", **script}, {"id": "other", **script}]}
+        caller = {**two, "name": "Caller", "steps": [{"id": "pair", "block": "factory:flow", "flow": "two"},
+                                                     {"id": "last", **script}]}
+        for pid, flow in (("two", two), ("caller", caller)):
+            (self.repo / f".factory/processes/{pid}.json").write_text(json.dumps(flow))
+        git("add", "-A", cwd=self.repo)
+        git("commit", "-q", "-m", "a flow that calls another", cwd=self.repo)
+        git("push", "-q", "origin", "main", cwd=self.repo)
+
+        def panel(page: str, step: str) -> str:
+            return page.split(f'<aside class="drawer" id="step-{step}"')[1].split("</aside>")[0]
+
+        # the shipped flow: each call of the QA flow has its box, and its panel removes the call by the flow's name
+        page = self.get("/flow?project=local/demo&process=feature-delivery")[2]
+        for call in ("verify", "tests-after-gate", "recheck"):
+            shown = panel(page, f"{call}.run")
+            self.assertIn("Remove Full test suite from the flow", shown)
+            self.assertIn(f'name="step" value="{call}"', shown)
+            self.assertIn(f'href="#step-{call}.run"', page.split('<div class="flowchart">')[1])
+        self.assertIn("changed → Tests after the review gate", panel(page, "gate-changed"))
+        chart = page.split('<div class="flowchart">')[1].split('<aside class="drawer"')[0]
+        self.assertIn("Did the gate change files?", chart)
+        self.assertIn("changed", chart)
+        base = ops.flows_view(settings_mod.load())
+        entry = next(x for x in base.entries if x.id == "feature-delivery")
+        read = pages.flow_body(settings_mod.load(), ops.base_flow_view(settings_mod.load(), base, entry), None, "tok", [])
+        self.assertNotIn("Remove Full test suite", read)  # the base scope changes nothing
+        # a call of two steps is one step of this flow: the first panel says so, the second has no button
+        page = self.get("/flow?project=local/demo&process=caller")[2]
+        self.assertIn("Remove Two checks (all 2 steps) from the flow", panel(page, "pair.one"))
+        self.assertNotIn("Remove", panel(page, "pair.other"))
+        # a refused move comes back with the call's id, which no panel has: said at the top of the page
+        page = self.follow("draft-add", project="local/demo", process="caller", step="pair", op="move", to="earlier")
+        top = page.split('<div class="flowchart">')[0]
+        self.assertIn("Not added</span></span><span>it is the first step already", top)
+        # an accepted one is in the draft
+        page = self.follow("draft-add", project="local/demo", process="caller", step="pair", op="move", to="later")
+        self.assertIn("1 change not published", page)
+        self.assertNotIn("Not added", page)
+        page = self.follow("draft-add", project="local/demo", process="caller", step="pair", op="remove")
+        self.assertIn("2 changes not published", page)
+        self.assertNotIn('id="step-pair.one"', page)
+
     def test_add_a_flow_from_the_repos_skills_through_a_preview_and_a_pr(self):
         for skill in ("write-plan", "ship-it"):
             (self.repo / ".claude/skills" / skill).mkdir(parents=True)
@@ -1281,7 +1328,9 @@ class FlowDeskTest(unittest.TestCase, Isolated, Served):
         self.assertIn("Agent, on its own context · Haiku", body)
         self.assertNotIn('"create"', self.gh_log.read_text())
         body = self.follow("sdlc-init", confirmed="yes", **fields)
-        self.assertIn("PR opened", body)
+        self.assertIn("PR opened", body)  # on the project's Setup, where the flow will show
+        self.assertIn("<title>demo setup · Factory Desk</title>", body)
+        self.assertRegex(body, r'aria-current="page">Setup')
         branch = next(json.loads(line)[5] for line in self.gh_log.read_text().splitlines()
                       if line.startswith('["pr", "create"'))
         changed = set(subprocess.run(["git", "diff", "--name-only", "origin/main", f"origin/{branch}"], cwd=self.repo,

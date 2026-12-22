@@ -1,6 +1,6 @@
 {
   "name": "Feature delivery",
-  "description": "A task from design to main: in progress, design, review, your approval of the design, build, docs, the project's gate, complete, the review gate, the PR (opened held, it closes the task), your yes to the merge and landing it.",
+  "description": "A task from design to main: in progress, design, review, your approval of the design, build, docs, the full test suite, complete, the review gate, the tests again when the gate changed files, the PR (opened held, it closes the task), your yes to the merge and landing it.",
   "department": "engineering",
   "runs_in": [
     "engine",
@@ -154,8 +154,9 @@
     },
     {
       "id": "verify",
-      "block": "factory:verify",
-      "description": "The project's gate on the finished tree",
+      "block": "factory:flow",
+      "flow": "test-suite",
+      "description": "Tests on the finished work",
       "on_fail": {
         "back_to": "build",
         "retries": 2
@@ -214,6 +215,31 @@
       }
     },
     {
+      "id": "gate-changed",
+      "block": "factory:changed-since",
+      "description": "Did the gate change files?",
+      "inputs": {
+        "step": "gate"
+      },
+      "exits": {
+        "changed": "tests-after-gate"
+      }
+    },
+    {
+      "id": "tests-after-gate",
+      "block": "factory:flow",
+      "flow": "test-suite",
+      "description": "Tests after the review gate",
+      "side": true,
+      "exits": {
+        "ok": "open-pr"
+      },
+      "on_fail": {
+        "back_to": "build",
+        "retries": 2
+      }
+    },
+    {
       "id": "open-pr",
       "block": "factory:open-pr",
       "description": "Open the PR, held for you: the merge gate answers ASK until you release it",
@@ -236,18 +262,19 @@
       "description": "Merge main and resolve the conflict",
       "side": true,
       "model": "sonnet",
-      "budget_minutes": 30,
+      "budget_minutes": 60,
       "inputs": {
         "design_decision": {
           "decision": "approve"
         }
       },
-      "instructions": "The merge gate found the branch in conflict with main. This step does one thing: resolve the open merge. Resolve the conflicts `git status` shows, keeping both sides' intent, and change nothing else: fix no other finding, tick nothing, and do not run `factory verify` (the next step, recheck, runs the project's gate on the merged tree). This overrides the skill's section on a step that runs again. If no merge is open (a session run), merge origin/main first. Do not commit: the factory commits."
+      "instructions": "The merge gate found the branch in conflict with main. This step does one thing: resolve the open merge. Resolve the conflicts `git status` shows, keeping both sides' intent, and change nothing else: fix no other finding, tick nothing, and run no full test suite, by the factory's command or the suite's own: at most the tests of the files you resolved (the next step, recheck, runs the project's gate on the merged tree). This overrides the skill's section on a step that runs again. If no merge is open (a session run), merge origin/main first. Do not commit: the factory commits."
     },
     {
       "id": "recheck",
-      "block": "factory:verify",
-      "description": "The project's gate on the merged tree",
+      "block": "factory:flow",
+      "flow": "test-suite",
+      "description": "Tests on the merged work",
       "side": true,
       "exits": {
         "ok": "open-pr"

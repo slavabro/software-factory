@@ -1,0 +1,7 @@
+kind = "script"
+name = "Check for changes"
+does = "Asks whether files changed, and reports `changed` or `unchanged`, for a flow to route on (its `exits`; a word a flow does not route goes on to the next step). With the input `step`: did that earlier step change files since the flow's tests last passed. Without it: does the run's branch differ from the default branch."
+outcomes = ["changed", "unchanged"]
+step_inputs = ["step"]
+run = ["factory step changed"]
+runs_in = ["session", "engine"]

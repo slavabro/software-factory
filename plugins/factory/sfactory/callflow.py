@@ -14,7 +14,7 @@ from . import targets
 KIND = "flow"
 BLOCK = "factory:flow"  # the one block of kind `flow` (sdlc.load_block refuses the kind on any other)
 SEP = "."  # between a call step's id and a called step's: an authored id cannot hold one
-CALL_KEYS = frozenset({"id", "block", "flow", "stage", "description", "when", "requires", "side"})
+CALL_KEYS = frozenset({"id", "block", "flow", "stage", "description", "when", "requires", "side", "on_fail", "exits"})
 
 
 @dataclass(frozen=True)
@@ -36,6 +36,12 @@ class Expanded:
 def is_call(step: Any) -> bool:
     """A step is a call by its block, the one owner of a step's kind; `_call` refuses one without `flow`."""
     return isinstance(step, dict) and step.get("block") == BLOCK
+
+
+def sibling(own: str, step: str) -> str:
+    """The expanded id of `step`, named as the flow that holds the expanded step `own` names it."""
+    prefix = own.rpartition(SEP)[0]
+    return f"{prefix}{SEP}{step}" if prefix else step
 
 
 def called(project: Any, flow_id: str) -> dict[str, Any] | None:
@@ -172,12 +178,36 @@ def _call(project: Any, step: dict[str, Any], caller: Mapping[str, Any], stack: 
     child = called(project, target)
     if child is None:
         return refuse(f"no flow `{target}` here or in the factory's library")
-    if missing := sorted(_takes(caller) - _takes(child)):
+    takes = _takes(child)  # a flow that acts on the project needs no subject: any flow may call it
+    if targets.PROJECT.key not in takes and (missing := sorted(_takes(caller) - takes)):
         return refuse(f"`{target}` doesn't act on {', '.join(missing)}")
     inner = _expand(project, target, child, (*stack, target), (*path, (here, target)), here + SEP, out)
     if not inner:
         return refuse(f"`{target}` has no steps")
     every = [s for top in inner for s in (top, *top.get("steps", [])) if "steps" not in s]
+
+    def script(one: dict[str, Any]) -> bool:
+        block = project.blocks.get(str(one.get("block")))
+        return "steps" not in one and block is not None and block.kind == "script"
+
+    if "description" in step and len(inner) == 1:  # one step stands for the call: it goes by the call's name
+        inner[0]["description"] = step["description"]
+    if "on_fail" in step:  # where a failure of the called flow goes, for each script step that says nothing itself
+        way = step["on_fail"]
+        if isinstance(way, dict) and isinstance(way.get("back_to"), str):
+            way = {**way, "back_to": rename.get(way["back_to"], way["back_to"])}  # a step of the caller
+        if not (scripts := [s for s in every if script(s)]):
+            return refuse(f"`on_fail` on the call, and `{target}` has no script step")
+        for s in scripts:
+            s.setdefault("on_fail", copy.deepcopy(way))
+    if "exits" in step:  # where the run goes once the called flow passes
+        routes = step["exits"]
+        if not (isinstance(routes, dict) and set(routes) == {"ok"} and isinstance(routes["ok"], str)):
+            return refuse("`exits` on a call is {\"ok\": STEP}: where the run goes when the called flow passes")
+        if not script(inner[-1]) or "exits" in inner[-1]:
+            return refuse(f"`exits` on the call: `{target}` must end in a script step with no `exits` of its own")
+        inner[-1]["exits"] = {"ok": rename.get(routes["ok"], routes["ok"])}
+
     if "side" in step and not isinstance(step["side"], bool):
         return refuse(sdlc.SIDE_SHAPE)
     if step.get("side"):  # a side call: its steps are one side path, entered by the route to the call

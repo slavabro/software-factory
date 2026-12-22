@@ -38,16 +38,17 @@ there would change every other worktree. The repo's `[worktree] setup` creates p
 
 ## Verifying
 
-- `[verify] commands` is the repo's own gate (lint, tests, build). It must pass on the branch before landing.
+- The flow's steps prove the change, on the run's branch, before its PR opens: the full test suite, then the deprecation
+  check. You run only the tests you name.
 - When a test fails, read whether the failure is ours (fix the code) or the dependency's regression (pin to the
   last good version in range and say why in the PR, or drop the package to a task).
-- Frontend: a dependency change also needs the repo's build to pass, not only its tests.
+- Frontend: a dependency change also needs the repo's build to pass: name it in `pr.md` when no step of the flow builds it.
 
 ## Deprecations
 
-- `[upgrade] deprecation_check` commands produce output with warnings visible (e.g. pytest with warnings shown,
-  a build log). Pipe it: `<command> 2>&1 | factory upgrade deprecations` — it exits 1 while any warning comes from
-  our code, and lists `file:line category: message`. For a tool run in a subfolder (`cd web && npm run build`), add
+- The flow's deprecation step runs `[upgrade] deprecation_check` (e.g. the tests with warnings shown, a build log) and
+  fails while any warning comes from our code, naming `file:line`; its `Full output` file has the messages. To check one
+  test you name, pipe it: `<command> 2>&1 | factory upgrade deprecations`. For a tool run in a subfolder (`cd web && npm run build`), add
   `--base web` so its relative paths resolve.
 - Fix by calling the replacement the warning or the release notes name. Never silence a warning with a filter.
 - Dependency-level deprecations (`npm warn deprecated <pkg>`) become an upgrade or replacement candidate for the
@@ -58,5 +59,4 @@ there would change every other worktree. The repo's `[worktree] setup` creates p
 - Task: `factory task new --title "<title>" --body-file <file> [--priority N]` (it runs the repo's `[tasks] new`
   with every value shell-quoted). Duplicate check first: `factory task exists "<title start>"`.
   Title: `Upgrade <name> <from> → <to>` (risky) or `Adopt <feature> from <name> <version>` (opportunity).
-- PR titles: `deps(<ecosystem>): <n> safe upgrades`, `deps: <name> <from> → <to>`, `security: <name> <to> (<advisory>)`.
-- One branch per PR (`$FACTORY_BRANCH-<group>`), cut from the default branch, so each PR can land alone.
+- PR: one per run, opened by the flow from the run's branch; its body is your `pr.md`, which names every package moved.

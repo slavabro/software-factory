@@ -8,7 +8,7 @@ OS, its tools or its paths. `factory os check` fails CI when one does (sfactory/
 - Keeping the machine awake while a process runs; this machine's system and memory; a desktop notification;
   opening a file or a link; running a command in a new terminal window; finding a tool an app installed where the shell's PATH does not look.
 
-A new OS is one more entry in each table here (`MANAGERS`, `KEEP_AWAKE`, `NOTIFIERS`, `MEMORY`, `OPENERS`, `TERMINALS`, `TOOL_DIRS`, `BROWSERS`), with its contract
+A new OS is one more entry in each table here (`MANAGERS`, `KEEP_AWAKE`, `AWAKE_WRAPPERS`, `NOTIFIERS`, `MEMORY`, `OPENERS`, `TERMINALS`, `TOOL_DIRS`, `BROWSERS`), with its contract
 test in tests/test_hostos.py; nothing else changes.
 """
 
@@ -340,6 +340,13 @@ KEEP_AWAKE: dict[str, Callable[[int], list[str]]] = {  # pid -> a command that h
     "darwin": lambda pid: ["caffeinate", "-i", "-w", str(pid)],
     "linux": lambda pid: ["systemd-inhibit", "--what=idle:sleep", "--who=software-factory", "--why=agent session",
                           "tail", f"--pid={pid}", "-f", "/dev/null"],
+}
+
+# The programs that keep the machine awake while the command after them runs -> their options that take a value.
+# Whoever reads a command line looks through them to the program that does the work.
+AWAKE_WRAPPERS: dict[str, dict[str, tuple[str, ...]]] = {
+    "darwin": {"caffeinate": ("-t",)},
+    "linux": {"systemd-inhibit": ("--what", "--who", "--why", "--mode")},
 }
 
 

@@ -12,7 +12,7 @@ schedules, costs and Desk pages (docs/designs/fleet.md). There is no key for it.
 default_branch = "main"
 
 [verify]
-commands = ["make ci"]        # proves the code still works; every upgrade PR must pass them. State it: a flow whose block needs it
+commands = ["make ci"]        # proves the code still works; an upgrade's PR opens only once they pass. State it: a flow whose block needs it
                               # (the doctor's gate, a delivery flow's verify) refuses to start here until the file says so
 
 # The slow parts of the gate run when a change touches what they cover, not for every change (a tier CI runs that the
@@ -121,7 +121,7 @@ risky = []                    # package-name globs that become tasks, never PRs 
 ignore = []                   # package-name globs never touched
 install = []                  # install the changed manifests in the worktree (pip install -r …, npm ci)
 deprecation_check = []        # commands whose output shows deprecation warnings (tests with warnings on, a build)
-max_prs = 3                   # per run
+max_prs = 3                   # accepted and unused: a run opens one PR
 
 [specs]                       # capability specs: what each capability promises today, proven by tests
 dir = "specs"                 # repo-relative folder of <capability>.md files; keep it out of every workflow's paths-ignore
@@ -634,10 +634,11 @@ down) name a model SDK (`usage.MODEL_SDKS`) but sets no `runtime_usage` gets a n
 2. **Allowlist** — the agent may only run the commands on `allowed_tools`; nothing that runs arbitrary code by name.
 3. **Deny list** — `disallowed_tools` wins over the allowlist: merges, default-branch and force pushes, repo settings.
 4. **Guard hook** — the factory plugin's PreToolUse hook blocks the same actions on the full command text during a
-   run (`FACTORY_RUN` set), whatever the permission mode. Merging stays the repo's gate's job.
+   run (`FACTORY_RUN` set), whatever the permission mode, and the full test suite inside any agent step of a flow
+   ([factory-sdlc.md](factory-sdlc.md#the-full-test-suite-is-a-flow)). Merging stays the repo's gate's job.
 5. **The repo's own gate** — a run's PR is opened by the Open the PR step and merged only by the repo's own gate
    (its CI, its review, the tower or the principal); `factory step publish-release` is refused to an agent.
-6. **Limits** — one run per repo and capability (a stale lock from a dead run is taken over), a timeout, `max_prs`,
+6. **Limits** — one run per repo and capability (a stale lock from a dead run is taken over), a timeout,
    and the hard `[[budgets]]` that cover the run.
 
 ## Commands
@@ -651,7 +652,7 @@ down) name a model SDK (`usage.MODEL_SDKS`) but sets no `runtime_usage` gets a n
 | `factory efficiency show SESSION [--json]` | one session's tool calls: paths, command names, result sizes, cost, flags E (error) P (approval) S (sleep) |
 | `factory task …` | the task system ([tasks.md](tasks.md)): `init`, `new`, `start`, `subtask`, `complete`, `close`, `set`, `show`, `check`, `check-pr`, `render`, `exists`; with `system = "commands"` only `new` / `exists`, running the repo's commands with every value shell-quoted |
 | `factory sdlc check` · `blocks` · `block REF` · `show P` · `starters` · `new P --from S` · `templates` · `template show\|override NAME` · `sources` | the repo's SDLC ([factory-sdlc.md](factory-sdlc.md)): validate its processes and gates, list blocks and their cards, resolve a process's settings, start a flow from a starter, list and override document templates, list sources |
-| `factory step open-pr` · `publish-release` · `add-to-file` · `production-facts` | the delivery Scripts as a flow step runs them, each option defaulting to the step's input of that name ([factory-sdlc.md](factory-sdlc.md#delivery)); `production-facts` keeps the run's environment's facts, only reading. `factory step settings-change` opens a `settings.change` run's change as a PR ([factory-sdlc.md](factory-sdlc.md)) |
+| `factory step open-pr` · `publish-release` · `add-to-file` · `production-facts` | the delivery Scripts as a flow step runs them, each option defaulting to the step's input of that name ([factory-sdlc.md](factory-sdlc.md#delivery)); `production-facts` keeps the run's environment's facts, only reading. `factory step settings-change` opens a `settings.change` run's change as a PR; `factory step changed` and `deprecations` are the steps of the flows that call the full test suite ([factory-sdlc.md](factory-sdlc.md#the-full-test-suite-is-a-flow)) |
 | `factory brief RUN [--step S] [--json] [--facts-only]` · `factory inbox [--json]` | what a decision shows, as the Desk shows it; every decision that waits, from sessions and the engine, with its answer command ([factory-sdlc.md](factory-sdlc.md#what-you-see-when-you-decide)) |
 | `factory dispatch look` · `start` | the `dispatch` flow's two Script steps, run by the engine inside a flow run ([`[dispatch]`](#dispatch)) |
 | `factory doc check [DOC] [--template T]` | every section of the document's template answered (a step's `document` and `template` inputs by default); exit 1 naming each unanswered section ([factory-sdlc.md](factory-sdlc.md)) |
@@ -659,8 +660,7 @@ down) name a model SDK (`usage.MODEL_SDKS`) but sets no `runtime_usage` gets a n
 | `factory notify TITLE MESSAGE` | a desktop notification on this machine, the same command on every OS; printed where it can show none |
 | `factory page check PATH` · `factory page style` | a page made for a person, or each page in a folder, draws as written where it is shown (exit 1 naming what would not); the Desk's look as CSS to paste into one ([factory-sdlc.md](factory-sdlc.md)) |
 | `factory spec check` | every capability spec in `[specs] dir` is well formed, history-free and proven by tests that exist; exit 1 with each problem and its fix |
-| `factory run efficiency [--dry-run] [--keep]` | the efficiency scout unattended, like `run upgrade`: the agent runs `/factory:efficiency`, files tasks or factory PRs |
-| `factory run upgrade [--dry-run] [--keep]` | the whole upgrade unattended: fresh worktree off `origin/<default_branch>`, `[worktree] setup`, then the agent runs `/factory:upgrade`; one run per repo at a time; log under `~/.cache/software-factory/logs/<repo>/` |
+| `factory run efficiency [--dry-run] [--keep]` | the efficiency scout unattended: a fresh worktree off `origin/<default_branch>`, `[worktree] setup`, then the agent runs `/factory:efficiency`, files tasks or factory PRs |
 | `factory cost [--since 7d\|30d\|month\|today\|DATE] [--by department\|project\|agent\|process\|task\|session\|model] [--json]` | agent spend across every repo on the machine, ranked, with share; USD at API list rates |
 | `factory cost budgets [--json]` | every budget's state (word and shape: ✓ Within budget, ! Approaching, ! Near limit, ✕ Over limit); exit 1 while any is over |
 | `factory cost page [--since …] [--out PATH] [--open] [--no-landed]` | the costs page, one self-contained HTML file (default `~/.cache/software-factory/usage/costs.html`) |
@@ -680,5 +680,5 @@ down) name a model SDK (`usage.MODEL_SDKS`) but sets no `runtime_usage` gets a n
   `factory --join URL --as ID --code CODE` elsewhere, and each project's `<owner>/<repo>:production` or `:dev`. Leaving a
   machine is `factory machine teardown` there ([designs/machines.md](designs/machines.md)).
 - **Another agent client:** change `[agent] command` (e.g. a different CLI agent that takes a prompt).
-- **CI or a cloud box instead of a laptop:** run `factory run upgrade --repo .` from that environment's scheduler; it
+- **CI or a cloud box instead of a laptop:** run `factory run efficiency --repo .` from that environment's scheduler; it
   needs git push rights, `gh` auth and the agent's credentials there.

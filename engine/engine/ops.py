@@ -23,6 +23,7 @@ import subprocess
 import threading
 import time
 import uuid
+from collections import Counter
 from collections.abc import Callable
 from dataclasses import asdict, dataclass, field, replace
 from datetime import datetime, timedelta, timezone
@@ -375,10 +376,11 @@ def flows_view(settings: EngineSettings) -> FlowsView:
 
 @dataclass(frozen=True)
 class FlowsFigures:
-    """Each catalogue flow's runs and spend over the window, summed over the projects that have it."""
+    """Each catalogue flow's runs and spend over the window: summed over the projects that have it, and in each."""
     since: datetime
     by_flow: dict[tuple[str, str], factory_flow.Figures]  # (home, id) → figures; `missing` names what was not counted
     unread: tuple[str, ...]  # "project: why", for a project whose spend could not be counted
+    by_project: dict[tuple[str, str, str], factory_flow.Figures] = field(default_factory=dict)  # (project, home, id) → its own
 
 
 def flows_figures(settings: EngineSettings, view: FlowsView, now: datetime | None = None) -> FlowsFigures:
@@ -412,9 +414,10 @@ def flows_figures(settings: EngineSettings, view: FlowsView, now: datetime | Non
     def one(project: str, pid: str) -> factory_flow.Figures:  # a project not counted is named, never a zero
         return per_project.get(project, {}).get(pid) or factory_flow.Figures(missing=(project,))
 
-    by_flow = {(x.home, x.id): sum((one(u.project, x.id) for u in x.uses), factory_flow.Figures())
+    by_project = {(u.project, x.home, x.id): one(u.project, x.id) for x in view.entries for u in x.uses}
+    by_flow = {(x.home, x.id): sum((by_project[u.project, x.home, x.id] for u in x.uses), factory_flow.Figures())
                for x in view.entries}
-    return FlowsFigures(since, by_flow, tuple(unread))
+    return FlowsFigures(since, by_flow, tuple(unread), by_project)
 
 
 @dataclass(frozen=True)
@@ -1848,16 +1851,20 @@ def decision_case(run_id: str, brief: dict[str, Any]) -> dict[str, Any]:
     return dict(factory_brief.case(run, brief)) if run else {}
 
 
-def inbox_detail(run_id: str, step: str) -> dict[str, Any]:
+def inbox_detail(settings: EngineSettings, run_id: str, step: str) -> dict[str, Any]:
     """What the one decision being read also shows: the files under review, the views of its brief and the files its run
-    left. Read only for
-    the open one, so a list of dozens stays quick."""
+    left, read in the run's project as the engine merges it (a revision's file takes the place of the step's it resumes).
+    Read only for the open one, so a list of dozens stays quick."""
     run = factory_runlog.get(run_id)
     if run is None:
         raise OpError(f"no run {run_id}")
+    opened = _resolver(settings)(run)
+    if opened is None:
+        raise OpError(f"{run.project} is not a project this engine hosts")
     kept = factory_brief.load(run_id, step) or {}
-    return {"outputs": factory_brief.deliverables(run), "views": kept.get("views", []),
-            "files": kept.get("files", [])}
+    with opened as project:
+        left = factory_brief.deliverables(project, run)
+    return {"outputs": left, "views": kept.get("views", []), "files": kept.get("files", [])}
 
 
 def _resolver(settings: EngineSettings) -> Callable[[factory_runlog.Run], Any]:
@@ -1891,6 +1898,24 @@ def waiting_ids(settings: EngineSettings) -> frozenset[str]:
     """The runs that wait for a person, by the same reader as the inbox, without what a face shows: a kept brief
     answers without opening a checkout. What `run_line` and `open_flow_runs` mark "Waits for you" from."""
     return frozenset(i["run"] for i in factory_brief.waiting(resolve=_resolver(settings)))
+
+
+@dataclass(frozen=True)
+class FrameState:
+    """What every page's frame shows: the engine's projects and how many decisions wait, by project."""
+    projects: tuple[str, ...] = ()
+    waiting: tuple[tuple[str, int], ...] = ()  # (project id, how many), only projects with one
+    broken: tuple[str, ...] = ()  # the repos whose merged setup can't be read, as RepoView.key names them; those with an
+    # id are among `projects` too
+    health: tuple[str, str] = ("", "")  # (status key, word); ("", "") outside the Desk's server: not drawn
+    read: bool = True  # False: the projects and the waiting count could not be read
+
+
+def frame_state(settings: EngineSettings) -> FrameState:
+    waits = Counter(str(i["project"]) for i in factory_brief.waiting(resolve=_resolver(settings)))
+    repos = [schedules.read_committed(root) for root in settings.repo_paths()]
+    return FrameState(tuple(sorted({r.project for r in repos if r.project})), tuple(sorted(waits.items())),
+                      tuple(sorted(r.project or str(r.root) for r in repos if r.problem is not None)))
 
 
 @dataclass(frozen=True)

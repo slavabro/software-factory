@@ -33,11 +33,11 @@ A hard constraint (the factory's CLAUDE.md rule 6), in every product and every o
 2. **Choose the form for the question.** Exact values for under ~20 numbers: a table. Parts of a whole: a sorted
    bar or a table with an inline bar, never a pie. One value over time: a line or a sparkline beside the number.
    Several series: small multiples on one scale, or direct labels, not a legend. A sequence: a numbered rail.
-3. **Headline numbers in one strip,** label above, figure in the serif, a short note under; never one card per number.
+3. **Headline numbers in one strip,** label above, figure at display size, a short note under; never one card per number.
 4. **Group by space, separate by hairlines.** No boxes inside boxes, no equal-height cards padded with nothing.
 5. **Plain words.** Name things as the reader does; explain a term once, where it appears; no internal jargon (refs,
    ids, flags) as the main label.
-6. **The way back is at the top:** breadcrumbs above the title.
+6. **The way back is at the top:** a back link (or breadcrumbs) above the title.
 7. **Meaning before mechanics.** Three layers, in order: the decision (the finding), the meaning (named steps, each
    with what it is for and how it compares), the mechanics (IDs, hosts, paths, attempts, runners) folded away behind
    one "Technical details". Machinery that only runs the system (a router, a retry) is never shown as a step.
@@ -90,8 +90,8 @@ A hard constraint (the factory's CLAUDE.md rule 6), in every product and every o
 - [ ] The finding is stated; the form fits the question; the comparison is visible
 - [ ] Every status and direction survives greyscale (word, sign or shape)
 - [ ] Numbers at decision precision, aligned, with units; missing shown as a dash
-- [ ] Hairlines and space, not boxes; at most three type sizes per display; the serif for titles and figures
-- [ ] Plain words; breadcrumbs at the top; mechanics folded, plumbing not a step, repeats folded
+- [ ] Hairlines and space, not boxes; at most three type sizes per display; one display size for titles and figures
+- [ ] Plain words; the way back at the top; mechanics folded, plumbing not a step, repeats folded
 - [ ] Built from the design system: no colour, font, table or number format of its own
 - [ ] No sideways page scroll at 390 px; tap targets 44 px; both themes checked by rendering the page.
   In a design this is asked for as a look (`design-task`: a `## Looks` block, criteria citing `look:ID`); the factory's look

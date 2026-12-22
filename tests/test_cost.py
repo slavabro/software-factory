@@ -373,21 +373,21 @@ class BudgetTests(unittest.TestCase):
 class GateTests(Sandbox):
     def seed(self, cwd=None):
         repo = self.git_repo("shop")
-        cwd = cwd or usage.RUNS / "local~shop" / "upgrade-20261117-0600"
+        cwd = cwd or usage.RUNS / "local~shop" / "efficiency-20261117-0600"
         now = dt.datetime.now(UTC).isoformat()
         self.session([turn("m1", now, cwd, inp=1_000_000, out=0)])  # $4
         return repo
 
     def test_factory_run_refuses_to_start_over_a_hard_limit_and_says_why(self):
         repo = self.seed()
-        self.user('[[budgets]]\ncapability = "upgrade"\nmonthly_spend_usd = 1\n')
+        self.user('[[budgets]]\ncapability = "efficiency"\nmonthly_spend_usd = 1\n')
         out = io.StringIO()
         with contextlib.redirect_stdout(out), mock.patch.object(runner, "HOME", self.base / "h"):
-            self.assertEqual(runner.run(config.load(repo), "upgrade"), 1)
-        self.assertIn("not started — budget ✕ Over limit: capability upgrade, this month — $4.00 of $1.00",
+            self.assertEqual(runner.run(config.load(repo), "efficiency"), 1)
+        self.assertIn("not started — budget ✕ Over limit: capability efficiency, this month — $4.00 of $1.00",
                       out.getvalue())
         self.assertFalse((self.base / "h" / "runs").exists())  # nothing was created
-        self.assertEqual(cost.run_blockers(repo, "efficiency"), [])  # another capability: not covered
+        self.assertEqual(cost.run_blockers(repo, "upgrade"), [])  # another capability: not covered
 
     def test_a_repo_with_its_own_settings_is_held_by_its_budget(self):
         repo = self.git_repo("shop", '[verify]\ncommands = ["true"]\n')  # its .factory.toml names nothing: its id is read

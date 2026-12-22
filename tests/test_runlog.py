@@ -72,6 +72,16 @@ class SlotsTest(unittest.TestCase):
         start("p", "3", runlog.Slots(2, 3))
         start("p", "4")  # a person's start is held to no limit
 
+    def test_the_latest_runs_of_one_project_among_others_newer_ones(self) -> None:
+        for n, (project, key) in enumerate((("p", "1"), ("p", "2"), ("p", "3"), ("other", "4"), ("other", "5"))):
+            run = start(project, key)
+            with sqlite3.connect(self.db) as con:  # each a minute after the one before
+                con.execute("UPDATE runs SET started = ? WHERE id = ?", (f"2026-12-01T10:0{n}:00+00:00", run.id))
+            con.close()
+        self.assertEqual([r.subject for r in runlog.recent(2, "p")], ["3", "2"])
+        self.assertEqual([r.subject for r in runlog.recent(3)], ["5", "4", "3"])
+        self.assertEqual(runlog.recent(3, "nowhere"), [])
+
     def test_two_processes_on_one_free_slot_record_one_run(self) -> None:
         runlog.connect().close()  # the schema is there before the lock is held
         ctx = multiprocessing.get_context("spawn")

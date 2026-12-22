@@ -87,8 +87,8 @@ def make_backlog_repo(base: Path) -> Path:
     # a light variant of the main flow with a stage of its own: a flow the factory never heard of
     (repo / ".factory/processes/triage.json").write_text(json.dumps({
         "name": "Triage", "extends": "feature-delivery", "patch": {
-            "skip": ["design", "review", "look-plan", "build", "docs", "verify", "look", "complete", "gate", "look-again", "open-pr",
-                     "name-in-pr", "report", "report-merge", "approve-merge", "release", "merge-gate", "merge", "watch"],
+            "skip": ["design", "review", "look-plan", "build", "docs", "verify", "look", "complete", "gate", "look-again",
+                     "gate-changed", "tests-after-gate", "open-pr", "name-in-pr", "report", "report-merge", "approve-merge", "release", "merge-gate", "merge", "watch"],
             "set": {"approve": {"stage": "Triage", "description": "You decide", "exits": {"rejected": "end"}}}}}))
     # a flow that follows approval: what a project's own dispatch would be
     (repo / ".factory/blocks").mkdir()
@@ -317,7 +317,7 @@ class BacklogEngineTest(unittest.IsolatedAsyncioTestCase, Isolated, Served):
             self.assertIn('sandbox="allow-scripts"', page)
             self.assertIn("Feeds push and pull", page)
             self.assertEqual(headers.get("content-security-policy"), report_page.HOST_CSP)  # the page sets its own policy
-            self.assertNotIn("waits for you", page)  # nothing on this page asks or answers: it states facts
+            self.assertNotIn("waits for you", page.split("<main")[-1])  # nothing on this page asks or answers: it states facts
             self.assertEqual(set(stored) - {"schema", "subject", "updated"}, {"states", "stages", "timeline", "proof", "details", "runs"})  # the engine's blocks, no one's words
             status, _, page = self.get(f"/report?project={PROJECT}&subject=task-999")  # no run, no report: said, never worked out
             self.assertEqual(status, 404, page)
@@ -327,7 +327,7 @@ class BacklogEngineTest(unittest.IsolatedAsyncioTestCase, Isolated, Served):
             self.assertIn("Stage, times and proof counts", page)
             status, _, page = self.get("/backlog")  # every project at a glance: its figures, where, the way in
             self.assertEqual(status, 200, page)
-            self.assertIn("1 waits for you", page)
+            self.assertIn("1 waits for you", page.split("<main")[1])  # the top bar says it on every page
             self.assertIn('<article class="pcard waits">', page)
             self.assertIn("need you", page)
             self.assertIn(f'href="/backlog?project={PROJECT.replace("/", "%2F")}&amp;in_flow=1"', page)
@@ -386,7 +386,7 @@ class BacklogEngineTest(unittest.IsolatedAsyncioTestCase, Isolated, Served):
             second = actions.plan(self.settings, PROJECT, "task.capture", given={"ask": "another"})
             self.assertEqual(second.refused, "")
             [item] = ops.inbox(self.settings)
-            self.assertEqual((item["step"], sorted(k["name"] for k in ops.inbox_detail(item["run"], item["step"])["outputs"]["kept"])[1:2]),
+            self.assertEqual((item["step"], sorted(k["name"] for k in ops.inbox_detail(self.settings, item["run"], item["step"])["outputs"]["kept"])[1:2]),
                              ("approve", ["draft.json"]))
             self.serve(self, self.settings)
             self.sign_in()

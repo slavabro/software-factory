@@ -97,7 +97,7 @@ does not, do nothing about specs and do not mention them in your output.
 
 For each target: read the current file; make the smallest precise edit; match its style and indentation; add one row to
 a table rather than rewriting it; add no timestamps and no "updated by" marks, so it reads as if it was always so.
-Do not run the project's gate: the flow does. Run `factory skillcheck . --strict` before you finish, and fix what it reports.
+The full suite is a step of the flow, never yours, here or in a subagent. Run `factory skillcheck . --strict` before you finish, and fix what it reports.
 
 ## When nobody can answer
 

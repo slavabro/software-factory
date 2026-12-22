@@ -25,7 +25,8 @@ from __future__ import annotations
 import html
 from dataclasses import dataclass
 
-NEUTRAL, INFO, ATTENTION, NEGATIVE = "neutral", "info", "attention", "negative"  # tones, in rising urgency
+NEUTRAL, INFO, ATTENTION, NEGATIVE, DONE = "neutral", "info", "attention", "negative", "done"  # tones
+URGENCY = (DONE, NEUTRAL, INFO, ATTENTION, NEGATIVE)  # every tone, rising: what decides a report's page (reports/layout)
 
 # Icon bodies for a 24×24, stroke-drawn SVG (round caps and joins, no fill).
 _CIRCLE = '<circle cx="12" cy="12" r="10"/>'
@@ -62,7 +63,7 @@ class Status:
 
 
 STATUSES: dict[str, Status] = {s.key: s for s in (
-    Status("done", "Done", "✓", NEUTRAL, _CHECK),
+    Status("done", "Done", "✓", DONE, _CHECK),
     Status("failed", "Failed", "✕", NEGATIVE, _CROSS),
     Status("interrupted", "Interrupted", "☾", ATTENTION, _MOON),  # the machine slept through the run's budget
     Status("skipped", "Skipped", "»", NEUTRAL, _SKIP),
@@ -80,7 +81,7 @@ STATUSES: dict[str, Status] = {s.key: s for s in (
     Status("draining", "Draining", "⧗", NEUTRAL, _HOURGLASS),
     Status("drained", "Drained", "○", NEUTRAL, _CIRCLE),
     Status("queued", "Queued", "◷", NEUTRAL, _CLOCK),
-    Status("passed", "Passed", "✓", NEUTRAL, _CHECK),
+    Status("passed", "Passed", "✓", DONE, _CHECK),
     Status("cancelled", "Cancelled", "■", NEUTRAL, _STOP),
     Status("stuck", "Stuck", "!", NEGATIVE, _TRIANGLE),
     Status("blocked", "Blocked", "⊘", ATTENTION, _BAN),  # a task waiting on another (docs/designs/backlog.md)
@@ -102,20 +103,27 @@ def text(key: str, word: str | None = None) -> str:
     return f"{s.glyph} {word or s.word}"
 
 
-def mark(key: str, word: str | None = None) -> str:
-    """HTML: the icon and the word (escaped), toned. The icon is decorative to a screen reader, the word is not."""
+def mark(key: str, word: str | None = None, cls: str = "") -> str:
+    """HTML: the icon and the word (escaped), toned. The icon is decorative to a screen reader, the word is not.
+    `cls`: how it is drawn besides (a pill)."""
     s = status(key)
-    return (f'<span class="mark {s.tone}" data-state="{html.escape(s.key)}"><svg viewBox="0 0 24 24" aria-hidden="true">'
-            f"{s.icon}</svg><span>{html.escape(word or s.word)}</span></span>")
+    extra = f" {html.escape(cls)}" if cls else ""
+    return (f'<span class="mark {s.tone}{extra}" data-state="{html.escape(s.key)}"><svg viewBox="0 0 24 24" '
+            f'aria-hidden="true">{s.icon}</svg><span>{html.escape(word or s.word)}</span></span>')
 
 
 # The mark's rules; the tokens they use (tones, sizes) are the design system's (sfactory/ui/tokens.py), and pages take
-# both through sfactory/ui/html.py CSS. Tones are amber and crimson, which stay apart for red-green colour deficiency,
-# and each always comes with its shape and word.
+# both through sfactory/ui/html.py CSS. A tone always comes with its shape and word
+# (red-green colour deficiency).
 MARK_CSS = """
 .mark{white-space:nowrap}
 .mark svg{width:1em;height:1em;vertical-align:-0.15em;margin-right:.3em;fill:none;stroke:currentColor;stroke-width:2;
 stroke-linecap:round;stroke-linejoin:round}
 .mark.neutral{color:var(--muted)}.mark.info{color:var(--ink)}.mark.attention{color:var(--warn)}
-.mark.negative{color:var(--danger);font-weight:600}
+.mark.done{color:var(--done)}.mark.negative{color:var(--danger);font-weight:600}
+.mark.pill{display:inline-block;padding:0 var(--space-s);border-radius:999px;font-size:var(--size-label);
+line-height:20px}
+.mark.pill.neutral{background:var(--pill-neutral)}.mark.pill.info{background:var(--pill-info)}
+.mark.pill.done{background:var(--pill-done)}.mark.pill.attention{background:var(--pill-attention)}
+.mark.pill.negative{background:var(--pill-negative)}
 """

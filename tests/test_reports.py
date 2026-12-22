@@ -217,7 +217,7 @@ class Choosing(Folder):
                               (["done", "running"], "running"), (["done"], "done"), (["running", "waiting"], "waiting"), ([], "")):
             with self.subTest(words):
                 self.assertEqual(layout.primary_state({"states": [{"word": w, "text": "x"} for w in words]}), expect)
-        self.assertEqual(set(layout.TONES), {status.NEGATIVE, status.ATTENTION, status.INFO, status.NEUTRAL})
+        self.assertEqual(sorted(status.URGENCY), sorted({s.tone for s in status.STATUSES.values()}))  # every tone, once
 
     def test_the_first_name_with_a_file_draws_it_and_a_project_beats_the_factory(self):
         project = self.project()

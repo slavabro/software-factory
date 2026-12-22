@@ -47,8 +47,8 @@ class EveryOsTest(unittest.TestCase):
 
     def test_every_os_is_in_every_table(self):
         oses = set(hostos.MANAGERS)
-        for table in (hostos.KEEP_AWAKE, hostos.NOTIFIERS, hostos.MEMORY, hostos.OPENERS, hostos.TOOL_DIRS,
-                      hostos.BROWSERS, hostos.TERMINALS):
+        for table in (hostos.KEEP_AWAKE, hostos.AWAKE_WRAPPERS, hostos.NOTIFIERS, hostos.MEMORY, hostos.OPENERS,
+                      hostos.TOOL_DIRS, hostos.BROWSERS, hostos.TERMINALS):
             self.assertEqual(set(table), oses)
 
     def test_every_os_that_finds_tools_knows_where_a_browser_lives(self):

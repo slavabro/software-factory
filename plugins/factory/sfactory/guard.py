@@ -1,6 +1,7 @@
-"""PreToolUse guard for unattended factory runs: refuse the few actions a run must never take, whatever the
-permission mode or allowlist says. Active only when the runner set FACTORY_RUN; a no-op in normal sessions, and
-fail-closed inside a run (any error blocks).
+"""PreToolUse guard for an agent's work inside a factory run: refuse the few actions it must never take, whatever the
+permission mode or allowlist says. The git and GitHub rules hold in unattended runs (the runner set FACTORY_RUN), which
+fail closed (any error blocks). The full test suite (suite.py) is refused in any agent step, unattended or driven by a
+chat that has the step open. A no-op in every other session, which the guard's own failure never stops.
 
 Blocked: merging a PR (CLI, REST or GraphQL), pushing / force-pushing / deleting the default branch, pushing
 HEAD from anything but a factory/* branch, write calls through `gh api`, repo and secret changes, `find -exec`.
@@ -14,6 +15,9 @@ import os
 import re
 import subprocess
 import sys
+from pathlib import Path
+
+from . import suite
 
 # git's global options may sit between `git` and the subcommand: `git -C dir push`, `git -c k=v push`.
 GIT = r"\bgit(?:\s+(?:-C\s+\S+|-c\s+\S+|--git-dir[= ]\S+|--work-tree[= ]\S+|--no-pager|-P|--bare))*\s+"
@@ -52,16 +56,55 @@ def check(command: str, default_branch: str, cwd: str | None = None) -> str | No
     return None
 
 
+def _root(cwd: str) -> Path:
+    top = subprocess.run(["git", "rev-parse", "--show-toplevel"], cwd=cwd or None, capture_output=True, text=True)
+    return Path(top.stdout.strip() or cwd or ".")
+
+
+def agent_step(event: dict) -> tuple[str, Path] | None:
+    """(flow run id, the checkout) when this tool call is an agent's inside a flow run, else None. Only an agent's
+    calls reach this hook: unattended, the run says so in its environment; a chat that drives a run has that run's
+    agent step open."""
+    if os.environ.get("FACTORY_RUN"):
+        return os.environ.get("FACTORY_FLOW_RUN", ""), _root(event.get("cwd", ""))
+    from . import runlog
+
+    run = runlog.driven(event.get("session_id") or "")
+    return (run.id, Path(run.root)) if run else None
+
+
+def full_suite(event: dict, command: str) -> str | None:
+    """Why an agent step may not run `command`, or None."""
+    found = agent_step(event)
+    if found is None:
+        return None
+    from . import config, gate
+
+    run, root = found
+    cfg = config.governing(root, run=run)  # the run's rules, not the ones the agent may be editing
+    if command.strip() in cfg.agent_sandbox.must_run:  # the sandbox probe's own commands
+        return None
+    listed = [*gate.commands(cfg, None, every=True), *cfg.upgrade.deprecation_check]
+    if not suite.full_run(command, listed):
+        return None
+    if os.environ.get("FACTORY_RUN"):
+        return suite.REFUSED
+    return (f"{suite.REFUSED}. This chat has an agent step of flow run {run} open: end the step, or end the run with "
+            f"`factory sdlc run stop {run}`, and this chat runs what it likes again")
+
+
 def main() -> int:
-    if not os.environ.get("FACTORY_RUN"):
-        return 0
+    unattended = bool(os.environ.get("FACTORY_RUN"))
     try:
         event = json.load(sys.stdin)
-        if event.get("tool_name") != "Bash":
+        if event.get("tool_name") not in ("Bash", "Monitor"):
             return 0
         command = (event.get("tool_input") or {}).get("command", "")
-        why = check(command, os.environ.get("FACTORY_DEFAULT_BRANCH", "main"), event.get("cwd"))
-    except Exception as exc:  # fail closed inside a run
+        why = check(command, os.environ.get("FACTORY_DEFAULT_BRANCH", "main"), event.get("cwd")) if unattended else None
+        why = why or full_suite(event, command)
+    except Exception as exc:
+        if not unattended:
+            return 0  # an ordinary session is never stopped by the guard's own failure
         print(f"factory guard: could not check the command ({exc}); blocked", file=sys.stderr)
         return 2
     if why:

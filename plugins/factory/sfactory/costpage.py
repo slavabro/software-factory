@@ -525,8 +525,8 @@ h3.label{margin:0 0 8px}
 .caption{font-size:var(--size-label);color:var(--muted);margin:2px 0 0}
 .muted{color:var(--muted)}
 .provenance{font-size:var(--size-label);color:var(--muted);opacity:.85;margin:8px 0 24px}
-.headline{font:400 var(--size-figure)/1 var(--serif);font-variant-numeric:tabular-nums;margin:6px 0 4px}
-.value{font:400 var(--size-figure)/1 var(--serif);font-variant-numeric:tabular-nums;margin:6px 0 4px}
+.headline{font:400 var(--size-figure)/1 var(--sans);font-variant-numeric:tabular-nums;margin:6px 0 4px}
+.value{font:400 var(--size-figure)/1 var(--sans);font-variant-numeric:tabular-nums;margin:6px 0 4px}
 .row{display:flex;align-items:flex-end;gap:12px}
 .spark{width:120px;height:28px;color:var(--ink)}
 .strip{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:1px;background:var(--border);
@@ -543,8 +543,6 @@ border:1px solid var(--border);border-radius:var(--radius);overflow:hidden}
 .meter .tick{position:absolute;top:-4px;bottom:-4px;width:1px;background:var(--fg);opacity:.7}
 .figure{font-size:var(--size-note);font-variant-numeric:tabular-nums;white-space:nowrap}
 .pct{width:48px;text-align:right;font-weight:500;font-variant-numeric:tabular-nums}
-th:first-child,td:first-child{padding-left:0}th:last-child,td:last-child{padding-right:0}
-tbody tr:last-child td{border-bottom:0}
 th.num{text-align:right}
 .num{text-align:right;font-variant-numeric:tabular-nums;white-space:nowrap}
 .name{max-width:260px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
@@ -553,7 +551,7 @@ th.num{text-align:right}
 .share{white-space:nowrap}.share .caption{display:inline-block;width:36px;text-align:right}
 .minibar{display:inline-block;width:72px;height:6px;background:var(--track);vertical-align:middle}
 .minibar span{display:block;height:100%;background:var(--ink)}
-.chart{width:100%;height:auto;display:block}
+.chart{width:100%;max-width:1000px;height:auto;display:block}
 .chart .bar{fill:var(--ink)}.chart .grid{stroke:var(--border);stroke-width:1}
 .chart .axis{fill:var(--muted);font-size:var(--size-label);font-family:var(--sans)}
 .chart .pace{stroke:var(--muted);stroke-width:1;stroke-dasharray:5 4}

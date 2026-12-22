@@ -5,11 +5,15 @@ The judgement half (read the notes, change the code, verify, land) is the `/fact
 
 from __future__ import annotations
 
+import functools
+import os
+import subprocess
+from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import asdict, dataclass, field
 from fnmatch import fnmatch
 
-from . import manifests, registries, versions
+from . import deprecations, manifests, registries, runenv, versions
 from .config import Config
 
 
@@ -99,3 +103,28 @@ def markdown(result: ScanResult) -> str:
     if result.errors:
         tail += f" · {len(result.errors)} lookups failed: " + "; ".join(result.errors[:5])
     return "\n".join(rows) + tail
+
+
+def check_deprecations(cfg: Config, out: Callable[[str], None] = functools.partial(print, flush=True)) -> str:
+    """`[upgrade] deprecation_check`, command by command: what it found. ValueError when a command fails or warns of a
+    deprecation raised from our code."""
+    if not cfg.upgrade.deprecation_check:
+        return "Not checked: this project sets no deprecation check ([upgrade] deprecation_check)"
+    env = runenv.with_tools(cfg, cfg.root, dict(os.environ))
+    ours: list[str] = []
+    for line in cfg.upgrade.deprecation_check:
+        out(f"$ {line}")
+        said: list[str] = []
+        with subprocess.Popen(line, shell=True, cwd=cfg.root, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                              stderr=subprocess.STDOUT, text=True, errors="replace") as proc:
+            for text in proc.stdout or ():  # passed on as it comes: a run cut off by the step's limit keeps it
+                said.append(text)
+                out(text.rstrip("\n"))
+        if proc.returncode:
+            raise ValueError(f"`{line}` failed (exit {proc.returncode})")
+        moved = [cwd for _, cwd in runenv.simple_commands(line) if cwd]  # the tool's paths are relative to its `cd`
+        found = deprecations.parse("".join(said), cfg.root, cfg.root / moved[-1] if moved else None)
+        ours += [f"{d.file}:{d.line}" for d in found if d.kind == "ours"]
+    if ours:
+        raise ValueError(f"deprecations in our code: {', '.join(dict.fromkeys(ours))}")
+    return "No deprecations from our code"
