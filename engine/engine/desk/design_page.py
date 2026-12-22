@@ -6,6 +6,8 @@ from __future__ import annotations
 from collections.abc import Mapping
 from typing import Any
 
+from engine import ops
+from engine.desk import inbox_pages, pages
 from engine.factory import flowgraph, ui, ui_fmt, ui_frame, ui_list as listview
 
 PLAN: list[dict[str, Any]] = [
@@ -23,6 +25,19 @@ ROWS: tuple[Row, ...] = (
     ("Nightly cleanup", "paused", "Paused", "doctor", None),
     *((f"Health check {n}", "done", "Done", "doctor", 40.0 + n) for n in range(1, 26)))  # enough for a second page
 STATES = {k: w for _, k, w, _, _ in ROWS}
+DECISION: dict[str, Any] = {  # a decision that takes every answer, as ops.inbox gives it
+    "run": "sample", "step": "approve", "step_name": "Approve the design", "machine": "build-mac",
+    "outcomes": ["approved", "revise", "changes", "rejected"], "approve_note": True, "discuss": True,
+    "author": "Design", "goes_on": "Report", "goes_to": "Design"}
+DISCUSSIONS = ("open", "unrecorded")  # discuss.state: what shows in place of the answers
+REVISE_PLAN: list[dict[str, Any]] = [  # a human step with Revise on, as a flow's page reads it
+    {"id": "design", "kind": "agent", "name": "Design", "block": "factory:design-task", "face": "agent"},
+    {"id": "report", "kind": "agent", "name": "Report", "block": "factory:report", "face": "agent"},
+    {"id": "approve", "kind": "human", "name": "Approve", "block": "factory:approve", "face": "gate",
+     "exits": {"changes": "design", "revise": "revise-design"}, "sees": {"files": []}},
+    {"id": "revise-design", "kind": "agent", "name": "Revise the design", "block": "factory:design-task",
+     "face": "agent", "side": True, "resume": "design", "exits": {"ok": "report"}},
+    {"id": "build", "kind": "agent", "name": "Build", "block": "factory:implement-feature", "face": "agent"}]
 
 
 def spec() -> listview.Spec[Row]:
@@ -67,7 +82,22 @@ def body(args: Mapping[str, str]) -> str:
     states = " ".join(ui.pill(k) for k in ("running", "done", "failed", "paused", "waiting", "unknown"))
     return str(ui.lede(f"{ui.mark('failed', '1 sample run failed')} and 1 waits for you.") + listed + ui.section("Pills", f"<p>{states}</p>{counts}")
             + ui.section("Buttons", controls) + ui.section("A detail page", detail)
-            + ui.card("The part you act from", "<p>One box on a page.</p>") + kept())
+            + ui.card("The part you act from", "<p>One box on a page.</p>") + kept() + answering())
+
+
+def answering() -> str:
+    """A decision's answers (desk/inbox_pages.py): on its panel and on its page, each answer that needs words saying
+    what it does; what shows in their place while a discussion needs the person; a human step's Revise on its flow."""
+    form = "sample"  # no token the Desk takes: a press here changes nothing
+    panel = f'<div class="answers">{inbox_pages._choices(DECISION, form)}</div>'
+    page = f'<section class="card confirm">{inbox_pages._decide_answers(DECISION | {"run": "sample-page"}, form, "", False, {})}</section>'
+    discussions = "".join(f'<div class="answers">{inbox_pages._choices(DECISION | {"discussion": d}, form)}</div>'
+                          for d in DISCUSSIONS)
+    view = ops.FlowView("acme/shop", "", "feature-delivery", "Feature delivery", "origin/main", REVISE_PLAN, {}, ())
+    gate = REVISE_PLAN[2]
+    revise = pages.section("Revise", pages.revise_fact(view, gate), pages.revise_html(view, gate, form), opened=True)
+    return str(ui.section("Answering a decision", panel + page) + ui.section("In discussion", discussions)
+               + ui.section("A human step's Revise", revise))
 
 
 def kept() -> str:
