@@ -22,7 +22,7 @@ from typing import Any, Literal, TypeVar
 from pydantic import BaseModel
 from temporalio.client import Client
 
-from engine import actions, backlog, feeds, ops, production, registry, tokens
+from engine import actions, backlog, discuss, feeds, ops, production, registry, tokens
 from engine.factory import board as factory_board
 from engine.factory import config as factory_config
 from engine.factory import deploy_policy
@@ -31,6 +31,7 @@ from engine.readings import Readings
 from engine.factory import identity as factory_identity
 from engine.factory import install
 from engine.factory import targets as factory_targets
+from engine.factory import terminals as factory_terminals
 from engine.factory import runlog as factory_runlog
 from engine.readings import Reading
 from engine.settings import MACHINE_ID
@@ -83,6 +84,7 @@ class Ctx:
     sent: dict[str, Any] | None = None  # the request's JSON as sent (a machine's report keeps its numbers)
     readings: Readings = field(default_factory=Readings)  # kept reads: the Desk's own (shared with its pages)
     person: bool = True  # a person asks (the Desk, the CLI, a person's token), not a script's or a machine's token
+    local: bool = False  # the person is at this machine (`factory engine do`, the Desk on loopback): a window may open here
 
 
 class Refused(Exception):
@@ -208,6 +210,27 @@ def _answer(ctx: Ctx, f: dict[str, str]) -> Any:
     ticked = {int(k[4:]) for k, v in f.items() if k.startswith("box-") and k[4:].isdigit() and v}
     return ctx.on_engine(lambda c: ops.answer_flow(c, ctx.settings, run_id, step, outcome, who=ctx.who, ticked=ticked,
                                                    person=ctx.person, note=f.get("note", "")))
+
+
+def _discuss(ctx: Ctx, f: dict[str, str]) -> Any:
+    """Open a discussion of a decision with the agent that wrote the work: in a window of this machine when the person
+    is here (`ctx.local`), else the command to run there (engine/discuss.py records it when the session ends)."""
+    [run_id] = _need(f, "run")
+    if not ctx.person:
+        raise Refused("a discussion is a person's: a script's token, or a flow step, can't open one", 403, "person-only")
+    if said := discuss.refusal(ctx.settings, run_id):
+        raise Refused(said)
+    command = ["factory", "engine", "flow", "discuss", run_id]
+    opened = False
+    if ctx.local:
+        run = factory_runlog.get(run_id)
+        assert run is not None  # refusal said so otherwise
+        opened = bool(factory_terminals.open_in(ctx.settings.discuss_in, Path(run.root), command,
+                                                f"Discuss {run.subject or run.id}"))
+        if opened:
+            ops.log_action(ctx.settings, ctx.who, "discuss-open", f"{run.project}/{run.process}/{run.id}", None,
+                           ctx.settings.discuss_in)
+    return {"opened": opened, "command": " ".join(command), "machine": ctx.settings.machine}
 
 
 def _add_repo(ctx: Ctx, f: dict[str, str]) -> Any:
@@ -590,6 +613,8 @@ ACTIONS: dict[str, Action] = {a.name: a for a in (
     Action("answer", "/decisions/answer", "answer a decision a run waits for", _answer,
            (Field("run", "the run's id"), STEP, Field("outcome", "the answer, as the decision lists it"),
             Field("note", "what to change, for the step that runs again", required=False))),
+    Action("discuss", "/decisions/discuss", "open a discussion with the agent that wrote the work", _discuss,
+           (Field("run", "the run's id"),)),
     Action("trust-stop", "/projects/{project}/flows/trust-stop", "a trusted human step asks again, at once",
            lambda ctx, f: ops.stop_trusting(ctx.settings, _project(ctx, f), _need(f, "process")[0],
                                             _need(f, "step")[0], who=ctx.who),

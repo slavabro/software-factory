@@ -379,8 +379,37 @@ class DesignPageTest(DeskOf):
         self.assertEqual(known - drawn - {"row_menu", "frame"}, set())  # the frame is every page's; a row's menu is the list's
         self.assertIn(' row-panel" id="row-', design_page.body({}))
 
+    def test_a_decisions_answers_its_discussions_and_a_steps_revise_each_have_a_sample(self) -> None:
+        """The parts the looks inbox-answers and flow-revise see, drawn as the inbox and a flow's page draw them."""
+        body = main_of(self.page("/design"))
+        answers = body.split("<h2>Answering a decision</h2>")[1].split("</section></section>")[0]
+        for said in ("<summary>Approve with a note…</summary>", "<summary>Revise…</summary>",
+                     "<summary>Ask for changes…</summary>", ">Discuss</button>",
+                     'name="approve_note"', 'value="revise" class=secondary>Revise</button>'):
+            self.assertIn(said, answers)
+        self.assertIn("The agent of “Design” changes only this.", answers)  # each says what it does before the words
+        self.assertIn("The work goes back to “Design” and through every step after it.", answers)
+        ids = re.findall(r' id="([^"]+)"', body)
+        self.assertEqual(len(ids), len(set(ids)))  # the panel's and the page's boxes are told apart
+        discussions = body.split("<h2>In discussion</h2>")[1].split("</section>")[0]
+        self.assertIn("In discussion on build-mac: exit the session there to go on.", discussions)
+        self.assertIn(">Continue the discussion</button>", discussions)
+        self.assertIn('<code class="cmd">factory engine flow discuss sample</code>', discussions)
+        self.assertNotIn("<summary>Revise…</summary>", discussions)  # in place of the answers
+        revise = body.split("<h2>A human step&#x27;s Revise</h2>")[1]
+        self.assertIn('<span class="sub-fact">On: Design revises</span>', revise)
+        self.assertIn('<input type="checkbox" name="on" value="yes" checked> Offer Revise', revise)
+        self.assertIn('<option value="report" selected>Report</option>', revise)
+
 
 class PreviewTest(unittest.TestCase):
+    def test_a_part_of_the_design_page_is_served_alone_and_is_short_enough_to_look_at(self) -> None:
+        whole, part = design_page.body({}), design_page.body({"part": "answering"})
+        self.assertIn("Answering a decision", part)
+        self.assertNotIn("Pills", part)
+        self.assertIn(part, whole)
+        self.assertEqual(design_page.body({"part": "no-such-part"}), whole)
+
     def test_the_preview_serves_the_design_page_and_a_sample_inbox_as_the_desk_draws_them(self) -> None:
         """Test 12."""
         server = preview.server(0)

@@ -95,7 +95,7 @@ def view(plan_models: str = "sonnet") -> ops.FlowView:
          "model": "sonnet", "settings": {}, "before": [{"name": "task is ready", "script": "scripts/ready.sh"}],
          "after": []},
         {"id": "approve", "kind": "human", "name": "Human step", "asks": "always", "exits": {"changes": "design"},
-         "block": "factory:approve", "settings": {}},
+         "block": "factory:approve", "settings": {}, "sees": {"files": []}},
         {"id": "build", "kind": "agent", "name": "Build", "skill": "implement-feature", "runs": "subagent",
          "block": "repo:build", "does": "Builds.",
          "model": plan_models, "settings": {"model": {"value": plan_models, "from": "step"}}, "before": [],
@@ -135,12 +135,12 @@ def pinned_view() -> ops.FlowView:
 PINNED = {
     "build/": "69f7605966696d236e3515788832d296952f4dee1496a1cc9a892a5d5e23d241",  # #432: done is teal
     "build/tok": "eb72bf0e95e86c1edcfe71d4c517845930f097678e50cf42d523d00323d9b64c",  # #432: done is teal
-    "approve/": "cb0b9f2e7efc978cb103ca12e8b037a66eb3eb49552a550d297400b9e97e9705",
-    "approve/tok": "aaa8a26040f8272cfdd23e5f4626fdc139d95e1e3f4b03c9a42ca7d37b6dd343",
+    "approve/": "abb56a0eb71215831532eec473ae7415f1f5e7145d47ff6e3c47f7f3e965da88",  # #456: the Revise section
+    "approve/tok": "ea6cf301d25b0a097bb9e6545cf4c79b36dad8b7a4f687c3ccdb58ef5501ddd7",  # #456
     "check/": "2cba4c78800b82c8a512d133c387440e5de60e850e72941286e00d93442298c3",
     "check/tok": "6d774a7afe67aab45a689774a5c9c7df6ab24eea450f5e82ca2423a3a3cd79bc",
-    "body/": "06e6007b0f812a2ed3232c7ab9acab6cbec7acb5b017dafa03ca2c1f569fe6bc",  # #425: the legend's shapes carry their kind's tint; #432: done is teal
-    "body/tok": "2c279dacf6c981e446f1e104e8654bd127be03944a7098ae2dc94e2facd661d2",  # #387: Runs in offers the project default; #398; #432: done is teal
+    "body/": "c1d43b60e73631487fad34e898bb3ee453768dd6a2aba80784997338270952a9",  # #425: the legend's shapes carry their kind's tint; #432: done is teal; #456
+    "body/tok": "c706fc8c8a35da8cbbc9e85749ac6b64d2ee06b811c1da1a04b236e3a7cd8ef2",  # #387: Runs in offers the project default; #398; #432: done is teal; #456
 }
 
 
@@ -475,6 +475,96 @@ class FlowSettingsTest(unittest.TestCase):
         self.assertLessEqual({"repo:plan", "repo:here"}, offered())
 
 
+class ReviseSectionTest(unittest.TestCase):
+    """#456 (T12): a human step's Revise on the flow page: on, off, no author and read only, with the defaults its form
+    first shows, into the draft as one `set-revise` change."""
+
+    def on(self) -> ops.FlowView:
+        """The shared fixture with Revise on: Design revises, then the run goes on from Build."""
+        v = view()
+        gate = next(x for x in v.plan if x["id"] == "approve")
+        gate["exits"] = {"changes": "design", "revise": "revise-approve"}
+        v.plan.insert(2, {"id": "revise-approve", "kind": "agent", "name": "Revise the design", "block": "repo:design",
+                          "side": True, "resume": "design", "exits": {"ok": "build"}, "face": "agent", "settings": {},
+                          "before": [], "after": []})
+        v.spend["steps"].append({"id": "revise-approve", "spend": v.spend["steps"][0]["spend"]})
+        return v
+
+    def gate(self, v: ops.FlowView) -> dict:
+        return next(x for x in v.plan if x["id"] == "approve")
+
+    def picked(self, html: str, name: str) -> str:
+        """The option a select of the form shows chosen."""
+        select = html[html.index(f'<select name="{name}"'):]
+        select = select[:select.index("</select>")]
+        return select[select.rindex('<option value="', 0, select.index(" selected>")):].split('"')[1]
+
+    def test_on_shows_who_revises_and_where_the_run_goes_on_ticked(self):
+        v = self.on()
+        self.assertEqual(pages.revise_fact(v, self.gate(v)), "On: Design revises")
+        html = pages.revise_html(v, self.gate(v), "tok")
+        self.assertIn('<input type="checkbox" name="on" value="yes" checked> Offer Revise', html)
+        self.assertEqual((self.picked(html, "by"), self.picked(html, "then")), ("design", "build"))
+        self.assertIn('name="op" value="set-revise"', html)
+        self.assertIn(">Add to the draft</button>", html)
+        self.assertNotIn('value="revise-approve"', html)  # the side step is never offered as an author or a place
+        page = pages.flow_page(settings_mod.EngineSettings(time_zone="UTC"), v, None, form="tok")
+        self.assertIn('<span class="sub-title">Revise</span><span class="sub-fact">On: Design revises</span>', page)
+
+    def test_off_is_unticked_with_its_defaults_ready(self):
+        v = view()
+        self.assertEqual(pages.revise_fact(v, self.gate(v)), "Off")
+        html = pages.revise_html(v, self.gate(v), "tok")
+        self.assertIn('<input type="checkbox" name="on" value="yes"> Offer Revise', html)
+        self.assertIn("A small change goes through Ask for changes.", html)
+        # no reviewed file and no report: the step changes go back to, and the decision itself
+        self.assertEqual((self.picked(html, "by"), self.picked(html, "then")), ("design", "approve"))
+
+    def test_the_defaults_follow_the_report_and_a_decision_bound_to_the_head(self):
+        v = view()
+        v.plan.insert(1, {"id": "report", "kind": "agent", "name": "Report", "block": "factory:report", "face": "agent",
+                          "settings": {}, "before": [], "after": []})
+        html = pages.revise_html(v, self.gate(v), "tok")
+        self.assertEqual((self.picked(html, "by"), self.picked(html, "then")), ("design", "report"))
+        self.assertNotIn('<option value="report"', html[html.index('name="by"'):html.index('name="then"')])
+        v = view()
+        v.plan.append({"id": "verify", "kind": "script", "name": "Verify", "block": "factory:verify", "face": "script",
+                       "settings": {}})
+        self.gate(v)["binds"] = "head"
+        html = pages.revise_html(v, self.gate(v), "tok")
+        self.assertEqual((self.picked(html, "by"), self.picked(html, "then")), ("design", "verify"))  # proved again
+
+    def test_with_no_agent_step_before_it_there_is_nobody_to_revise(self):
+        v = view()
+        v = replace(v, plan=[x for x in v.plan if x["id"] != "design"])
+        self.gate(v)["exits"] = {}
+        self.assertEqual(pages.revise_fact(v, self.gate(v)), "No agent step before it")
+        for form in ("tok", ""):
+            html = pages.revise_html(v, self.gate(v), form)
+            self.assertEqual(html, '<p class="note">No agent step comes before this one, so there is nobody to '
+                                   'revise.</p>')  # nothing to press
+
+    def test_without_the_form_token_it_reads_in_words(self):
+        v = self.on()
+        self.assertEqual(pages.revise_html(v, self.gate(v), ""),
+                         "<p>Design revises, then the run goes on from Build.</p>")
+        off = view()
+        self.assertEqual(pages.revise_html(off, self.gate(off), ""),
+                         '<p class="note">Off: a small change goes through Ask for changes.</p>')
+        self.assertNotIn('value="set-revise"', pages.flow_page(settings_mod.EngineSettings(time_zone="UTC"), self.on(),
+                                                               None, form=""))
+
+    def test_the_form_comes_back_as_one_change(self):
+        v = view()
+        self.assertEqual(ops.form_ops(v, "approve", {"op": "set-revise", "on": "yes", "by": "design",
+                                                     "then": "approve"}),
+                         [factory_flow.SetRevise("approve", "design", "approve")])
+        self.assertEqual(ops.form_ops(v, "approve", {"op": "set-revise", "by": "design", "then": "approve"}),
+                         [factory_flow.SetRevise("approve", "", "")])  # unticked: off
+        with self.assertRaisesRegex(ops.OpError, "choose who revises and where the run goes on"):
+            ops.form_ops(v, "approve", {"op": "set-revise", "on": "yes", "by": "", "then": "approve"})
+
+
 def csp(headers: dict[str, str]) -> dict[str, list[str]]:
     """The policy a page was served with, as a browser reads it: each directive and its values."""
     parts = [d.split() for d in headers["content-security-policy"].split(";") if d.strip()]
@@ -522,8 +612,9 @@ class InboxRenderTest(unittest.TestCase):
         self.assertIn('<span class="q-title">CSV export &lt;b&gt;</span>', html)
         self.assertIn("Adds a CSV export button", html)
         self.assertIn("answered in a developer’s session", html)
-        self.assertEqual(html.count('action="/act/answer"'), 3)  # the engine run's approve, changes, reject
-        self.assertIn('<summary>Reject…</summary>', html)
+        self.assertEqual(html.count('action="/act/answer"'), 2)  # a row: approve and changes; the rest on its panel
+        self.assertNotIn('<summary>Reject…</summary>', html)  # #456: a row's short set, then the decision
+        self.assertIn('<a href="/inbox?open=demo-1.approve">More answers</a>', html)
         narrow = self.page([self.item], chosen={"project": "demo"})
         self.assertIn('name="keep" value="project=demo"', narrow)  # an answer from a row keeps the filter
         self.assertNotIn("context.json", html)
@@ -687,6 +778,159 @@ class InboxRenderTest(unittest.TestCase):
         self.assertIn("This run is in a developer’s session", inbox_pages.decide_page(settings, dict(b, executor="session"),
                                                                               "tok", waiting=True))
         self.assertIn("no longer waiting", inbox_pages.decide_page(settings, b, "tok", waiting=False))
+
+    # #456 (T12): a decision with a Revise route, as answer_facts describes it
+    revisable = dict(item, outcomes=["approved", "revise", "changes", "rejected", "timeout"], approve_note=True,
+                     author="Design", goes_on="Report", goes_to="Design", discuss=True)
+    BUTTONS = ('>Approve</button>', "<summary>Approve with a note…</summary>", "<summary>Revise…</summary>",
+               'action="/act/discuss"', "<summary>Ask for changes…</summary>", "<summary>Reject…</summary>")
+
+    def foot(self, item) -> str:
+        html = self.page([item], "demo-1.approve")
+        return html[html.index('<footer class="panel-foot">'):]
+
+    def test_each_decision_offers_the_answers_its_step_takes_in_order(self):
+        foot = self.foot(self.revisable)
+        self.assertEqual(sorted(self.BUTTONS, key=foot.index), list(self.BUTTONS))  # all of them, in this order
+        self.assertIn('name="outcome" value="revise"', foot)
+        self.assertIn('<textarea id="note-ok-demo-1" name="note" rows="3">', foot)  # the note is not required
+        merge = self.foot(dict(self.revisable, approve_note=False))  # bound to the head: nothing changes after it
+        self.assertNotIn("Approve with a note", merge)
+        self.assertIn("<summary>Revise…</summary>", merge)
+        no_route = self.foot(dict(self.revisable, outcomes=["approved", "changes", "rejected", "timeout"], author=""))
+        for gone in ("<summary>Revise…</summary>", 'action="/act/discuss"', 'value="revise"'):
+            self.assertNotIn(gone, no_route)
+        self.assertIn("<summary>Ask for changes…</summary>", no_route)
+        talkless = self.foot(dict(self.revisable, discuss=False))  # a client with no interactive command
+        self.assertNotIn('action="/act/discuss"', talkless)
+        self.assertIn("<summary>Revise…</summary>", talkless)
+
+    def test_a_row_shows_the_first_answers_then_leads_to_the_rest(self):
+        no_route = dict(self.revisable, run="demo-2", outcomes=["approved", "changes", "rejected"])
+        html = self.page([self.revisable, no_route])
+        rows = html[html.index('class="queue"'):]
+        first, second = rows.split('class="queue-row"')[1:3]
+        order = [">Approve</button>", "<summary>Revise…</summary>", ">More answers</a>"]
+        self.assertEqual(sorted(order, key=first.index), order)
+        for rest in ("Approve with a note", "Ask for changes…", 'action="/act/discuss"', "Reject…"):
+            self.assertNotIn(rest, first)  # on the decision's panel and page
+        order = [">Approve</button>", "<summary>Ask for changes…</summary>", ">More answers</a>"]
+        self.assertEqual(sorted(order, key=second.index), order)  # where there is no Revise
+        self.assertIn('<a href="/inbox?open=demo-2.approve">More answers</a>', second)
+
+    def test_revise_and_ask_for_changes_say_what_they_do_above_their_box(self):
+        effect = inbox_pages.effect
+        self.assertEqual(effect(self.revisable, "revise"),
+                         "The agent of “Design” changes only this. The run goes on from “Report” and asks you again.")
+        self.assertEqual(effect(dict(self.revisable, goes_on=""), "revise"),
+                         "The agent of “Design” changes only this. Then you are asked again.")
+        self.assertEqual(effect(self.revisable, "changes"),
+                         "The work goes back to “Design” and through every step after it. Then you are asked again.")
+        self.assertIn("goes back to an earlier step", effect(dict(self.revisable, goes_to=""), "changes"))
+        foot = self.foot(self.revisable)
+        for outcome in ("revise", "changes"):
+            said = f'<p class="note">{effect(self.revisable, outcome)}</p>'
+            self.assertLess(foot.index(said), foot.index(f'<textarea required id="note-{outcome}-demo-1"'))
+
+    def test_a_discussion_takes_the_place_of_the_answers_in_both_its_states(self):
+        settings = settings_mod.EngineSettings(time_zone="UTC", machine="home-mbp")
+        for state, says, more in (
+                ("open", "In discussion on home-mbp: exit the session there to go on.", None),
+                ("unrecorded", "A discussion left changes that are not recorded yet.",
+                 '<code class="cmd">factory engine flow discuss demo-1</code>')):
+            with self.subTest(state=state):
+                item = dict(self.revisable, discussion=state)
+                html = inbox_pages.inbox_page(settings, [item], [], "tok", "", {}, "demo-1.approve", self.detail)
+                self.assertEqual(html.count(says), 2)  # its row and its panel
+                self.assertNotIn('action="/act/answer"', html)
+                self.assertIn('<p class="notice" role="status"><span class="mark ', html)  # a word and a shape
+                page = inbox_pages.decide_page(settings, dict(self.decision, discussion=state), "tok", waiting=True)
+                self.assertIn(says, page)
+                self.assertNotIn('action="/act/answer"', page)
+                if more:
+                    for shown in (html, page):
+                        self.assertIn(more, shown)
+                        self.assertIn('action="/act/discuss"', shown)
+                        self.assertIn(">Continue the discussion</button>", shown)
+                else:
+                    self.assertNotIn('action="/act/discuss"', html + page)
+
+    decision = {**revisable, "shows": "", "written": "", "answer": "factory engine flow answer demo-1 approve OUTCOME",
+                "views": [], "files": [], "form": None}
+
+    def test_the_decision_page_keeps_two_boxes_each_sent_with_its_own_answers(self):
+        page = inbox_pages.decide_page(self.settings, self.decision, "tok", waiting=True)
+        answers = page[page.index('class="decide"'):]
+        self.assertIn('>A note for later steps (sent with Approve)</label><textarea id="note-ok-demo-1" '
+                      'name="approve_note"', answers)
+        self.assertIn('>What to change (sent with Revise or Ask for changes)</label><textarea id="note-demo-1" '
+                      'name="note"', answers)
+        self.assertIn('<p class="note effect">Revise: the agent of “Design” changes only this.', answers)
+        self.assertIn('<p class="note effect">Ask for changes: the work goes back to “Design”', answers)
+        self.assertLess(answers.index("</form>"), answers.index('action="/act/discuss"'))  # its own form, after
+        merge = inbox_pages.decide_page(self.settings, dict(self.decision, approve_note=False), "tok", waiting=True)
+        self.assertNotIn('name="approve_note"', merge)
+        no_route = inbox_pages.decide_page(self.settings, dict(self.decision, outcomes=["approved", "changes"]), "tok",
+                                           waiting=True)
+        self.assertIn("What to change (sent with Ask for changes)", no_route)
+        self.assertNotIn('action="/act/discuss"', no_route)
+        self.assertNotIn('value="revise"', no_route)
+        kept = inbox_pages.decide_page(self.settings, self.decision, "tok", waiting=True,
+                                       typed={"note": "Rename <it>", "approve_note": "Mind the docs"},
+                                       refused=inbox_pages.CHANGE_WORDS)
+        self.assertIn(inbox_pages.CHANGE_WORDS, kept)
+        self.assertIn('name="note" rows="3">Rename &lt;it&gt;</textarea>', kept)  # as typed, escaped
+        self.assertIn('name="approve_note" rows="3">Mind the docs</textarea>', kept)
+
+    def test_words_in_the_box_the_answer_does_not_send_are_refused_never_dropped(self):
+        words = desk_server.answer_words
+        with self.assertRaisesRegex(ops.OpError, "You wrote what to change"):
+            words({"outcome": "approved", "approve_note": "", "note": "Rename it"})
+        for outcome in ("revise", "changes", "rejected"):
+            with self.assertRaisesRegex(ops.OpError, "Your words are in the note for later steps"):
+                words({"outcome": outcome, "approve_note": "Mind the docs", "note": "Rename it"})
+        for outcome in ("revise", "changes"):
+            with self.assertRaisesRegex(ops.OpError, "say what to change"):
+                words({"outcome": outcome, "approve_note": "", "note": "  "})
+            with self.assertRaisesRegex(ops.OpError, "say what to change"):
+                words({"outcome": outcome})  # a row's form sends one box
+        self.assertEqual(words({"outcome": "approved", "approve_note": " Mind the docs ", "note": ""})["note"],
+                         "Mind the docs")
+        self.assertEqual(words({"outcome": "revise", "approve_note": "", "note": "Rename it"}),
+                         {"outcome": "revise", "note": "Rename it"})
+        self.assertEqual(words({"outcome": "approved", "note": "from a row's note box"})["note"], "from a row's note box")
+
+    def test_a_decision_asked_again_leads_with_what_the_revision_did(self):
+        revised = {**self.item["case"], "revised": "Shortened the summary."}
+        said = "<p>Revised as you asked: Shortened the summary.</p>"
+        panel = self.page([dict(self.item, case=revised)], "demo-1.approve")
+        self.assertEqual(panel.count(said), 1)
+        self.assertLess(panel.index(said), panel.index('<p class="finding">Adds a CSV export button'))
+        before, inside, _ = fold(self.drawn(revised="Shortened the summary."))
+        self.assertIn(said, before)  # beside a report page: above the ask
+        self.assertLess(before.index(said), before.index('<p class="finding">Approve the CSV export.'))
+        self.assertNotIn("Revised as you asked", inside)
+        page = inbox_pages.decide_page(self.settings, dict(self.decision, case=revised), "tok", waiting=True)
+        self.assertEqual(page.count(said), 1)
+        self.assertNotIn("Revised as you asked", self.page([self.item], "demo-1.approve"))  # not asked again
+
+    def test_what_pressing_discuss_did_is_said_with_the_command_to_run(self):
+        opened = pages.discuss_notice(True, "home-mbp", "factory engine flow discuss demo-1")
+        self.assertIn("Opened on home-mbp: talk to the agent, then exit.", opened)
+        self.assertNotIn("<code", opened)
+        there = pages.discuss_notice(False, "home-<mbp>", "factory engine flow discuss demo-1")
+        self.assertIn("Cannot be opened from here. On home-&lt;mbp&gt;, run:"
+                      '<code class="cmd">factory engine flow discuss demo-1</code></div>', there)
+        self.assertIn('data-state="degraded"><svg', there)  # a word and a shape, never colour alone
+        self.assertIn("<span>Not opened</span>", there)
+
+    def test_the_answer_boxes_are_big_enough_that_a_phone_does_not_zoom(self):
+        rule = pages.STYLE[pages.STYLE.index("details.answer textarea,form.decide textarea{"):]
+        self.assertIn("font-size:var(--size-input)", rule[:rule.index("}")])
+        self.assertIn("--size-input:16px", pages.STYLE)
+        self.assertIn('<details class="answer"><summary>Revise…</summary><form', self.foot(self.revisable))
+        self.assertIn('<form method="post" action="/act/answer" class="decide">',
+                      inbox_pages.decide_page(self.settings, self.decision, "tok", waiting=True))
 
     def test_what_a_decision_shows_is_picked_in_its_panel(self):
         v = view()
@@ -1095,6 +1339,49 @@ class FlowDeskTest(unittest.TestCase, Isolated, Served):
         logged = json.loads((self.state / ops.ACTIONS_LOG).read_text().splitlines()[-1])
         self.assertEqual((logged["action"], logged["after"]["steps"]), ("sdlc-init", "write-plan, approve, ship-it:haiku"))
 
+
+    def test_words_in_the_wrong_box_come_back_on_the_decision_page_as_typed(self):
+        """#456 (T12): the server sends `approve_note` with Approve and `note` with the rest; words in the box the
+        answer does not send are refused on the same page, both boxes as they were, and the run still waits."""
+        run = runlog.start("local/demo", str(self.repo), "feature", target="task", subject="T-9", executor="engine")
+        runlog.begin(run.id, "approve")
+        sent = {"run": run.id, "step": "approve"}
+        for outcome, note, kept, said, box in (
+                ("approved", "Rename the <button>", "", inbox_pages.CHANGE_WORDS,
+                 'name="note" rows="3">Rename the &lt;button&gt;</textarea>'),
+                ("changes", "", "Mind the docs", inbox_pages.NOTE_WORDS,
+                 'name="approve_note" rows="3">Mind the docs</textarea>')):
+            with self.subTest(outcome=outcome):
+                status, _, page = self.post("answer", **sent, outcome=outcome, note=note, approve_note=kept)
+                self.assertEqual(status, 409, page)
+                self.assertIn(said, page)
+                self.assertIn("<span>Not sent</span>", page)
+                self.assertIn(box, page)
+                self.assertIn('<form method="post" action="/act/answer" class="decide">', page)  # answer it again here
+        still = runlog.get(run.id)
+        assert still is not None and still.open_step is not None
+        self.assertEqual((still.open_step.step, still.open_step.result), ("approve", None))
+        self.assertFalse((self.state / ops.ACTIONS_LOG).exists()
+                         and "flow-answer" in (self.state / ops.ACTIONS_LOG).read_text())
+
+    def test_what_discuss_did_is_said_from_its_own_answer_never_from_the_url(self):
+        self.desk._discussed["feature-7"] = {"opened": False, "machine": "home-mbp",
+                                             "command": "factory engine flow discuss feature-7"}
+        status, _, page = self.get("/inbox?done=discuss&run=feature-7")
+        self.assertEqual(status, 200, page)
+        self.assertIn('Cannot be opened from here. On home-mbp, run:<code class="cmd">factory engine flow discuss '
+                      'feature-7</code>', page)
+        made_up = self.get("/inbox?" + urlencode({"done": "discuss", "run": "other", "command": "rm -rf ~"}))[2]
+        self.assertNotIn("Cannot be opened", made_up)
+        self.assertNotIn("rm -rf", made_up)
+
+    def test_revise_is_turned_on_into_the_draft_as_one_change(self):
+        body = self.follow("draft-add", project="local/demo", process="feature", step="approve", op="set-revise",
+                           on="yes", by="design", then="approve")
+        self.assertIn("1 change not published", body)
+        panel = body.split('<aside class="drawer" id="step-approve"')[1].split("</aside>")[0]
+        self.assertIn("Added to the draft", panel)
+        self.assertIn('<span class="sub-fact">On: Design revises</span>', panel)
 
     def test_templates_listed_previewed_and_overridden_through_a_pr(self):
         settings_change_here(self)  # the settings.change run, here: no Temporal server

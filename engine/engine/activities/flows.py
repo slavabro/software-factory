@@ -10,17 +10,20 @@ agent.py), under `flow-<process>` in the state's worktrees and logs.
                  step needs a worktree that is not there yet
     flow_hold    before an agent step: the spend switch; while it is off the run is held (the run log says so) and
                  the workflow waits for it
-    flow_begin   an agent step starts: the run's cost cap, then its `before` actions
+    flow_begin   an agent step starts: the run's cost cap, then its `before` actions; a revise step a person's
+                 discussion already did (engine/discuss.py) starts from the tree the discussion started from, and runs
+                 no first session
     flow_check   the agent said it is done: its `after` actions, the step left open, so a failing one goes back to
                  the agent (the workflow's loop), within the run's cost cap
     flow_end     it ends: its `after` actions when the agent succeeded, unless flow_check ran them; a failure's
-                 reason is written to the run's engine log
+                 reason is written to the run's engine log; a discussion's record goes once its work is committed
     flow_exec    a script step's commands, then the event it announces (every flow listening starts) and the work it
                  hands over (engine/handover.py); a production block's act instead, through the deploy record, once
                  the safety rule lets it
     flow_wait    a human step opens: the run waits for an answer from the inbox, and the workflow ends
     flow_answer  the answer, when a new workflow continues the run
-    flow_close   the run has ended: a run of failures pauses the flow's schedules, and its end is told as events
+    flow_close   the run has ended: a run of failures pauses the flow's schedules, and its end is told as events; its
+                 agent session records go, unless it failed (a failed run can be resumed)
     flow_resume  a run the engine failed between steps opens again and goes on
     flow_fail    the workflow failed outside a step (an unreadable configuration, a lost repo): the run's record ends failed, with why
     flow_wake    a schedule's tick of a coalesced flow: its one run is asked to look
@@ -44,11 +47,11 @@ from temporalio.common import WorkflowIDConflictPolicy, WorkflowIDReusePolicy
 from temporalio.exceptions import ApplicationError, WorkflowAlreadyStartedError
 from temporalio.service import RPCError, RPCStatusCode
 
-from engine import factory
+from engine import discuss, factory
 from engine.activities.agent import slept_in_budget, slept_marker
 from engine import settings as settings_mod
 from engine.recorded import recorded
-from engine.factory import config, identity, install
+from engine.factory import agentsession, config, identity, install
 from engine.factory import brief as factory_brief
 from engine.factory import flow as factory_flow
 from engine.factory import events as factory_events
@@ -248,7 +251,7 @@ class FlowActivities:
             if nxt["state"] == "done":
                 return FlowNext(state="done", result=str(nxt.get("result") or ""), paths=paths)
             entry = nxt["step"]
-            prompt = model = ""
+            prompt = model = resume_from = ""
             minutes = 30
             if entry["kind"] == "agent":
                 prompt = f"/{entry['skill']} {run.subject}".strip()
@@ -260,8 +263,9 @@ class FlowActivities:
                 prompt += "\n\n" + factory_flow.context(project, entry, run, int(nxt["attempt"]))
                 model = entry.get("model", "")  # every engine step is its own session: the step's model applies
                 minutes = factory_flow.step_minutes(entry, process)
+                resume_from = entry.get("resume", "")  # a revision continues the session of the step it revises
             return FlowNext(state="step", step=entry["id"], kind=entry["kind"], how=nxt["how"], prompt=prompt,
-                            attempt=int(nxt["attempt"]),
+                            attempt=int(nxt["attempt"]), resume_from=resume_from,
                             model=model, edits_rules=bool(entry.get("edits_rules")),
                             read_only=bool(entry.get("read_only")), budget_minutes=minutes, paths=paths,
                             checkout=checkout, start_ref=start_ref)
@@ -288,20 +292,24 @@ class FlowActivities:
         def go() -> FlowStepResult:
             run = runlog.get(inp.run_id)
             assert run is not None
+            # a person's discussion did this step's work: it only reads the record, so a second try answers the same
+            talked = discuss.record(run.id)
+            base = str(talked["base"]) if talked and talked.get("answered") and talked["step"] == inp.step else ""
             with merged(inp.ref, inp.run_id) as project:
                 cap = project.processes[inp.ref.process].get("limits", {}).get("budget_usd")
-                if cap and run.open_step is None:
+                if cap and run.open_step is None and not base:  # ending the run would lose the discussion's work
                     spent = factory_flow.run_cost(run)
                     if spent >= float(cap):
                         runlog.finish(run.id, "budget")
                         return FlowStepResult(ok=False, message=f"the run's cost cap is reached: ${spent:.2f} of ${cap}")
                 try:
-                    began = factory_flow.begin(project, run.id, inp.step, own_session=True, attempt=inp.attempt)
+                    began = factory_flow.begin(project, run.id, inp.step, own_session=True, attempt=inp.attempt,
+                                               base=base)
                 except factory_flow.FlowError as e:
                     raise _flow_error(e) from None
             failed = [h for h in began["hooks"] if h["code"] and h["blocking"]]
             report_current(inp.ref, run.id)
-            return FlowStepResult(ok=bool(began["ok"]), message="; ".join(
+            return FlowStepResult(ok=bool(began["ok"]), discussed=bool(base) and bool(began["ok"]), message="; ".join(
                 [*([began["problem"]] if began.get("problem") else []),
                  *(f"{h['name']} exited {h['code']}" for h in failed)]))
 
@@ -314,7 +322,8 @@ class FlowActivities:
         def go() -> FlowCheck:
             with merged(inp.ref, inp.run_id) as project:
                 try:
-                    done = factory_flow.check(project, inp.run_id, inp.step, attempt=inp.attempt)
+                    done = factory_flow.check(project, inp.run_id, inp.step, attempt=inp.attempt,
+                                              discussed=inp.discussed)
                 except factory_flow.FlowError as e:
                     raise _flow_error(e) from None
                 run = runlog.get(inp.run_id)
@@ -342,6 +351,7 @@ class FlowActivities:
                                              checked=inp.checked)
                 except factory_flow.FlowError as e:
                     raise _flow_error(e) from None
+            discuss.done(inp.run_id, inp.step)  # its work is committed now: the discussion's record goes
             note = str((ended.get("outputs") or {}).get("note") or "")
             if not ended["ok"] and note and not ended.get("already"):  # why, where the run's log is read (once)
                 with open(flow_paths(self.settings, inp.ref, inp.run_id).log, "a") as engine_log:
@@ -359,8 +369,11 @@ class FlowActivities:
             closed = await self._close(inp)
             await self._freed(inp.ref, inp.run_id, "run.ended")
             return closed
-        finally:  # the run has ended: its pin goes
+        finally:  # the run has ended: its pin goes, and its sessions' records unless it can be resumed
             await asyncio.to_thread(factory_flow.unpin_run, Path(inp.ref.repo), inp.run_id)
+            run = runlog.get(inp.run_id)
+            if run is None or run.result != "failed":
+                await asyncio.to_thread(agentsession.forget, inp.run_id)
 
     async def _close(self, inp: FlowStepInput) -> FlowStepResult:
         run = runlog.get(inp.run_id)

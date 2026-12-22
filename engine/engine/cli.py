@@ -15,7 +15,7 @@ from typing import Any, Awaitable, Callable
 from temporalio.client import Client
 
 from factory_runtime.temporal import get_client
-from engine import actions, api, ops, registry, settings as settings_mod, tokens
+from engine import actions, api, discuss, ops, registry, settings as settings_mod, tokens
 from engine.desk import server as desk
 from engine.factory import flow as factory_flow, hostos as install_hostos, install, runlog, status, targets
 from engine.readings import Readings
@@ -290,7 +290,11 @@ async def cmd_flow(client: Client, settings: EngineSettings, a: argparse.Namespa
         print(f"{a.step} asks you again from its next run")
         return 0
     if held := factory_flow.inside_step():
-        raise SystemExit(f"factory engine: a flow step (run {held}) can't answer a decision: a person answers it")
+        what = "open a discussion" if a.flow_action == "discuss" else "answer a decision"
+        raise SystemExit(f"factory engine: a flow step (run {held}) can't {what}: a person does")
+    if a.flow_action == "discuss":  # the person's session, here, to its end; then what it changed is recorded
+        print(await discuss.discuss(client, settings, a.run))
+        return 0
     wid = await ops.answer_flow(client, settings, a.run, a.step, a.outcome, ticked=bool(a.ticked), note=a.note)
     print(f"{wid}: answered {a.step} with {a.outcome}; the run goes on")
     return 0
@@ -410,7 +414,7 @@ async def cmd_table(client: Client, settings: EngineSettings, a: argparse.Namesp
         return asyncio.run_coroutine_threadsafe(op(client), loop).result()
 
     ctx = api.Ctx(settings, "cli", on_engine, person=not factory_flow.inside_step(),
-                  readings=Readings(background=False))  # this process ends with its answer: it waits for each read
+                  readings=Readings(background=False), local=True)  # this process ends with its answer: it waits for each read
     if a.command == "get":
         found = api.match("GET", a.path if a.path.startswith("/") else "/" + a.path)
         if found is None:
@@ -522,6 +526,8 @@ def parser() -> argparse.ArgumentParser:
     fa.add_argument("outcome")
     fa.add_argument("--note", default="", help="what to change, for the step that runs again")
     fa.add_argument("--ticked", action="store_true", help="you ticked every box of the decision's form")
+    fs.add_parser("discuss", help="talk a waiting decision's revision through with the agent that wrote the work, "
+                  "here; what you change together is recorded as Revise").add_argument("run")
     fs.add_parser("stop", help="end an open run where it is: its session stops, it ends stopped").add_argument("run")
     fs.add_parser("resume", help="go on with a failed or interrupted run: the step that failed runs again").add_argument("run")
     fu = fs.add_parser("untrust", help="a trusted human step asks again, at once (D-8)")

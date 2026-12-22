@@ -17,7 +17,7 @@ import isolation  # noqa: F401,E402 — the user's state is never touched (tests
 sys.path.insert(0, str(ROOT / "plugins" / "factory"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from sfactory import brief, config, flow, runlog, sdlc  # noqa: E402
+from sfactory import brief, config, flow, outputs, runlog, sdlc  # noqa: E402
 from test_flow import git, make_project  # noqa: E402
 
 BRIEF_TEXTS = {"summary": "Adds export to CSV.", "architecture": "Not applicable", "risks": "- a large table is slow",
@@ -128,7 +128,7 @@ class Brief(unittest.TestCase):
         docs = [{"path": "docs/d/design.md", "title": "Design", "kind": "text", "bytes": 9}]
         with mock.patch.object(brief, "record", return_value=rec), mock.patch.object(brief, "_kept", return_value=kept), \
                 mock.patch.object(brief, "written_files", return_value=docs):
-            got = brief.deliverables(mock.Mock(id="r1"))
+            got = brief.deliverables(mock.Mock(), mock.Mock(id="r1"))
         self.assertEqual(got, {"kept": [{"name": "design.md", "from": "design", "seq": 2}], "documents": docs,
                                "other": 10})
 
@@ -309,6 +309,52 @@ class Brief(unittest.TestCase):
                               text=True)
         self.assertEqual(done.returncode, 0, done.stderr)
         self.assertIn("Approve · Ship · shop", done.stdout)
+
+    def test_a_revisions_kept_file_is_shown_once_in_the_place_of_the_work_it_revises(self):
+        """#456: a `revise-write` that resumes `write` keeps a new incident.md: the brief and the deliverables show
+        its text once, as write's; `revised` is the revision's summary, "" before it."""
+        process = {"name": "Incident", "description": "Write, approve or revise.", "runs_in": ["session"],
+                   "triggers": [{"manual": True}], "steps": [
+                       {"id": "write", "block": "repo:build", "stage": "Write", "makes": ["incident.md"]},
+                       {"id": "approve", "block": "factory:approve",
+                        "exits": {"revise": "revise-write", "changes": "write", "rejected": "end"},
+                        "review": {"set": "document", "files": [{"from": "write", "file": "incident.md"}]}},
+                       {"id": "revise-write", "block": "repo:build", "side": True, "resume": "write",
+                        "instructions": flow.REVISE_ONLY, "exits": {"ok": "approve"}}]}
+        base = self.base / "revised"
+        base.mkdir()
+        repo = make_project(base, {"incident": process}, (self.repo / ".factory.toml").read_text())
+        run_id = runlog.start("shop", str(repo), "incident", target="task", subject="9").id
+        with flow.at_ref(repo, "origin/main") as p:
+            out = Path(flow.begin(p, run_id, "write")["out"])
+            (out / "incident.md").write_text("# Outage\n\nThe first draft.\n")
+            self.assertTrue(flow.end(p, run_id, "write", "ok")["ok"])
+            runlog.begin(run_id, "approve")
+            self.assertEqual(brief.revised(p, runlog.get(run_id), "approve"), "")  # no revision yet
+            flow.answer(p, run_id, "approve", "revise", who="desk", person=True, note="Name the root cause.")
+            self.assertEqual(brief.revised(p, runlog.get(run_id), "approve"), "")  # asked for, not yet done
+            self.assertEqual(flow.advance(p, runlog.get(run_id))["step"]["id"], "revise-write")
+            out = Path(flow.begin(p, run_id, "revise-write")["out"])
+            (out / "incident.md").write_text("# Outage\n\nThe root cause was the expired certificate.\n")
+            outputs.result_path(out).write_text(json.dumps({"summary": "Named the root cause."}))
+            self.assertTrue(flow.end(p, run_id, "revise-write", "ok")["ok"])
+            self.assertEqual(flow.advance(p, runlog.get(run_id))["step"]["id"], "approve")
+            runlog.begin(run_id, "approve")
+            run = runlog.get(run_id)
+            made = brief.build(p, run, "approve", write=False, records=None)
+            got = brief.deliverables(p, run)
+        revision = next(s.seq for s in run.steps if s.step == "revise-write")
+        self.assertEqual([(f["from"], f["name"], f["seq"], f["text"]) for f in made["files"]],
+                         [("write", "incident.md", revision, "# Outage\n\nThe root cause was the expired certificate.\n")])
+        printed = brief.text(made)
+        self.assertEqual(printed.count("== incident.md from write =="), 1)
+        self.assertNotIn("The first draft.", printed)
+        self.assertEqual(got["kept"], [{"name": "incident.md", "from": "write", "seq": revision}])
+        self.assertEqual((made["revised"], brief.revised(p, run, "approve")),
+                         ("Named the root cause.", "Named the root cause."))
+        self.assertEqual(brief.case(run, made)["revised"], "Named the root cause.")
+        flow.answer(p, run_id, "approve", "approved", who="desk", person=True)
+        self.assertEqual(brief.revised(p, runlog.get(run_id), "approve"), "")  # answered since: nothing new to say
 
     def test_unticked_boxes(self):
         with flow.at_ref(self.repo, "origin/main") as p:

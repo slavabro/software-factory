@@ -56,6 +56,7 @@
       "stage": "Decide",
       "description": "Approve the doc",
       "exits": {
+        "revise": "revise-write",
         "changes": "write",
         "rejected": "end"
       },
@@ -67,6 +68,17 @@
             "file": "architecture.md"
           }
         ]
+      }
+    },
+    {
+      "id": "revise-write",
+      "block": "factory:fill-template",
+      "description": "Revise the doc",
+      "side": true,
+      "resume": "write",
+      "instructions": "Change only what the person asked for: leave everything else as it is, and say in your summary what you changed.",
+      "exits": {
+        "ok": "check"
       }
     },
     {

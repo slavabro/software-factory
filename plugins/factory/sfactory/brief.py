@@ -67,13 +67,16 @@ def _kind(name: str) -> str:
     return "page" if suffix in PAGES else "picture" if suffix in PICTURES else "text" if suffix in TEXT else "other"
 
 
-def _kept(run: runlog.Run, left: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """Every file the run's steps kept, the latest attempt of each step winning."""
+def _kept(project: sdlc.Project, run: runlog.Run) -> list[dict[str, Any]]:
+    """Every file the run's steps kept, the latest attempt of each step's work winning: a revision's file is the step's
+    it resumes, so it takes the original's place."""
+    from . import flow
+
     latest: dict[tuple[str, str], dict[str, Any]] = {}
-    for o in left:
+    for o in flow.produced(project, run):
         for k in o["kept"]:
             path = outputs.folder(run.id, o["step"], o["attempt"]) / k["name"]
-            latest[(o["step"], k["name"])] = {"name": k["name"], "from": o["step"], "attempt": o["attempt"],
+            latest[(o["work"], k["name"])] = {"name": k["name"], "from": o["work"], "attempt": o["attempt"],
                                               "path": str(path), "bytes": k["bytes"], "seq": o["seq"],
                                               "kind": _kind(k["name"])}
     return list(latest.values())
@@ -353,7 +356,7 @@ def build(project: sdlc.Project, run: runlog.Run, step: str, *, write: bool = Tr
         raise flow.FlowError(f"`{step}` is not a decision of {run.process}")
     review = sdlc.effective_review(project, entry)
     rec = record(run)
-    kept = _kept(run, rec["outputs"])
+    kept = _kept(project, run)
     root = Path(run.root)
     listed = frozenset((w["from"], w["file"]) for w in review["files"])
     form = templates.resolve(project.dir, review["form"]) if review["form"] else None
@@ -401,6 +404,7 @@ def build(project: sdlc.Project, run: runlog.Run, step: str, *, write: bool = Tr
         "set": review["set"], "set_name": review["set_name"], "detail": review["detail"], "head": rec["head"],
         "views": views, "files": files, "form": form_part, "written": why,
         "outcomes": list(entry.get("outcomes", [])), "answer": answer_command(run, step),
+        **flow.answer_facts(project, run, entry), "revised": revised(project, run, step),
     }
 
 
@@ -473,12 +477,12 @@ def unticked(project: sdlc.Project, process: str, step: str, outcome: str, ticke
     return [b for i, b in enumerate(form_boxes(project, process, step)) if not ticked or i not in ticked]
 
 
-def deliverables(run: runlog.Run) -> dict[str, Any]:
+def deliverables(project: sdlc.Project, run: runlog.Run) -> dict[str, Any]:
     """What the run's steps left, whatever the step, for a list to link: the files they kept ({"name", "from",
     "seq"}), the documents, pages and pictures they wrote in the repo ({"path", "title", "kind"}), and how many
     other files they changed."""
     rec = record(run)
-    kept = [{"name": k["name"], "from": k["from"], "seq": k["seq"]} for k in _kept(run, rec["outputs"])]
+    kept = [{"name": k["name"], "from": k["from"], "seq": k["seq"]} for k in _kept(project, run)]
     docs = written_files(run, rec)
     shown = {d["path"] for d in docs}
     return {"kept": kept, "documents": docs, "other": sum(1 for f in rec["files"] if f["path"] not in shown)}
@@ -537,8 +541,24 @@ def _json_list(body: str) -> list[Any]:
     return found if isinstance(found, list) else []
 
 
+def revised(project: sdlc.Project, run: runlog.Run, step: str) -> str:
+    """What the revision this decision asks about again did: the summary of the `resume` step that ended ok since the
+    step's last answer (how many files it changed when it left none, as a discussion may); "" when none did."""
+    from . import flow
+
+    answers = [s.seq for s in run.steps if s.step == step and s.ended]
+    revising = {e["id"] for e in flow.plan(project, run.process) if e.get("resume")}
+    row = next((s for s in reversed(run.steps) if answers and s.seq > answers[-1] and s.step in revising
+                and s.result == "ok"), None)
+    if row is None:
+        return ""
+    left: dict[str, Any] = next((o for o in runlog.outputs(run.id) if o["seq"] == row.seq), {})
+    count = len(left.get("files") or []) or len(left.get("kept") or [])
+    return str(left.get("summary") or "") or f"{count} file{'' if count == 1 else 's'} changed"
+
+
 def case(run: runlog.Run, brief: dict[str, Any] | None) -> dict[str, Any]:
-    """What a decision leads with: {"finding", "headline", "words", "question", "why", "options", "unknown"}. A report
+    """What a decision leads with: {"finding", "headline", "words", "question", "why", "options", "unknown", "revised"}. A report
     step since the last decision says it in its own files: "finding" is the report's own sentence, or "". The headline
     is that sentence, else the first thing the written summary says, else the title of the first file under review.
     Anything not there is left empty, never made up."""
@@ -557,6 +577,7 @@ def case(run: runlog.Run, brief: dict[str, Any] | None) -> dict[str, Any]:
         "options": [{k: o.get(k, "") for k in ("label", "effect", "reversible", "recommended")}
                     for o in (options if isinstance(options, list) else [])
                     if isinstance(o, dict) and not o.get("later")],
+        "revised": str((brief or {}).get("revised") or ""),
         "unknown": [str(u) for u in _json_list(said.get("unknown", ""))],
     }
 

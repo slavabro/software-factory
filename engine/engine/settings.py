@@ -14,6 +14,8 @@ public_url = "https://desk.example.ts.net"  # the Desk's address as people and m
                           # http://localhost:<listen port>. Host and Origin checks accept exactly this.
 network_encrypts = false  # true: the network between devices encrypts (Tailscale, WireGuard), so plain http beyond
                           # loopback is allowed. How devices reach this machine is the network's business.
+discuss_in = "terminal"   # where a discussion with a step's agent opens on this machine (sfactory/terminals.py
+                          # OPENERS): "terminal" (a new window of the system's terminal) or "orca"
 
 [feeds."owner/repo/tasks"]  # a feed's intervals (docs/designs/platform.md §5): "<subject>/<kind>", e.g. machine/delivery;
 pull_seconds = 60         # "<subject>" alone sets all of that subject's feeds. Read what changed this often (at least 10)
@@ -39,7 +41,7 @@ from pathlib import Path
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from factory_runtime.temporal import TemporalSettings
-from engine.factory import install
+from engine.factory import install, terminals
 
 
 
@@ -61,7 +63,7 @@ TASK_QUEUE = "factory"
 DEPLOYMENT = "factory-engine"
 KEYS = {
     "repos", "server_host", "server_port", "ui_port", "unattended", "time_zone", "machine", "listen", "public_url",
-    "network_encrypts", "feeds", "control_plane_url", "max_parallel",
+    "network_encrypts", "feeds", "control_plane_url", "max_parallel", "discuss_in",
 }
 FEED_KEYS = {"pull_seconds", "reconcile_seconds"}
 MACHINE_ID = re.compile(r"[a-z0-9](?:[a-z0-9-]{0,38}[a-z0-9])?")
@@ -103,6 +105,7 @@ class EngineSettings:
     network_encrypts: bool = False
     feeds: dict[str, dict[str, int]] = field(default_factory=dict)  # project id -> its feed's intervals
     control_plane_url: str = ""  # a joined machine: where the control plane's API is (fleet.md §4); "" on it
+    discuss_in: str = "terminal"  # where a discussion opens on this machine: a key of terminals.OPENERS
     state: Path = field(default_factory=default_state)
 
     @property
@@ -193,6 +196,8 @@ def load(path: Path | None = None) -> EngineSettings:
             raise ValueError(f"{path}: listen = {raw['listen']!r}: give an IPv4 host:port, e.g. 127.0.0.1:8245")
     if "public_url" in raw:
         raw["public_url"] = public_url(str(raw["public_url"]), path)
+    if "discuss_in" in raw and raw["discuss_in"] not in terminals.OPENERS:
+        raise ValueError(f"{path}: discuss_in = {raw['discuss_in']!r}: one of {', '.join(terminals.OPENERS)}")
     if "max_parallel" in raw and (type(raw["max_parallel"]) is not int or raw["max_parallel"] < 1):
         raise ValueError(f"{path}: max_parallel is a whole number of at least 1")
     return EngineSettings(**raw)

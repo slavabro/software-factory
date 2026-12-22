@@ -20,12 +20,16 @@ from engine.factory import keptpage, ui
 from engine.settings import EngineSettings
 from engine.support import service
 
-from .pages import (INBOX, Col, OUTCOME_LABELS, answered_html, confirm_button, decide_url, details, doc_url, e, has_report, hidden, info, kept_url, layout, lede, link, note_field, project_label,
-                    report_url, run_url_of, since_words, subject_html, table, trust_words, when)
+from .pages import (INBOX, Col, OUTCOME_LABELS, answered_html, confirm_button, decide_url, details, doc_url, e, has_report, hidden, info, kept_url, layout, lede, link, mark, note_field,
+                    notice, project_label, report_url, run_url_of, since_words, subject_html, table, trust_words, when)
 
 FILTERS = (("project", "Project"), ("step_name", "Decision"))
 SEARCH_FROM = 8  # a list this long gets a box to search it
-ANSWERS = ("approved", "changes", "rejected")
+ANSWERS = ("approved", "revise", "changes", "rejected")
+NEEDS_WORDS = {"revise": "Revise…", "changes": "Ask for changes…"}
+DISCUSS = "factory engine flow discuss"  # the command a discussion is opened with, on the engine's machine
+CHANGE_WORDS = "You wrote what to change: press Revise or Ask for changes, or clear it to approve"
+NOTE_WORDS = "Your words are in the note for later steps: move them to What to change"
 KIND_WORDS = {"run": "runs", "ci": "CI", "pr": "pull requests"}  # a support case's kind; any other reads as it is
 
 
@@ -51,18 +55,57 @@ def _form(item: dict[str, Any], form: str, then: str, keep: str, outcome: str, i
             f'<button type="submit"{css}>{e(label)}</button></form>')
 
 
+def effect(item: dict[str, Any], outcome: str) -> str:
+    """What an answer that needs words does, in one plain line above its box."""
+    if outcome == "revise":
+        on = f'The run goes on from “{item["goes_on"]}” and asks you again.' if item.get("goes_on") else "Then you are asked again."
+        return f'The agent of “{item["author"]}” changes only this. {on}'
+    back = f'“{item["goes_to"]}”' if item.get("goes_to") else "an earlier step"
+    return f"The work goes back to {back} and through every step after it. Then you are asked again."
+
+
+def _discuss(item: dict[str, Any], form: str, then: str, keep: str, label: str = "Discuss") -> str:
+    fields = {"run": item["run"], "then": then or key_of(item), "keep": keep, "form": form}
+    return (f'<form method="post" action="/act/discuss">{hidden(fields)}'
+            f'<button type="submit" class=secondary>{e(label)}</button></form>')
+
+
+def _in_discussion(item: dict[str, Any], form: str, then: str, keep: str) -> str:
+    """A discussion in place of the answers, while it needs the person: open on its machine (exit it there), or left
+    with changes not recorded yet (continue it, here or by its command there)."""
+    machine = item.get("machine") or "the engine’s machine"
+    if item["discussion"] == "open":
+        return (f'<p class="notice" role="status">{mark("running", "In discussion")} In discussion on {e(machine)}: '
+                "exit the session there to go on.</p>")
+    return (f'<p class="notice" role="status">{mark("degraded", "Not recorded")} A discussion left changes that are not '
+            "recorded yet.</p>" + _discuss(item, form, then, keep, "Continue the discussion")
+            + f'<p class="note">Or on {e(machine)}, run:<code class="cmd">{e(DISCUSS)} {e(item["run"])}</code></p>')
+
+
 def _choices(item: dict[str, Any], form: str, then: str = "", keep: str = "", at: str = "",
-             css: str = "") -> str:
-    """The answers one decision takes: Approve is one press; a change needs its words; Reject asks again. `css`: how
-    Approve looks (quiet on a row, the page's main action in a panel); `at`: tells a row's fields from the panel's."""
+             css: str = "", row: str = "") -> str:
+    """The answers one decision takes: Approve is one press, or with a note; Revise and a change need their words;
+    Discuss opens the author's session; Reject asks again. `css`: how Approve looks; `at`: tells a row's fields from
+    the panel's; `row`: the decision's own address, on a row, which shows the first answers and leads to the rest."""
+    if item.get("discussion"):
+        return _in_discussion(item, form, then, keep)
     outcomes = [o for o in ANSWERS if o in item.get("outcomes", [])]
+    words_for = [o for o in NEEDS_WORDS if o in outcomes]
     out = ""
     if "approved" in outcomes and not item.get("boxes"):  # a form's boxes are ticked on its page
         out += _form(item, form, then, keep, "approved", "", OUTCOME_LABELS["approved"], css)
-    if "changes" in outcomes:
-        words = note_field(at + item["run"]).replace("<textarea ", "<textarea required ")
-        out += ui.reveal("Ask for changes…", _form(item, form, then, keep, "changes", words,
-                                                   OUTCOME_LABELS["changes"]))
+        if item.get("approve_note") and not row:
+            words = note_field(at + "ok-" + item["run"], "A note for later steps")
+            out += ui.reveal("Approve with a note…", _form(item, form, then, keep, "approved", words,
+                                                           "Approve with this note"))
+    for outcome in words_for[:1] if row else words_for:
+        words = (f'<p class="note">{e(effect(item, outcome))}</p>'
+                 + note_field(at + outcome + "-" + item["run"]).replace("<textarea ", "<textarea required "))
+        out += ui.reveal(NEEDS_WORDS[outcome], _form(item, form, then, keep, outcome, words, OUTCOME_LABELS[outcome]))
+        if outcome == "revise" and item.get("discuss") and not row:
+            out += _discuss(item, form, then, keep)
+    if row:
+        return out + link(row, "More answers")
     if "rejected" in outcomes:
         sure = f'<p>Reject “{e(item["step_name"])}” for this run?</p>'
         out += ui.reveal("Reject…", _form(item, form, then, keep, "rejected", sure, "Yes, reject", " class=danger"))
@@ -82,7 +125,7 @@ def _row(item: dict[str, Any], titles: dict[tuple[str, str], str], href: str, cu
     if item.get("executor") == "engine" and form:
         if item.get("boxes"):
             acts = link(decide_url(item["run"], item["step"]), "Review and approve…")
-        acts += _choices(item, form, keep=keep, at="row-", css=" class=secondary")
+        acts += _choices(item, form, keep=keep, at="row-", css=" class=secondary", row=href)
     return ui.QueueRow(title_of(item, titles), href, since_words(item.get("since")),
                        item.get("case", {}).get("headline") or item.get("shows", ""), meta, current, acts)
 
@@ -116,10 +159,15 @@ def filters_html(items: list[dict[str, Any]], chosen: dict[str, str]) -> str:
     return "".join(out)
 
 
+def _revised(case: dict[str, Any]) -> str:
+    """A decision asked again after a revision leads with what the revision did."""
+    return f'<p>Revised as you asked: {e(case["revised"])}</p>' if case.get("revised") else ""
+
+
 def case_html(case: dict[str, Any], shows: str) -> str:
     """What a decision leads with, on its panel and its page: the finding, the question, what each answer does."""
     lead = case.get("headline") or shows
-    body = f'<p class="finding">{e(lead)}</p>' if lead else ""
+    body = _revised(case) + (f'<p class="finding">{e(lead)}</p>' if lead else "")
     body += str(ui.prose(case.get("words", "")))
     if case.get("question"):
         body += f'<h3>You are deciding</h3><p><strong>{e(case["question"])}</strong></p>'
@@ -151,7 +199,7 @@ def _said(case: dict[str, Any], shows: str) -> str:
     """What a step wrote for the decision besides the finding (its words, an open question; with no finding, what the
     decision step says it shows), for the fold: a page takes their place, and nothing a step said is lost."""
     note = f"<p>{e(shows[:1].upper() + shows[1:])}.</p>" if shows and not case.get("finding") else ""
-    return note + case_html(case | {"headline": ""}, "")
+    return note + case_html(case | {"headline": "", "revised": ""}, "")
 
 
 def _file_html(run: str, f: dict[str, Any]) -> str:
@@ -232,7 +280,7 @@ def panel(item: dict[str, Any], detail: dict[str, Any], items: list[dict[str, An
     drawn = _drawn(files)
     body = move + f'<p class="note">{on}waiting {e(since_words(item.get("since")))}</p>'
     if drawn:  # the ask in one sentence; the page says the rest, and nothing explains the answers
-        body += f'<p class="finding">{e(_ask(case, item["step_name"]))}</p>'
+        body += _revised(case) + f'<p class="finding">{e(_ask(case, item["step_name"]))}</p>'
     else:
         body += case_html(case, item.get("shows", ""))
     body += "".join(_file_html(item["run"], f) for f in drawn)
@@ -336,6 +384,7 @@ def inbox_page(settings: EngineSettings, items: list[dict[str, Any]], answered: 
     """The finding, the queue (narrowed as asked), the open support cases, the open decision's panel, then what was
     answered lately."""
     chosen, titles = chosen or {}, titles or {}
+    items = [{"machine": settings.machine} | i for i in items]  # where a discussion opens: the engine's machine
     shown = narrowed(items, chosen)
     if items and not shown:  # what the filter showed is answered: the whole queue again
         chosen, shown = {}, items
@@ -359,9 +408,39 @@ def _brief_text(text: str) -> str:
     return str(ui.prose(text))
 
 
-def decide_page(settings: EngineSettings, b: dict[str, Any], form: str, waiting: bool) -> str:
+def _decide_answers(b: dict[str, Any], form: str, boxes: str, drawn: bool, typed: dict[str, str]) -> str:
+    """The decision page's answers: one form, its two boxes of words each sent with its own answers (a note for later
+    steps with Approve, what to change with Revise or Ask for changes), what each of those does under them, the
+    buttons; Discuss is a form of its own after it. `typed`: the words as the person left them, when refused."""
+    if b.get("discussion"):
+        return _in_discussion(b, form, "", "")
+    outcomes = [o for o in ANSWERS if o in b["outcomes"]]
+    buttons = "".join(f'<button type="submit" name="outcome" value="{o}"{"" if o == "approved" else " class=secondary"}>'
+                      f'{e(OUTCOME_LABELS.get(o, o))}</button>' for o in outcomes)
+    tick = (f'<fieldset class="boxes"><legend>Before you approve, tick each</legend>{boxes}</fieldset>'
+            if boxes else "")
+    words = ""
+    if b.get("approve_note") and "approved" in outcomes:
+        words += note_field("ok-" + b["run"], "A note for later steps (sent with Approve)", "approve_note",
+                            typed.get("approve_note", ""))
+    changes = [o for o in NEEDS_WORDS if o in outcomes]
+    if changes:
+        sent = " or ".join(OUTCOME_LABELS[o] for o in changes)
+        words += note_field(b["run"], f"What to change (sent with {sent})", value=typed.get("note", ""))
+        words += "".join(f'<p class="note effect">{e(OUTCOME_LABELS[o])}: {e(effect(b, o)[:1].lower() + effect(b, o)[1:])}</p>'
+                         for o in changes)
+    discuss = _discuss(b, form, "", "") if b.get("discuss") and "revise" in outcomes else ""
+    return (f'<form method="post" action="/act/answer" class="decide">'
+            f'{hidden({"run": b["run"], "step": b["step"], "form": form})}{tick}{words}'
+            f'<div class="actions{" q-acts" if drawn else ""}">{buttons}</div></form>'
+            + (f'<div class="actions">{discuss}</div>' if discuss else ""))
+
+
+def decide_page(settings: EngineSettings, b: dict[str, Any], form: str, waiting: bool,
+                typed: dict[str, str] | None = None, refused: str = "") -> str:
     """A decision, as `factory brief` prints it: the views by group, the kept files in full, the form's answers and
-    boxes, then the answers. Approve needs every box ticked (checked again on the server)."""
+    boxes, then the answers. Approve needs every box ticked (checked again on the server). `refused`: why the answer
+    just sent was not taken, shown above with `typed`, the words as they were left, in their boxes."""
     parts, group, skipped = [], "", []
     for v in b["views"]:
         if not v["applies"] and not v.get("pending"):
@@ -402,15 +481,7 @@ def decide_page(settings: EngineSettings, b: dict[str, Any], form: str, waiting:
         act = (f'<p class="note">This run is in a developer’s session: answer it there with '
                f'<code>{e(b["answer"])}</code>.</p>')
     elif form:
-        buttons = "".join(f'<button type="submit" name="outcome" value="{o}"{"" if o == "approved" else " class=secondary"}>'
-                          f'{e(OUTCOME_LABELS.get(o, o))}</button>'
-                          for o in ("approved", "changes", "rejected") if o in b["outcomes"])
-        tick = (f'<fieldset class="boxes"><legend>Before you approve, tick each</legend>{boxes}</fieldset>'
-                if boxes else "")
-        act = (f'<form method="post" action="/act/answer" class="decide">'
-               f'{hidden({"run": b["run"], "step": b["step"], "form": form})}{tick}'
-               + (note_field(b["run"]) if "changes" in b["outcomes"] else "")
-               + f'<div class="actions{" q-acts" if drawn else ""}">{buttons}</div></form>')
+        act = _decide_answers({"machine": settings.machine} | b, form, boxes, bool(drawn), typed or {})
     else:
         act = ""
     head_line = (e(b["shows"][:1].upper() + b["shows"][1:] + ".") if b["shows"] else e(b["step_name"]))
@@ -419,9 +490,10 @@ def decide_page(settings: EngineSettings, b: dict[str, Any], form: str, waiting:
     if nothing and not drawn:
         parts.append(nothing)
     if drawn:
-        top = f'<p class="finding">{e(_ask(case, b["step_name"]))}</p>'
+        top = _revised(case) + f'<p class="finding">{e(_ask(case, b["step_name"]))}</p>'
     else:
-        top = case_html(case, b["shows"]) if case.get("headline") else lede(head_line)
+        top = case_html(case, b["shows"]) if case.get("headline") else _revised(case) + lede(head_line)
     page = "".join(_file_html(b["run"], f) for f in drawn)
-    body = f'<div class="case">{top}</div>{page}{"".join(parts)}<section class="card confirm">{act}</section>'
+    said = notice("degraded", "Not sent", refused) if refused else ""
+    body = f'{said}<div class="case">{top}</div>{page}{"".join(parts)}<section class="card confirm">{act}</section>'
     return layout(f'{b["step_name"]} · {b["name"]}', INBOX, settings, None, body, back=("Inbox", INBOX))

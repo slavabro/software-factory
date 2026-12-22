@@ -15,7 +15,7 @@ from dataclasses import asdict, dataclass, field, fields, is_dataclass
 from typing import Any
 from pathlib import Path
 
-from . import costconfig, envcache, identity, oscheck, supportsettings
+from . import agentclients, costconfig, envcache, identity, oscheck, supportsettings
 from .branches import settings as branches_settings
 from .ci import settings as ci_settings
 from .deploy import settings as deploy_settings
@@ -24,6 +24,7 @@ from .machine import settings as machine_settings
 from .machine.core import MachineError
 
 CONFIG_NAME = ".factory.toml"
+_CLAUDE = agentclients.CLIENTS["claude"]  # the default client: what `[agent]` is when a repo says nothing
 
 # What an unattended agent may run: narrow on purpose. Merging, pushing the default branch and anything that
 # runs arbitrary code by name (`python3 *`, `npx *`) are not on it; `{default_branch}` is filled in at run time.
@@ -239,15 +240,13 @@ class Config:
     worktree_setup: list[str] = field(default_factory=list)  # run in a fresh worktree; $REPO = the main checkout
     worktree_path: list[str] = field(default_factory=list)  # worktree-relative dirs put first on PATH (e.g. .venv/bin)
     worktree_envs: list[envcache.Env] = field(default_factory=list)  # dependencies built once per change, shared (envcache.py)
-    agent_command: list[str] = field(
-        default_factory=lambda: [
-            "claude", "-p", "{prompt}", "--allowedTools", "{allowed_tools}", "--disallowedTools", "{disallowed_tools}",
-            "--output-format", "stream-json", "--verbose",
-        ]
-    )
+    # Which client runs the agent steps (agentclients.CLIENTS): every client-shaped key below defaults to its entry.
+    # A repo that gives its own `command` and names no client is "custom".
+    agent_client: str = "claude"
+    agent_command: list[str] = field(default_factory=lambda: list(_CLAUDE.command))
     # How the client's output is read (sfactory/agentresult.py FORMATS): its final message and the commands it was
     # refused. The default command prints claude's JSON; a command a repo sets itself reads as `text` unless it says.
-    agent_result: str = "claude-stream"
+    agent_result: str = _CLAUDE.result
     # What a refusal means: "fail" ends the step failed, naming the commands to allow; "note" records them only.
     agent_on_denied: str = "fail"
     agent_allowed_tools: list[str] = field(default_factory=lambda: list(DEFAULT_ALLOWED_TOOLS))
@@ -255,18 +254,24 @@ class Config:
     agent_timeout_minutes: int = 180
     # Appended to the agent command when a step names a model ({model} = the catalog alias, e.g. "sonnet"); [] when
     # the agent client takes no model.
-    agent_model_args: list[str] = field(default_factory=lambda: ["--model", "{model}"])
-    # Appended when a prompt continues the step's own session (a failed `after` check sent back to the agent); [] when
-    # the agent client cannot resume: the prompt then goes as a fresh one, carrying what it needs.
-    agent_resume_args: list[str] = field(default_factory=lambda: ["--continue"])
+    agent_model_args: list[str] = field(default_factory=lambda: list(_CLAUDE.model_args))
+    # Give a new session the ID {session}; [] when the client picks its own and its output says which (`result`).
+    agent_session_args: list[str] = field(default_factory=lambda: list(_CLAUDE.session_args))
+    # Continue the session {session} (a failed `after` check sent back, a revision); [] when the client cannot resume:
+    # the prompt then goes as a fresh one, carrying what it needs.
+    agent_resume_args: list[str] = field(default_factory=lambda: list(_CLAUDE.resume_args))
+    # Opens a session for a person at a terminal (Discuss); [] when the client has no such mode.
+    agent_interactive_command: list[str] = field(default_factory=lambda: list(_CLAUDE.interactive_command))
+    agent_interactive_isolation_args: list[str] = field(
+        default_factory=lambda: list(_CLAUDE.interactive_isolation_args))
     # Appended in a run pinned to the engine's build; {plugin} = that build's plugin. It replaces the installed copy.
-    agent_plugin_args: list[str] = field(default_factory=lambda: ["--plugin-dir", "{plugin}"])
+    agent_plugin_args: list[str] = field(default_factory=lambda: list(_CLAUDE.plugin_args))
     # Appended once per folder outside the worktree the agent is told to use (the run's output folders); {dir} = it.
-    agent_isolation: str = "sandbox"  # "sandbox": confine it, allow what is inside; "allowlist": the command list is the fence
+    agent_isolation: str = _CLAUDE.isolation  # "sandbox": confine it, allow what is inside; "allowlist": the command list is the fence
     # Appended when isolation is "sandbox" ({settings} = the run's settings file); the client then never waits on a prompt.
-    agent_isolation_args: list[str] = field(default_factory=lambda: ["--settings", "{settings}", "--permission-mode", "dontAsk"])
+    agent_isolation_args: list[str] = field(default_factory=lambda: list(_CLAUDE.isolation_args))
     agent_sandbox: Sandbox = field(default_factory=Sandbox)
-    agent_dir_args: list[str] = field(default_factory=lambda: ["--add-dir", "{dir}"])
+    agent_dir_args: list[str] = field(default_factory=lambda: list(_CLAUDE.dir_args))
     report_with: str = ""  # shell command run with {file} = the run's digest; empty = path printed to the log
     upgrade: Upgrade = field(default_factory=Upgrade)
     merge: Merge = field(default_factory=Merge)
@@ -297,7 +302,8 @@ SECTIONS = {
     "verify": {"commands", "tier"},
     "tasks": {"system", "new", "exists", "id_pattern"},
     "worktree": {"setup", "path", "env"},
-    "agent": {"command", "allowed_tools", "extra_allowed_tools", "disallowed_tools", "extra_disallowed_tools", "timeout_minutes",
+    "agent": {"client", "session_args", "interactive_command", "interactive_isolation_args",
+              "command", "allowed_tools", "extra_allowed_tools", "disallowed_tools", "extra_disallowed_tools", "timeout_minutes",
               "model_args", "resume_args", "dir_args", "plugin_args", "result", "on_denied", "isolation", "isolation_args", "sandbox"},
     "report": {"with"},
     "upgrade": {f.name for f in fields(Upgrade)},
@@ -705,6 +711,28 @@ def committed(root: Path, ref: str) -> bool:
     return subprocess.run(["git", "cat-file", "-e", f"{ref}:{CONFIG_NAME}"], cwd=root, capture_output=True).returncode == 0
 
 
+def _client_keys(cfg: Config, agent: dict[str, Any], spec: agentclients.Client, path: Path) -> None:
+    """The client-shaped `[agent]` keys: the project's own, else the client's."""
+
+    def parts(key: str) -> list[str]:
+        return [str(a) for a in agent.get(key, getattr(spec, key))]
+
+    cfg.agent_command = parts("command")
+    if not cfg.agent_command:
+        raise ConfigError(f"{path}: agent.client `{cfg.agent_client}` needs agent.command")
+    for key in ("model_args", "dir_args", "plugin_args", "isolation_args", "session_args", "resume_args",
+                "interactive_command", "interactive_isolation_args"):
+        setattr(cfg, f"agent_{key}", parts(key))
+    if cfg.agent_resume_args and not any("{session}" in a for a in cfg.agent_resume_args):
+        raise ConfigError(f"{path}: agent.resume_args must name {{session}}: resuming the latest session in the "
+                          "folder would resume another step's")
+    cfg.agent_isolation = str(agent.get("isolation", spec.isolation))
+    cfg.agent_result = str(agent.get("result", spec.result))
+    if cfg.agent_isolation == "sandbox" and not any("{settings}" in a for a in cfg.agent_isolation_args):
+        raise ConfigError(f"{path}: agent.isolation \"sandbox\" needs {{settings}} in agent.isolation_args: without it "
+                          "the agent would run with every command allowed and no sandbox")
+
+
 def parse(root: Path, text: str | None, path: Path, project: str | None = None) -> Config:
     """`project` is the repository's id, read from `root`'s origin when not given."""
     root = root.resolve()
@@ -731,20 +759,20 @@ def parse(root: Path, text: str | None, path: Path, project: str | None = None) 
     cfg.worktree_path = list(wt.get("path", cfg.worktree_path))
     cfg.worktree_envs = _envs(wt.get("env", {}), path)
     agent = raw.get("agent", {})
-    cfg.agent_command = list(agent.get("command", cfg.agent_command))
+    cfg.agent_client = str(agent.get("client", "custom" if "command" in agent else "claude"))
+    spec = agentclients.CLIENTS.get(cfg.agent_client)
+    if spec is None:
+        raise ConfigError(f"{path}: agent.client must be one of {', '.join(agentclients.CLIENTS)}")
+    if not spec.fenced:
+        raise ConfigError(f"{path}: agent.client `{cfg.agent_client}` cannot run a step yet: its commands do not carry "
+                          "the deny list")
+    _client_keys(cfg, agent, spec, path)
     cfg.agent_allowed_tools = list(agent.get("allowed_tools", cfg.agent_allowed_tools))
     cfg.agent_allowed_tools += [t for t in agent.get("extra_allowed_tools", []) if t not in cfg.agent_allowed_tools]
     cfg.agent_disallowed_tools = list(agent.get("disallowed_tools", cfg.agent_disallowed_tools))
     cfg.agent_disallowed_tools += [t for t in agent.get("extra_disallowed_tools", []) if t not in cfg.agent_disallowed_tools]
     cfg.agent_timeout_minutes = int(agent.get("timeout_minutes", cfg.agent_timeout_minutes))
-    cfg.agent_model_args = [str(a) for a in agent.get("model_args", cfg.agent_model_args)]
-    cfg.agent_resume_args = [str(a) for a in agent.get("resume_args", cfg.agent_resume_args)]
-    cfg.agent_dir_args = [str(a) for a in agent.get("dir_args", cfg.agent_dir_args)]
-    cfg.agent_plugin_args = [str(a) for a in agent.get("plugin_args", [] if "command" in agent else cfg.agent_plugin_args)]
-    cfg.agent_isolation = str(agent.get("isolation", "allowlist" if "command" in agent else cfg.agent_isolation))
-    cfg.agent_isolation_args = [str(a) for a in agent.get("isolation_args", cfg.agent_isolation_args)]
     cfg.agent_sandbox = _sandbox(agent.get("sandbox", {}), path)
-    cfg.agent_result = str(agent.get("result", "text" if "command" in agent else cfg.agent_result))
     cfg.agent_on_denied = str(agent.get("on_denied", cfg.agent_on_denied))
     cfg.report_with = str(raw.get("report", {}).get("with", cfg.report_with))
     for key, value in raw.get("upgrade", {}).items():

@@ -96,6 +96,8 @@ def _rewrite(step: dict[str, Any], rename: Mapping[str, str]) -> None:
         on_fail["back_to"] = to(on_fail["back_to"])
     if isinstance(step.get("exits"), dict):
         step["exits"] = {k: to(v) for k, v in step["exits"].items()}
+    if isinstance(step.get("resume"), str):
+        step["resume"] = to(step["resume"])
     if isinstance(step.get("requires"), dict):
         step["requires"] = {to(k): v for k, v in step["requires"].items()}
     for item in (step.get("inputs") or {}).values() if isinstance(step.get("inputs"), dict) else ():
@@ -113,13 +115,15 @@ def _rewrite(step: dict[str, Any], rename: Mapping[str, str]) -> None:
 
 def expand(project: Any, pid: str, process: Mapping[str, Any] | None = None) -> Expanded:
     """The flow `pid` (or the definition given for it, a draft's) with every call replaced by the called flow's
-    steps, and the side steps that cannot run here left out (sdlc.side_pruned). A call that breaks a rule adds its
+    steps, each step that resumes another filled in as that step again (sdlc.resumed_steps), and the side steps that
+    cannot run here left out (sdlc.side_pruned). A call that breaks a rule adds its
     problem and contributes no steps."""
     from . import sdlc
 
     process = process if process is not None else project.processes[pid]
     out = Expanded()
-    out.steps, out.notes, out.left_out = sdlc.side_pruned(project, _expand(project, pid, process, (pid,), (), "", out))
+    out.steps, out.notes, out.left_out = sdlc.side_pruned(
+        project, sdlc.resumed_steps(_expand(project, pid, process, (pid,), (), "", out)))
     return out
 
 
