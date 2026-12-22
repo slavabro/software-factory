@@ -1966,5 +1966,10 @@ schemes = ["light", "dark"]
   continues as new on the newest build (`AUTO_UPGRADE`), for at most 2 days, then fails and says so. Recommended: accept.
 - [ ] Open-case count on the Backlog strip, and a `dispatch.stalled` signal? Recommended: both with #415.
 - [ ] From completion: this run's passing `verify` step left "merge conflict with main" in its result file, though the branch merges cleanly. Likely cause (from the code, not reproduced): `tests/isolation.py` does not clear `FACTORY_RESULT`, so a merge-gate test writes into the real step's file; `main` has the same gap. It changed nothing here (`verify` declares no outcome words). Recommended: its own quick task, clearing it in `tests/isolation.py` with a test.
+- [ ] From the look (build 3): `[look] serve` now exists, but its preview (`engine/desk/preview.py`) served `/design`
+  alone, so `look:inbox-cases` failed with a 404 on `/inbox`. The preview now also serves `/inbox` from sample data
+  (a decision, a support case in each state, what support may do), with its test in `engine/tests/test_desk_design.py`;
+  neither file is in this design's list. Recommended: accept. Other designs that look at `/backlog` or `/flows` meet the
+  same 404: a preview that draws every Desk page from samples is its own task.
 - [x] Should a filed fix auto-approve? No (the principal): it waits; the task flows decide what takes it on.
 - [x] FamilyOffice's support desk: taken from it are one open case per cause, idempotent signal ids, close only on a passing signal, per-case attempt caps, a closed list of actions with code executing what an agent proposes; its provider classification is left out: a kind is data.

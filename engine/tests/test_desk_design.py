@@ -381,7 +381,7 @@ class DesignPageTest(DeskOf):
 
 
 class PreviewTest(unittest.TestCase):
-    def test_the_preview_serves_the_design_page_alone_as_the_desk_draws_it(self) -> None:
+    def test_the_preview_serves_the_design_page_and_a_sample_inbox_as_the_desk_draws_them(self) -> None:
         """Test 12."""
         server = preview.server(0)
         self.addCleanup(server.server_close)
@@ -402,6 +402,13 @@ class PreviewTest(unittest.TestCase):
         self.assertIn(pages.project_url(SHOP), sidebar(page))
         self.assertEqual(get("/desk.css"), (200, assets.STYLE))
         self.assertEqual(get("/desk.js"), (200, assets.SCRIPT))
+        status, inbox = get("/inbox")  # the Inbox's look: a decision, a support case in each state, what support may do
+        self.assertEqual(status, 200)
+        self.assertIn("1 decision waits for you", inbox)
+        self.assertIn("<h2>Open support cases</h2>", inbox)
+        self.assertEqual([re.sub("<[^>]+>", "", c) for c in re.findall(r'<td data-label="State">(.*?)</td>', inbox)],
+                         ["being handled", "checking it holds until Wed 18 Nov 14:01", "waits for you"])
+        self.assertIn("What support may do", inbox)
         self.assertEqual(get("/engine")[0], 404)
         desk = Desk(load_settings=lambda: EngineSettings(time_zone="UTC"), background=False)
         self.addCleanup(desk.close)
