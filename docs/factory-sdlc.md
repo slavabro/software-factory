@@ -783,7 +783,8 @@ and `factory sdlc check` and a settings change check a project's `[support]` aga
 - **In:** every event passes `emit`; one that raises or clears a case starts a `SupportSignal` workflow, which writes it
   into the case log once per event. A failure on a branch an open run owns is recorded and left to that run.
 - **What starts:** the project's `support` feed sweeps the cases and emits `support.due` for the next one, within
-  `max_handling` and only with the spend switch on.
+  `max_handling` and only with the spend switch on. A start that is refused (a spend cap, a slot, a start check) stops
+  the case with that reason, so it is not woken again without end.
 
 | Flow | Runs | Does |
 |------|------|------|
