@@ -21,10 +21,12 @@ export, the confirm pages (in `pages.py`, `ci_pages.py`, `act_pages.py` and `bac
 pages, the task forms (`act_page`, `new_task_page`, `settings_page`), the decide page (its route stays) and the report
 page with its starter template (`plugins/factory/reports/default.html`).
 
-Out (owned by #400 to #404, which block this task): the toolbar, grouping and table of Inbox, Backlog, Runs, Costs
-and Projects, `ui.chips`, `form.bfilters`, and the backlog board's own `STYLE` (`.pgrid`, `.pcard`, lanes). This
-design neither edits those parts nor leaves an exception for them in the guard: it is built after they land (see
-Open Questions).
+Also in (the principal's decision of 22 December, replacing the earlier split): the list pages that #400 to #404 own
+(see their text in the comments on #434). This task builds them: the toolbar, grouping and table of Inbox, Backlog,
+Runs, Costs and Projects move onto a `listview.Spec`, drawn with `ui.toolbar`, `ui.quick_views` and `ui.list_table`
+("A list page" in `docs/designs/design-system.md`), and the old pieces they leave unused are deleted: `ui.chips`,
+`nav.filters`, `form.bfilters`, the backlog board's own rules where the new list replaces them, and the pages'
+exceptions in `tests/test_design_system.py`. #400 to #404 close when this task's pull request merges.
 
 ## Files to Create/Modify
 
@@ -802,6 +804,11 @@ items 2 and 3) and before it changes any page; `main` has no `/sample/` route. B
 20. Modify `docs/designs/design-system.md` (and the data-presentation skill if a rule moved): components table, the lines this task ends.
 21. Take the "after" looks (`factory look`) and put both sets in the pull request.
 22. Run the project's gate (`factory verify`) and fix what it reports.
+23. Inbox (#400): narrow through the list toolbar (`ui.toolbar` with a `listview.Spec`), then delete `ui.chips`, the `nav.filters` rules and the Inbox's exception in `tests/test_design_system.py`.
+24. Backlog (#401): replace the selects of `form.bfilters` with a `listview.Spec` (the date window becomes a filter); delete the backlog's exception in `tests/test_design_system.py`.
+25. Runs (#402): put the Runs page on a `listview.Spec` with filters for flow, project and state, drawn with `ui.list_table`.
+26. Costs (#403): give the costs page's tables grouping and sort through a `listview.Spec`, drawn with `ui.list_table`.
+27. Projects (#404): give the Projects page search and grouping through a `listview.Spec`.
 
 ## Acceptance Criteria
 
@@ -822,18 +829,19 @@ items 2 and 3) and before it changes any page; `main` has no `/sample/` route. B
 - [ ] No state in any moved page is told by colour alone: each has its word and shape (tests 5, 6, 10)
 - [ ] No route, form field or stored value changed: the existing desk tests pass unchanged (test 11)
 - [ ] The pull request holds before and after looks of every moved page in light, dark and phone width
+- [ ] Inbox, Backlog, Runs, Costs and Projects narrow and group through a `listview.Spec` and `ui.list_table`; `ui.chips`, `nav.filters` and `form.bfilters` no longer exist, and the guard has no exception for any list page (items 23 to 27)
 - [ ] `factory verify` passes
 
 ## Open Questions
 
-- [ ] Order against #400 to #404, which block this task. Recommended: build after they land, because the Inbox, Backlog and Runs lists use `.chips`, `bfilters` and `ul.runs` rules of `pages.STYLE` that cannot be deleted before those lists move; the guard then has no exemption but the board's own sheet.
+- [x] Order against #400 to #404. Decided by the principal on 22 December: build them in this task, not after it; items 23 to 27 do it, and item 18 (delete `pages.STYLE`) comes after them.
 - [ ] Is the backlog board's `STYLE` (`.pgrid`, `.pcard`, lanes) in scope? Recommended: no, #401 and #404 rebuild those lists; leave it as the one sheet `OWN_SHEET` names, and delete that entry with the last of them.
 - [ ] What is "the task detail page"? Recommended: the task drawer's content and the task forms (`new_task_page`, `settings_page`, `act_page`), which share `ui.form`; the board and list are #401.
 - [ ] Split? This touches about 25 files across independent pages. Recommended: keep it one task, because the stylesheet cannot be deleted until the last page moves and nothing is usable before; if the principal wants slices, cut after checklist item 11 (components and guard), then pages (items 12 to 15), then costs and the report (items 16 and 17).
 - [ ] Should the standalone costs export (`costpage.render`) keep its own document, or become the Desk's costs page? Recommended: keep it a self-contained file (it is mailed and kept) built from `ui.CSS + DETAIL_CSS`; do not merge it with `pages.costs_page`.
 - [ ] Does `/decide` go in this task? `docs/designs/design-system.md` says "The Inbox's panel takes [the tick boxes] and `/decide` goes (#434)". Recommended: not here. This task keeps every route (Constraints, "Behaviour is unchanged"), and moving an approval into the Inbox panel changes how a decision is made, which is a behaviour change with its own design. This task moves the decide page onto `form.checks` and `detail.kept_page`; file a follow-up task "Approve from the Inbox panel and retire `/decide`" and point the doc line at it.
 - [ ] The sample builders (`flow_view`, `run_record`) must be filled from the real constructors; the design leaves their field values to the build because the types are large. Recommended: build them from `engine/tests/repo_fixture.py` helpers where one exists.
-- [ ] The build ran before #400 to #404 landed (all five open on 2026-12-22), against the order recommended above.
+- [x] The build stopped at item 11 on 22 December because it kept the earlier order; it resumes with items 12 to 27.
   Recommended: build items 1 to 11 now (the components, the guard and the samples: the cut point named under "Split?"),
   which touch no list those tasks own, and leave items 12 to 22 for a run after they land: the page moves edit
   `pages.py`, `inbox_pages.py` and `backlog_pages.py`, which they are rewriting, and `pages.STYLE` (item 18) cannot go
