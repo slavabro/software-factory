@@ -812,24 +812,24 @@ items 2 and 3) and before it changes any page; `main` has no `/sample/` route. B
 
 ## Acceptance Criteria
 
-- [ ] `pages.STYLE` no longer exists and no file of `engine/engine/desk/` except `backlog_pages.py` holds a stylesheet (tests 1)
-- [ ] No selector of `OLD_SELECTORS` appears in any served stylesheet (test 2)
-- [ ] Every class written by a page is defined by a served stylesheet or read by the script (test 3)
-- [ ] `ui/form.py` and `ui/detail.py` exist, each with `*_CSS` that parses and restates no rule (tests 4 to 8)
-- [ ] `page_head` renders `meta` under the title and nothing when it is empty (test 9)
-- [ ] The run page has the back link, a state pill beside the title, its facts as a grid, and Stop, Resume and the log behind "More actions" (test 10, look:run, look:run-going)
-- [ ] The flow page, its add-step page and the flows list read in both themes and have no sideways scroll at phone width (look:flow, look:add-step, look:flows)
-- [ ] Overview, CI, the pipeline page, Engine, Production, Fleet and Costs read in both themes and at phone width (look:overview, look:ci, look:ci-pipeline, look:engine, look:production, look:fleet, look:costs)
-- [ ] The skill, setup, templates, deploy, confirm, confirm-settings, message, error, task form, new task, settings and decide pages read in both themes and at phone width, every control at least the tap size (test 8; look:skill, look:setup, look:templates, look:deploy, look:confirm, look:confirm-settings, look:message, look:error, look:act, look:new-task, look:settings, look:decide)
-- [ ] A submit shows its busy state, tick-box rows keep the tap size, and the add-step filter still hides what does not match (test 8, look:add-step)
-- [ ] The result of an action ("Started", "Sent", "PR open") is still announced to a screen reader (tests 5, 10b)
-- [ ] A changed step in the flow designer shows a "draft" mark with the draft's word, not "Unknown" (tests 8, 10, look:flow)
-- [ ] The report page and its starter template take every colour and size from the tokens and read in both themes (test 12, look:report)
-- [ ] The new components show on the design page in both themes (look:components)
-- [ ] No state in any moved page is told by colour alone: each has its word and shape (tests 5, 6, 10)
-- [ ] No route, form field or stored value changed: the existing desk tests pass unchanged (test 11)
+- [x] `pages.STYLE` no longer exists and no file of `engine/engine/desk/` except `backlog_pages.py` holds a stylesheet (tests 1)
+- [x] No selector of `OLD_SELECTORS` appears in any served stylesheet (test 2)
+- [x] Every class written by a page is defined by a served stylesheet or read by the script (test 3)
+- [x] `ui/form.py` and `ui/detail.py` exist, each with `*_CSS` that parses and restates no rule (tests 4 to 8)
+- [x] `page_head` renders `meta` under the title and nothing when it is empty (test 9)
+- [x] The run page has the back link, a state pill beside the title, its facts as a grid, and Stop, Resume and the log behind "More actions" (test 10, look:run, look:run-going)
+- [x] The flow page, its add-step page and the flows list read in both themes and have no sideways scroll at phone width (look:flow, look:add-step, look:flows)
+- [x] Overview, CI, the pipeline page, Engine, Production, Fleet and Costs read in both themes and at phone width (look:overview, look:ci, look:ci-pipeline, look:engine, look:production, look:fleet, look:costs)
+- [x] The skill, setup, templates, deploy, confirm, confirm-settings, message, error, task form, new task, settings and decide pages read in both themes and at phone width, every control at least the tap size (test 8; look:skill, look:setup, look:templates, look:deploy, look:confirm, look:confirm-settings, look:message, look:error, look:act, look:new-task, look:settings, look:decide)
+- [x] A submit shows its busy state, tick-box rows keep the tap size, and the add-step filter still hides what does not match (test 8, look:add-step)
+- [x] The result of an action ("Started", "Sent", "PR open") is still announced to a screen reader (tests 5, 10b)
+- [x] A changed step in the flow designer shows a "draft" mark with the draft's word, not "Unknown" (tests 8, 10, look:flow)
+- [x] The report page and its starter template take every colour and size from the tokens and read in both themes (test 12, look:report)
+- [x] The new components show on the design page in both themes (look:components)
+- [x] No state in any moved page is told by colour alone: each has its word and shape (tests 5, 6, 10)
+- [x] No route, form field or stored value changed: the existing desk tests pass unchanged (test 11)
 - [ ] The pull request holds before and after looks of every moved page in light, dark and phone width
-- [ ] Inbox, Backlog, Runs, Costs and Projects narrow and group through a `listview.Spec` and `ui.list_table`; `ui.chips`, `nav.filters` and `form.bfilters` no longer exist, and the guard has no exception for any list page (items 23 to 27)
+- [x] Inbox, Backlog, Runs, Costs and Projects narrow and group through a `listview.Spec` and `ui.list_table`; `ui.chips`, `nav.filters` and `form.bfilters` no longer exist, and the guard has no exception for any list page (items 23 to 27)
 - [ ] `factory verify` passes
 
 ## Open Questions
