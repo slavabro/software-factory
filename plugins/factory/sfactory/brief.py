@@ -352,6 +352,11 @@ def build(project: sdlc.Project, run: runlog.Run, step: str, *, write: bool = Tr
 
     plan = flow.plan(project, run.process)
     entry = next((e for e in plan if e["id"] == step), None)
+    if entry is not None and entry["kind"] == "agent" and (item := flow.waiting(project, run)) and item["step"] == step:
+        # an agent step blocked on a question: what is decided is its answer, and nothing else is under review
+        return {**item, "finding": item["question"], "set": "", "set_name": "The agent asks", "detail": "a question",
+                "head": record(run)["head"], "views": [], "files": [], "form": None, "written": "",
+                "answer": answer_command(run, step) + " --note 'your answer'", "revised": ""}
     if entry is None or entry["kind"] != "human":
         raise flow.FlowError(f"`{step}` is not a decision of {run.process}")
     review = sdlc.effective_review(project, entry)
@@ -561,7 +566,13 @@ def case(run: runlog.Run, brief: dict[str, Any] | None) -> dict[str, Any]:
     """What a decision leads with: {"finding", "headline", "words", "question", "why", "options", "unknown", "revised"}. A report
     step since the last decision says it in its own files: "finding" is the report's own sentence, or "". The headline
     is that sentence, else the first thing the written summary says, else the title of the first file under review.
-    Anything not there is left empty, never made up."""
+    Anything not there is left empty, never made up. An agent step's question leads with itself: the run's report says
+    nothing about it."""
+    if brief and brief.get("question"):
+        return {"finding": "", "headline": str(brief["question"]), "question": "", "why": "", "options": [],
+                "revised": "", "unknown": [],
+                "words": (f"The agent of “{brief.get('step_name', brief.get('step', ''))}” stopped to ask you this. "
+                          "Your answer goes back to it, in the same session, and it goes on.")}
     said = _report_files(run)
     ask = next((a for a in _json_list(said.get("asks", "")) if isinstance(a, dict) and a.get("status") == "open"), {})
     summary = next((v["text"] for v in (brief or {}).get("views", [])

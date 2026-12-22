@@ -480,6 +480,15 @@ build is meant to change the code of. The catalog's `binds` lists what a decisio
 The service checks an answer by the same rule `flow.answer` records it by, before it starts any flow: an answer it
 refuses leaves the run waiting.
 
+**Every agent step returns its result** (`sfactory/agentresult.py`), in the engine, for every flow and project, through
+the client's structured output (`[agent] result_args`): `done`, or `blocked` with the one question only a person can
+answer. `done` goes on to the step's `after` checks. `blocked` is a wait like a human step's, with no step of its own: the
+agent step stays open, the question is in the inbox (the one answer is `answered`, with the person's words as its note:
+`factory engine flow answer RUN STEP answered --note "…"`), and the answer goes back to the same session, resumed by its
+ID (a client that cannot resume starts fresh with the step's whole prompt and the answer). The step's note keeps what it
+asked and was told. No result, or one that is not the schema's, is the contract's failure: the same session is asked
+once more, then the step fails with the cause `contract` (`causes.CONTRACT`), which no block may report as an outcome.
+
 **A revise step `resume`s the step that wrote the work.** `"resume": "design"` on an agent step (`side: true`, with an
 `exits.ok` saying where the run goes on) makes it that step again: it takes the resumed step's `model`,
 `budget_minutes`, `inputs`, `makes`, `before` and `after` unless it sets its own, its instructions come after the

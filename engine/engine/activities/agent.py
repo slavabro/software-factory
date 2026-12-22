@@ -14,6 +14,9 @@
   it, else as soon as the client's output reports it, so a worker that dies loses nothing. A check sent back resumes
   the step's own session by that ID; a revision the newest of its own and the step it revises. A resume that exits
   failed having changed nothing runs once more, fresh, in the same budget: no client's error text is read.
+- A flow step's agent returns its result through the client's structured output (agentresult.SCHEMA): done, or blocked
+  with a question, which the workflow takes to the person. None is the contract's failure (runlog.CONTRACT), with the
+  prompt that asks the same session once more (agentresult.ASK_AGAIN): the workflow asks it, once.
 """
 
 from __future__ import annotations
@@ -31,7 +34,7 @@ from temporalio.exceptions import ApplicationError
 
 from engine import process
 from engine.activities.repo import _repo_config, run_env
-from engine.factory import agentresult, agentsession, config, outputs, rulesguard, runner
+from engine.factory import agentresult, agentsession, config, outputs, rulesguard, runlog, runner
 from engine.models import StepInput, StepResult
 
 HEARTBEAT_EVERY = 30.0
@@ -99,6 +102,7 @@ async def run_agent_session(inp: StepInput) -> StepResult:
             read_only=inp.read_only,
             edits_rules=inp.edits_rules,  # the project's rules are not writable; a block that keeps skills true may write those
             session=chosen.session, resume=chosen.resume,  # by the client's own `[agent] session_args` / `resume_args`
+            result=kept,  # a flow step returns its result (`[agent] result_args`)
         )
         return result
 
@@ -224,7 +228,18 @@ async def run_agent_session(inp: StepInput) -> StepResult:
             log.write(f"\nfactory engine: {said}" + ("; the step produced its work another way, so it goes on" if worked else "") + "\n")
         if wcfg.agent_on_denied == "fail" and not worked:
             return StepResult(ok=False, message=said)  # nothing produced: failed with the reason; a retry changes nothing
-    return StepResult(ok=True, message=f"agent finished in {int(time.time() - started) // 60} min")
+    took = f"agent finished in {int(time.time() - started) // 60} min"
+    if not kept:
+        return StepResult(ok=True, message=took)
+    if result.answer is None:
+        said = "the agent ended without returning the step's result (done, or blocked with its question)"
+        with open(inp.paths.log, "a") as log:
+            log.write(f"\nfactory engine: {said}\n")
+        return StepResult(ok=False, message=said, cause=runlog.CONTRACT, feedback=agentresult.ASK_AGAIN)
+    if result.answer.status == "blocked":
+        with open(inp.paths.log, "a") as log:
+            log.write(f"\nfactory engine: the agent is blocked and asks: {result.answer.question}\n")
+    return StepResult(ok=True, message=took, status=result.answer.status, question=result.answer.question)
 
 
 def _keep_reported(fmt: str, out_path: Path, since: int, keep: Callable[[str], None]) -> bool:

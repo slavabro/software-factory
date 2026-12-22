@@ -25,8 +25,8 @@ from .pages import (INBOX, Col, OUTCOME_LABELS, alert, answered_html, confirm_bu
 
 FILTERS = (("project", "Project"), ("step_name", "Decision"))  # the address's keys: an answer keeps them (server.py)
 SEARCH_FROM = 8  # a list this long gets a box to search it
-ANSWERS = ("approved", "revise", "changes", "rejected")
-NEEDS_WORDS = {"revise": "Revise…", "changes": "Ask for changes…"}
+ANSWERS = ("approved", "revise", "changes", "rejected", "answered")
+NEEDS_WORDS = {"revise": "Revise…", "changes": "Ask for changes…", "answered": "Answer…"}
 DISCUSS = "factory engine flow discuss"  # the command a discussion is opened with, on the engine's machine
 CHANGE_WORDS = "You wrote what to change: press Revise or Ask for changes, or clear it to approve"
 NOTE_WORDS = "Your words are in the note for later steps: move them to What to change"
@@ -57,6 +57,8 @@ def _form(item: dict[str, Any], form: str, then: str, keep: str, outcome: str, i
 
 def effect(item: dict[str, Any], outcome: str) -> str:
     """What an answer that needs words does, in one plain line above its box."""
+    if outcome == "answered":
+        return f'The agent of “{item["step_name"]}” goes on with your answer, in the same session.'
     if outcome == "revise":
         on = f'The run goes on from “{item["goes_on"]}” and asks you again.' if item.get("goes_on") else "Then you are asked again."
         return f'The agent of “{item["author"]}” changes only this. {on}'

@@ -184,6 +184,56 @@ class SessionTest(unittest.TestCase):
                     self.assertEqual(agentresult.read(name, raw).session, "")
 
 
+class StepResultTest(unittest.TestCase):
+    """The step's typed result, `done` or `blocked` with a question, as each client returns it; none is the contract's
+    failure, which the reader says by giving none, never by guessing from the words."""
+
+    DONE, BLOCKED = {"status": "done"}, {"status": "blocked", "question": "Which of the two tables is the source?"}
+
+    def test_claude_returns_it_as_structured_output_and_the_message_stays_its_words(self):
+        for fmt, final in (("claude-stream", lambda d: json.dumps({"type": "result", "result": json.dumps(d),
+                                                                     "structured_output": d})),
+                           ("claude-json", lambda d: json.dumps({"result": json.dumps(d), "structured_output": d}))):
+            with self.subTest(fmt):
+                said = event("assistant", {"type": "text", "text": "Wrote the plan."})
+                got = agentresult.read(fmt, said + "\n" + final(self.DONE) + "\n")
+                self.assertEqual(got.answer, agentresult.Answer("done"))
+                if fmt == "claude-stream":
+                    self.assertEqual(got.message, "Wrote the plan.")
+                asked = agentresult.read(fmt, final(self.BLOCKED) + "\n").answer
+                self.assertEqual(asked, agentresult.Answer("blocked", self.BLOCKED["question"]))
+
+    def test_a_text_client_says_it_on_its_last_line(self):
+        got = agentresult.read("text", "built it\n" + json.dumps(self.BLOCKED) + "\n")
+        self.assertEqual((got.answer, got.message), (agentresult.Answer("blocked", self.BLOCKED["question"]), "built it"))
+        self.assertIsNone(agentresult.read("text", json.dumps(self.DONE) + "\nthen more words\n").answer)
+
+    def test_codex_says_it_in_its_last_message(self):
+        raw = "\n".join(json.dumps(e) for e in (
+            {"type": "thread.started", "thread_id": "t-1"},
+            {"type": "item.completed", "item": {"type": "agent_message", "text": json.dumps(self.DONE)}}))
+        self.assertEqual(agentresult.read("codex-json", raw).answer, agentresult.Answer("done"))
+
+    def test_none_given_or_one_that_is_not_the_contract_is_none(self):
+        bad = [None, {}, {"status": "maybe"}, {"status": "blocked"}, {"status": "blocked", "question": "  "},
+               ["done"], "done"]
+        for given in bad:
+            with self.subTest(given=given):
+                self.assertIsNone(agentresult.answer_of(given))
+                final = json.dumps({"type": "result", "result": "x", **({"structured_output": given} if given else {})})
+                self.assertIsNone(agentresult.read("claude-stream", final + "\n").answer)
+        for name in agentresult.FORMATS:
+            for raw in GARBAGE:
+                with self.subTest(format=name, raw=raw[:20]):
+                    self.assertIsNone(agentresult.read(name, raw).answer)
+
+    def test_the_schema_is_what_the_reader_takes(self):
+        schema = agentresult.SCHEMA
+        self.assertEqual(schema["properties"]["status"]["enum"], list(agentresult.STATUSES))
+        self.assertEqual(schema["required"], ["status"])
+        self.assertTrue(all(p.get("description") for p in schema["properties"].values()))  # the agent reads what each means
+
+
 class SettleTest(unittest.TestCase):
     """runner.settle_agent_output: the digest a stopped or finished step leaves, from the one raw file every step shares."""
 
@@ -271,6 +321,36 @@ class DirArgsTest(unittest.TestCase):
     def test_none_given_adds_nothing_and_a_client_may_have_no_flag(self):
         self.assertNotIn("--add-dir", self.argv(""))
         self.assertEqual(self.argv("[agent]\ndir_args = []\n", dirs=("/x",)), self.argv("[agent]\ndir_args = []\n"))
+
+
+class ResultArgsTest(unittest.TestCase):
+    """A flow step asks its agent for its result by the client's own structured output (`[agent] result_args`)."""
+
+    def test_each_client_is_asked_its_own_way_and_only_when_a_step_wants_it(self):
+        from sfactory import agentclients, runner
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            schema = root / "result-schema.json"
+            (root / ".factory.toml").write_text("")
+            cfg = config.load(root)
+            argv = runner.agent_argv(cfg, "p", result_schema=schema)
+            given = argv[argv.index("--json-schema") + 1]
+            self.assertEqual(json.loads(given), agentresult.SCHEMA)
+            self.assertNotIn("--json-schema", runner.agent_argv(cfg, "p"))  # not a flow step: no result asked
+            cfg.agent_result_args = list(agentclients.CLIENTS["codex"].result_args)
+            argv = runner.agent_argv(cfg, "p", result_schema=schema)
+            self.assertEqual(argv[argv.index("--output-schema") + 1], str(schema))
+            (root / ".factory.toml").write_text('[agent]\ncommand = ["x", "{prompt}"]\n')
+            self.assertEqual(runner.agent_argv(config.load(root), "p", result_schema=schema), ["x", "p"])
+
+    def test_the_schema_file_is_written_in_the_runs_folder(self):
+        from sfactory import runner
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / ".factory.toml").write_text('[agent]\ncommand = ["sh", "{prompt}"]\nresult_args = ["--schema", "{result_schema_file}"]\n')
+            argv, _ = runner.agent_invocation(config.load(root), "p", root, {"PATH": "/bin:/usr/bin"}, result=True)
+            written = Path(argv[argv.index("--schema") + 1])
+            self.assertEqual(json.loads(written.read_text()), agentresult.SCHEMA)
 
 
 class DidWorkTest(unittest.TestCase):

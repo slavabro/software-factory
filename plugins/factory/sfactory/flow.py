@@ -979,19 +979,21 @@ def _begin(project: sdlc.Project, run_id: str, step: str, model: str, own_sessio
 
 
 def end(project: sdlc.Project, run_id: str, step: str, result: str, problem: str = "",
-        attempt: int = 0, checked: bool = False) -> dict[str, Any]:
+        attempt: int = 0, checked: bool = False, cause: str = "") -> dict[str, Any]:
     """An agent step ends. When the agent says ok, its `after` actions run, and a blocking failure makes it failed.
     `problem`: why it failed, when the caller knows (kept as the step's note, where a person reads it). `checked`: the
-    `after` actions already ran (`check`), so they do not run again: the step ends on `result`."""
+    `after` actions already ran (`check`), so they do not run again: the step ends on `result`. `cause`: why it failed
+    when it was not the work (a runlog cause, as `runlog.CONTRACT`: the agent returned no result)."""
     if result not in ("ok", "failed", "interrupted"):
         raise FlowError("an agent step ends ok, failed or interrupted (the machine slept through its time budget)")
     with _one(run_id, step, attempt):
         if row := _ended(_reload(run_id), step, attempt):
             return _recorded(_reload(run_id), row)
-        return _end(project, run_id, step, result, problem, checked)
+        return _end(project, run_id, step, result, problem, checked, cause)
 
 
-def _end(project: sdlc.Project, run_id: str, step: str, result: str, problem: str, checked: bool = False) -> dict[str, Any]:
+def _end(project: sdlc.Project, run_id: str, step: str, result: str, problem: str, checked: bool = False,
+         cause: str = "") -> dict[str, Any]:
     run = _reload(run_id)
     open_step = run.open_step
     if open_step is None or open_step.step != step:
@@ -1003,10 +1005,12 @@ def _end(project: sdlc.Project, run_id: str, step: str, result: str, problem: st
         ok, results = _actions(run, open_step.seq, open_step.attempt, step, "after", entry.get("after", []), given)
         result = "ok" if ok else "failed"
         problem = problem or _why(results)
+    if asked := _asks_note(run_id, step):
+        problem = f"{problem}; {asked}" if problem else asked
     ok, found = _close_outputs(project, run, open_step, entry, result == "ok", problem)
     if result == "ok" and not ok:
         result = "failed"
-    runlog.end(run_id, result)
+    runlog.end(run_id, result, cause=cause if result == "failed" else "")
     return {"step": step, "ok": result == "ok", "result": result, "hooks": results, "outputs": found}
 
 
@@ -1203,11 +1207,16 @@ def takes_note(entry: dict[str, Any]) -> bool:
     return entry.get("binds") != "head"
 
 
+ANSWERED = "answered"  # the one answer an agent step that is blocked takes: the person's words, back to its session
+
+
 def answer_refusal(outcomes: Sequence[str], approve_note: bool, outcome: str, person: bool, note: str) -> str:
     """Why this answer cannot be taken, in words; "" when it can. The one rule: the service asks before it starts the
     flow, `answer` asks again as it records."""
     if outcome not in outcomes:
         return f"an answer is one of {', '.join(outcomes)}"
+    if outcome == ANSWERED and not note.strip():
+        return "the agent asked a question: your answer is its words (--note)"
     if outcome == "revise" and not (person and note.strip()):
         return "revise is a person's, with what to change (--note)"
     if outcome == "approved" and note.strip() and not approve_note:
@@ -1226,7 +1235,9 @@ def answer(project: sdlc.Project, run_id: str, step: str, outcome: str, who: str
     if again and run.steps and (last := run.steps[-1]).ended and (last.step, last.result, last.who) == (step, outcome, who):
         _keep_words(run_id, last, step, note)
         return {"step": step, "ok": True, "result": outcome}
-    entry = _expect(project, run, step, ("human",))
+    entry = _expect(project, run, step, ("human", "agent"))
+    if entry["kind"] == "agent":
+        return _answer_asked(run, step, outcome, who, person, note, again)
     if said := answer_refusal(entry["outcomes"], takes_note(entry), outcome, person, note):
         raise FlowError(said)
     if run.open_step is None:
@@ -1235,6 +1246,39 @@ def answer(project: sdlc.Project, run_id: str, step: str, outcome: str, who: str
     row = runlog.end(run_id, outcome, who=who, person=person, basis=basis)
     _keep_words(run_id, row, step, note)
     return {"step": step, "ok": True, "result": outcome}
+
+
+def _answer_asked(run: runlog.Run, step: str, outcome: str, who: str, person: bool, note: str,
+                  again: bool) -> dict[str, Any]:
+    """The answer to the question an agent step is blocked on: kept for its session, which goes on with it; the step
+    stays open, and its brief goes: it no longer waits. Given again (the engine's retry), the answer already kept
+    stands."""
+    from . import brief
+
+    if said := answer_refusal((ANSWERED,), False, outcome, person, note):
+        raise FlowError(said)
+    brief.path_for(run.id, step).unlink(missing_ok=True)
+    if not agentsession.answer(run.id, step, note.strip()[:NOTE_LIMIT], who):
+        last = (agentsession.asks(run.id, step) or [{}])[-1]
+        if not (again and last.get("answer") == note.strip()[:NOTE_LIMIT]):
+            raise FlowError(f"step `{step}` asks nothing: it is not waiting for an answer")
+    return {"step": step, "ok": True, "result": outcome}
+
+
+def answer_prompt(run_id: str, step: str) -> str:
+    """What an agent step's session is told when it goes on after a person answered its question; "" when its last
+    question has no answer yet, or it asked none."""
+    found = agentsession.asks(run_id, step)
+    if not found or not found[-1]["answer"]:
+        return ""
+    return (f"You stopped to ask: {found[-1]['question']}\n\nThe person answered:\n\n{found[-1]['answer']}\n\n"
+            "Go on with the step from where you stopped.")
+
+
+def _asks_note(run_id: str, step: str) -> str:
+    """What the step asked a person and was told, for its record; the asks go with the step."""
+    return "; ".join(f"asked “{a['question']}”" + (f", answered “{a['answer']}”" if a["answer"] else ", not answered")
+                     for a in agentsession.settle(run_id, step))
 
 
 def _keep_words(run_id: str, row: runlog.StepRow, step: str, note: str) -> None:
@@ -2348,11 +2392,19 @@ def answer_facts(project: sdlc.Project, run: runlog.Run, entry: dict[str, Any]) 
 
 
 def waiting(project: sdlc.Project, run: runlog.Run) -> dict[str, Any] | None:
-    """The person's decision a run is waiting for (its open step is a human step), with what it takes to decide."""
+    """The person's decision a run is waiting for (its open step is a human step, or an agent step blocked on a
+    question), with what it takes to decide."""
     open_step = run.open_step
     if run.ended or open_step is None:
         return None
     entry = next((e for e in plan(project, run.process) if e["id"] == open_step.step), None)
+    if entry is not None and entry["kind"] == "agent" and (question := agentsession.asked(run.id, entry["id"])):
+        return {"run": run.id, "project": run.project, "process": run.process, "asks": "always", "streak": 0,
+                "trust_after": 0, "trust_lost": None, "name": project.processes[run.process].get("name", run.process),
+                "target": run.target, "subject": run.subject, "step": entry["id"], "step_name": entry["name"],
+                "shows": "", "outcomes": [ANSWERED], "exits": {}, "since": open_step.begun, "executor": run.executor,
+                "approve_note": False, "author": "", "goes_on": "", "goes_to": "", "discuss": False,
+                "question": question}
     if entry is None or entry["kind"] != "human":
         return None
     return {"run": run.id, "project": run.project, "process": run.process, "asks": entry.get("asks", "always"),
@@ -2367,18 +2419,23 @@ def waiting(project: sdlc.Project, run: runlog.Run) -> dict[str, Any] | None:
 
 
 def wait_for_person(run_id: str, step: str, project: sdlc.Project | None = None, *, write_views: bool = False,
-                    unwritten: str = "") -> str:
+                    unwritten: str = "", question: str = "") -> str:
     """The one place a run comes to wait for a person, in either executor: its human step opens first (an open human
     step is the record of the wait), then its brief is kept, so the decision is in `factory inbox` and the Desk whether
     or not the conversation or worker that reached it is still there. Asking again changes nothing. `project` None
     (the merged project could not be read): the step still opens, with no brief. Returns a note for the run's message;
     a brief that can't be made never stops the run from waiting. `write_views`: the written views are an agent pass
-    (the engine's, with the spend switch on); a session leaves them to `factory brief`."""
+    (the engine's, with the spend switch on); a session leaves them to `factory brief`. `question`: an agent step is
+    blocked on it; its own open step is the wait, and the question what it asks."""
     from . import brief
 
     with _one(run_id, step):  # an engine retry of flow_wait and a second `next` meet here, and the second opens nothing
         fresh = _reload(run_id)
-        if fresh.open_step is None:
+        if question:
+            if fresh.open_step is None or fresh.open_step.step != step:
+                raise FlowError(f"step `{step}` is not the open step of run `{run_id}`: it cannot ask")
+            agentsession.ask(run_id, step, question)
+        elif fresh.open_step is None:
             runlog.begin(run_id, step)
             fresh = _reload(run_id)
     if project is None:
