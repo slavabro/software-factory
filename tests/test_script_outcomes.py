@@ -1,5 +1,5 @@
 """A script step reports a named outcome and routes it through `exits` (sfactory/flow.py `_after`, `cause`, `_reasons`;
-outputs.py `read_outcome`; runlog.py `Run.caused`): the word is the failed row's cause, the table says where it goes,
+outputs.py `read_outcome`; runlog.py `Run.caused`, `Run.routed`): the word is the row's cause, the table says where it goes,
 bounded by the catalog's `max_retries`; any other failure takes `on_fail` as before. Through the real layers: a temp
 run log, a real git repo, the real flow runner; no model is called.
 Run: python3 -m unittest discover -s tests"""
@@ -18,7 +18,7 @@ import isolation  # noqa: F401,E402 — the user's state is never touched (tests
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "plugins" / "factory"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from sfactory import config, flow, outputs, runlog, sdlc  # noqa: E402
+from sfactory import config, engine, flow, outputs, runlog, sdlc  # noqa: E402
 from test_flow import SHOP, Base, git, make_project  # noqa: E402
 
 # The gate's command reads "<word> <exit code>" from $GATE_CTL: it writes the word ("-" for none) to its result file
@@ -220,18 +220,20 @@ class Routing(Outcomes):
         self.assertEqual((run.result, run.caused("check", "conflict")), ("failed", limit + 1))
         self.assertIn("step `check` failed", runlog.why(run))
 
-    def test_a_passing_steps_routed_word_takes_its_exit(self):
+    def test_a_passing_steps_routed_word_goes_to_its_exit(self):
         run_id = self.start()
         self.to_check(run_id)
         self.gate("conflict", 0)
         self.assertTrue(self.step(run_id, "check")["ok"])
-        row = runlog.get(run_id).steps[-1]
-        self.assertEqual((row.result, row.cause), ("ok", "conflict"))
+        run = runlog.get(run_id)
+        self.assertEqual((run.steps[-1].result, run.steps[-1].cause), ("ok", "conflict"))
+        self.assertEqual((run.routed("check", "conflict"), run.caused("check", "conflict")), (1, 0))
         self.assertEqual(self.next(run_id), "sync")
         self.assertEqual(runlog.get(run_id).failures("check"), 0)
+        self.assertFalse(flow.sent_back(self.p, run, self.entry(run_id, "sync")))  # nothing failed
 
     def test_a_passing_steps_undeclared_or_unrouted_word_is_ignored(self):
-        for process, word in (("route", "flaky"), ("no-exit", "conflict")):
+        for process, word in (("route", "flaky"), ("no-exit", "conflict"), ("to-end", "other")):
             with self.subTest(process):
                 run_id = self.start(process)
                 self.step(run_id, "work")
@@ -242,12 +244,25 @@ class Routing(Outcomes):
                 self.assertEqual(runlog.get(run_id).steps[-1].cause, "")
                 self.assertEqual(self.next(run_id), "land")
 
-    def test_a_passing_word_routed_to_end_ends_the_run_ok(self):
+    def test_a_passing_steps_word_routed_to_end_ends_the_run_ok(self):
         run_id = self.start("to-end")
         self.step(run_id, "work")
         self.gate("conflict", 0)
         self.step(run_id, "check")
         self.assertEqual(self.next(run_id), "done:ok")
+
+    def test_a_passing_steps_word_is_bounded_too(self):
+        run_id = self.start()
+        self.to_check(run_id)
+        self.gate("conflict", 0)
+        limit = self.p.catalog.max_retries
+        for _ in range(limit):
+            self.step(run_id, "check")
+            self.step(run_id, "sync")
+            self.step(run_id, "recheck")
+        self.step(run_id, "check")
+        self.assertEqual(self.next(run_id), "done:failed")
+        self.assertEqual(runlog.get(run_id).routed("check", "conflict"), limit + 1)
 
     def test_a_passing_word_that_leads_back_is_taken_a_bounded_number_of_times(self):
         run_id = self.start("back")
@@ -304,6 +319,22 @@ class Routing(Outcomes):
         self.assertEqual(flow.cause(entry, failed, "other"), runlog.TRANSIENT)
         self.assertEqual(flow.cause({**entry, "exits": {}}, [{"code": 1, "blocking": True}], "conflict"), "")
         self.assertEqual(flow.cause({**entry, "outcomes": []}, [{"code": 1, "blocking": True}], "conflict"), "")
+
+
+class EngineVerbs(unittest.TestCase):
+    """`factory engine <verb>` inside a run is the run's own build's, whatever is current by now."""
+
+    def test_a_verb_goes_to_the_runs_interpreter_when_it_has_one_else_to_the_current_builds(self):
+        done = mock.Mock(returncode=0)
+        with mock.patch.object(engine, "engine_cli", return_value=done) as cli, \
+                mock.patch.object(engine, "current_build", return_value="b2"), \
+                mock.patch.dict(os.environ, {"FACTORY_ENGINE_PYTHON": "/builds/b1/python"}):
+            self.assertEqual(engine.main(["support", "step", "open"]), 0)
+            del os.environ["FACTORY_ENGINE_PYTHON"]
+            self.assertEqual(engine.main(["support", "step", "open"]), 0)
+        self.assertEqual([c.args for c in cli.call_args_list], [
+            (Path("/builds/b1/python"), "support", "step", "open"),
+            (engine.BUILDS / "b2/.venv/bin/python", "support", "step", "open")])
 
 
 class SideFirst(Outcomes):

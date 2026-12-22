@@ -1,20 +1,56 @@
-"""`python -m engine.desk.preview --port N`: `/design` and the sample pages (`/sample/<page>`, desk/samples.py), on
+"""`python -m engine.desk.preview --port N`: `/design`, `/inbox` and the sample pages (`/sample/<page>`, desk/samples.py), on
 loopback, with no engine, settings or token, for `[look] serve`. It shows sample data only and takes no changes."""
 
 from __future__ import annotations
 
 import argparse
+from typing import Any
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qsl, urlsplit
 
+from factory_runtime.support.core import model
+
 from engine import ops
 from engine.factory import report_page
-from engine.desk import assets, design_page, pages, samples
+from engine.desk import assets, design_page, inbox_pages, pages, samples
 from engine.desk.pages import mark
+from engine.settings import EngineSettings
+from engine.support import catalog, service
 
 SAMPLES = ops.FrameState(("acme/shop", "acme/site"), (("acme/shop", 1),))  # so the frame is seen whole
 STATUS = "".join(f'<a href="/design">{mark(k, w)}</a>' for k, w in (
     ("waiting", "1 waits for you"), ("paused", "Runs off"), ("degraded", "Degraded")))  # the fullest top bar
+
+AT = "2026-11-18T13:31:00+00:00"
+DECISION = {"run": "feature-delivery-1", "project": "acme/shop", "process": "feature-delivery", "name": "Feature delivery",
+            "target": "task", "subject": "12", "step": "approve", "step_name": "Approve the design",
+            "outcomes": ["approved", "rejected"], "since": AT, "executor": "engine"}
+
+
+def _line(id: int, kind: str, event: str, data: dict[str, str], tried: tuple[str, ...], **kw: Any) -> service.Line:
+    """A sample case in the words the real code gives it: the catalog's sentence for its event, and how far support got
+    by the operations `tried` in this round."""
+    case = model.Case(id, "acme/shop", f"k{id}", kind, catalog.READS[kind]["says"](event, data), AT, AT, data=data, **kw)
+    attempts = [model.Attempt(id, 0, model.L1, op, f"support-{id}", AT, model.DONE) for op in tried]
+    return service.Line(case, model.handled(case, attempts), "ask" if case.waiting_on == model.PERSON else "", False,
+                        True, "")
+
+
+SUPPORT = (service.Board("acme/shop", True, (), (
+    _line(1, "run", "run.failed", {"run": "qa-9", "flow": "qa", "subject": "9", "cause": "engine"}, ("resume-run",),
+          state=model.HANDLING, run="support-3", count=2),
+    _line(2, "ci", "ci.failed", {"workflow": "lint", "branch": "main", "url": "https://example.com/acme/shop/actions/5"},
+          ("rerun-ci",), state=model.WAITING, waiting_on=model.VERIFY, since=AT, until="2026-11-18T14:01:00+00:00"),
+    _line(3, "pr", "pr.conflicted", {"pr": "41", "branch": "factory/flow-feature-delivery/feature-delivery-20261118-0900",
+                                     "url": "https://example.com/acme/shop/pull/41"}, (),
+          state=model.WAITING, waiting_on=model.PERSON, run="support-4", since=AT)),
+    tuple((o, o.default) for o in catalog.OPERATIONS)),)
+
+
+def _inbox() -> str:
+    """The Inbox with one decision and the open support cases in each state, the operations under them."""
+    settings = pages.framed(EngineSettings(time_zone="UTC"), SAMPLES)
+    return inbox_pages.inbox_page(settings, [DECISION], [], "preview", support=SUPPORT)
 
 
 def policy(target: str) -> str:
@@ -35,6 +71,8 @@ def answer(target: str) -> tuple[str, str] | None:
         return page(), "text/html"
     if url.path == "/kept":  # the page a sample frames (the decide page's report): the sample report, whatever it names
         return samples.report(), "text/html"
+    if url.path == "/inbox":
+        return _inbox(), "text/html"
     if url.path not in ("/", "/design"):
         return None
     args = dict(parse_qsl(url.query))

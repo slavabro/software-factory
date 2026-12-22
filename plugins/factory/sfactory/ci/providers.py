@@ -35,6 +35,10 @@ class Provider(ABC):
     def jobs(self, pipeline: Pipeline) -> tuple[Job, ...]:
         """A pipeline's jobs (its latest attempt)."""
 
+    @abstractmethod
+    def failed_log(self, pipeline_id: str, lines: int) -> str:
+        """The last `lines` lines of what the pipeline's failed jobs printed; "" when the system keeps none."""
+
     def suite_files(self) -> dict[str, str]:
         """The workflow files that run `[ci.suites]` in shards, by path; none for a system that has not got them."""
         return {}

@@ -1,0 +1,7 @@
+kind = "script"
+name = "Open the case"
+does = "Claims the run's support case and writes what is known about it; says when a person is next, or there is nothing to do."
+run = ["factory engine support step open"]
+runs_in = ["engine"]
+checkout = false
+outcomes = ["nothing", "ask"]

@@ -170,7 +170,7 @@ starts with the event's data; a chain of flows starting each other stops at the 
 and their data: [factory-sdlc.md](../factory-sdlc.md).
 
 **Production events** come from delivery control (below and [deployments.md](deployments.md) §4): each minute it
-reads the products some flow listens to production for and sends `production.down`, `production.degraded`,
+reads the products whose flows listen to production, or whose support is on, and sends `production.down`, `production.degraded`,
 `rollout.failed` and `release.paused` once per change, with what it saw and what it hasn't sent yet kept in
 `<state>/production-events.v<N>/`, named by `sfactory/stores.py` (at least once, deduplicated by each event's id: `emit` starts a listening flow once
 per id), so neither the next turn nor a restart sends one twice (`engine/watch.py`). Delivery control runs while a project's
@@ -306,7 +306,7 @@ breaks a run in flight and needs no patching. A run that waits for a person has 
 - **No state from an old schema stays.** A store whose format changes takes a new version, in its file's name
   (`<name>.v<N>`), never a migration, so a build still finishing its runs keeps its own file. `sfactory/stores.py`
   owns every versioned store's name and version (`runs`, the run log; `api`, the API's tokens; `production-events`,
-  what delivery control saw), and code takes the path from it (a test refuses a `.v<N>` name built anywhere else).
+  what delivery control saw; `support`, the case log), and code takes the path from it (a test refuses a `.v<N>` name built anywhere else).
   After retire, upgrade deletes, by the current build's own frozen `stores.py`, each store's files in the state
   folder older than its version there (a database with its `-wal`, `-shm` and `-journal`, and the unversioned name a
   store had before its name carried a version), except what another installed build uses (read from its own

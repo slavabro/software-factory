@@ -22,8 +22,8 @@ agent.py), under `flow-<process>` in the state's worktrees and logs.
                  the safety rule lets it
     flow_wait    a human step opens: the run waits for an answer from the inbox, and the workflow ends
     flow_answer  the answer, when a new workflow continues the run
-    flow_close   the run has ended: a run of failures pauses the flow's schedules; its agent session records go,
-                 unless it failed (a failed run can be resumed)
+    flow_close   the run has ended: a run of failures pauses the flow's schedules, and its end is told as events; its
+                 agent session records go, unless it failed (a failed run can be resumed)
     flow_resume  a run the engine failed between steps opens again and goes on
     flow_fail    the workflow failed outside a step (an unreadable configuration, a lost repo): the run's record ends failed, with why
     flow_wake    a schedule's tick of a coalesced flow: its one run is asked to look
@@ -98,6 +98,15 @@ def merged(ref: FlowRef, run_id: str = "") -> Iterator[Any]:
         yield project
 
 
+def start_ref_of(project: Any, process: str, data: dict[str, str]) -> str | None:
+    """What a run's worktree starts at: the branch its flow's `starts_at` data names, as origin has it; "" for the
+    default branch; None when the flow names one and the run was given none."""
+    named = project.processes[process].get("starts_at")
+    if not named:
+        return ""
+    return f"origin/{data[named]}" if data.get(named) else None
+
+
 def report_current(ref: FlowRef, run_id: str) -> None:
     """Keep the work's report current after a change to its run (reports/fill.py): the engine writes the engine's blocks, so the
     Desk, the terminal and a link all read the same facts. Never fails a step: a report is read, a run does not depend on it."""
@@ -113,6 +122,26 @@ def report_current(ref: FlowRef, run_id: str) -> None:
 
 def _flow_error(e: Exception) -> ApplicationError:
     return ApplicationError(str(e), type="FlowRefused", non_retryable=True)
+
+
+def _cause(run: Any) -> str:
+    """Why a run that did not end well ended so: `engine`, `interrupted`, `budget`, its last step's own cause, or
+    `work`."""
+    last = run.steps[-1] if run.steps else None
+    if run.result == "budget":
+        return "budget"
+    if run.says.startswith("the engine failed"):
+        return "engine"
+    return "interrupted" if run.result == "interrupted" else last.cause if last and last.cause else "work"
+
+
+def _cause_of_all(run: Any, failures: int) -> str:
+    """Of the flow's last failed runs, `transient` when the world failed every one, else `work`."""
+    from engine.support import catalog
+
+    ended = sorted((r for r in runlog.runs(run.project, run.process) if r.result == "failed" and r.executor == "engine"
+                    and r.ended), key=lambda r: str(r.ended))
+    return "transient" if all(_cause(r) in catalog.WORLD_RUN for r in ended[-failures:]) else "work"
 
 
 def started_by(run: Any) -> str:
@@ -158,6 +187,9 @@ class FlowActivities:
                 if said := factory_starts.check(project, ref.process, "engine", inp.target, inp.subject, kinds):
                     return FlowStart(ok=False, reason=said)
                 light = not factory_flow.needs_checkout(project, ref.process)
+                if start_ref_of(project, ref.process, inp.data) is None:
+                    named = project.processes[ref.process]["starts_at"]
+                    return FlowStart(ok=False, reason=f"{ref.process} starts at the branch in `{named}`, and it was given none")
                 spends = factory_flow.has_agents(project, ref.process)
                 if spends and inp.trigger in ("schedule", "event") and not settings_mod.load().unattended:
                     # no one is there to turn it on: a run a trigger asks for doesn't start, and says so (D-22). A run a
@@ -210,13 +242,12 @@ class FlowActivities:
                 process = project.processes[inp.ref.process]
                 light = not factory_flow.needs_checkout(project, inp.ref.process)
                 paths = None if light else flow_paths(self.settings, inp.ref, run.id)
-                checkout = False
+                checkout, start_ref = False, ""
                 if nxt["state"] == "step" and paths and factory_flow.step_needs_checkout(project, nxt["step"]):
-                    needs = {e["id"] for e in factory_flow.plan(project, run.process)
-                             if factory_flow.step_needs_checkout(project, e)}
                     # `.git` is there before the repo's setup has run: only a step that began on it proves it finished
-                    used = any(s.step in needs and s.result != "skipped" for s in run.steps)
+                    used = factory_flow.used_checkout(project, run)
                     checkout = not (used and (Path(paths.worktree) / ".git").exists())
+                    start_ref = start_ref_of(project, run.process, run.data) or ""
             if nxt["state"] == "done":
                 return FlowNext(state="done", result=str(nxt.get("result") or ""), paths=paths)
             entry = nxt["step"]
@@ -235,8 +266,9 @@ class FlowActivities:
                 resume_from = entry.get("resume", "")  # a revision continues the session of the step it revises
             return FlowNext(state="step", step=entry["id"], kind=entry["kind"], how=nxt["how"], prompt=prompt,
                             attempt=int(nxt["attempt"]), resume_from=resume_from,
-                            model=model, edits_rules=bool(entry.get("edits_rules")), budget_minutes=minutes, paths=paths,
-                            checkout=checkout)
+                            model=model, edits_rules=bool(entry.get("edits_rules")),
+                            read_only=bool(entry.get("read_only")), budget_minutes=minutes, paths=paths,
+                            checkout=checkout, start_ref=start_ref)
 
         return await asyncio.to_thread(go)
 
@@ -332,7 +364,7 @@ class FlowActivities:
     @activity.defn(name="flow_close")
     async def flow_close(self, inp: FlowStepInput) -> FlowStepResult:
         """A run has ended: after PAUSE_AFTER_FAILURES failed engine runs of the process in a row, pause its
-        schedules with a note (a person looks, then resumes them)."""
+        schedules with a note (a person looks, then resumes them). Then its end is told, as events."""
         try:
             closed = await self._close(inp)
             await self._freed(inp.ref, inp.run_id, "run.ended")
@@ -352,6 +384,7 @@ class FlowActivities:
             folder.rmdir()  # a light run's own folder, left empty: its steps wrote nothing there
         failures = await asyncio.to_thread(runlog.failed_in_a_row, run.project, run.process)
         if failures < PAUSE_AFTER_FAILURES:
+            await self.ended(inp)
             return FlowStepResult(ok=True, message=f"{failures} failed in a row")
         with merged(inp.ref, inp.run_id) as project:
             indexes = [i for pid, i, _ in factory_flow.scheduled(project.processes) if pid == inp.ref.process]
@@ -364,7 +397,38 @@ class FlowActivities:
             except RPCError as e:
                 if e.status != RPCStatusCode.NOT_FOUND:
                     raise
+        await self.ended(inp)
+        if paused:
+            await self._tell(inp, run, EmitInput(
+                event="schedule.paused", repo=inp.ref.repo, id=f"paused:{run.id}:{run.ended}", at=run.ended or "",
+                depth=run.depth + 1, data={"run": run.id, "flow": run.process, "subject": run.subject,
+                                           "cause": await asyncio.to_thread(_cause_of_all, run, failures)}))
         return FlowStepResult(ok=True, message=f"{failures} failed in a row: paused {paused} schedule(s)")
+
+    async def ended(self, inp: FlowStepInput) -> None:
+        """A run's end as events: run.succeeded, or run.failed with whether the world failed it."""
+        run = runlog.get(inp.run_id)
+        if run is None or run.result not in ("ok", "failed", "interrupted", "budget"):
+            return
+        data = {"run": run.id, "flow": run.process, "subject": run.subject}
+        if run.result != "ok":
+            data |= {"cause": "refused" if inp.permanent else _cause(run),
+                     "step": run.steps[-1].step if run.steps else ""}
+        await self._tell(inp, run, EmitInput(
+            event="run.succeeded" if run.result == "ok" else "run.failed", repo=inp.ref.repo, data=data,
+            depth=run.depth + 1, id=f"run:{run.id}:{run.ended}", at=run.ended or ""))
+
+    async def _tell(self, inp: FlowStepInput, run: Any, event: EmitInput) -> None:
+        try:
+            await emit(self.client, self.settings, event)
+        except config.ConfigError as e:  # the repo is ahead of this build: support has the signal, no flow can be read
+            activity.logger.warning("run %s: no flow was told of %s: %s", run.id, event.event, e)
+        except Exception as e:  # noqa: BLE001 — sent again with the activity; news never fails the run it is about
+            from engine.workflows.flow import SHORT  # it imports nothing of this module; imported late as FlowWorkflow is
+
+            if activity.info().attempt < SHORT.maximum_attempts:
+                raise
+            activity.logger.warning("run %s: %s was not sent: %s", run.id, event.event, str(e)[:200])
 
     @activity.defn(name="flow_wake")
     async def flow_wake(self, inp: FlowInput) -> None:
@@ -414,6 +478,7 @@ class FlowActivities:
             factory_flow.unpin_run(Path(inp.ref.repo), inp.run_id)
 
         await asyncio.to_thread(go)
+        await self.ended(inp)
         await self._freed(inp.ref, inp.run_id, "run.ended")
         return FlowStepResult(ok=True, message=inp.problem[:200])
 
@@ -538,13 +603,16 @@ class FlowActivities:
 
     @activity.defn(name="poll_events")
     async def poll_events(self) -> EmitResult:
-        """GitHub's events for every repo whose flows listen to any (sfactory/events.py): each new one fires once."""
-        def read_all() -> list[tuple[str, factory_events.Event]]:
+        """GitHub's events for every repo whose flows, or whose support, want any (sfactory/events.py): each new one
+        fires once. What was seen is kept only once all of it is sent."""
+        from engine.support import catalog
+
+        def read_all() -> list[tuple[str, list[factory_events.Event], Path, list[str]]]:
             found = []
             for root, name in repo_refs(self.settings):
                 ref = FlowRef(repo=str(root), project_id=name, process="")
                 with merged(ref) as project:
-                    wanted = factory_flow.events_listened(project.processes) & set(factory_events.GITHUB_EVENTS)
+                    wanted = catalog.wanted(project.processes, project.cfg.support) & set(factory_events.GITHUB_EVENTS)
                 if not wanted:
                     continue
                 branch = config.default_branch(root)
@@ -554,16 +622,25 @@ class FlowActivities:
                 except factory_events.EventReadError as e:
                     activity.logger.warning(f"{name}: {e}")
                     continue
-                fresh, seen = factory_events.new(events, factory_events.load_seen(seen_path))
-                factory_events.save_seen(seen_path, seen)
-                found += [(str(root), ev) for ev in fresh]
+                fresh, seen = factory_events.new(events, factory_events.load_seen(seen_path), wanted)
+                found.append((str(root), fresh, seen_path, seen))
             return found
 
-        fired = await asyncio.to_thread(read_all)
+        repos = await asyncio.to_thread(read_all)
         started: list[str] = []
-        for repo, ev in fired:
-            result = await emit(self.client, self.settings, EmitInput(event=ev.name, repo=repo, data=ev.data))
-            started += result.started
+        failed: list[str] = []
+        for repo, fresh, seen_path, seen in repos:
+            try:
+                for ev in fresh:  # its id: sent again, it starts and records nothing
+                    result = await emit(self.client, self.settings, EmitInput(event=ev.name, repo=repo, data=ev.data,
+                                                                               id=ev.id, at=ev.at))
+                    started += result.started
+            except Exception as e:  # noqa: BLE001 — one repo's failure holds back no other
+                failed.append(f"{repo}: {str(e)[:200]}")
+                continue
+            factory_events.save_seen(seen_path, seen)  # only once all of it is sent: a failed send is read again
+        if failed:
+            raise ApplicationError("events not sent, read again next time: " + "; ".join(failed), non_retryable=True)
         return EmitResult(started=started)
 
 
@@ -646,7 +723,14 @@ async def started(client: Client, workflow_id: str) -> str:
 
 async def emit(client: Client, settings: EngineSettings, inp: EmitInput) -> EmitResult:
     """Start every flow that listens for `inp.event` (in `inp.repo`, or in every repo), unless the chain is too deep.
+    Support is told first: an event that is a signal goes into its project's case log.
     A coalesced flow is not bound by the chain (start_flow), and does not start at all while it is off."""
+    from engine.support import service
+
+    await service.signal(client, settings, inp)  # the case log takes it whether or not a flow listens, at any depth
+    if not inp.listeners:
+        return EmitResult()
+
     def listening() -> tuple[list[tuple[FlowRef, str, str, bool]], int]:
         found, depth_limit = [], 3
         for root, name in repo_refs(settings, inp.repo):

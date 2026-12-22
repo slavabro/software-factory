@@ -51,8 +51,10 @@ STORES = (
     # a change to runlog.SCHEMA is a new version
     Store("runs", 5, ".db", "sfactory/runlog.py", "FACTORY_RUNS_DB", "outputs", "SELECT id FROM runs"),
     Store("api", 1, ".db", "engine/tokens.py"),
-    Store("production-events", 1, "", "engine/watch.py"),  # what was seen, by project: one JSON file each
+    # what was seen, by project: one JSON file each; 2: the newest succeeded rollout too
+    Store("production-events", 2, "", "engine/watch.py"),
     Store("agent-proof", 1, ".json", "sfactory/agentprobe.py"),  # what the agent probe last proved, by project
+    Store("support", 1, ".db", "runtime/factory_runtime/support/bindings/sqlite/store.py", "FACTORY_SUPPORT_DB"),
 )
 BY_NAME = {s.name: s for s in STORES}
 

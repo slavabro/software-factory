@@ -161,6 +161,16 @@ class GitHubActions(Provider):
                     _finished.popitem(last=False)
         return jobs
 
+    def failed_log(self, pipeline_id: str, lines: int) -> str:
+        try:
+            done = self._run(["gh", "run", "view", pipeline_id, "--log-failed"], cwd=self.root,
+                             capture_output=True, text=True, timeout=120)
+        except (OSError, subprocess.TimeoutExpired) as e:
+            raise ProviderError(f"gh run view failed: {e}") from None
+        if done.returncode:
+            raise ProviderError(f"gh run view failed: {(done.stderr or done.stdout).strip()[-200:]}")
+        return "\n".join(done.stdout.splitlines()[-lines:])
+
     def _job(self, j: dict[str, Any]) -> Job:
         state = state_of(j.get("status"), j.get("conclusion"))
         refused = ""
