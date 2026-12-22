@@ -21,6 +21,18 @@ class Layering(unittest.TestCase):
         found = [str(p.relative_to(PLUGIN)) for p in PLUGIN.rglob("*.py") if IMPORT.search(p.read_text())]
         self.assertEqual(found, [], "plugins/factory is standard library only: the runtime's OS facts are host.py's")
 
+    def test_supports_rules_name_nothing_of_who_runs_them(self):
+        """The module every system composes for itself (docs/designs/modules.md): no engine, store, host or forge in its
+        rules and ports, and SQL in its sqlite binding alone."""
+        module = PLUGIN.parents[1] / "runtime" / "factory_runtime" / "support"
+        rules = [*(module / "core").glob("*.py"), module / "ports.py", module / "events.py"]
+        self.assertGreater(len(rules), 2)
+        names = re.compile(r"temporalio|sqlite|subprocess|sfactory|github|\.factory\.toml", re.I)
+        self.assertEqual([p.name for p in rules if names.search(p.read_text())], [])
+        sql = re.compile(r"\bsqlite3\b|\b(?:SELECT|INSERT INTO|UPDATE \w+ SET|DELETE FROM)\b")
+        self.assertEqual([str(p.relative_to(module)) for p in module.rglob("*.py") if sql.search(p.read_text())],
+                         ["bindings/sqlite/store.py"])
+
     def test_the_look_core_reaches_a_browser_only_through_its_port(self):
         """settings, spec, port and run import nothing from look/providers/ (run's default `chrome.open` excepted):
         `run` takes every look through a `Driver`."""

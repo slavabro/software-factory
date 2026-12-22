@@ -1,0 +1,6 @@
+kind = "script"
+name = "Do the operation"
+does = "Does the operation the case is set to, once, and leaves the case waiting to see whether it holds."
+run = ["factory engine support step mend"]
+runs_in = ["engine"]
+checkout = false

@@ -412,6 +412,23 @@ class GitHubTest(unittest.TestCase):
         p.set_order(None)  # absent already: nothing to clear, no error
         self.assertEqual([c[0] for c in fake.changes()], ["PATCH", "POST", "DELETE"])
 
+    def test_the_failed_jobs_log_is_its_last_lines_and_an_unreadable_one_says_why(self):
+        asked = []
+
+        def run(answer):
+            def go(cmd, **kw):
+                asked.append(cmd)
+                if isinstance(answer, Exception):
+                    raise answer
+                return subprocess.CompletedProcess(cmd, *answer)
+            return github.GitHubActions(Path("."), settings(), run=go)
+        self.assertEqual(run((0, "one\ntwo\nthree\n", "")).failed_log("7", 2), "two\nthree")
+        self.assertEqual(asked, [["gh", "run", "view", "7", "--log-failed"]])
+        self.assertEqual(run((0, "", "")).failed_log("7", 2), "")
+        for answer in ((1, "", "log not found"), subprocess.TimeoutExpired("gh", 120), FileNotFoundError("no gh")):
+            with self.subTest(str(answer)), self.assertRaisesRegex(providers.ProviderError, "gh run view failed: "):
+                run(answer).failed_log("7", 2)
+
     def test_a_rerun_cancels_a_run_still_waiting_first(self):
         states = iter(["queued", "in_progress", "completed"])
         routes = gh_routes({("GET", "repos/{owner}/{repo}/actions/runs/6"): lambda _: {"status": next(states)}})
@@ -497,6 +514,9 @@ class FakeProvider(Provider):
 
     def rerun(self, p):
         self.reran.append(p.id)
+
+    def failed_log(self, pipeline_id, lines):
+        return ""
 
     def plumbing(self):
         return ("Pick runner",)

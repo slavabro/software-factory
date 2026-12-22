@@ -4,7 +4,7 @@ flow_next activity), so what runs next (retries, a person's answer, the end) has
 
     flow_start (budgets, one run per subject, the slot limit, a run in the run log) → loop:
         before the first step that needs the code: prepare_worktree (a run that never reaches one has no worktree; one
-                     that can't be made ends the run failed)
+                     that can't be made ends the run failed, and a resume makes it again)
         agent step:  flow_hold (the spend switch: while it is off the run waits here, held in the run log, until the
                      `spend_on` signal or a recheck finds it on) → flow_begin (cost cap, `before` actions) →
                      run_agent_session (its prompt and model; a revision resumes the session of the step it revises)
@@ -109,14 +109,14 @@ class FlowWorkflow:
         """Something a coalesced flow reads has changed: run once more after this pass."""
         self.again = True
 
-    async def _unprepared(self, ref: FlowRef, paths: RunPaths, step_in: FlowStepInput, why: str) -> FlowResult:
+    async def _unprepared(self, ref: FlowRef, paths: RunPaths, step_in: FlowStepInput, why: str,
+                          permanent: bool) -> FlowResult:
         """The worktree could not be made: the run ends failed (an open one would hold its task and a slot), its
         worktree goes (unpushed work is kept), and the failure counts towards pausing the flow's schedules."""
-        await self._state("flow_fail", step_in.model_copy(update={"problem": why}), FlowStepResult)
+        failed = await self._fail(step_in, why, permanent)
         await self._state("remove_worktree", StepInput(repo=ref.repo, paths=paths), StepResult, timedelta(minutes=5))
         await self._state("flow_close", step_in, FlowStepResult)
-        self.state = "failed"
-        return FlowResult(state="failed", run_id=self.run_id, summary=why)
+        return failed
 
     @workflow.run
     async def run(self, inp: FlowInput) -> FlowResult:
@@ -157,10 +157,15 @@ class FlowWorkflow:
                 raise  # the workflow was cancelled: that is its own end
             # An activity failed outside a step's own result (a configuration the build cannot read, a repo that is gone): the
             # run must not stay open, saying Running for ever and refusing the next run on the work. It ends failed, with why.
-            problem = str(e.cause or e)[:500]
-            await self._state("flow_fail", step_in.model_copy(update={"problem": problem}), FlowStepResult)
-            self.state = "failed"
-            return FlowResult(state="failed", run_id=self.run_id, summary=problem)
+            permanent = isinstance(e.cause, ApplicationError) and e.cause.non_retryable
+            return await self._fail(step_in, str(e.cause or e)[:500], permanent)
+
+    async def _fail(self, step_in: FlowStepInput, problem: str, permanent: bool) -> FlowResult:
+        """End the run failed outside any step, with why; `permanent`: trying again cannot help."""
+        await self._state("flow_fail", step_in.model_copy(update={"problem": problem, "permanent": permanent}),
+                          FlowStepResult)
+        self.state = "failed"
+        return FlowResult(state="failed", run_id=self.run_id, summary=problem)
 
     async def _drive(self, inp: FlowInput, step_in: FlowStepInput) -> FlowResult:
         ref = inp.ref
@@ -200,18 +205,21 @@ class FlowWorkflow:
                 self.state = "preparing"
                 try:
                     prepared = await workflow.execute_activity(
-                        "prepare_worktree", StepInput(repo=ref.repo, paths=paths, process=ref.process),
+                        "prepare_worktree",
+                        StepInput(repo=ref.repo, paths=paths, process=ref.process, start_ref=nxt.start_ref),
                         result_type=StepResult, start_to_close_timeout=timedelta(minutes=35),
                         heartbeat_timeout=HEARTBEAT_TIMEOUT, retry_policy=SHORT,
                         cancellation_type=workflow.ActivityCancellationType.WAIT_CANCELLATION_COMPLETED,
                         summary="fresh worktree and the repo's setup")
                     unready = "" if prepared.ok else prepared.message or "the worktree could not be prepared"
+                    permanent = prepared.permanent
                 except ActivityError as e:  # the setup failed on every try
                     if isinstance(e.cause, CancelledError):
                         raise
                     unready = str(e.cause or e)[:500]
+                    permanent = isinstance(e.cause, ApplicationError) and e.cause.non_retryable
                 if unready:
-                    return await self._unprepared(ref, paths, step_in, unready)
+                    return await self._unprepared(ref, paths, step_in, unready, permanent)
             self.state = f"{nxt.step} ({nxt.how})"
             if nxt.how == "ask":
                 await self._state("flow_wait", this, FlowStepResult, WAIT)
@@ -253,8 +261,9 @@ class FlowWorkflow:
                         session = await workflow.execute_activity(
                             "run_agent_session",
                             StepInput(repo=ref.repo, paths=paths, prompt=prompt, model=nxt.model,
-                                      edits_rules=nxt.edits_rules, run_id=self.run_id, step=nxt.step,
-                                      resume_from="" if resume else nxt.resume_from, fallback_prompt=fallback,
+                                      edits_rules=nxt.edits_rules, read_only=nxt.read_only, run_id=self.run_id,
+                                      step=nxt.step, resume_from="" if resume else nxt.resume_from,
+                                      fallback_prompt=fallback,
                                       budget_minutes=max(1, int(left.total_seconds() // 60)), resume=resume),
                             result_type=StepResult, **agent_options(left),
                             summary=f"agent: {prompt.splitlines()[0][:80]}")

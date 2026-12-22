@@ -1,0 +1,8 @@
+kind = "agent"
+skill = "support-triage"
+runs_in = ["engine"]
+read_only = true
+
+[defaults]
+model = "haiku"
+budget_minutes = 10

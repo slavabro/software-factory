@@ -220,6 +220,15 @@ history stores is frozen and tested: the tests replay histories recorded from a 
 (`tests/fixtures/decisions/`, never re-recorded to make a failure pass). The layering is checked in CI
 (`factory_runtime.testing.contract`).
 
+## `factory_runtime.support`
+
+Failure signals become cases, one per cause; each is mended by an operation from a closed list, diagnosed into a
+ticket that waits, or asked to a person (#417). `core/` (cases, signals, operations, policy, the redacted case page:
+standard library only), `ports.py` (`CaseLog`, `Operator`, `Tickets`, `Notifier`), `events.py`, `bindings/sqlite/`
+(the case log), `bindings/command/` (a declared command as an operation) and `testing/` (in-memory ports and the
+conformance cases every implementation passes). A product composes `core.support.Support` with its own catalog,
+adapters and driver; the factory's is `engine/engine/support` (docs/factory-sdlc.md, "Support").
+
 **Version:** `factory_runtime.__version__`; a release is the factory tag `v<version>`.
 
 **Tests:** `pip install ./runtime`, then `cd runtime && python -m unittest discover -s tests -t .` (CI runs them

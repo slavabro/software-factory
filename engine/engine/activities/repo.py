@@ -62,7 +62,7 @@ async def prepare_worktree(inp: StepInput) -> StepResult:
     if code == 0:
         return StepResult(ok=True)
     if code in steps.FINAL:
-        return StepResult(ok=False, message=message)
+        return StepResult(ok=False, message=message, permanent=True)
     raise ApplicationError(message, type="PrepareFailed")  # retried (network, a flaky setup)
 
 

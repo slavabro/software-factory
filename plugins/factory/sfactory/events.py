@@ -2,10 +2,13 @@
 home machine takes no inbound connections), each named as the catalog names it and fired once.
 
     read(root, default_branch, wanted, gh) -> list[Event]   what GitHub shows now, for the events a repo listens to
-    new(events, seen) -> (to fire, seen)                      the ones not fired before; the first read only takes stock
+    new(events, seen, wanted) -> (to fire, seen)              the ones not fired before; the first read of an event's
+                                                              name only takes stock
 
-Event ids are stable (`pr.merged:#12`, `ci.failed:<run id>`), so a poll that runs twice fires nothing twice. Only
-names, numbers, branches, titles and links are read: never a body, a comment or a log.
+Event ids are stable (`pr.merged:#12`, `ci.failed:<run id>`), so a poll that runs twice fires nothing twice. How a pull
+request stands against the default branch (PR_STATES) is a state, not a happening: it fires when it or the head differs
+from the last one seen, so a second conflict on the same head is news and an unchanged one is not. Only names,
+numbers, branches, titles and links are read: never a body, a comment or a log.
 """
 
 from __future__ import annotations
@@ -13,14 +16,24 @@ from __future__ import annotations
 import json
 import subprocess
 from dataclasses import dataclass, field
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
-GITHUB_EVENTS = ("pr.opened", "pr.merged", "ci.failed", "ci.passed", "issue.opened", "issue.labeled")
+from .merge.model import WORLD_CONCLUSIONS
+
+CI_MAIN, CI_BRANCH = ("ci.failed", "ci.passed"), ("ci.branch_failed", "ci.branch_passed")
+PR_STATES = ("pr.conflicted", "pr.behind", "pr.clean")  # how an open factory pull request stands against its base
+GITHUB_EVENTS = ("pr.opened", "pr.merged", *CI_MAIN, "issue.opened", "issue.labeled", *CI_BRANCH, *PR_STATES)
+FACTORY_HEADS = "factory/"  # the branches the factory's own runs push: the only ones CI_BRANCH and PR_STATES are about
 # Production's changes, sent by the engine's delivery control as it sees them (engine/watch.py), once per change
-PRODUCTION_EVENTS = ("production.down", "production.degraded", "rollout.failed", "release.paused")
+PRODUCTION_EVENTS = ("production.down", "production.degraded", "production.recovered", "rollout.failed",
+                     "rollout.succeeded", "release.paused")
 SEEN_LIMIT = 2000  # event ids a repo remembers
-FIRST_READ = "__read__"  # marks a repo that has been read once: its later reads fire what is new
+FIRST_READ = "__read__:"  # + an event's name: it has been read once, so its later reads fire what is new
+
+
+CI_FIELDS = "databaseId,status,conclusion,workflowName,headSha,headBranch,url,attempt,updatedAt"
 
 
 @dataclass(frozen=True)
@@ -28,6 +41,7 @@ class Event:
     name: str
     id: str
     data: dict[str, str] = field(default_factory=dict)
+    at: str = ""  # when it happened (ISO, UTC): the source's last update, else when it was read
 
 
 class EventReadError(RuntimeError):
@@ -42,50 +56,110 @@ def _gh(root: Path, gh: str, *args: str) -> Any:
     return json.loads(done.stdout or "[]")
 
 
-def read(root: Path, default_branch: str, wanted: set[str], gh: str = "gh") -> list[Event]:
-    """The GitHub events `wanted` names, as GitHub shows them now (the latest of each kind)."""
-    out: list[Event] = []
-    if wanted & {"pr.opened", "pr.merged"}:
-        for pr in _gh(root, gh, "pr", "list", "--state", "all", "--limit", "30",
-                      "--json", "number,state,headRefName,title,url,mergedAt"):
-            data = {"pr": str(pr["number"]), "branch": str(pr.get("headRefName", "")), "title": str(pr.get("title", "")),
-                    "url": str(pr.get("url", ""))}
-            if "pr.opened" in wanted:
-                out.append(Event("pr.opened", f"pr.opened:#{pr['number']}", data))
-            if "pr.merged" in wanted and pr.get("mergedAt"):
-                out.append(Event("pr.merged", f"pr.merged:#{pr['number']}", data))
-    if wanted & {"ci.failed", "ci.passed"}:
-        for run in _gh(root, gh, "run", "list", "--branch", default_branch, "--limit", "10",
-                       "--json", "databaseId,status,conclusion,workflowName,headSha,url"):
-            if run.get("status") != "completed":
-                continue
-            name = "ci.passed" if run.get("conclusion") == "success" else "ci.failed" if run.get("conclusion") in (
-                "failure", "timed_out", "startup_failure") else ""
-            if name in wanted:
-                out.append(Event(name, f"{name}:{run['databaseId']}", {
-                    "workflow": str(run.get("workflowName", "")), "commit": str(run.get("headSha", ""))[:12],
-                    "url": str(run.get("url", ""))}))
-    if wanted & {"issue.opened", "issue.labeled"}:
-        for issue in _gh(root, gh, "issue", "list", "--state", "open", "--limit", "30",
-                         "--json", "number,title,url,labels"):
-            data = {"issue": str(issue["number"]), "title": str(issue.get("title", "")), "url": str(issue.get("url", ""))}
-            if "issue.opened" in wanted:
-                out.append(Event("issue.opened", f"issue.opened:#{issue['number']}", data))
-            if "issue.labeled" in wanted:
-                for label in issue.get("labels") or []:
-                    name = str(label.get("name", ""))
-                    out.append(Event("issue.labeled", f"issue.labeled:#{issue['number']}:{name}", {**data, "label": name}))
+def _ci(runs: list[dict[str, Any]], names: tuple[str, str], branch: str, wanted: set[str], read_at: str) -> list[Event]:
+    """The finished CI runs as the (failed, passed) events `names`. `branch`: the one they ran on ("": each its own,
+    only the factory's). A run tried again is news again."""
+    out = []
+    for run in runs:
+        head = branch or str(run.get("headBranch", ""))
+        if run.get("status") != "completed" or not (branch or head.startswith(FACTORY_HEADS)):
+            continue
+        ended = str(run.get("conclusion", ""))
+        name = names[1] if ended == "success" else names[0] if ended in (
+            "failure", "timed_out", "startup_failure") else ""
+        if name not in wanted:
+            continue
+        data = {"workflow": str(run.get("workflowName", "")), "commit": str(run.get("headSha", ""))[:12],
+                "url": str(run.get("url", "")), "branch": head, "run": str(run["databaseId"])}
+        if name == names[0]:
+            data["cause"] = "world" if ended in WORLD_CONCLUSIONS else "work"
+        attempt = int(run.get("attempt") or 1)
+        out.append(Event(name, f"{name}:{run['databaseId']}" + (f"/{attempt}" if attempt > 1 else ""), data,
+                         str(run.get("updatedAt") or read_at)))
     return out
 
 
-def new(events: list[Event], seen: list[str]) -> tuple[list[Event], list[str]]:
-    """The events not fired before, and the seen list to keep. The first read of a repo fires nothing: what is
-    already there is history, not news."""
-    first = FIRST_READ not in seen
-    known = set(seen)
-    fresh = [] if first else [ev for ev in events if ev.id not in known]
-    kept = [FIRST_READ] + [i for i in seen if i != FIRST_READ] + [ev.id for ev in events if ev.id not in known]
-    return fresh, kept[:1] + kept[1:][-SEEN_LIMIT:]
+def _pr_state(pr: dict[str, Any]) -> str:
+    """How an open pull request stands against its base; "" while GitHub has not worked it out."""
+    if pr.get("mergeable") == "CONFLICTING":
+        return "pr.conflicted"
+    if pr.get("mergeStateStatus") == "BEHIND":
+        return "pr.behind"
+    return "pr.clean" if pr.get("mergeable") == "MERGEABLE" else ""
+
+
+def read(root: Path, default_branch: str, wanted: set[str], gh: str = "gh") -> list[Event]:
+    """The GitHub events `wanted` names, as GitHub shows them now (the latest of each kind)."""
+    out: list[Event] = []
+    read_at = datetime.now(timezone.utc).isoformat(timespec="seconds")
+    if wanted & {"pr.opened", "pr.merged"}:
+        for pr in _gh(root, gh, "pr", "list", "--state", "all", "--limit", "30",
+                      "--json", "number,state,headRefName,title,url,mergedAt,updatedAt"):
+            data = {"pr": str(pr["number"]), "branch": str(pr.get("headRefName", "")), "title": str(pr.get("title", "")),
+                    "url": str(pr.get("url", ""))}
+            at = str(pr.get("updatedAt") or read_at)
+            if "pr.opened" in wanted:
+                out.append(Event("pr.opened", f"pr.opened:#{pr['number']}", data, at))
+            if "pr.merged" in wanted and pr.get("mergedAt"):
+                out.append(Event("pr.merged", f"pr.merged:#{pr['number']}", data, at))
+    if wanted & set(CI_MAIN):
+        runs = _gh(root, gh, "run", "list", "--branch", default_branch, "--limit", "10", "--json", CI_FIELDS)
+        out += _ci(runs, CI_MAIN, default_branch, wanted, read_at)
+    if wanted & set(CI_BRANCH):
+        runs = _gh(root, gh, "run", "list", "--limit", "30", "--json", CI_FIELDS)
+        out += _ci(runs, CI_BRANCH, "", wanted, read_at)
+    if wanted & set(PR_STATES):
+        for pr in _gh(root, gh, "pr", "list", "--state", "open", "--json",
+                      "number,url,headRefName,headRefOid,baseRefOid,mergeable,mergeStateStatus"):
+            name, branch, head = _pr_state(pr), str(pr.get("headRefName", "")), str(pr.get("headRefOid", ""))
+            if name in wanted and branch.startswith(FACTORY_HEADS):
+                out.append(Event(name, f"{name}:#{pr['number']}:{head}:{pr.get('baseRefOid', '')}", {
+                    "pr": str(pr["number"]), "branch": branch, "head": head, "url": str(pr.get("url", ""))}, read_at))
+    if wanted & {"issue.opened", "issue.labeled"}:
+        for issue in _gh(root, gh, "issue", "list", "--state", "open", "--limit", "30",
+                         "--json", "number,title,url,labels,updatedAt"):
+            data = {"issue": str(issue["number"]), "title": str(issue.get("title", "")), "url": str(issue.get("url", ""))}
+            at = str(issue.get("updatedAt") or read_at)
+            if "issue.opened" in wanted:
+                out.append(Event("issue.opened", f"issue.opened:#{issue['number']}", data, at))
+            if "issue.labeled" in wanted:
+                for label in issue.get("labels") or []:
+                    name = str(label.get("name", ""))
+                    out.append(Event("issue.labeled", f"issue.labeled:#{issue['number']}:{name}", {**data, "label": name},
+                                     at))
+    return out
+
+
+def _stands(event_id: str) -> tuple[str, str]:
+    """(its pull request, what it says of it: the event and the head) of a PR_STATES id; ("", "") of any other."""
+    name, _, rest = event_id.partition(":")
+    if name not in PR_STATES:
+        return "", ""
+    number, _, commits = rest.partition(":")
+    return number, f"{name}:{commits.partition(':')[0]}"
+
+
+def new(events: list[Event], seen: list[str], wanted: set[str]) -> tuple[list[Event], list[str]]:
+    """The events not fired before, and the seen list to keep. The first read of an event's name (`wanted`: the names
+    read) fires nothing: what is already there is history, not news. A name one of whose ids is kept has been read."""
+    names = {i.partition(":")[0] for i in seen if not i.startswith(FIRST_READ)}
+    read_before = names | {i.removeprefix(FIRST_READ) for i in seen if i.startswith(FIRST_READ)}
+    ids = dict.fromkeys(i for i in seen if ":" in i and not i.startswith(FIRST_READ))
+    last = {pr: i for i in ids if (pr := _stands(i)[0])}  # the newest of each pull request's
+    fresh = []
+    for ev in events:
+        pr, says = _stands(ev.id)
+        if pr:
+            known = pr in last and _stands(last[pr])[1] == says
+            ids.pop(last.get(pr, ""), None)  # one per pull request, the newest at the end: it outlives the limit
+            last[pr] = ev.id
+            ids.pop(ev.id, None)
+        else:
+            known = ev.id in ids
+        ids.setdefault(ev.id)
+        if not known and ev.name in read_before:
+            fresh.append(ev)
+    return fresh, [FIRST_READ + name for name in sorted(read_before | wanted)] + list(ids)[-SEEN_LIMIT:]
 
 
 def load_seen(path: Path) -> list[str]:

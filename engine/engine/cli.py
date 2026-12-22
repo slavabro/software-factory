@@ -20,6 +20,7 @@ from engine.desk import server as desk
 from engine.factory import flow as factory_flow, hostos as install_hostos, install, runlog, status, targets
 from engine.readings import Readings
 from engine.settings import DEPLOYMENT, EngineSettings
+from engine.support import cli as support_cli
 from engine.worker import build_id
 
 Command = Callable[[Client, EngineSettings, argparse.Namespace], Awaitable[int]]
@@ -538,6 +539,7 @@ def parser() -> argparse.ArgumentParser:
     em.add_argument("event")
     em.add_argument("--repo", help="only this repo's flows (default: every repo)")
     em.add_argument("--data", help="JSON object of strings")
+    support_cli.add_parser(sub)
     tk = sub.add_parser("task", help="act on a project's tasks: each action runs its flow (docs/designs/backlog.md)")
     ts = tk.add_subparsers(dest="task_action", required=True)
     act = sub.add_parser("act", help="run a catalog action's flow on the project, a task or an environment "
@@ -600,6 +602,7 @@ COMMANDS: dict[str, Command] = {
     "feeds": cmd_feeds, "status": cmd_status, "set-current": cmd_set_current, "drained": cmd_drained,
     "forget-versions": cmd_forget_versions, "repo": cmd_repo,
     "flow": cmd_flow, "inbox": cmd_inbox, "emit": cmd_emit, "task": cmd_task, "act": cmd_task, "get": cmd_table, "do": cmd_table,
+    "support": support_cli.cmd_support,
 }
 
 

@@ -46,6 +46,15 @@ class StoresTest(unittest.TestCase):
         self.assertEqual(stores.path(self.state, "runs"), self.state / f"runs.v{stores.BY_NAME['runs'].version}.db")
         self.assertEqual(runlog.db_path().name, stores.BY_NAME["runs"].file)
 
+    def test_the_support_log_is_a_store_of_its_own_and_its_variable_names_another(self):
+        with mock.patch.dict(os.environ):
+            os.environ.pop("FACTORY_SUPPORT_DB", None)
+            self.assertEqual(stores.path(self.state, "support"),
+                             self.state / f"support.v{stores.BY_NAME['support'].version}.db")
+            os.environ["FACTORY_SUPPORT_DB"] = str(self.state / "other.db")
+            self.assertEqual(stores.path(self.state, "support"), self.state / "other.db")
+        self.assertTrue((ROOT / stores.BY_NAME["support"].owner).is_file())
+
     def db(self, name: str, *ids: str) -> None:
         with closing(sqlite3.connect(self.state / name)) as con:
             con.execute("CREATE TABLE runs(id TEXT PRIMARY KEY)")

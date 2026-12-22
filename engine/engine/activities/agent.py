@@ -96,6 +96,7 @@ async def run_agent_session(inp: StepInput) -> StepResult:
         result: tuple[list[str], dict[str, str]] | None = runner.agent_invocation(
             wcfg, prompt, worktree, run_env(main, inp.paths, worktree.name), inp.model,
             dirs=(str(outputs.root() / Path(inp.paths.log).stem),),  # where the step is told to save its files (the report's brief is one)
+            read_only=inp.read_only,
             edits_rules=inp.edits_rules,  # the project's rules are not writable; a block that keeps skills true may write those
             session=chosen.session, resume=chosen.resume,  # by the client's own `[agent] session_args` / `resume_args`
         )

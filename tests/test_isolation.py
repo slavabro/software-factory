@@ -24,7 +24,8 @@ class Isolation(unittest.TestCase):
     def test_tests_launched_inside_a_flow_step_do_not_inherit_its_run(self):
         import os
         import subprocess
-        env = {**os.environ, "FACTORY_RUN": "a-run", "FACTORY_SUBJECT": "7", "FACTORY_IN_BODY": "x", "FACTORY_DATA_TASK": "7"}
+        env = {**os.environ, "FACTORY_RUN": "a-run", "FACTORY_SUBJECT": "7", "FACTORY_IN_BODY": "x", "FACTORY_DATA_TASK": "7",
+               "FACTORY_ENGINE_PYTHON": "/a/builds/python"}
         code = ("import sys, os; sys.path.insert(0, 'tests'); import isolation; "
                 "print(isolation.IN_A_RUN, [k for k in os.environ if k.startswith('FACTORY_') and k in isolation.RUN_VARS "
                 "or k.startswith(('FACTORY_IN_', 'FACTORY_DATA_'))])")
@@ -36,6 +37,16 @@ class Isolation(unittest.TestCase):
         for path in (runlog.db_path(), store.db_path(), engine.state_dir()):
             self.assertFalse(path.resolve().is_relative_to(USERS.resolve()), path)
             self.assertTrue(path.resolve().is_relative_to(Path(isolation.STATE).resolve()), path)
+
+    def test_a_support_log_named_outside_is_not_the_one_a_test_writes(self):
+        import os
+        import subprocess
+        env = {**os.environ, "FACTORY_SUPPORT_DB": str(USERS / "support.db"), "FACTORY_ENGINE_PYTHON": "/a/builds/python"}
+        code = ("import sys, os; sys.path[:0] = ['tests', 'plugins/factory']; import isolation; from pathlib import Path; "
+                "from sfactory import engine, stores; found = stores.path(engine.state_dir(), 'support'); "
+                "print(found.is_relative_to(isolation.STATE), 'FACTORY_ENGINE_PYTHON' in os.environ)")
+        out = subprocess.run([sys.executable, "-c", code], cwd=ROOT, env=env, capture_output=True, text=True)
+        self.assertEqual(out.stdout.strip(), "True False", out.stderr)
 
     def test_the_engines_settings_builds_and_the_users_config_are_the_tests_own(self):
         users = [Path(p).expanduser().resolve() for p in ("~/.config/software-factory", "~/.local/share/software-factory")]

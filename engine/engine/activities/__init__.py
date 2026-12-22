@@ -12,6 +12,7 @@ from engine.activities.feeds import FeedActivities
 from engine.activities.flows import FlowActivities
 from engine.activities.production import ProductionActivities
 from engine.activities.repo import deliver_report, prepare_worktree, remove_worktree
+from engine.activities.support import SupportActivities
 from engine.activities.upkeep import sweep_test_servers
 from engine.settings import EngineSettings
 
@@ -20,6 +21,7 @@ def all_activities(client: Client, settings: EngineSettings) -> list[Callable[..
     flows = FlowActivities(client, settings)
     feeds = FeedActivities(client, settings)
     prod = ProductionActivities()
+    support = SupportActivities(client, settings)
     return [
         prepare_worktree,
         run_agent_session,
@@ -47,4 +49,6 @@ def all_activities(client: Client, settings: EngineSettings) -> list[Callable[..
         prod.check,
         prod.done,
         sweep_test_servers,
+        support.support_take,
+        support.support_sweep,
     ]

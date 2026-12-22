@@ -1,0 +1,6 @@
+kind = "script"
+name = "Take the answer"
+does = "Records what the person decided: a new round of tries, or the case closed."
+run = ["factory engine support step answer"]
+runs_in = ["engine"]
+checkout = false

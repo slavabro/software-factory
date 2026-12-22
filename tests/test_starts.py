@@ -69,7 +69,9 @@ class EveryShippedFlow(StartBase):
         self.assertGreaterEqual(len(shipped), 1)
         for pid in shipped:
             expected = shipped_runs_in(pid) or ["session"]  # a flow that says nothing: the fixture's default
-            trigger = next(t for t in project.processes[pid]["triggers"] if t.get("manual"))
+            triggers = project.processes[pid]["triggers"]
+            trigger = next((t for t in triggers if t.get("manual")), triggers[0])  # by hand, where the flow allows it
+            kinds = targets.BY_HAND if trigger.get("manual") else ("event",)
             target = targets.trigger_target(trigger).key
             for executor in executors:
                 with self.subTest(flow=pid, executor=executor):
@@ -77,12 +79,13 @@ class EveryShippedFlow(StartBase):
                     with mock.patch.dict(os.environ, {"FACTORY_RUNS_DB": str(db)}):
                         if executor in expected:
                             run = starts.begin(project, pid, executor, target=target, subject=SUBJECTS[target],
-                                               root=str(project.cfg.root), who="cli")
+                                               root=str(project.cfg.root), who="cli", kinds=kinds)
                             self.assertEqual((run.process, run.executor, run.subject),
                                              (pid, executor, SUBJECTS[target]))
                             continue
                         with self.assertRaises(starts.StartRefused) as refused:
-                            starts.begin(project, pid, executor, target=target, subject=SUBJECTS[target], who="cli")
+                            starts.begin(project, pid, executor, target=target, subject=SUBJECTS[target], who="cli",
+                                         kinds=kinds)
                         said = str(refused.exception)
                         self.assertIn(f"doesn't run in the {executor}", said)
                         self.assertIn(starts.START_COMMANDS[expected[0]].format(process=pid), said)

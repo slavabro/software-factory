@@ -1117,6 +1117,7 @@ def _options(cmd: str, rest: list[str]) -> dict[str, list[str]]:
     return got
 
 
+RUN_PYTHON = "FACTORY_ENGINE_PYTHON"  # set in an engine run's environment: the interpreter of its own build
 HOST_COMMANDS = ("install", "upgrade", "start", "stop", "backup", "uninstall", "build-id")
 
 
@@ -1172,6 +1173,8 @@ def main(argv: list[str]) -> int:
     if cmd == "build-id":
         print(build_id(FACTORY))
         return 0
+    if own := os.environ.get(RUN_PYTHON):  # a step of a run: the engine of the build that run is pinned to
+        return engine_cli(Path(own), *argv).returncode
     build = current_build()
     if build is None:
         raise SystemExit("factory engine: not installed; run `factory engine install --repo PATH`")

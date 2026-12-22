@@ -456,6 +456,46 @@ check) says so in a line when the project has a UI (the `frontend` practice appl
 `[[lens]] name = "frontend" enabled = true` for one its markers cannot see) and no `serve`; it reads settings only and
 starts nothing.
 
+## Support (`[support]`)
+
+Off unless `enabled`. What support is and does: [factory-sdlc.md](factory-sdlc.md#support).
+
+```toml
+[support]
+enabled = true
+max_handling = 1         # cases taken at once
+attempts = 2             # operations tried on a case before a diagnosis
+verify_minutes = 30      # how long an operation must hold when nothing says it worked
+reopen_hours = 24        # the same cause within this time is the same case again
+stuck_minutes = 240      # an open run with no change for this long is stuck
+log_lines = 150          # the end of a failed log an agent is given
+operations = { sync-branch = "auto", rerun-ci = "off" }   # auto | ask | off
+
+[support.flows]               # another flow for every step of one kind of case
+production = "our-incident"
+
+[[support.signal]]            # a project's own trouble
+kind = "feed"                 # what its operations name; not one of the factory's own
+raise = "feed.stale"
+clear = "feed.fresh"
+key = ["feed"]
+says = "Feed {feed} is stale" # what you read on the Inbox; names in braces come from the event's data
+
+[[support.operation]]         # and what may be done about it, on the host that runs support
+id = "refetch-feed"
+says = "fetch the feed again"
+kinds = ["feed"]
+run = ["make", "refetch", "FEED={feed}"]   # it runs only for a case that carries every name in braces
+when = "always"               # always | triage (only when the triage chooses it)
+mode = "auto"
+```
+
+A project's operation runs in a tree of the default branch's commit (the one its settings were read at), made for it and
+removed after, never in the served checkout. The numbers shown are the defaults. `factory engine support operations` lists
+every operation with its mode. The settings kind `support` (`settings.change`) changes `enabled`, the numbers and the modes
+through a pull request, and refuses an operation or a kind nothing has (as `factory sdlc check` does). An event the project
+sends itself goes in `[sdlc] extra_events`.
+
 ## Capability specs (`[specs]`)
 
 One file per capability, `<dir>/<capability>.md` (`CLAUDE.md` and `README.md` there are the folder's own notes):
