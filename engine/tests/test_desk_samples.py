@@ -8,6 +8,7 @@ import re
 import unittest
 
 from engine.desk import flows_pages, pages, preview, samples
+from engine.factory import report_page
 
 KEYS = ("run", "run-going", "flow", "add-step", "skill", "setup", "templates", "overview", "flows", "ci", "ci-pipeline",
         "engine", "deploy", "production", "fleet", "costs", "confirm", "confirm-settings", "message", "error", "act",
@@ -24,6 +25,12 @@ class EverySamplePageTest(unittest.TestCase):
                 self.assertIsNotNone(served)
                 self.assertEqual(served[1], "text/html")
         self.assertIsNone(preview.answer("/sample/no-such-page"))
+
+    def test_the_report_page_and_its_frame_are_sent_the_policy_the_desk_gives_them(self):
+        for address in ("/sample/report", "/kept"):
+            with self.subTest(address):
+                self.assertEqual(preview.policy(address), report_page.HOST_CSP)
+        self.assertEqual(preview.policy("/design"), "default-src 'self'")
 
     def test_every_page_a_sample_frames_is_served_too(self):
         # a look fails a page when a frame in it answers 404, so the preview serves each frame's address
