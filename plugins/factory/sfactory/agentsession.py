@@ -1,5 +1,7 @@
 """Agent session IDs, one file per run and step, in the factory's state folder: written by the factory only (no
-agent's box lets it write there), never a dependency (a run's record is enough to start fresh). Standard library only."""
+agent's box lets it write there), never a dependency (a run's record is enough to start fresh). Beside them, what a
+step's session asked a person and was answered while the step is open (`ask`, `answer`): a step that is blocked waits
+for the person with its step open, and its answer goes back to that same session. Standard library only."""
 
 from __future__ import annotations
 
@@ -33,6 +35,59 @@ def how(run_id: str, step: str) -> Path:
     """What a revision's session was (`Choice.said`), in words: written as it starts, read into the step's note as it
     ends (`flow._close_outputs`)."""
     return folder(run_id) / f"{step}.how"
+
+
+def _asks_path(run_id: str, step: str) -> Path:
+    return folder(run_id) / f"{step}.asks.json"
+
+
+def asks(run_id: str, step: str) -> list[dict[str, str]]:
+    """What the open step's session asked a person, oldest first: {"question", "answer", "who"}; "" answer: it waits."""
+    try:
+        data = json.loads(_asks_path(run_id, step).read_text())
+    except (OSError, ValueError):
+        return []
+    return [{k: str(a.get(k, "")) for k in ("question", "answer", "who")} for a in data if isinstance(a, dict)] \
+        if isinstance(data, list) else []
+
+
+def _write_asks(run_id: str, step: str, found: list[dict[str, str]]) -> None:
+    path = _asks_path(run_id, step)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_suffix(".tmp")
+    tmp.write_text(json.dumps(found))
+    tmp.replace(path)
+
+
+def asked(run_id: str, step: str) -> str:
+    """The question the step waits on a person's answer to; "" when none waits."""
+    found = asks(run_id, step)
+    return found[-1]["question"] if found and not found[-1]["answer"] else ""
+
+
+def ask(run_id: str, step: str, question: str) -> None:
+    """The step's session is blocked on `question`: it waits for a person's answer. Asked again while it waits, the
+    same question is recorded once."""
+    if asked(run_id, step) == question:
+        return
+    _write_asks(run_id, step, [*asks(run_id, step), {"question": question, "answer": "", "who": ""}])
+
+
+def answer(run_id: str, step: str, words: str, who: str) -> bool:
+    """A person's answer to the question the step waits on; False when none waits (an answer given twice is one)."""
+    found = asks(run_id, step)
+    if not found or found[-1]["answer"]:
+        return False
+    found[-1] = {**found[-1], "answer": words, "who": who}
+    _write_asks(run_id, step, found)
+    return True
+
+
+def settle(run_id: str, step: str) -> list[dict[str, str]]:
+    """The step has ended: what it asked and was answered, for its record; the asks go."""
+    found = asks(run_id, step)
+    _asks_path(run_id, step).unlink(missing_ok=True)
+    return found
 
 
 def forget(run_id: str) -> None:

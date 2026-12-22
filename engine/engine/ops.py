@@ -2271,9 +2271,12 @@ async def stop_run(client: Client, settings: EngineSettings, run_id: str, who: W
     return said
 
 
-def _answered(run_id: str, step: str, attempt: int) -> bool:
-    """Whether the run log holds the answer: that attempt of the step has its result."""
+def _answered(run_id: str, step: str, attempt: int, asked: str = "") -> bool:
+    """Whether the run log holds the answer: that attempt of the step has its result; for an agent step blocked on
+    `asked`, the question no longer waits (the step goes on, open)."""
     run = factory_runlog.get(run_id)
+    if asked and run is not None and factory_agentsession.asked(run_id, step) != asked:
+        return True
     return run is None or not any(s.step == step and s.attempt == attempt and s.result is None for s in run.steps)
 
 
@@ -2317,7 +2320,8 @@ async def answer_flow(client: Client, settings: EngineSettings, run_id: str, ste
                           trigger="answer", answer_step=step, answer=outcome, answer_note=note),
         f"{run_id}/{step}-{attempt}")
     log_action(settings, who, "flow-answer", f"{run.project}/{run.process}/{run_id}.{step}", None, outcome)
-    await recorded(lambda: _answered(run_id, step, attempt), client, workflow_id)
+    asked = str(item.get("question") or "")
+    await recorded(lambda: _answered(run_id, step, attempt, asked), client, workflow_id)
     return workflow_id
 
 

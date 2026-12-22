@@ -9,6 +9,7 @@ deletes unpushed commits.
 from __future__ import annotations
 
 import datetime as dt
+import json
 import os
 import shlex
 import shutil
@@ -40,6 +41,7 @@ _SETUP_FAILED = -1003
 _TIMED_OUT = 124
 _OVER_BUDGET = 125  # the run's hard per-run cap ([[budgets]] run_spend_usd) was passed
 _BLOCKED = 126  # the agent was refused commands it needed (`[agent] on_denied = "fail"`)
+RESULT_SCHEMA_NAME = "result-schema.json"  # in the run's folder: agentresult.SCHEMA, for a client that reads it from a file
 
 
 def _sh(cmd: str | list[str], cwd: Path, env: dict, log, timeout: float | None = None,
@@ -137,7 +139,8 @@ def _placed(command: list[str], extra: list[str], resume: list[str]) -> list[str
 
 def agent_argv(cfg: Config, prompt: str, model: str = "", tools: list[str] | None = None,
                deny: tuple[str, ...] = (), dirs: tuple[str, ...] = (), settings: Path | None = None,
-               session: str = "", resume: bool = False, interactive: bool = False) -> list[str]:
+               session: str = "", resume: bool = False, interactive: bool = False,
+               result_schema: Path | None = None) -> list[str]:
     """The agent command with its placeholders filled; with a model, `[agent] model_args` added. `session`: the
     session's ID; with `resume` it is continued (`[agent] resume_args`), else a new one is given that name where the
     client can (`[agent] session_args`). `interactive`: `[agent] interactive_command`, for a person at a terminal.
@@ -145,7 +148,8 @@ def agent_argv(cfg: Config, prompt: str, model: str = "", tools: list[str] | Non
     `deny` more it may not. FLOW_DENIED is always denied. `dirs`: folders outside the worktree the step is told to use,
     each given to the agent with `[agent] dir_args`. `settings`: the run's box (isolation = "sandbox"), by which the
     client confines itself. In a tree pinned to factory code (pin.py), `[agent] plugin_args` loads that code's plugin,
-    so the session's skills and hooks are the engine's build's, not the installed copy's."""
+    so the session's skills and hooks are the engine's build's, not the installed copy's. `result_schema`: a flow step's
+    result is asked for (`[agent] result_args`), the file holding agentresult.SCHEMA."""
     fill = {
         "{prompt}": prompt,
         "{allowed_tools}": ",".join(_allowed(cfg, tools, settings is not None)),
@@ -169,6 +173,10 @@ def agent_argv(cfg: Config, prompt: str, model: str = "", tools: list[str] | Non
     if settings is not None:
         isolation = cfg.agent_interactive_isolation_args if interactive else cfg.agent_isolation_args
         extra += [a.replace("{settings}", str(settings)) for a in isolation]
+    if result_schema is not None:
+        schema = json.dumps(agentresult.SCHEMA, separators=(",", ":"))
+        extra += [a.replace("{result_schema_file}", str(result_schema)).replace("{result_schema}", schema)
+                  for a in cfg.agent_result_args]
     resumed = [a.replace("{session}", session) for a in cfg.agent_resume_args] if resume else []
     command = cfg.agent_interactive_command if interactive else cfg.agent_command
     # placeholders are placed first: a prompt that holds `{args}` is text, never a place
@@ -478,14 +486,21 @@ def did_work(worktree: Path, before: str, folders: list[Path], since: float) -> 
 def agent_invocation(wcfg: Config, prompt: str, worktree: Path, env: dict, model: str = "",
                      dirs: tuple[str, ...] = (), edits_rules: bool = False,
                      session: str = "", resume: bool = False, interactive: bool = False,
-                     read_only: bool = False) -> tuple[list[str], dict] | None:
+                     read_only: bool = False, result: bool = False) -> tuple[list[str], dict] | None:
     """The agent's argv and environment for a session in `worktree`, or None when the agent CLI isn't on PATH.
     `session`, `resume`, `interactive`: which session, and for whom (`agent_argv`). `read_only`: the step's block only
-    looks and reports (READ_ONLY_TOOLS)."""
+    looks and reports (READ_ONLY_TOOLS). `result`: a flow step, which returns its result (agentresult.SCHEMA, kept in
+    the run's folder for a client that reads it from a file)."""
     run_env = runenv.with_tools(wcfg, worktree, dict(env))
     settings = agentsandbox.write(wcfg, worktree, list(dirs), worktree / RUN_DIR, edits_rules, interactive)
+    schema = None
+    if result:
+        schema = worktree / RUN_DIR / RESULT_SCHEMA_NAME
+        schema.parent.mkdir(parents=True, exist_ok=True)
+        schema.write_text(json.dumps(agentresult.SCHEMA, indent=2) + "\n")
     argv = agent_argv(wcfg, prompt, model, dirs=dirs, settings=settings, session=session, resume=resume,
-                      interactive=interactive, tools=list(READ_ONLY_TOOLS) if read_only else None)
+                      interactive=interactive, tools=list(READ_ONLY_TOOLS) if read_only else None,
+                      result_schema=schema)
     return (argv, run_env) if shutil.which(argv[0], path=run_env.get("PATH")) else None
 
 
