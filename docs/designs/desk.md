@@ -1,4 +1,4 @@
-# F-25 design: the Factory Desk (management dashboard)
+# F-25 design: the Solo Desk (management dashboard)
 
 One page on the home machine: the factory's admin panel. The principal sees the factory's health and what it can do,
 registers projects, designs each project's SDLC ([sdlc.md](sdlc.md)), and turns things on and off without a
@@ -206,7 +206,7 @@ onto them, so the desk and the CLI share one owner per action:
   (post-redirect-get) to a page that reads the result back from the engine. Spend on, run now, deploy and remove a
   repo confirm once, on a server-rendered page (`/confirm`, a GET that changes nothing), so CSP needs no script. No new dependency: the engine's lockfile is part of the Build ID, so a web stack
   would sit in every worker and redeploy them on each bump.
-- **Its own service**, `com.software-factory.engine.desk` (launchd / systemd user unit), one label that always runs the
+- **Its own service**, `com.solo.engine.desk` (launchd / systemd user unit), one label that always runs the
   `current` build. `deploy()` restarts it on the new build right after set-current and before `retire()`, so a build
   is never deleted from under it. `start`, `stop` and `status` include it; the worker loops (`installed_builds`,
   `stop_worker`) skip it. It gets the worker's PATH so `gh` is found, restarts when it crashes, and logs to
@@ -238,7 +238,7 @@ onto them, so the desk and the CLI share one owner per action:
 `factory engine upgrade` snapshots the checkout it runs from. A frozen build is not a checkout, so the desk can't call
 `deploy()` itself. Instead:
 
-- `deploy()` records **`source`** next to `current` in the share dir (`~/.local/share/software-factory/engine/source`)
+- `deploy()` records **`source`** next to `current` in the share dir (`~/.local/share/solo/engine/source`)
   once the new build is current: the main worktree of the checkout it ran from (never a linked worktree such as an
   agent's). Every build also records the commit it was made from (a `COMMIT` file written by `snapshot()`).
 - The Engine panel shows "running build X from commit A; deploy source `<clone>` at B (branch b)". By default the
@@ -264,7 +264,7 @@ The desk can spend money and deploy, so:
 
 - It binds to 127.0.0.1 and answers only `Host: localhost:<port>` or `127.0.0.1:<port>`, which defeats DNS
   rebinding.
-- **Token.** A random token lives in a 0600 file under `~/.config/software-factory` (a looser mode is set back to
+- **Token.** A random token lives in a 0600 file under `~/.config/solo` (a looser mode is set back to
   0600). Only the desk's startup and `factory engine desk` make it; a request never does. `factory engine desk`
   prints the sign-in link with the token (`--open` opens it); `factory engine status` prints only the desk's address
   and whether the desk answers there (it recognises the desk by its `X-Factory-Desk` header, so another program on

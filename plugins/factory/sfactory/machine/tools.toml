@@ -1,5 +1,5 @@
 # How `factory machine setup` finds and installs a tool on a machine (docs/designs/machines.md §5). Data, not code:
-# a project's .factory.toml [machine.tools.<name>] and this machine's ~/.config/software-factory/factory.toml
+# a project's .factory.toml [machine.tools.<name>] and this machine's ~/.config/solo/factory.toml
 # [machine.tools.<name>] change an entry key by key (the machine's win). A tool with no entry is found with
 # `command -v <name>` and installed under its own name by the machine's package manager.
 #

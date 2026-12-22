@@ -1581,7 +1581,7 @@ the same run to look once more"), and the reasons of `flow_close`, `flow_fail` a
 ```toml
 [[look]]
 id = "backlog-dispatch"
-page = "/backlog?project=slavabro/software-factory"
+page = "/backlog?project=slavabro/solo"
 ```
 
 ## Implementation Checklist

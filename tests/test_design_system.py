@@ -647,7 +647,7 @@ class DesignSystemTest(unittest.TestCase):
         self.assertEqual(ui.e(fmt.usd(0.001)), "&lt;$0.01")
 
     def test_long_text_is_clipped_at_a_word_and_says_so(self):
-        title = "chore: declare production for the factory ([deploy]); pin software-factory 980b8bd"
+        title = "chore: declare production for the factory ([deploy]); pin solo@980b8bd4e1f0a2c9"
         clipped = fmt.clip(title, 70)
         self.assertTrue(clipped.endswith("pin…"), clipped)
         self.assertLessEqual(len(clipped), 70)

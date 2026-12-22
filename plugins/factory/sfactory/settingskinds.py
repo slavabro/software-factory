@@ -87,7 +87,7 @@ def _deploy_policy(cfg: Config, name: str, fields: dict[str, str]) -> Change:
                           + (f" ({w['means']})" if w["means"] else "") for w in said)
         title = (f"deploy({said[0]['where']}): {said[0]['setting'].lower()} → {said[0]['after'].lower()}"
                  if len(said) == 1 else f"deploy: {len(said)} changes to the delivery policy")
-        body = (f"Changes how releases reach {identity.label(cfg.project)}'s environments, from the Factory Desk:\n\n"
+        body = (f"Changes how releases reach {identity.label(cfg.project)}'s environments, from the Solo Desk:\n\n"
                 f"{lines}\n\nOnly `.factory.toml` changes. Delivery reads the default branch, so it applies once "
                 "this merges.")
         return [CONFIG_NAME], title, body

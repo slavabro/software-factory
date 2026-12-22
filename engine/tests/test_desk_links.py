@@ -1,4 +1,4 @@
-"""Every link on the Factory Desk goes where it says: a crawl from the Overview through every page, following each
+"""Every link on the Solo Desk goes where it says: a crawl from the Overview through every page, following each
 link, GET form and redirect, that fails on a page that doesn't answer 200, a `#fragment` its page doesn't have, a link
 that lands on the Overview without being meant to, and a nav item that doesn't open its own page."""
 
@@ -155,7 +155,7 @@ class Crawl:
             page = Links()
             page.feed(body)
             self.pages[landed] = page
-            if urlsplit(target).path != "/" and page.title == "Overview · Factory Desk":
+            if urlsplit(target).path != "/" and page.title == "Overview · Solo Desk":
                 self.problems.append(f"lands on the Overview: {where}")
             for href, text in page.hrefs:
                 url = urlsplit(urljoin(landed, href))
@@ -250,11 +250,11 @@ class DeskLinksTest(unittest.IsolatedAsyncioTestCase, Isolated, Served):
             self.assertIn(path, reached, f"the crawl never reached {path}")
         for item in (x for section in pages.NAV for x in section.items):  # each opens its own page, never the Overview
             page = c.pages[c.landed[item.href]]
-            self.assertEqual(page.title, f"{item.label} · Factory Desk", f"the nav's {item.label} opened {page.title!r}")
+            self.assertEqual(page.title, f"{item.label} · Solo Desk", f"the nav's {item.label} opened {page.title!r}")
         framed = {address: page for address, page in c.pages.items() if page.sidebar}
         self.assertGreater(len(framed), 20)
         for address, page in framed.items():  # one place lit: none only where a page is nowhere in the sidebar
-            nowhere = urlsplit(address).path == "/design" or page.title == "Not found · Factory Desk"
+            nowhere = urlsplit(address).path == "/design" or page.title == "Not found · Solo Desk"
             self.assertEqual(len(page.lit), 0 if nowhere else 1, f"{address} lights {page.lit}")
         # the Flows list: filters are opened together too, and every way to show it that a link offers
         opened = [dict(parse_qsl(urlsplit(t).query)) for t in c.landed if urlsplit(t).path == "/flows"]

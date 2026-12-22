@@ -1,6 +1,6 @@
 # CLAUDE.md
 
-The software factory: the system that turns the principal's ideas into shipped code, in every repo and on every
+Solo: the system that turns the principal's ideas into shipped code, in every repo and on every
 laptop. Direction and the big picture (the company, the houses, who runs what): docs/VISION.md; work: docs/BACKLOG.md. Projects consume it: code, skills, hooks and checks
 never name a project's domain, paths or people (docs may cite a consumer as an example).
 

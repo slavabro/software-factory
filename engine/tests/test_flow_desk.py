@@ -1540,7 +1540,7 @@ class FlowDeskTest(unittest.TestCase, Isolated, Served):
         self.assertNotIn('"create"', self.gh_log.read_text())
         body = self.follow("sdlc-init", confirmed="yes", **fields)
         self.assertIn("PR opened", body)  # on the project's Setup, where the flow will show
-        self.assertIn("<title>demo setup · Factory Desk</title>", body)
+        self.assertIn("<title>demo setup · Solo Desk</title>", body)
         self.assertRegex(body, r'aria-current="page">Setup')
         branch = next(json.loads(line)[5] for line in self.gh_log.read_text().splitlines()
                       if line.startswith('["pr", "create"'))

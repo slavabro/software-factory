@@ -107,7 +107,7 @@ Attach ▸ /confirm (actions.plan) ▸ POST /act/act ▸ FlowWorkflow flow-apply
 ```
  Flow page (/flows/one) · Projects: 2 of 3 · 1 needs setup
  ┌──────────────────────────────────────────────────────────────────────────┐
- │ ☑ software-factory   follows the library                     Open steps │
+ │ ☑ solo   follows the library                     Open steps │
  │ ☑ notes              changed here · schedule paused           Open steps │
  │ ☑ web-app            not yet                              ! Needs setup  │  ← ticked now
  │     Commands that prove the code works                                   │
@@ -2165,7 +2165,7 @@ def projects_words(entry: flowlib.Entry, total: int) -> str:
         return "; ".join([f"All {total} projects", *changed])  # "All 2 projects; web-app: changed here"
     return ", ".join(e(project_label(u.project)) + (f': <span class="note">{e(HOW[u.how].lower())}</span>'
                                                     if u.how in (flowlib.CHANGED, flowlib.COPY) else "")
-                     for u in entry.uses)  # "software-factory: its own copy"
+                     for u in entry.uses)  # "solo: its own copy"
 
 
 def open_changes(view: ops.FlowsView, github: dict[str, RepoGitHub], flow_id: str = "") -> str:

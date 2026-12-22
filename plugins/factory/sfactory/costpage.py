@@ -262,7 +262,7 @@ def stats(m: Model) -> str:
 def budgets_section(m: Model) -> str:
     if not m.meters:
         body = ('<p class="note">No budgets set. Add <code>[[budgets]]</code> to '
-                '<code>~/.config/software-factory/factory.toml</code> or a repo\'s <code>.factory.toml</code>.</p>')
+                '<code>~/.config/solo/factory.toml</code> or a repo\'s <code>.factory.toml</code>.</p>')
         ticks = "75% and 90% by default"
     else:
         rows = []

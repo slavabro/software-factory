@@ -37,10 +37,10 @@ department or a changed procedure repaints the board; the board itself never dec
 
 ## 1. What the principal sees
 
-**On the Desk:** Projects → software-factory → Backlog (sample numbers).
+**On the Desk:** Projects → solo → Backlog (sample numbers).
 
 ```
-software-factory backlog · 61 open · 2 in a flow · 5 in progress by hand · 4 blocked     GitHub Issues · read 20 s ago
+solo backlog · 61 open · 2 in a flow · 5 in progress by hand · 4 blocked     GitHub Issues · read 20 s ago
 [ Board ] [ List ] [ Plan ]    Search…   Kind ▾  Department ▾  Bucket ▾  Priority ▾  ☐ blocked  ☐ in a flow  ☐ has PR
 Swimlanes: Bucket ▾                                              [ + New task ]        Done, Dropped: last 14 days
 ───────────────────────────────────────────────────────────────────────────────────────────────────────────────────
@@ -119,7 +119,7 @@ factory task run 12 --flow review                                           # ru
 factory task approve 12                                                     # to Approved · To do; unapprove: back
 ```
 
-**Through the API:** `GET /api/v1/projects/slavabro/software-factory/backlog?bucket=M1&blocked=1` returns what
+**Through the API:** `GET /api/v1/projects/slavabro/solo/backlog?bucket=M1&blocked=1` returns what
 `factory task board --json` prints (`…/tasks/<key>` one task); `POST …/act` with `act`, `task`, `flow` and
 `in.<input>` fields runs one, and `…/act/preview` returns its plan, the confirm page's content; `…/tasks/sync` pokes the
 feed and `…/settings/tasks` reads or changes the settings. They are entries in the one table (`engine/api.py`,

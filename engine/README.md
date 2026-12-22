@@ -8,7 +8,7 @@ standard-library runner (`plugins/factory/sfactory`), so it runs from the factor
 ```sh
 factory engine install --repo ~/Dev/my-app     # Docker project, this build's worker, schedules
 factory engine status                                # schedules, recent flow runs, whether the desk is up
-factory engine desk --open                           # sign this browser in to the Factory Desk
+factory engine desk --open                           # sign this browser in to the Solo Desk
 factory engine flow run --repo ~/Dev/my-app --process upgrade
 factory engine resume --repo ~/Dev/my-app --flow upgrade   # after its first run by hand: its schedule runs
 factory engine spend off                             # the spend switch: no new agent session starts
@@ -16,9 +16,9 @@ factory engine repo add ~/Dev/OtherRepo              # needs a .factory.toml on 
 factory engine upgrade                               # deploy a new build; retire drained ones (one at a time)
 ```
 
-Each build is a frozen copy of the committed code under `~/.local/share/software-factory/engine/builds/<build>` with
-its own virtualenv and worker service (`sfactory/engine.py`). The Factory Desk is one more service,
-`com.software-factory.engine.desk`, always on the current build (log `~/.local/state/software-factory/desk.log`):
+Each build is a frozen copy of the committed code under `~/.local/share/solo/engine/builds/<build>` with
+its own virtualenv and worker service (`sfactory/engine.py`). The Solo Desk is one more service,
+`com.solo.engine.desk`, always on the current build (log `~/.local/state/solo/desk.log`):
 `install` and `upgrade` (re)start it, `start` and `stop` include it. Whatever the engine or the desk starts runs that
 build's code: they set `FACTORY_CODE`, which `plugins/factory/launch`, the one way factory code starts from a shell,
 obeys. For development, a virtualenv with
@@ -40,8 +40,8 @@ obeys. For development, a virtualenv with
 | `engine/worker.py` | the worker (task queue `factory`, Worker Versioning, Build ID from the code) |
 | `engine/ops.py` | the reads (`snapshot`) and actions the CLI and the desk share; changes go to `state/actions.jsonl`; the desk's deploy (`start_deploy`, logs in `state/deploys/`) |
 | `engine/cli.py` | `flow run\|answer\|untrust`, `inbox`, `emit`, `pause`, `resume`, `reconcile`, `status`, `spend`, `support`, `repo`, `build-id`, `set-current`, `drained`: parsing and output only |
-| `engine/desk/` | the Factory Desk ([design](../docs/designs/desk.md)), `python -m engine.desk`: `server.py` (Host, token, Origin and form-token checks, CSP, the Temporal loop, the changes), `pages.py` (HTML in the shared status words, forms and confirm pages), `flows_pages.py` (the Flows page and one flow given to projects), `design_page.py` (`/design`: each design-system component with sample data), `preview.py` (`/design` alone with no engine, for `[look] serve`), `assets.py` (the stylesheet and script both serve), `repos.py` (factory pin, CI and factory PRs, `gh` cached) |
-| `engine/settings.py` | `~/.config/software-factory/engine.toml` |
+| `engine/desk/` | the Solo Desk ([design](../docs/designs/desk.md)), `python -m engine.desk`: `server.py` (Host, token, Origin and form-token checks, CSP, the Temporal loop, the changes), `pages.py` (HTML in the shared status words, forms and confirm pages), `flows_pages.py` (the Flows page and one flow given to projects), `design_page.py` (`/design`: each design-system component with sample data), `preview.py` (`/design` alone with no engine, for `[look] serve`), `assets.py` (the stylesheet and script both serve), `repos.py` (factory pin, CI and factory PRs, `gh` cached) |
+| `engine/settings.py` | `~/.config/solo/engine.toml` |
 
 Tests (`cd engine && python -m unittest discover -s tests -t .`): flows, schedules and versioning on a real local
 server, activities against a real git repo and real processes (downloaded

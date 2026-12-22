@@ -459,19 +459,19 @@ Reuse `Contract` and its provider classes, `FakeGitHub`, `FakeJira`, `Steps.env`
 ```toml
 [[look]]
 id = "backlog-approved"
-page = "/backlog?project=slavabro/software-factory"
+page = "/backlog?project=slavabro/solo"
 
 [[look]]
 id = "backlog-approved-list"
-page = "/backlog?project=slavabro/software-factory&view=list"
+page = "/backlog?project=slavabro/solo&view=list"
 
 [[look]]
 id = "backlog-approved-plan"
-page = "/backlog?project=slavabro/software-factory&view=plan"
+page = "/backlog?project=slavabro/solo&view=plan"
 
 [[look]]
 id = "backlog-approved-drawer"
-page = "/backlog?project=slavabro/software-factory&task=415"
+page = "/backlog?project=slavabro/solo&task=415"
 ```
 
 ## Implementation Checklist

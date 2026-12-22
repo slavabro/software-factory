@@ -57,7 +57,7 @@ class MachineSettings:
 
 @dataclass(frozen=True)
 class LocalSettings:
-    """This machine's own [machine] in ~/.config/software-factory/factory.toml: over every project's."""
+    """This machine's own [machine] in ~/.config/solo/factory.toml: over every project's."""
 
     package_manager: str = ""
     tools: dict[str, dict[str, str]] = field(default_factory=dict)

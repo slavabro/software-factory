@@ -17,10 +17,10 @@ project is a **house** it builds and maintains.
 
 | In the picture | What it is |
 |----------------|------------|
-| The company | software-factory: its staff (agents and skills), its way of working, its house stack |
+| The company | solo: its staff (agents and skills), its way of working, its house stack |
 | A house | a project; FamilyOffice is the first |
 | The house's rulebook, kept in the house | the project's `.factory.toml` and `.factory/` (processes, gates); changed only by a PR |
-| The office | the Factory Desk: see and configure, never the day-to-day work (D-13) |
+| The office | the Solo Desk: see and configure, never the day-to-day work (D-13) |
 | The night crew and its notebook | the factory engine and its own Temporal: unattended work that picks up where it left off after a crash |
 | A job order | a process: what starts it (an event, a schedule, a click), its steps, where it runs |
 | A contractor | an agent session: it proposes (PRs, tasks) and never approves its own work |

@@ -1,4 +1,4 @@
-"""`python -m engine.desk`: serve the Factory Desk where engine.toml's `listen` says (127.0.0.1:8245 by default)
+"""`python -m engine.desk`: serve the Solo Desk where engine.toml's `listen` says (127.0.0.1:8245 by default)
 until stopped."""
 
 from __future__ import annotations

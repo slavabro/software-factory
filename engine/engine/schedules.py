@@ -167,7 +167,7 @@ def _read_committed(root: Path, name: str, ref: str, missing: int) -> Committed:
         return Committed(root, name, ref, problem=Problem(
             "settings", "its settings are refused", str(e)[:400],
             f"Fix {config.CONFIG_NAME} on its default branch in a PR to {name}: `factory config` in its checkout "
-            "shows the same, and docs/factory-toml.md in software-factory is the reference. Until it merges, its "
+            "shows the same, and docs/factory-toml.md in solo is the reference. Until it merges, its "
             "flows are not read and its schedules stay as they are."))
     try:
         with flow.at_ref(root, ref) as project:

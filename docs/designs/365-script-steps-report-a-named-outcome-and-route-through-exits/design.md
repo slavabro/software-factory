@@ -100,7 +100,7 @@ The loop bound reuses the transient counter: `transients(step)` is generalised t
 | A failure that runs the same step again | `transient`, `engine` and `resumed` send nothing back (`_sends_back`); a skipped agent step begins no round (`catches_up`) | A resume after a step failed after the round's push would otherwise merge main after the push, under an approval bound to the pushed head; a step skipped for its `when` did no work on the branch. |
 | An error that names a side step left out | Said plainly, with no added text (`_left_out_said` cut) | The warning of the path left out already says why; rewriting error texts by pattern was a second owner of that reason. |
 | A side step a patch skips | Its routes are dropped where the patch is applied, with a warning | `skip: ["sync"]` otherwise left `merge-gate exits.conflict` naming no step: an error in `check` and a crash at `run start`. `diff_to_patch` computes the diff against the base with those routes dropped, so the Desk never writes the drop back as a `set`. |
-| The Desk's picture | `flowgraph.Node.side`/`branch`, drawn by `ui.flowchart` | Side steps were drawn inline and numbered ("back to 13"); now they are off the line, unnumbered, a branch of the step that routes to them. In `sfactory/ui` only: `engine/` reads the same model. The step panel's "n of N" (`engine/engine/desk/pages.py place_html`) and the editor's earlier steps for `inputs.from` (`engine/engine/ops.py`) still count side steps: engine code, left for a follow-up ([#379](https://github.com/slavabro/software-factory/issues/379)). |
+| The Desk's picture | `flowgraph.Node.side`/`branch`, drawn by `ui.flowchart` | Side steps were drawn inline and numbered ("back to 13"); now they are off the line, unnumbered, a branch of the step that routes to them. In `sfactory/ui` only: `engine/` reads the same model. The step panel's "n of N" (`engine/engine/desk/pages.py place_html`) and the editor's earlier steps for `inputs.from` (`engine/engine/ops.py`) still count side steps: engine code, left for a follow-up ([#379](https://github.com/slavabro/solo/issues/379)). |
 | A script's `exits` as a default | Refused in a script block's `defaults` and the catalog's `[defaults.script]` | Its targets are the flow's steps and its words are checked per step against the block; a default could be checked for neither. |
 | Loop bound | `catalog.max_retries` per (step, cause), through the generalised transient counter | One counter, one existing ceiling, no new setting. |
 | Which gate failure is `conflict` | Only `decide`'s `mergeable == "CONFLICTING"` | `land.bring_current` fails for any forge error (auth, network); naming those `conflict` would send them to an agent. A conflicting PR is caught by `decide` before `bring_current` runs. |
@@ -323,7 +323,7 @@ The `ids` line (`exits` checks its targets against `top_ids`) already covers a s
 27. [x] `flow._sends_back`: `engine` and `resumed` send nothing back; `catches_up` ignores a skipped agent step.
 28. [x] Cut `_left_out_said`.
 29. [x] Rewrite `side_pruned` per side path, one reason per path; a route into another side path leaves the routing path out.
-30. [x] File the Desk follow-up ([#379](https://github.com/slavabro/software-factory/issues/379)).
+30. [x] File the Desk follow-up ([#379](https://github.com/slavabro/solo/issues/379)).
 
 ## Acceptance Criteria
 
@@ -366,5 +366,5 @@ The `ids` line (`exits` checks its targets against `top_ids`) already covers a s
 
 ## Follow-ups
 
-- [#379](https://github.com/slavabro/software-factory/issues/379) The Desk's step numbering and earlier-step picker skip side steps (`engine/engine/desk/pages.py place_html`, `engine/engine/ops.py`).
+- [#379](https://github.com/slavabro/solo/issues/379) The Desk's step numbering and earlier-step picker skip side steps (`engine/engine/desk/pages.py place_html`, `engine/engine/ops.py`).
 - A route (`exits`, `on_fail.back_to`) to a parallel group's id passes `check` and crashes the runner (`flow._advance` `by[target]`); true before #365, for any group. Not filed here.

@@ -979,9 +979,9 @@ def document(title: str, here: str, main: str, nav: Sequence[ui_frame.NavSection
     """The one HTML document every page is, the preview's included (desk/preview.py)."""
     return ('<!doctype html><html lang="en"><head><meta charset="utf-8">'
             '<meta name="viewport" content="width=device-width,initial-scale=1">'
-            f'<title>{e(title)} · Factory Desk</title><link rel="stylesheet" href="/desk.css">'
+            f'<title>{e(title)} · Solo Desk</title><link rel="stylesheet" href="/desk.css">'
             '<script src="/desk.js" defer></script></head><body>'
-            f'{ui_frame.frame("Factory Desk", nav, here, main, status)}</body></html>')
+            f'{ui_frame.frame("Solo Desk", nav, here, main, status)}</body></html>')
 
 
 def layout(title: str, here: str, settings: EngineSettings, live: Live | None, body: str, *,

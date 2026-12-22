@@ -11,7 +11,7 @@ piece moves, its old copy is removed in the same change, so there are never two 
 dependencies `temporalio` and `pydantic` (more only when a slice needs them), tested in its own CI job. It ships
 with the factory's version tag.
 A product depends on
-`factory-runtime @ https://github.com/slavabro/software-factory/archive/<commit>.tar.gz#subdirectory=runtime`, the same
+`factory-runtime @ https://github.com/slavabro/solo/archive/<commit>.tar.gz#subdirectory=runtime`, the same
 commit as its action pin (one version for the whole factory, so tools and runtime always match), and F-01's upgrade
 run moves that pin forward like any other dependency.
 

@@ -63,7 +63,7 @@ About 95 files.
 - Resolve conflicts without asking you? Recommended: yes; the checks and your merge approval still apply.
 - The screenshots of the Inbox can't be taken here yet, so one criterion (how it looks on a phone and in both themes) stays unproven. Recommended: accept, and add that setting as its own task.
 - With spending switched off, should the free actions still run? Recommended: no, one switch stops everything.
-- A case count on the backlog page, and a "dispatch stalled" signal? Recommended: with the [dispatch flow](https://github.com/slavabro/software-factory/issues/415).
+- A case count on the backlog page, and a "dispatch stalled" signal? Recommended: with the [dispatch flow](https://github.com/slavabro/solo/issues/415).
 
 ## Approval
 

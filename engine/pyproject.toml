@@ -1,7 +1,7 @@
 [project]
 name = "factory-engine"
 dynamic = ["version"]
-description = "The software factory's own engine: standing teams as Temporal workflows (docs/designs/engine.md)"
+description = "Solo's own engine: standing teams as Temporal workflows (docs/designs/engine.md)"
 requires-python = "==3.15.*"
 dependencies = [
     "factory-runtime",

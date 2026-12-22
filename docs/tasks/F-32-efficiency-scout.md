@@ -16,7 +16,7 @@ checks the worst sessions and files fixes.
 | Source | Where | How a session is placed |
 |---|---|---|
 | Dev sessions | `[efficiency] projects_dir` (Claude Code: `~/.claude/projects/<encoded cwd>/<session>.jsonl`, subagents in `<session>/subagents/agent-*.jsonl` + `.meta.json`) | `git rev-parse --git-common-dir` of the session's cwd → the main checkout, so every worktree counts for its repo; a removed worktree gets the repo of the worktrees still next to it; a subagent gets its parent's place |
-| Factory runs | the same transcripts, when the cwd is under `factory run`'s `~/.cache/software-factory/runs/<repo>/<capability>-<stamp>` or the engine's `$FACTORY_ENGINE_STATE/worktrees/<repo>/<team>/…` | origin `factory-run`, the repo and capability from the path |
+| Factory runs | the same transcripts, when the cwd is under `factory run`'s `~/.cache/solo/runs/<repo>/<capability>-<stamp>` or the engine's `$FACTORY_ENGINE_STATE/worktrees/<repo>/<team>/…` | origin `factory-run`, the repo and capability from the path |
 | App runtime | `[efficiency] runtime_usage`: a command in the product repo printing JSONL (schema below) | the repo whose config names it |
 
 `[efficiency] scope = "repo"` scans the repo, its worktrees and `[efficiency] repos`; `"all"` (or `--all`) scans every

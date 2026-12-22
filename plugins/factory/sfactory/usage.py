@@ -21,7 +21,7 @@ several blocks is written once per block with the same usage, so turns merge by 
 `Skill` tool call or a typed `/<command>`; both are kept as events, so the stage a turn ran in can be worked out
 later. Only metrics, names and ids are kept: never a prompt, a reply, a tool input or a tool output.
 
-Store: SQLite at ~/.cache/software-factory/usage.db (stdlib sqlite3). Per transcript it keeps size, mtime and the
+Store: SQLite at ~/.cache/solo/usage.db (stdlib sqlite3). Per transcript it keeps size, mtime and the
 byte offset read so far: an unchanged file is not opened, a grown one is read from its offset. Prices and the org
 apply at read time, so changing either needs no re-scan.
 """
@@ -50,7 +50,7 @@ from .runner import HOME
 
 # Where factory runs work (one owner each: sfactory/runner.py `run`, engine/engine/activities/repo.py `resolve`).
 RUNS = HOME / "runs"  # <project slug>/<capability>-<YYYYmmdd>-<HHMM>
-ENGINE_WORKTREES = Path(os.environ.get("FACTORY_ENGINE_STATE", "~/.local/state/software-factory")).expanduser() / "worktrees"  # <project slug>/<team>/<run>
+ENGINE_WORKTREES = Path(os.environ.get("FACTORY_ENGINE_STATE", "~/.local/state/solo")).expanduser() / "worktrees"  # <project slug>/<team>/<run>
 DB = HOME / "usage.db"
 CACHE = HOME / "usage"  # the page and the saved budget state
 PROJECTS = Path(os.environ.get("CLAUDE_CONFIG_DIR", "~/.claude")).expanduser() / "projects"

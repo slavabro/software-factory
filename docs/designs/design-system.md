@@ -1,6 +1,6 @@
 # The factory's design system
 
-Every page the factory renders (the Factory Desk, the costs page) and every figure it writes (the terminal included)
+Every page the factory renders (the Solo Desk, the costs page) and every figure it writes (the terminal included)
 comes from one place, `plugins/factory/sfactory/ui/`. The rules it puts into code are the data-presentation skill's
 (`plugins/factory/skills/data-presentation/`); this document says where each lives. The look is Temporal's Web UI's
 (2.60.1). The arrangement is the factory's own, from what a person comes to do. The design is copied, not the stack:

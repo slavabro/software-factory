@@ -40,7 +40,7 @@ from . import runner
 from .config import Config, Efficiency
 
 # Where unattended runs keep their worktrees: `factory run` (runner.HOME) and the engine (engine/engine/settings.py).
-ENGINE_STATE = Path(os.environ.get("FACTORY_ENGINE_STATE", "~/.local/state/software-factory")).expanduser()
+ENGINE_STATE = Path(os.environ.get("FACTORY_ENGINE_STATE", "~/.local/state/solo")).expanduser()
 
 DETECTORS = (
     "repeat-read", "big-read", "oversized-result", "repeat-call", "retry-unchanged", "polling", "cache-rebuild",

@@ -1,4 +1,4 @@
-# software-factory as a project of its own factory (docs/factory-toml.md). Only what differs from the defaults.
+# solo as a project of its own factory (docs/factory-toml.md). Only what differs from the defaults.
 
 [repo]
 default_branch = "main"
@@ -51,8 +51,8 @@ deprecation_check = [      # the suites with deprecation warnings shown
   "cd engine && ../.venv/bin/python -W default::DeprecationWarning -m unittest discover -s tests -t .",
 ]
 
-[machine.dev]              # `factory machine setup slavabro/software-factory:dev`, as for any project
-checkout = "~/Dev/software-factory"
+[machine.dev]              # `factory machine setup slavabro/solo:dev`, as for any project
+checkout = "~/Dev/solo"
 requires = ["python3", "temporal"]
 pieces = ["own"]
 

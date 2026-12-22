@@ -1,6 +1,6 @@
 #!/bin/sh
-# Install the software factory on this machine (macOS or Linux; idempotent; needs the python3 in .python-version, git and gh).
-#   gh repo clone slavabro/software-factory ~/Dev/software-factory && ~/Dev/software-factory/install.sh [PART …]
+# Install Solo on this machine (macOS or Linux; idempotent; needs the python3 in .python-version, git and gh).
+#   gh repo clone slavabro/solo ~/Dev/solo && ~/Dev/solo/install.sh [PART …]
 # With parts (and any `factory machine setup` option), it then sets them up: one command for a whole machine, e.g.
 #   install.sh factory owner/repo:dev        install.sh owner/repo:production
 # Links, never copies, so `git pull` here updates everything:
@@ -35,7 +35,7 @@ done
 
 # User skills config: skip vendor stubs that their own installers overwrite (Orca links them from ~/.agents/skills).
 cfg="$HOME/.claude/skills/.skillcheck.toml"
-[ -e "$cfg" ] || printf '%s\n' '# skillcheck config for ~/.claude/skills (written by software-factory/install.sh)' \
+[ -e "$cfg" ] || printf '%s\n' '# skillcheck config for ~/.claude/skills (written by solo/install.sh)' \
   'exclude = ["orca-cli/**", "orchestration/**"]' > "$cfg"
 
 case ":$PATH:" in *":$HOME/.local/bin:"*) ;; *) echo "note: add ~/.local/bin to PATH" ;; esac

@@ -1,4 +1,4 @@
-name: software-factory
+name: solo
 description: skillcheck, or any factory command (e.g. the task system), at the version this action is pinned to
 inputs:
   path:

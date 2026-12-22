@@ -507,7 +507,7 @@ def parser() -> argparse.ArgumentParser:
     hk.add_argument("action", nargs="?", choices=["new-secret"])
     ds = sub.add_parser("deploy-source", help="where the engine's code comes from, and when it ships by itself")
     ds.add_argument("set", nargs="*", metavar="set KEY=VALUE", help="`set` then the keys to change; none: show it")
-    dk = sub.add_parser("desk", help="print the link that signs a browser in to the Factory Desk")
+    dk = sub.add_parser("desk", help="print the link that signs a browser in to the Solo Desk")
     dk.add_argument("--open", action="store_true", help="open it in the browser instead of printing it")
     rp = sub.add_parser("repo", help="add or remove a repo the engine runs flows for")
     rp.add_argument("action", choices=["add", "remove"])

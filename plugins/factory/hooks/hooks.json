@@ -27,7 +27,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "set -- \"${FACTORY_ENGINE_STATE:-$HOME/.local/state/software-factory}\"/driven/*; [ -n \"$FACTORY_RUN\" ] || [ -e \"$1\" ] || exit 0; sh \"${CLAUDE_PLUGIN_ROOT}/launch\" sfactory.guard",
+            "command": "set -- \"${FACTORY_ENGINE_STATE:-$HOME/.local/state/solo}\"/driven/*; [ -n \"$FACTORY_RUN\" ] || [ -e \"$1\" ] || exit 0; sh \"${CLAUDE_PLUGIN_ROOT}/launch\" sfactory.guard",
             "timeout": 10
           }
         ]

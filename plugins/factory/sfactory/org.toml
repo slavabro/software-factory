@@ -3,11 +3,11 @@
 # agents it owns. Here those are skills (as invoked: "factory:upgrade", "fleet"), subagent types and factory
 # capabilities (`factory run` / engine teams). A skill may instead declare its department in its own SKILL.md
 # (`metadata: department: <id>`); a repo maps its own skills in its .factory.toml ([org.skills]). The user file
-# (~/.config/software-factory/factory.toml) can rename, describe or extend any department, or add one.
+# (~/.config/solo/factory.toml) can rename, describe or extend any department, or add one.
 # Reference: docs/factory-toml.md, section "Org".
 
 [org]
-name = "Software factory"
+name = "My organisation"
 direct = "direct"   # the one inferred bucket: a turn no skill, subagent type or capability claims
 
 [[org.departments]]

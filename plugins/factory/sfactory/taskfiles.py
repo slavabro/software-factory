@@ -3,7 +3,7 @@
 Every task row in docs/BACKLOG.md and docs/COMPLETED.md is generated from the front matter of one spec file
 under docs/tasks/. A branch changes only its own task's files, so two branches never edit the same table line.
 On the default branch the tables are regenerated after every merge (`factory task render`, run by CI); branches
-leave them alone (`check-pr` enforces that). Layout and lifecycle: docs/tasks.md in software-factory.
+leave them alone (`check-pr` enforces that). Layout and lifecycle: docs/tasks.md in solo.
 
     factory task init                         create docs/tasks/ and the two views in a repo that has none
     factory task show [SECTION]               print the current tables (writes nothing)

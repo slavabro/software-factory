@@ -10,7 +10,7 @@ metadata:
 
 You drive one run of the project's process. The order, each step's settings, what comes next (retries, a person's
 answer, the end) and every deterministic part (a script step's commands, the actions before and after an agent) belong to
-`factory sdlc run …` (reference: docs/factory-sdlc.md in the software-factory repo). You do the agent work and ask the
+`factory sdlc run …` (reference: docs/factory-sdlc.md in the solo repo). You do the agent work and ask the
 principal. Arguments: `$ARGUMENTS` = `PROCESS [--task ID]`; without a process, show `ls .factory/processes` and ask.
 
 ## 1. Start

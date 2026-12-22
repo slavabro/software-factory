@@ -1,4 +1,4 @@
-"""The Factory Desk (engine/desk): every state as a word and a shape, agent text escaped, the safety checks on every
+"""The Solo Desk (engine/desk): every state as a word and a shape, agent text escaped, the safety checks on every
 request, a run's log by its run only, `gh` failures that never fail a page, and the pages against a real local
 Temporal server."""
 
@@ -103,7 +103,7 @@ class RenderTest(unittest.TestCase):
                     "step": "approve", "step_name": "Approve", "outcomes": ["approved", "rejected"],
                     "since": NOW.isoformat(), "executor": "engine"}
             page = inbox_pages.inbox_page(settings, [item], ops.answered(settings), "tok", open_="qa-2.approve")
-        self.assertIn("<title>Inbox · Factory Desk</title>", page)
+        self.assertIn("<title>Inbox · Solo Desk</title>", page)
         self.assertRegex(page, r'<a href="/inbox" aria-current="page">(?:(?!</a>).)*<span>Inbox</span>')
         self.assertIn("1 decision waits for you", page)
         self.assertIn('action="/act/answer"', page)  # answered with one click
@@ -1043,14 +1043,14 @@ class DeskServerTest(unittest.IsolatedAsyncioTestCase, Isolated, Served):
         self.assertEqual((await ops.snapshot(self.client, settings_mod.load())).schedules, ())
         self.assertIn("<span>Removed</span>", page)
         self.assertIn("1 of its runs are still open: they finish", page)
-        self.assertIn("<title>All projects · Factory Desk</title>", page)  # not the place of a project that is gone
+        self.assertIn("<title>All projects · Solo Desk</title>", page)  # not the place of a project that is gone
         self.assertIn('action="/act/add-repo"', page)
 
         page = await asyncio.to_thread(self.follow, "add-repo", path=entry)
         self.assertIn("<span>Added</span>", page)
         self.assertIn("demo is one of the engine&#x27;s repos", page)
         self.assertIn("paused until each flow has run once by hand", page)
-        self.assertIn("<title>All projects · Factory Desk</title>", page)
+        self.assertIn("<title>All projects · Solo Desk</title>", page)
         self.assertIn('action="/act/add-repo"', page)
         s = await self.scheduled()
         self.assertEqual((s.paused, s.note), (True, schedules.NEW_FLOW_NOTE))

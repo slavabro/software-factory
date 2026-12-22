@@ -215,7 +215,7 @@ A store is one class in `sfactory/machine/secrets.py` that passes the conformanc
 
 ### This machine's own settings
 
-`~/.config/software-factory/factory.toml` may carry a `[machine]` of the machine's (or its person's) own, over every
+`~/.config/solo/factory.toml` may carry a `[machine]` of the machine's (or its person's) own, over every
 project's: `package_manager`, `[machine.tools.<name>]` and `[machine.secret_store]` (a person who keeps secrets in
 another store uses theirs, whatever the project names).
 
@@ -231,7 +231,7 @@ tools = ["op"]
 
 ## 6. This machine's record
 
-`~/.config/software-factory/machine.toml` lists what this machine hosts: each part and its checkout. Setup adds a
+`~/.config/solo/machine.toml` lists what this machine hosts: each part and its checkout. Setup adds a
 part, teardown removes it, and teardown of `factory` removes the file with the rest of the factory's config.
 A part set up by hand, with no record, is torn down by naming it: the factory is found by what is installed, a
 project's part at its config's `checkout` (or `--checkout PATH`).
@@ -272,7 +272,7 @@ before every rollout, so there are never two deployers on one instance.
 
 ## 9. FamilyOffice, the first product
 
-A PR to FamilyOffice, through its review gate. It moves its software-factory pin to the build that has `[machine]`.
+A PR to FamilyOffice, through its review gate. It moves its solo pin to the build that has `[machine]`.
 
 - `[machine.production]`: checkout `~/FamilyOffice-prod`, secrets `.env.prod`. Pieces: `stack` (compose
   `infra/docker-compose.prod.yml`, project `familyoffice-prod`, built on start); `db` (postgres: one `pg_dumpall`,

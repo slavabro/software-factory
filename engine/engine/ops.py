@@ -1,5 +1,5 @@
 """The engine's operations: one owner for each read and action, shared by `factory engine …` (engine/cli.py) and the
-Factory Desk (docs/designs/desk.md, "Foundations first"). Functions return dataclasses and print nothing; a refusal
+Solo Desk (docs/designs/desk.md, "Foundations first"). Functions return dataclasses and print nothing; a refusal
 is an `OpError` with the reason in words.
 
 Reads (`snapshot`) never run `git fetch`: schedules come from their IDs and each repo's already-fetched

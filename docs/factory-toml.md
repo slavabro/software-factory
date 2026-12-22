@@ -348,7 +348,7 @@ doesn't admit and an instance another machine holds (`--take` takes one whose ho
 A role's `requires` lists the tools it needs; setup installs the missing ones (git and `gh` always). `[machine.tools.<name>]`
 changes how one is checked or installed, and `[machine.secret_store]` says where the `secrets` live between machines
 (`bitwarden`, `command`, `folder`): setup fetches a missing one, teardown keeps it there first. A machine's own
-`[machine]` in `~/.config/software-factory/factory.toml` (`package_manager`, `tools`, `secret_store`) wins over the
+`[machine]` in `~/.config/solo/factory.toml` (`package_manager`, `tools`, `secret_store`) wins over the
 project's. Reference: [machines.md §5](designs/machines.md#5-a-projects-configuration).
 
 ## OS-specific code (`[os]`)
@@ -542,7 +542,7 @@ across the departments. The same sections live in two places:
 
 | File | Holds |
 |------|-------|
-| `~/.config/software-factory/factory.toml` (`FACTORY_USER_CONFIG`; only these sections) | the org (rename, describe or extend a department, add one, map any skill), overall budgets |
+| `~/.config/solo/factory.toml` (`FACTORY_USER_CONFIG`; only these sections) | the org (rename, describe or extend a department, add one, map any skill), overall budgets |
 | a repo's `.factory.toml` | `[org.skills]` / `[org.agents]` / `[org.capabilities]` for the repo's own names only, its budgets (they count only its spend), `[cost]` keys that win for its turns, `[efficiency] runtime_usage` |
 
 ### The org
@@ -572,7 +572,7 @@ metadata:
 ```toml
 # user file: the org itself
 [org]
-name = "Software factory"
+name = "My organisation"
 direct = "direct"                 # the inferred bucket's id
 
 [[org.departments]]               # an existing id is renamed / described / extended; a new id is added
@@ -708,7 +708,7 @@ down) name a model SDK (`usage.MODEL_SDKS`) but sets no `runtime_usage` gets a n
 | `factory run efficiency [--dry-run] [--keep]` | the efficiency scout unattended: a fresh worktree off `origin/<default_branch>`, `[worktree] setup`, then the agent runs `/factory:efficiency`, files tasks or factory PRs |
 | `factory cost [--since 7d\|30d\|month\|today\|DATE] [--by department\|project\|agent\|process\|task\|session\|model] [--json]` | agent spend across every repo on the machine, ranked, with share; USD at API list rates |
 | `factory cost budgets [--json]` | every budget's state (word and shape: ✓ Within budget, ! Approaching, ! Near limit, ✕ Over limit); exit 1 while any is over |
-| `factory cost page [--since …] [--out PATH] [--open] [--no-landed]` | the costs page, one self-contained HTML file (default `~/.cache/software-factory/usage/costs.html`) |
+| `factory cost page [--since …] [--out PATH] [--open] [--no-landed]` | the costs page, one self-contained HTML file (default `~/.cache/solo/usage/costs.html`) |
 | `factory cost org [--json]` | the org as resolved: each department and the skills, subagent types and capabilities it owns |
 | `factory cost check --capability C` | exit 1 with the reason when a hard budget stops this repo's C runs |
 | `factory ci status [--json]` · `pipeline ID` · `use pool,hosted\|default` · `tick` · `init` · `check` | the repo's CI ([factory-ci.md](factory-ci.md)): where it runs and why, each target's health, runners, pipelines as stages, what is stuck; set the live order; one pass of CI control; write the router workflow; check that every job follows it |
@@ -720,7 +720,7 @@ down) name a model SDK (`usage.MODEL_SDKS`) but sets no `runtime_usage` gets a n
 
 ## Moving to another machine or runner
 
-- **Another machine:** clone software-factory and run `install.sh` with the parts it should host (it runs
+- **Another machine:** clone solo and run `install.sh` with the parts it should host (it runs
   `factory machine setup` for them): `factory` on the one that runs the schedules and the Desk (the control plane),
   `factory --join URL --as ID --code CODE` elsewhere, and each project's `<owner>/<repo>:production` or `:dev`. Leaving a
   machine is `factory machine teardown` there ([designs/machines.md](designs/machines.md)).

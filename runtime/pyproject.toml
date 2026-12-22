@@ -1,7 +1,7 @@
 [project]
 name = "factory-runtime"
 dynamic = ["version"]
-description = "Shared runtime for products the software factory builds: the Temporal core and the process engine"
+description = "Shared runtime for products Solo builds: the Temporal core and the process engine"
 requires-python = "==3.15.*"
 dependencies = [
     "temporalio>=1.35,<2",

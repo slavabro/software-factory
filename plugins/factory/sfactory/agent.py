@@ -3,7 +3,7 @@ control plane (docs/designs/fleet.md §3, §5). Standard library only: a machine
 the factory (the mini PC that runs CI).
 
 It speaks only to the control plane's API, at engine.toml's `control_plane_url`, with the machine's own token
-(`~/.config/software-factory/machine.token`, mode 0600, scope `machine`): nothing ever connects in to a machine, and
+(`~/.config/solo/machine.token`, mode 0600, scope `machine`): nothing ever connects in to a machine, and
 how the URL is reached (a LAN, Tailscale, a VPN, a Cloudflare private network) is the network's business.
 
     factory fleet join URL --as ID --code CODE [--label LABEL]   join, keep the token, report once

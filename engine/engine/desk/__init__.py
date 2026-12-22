@@ -1,4 +1,4 @@
-"""The Factory Desk: one page, served by the control plane, to see what the factory is doing (docs/designs/desk.md).
+"""The Solo Desk: one page, served by the control plane, to see what the factory is doing (docs/designs/desk.md).
 
     python -m engine.desk          serve it on engine.toml's `listen` (127.0.0.1:8245 by default)
 

@@ -1,4 +1,4 @@
-"""Every test runs on a state folder of its own, never the user's (`~/.local/state/software-factory`): the run log,
+"""Every test runs on a state folder of its own, never the user's (`~/.local/state/solo`): the run log,
 the tasks projection, worktrees and outputs that a running engine, Desk or `factory` CLI on this machine uses.
 Imported first by every test module (tests/test_isolation.py checks it), before any `sfactory` module reads where
 its state is. A test that wants a folder of its own still sets FACTORY_ENGINE_STATE (or FACTORY_RUNS_DB) itself."""

@@ -5,7 +5,7 @@
 ## Description
 
 Running #300 through `quality-fix` showed one root cause and two gaps (run `quality-fix-20261216-111835-1ab2`; its logs
-are in `~/.local/state/software-factory/logs/slavabro~software-factory/flow-quality-fix/`).
+are in `~/.local/state/solo/logs/slavabro~solo/flow-quality-fix/`).
 
 1. **Root cause.** Inside the agent's sandbox (Claude Code's Seatbelt box on macOS) *executing* `ps` fails with
    `PermissionError: Operation not permitted`. Our code runs `ps` in two places the tests reach: `engine/engine/process.py`
