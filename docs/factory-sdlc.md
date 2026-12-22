@@ -492,6 +492,14 @@ agent step stays open, the question is in the inbox (the one answer is `answered
 ID (a client that cannot resume starts fresh with the step's whole prompt and the answer). The step's note keeps what it
 asked and was told. No result, or one that is not the schema's, is the contract's failure: the same session is asked
 once more, then the step fails with the cause `contract` (`causes.CONTRACT`), which no block may report as an outcome.
+A step past its time budget (`budget_minutes`) is never killed silently: the engine stops the agent where it is, keeps
+its session and asks the same way, "continue or stop" (`factory engine flow answer RUN STEP continue`). Continue goes
+on in the same session with a fresh budget; stop fails the step with the class `budget`. A machine that slept through
+the budget is no verdict: the step ends `interrupted` and runs again. In a session (`/factory:run`) a step that is
+blocked ends with `factory sdlc run end RUN STEP --result blocked --question "…"`; the answer
+(`factory sdlc run answer RUN STEP answered --note "…"`) goes back to the same conversation or subagent. The time a
+step waited for an answer is the person's, not the machine's: it is kept in the run log (a `waited` action of the
+step) and the ruler counts it so.
 
 **A revise step `resume`s the step that wrote the work.** `"resume": "design"` on an agent step (`side: true`, with an
 `exits.ok` saying where the run goes on) makes it that step again: it takes the resumed step's `model`,

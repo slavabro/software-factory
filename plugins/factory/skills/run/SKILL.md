@@ -32,12 +32,20 @@ with `open: true` was already begun: finish it, never begin it again. Act on `ne
   task (`/<skill> <task>`), add its `instructions` and the `context` `begin` printed (where to keep files, what the
   step must make), and follow the skill to its end. Leave repo changes uncommitted or commit them: the factory
   commits what is left after the step, named after it. Then
-  `factory sdlc run end RUN STEP --result ok` (or `failed` when the skill could not finish).
+  `factory sdlc run end RUN STEP --result ok` (or `failed` when the skill could not finish). When it cannot go on
+  without a person's answer, it is blocked: see below.
 - **`subagent`**: `factory sdlc run begin RUN STEP` (its model comes from the step), then spawn one subagent with the
   Agent tool in the foreground (never in the background: the step ends only after it does), `model` = the step's
   `model`, and this prompt: "In <repo root>, invoke the skill /<skill> for task
-  <task> and follow it to its end. <instructions> <context> Reply with what you changed and whether it succeeded."
-  Then `end` with `ok` or `failed` from its reply.
+  <task> and follow it to its end. <instructions> <context> Reply with what you changed and whether it succeeded;
+  if you cannot go on without a person's answer, reply BLOCKED and the one question." Then `end` with `ok` or
+  `failed` from its reply, or blocked as below.
+- **Blocked** (the skill, or the subagent's reply, needs a person's answer to go on):
+  `factory sdlc run end RUN STEP --result blocked --question "<the one question>"`. The step stays open and the wait
+  is in `factory inbox`. Ask the principal the question, send their words with
+  `factory sdlc run answer RUN STEP answered --note "<their words>"`, and go on in the same session: in this
+  conversation, or by sending `next.answered` to the same subagent (SendMessage to its ID). Then `end` as above.
+  `next` names a step still waiting on its question as `asks`.
 - **`exec`**: `factory sdlc run exec RUN STEP`. When it fails, show each failing command's `tail`.
 - **`ask`**: run `factory brief RUN --step STEP` and show its text to the principal as it prints: the views, the kept files in full, the form's answers and its boxes. (Its written views come from one
   cheap agent pass, kept per commit.) Then ask with AskUserQuestion: the step's name and `shows`, with the outcomes

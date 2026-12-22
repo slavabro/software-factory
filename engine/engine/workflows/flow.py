@@ -13,13 +13,17 @@ flow_next activity), so what runs next (retries, a person's answer, the end) has
                      result). A step a person's discussion already did (engine/discuss.py) runs no first session.
                      Every session returns the step's result: none, and the same session is asked once more, then the
                      step fails `contract`; blocked, and flow_wait opens the wait with the step still open and the
-                     workflow ends: the answer goes back to that session (flow_next's `resume`).
+                     workflow ends: the answer goes back to that session (flow_next's `resume`). Past its budget the
+                     same way: the session is stopped where it was and kept, and the person says continue (the same
+                     session goes on with a fresh budget) or stop (the step fails `budget`). A session the world
+                     failed is tried again after a pause (`agent_options`), and a step the world failed waits a pause
+                     before it runs again (`after_world`): neither counts against the change's tries.
         script step: flow_exec (its commands; then what it announces starts the flows listening)
         human step:  flow_wait, and the workflow ends — the run waits in the inbox, holding nothing open; the answer
                      starts a new FlowWorkflow on the same run (trigger "answer"), which goes on from there
     done → deliver_report (once, when an agent ran) → remove_worktree (unpushed work is kept) → flow_close (a run of
            failures pauses the flow's schedules)
-    An agent session that times out while the machine slept ends the run `interrupted`: no verdict on the step.
+    An agent session that times out while the machine slept ends the step `interrupted`: no verdict, it runs again.
 
 Started by hand (`factory engine flow run`), by a Temporal Schedule (a `schedule:` trigger, engine/schedules.py) or
 by an event (`emit_event`: an `event:` trigger). A `coalesce` flow has one workflow, `<prefix>/one`: a start while it
@@ -58,7 +62,7 @@ SETTLE_GRACE = timedelta(minutes=2)  # past a step's budget, for the activity to
 INTERRUPT_RETRY = timedelta(minutes=30)  # how long an interrupted agent step (a restart, a signal) may still be retried
 
 
-WORLD, BUDGET = "world", "budget"  # the failure classes the workflow sets (sfactory/causes.py; a test keeps them equal)
+WORLD = "world"  # the failure class the workflow sets (sfactory/causes.py; a test keeps them equal); `budget` is a person's
 WORLD_TRIES = 3  # an agent session the world failed (it crashed, a signal stopped it, its worker died) is tried this often
 
 
@@ -292,7 +296,16 @@ class FlowWorkflow:
                         asks = session.question if session.status == "blocked" else ""
                     except ActivityError as e:  # every try failed: past its budget, or the world's (not the change's)
                         result, timed_out = "failed", over_budget(e)
-                        problem, cause = str(e.cause or e)[:500], BUDGET if timed_out else WORLD
+                        problem, cause = str(e.cause or e)[:500], WORLD
+                        if timed_out:  # stopped where it was, its session kept: the person says continue or stop
+                            asked = await self._state("flow_wait", this.model_copy(update={"timed_out": True}),
+                                                      FlowStepResult, WAIT)
+                            assert isinstance(asked, FlowStepResult)
+                            if asked.ok:
+                                self.state = f"waiting: {nxt.step} ran past its budget"
+                                return FlowResult(state="waiting", run_id=self.run_id,
+                                                  summary=f"{nxt.step} ran past its budget: continue or stop?")
+                            break  # the machine slept through it: no verdict, it ended interrupted and runs again
                 done = False
                 if result != "ok" or asks:
                     break
@@ -313,8 +326,10 @@ class FlowWorkflow:
                 await self._state("flow_wait", this.model_copy(update={"note": asks}), FlowStepResult, WAIT)
                 self.state = f"waiting for an answer to {nxt.step}"
                 return FlowResult(state="waiting", run_id=self.run_id, summary=f"{nxt.step} asks: {asks[:300]}")
+            if timed_out:
+                continue  # it ended interrupted in flow_wait: flow_next runs it again
             await self._state("flow_end", this.model_copy(update={
-                "result": result, "timed_out": timed_out, "problem": problem, "cause": cause,
+                "result": result, "problem": problem, "cause": cause,
                 "checked": result == "ok" or bool(problem)}),
                 FlowStepResult)
             failed = problem if result != "ok" else ""

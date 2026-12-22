@@ -1,7 +1,9 @@
 """Agent session IDs, one file per run and step, in the factory's state folder: written by the factory only (no
 agent's box lets it write there), never a dependency (a run's record is enough to start fresh). Beside them, what a
 step's session asked a person and was answered while the step is open (`ask`, `answer`): a step that is blocked waits
-for the person with its step open, and its answer goes back to that same session. Standard library only."""
+for the person with its step open, and its answer goes back to that same session. A step past its time budget asks the
+same way, whether to go on (`OVER_BUDGET`). Each ask keeps when it was asked and answered: the person's wait, which the
+ruler counts as theirs, not the machine's. Standard library only."""
 
 from __future__ import annotations
 
@@ -14,6 +16,8 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from . import runlog
+
+OVER_BUDGET = "budget"  # an ask's kind: the step ran past its time budget, and the person says continue or stop
 
 
 def folder(run_id: str) -> Path:
@@ -41,13 +45,17 @@ def _asks_path(run_id: str, step: str) -> Path:
     return folder(run_id) / f"{step}.asks.json"
 
 
+ASK_FIELDS = ("question", "answer", "who", "kind", "asked", "answered")  # kind: "" (the agent asked) or OVER_BUDGET
+
+
 def asks(run_id: str, step: str) -> list[dict[str, str]]:
-    """What the open step's session asked a person, oldest first: {"question", "answer", "who"}; "" answer: it waits."""
+    """What the open step's session asked a person, oldest first: {"question", "answer", "who", "kind", "asked",
+    "answered"} (the two times as the run log writes them); "" answer: it waits."""
     try:
         data = json.loads(_asks_path(run_id, step).read_text())
     except (OSError, ValueError):
         return []
-    return [{k: str(a.get(k, "")) for k in ("question", "answer", "who")} for a in data if isinstance(a, dict)] \
+    return [{k: str(a.get(k, "")) for k in ASK_FIELDS} for a in data if isinstance(a, dict)] \
         if isinstance(data, list) else []
 
 
@@ -65,22 +73,30 @@ def asked(run_id: str, step: str) -> str:
     return found[-1]["question"] if found and not found[-1]["answer"] else ""
 
 
-def ask(run_id: str, step: str, question: str) -> None:
-    """The step's session is blocked on `question`: it waits for a person's answer. Asked again while it waits, the
-    same question is recorded once."""
+def waiting_kind(run_id: str, step: str) -> str:
+    """The kind of the ask the step waits on ("" the agent's question, OVER_BUDGET); "" when none waits."""
+    found = asks(run_id, step)
+    return found[-1]["kind"] if found and not found[-1]["answer"] else ""
+
+
+def ask(run_id: str, step: str, question: str, kind: str = "") -> None:
+    """The step's session is blocked on `question` (`kind` OVER_BUDGET: it ran past its budget): it waits for a person's
+    answer. Asked again while it waits, the same question is recorded once."""
     if asked(run_id, step) == question:
         return
-    _write_asks(run_id, step, [*asks(run_id, step), {"question": question, "answer": "", "who": ""}])
+    _write_asks(run_id, step, [*asks(run_id, step), {"question": question, "answer": "", "who": "", "kind": kind,
+                                                      "asked": runlog.now(), "answered": ""}])
 
 
-def answer(run_id: str, step: str, words: str, who: str) -> bool:
-    """A person's answer to the question the step waits on; False when none waits (an answer given twice is one)."""
+def answer(run_id: str, step: str, words: str, who: str) -> dict[str, str] | None:
+    """A person's answer to the question the step waits on, as kept; None when none waits (an answer given twice is
+    one)."""
     found = asks(run_id, step)
     if not found or found[-1]["answer"]:
-        return False
-    found[-1] = {**found[-1], "answer": words, "who": who}
+        return None
+    found[-1] = {**found[-1], "answer": words, "who": who, "answered": runlog.now()}
     _write_asks(run_id, step, found)
-    return True
+    return found[-1]
 
 
 def settle(run_id: str, step: str) -> list[dict[str, str]]:

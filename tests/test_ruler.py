@@ -145,6 +145,14 @@ class RulerTest(unittest.TestCase):
                                                                        "Tasks: a new bucket"])
         self.assertEqual(got["settings_changes"][0]["landed"], "2026-12-01T00:16:40+00:00")
 
+    def test_an_agent_steps_wait_for_a_persons_answer_is_the_persons_time(self) -> None:
+        build = runlog.get("a1").steps[0]
+        runlog.hook("a1", build.seq, runlog.WAITED, "a person's answer to its question", "person", 0, 40.0)
+        ship = flow.ruler(self.project, self.repo, BASE, UNTIL)["flows"]["ship"]
+        one = next(t for t in ship["tasks"] if t["unit"] == "task 1")
+        self.assertEqual((one["machine"], one["person"], one["queue"]), (480, 340, 180))  # 40 s moved, the queue kept
+        self.assertEqual(ship["steps"]["build"]["seconds"], 610)
+
     def test_one_flow_and_an_empty_window(self) -> None:
         got = flow.ruler(self.project, self.repo, BASE, UNTIL, "other")
         self.assertEqual(list(got["flows"]), ["other"])

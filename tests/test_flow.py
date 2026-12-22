@@ -284,6 +284,48 @@ class RunTests(Base):
         self.assertEqual((row.step, row.attempt, row.result), ("design", 1, "ok"))
         self.assertIn("asked “Which table is the source?”, answered “The orders table”", runlog.outputs(run.id)[0]["note"])
 
+    def test_a_step_past_its_budget_asks_continue_or_stop_and_the_wait_is_the_persons(self):
+        run = runlog.start(SHOP, str(self.repo), "feature", target="task", subject="T-7", session="s9")
+        with self.merged() as p:
+            flow.begin(p, run.id, "design")
+            flow.wait_for_person(run.id, "design", p, question=flow.over_budget_question(45), over_budget=True)
+            item = flow.waiting(p, runlog.get(run.id))
+            self.assertEqual(item["outcomes"], ["continue", "stop"])
+            self.assertIn("45-minute time budget", item["question"])
+            with self.assertRaisesRegex(flow.FlowError, "an answer is one of continue, stop"):
+                flow.answer(p, run.id, "design", "answered", note="go on")
+            flow.answer(p, run.id, "design", "continue", who="cli", person=True)
+            self.assertTrue(flow.answer_prompt(run.id, "design").startswith("You ran past this step's time budget"))
+            self.assertEqual(runlog.get(run.id).open_step.step, "design")  # the same step goes on, in its session
+            [waited] = [h for h in runlog.hooks(run.id) if h["phase"] == runlog.WAITED]
+            self.assertEqual((waited["seq"], waited["kind"]), (runlog.get(run.id).open_step.seq, "person"))
+            self.assertEqual(list(runlog.waits(SHOP)), [(run.id, waited["seq"])])
+            # past it again, and this time the person says stop: the step fails, class budget, and the run ends
+            flow.wait_for_person(run.id, "design", p, question=flow.over_budget_question(45), over_budget=True)
+            flow.answer(p, run.id, "design", "stop", who="cli", person=True)
+            flow.answer(p, run.id, "design", "stop", who="cli", person=True, again=True)  # the engine's retry
+            self.assertEqual(flow.advance(p, runlog.get(run.id))["state"], "done")
+        done = runlog.get(run.id)
+        self.assertEqual(([(s.step, s.result, s.cause) for s in done.steps], done.result),
+                         ([("design", "failed", runlog.BUDGET)], "failed"))
+        self.assertIn("said stop", runlog.outputs(run.id)[0]["note"])
+
+    def test_a_session_step_blocked_on_a_question_waits_and_its_answer_goes_back_to_the_conversation(self):
+        run = runlog.start(SHOP, str(self.repo), "feature", target="task", subject="T-7", session="s9")
+        with self.merged() as p:
+            flow.begin(p, run.id, "design", model="opus")
+            with self.assertRaisesRegex(flow.FlowError, "--question"):
+                flow.block(p, run.id, "design", " ")
+            self.assertEqual(flow.block(p, run.id, "design", "Which table?")["result"], "blocked")
+            nxt = flow.session_next(p, runlog.get(run.id))
+            self.assertEqual((nxt["step"]["id"], nxt["open"], nxt["asks"]), ("design", True, "Which table?"))
+            self.assertEqual(flow.waiting(p, runlog.get(run.id))["outcomes"], ["answered"])
+            flow.answer(p, run.id, "design", "answered", who="cli", person=True, note="Orders")
+            nxt = flow.session_next(p, runlog.get(run.id))
+            self.assertIn("The person answered:\n\nOrders", nxt["answered"])
+            flow.end(p, run.id, "design", "ok")
+        self.assertEqual([(s.step, s.result) for s in runlog.get(run.id).steps], [("design", "ok")])
+
     def test_an_agent_step_that_returned_no_result_fails_with_the_contracts_cause_and_ends_the_run(self):
         run = runlog.start(SHOP, str(self.repo), "feature", target="task", subject="T-7", session="s9")
         with self.merged() as p:

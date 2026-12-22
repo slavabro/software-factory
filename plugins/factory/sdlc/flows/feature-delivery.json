@@ -67,7 +67,7 @@
       "block": "factory:report",
       "description": "Write the report",
       "model": "sonnet",
-      "budget_minutes": 15,
+      "budget_minutes": 30,
       "instructions": "Show the principal what they are approving: the design. The subject is task-$FACTORY_SUBJECT. Say briefly what the looks will cover (input `looks`): when they are not taken, say why and what stays unverified, in plain words.",
       "inputs": {
         "looks": {

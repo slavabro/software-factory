@@ -520,7 +520,8 @@ def parser() -> argparse.ArgumentParser:
     _subject_options(fr)
     fr.add_argument("--data", action="append", default=[], metavar="NAME=VALUE",
                     help="what the run is given ($FACTORY_DATA_<NAME>), e.g. tag=v1.4.0 for release notes")
-    fa = fs.add_parser("answer", help="answer a run's waiting human step, or the question an agent step is blocked on")
+    fa = fs.add_parser("answer", help="answer a run's waiting human step, or the question an agent step is blocked on "
+                       "(answered; continue or stop for a step past its time budget)")
     fa.add_argument("run")
     fa.add_argument("step")
     fa.add_argument("outcome")

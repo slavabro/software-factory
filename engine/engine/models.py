@@ -124,7 +124,9 @@ class FlowStepInput(BaseModel):
     note: str = ""  # with an answer: the person's words
     who: str = ""  # with an answer: who gave it, and whether a person did
     person: bool = False
-    timed_out: bool = False  # an agent step's session ran out of time (interrupted when the machine slept through it)
+    # an agent step's session ran out of time: with flow_wait, the person says continue or stop (interrupted when the
+    # machine slept through it)
+    timed_out: bool = False
     problem: str = ""  # why an agent step failed, in words: kept with the step's outputs, where a person reads it
     cause: str = ""  # the failure's class where it happened (causes.py: world, contract); none is the change's
     checked: bool = False  # the step's `after` checks already ran (`flow_check`): end it on their result

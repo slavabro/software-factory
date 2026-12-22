@@ -622,7 +622,7 @@ def project_card(repo: ops.RepoView, gh: RepoGitHub | None, pins: tuple[str, ...
 
 
 OUTCOME_LABELS = {"approved": "Approve", "revise": "Revise", "changes": "Ask for changes", "rejected": "Reject",
-                  "timeout": "Let it lapse", "answered": "Send the answer"}
+                  "timeout": "Let it lapse", "answered": "Send the answer", "continue": "Continue", "stop": "Stop"}
 
 
 def subject_html(project: str, target: str, subject: str, title: str = "") -> str:

@@ -25,7 +25,7 @@ from .pages import (INBOX, Col, OUTCOME_LABELS, alert, answered_html, confirm_bu
 
 FILTERS = (("project", "Project"), ("step_name", "Decision"))  # the address's keys: an answer keeps them (server.py)
 SEARCH_FROM = 8  # a list this long gets a box to search it
-ANSWERS = ("approved", "revise", "changes", "rejected", "answered")
+ANSWERS = ("approved", "revise", "changes", "rejected", "answered", "continue", "stop")
 NEEDS_WORDS = {"revise": "Revise…", "changes": "Ask for changes…", "answered": "Answer…"}
 DISCUSS = "factory engine flow discuss"  # the command a discussion is opened with, on the engine's machine
 CHANGE_WORDS = "You wrote what to change: press Revise or Ask for changes, or clear it to approve"
@@ -105,8 +105,13 @@ def _choices(item: dict[str, Any], form: str, then: str = "", keep: str = "", at
         out += ui.reveal(NEEDS_WORDS[outcome], _form(item, form, then, keep, outcome, words, OUTCOME_LABELS[outcome]))
         if outcome == "revise" and item.get("discuss") and not row:
             out += _discuss(item, form, then, keep)
+    if "continue" in outcomes:  # a step past its time budget: on in its own session, with a fresh budget
+        out += _form(item, form, then, keep, "continue", "", OUTCOME_LABELS["continue"], css)
     if row:
         return out + link(row, "More answers")
+    if "stop" in outcomes:
+        sure = f'<p>Stop “{e(item["step_name"])}”? The step fails, past its time budget.</p>'
+        out += ui.reveal("Stop…", _form(item, form, then, keep, "stop", sure, "Yes, stop", " class=danger"))
     if "rejected" in outcomes:
         sure = f'<p>Reject “{e(item["step_name"])}” for this run?</p>'
         out += ui.reveal("Reject…", _form(item, form, then, keep, "rejected", sure, "Yes, reject", " class=danger"))

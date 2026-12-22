@@ -441,6 +441,24 @@ def hook(run_id: str, seq: int, phase: str, name: str, kind: str, code: int, sec
         con.close()
 
 
+WAITED = "waited"  # a hook phase: inside an agent step, a person's answer to its question was waited for (`seconds`)
+
+
+def waits(project: str, since: dt.datetime | None = None) -> dict[tuple[str, int], float]:
+    """How long each step attempt of a project's runs waited for a person inside it (an agent step blocked on a
+    question, or past its budget): (run id, step seq) → seconds, only where it did. One query, as `reasons`."""
+    con = connect()
+    try:
+        sql, args = ("SELECT h.run, h.seq, SUM(h.seconds) FROM hooks h JOIN runs r ON r.id = h.run "
+                     "WHERE r.project=? AND h.phase=?"), [project, WAITED]
+        if since:
+            sql += " AND r.started >= ?"
+            args.append(since.astimezone(dt.timezone.utc).isoformat(timespec="microseconds"))
+        return {(run, seq): float(total or 0) for run, seq, total in con.execute(sql + " GROUP BY h.run, h.seq", args)}
+    finally:
+        con.close()
+
+
 def hooks(run_id: str) -> list[dict]:
     con = connect()
     try:
