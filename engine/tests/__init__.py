@@ -8,7 +8,15 @@ from __future__ import annotations
 import atexit
 import os
 import shutil
+import sys
 import tempfile
+from pathlib import Path
+
+# Some tests borrow the repo's own test helpers (tests/test_runlog.py's write_run), whose module sets up that suite's
+# state folder when it is first imported. It is imported here, first, so a later import changes nothing and the
+# folders below stay this suite's for every test, whichever test modules one process loads.
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "tests"))
+import isolation  # noqa: E402,F401
 
 STATE = tempfile.mkdtemp(prefix="factory-engine-test-state-")
 atexit.register(shutil.rmtree, STATE, True)
