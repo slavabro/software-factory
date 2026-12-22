@@ -9,6 +9,7 @@ import sys
 import tempfile
 import threading
 import unittest
+import uuid
 from contextlib import closing
 from dataclasses import replace
 from pathlib import Path
@@ -35,11 +36,8 @@ def case(**over) -> model.Case:
 
 def attempt(level: int, round: int = 0, run: str = "", result: str = model.DONE, action: str = "x",
             **over) -> model.Attempt:
-    attempt.n += 1
-    return model.Attempt(7, round, level, action, run or f"r{attempt.n}", stamp(NOW), result, **over)
-
-
-attempt.n = 0
+    """`run`: by default a run of its own, which no other test's names (its id does not hang on test order)."""
+    return model.Attempt(7, round, level, action, run or f"run-{uuid.uuid4().hex[:8]}", stamp(NOW), result, **over)
 
 
 class Signals(unittest.TestCase):
@@ -431,7 +429,7 @@ class Department(unittest.TestCase):
         asked = c.support.ask(case.id, case.run, c.tick())
         self.assertEqual((asked.finding, asked.recommendation, asked.unknown, asked.recommended, asked.tried),
                          ("the bill is unpaid", "Pay the bill", "since when", "changes", ("one diagnosis",)))
-        self.assertEqual(c.notifier.sent, [("Lamp a is out", "the bill is unpaid Support needs your answer.")])
+        self.assertEqual(c.notifier.sent, [("Lamp a is out", "The bill is unpaid. Support needs your answer.")])
         self.assertIsNone(c.support.ask(case.id, "another run", c.tick()))
 
     def test_a_question_after_a_fix_that_did_not_hold_says_the_ticket_was_tried(self):

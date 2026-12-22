@@ -91,6 +91,75 @@ class WhenTheOperatorCannotGoOn(OnARepo):
         self.assertEqual([r.id for r in runlog.open_runs()], [going.id])
 
 
+class AResumeWhoseWorktreeIsGone(OnARepo):
+    """The rule a resume by hand follows (`ops.worktree_lost`): only a run that used its worktree starts again."""
+
+    def failed_run(self, *done: str) -> Any:
+        run = runlog.start(PROJECT, str(self.base / "gone"), "demo", subject="7", executor="engine")
+        for step in done:
+            runlog.begin(run.id, step)
+            runlog.end(run.id, "done")
+        runlog.finish(run.id, "failed")
+        return runlog.get(run.id)
+
+    def resumed(self, run: Any) -> tuple[Any, mock.Mock, mock.Mock]:
+        operator = self.operator()
+        with mock.patch.object(adapters.ops, "resume_run", mock.Mock(return_value="resuming")) as resume, \
+                mock.patch.object(operator, "_wait", side_effect=lambda work: work), \
+                mock.patch.object(operator, "_start", return_value="fresh") as start:
+            return operator.resume(run.id), resume, start
+
+    def test_a_run_that_never_used_its_worktree_resumes_and_its_done_steps_are_not_done_again(self) -> None:
+        run = self.failed_run("approve")  # a decision: no checkout
+        done, resume, start = self.resumed(run)
+        resume.assert_called_once_with(mock.ANY, self.settings, run.id, who=adapters.WHO)
+        start.assert_not_called()
+        self.assertEqual((done.done, done.says, done.watch), (True, f"resumed run {run.id}", f"run/{run.id}"))
+
+    def test_a_run_whose_used_worktree_is_gone_is_started_again_in_its_place(self) -> None:
+        run = self.failed_run("plan")  # an agent step: the worktree was made and used
+        done, resume, start = self.resumed(run)
+        resume.assert_not_called()
+        start.assert_called_once_with("demo", run.target, "7", {})
+        self.assertEqual((done.done, done.watch), (True, "run/fresh"))
+
+
+class TheSupportFeedsSubjects(OnARepo):
+    """One repo's config that cannot be read never holds back another project's support feed."""
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.publish(self.repo, (self.repo / ".factory.toml").read_text() + "\n[support]\nenabled = true\n")
+        (self.base / "second").mkdir()
+        self.broken = flow_engine.make_flow_repo(self.base / "second")
+        self.settings = EngineSettings(repos=(str(self.broken), str(self.repo)))
+
+    def publish(self, repo: Path, toml: str) -> None:
+        (repo / ".factory.toml").write_text(toml)
+        git("commit", "-q", "-am", "settings", cwd=repo)
+        git("push", "-q", "origin", "HEAD:main", cwd=repo)
+
+    def subjects(self) -> list[Any]:
+        import asyncio
+        from engine import feeds
+        return asyncio.run(feeds.kinds()["support"].subjects(self.settings))
+
+    def test_a_broken_config_next_to_a_healthy_one_leaves_out_only_its_own(self) -> None:
+        self.publish(self.broken, "[support\nenabled = true\n")
+        self.assertEqual([s.repo for s in self.subjects()], [str(self.repo)])
+
+    def test_a_config_that_turns_unreadable_between_reads_is_read_once(self) -> None:
+        read, seen = config.load_committed, set()
+
+        def once(root: Path, run: str = "") -> Any:  # a fetch in between can bring a config this build refuses
+            if root == self.broken and root in seen:
+                raise config.ConfigError("needs a newer build")
+            seen.add(root)
+            return read(root, run)
+        with mock.patch.object(config, "load_committed", side_effect=once):
+            self.assertEqual([s.repo for s in self.subjects()], [str(self.repo)])
+
+
 class APushTriedAgain(OnARepo):
     def job(self, tree: Path, branch: str, operator: mock.Mock) -> steps.Job:
         return steps.Job(SimpleNamespace(root=str(tree), project=PROJECT), self.repo, self.cfg, self.settings,

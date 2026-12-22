@@ -73,18 +73,25 @@ class Settings(unittest.TestCase):
 
     def test_the_factorys_own_kinds_and_operations_are_one_list_that_holds_together(self):
         own = supportsettings.OWN
-        self.assertEqual(supportsettings.OWN_OPERATIONS,
-                         ("resume-run", "resume-schedule", "release-hold", "rerun-ci", "sync-branch"))
-        self.assertEqual(supportsettings.OWN_KINDS, ("run", "ci", "pr", "production", "rollout", "reported"))
         raises = {k["name"]: set(k["raises"]) for k in own["kind"]}
-        self.assertEqual(len(set(supportsettings.OWN_KINDS)), len(own["kind"]))
-        self.assertEqual(len(set(supportsettings.OWN_OPERATIONS)), len(own["operation"]))
+        # each named once, and the names are the list's own: whatever it grows to
+        self.assertEqual(sorted(supportsettings.OWN_KINDS), sorted(set(raises)))
+        self.assertEqual(sorted(supportsettings.OWN_OPERATIONS), sorted({op["id"] for op in own["operation"]}))
+        self.assertEqual(len(raises), len(own["kind"]))
+        self.assertEqual(len(supportsettings.OWN_OPERATIONS), len(own["operation"]))
         for op in own["operation"]:
             with self.subTest(op["id"]):
                 self.assertLessEqual(set(op) - {"id", "says", "kinds", "known", "needs", "events", "when"}, set())
                 self.assertIn(op["known"], ("world", "always", "triage"))
                 self.assertLessEqual(set(op["kinds"]), set(raises))
                 self.assertLessEqual(set(op.get("events", ())), set().union(*(raises[k] for k in op["kinds"])))
+
+    def test_a_signal_on_an_event_a_factory_kind_reads_is_a_problem(self):
+        event = supportsettings.OWN["kind"][0]["raises"][0]
+        shadowed = FEED.replace('raise = "feed.stale"', f'raise = "{event}"')
+        self.assertIn(f"support.signal feed: {event} is read by the factory's own kinds first, so it would never "
+                      "reach it", supportsettings.problems(self.config(shadowed).support))
+        self.assertEqual(supportsettings.problems(self.config(FEED).support), [])
 
     def test_a_name_nothing_has_is_a_problem_the_config_check_reports(self):
         self.assertEqual(supportsettings.problems(self.config(FEED).support), [])

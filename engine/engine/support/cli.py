@@ -52,7 +52,8 @@ def _list(settings: EngineSettings, a: argparse.Namespace) -> int:
         for problem in b["problems"]:
             print(f"Support is not working for {b['project']}: {problem}")
         if b["cases"] is None:
-            print(f"The {'' if a.all else 'open '}cases of {b['project']} are not known: they could not be read.")
+            if not b["problems"]:  # a problem said why already: said once
+                print(f"The {'' if a.all else 'open '}cases of {b['project']} are not known: they could not be read.")
             continue
         if not b["enabled"] and b["cases"]:
             print(f"Support is off for {b['project']}: its cases stay as they are until closed or support is on.")

@@ -17,6 +17,7 @@ LIGHT_FLOW, AGENT_FLOW = "support", "support-diagnose"  # an operation or a ques
 OWN: Mapping[str, Any] = tomllib.loads(Path(__file__).with_name("support.toml").read_text())
 OWN_KINDS: tuple[str, ...] = tuple(k["name"] for k in OWN["kind"])
 OWN_OPERATIONS: tuple[str, ...] = tuple(o["id"] for o in OWN["operation"])
+OWN_EVENTS: frozenset[str] = frozenset(e for k in OWN["kind"] for e in (*k["raises"], *k.get("clears", ())))
 
 
 class SupportSettingsError(ValueError):
@@ -123,6 +124,8 @@ def problems(settings: SupportSettings) -> list[str]:
     named = set(OWN_KINDS) | {s.kind for s in settings.signals}
     return [*(f"support.signal: {s.kind} is one of the factory's own kinds" for s in settings.signals
               if s.kind in OWN_KINDS),
+            *(f"support.signal {s.kind}: {e} is read by the factory's own kinds first, so it would never reach it"
+              for s in settings.signals for e in (s.raise_, s.clear) if e in OWN_EVENTS),
             *(f"support.operation: {i} is defined twice" for i in sorted({i for i in ids if ids.count(i) > 1})),
             *(f"support.operation {c.id}: nothing raises {k}" for c in settings.commands for k in c.kinds
               if k not in named),

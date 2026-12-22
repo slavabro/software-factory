@@ -9,7 +9,7 @@ from dataclasses import dataclass, replace
 
 from ..ports import CaseLog, Notifier, Operator, Tickets
 from . import model
-from .evidence import redact
+from .evidence import redact, sentence
 from .model import Attempt, Case, Step
 from .operations import Operation, Outcome
 from .policy import Policy
@@ -165,7 +165,7 @@ class Support:
         before = self._mine(case, run, model.L3)
         finding = found.says if found and found.says != case.summary else ""
         delivered = before.result == model.DONE if before else self.notifier.send(
-            case.summary, f"{finding} Support needs your answer.".strip())
+            case.summary, " ".join(filter(None, (sentence(finding), "Support needs your answer."))))
         if before is None:
             asked = self._attempt(case, run, model.L3, "question", model.DONE if delivered else model.FAILED, "", now)
             self.log.move(case_id, lambda c: self._asked(c, run, offer, now), asked)

@@ -43,6 +43,8 @@ class TheList(unittest.TestCase):
 
     def test_cases_that_could_not_be_read_are_not_known_never_none(self) -> None:
         said = self.listed(service.Board("owner/demo", True, ("its case log could not be read: locked",), None))
+        self.assertEqual(said, "Support is not working for owner/demo: its case log could not be read: locked\n")
+        said = self.listed(service.Board("owner/demo", True, (), None))
         self.assertIn("The open cases of owner/demo are not known: they could not be read.", said)
         self.assertNotIn("No open support cases", said)
 

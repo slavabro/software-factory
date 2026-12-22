@@ -49,6 +49,7 @@ from engine.cli import parser
 from engine.support import adapters, catalog, cli as support_cli, service
 from engine.worker import PASSTHROUGH
 from engine.workflows.flow import FlowWorkflow
+from engine.workflows import support as support_wf
 from engine.workflows.support import SupportSignal
 from tests import test_flow_engine as flow_engine
 from tests.repo_fixture import PROJECT, git
@@ -700,6 +701,10 @@ class Guards(Department):
                 self.assertRaises(ApplicationError) as wrong:  # no build reads it: simply wrong
             await ActivityEnvironment().run(take, self.signal())
         self.assertTrue(wrong.exception.non_retryable)
+        with mock.patch.object(install, "newer_reads", return_value=False), \
+                mock.patch.object(config, "load_committed", side_effect=OSError("git: index.lock exists")), \
+                self.assertRaises(OSError):  # passing trouble reading it: raised as it is, so Temporal tries again
+            await ActivityEnvironment().run(take, self.signal())
         self.assertIsNone(self.log.get(1))
         self.merge({".factory.toml": toml})  # the next build reads it
         await ActivityEnvironment().run(take, self.signal())
@@ -1048,6 +1053,17 @@ class Sweeps(Department):
         self.assertEqual((self.case().stopped, len(self.called(self.notifier))),
                          ("this project has no flow nowhere that support can start", 1))
 
+    async def test_a_start_the_flow_refuses_stops_the_case_and_says_so_once(self) -> None:
+        self.took("support.reported", key="bill", title="The bill bounced")
+        async with self.worker:
+            await self.current()
+            with mock.patch.object(flow_acts.factory_starts, "check", return_value="a start check refused it"):
+                [said] = await self.sweep()
+        why = "support-diagnose could not start: a start check refused it"
+        self.assertEqual(said, f"case 1: stopped, {why}")
+        self.assertEqual((self.case().stopped, len(self.called(self.notifier))), (why, 1))
+        self.assertEqual(await self.sweep(), [])  # stopped: it is not woken again
+
     async def test_a_question_whose_run_is_still_open_is_being_handled_on_the_board(self) -> None:
         case = self.took("support.reported", key="bill", title="The bill bounced")
         run = runlog.start(PROJECT, str(self.repo), "support", executor="engine")
@@ -1241,6 +1257,8 @@ class Signal(unittest.IsolatedAsyncioTestCase):
             async with make_test_worker(env.client, task_queue="t", workflows=[SupportSignal],
                                         activities=[support_take, support_sweep]):
                 handle = await env.client.start_workflow(SupportSignal.run, given, id="s", task_queue="t")
+                first = env.client.get_workflow_handle("s", run_id=handle.first_execution_run_id)
+                self.started_at = (await first.describe()).start_time
                 if cancel:
                     await sweeping.wait()
                     await handle.cancel()
@@ -1266,8 +1284,9 @@ class Signal(unittest.IsolatedAsyncioTestCase):
         got, called = await self.run_signal(said=(BEHIND, BEHIND, "opened"))
         self.assertEqual((got, called), ("opened", ["take", "take", "take", "sweep"]))
         first, *later = self.untils  # the deadline set on the first turn goes on with each run after it
-        self.assertEqual((first, later, dt.datetime.fromisoformat(later[0]) > dt.datetime(2026, 1, 1, tzinfo=dt.UTC)),
-                         ("", [later[0]] * 2, True))
+        self.assertEqual((first, later), ("", [later[0]] * 2))
+        self.assertAlmostEqual(dt.datetime.fromisoformat(later[0]), self.started_at + support_wf.BUILD_DEADLINE,
+                               delta=dt.timedelta(seconds=5))  # set from the first turn's clock
 
     async def test_a_repo_still_ahead_at_the_deadline_fails_and_says_so(self) -> None:
         got, called = await self.run_signal(said=(BEHIND,), until="2026-01-01T00:00:00+00:00")

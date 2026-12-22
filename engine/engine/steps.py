@@ -10,7 +10,7 @@ import sys
 from pathlib import Path
 from typing import Any
 
-from engine.factory import config, flow, runenv, runner
+from engine.factory import config, flow, install, runenv, runner
 from engine.models import RunPaths, StepInput
 
 NOT_OPTED_IN = "not opted in"
@@ -22,7 +22,7 @@ def run_env(cfg: Any, paths: RunPaths, run_name: str) -> dict[str, str]:
     """The environment a run's commands see: the caller's, scrubbed, plus the run's names (as `factory run` sets)."""
     env: dict[str, str] = runenv.start(cfg, Path(paths.worktree), run_name, paths.branch)
     env[flow.IN_FLOW] = run_name  # a flow step: its agent and its setup may neither answer nor act on production
-    env["FACTORY_ENGINE_PYTHON"] = sys.executable  # `factory engine <verb>` in the run is this build's (sfactory/engine.py)
+    env[install.RUN_PYTHON] = sys.executable  # `factory engine <verb>` in the run is this build's (sfactory/engine.py)
     return env
 
 

@@ -26,18 +26,22 @@ DECISION = {"run": "feature-delivery-1", "project": "acme/shop", "process": "fea
             "outcomes": ["approved", "rejected"], "since": AT, "executor": "engine"}
 
 
-def _line(id: int, kind: str, summary: str, tried: str, data: dict[str, str], **kw: Any) -> service.Line:
-    case = model.Case(id, "acme/shop", f"k{id}", kind, summary, AT, AT, data=data, **kw)
-    return service.Line(case, tried, "ask" if case.waiting_on == model.PERSON else "", False, True, "")
+def _line(id: int, kind: str, event: str, data: dict[str, str], tried: tuple[str, ...], **kw: Any) -> service.Line:
+    """A sample case in the words the real code gives it: the catalog's sentence for its event, and how far support got
+    by the operations `tried` in this round."""
+    case = model.Case(id, "acme/shop", f"k{id}", kind, catalog.READS[kind]["says"](event, data), AT, AT, data=data, **kw)
+    attempts = [model.Attempt(id, 0, model.L1, op, f"support-{id}", AT, model.DONE) for op in tried]
+    return service.Line(case, model.handled(case, attempts), "ask" if case.waiting_on == model.PERSON else "", False,
+                        True, "")
 
 
 SUPPORT = (service.Board("acme/shop", True, (), (
-    _line(1, "run", "The run qa-9 of QA failed at its test step: the engine was restarted", "resume the run",
-          {"run": "qa-9", "flow": "qa"}, state=model.HANDLING, run="support-3", count=2),
-    _line(2, "ci", "CI failed on main: lint", "run CI again", {"url": "https://example.com/acme/shop/actions/5"},
-          state=model.WAITING, waiting_on=model.VERIFY, since=AT, until="2026-11-18T14:01:00+00:00"),
-    _line(3, "pr", "Pull request 41 on factory/flow-feature-delivery/feature-delivery-20261118-090000-abcd conflicts "
-          "with main", "nothing yet", {"url": "https://example.com/acme/shop/pull/41"},
+    _line(1, "run", "run.failed", {"run": "qa-9", "flow": "qa", "subject": "9", "cause": "engine"}, ("resume-run",),
+          state=model.HANDLING, run="support-3", count=2),
+    _line(2, "ci", "ci.failed", {"workflow": "lint", "branch": "main", "url": "https://example.com/acme/shop/actions/5"},
+          ("rerun-ci",), state=model.WAITING, waiting_on=model.VERIFY, since=AT, until="2026-11-18T14:01:00+00:00"),
+    _line(3, "pr", "pr.conflicted", {"pr": "41", "branch": "factory/flow-feature-delivery/feature-delivery-20261118-0900",
+                                     "url": "https://example.com/acme/shop/pull/41"}, (),
           state=model.WAITING, waiting_on=model.PERSON, run="support-4", since=AT)),
     tuple((o, o.default) for o in catalog.OPERATIONS)),)
 

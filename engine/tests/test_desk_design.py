@@ -408,6 +408,9 @@ class PreviewTest(unittest.TestCase):
         self.assertIn("<h2>Open support cases</h2>", inbox)
         self.assertEqual([re.sub("<[^>]+>", "", c) for c in re.findall(r'<td data-label="State">(.*?)</td>', inbox)],
                          ["being handled", "checking it holds until Wed 18 Nov 14:01", "waits for you"])
+        self.assertEqual([re.sub("<[^>]+>", "", c) for c in re.findall(r'<td data-label="Tried">(.*?)</td>', inbox)],
+                         ["automatic action", "automatic action", "nothing yet"])  # model.handled's own words
+        self.assertIn("CI workflow lint failed on main", inbox)  # the catalog's own sentence
         self.assertIn("What support may do", inbox)
         self.assertEqual(get("/engine")[0], 404)
         desk = Desk(load_settings=lambda: EngineSettings(time_zone="UTC"), background=False)

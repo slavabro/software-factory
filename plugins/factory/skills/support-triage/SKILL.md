@@ -1,6 +1,7 @@
 ---
 name: support-triage
 description: Use when a support flow triages a case.
+disable-model-invocation: true
 metadata:
   department: upkeep
 ---

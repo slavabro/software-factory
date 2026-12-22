@@ -310,7 +310,7 @@ def support_html(boards: Sequence[service.Board], settings: EngineSettings, chos
     said = "".join(f'<p class="alert">Support is not working for {e(project_label(b.project))}: {e(p)}</p>'
                    for b in shown for p in b.problems)
     said += "".join(f'<p class="alert">The open support cases of {e(project_label(b.project))} are not known: they '
-                    "could not be read.</p>" for b in shown if b.lines is None)
+                    "could not be read.</p>" for b in shown if b.lines is None and not b.problems)  # else said above
     said += "".join(f'<p class="note">Support is off for {e(project_label(b.project))}: its open cases stay as they '
                     "are until you close them or turn support on.</p>" for b in shown if not b.enabled and b.lines)
     rows = [[_cause(x), e(x.tried), _state(x, settings),

@@ -381,7 +381,8 @@ class CasesTest(unittest.TestCase):
 
     def test_cases_that_could_not_be_read_are_not_known_not_none(self):
         page = self.page(self.board(lines=None, problems=("its case log could not be read: locked",)))
-        self.assertIn("The open support cases of demo are not known: they could not be read.", page)
+        self.assertEqual(page.count("could not be read: locked"), 1)  # said once, with why
+        self.assertNotIn("are not known", page)
         self.assertNotIn("No open support cases.", page)
         self.assertIn("No open support cases could be read.", page)
         self.assertIn("not known", self.page(self.board(lines=None, enabled=False)))

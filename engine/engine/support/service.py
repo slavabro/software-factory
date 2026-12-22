@@ -190,6 +190,16 @@ MODE_WORDS = {AUTO: "automatic", ASK: "asks you first", OFF: "off"}
 
 # ---- a signal comes in ---------------------------------------------------------------------------------------------
 
+def signal_of(support: Any, event: str, data: dict[str, str], id: str, at: dt.datetime) -> Any | None:
+    """The signal the event is for a project with these `[support]` settings, or None: support is off, it comes from
+    support's own flows (no loops), or no kind takes it. The one rule, where an event is sent and where it is written.
+    Settings with a problem still take it: the sweep acts on nothing until they are fixed."""
+    flow = data.get("flow")
+    if not support.enabled or flow in catalog.OWN_FLOWS or flow in support.flows.values():
+        return None
+    return read(catalog.kinds(support), event, data, id, at)
+
+
 def _takes(root: Path, inp: EmitInput, at: dt.datetime) -> str | None:
     """The project whose case log takes the event, or None. A config this build cannot read takes it: the signal's
     workflow runs on the current build, and decides there."""
@@ -199,11 +209,7 @@ def _takes(root: Path, inp: EmitInput, at: dt.datetime) -> str | None:
         cfg = config.load_committed(root)
     except Exception:  # noqa: BLE001 — whatever the reader refuses
         return str(identity.of(root))
-    support = cfg.support
-    # settings with a problem still record the signal: the sweep acts on nothing until they are fixed
-    if not support.enabled or inp.data.get("flow") in support.flows.values():
-        return None
-    return cfg.project if read(catalog.kinds(support), inp.event, inp.data, inp.id, at) else None
+    return cfg.project if signal_of(cfg.support, inp.event, inp.data, inp.id, at) else None
 
 
 async def signal(client: Client, settings: EngineSettings, inp: EmitInput) -> None:
@@ -362,10 +368,14 @@ async def _start(client: Client, settings: EngineSettings, repo: Path, cfg: Any,
         return f"case {wake.case.id}: stopped, {why}"
     data = {"case": str(wake.case.id), "step": wake.step, "title": wake.case.summary}
     try:
-        await flow_acts.start_flow(client, FlowInput(ref=ref, trigger="event", event=DUE, data=data, who="factory"),
-                                   wake.key, once=True)
+        workflow_id = await flow_acts.start_flow(
+            client, FlowInput(ref=ref, trigger="event", event=DUE, data=data, who="factory"), wake.key, once=True)
     except WorkflowAlreadyStartedError:
-        pass
+        return f"case {wake.case.id}: {flow} started to {wake.step}"  # by an earlier sweep, under the same key
+    if refused := await flow_acts.started(client, workflow_id):  # a cap, a slot, a start check: no run claims it
+        why = f"{flow} could not start: {refused}"
+        await asyncio.to_thread(support.stop, wake.case.id, why, now)
+        return f"case {wake.case.id}: stopped, {why}"
     return f"case {wake.case.id}: {flow} started to {wake.step}"
 
 
@@ -384,4 +394,5 @@ async def sweep(client: Client, settings: EngineSettings, repo: Path, now: dt.da
     known = await facts(client, settings, support, repo, now)
     on = settings_mod.load().unattended
     wakes = await asyncio.to_thread(support.sweep, cfg.project, known, now, on)
-    return said + [await _start(client, settings, repo, cfg, support, wake, now) for wake in wakes]
+    # each start is waited for until its run is recorded or refused: side by side, so one slow start holds none back
+    return said + list(await asyncio.gather(*(_start(client, settings, repo, cfg, support, wake, now) for wake in wakes)))

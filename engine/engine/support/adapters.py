@@ -15,6 +15,7 @@ from typing import Any, TypeVar
 from temporalio.client import Client
 
 from factory_runtime.support.bindings.command.operator import CommandOperator
+from factory_runtime.support.core.evidence import sentence
 from factory_runtime.support.core.model import NEXT, Case
 from factory_runtime.support.core.operations import Operation, Outcome
 
@@ -117,14 +118,15 @@ class EngineOperator:
         return asyncio.run_coroutine_threadsafe(work, self.loop).result()
 
     def resume(self, run_id: str) -> Outcome:
-        """Go on with a run that ended early, on its branch as origin has it now; when its worktree is gone, start it
-        again, if its flow may be started by hand."""
+        """Go on with a run that ended early, on its branch as origin has it now; when its worktree is gone after a
+        step used it (`ops.worktree_lost`, the rule a resume by hand follows), start it again, if its flow may be
+        started by hand. A run that never used a worktree resumes: the steps it did are not done again."""
         run = runlog.get(run_id)
         if run is None:
             return Outcome(False, f"run {run_id} is not on record")
         if not run.ended:
             return self._runs(f"run {run_id} is going on already", run_id)
-        if not Path(run.root).is_dir():
+        if ops.worktree_lost(self.settings, run):
             started = self._start(run.process, run.target, run.subject, dict(run.data))
             return self._runs(f"its worktree was gone: started run {started} in its place", started)
         if stuck := self._fast_forward(run):
@@ -229,7 +231,6 @@ class TrackerTickets:
 class DesktopNotifier:
     def send(self, title: str, message: str) -> bool:
         try:
-            said = message.strip().rstrip(".")  # a reason, as a sentence of its own
-            return bool(hostos.notify(title, f"{said[:1].upper()}{said[1:]}. Open the Inbox." if said else "Open the Inbox."))
+            return bool(hostos.notify(title, " ".join(filter(None, (sentence(message), "Open the Inbox.")))))
         except Exception:  # noqa: BLE001 — telling a person is best effort: the question waits on the Inbox either way
             return False

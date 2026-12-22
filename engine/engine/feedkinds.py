@@ -177,9 +177,18 @@ register(Kind("delivery", "what ships next into each product's environments, and
 # ---- support -------------------------------------------------------------------------------------------------------
 
 async def _support_subjects(settings: EngineSettings) -> list[Subject]:
+    """Each config is read once: a repo whose config cannot be read is left out here, as every feed and schedule leaves
+    it (`repo_refs`; the Desk says why), and never holds back another project's feed."""
     def found() -> list[Subject]:
-        return [Subject(project_id, str(root)) for root, project_id in repo_refs(settings)
-                if config.load_committed(root).support.enabled or support_service.questions(project_id)]
+        out = []
+        for root in settings.repo_paths():
+            try:
+                cfg = config.load_committed(root)
+            except Exception:  # noqa: BLE001 — whatever the reader refuses: one repo's trouble is its own
+                continue
+            if cfg.support.enabled or support_service.questions(cfg.project):
+                out.append(Subject(cfg.project, str(root)))
+        return out
     return await asyncio.to_thread(found)
 
 

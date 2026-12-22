@@ -34,6 +34,15 @@ def redact(text: str) -> str:
     return _NAMED.sub(lambda m: m.group(1) + HIDDEN, text)
 
 
+def sentence(text: str) -> str:
+    """A finding or a reason as a sentence of its own: capitalised, ending with a stop; "" stays ""."""
+    said = " ".join(text.split())
+    if not said:
+        return ""
+    said = said[:1].upper() + said[1:]
+    return said if said[-1] in ".!?" else f"{said}."
+
+
 def _fence(text: str) -> str:
     """A fence no line of the text can close."""
     return "`" * max(3, 1 + max((len(run) for run in re.findall(r"`+", text)), default=0))

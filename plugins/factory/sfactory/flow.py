@@ -34,6 +34,7 @@ from pathlib import Path
 from typing import Any
 
 from . import config as config_mod
+from . import engine as engine_mod
 from . import lenses
 from . import callflow, closed, delivery, locks, outputs, runenv, runlog, sdlc, sources, targets, templates
 from .config import Config
@@ -391,7 +392,7 @@ def _env(run: runlog.Run, step: str, phase: str, attempt: int,
     env = dict(os.environ, FACTORY_RUN=run.id, FACTORY_PROCESS=run.process, FACTORY_STEP=step, **{IN_FLOW: run.id},
                 FACTORY_PHASE=phase, FACTORY_TARGET=run.target, FACTORY_SUBJECT=run.subject,
                 FACTORY_ATTEMPT=str(attempt),
-                **({"FACTORY_ENGINE_PYTHON": sys.executable} if run.executor == "engine" else {}),  # its own build's CLI
+                **({engine_mod.RUN_PYTHON: sys.executable} if run.executor == "engine" else {}),  # its own build's CLI
                 FACTORY_OUT=str(out), FACTORY_RESULT=str(outputs.result_path(out)), FACTORY_PROJECT=run.project,
                 **{f"FACTORY_DATA_{k.upper()}": str(v) for k, v in data.items() if INPUT_NAME.fullmatch(k)},
                 **{f"FACTORY_IN_{k.upper()}": v for k, v in (given or {}).items()})

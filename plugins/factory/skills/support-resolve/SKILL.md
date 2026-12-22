@@ -1,6 +1,7 @@
 ---
 name: support-resolve
 description: Use when a support flow resolves a merge.
+disable-model-invocation: true
 metadata:
   department: upkeep
 ---

@@ -1,6 +1,7 @@
 ---
 name: support-diagnose
 description: Use when a support flow diagnoses a case.
+disable-model-invocation: true
 metadata:
   department: upkeep
 ---

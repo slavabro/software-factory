@@ -15,8 +15,6 @@ from temporalio import activity
 from temporalio.client import Client
 from temporalio.exceptions import ApplicationError
 
-from factory_runtime.support.core.signals import read
-
 from engine.factory import config, install
 from engine.models import BEHIND, SignalInput, SweepInput
 from engine.settings import EngineSettings
@@ -30,7 +28,8 @@ class SupportActivities:
     @activity.defn(name="support_take")
     async def support_take(self, inp: SignalInput) -> str:
         """What became of the signal, in a word. A locked log is tried again; a repo ahead of this build is `behind`,
-        which the workflow takes to the next build; a config that cannot be read fails. Settings that read but have a
+        which the workflow takes to the next build; a config that this build refuses fails at once, and trouble reading it
+        (git, the disk) is tried again. Settings that read but have a
         problem (an unknown operation id) still record the signal: none is lost while they are mended."""
         def go() -> str:
             root = Path(inp.repo)
@@ -41,16 +40,14 @@ class SupportActivities:
                 if install.newer_reads(root, f"origin/{config.default_branch(root)}"):
                     activity.logger.info("the repo is ahead of this engine build: %s", str(e)[:300])
                     return BEHIND
-                raise ApplicationError(str(e)[:500], non_retryable=True) from e
+                if isinstance(e, ValueError):  # the config itself (its TOML, a refused key): a retry cannot change it
+                    raise ApplicationError(str(e)[:500], non_retryable=True) from e
+                raise  # passing trouble (git, the disk): tried again
             if wrong:  # still recorded: the sweep acts on no case while the settings have a problem
                 activity.logger.warning("support settings have problems: %s", "; ".join(wrong)[:500])
-            if not support.enabled:
-                return "support is off"
-            if inp.data.get("flow") in catalog.OWN_FLOWS or inp.data.get("flow") in support.flows.values():
-                return "support's own flow"
-            got = read(catalog.kinds(support), inp.event, inp.data, inp.id, dt.datetime.fromisoformat(inp.at))
+            got = service.signal_of(support, inp.event, inp.data, inp.id, dt.datetime.fromisoformat(inp.at))
             if got is None:
-                return "no signal"
+                return "not a signal here"
             _, what = service.case_log(self.settings).take(inp.project, got, service.now(), catalog.policy(support))
             return str(what)
 
