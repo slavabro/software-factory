@@ -27,6 +27,8 @@ never name a project's domain, paths or people (docs may cite a consumer as an e
 
 ## Check before you push
 
+For work by hand. Inside a flow's agent step run only the tests you name; the flow's test steps run these.
+
 ```sh
 python3 -m unittest discover -s tests
 PYTHONPATH=plugins/factory python3 -m skillcheck . --strict

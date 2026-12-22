@@ -65,7 +65,7 @@ COMMON_KEYS = frozenset({"id", "block", "stage", "description", "when", "require
 PARALLEL_KEYS = frozenset({"id", "steps", "stage", "description"})
 BLOCK_KEYS = frozenset({"kind", "name", "does", "skill", "run", "run_from", "runs_in", "needs", "reads", "touches", "takes",
                         "defaults", "checkout", "production", "edits_rules", "read_only", "merges_main", "changes_code",
-                        "outcomes", "hands_over"})
+                        "outcomes", "hands_over", "needs_after", "step_inputs"})
 INPUT = re.compile(r"[a-z][a-z0-9_]*")  # an input's name: $FACTORY_IN_<NAME> for a script
 # Words a script block may not report as an outcome: a step's results and the run log's own causes
 NOT_OUTCOMES = ("ok", "failed", causes.TRANSIENT, causes.ENGINE, causes.RESUMED)
@@ -161,10 +161,12 @@ class Block:
     edits_rules: bool = False  # an agent block that may edit the repo's own rules (skills folders); every other agent may not
     read_only: bool = False  # an agent block that only looks and reports: its session gets runner.READ_ONLY_TOOLS
     merges_main: bool = False  # an agent block whose step first has the default branch merged in, conflicts left open for it
-    changes_code: bool = False  # an agent block whose work the project's gate judges: its step, run again, is told to run it
-    outcomes: list[str] = field(default_factory=list)  # script: the words its command may report (its step's `exits`
-    # route them; flow._execute records one as the row's cause, passed or failed)
+    changes_code: bool = False  # an agent block whose work the project's tests judge: its step, run again, is told to run those it names
+    outcomes: list[str] = field(default_factory=list)  # script: the words its command may report, passed or failed
+    # (its step's `exits` route them; the row's cause records the one it reported)
     hands_over: list[str] = field(default_factory=list)  # script: the actions its step may start
+    needs_after: str = ""  # the block that lands this one's work: a flow without a later step of it does not start
+    step_inputs: list[str] = field(default_factory=list)  # its inputs that name an earlier step of the flow
 
 
 @dataclass
@@ -333,7 +335,7 @@ def load_block(path: Path, ref: str, catalog: Catalog) -> tuple[Block | None, li
                  if key in raw and (not isinstance(raw[key], bool) or kind != "agent")]
     if "changes_code" in raw and (not isinstance(raw["changes_code"], bool) or kind != "agent"):
         problems.append("`changes_code` is true or false, and only an agent block has it")
-    for key in ("runs_in", "needs", "reads", "run", "takes"):
+    for key in ("runs_in", "needs", "reads", "run", "takes", "step_inputs"):
         if key in raw and not (isinstance(raw[key], list) and all(isinstance(v, str) and v for v in raw[key])):
             problems.append(f"`{key}` must be a list of text")
     problems += [f"unknown executor `{x}`" for x in raw.get("runs_in", []) if x not in catalog.executors]
@@ -372,6 +374,7 @@ def load_block(path: Path, ref: str, catalog: Catalog) -> tuple[Block | None, li
         changes_code=raw.get("changes_code", False) is True,
         outcomes=list(raw.get("outcomes", [])) if kind == "script" and not _outcomes_problems(raw) else [],
         hands_over=list(raw.get("hands_over", [])) if kind == "script" and not _hands_over_problems(raw, catalog) else [],
+        needs_after=str(raw.get("needs_after", "")), step_inputs=list(raw.get("step_inputs", [])),
     )
     return block, [f"{path}: {p}" for p in problems]
 
@@ -1230,6 +1233,24 @@ def input_problems(process: dict[str, Any], project: "Project") -> list[str]:
             made[step["id"]] = list(makes) if isinstance(makes, list) else []
             if block.kind == "human":
                 decidable.add(step["id"])
+    steps = process.get("steps")
+    return found + step_input_problems(steps if isinstance(steps, list) else [], project)
+
+
+def step_input_problems(steps: list[Any], project: Project) -> list[str]:
+    """An input that names a step (the block's `step_inputs`) names an earlier one, of the flow that holds the step.
+    `check` refuses the flow and `starts.check` the run: else it is found only after the paid steps before it."""
+    from . import callflow
+
+    found: list[str] = []
+    seen: set[str] = set()
+    for step in _all_steps({"steps": steps}):
+        block = project.blocks.get(step.get("block", ""))
+        given = resolve(step, block, project.catalog).get("inputs", ({}, ""))[0] if block and "steps" not in step else {}
+        for name in block.step_inputs if block and isinstance(given, dict) else ():
+            if name in given and callflow.sibling(str(step.get("id")), str(given[name])) not in seen:
+                found.append(f"step `{step.get('id')}`: inputs.{name}: `{given[name]}` is not an earlier step")
+        seen.add(str(step.get("id")))
     return found
 
 
@@ -1551,6 +1572,22 @@ def gate_problems(process: dict[str, Any], project: Project) -> list[str]:
     return found
 
 
+def landing_problems(project: Project, pid: str) -> list[tuple[str, str]]:
+    """A block whose work another block lands (`needs_after`) has a later step of that block. `check` warns of it and
+    `starts.check` refuses the start."""
+    steps = list(_all_steps(process_steps(project, pid, project.processes.get(pid, {}))))
+    found: list[tuple[str, str]] = []
+    for n, step in enumerate(steps):
+        block = project.blocks.get(step.get("block", ""))
+        if block and block.needs_after and not any(s.get("block") == block.needs_after for s in steps[n + 1:]):
+            lands = project.blocks[block.needs_after].name if block.needs_after in project.blocks else block.needs_after
+            copy = f"copy the steps of `plugins/factory/sdlc/processes/{pid}.json` into it" if pid in starters() else \
+                f"add a step with the block `{block.needs_after}` after it"
+            found.append((str(step.get("id")), f"step `{step.get('id')}` prepares a change, and no later step of this "
+                          f"flow lands it (\"{lands}\"): {copy}"))
+    return found
+
+
 def production_problems(process: dict[str, Any], project: Project) -> list[str]:
     """The production safety rule, as far as a file shows it (the engine checks the rest when the step runs,
     flow.production_refusal): a production step acts on the run's environment, so every trigger of its flow is on an
@@ -1856,6 +1893,9 @@ def check(cfg: Config) -> Report:
             report.warnings.append(f"{project.paths[pid]}: copied from the factory's `{base}` ({was}), which has changed since "
                                    f"({now}): `factory sdlc diff` shows what, or patch the shipped flow instead "
                                    "(extends)")
+    for pid in project.processes:
+        report.warnings += [f"{project.paths[pid]}: {p}; it does not start until then"
+                            for _, p in landing_problems(project, pid)]
     for pid, proc in project.processes.items():  # a library flow's department is the library's (flowlib.department)
         library = shipped(pid) if pid in starters() and pid not in project.factory_flows else None
         if library is not None and "department" in proc and proc["department"] != library.get("department"):
@@ -2027,6 +2067,7 @@ def main(argv: list[str], cfg: Config) -> int:
     rb.add_argument("run")
     rb.add_argument("step")
     rb.add_argument("--model", default="", help="the conversation's model, for a step that runs in it")
+    rb.add_argument("--session", default=os.environ.get("CLAUDE_CODE_SESSION_ID", ""))
     re_ = rs.add_parser("end", help="an agent step ends: its `after` actions run when it is ok")
     re_.add_argument("run")
     re_.add_argument("step")
@@ -2373,6 +2414,8 @@ def _flow_main(args: argparse.Namespace, cfg: Config, project: Project) -> int:
                 return 0
             if args.run_action == "begin":
                 result = flow.begin(merged, run.id, args.step, args.model)
+                if result["ok"] and args.session:
+                    runlog.drive(run.id, args.session)
             elif args.run_action == "end":
                 result = flow.end(merged, run.id, args.step, args.result)
             elif args.run_action == "exec":

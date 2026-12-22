@@ -114,7 +114,7 @@ then the run ends `interrupted` and a person resumes it (`factory engine flow re
 delivers its report once at the end (`[report] with`). After three failed engine runs of a flow in a row, its
 schedules pause with a note; a person looks, then resumes them (the Desk's Needs you, or `factory engine resume
 --repo R --flow P`; `pause` likewise). A schedule starts paused until the flow has run once by hand (**Run once
-now…** on the Desk). The factory's templates `upgrade`, `efficiency` and `skills-review` are such one-step flows
+now…** on the Desk). The factory's templates `efficiency` and `skills-review` are such one-step flows, and `upgrade` adds the steps that prove and open its change
 (`factory sdlc new P --from upgrade`): standing teams became such flows (D-10).
 
 **Events from GitHub.** While some flow listens for `pr.opened`, `pr.merged`, `ci.failed`, `ci.passed`,
@@ -217,8 +217,8 @@ factory's.
 `quick-change` is listed under Engineering on the Desk but is no kind's default: it is a flow of its own for a small, local task (a colour, a touch-up, a copy
 fix) that a person picks for that task, on the Desk's Run ▸ or `factory task run KEY --flow quick-change`. It has no
 design step and no report: its one agent build is the `quick-change` skill (a plan of a few lines, the change and its tests, the
-docs the change made false; it fails with "needs the full flow" when the task is not small). Then the project's gate, a
-review gate on `sonnet`, the PR held for you, your approval of the merge (shown the change, its checks and its review),
+docs the change made false; it fails with "needs the full flow" when the task is not small). Then the full test suite, a
+review gate on `sonnet`, the tests again when that gate changed files, the PR held for you, your approval of the merge (shown the change, its checks and its review),
 the merge gate (with the main flow's conflict path) and the deploy watch. A
 project binds a kind to it in `.factory/actions.toml`. It runs no looks step.
 
@@ -270,12 +270,14 @@ needs = ["verify", "ci.gate"]    # project settings (.factory.toml, by name) tha
 reads = ["merge.docs_only"]      # project settings it uses when they are set: shown, never required
 touches = "deploy"               # what its steps touch (its steps name their env)
 takes = ["template"]             # inputs every step of it must give
-changes_code = true              # agent: the gate judges its work, so a step run again is told to run `factory verify`
+changes_code = true              # agent: the gate judges its work, so a step run again is told to run the tests it names
 production = "pause"             # only the factory's production blocks (below): what it does through the deploy record
 read_only = true                 # agent: its session gets reading tools only (`runner.READ_ONLY_TOOLS`), whatever the project allows
 merges_main = true               # agent: the default branch is merged in before it starts, its conflicts left open for it
 outcomes = ["conflict"]          # script: the words its command may report, passed or failed (below)
 hands_over = ["task.start"]      # script: the catalog's actions its step may start (below)
+needs_after = "factory:open-pr"  # the block that lands this one's work: a flow with no later step of it does not start
+step_inputs = ["step"]           # inputs that name an earlier step of the flow: `check` refuses any other
 [defaults]                       # the kind's settings (below)
 model = "sonnet"
 ```
@@ -626,8 +628,8 @@ its result, so its link shows on the run page.
 | `factory:machine` (Set up or leave this machine) | `factory machine setup` or `teardown` on the machine the run is on ([designs/machines.md](designs/machines.md)); runs in a session only, since it can remove the engine; `touches = "deploy"` | `direction` (required: setup or teardown), `parts` (space-separated; teardown: all it hosts when empty) |
 
 `factory sdlc init` ends every flow it builds with Open the PR. The repo's own gate merges the PR: its CI, its
-review, the tower or the principal. An agent may run `factory step open-pr` (the upgrade skill does, once per
-grouped PR, with `--branch` and `--body-file`), but never `publish-release`.
+review, the tower or the principal. An agent may run `factory step open-pr` (with `--branch` and
+`--body-file`), but never `publish-release`.
 
 ## Production blocks
 
@@ -754,10 +756,11 @@ then changes like any flow of its own:
 |---|---|
 | `release-notes` | Write the notes (Fill a template `release-notes`, from merged PRs and commits since the last tag) → Check the notes (back once) → Approve the notes (Document review, notes.md in full) → Add to the changelog (`CHANGELOG.md`, at the top) → Open the PR → Publish the release (once merged; the tag is the run's data `tag`) |
 | `architecture-doc` | Write the architecture doc (Fill a template `architecture`, from the repo map, into `docs/architecture.md` and kept) → Check the doc (back once) → Approve the doc → Open the PR |
-| `upgrade` · `efficiency` · `skills-review` | the factory's own capabilities, as flows |
+| `upgrade` | Upgrade agent (one change on the run's branch, `pr.md`) → Is there an upgrade to land? (no: the run ends) → Tests on the upgrade (back twice) → No deprecations in our code (back once) → Open the upgrade PR |
+| `efficiency` · `skills-review` | the factory's own capabilities, as flows |
 
-Flows the factory ships to every project (no copy needed; patch them as above): `doctor`, `feature-delivery` (start → design →
-design review → **you approve the design** → build → docs → the project's gate → complete → review gate → PR opened
+Flows the factory ships to every project (no copy needed; patch them as above): `doctor`, `test-suite` and `deprecation-check` (Quality's, called by the others, below), `feature-delivery` (start → design →
+design review → **you approve the design** → build → docs → the full test suite → complete → review gate → the tests again when the gate changed files → PR opened
 held → name the task → **you approve the merge** → release → merge gate → merge → watch; a conflict at the merge gate takes sync → recheck → the PR pushed and named again → **you approve the merge again**, and Build and what follows it, the looks included, do not run again; its stage skills, reviewers and
 hold are the factory's, a project adds guidance and `[[lens]]`), `quality-fix`, `design-to-main`, `quick-change`, `incident`, `task-apply`, `move-tasks`, `settings-change`, and
 `dispatch` (off until turned on from the Backlog: read the approved queue, which ends the run when nothing can start or nothing
@@ -844,10 +847,33 @@ run (same worktree, branch, budget and run log). The project's flow of that id r
   `requires` (added to every called step) and `side` (every called step is on the side path; refused when the
   called flow has a parallel group). No call inside a
   parallel group.
-- The called flow must take what the caller acts on, its blocks must run where the caller runs, a call may not lead
+- Also on the call step: `on_fail`, where a failure of the called flow goes (`{"back_to": a step of the caller,
+  "retries": n}`): it is given to each script step of the called flow that states none itself; and `exits`, only
+  `{"ok": STEP}`, where the run goes once the called flow passes (it must end in a script step with no `exits`).
+- A call of a flow with one step names that step by the call's `description`.
+- The called flow must take what the caller acts on, or act on the project (then any flow may call it), its blocks must run where the caller runs, a call may not lead
   back to itself, and calls nest at most `call_depth` (3) deep. Its `triggers`, `limits`, `department` and
   `parallel` are ignored in a call.
 - A decision's trust belongs to the flow that defines the step; a called step is changed in the called flow.
+
+### The full test suite is a flow
+
+`test-suite` (Quality) is one step, the project's `[verify]` gate, and `deprecation-check` is one step,
+`[upgrade] deprecation_check`. Every full run in `feature-delivery`, `quick-change` and `upgrade` is a call of one of
+them, so each run shows as a step with its time and result, a project changes them once for every caller, and a call is
+added or removed like any step (on the Desk, or with `patch.skip`). A run removed from a flow happens nowhere else.
+
+- After the review gate the flow asks "Did the gate change files?" (`factory:changed-since` with the input `step`): it
+  reports `changed` when that step changed files since the tests last passed in the run, and the flow routes it to the
+  tests; otherwise the run goes on to the PR. Without `step` the block asks whether the run's branch differs from the
+  default branch, which is how an upgrade with nothing to land ends.
+- A failed command's full output is kept as `log.txt` in the step's output folder, and the step it sends back is told
+  where.
+- An agent step may not run the full suite, unattended or in a chat that has the step open: the plugin's guard hook
+  refuses it (`sfactory/suite.py` says what counts) and the agent runs the tests it names. An ordinary chat runs what it
+  likes. A chat left with a step open is freed by `factory sdlc run stop RUN`.
+- A block with `needs_after` prepares work another block lands: `factory:upgrade` needs a later `factory:open-pr`. A flow
+  without it gets a warning from `factory sdlc check` and does not start, so no change is prepared and lost.
 
 ## Who checks what
 

@@ -746,23 +746,23 @@ class ShippedFlows(Base):
     def test_a_conflict_at_the_merge_gate_takes_the_short_path_in_feature_delivery_and_quality_fix(self):
         for pid in ("feature-delivery", "quality-fix"):
             with self.subTest(pid):
-                order = [e["id"] for e in flow.plan(self.p, pid)]
+                order = [e["id"] for e in flow.plan(self.p, pid) if not e["side"]]  # the gate changed nothing
                 before = order[:order.index("name-in-pr") + 1]
                 run_id = runlog.start(SHOP, str(self.repo), pid).id
                 self.walk(run_id, before)
                 self.assertEqual(self.next(run_id), "report-merge")  # the normal pass falls through past the side steps
                 self.walk(run_id, ["report-merge", "approve-merge", "release"])
                 self.fails(run_id, "merge-gate", "conflict")
-                self.walk(run_id, ["sync", "recheck", "open-pr", "name-in-pr", "report-merge", "approve-merge",
+                self.walk(run_id, ["sync", "recheck.run", "open-pr", "name-in-pr", "report-merge", "approve-merge",
                                    "release", "merge-gate", "merge"])
                 ran = [s.step for s in runlog.get(run_id).steps]
-                for done in ("build", "docs", "verify", "complete", "gate"):
+                for done in ("build", "docs", "verify.run", "complete", "gate"):
                     self.assertLessEqual(ran.count(done), 1, done)  # the work before is not done again
                 runlog.finish(run_id, "ok")
 
     def test_design_to_main_has_no_short_path_and_a_conflict_still_goes_back_to_design(self):
         plan = {e["id"]: e for e in flow.plan(self.p, "design-to-main")}
-        self.assertFalse({"sync", "recheck"} & set(plan))
+        self.assertFalse({"sync", "recheck.run"} & set(plan))
         self.assertEqual(plan["merge-gate"]["exits"], {})
         self.assertEqual(flow.cause(plan["merge-gate"], [], "conflict"), "")  # the word is not routed: a plain failure
         order = list(plan)
@@ -775,7 +775,7 @@ class ShippedFlows(Base):
         (self.repo / ".factory/processes/feature-delivery.json").write_text(json.dumps(
             {"extends": "factory:feature-delivery", "patch": {"set": {"recheck": {"side": None}}}}))
         errors = sdlc.check(config.load(self.repo)).errors
-        self.assertTrue(any("`open-pr` → `name-in-pr` → `recheck` → `open-pr` go round when each passes" in e
+        self.assertTrue(any("`open-pr` → `name-in-pr` → `recheck.run` → `open-pr` go round when each passes" in e
                             for e in errors), errors)
 
     def test_sync_is_told_the_design_decision_and_to_resolve_the_merge_only(self):
@@ -784,6 +784,7 @@ class ShippedFlows(Base):
         self.assertTrue(sync["side"])
         for words in ("resolve the open merge", "nothing else", "run no full test suite"):
             self.assertIn(words, sync["instructions"])
+        self.assertNotIn("factory verify", sync["instructions"])
 
 
 class ConsumerPatches(Base):
@@ -820,7 +821,7 @@ class ConsumerPatches(Base):
     def walk_from(self, run_id: str, after: str, expect: list[str]) -> None:
         """Each step up to `after` ends ok (a human step approved); then `advance` names each of `expect` in turn."""
         kinds = {e["id"]: e["kind"] for e in flow.plan(self.p, "feature-delivery")}
-        order = self.order()
+        order = [e["id"] for e in flow.plan(self.p, "feature-delivery") if not e["side"]]
         for step in order[:order.index(after) + 1]:
             runlog.begin(run_id, step)
             runlog.end(run_id, "approved" if kinds[step] == "human" else "ok")
@@ -839,18 +840,19 @@ class ConsumerPatches(Base):
     def test_a_skipped_gate_in_a_project_with_none_leaves_the_recheck_out_and_starts(self):  # (a)
         self.project({"skip": ["verify"]}, toml="[ci]\n")
         self.clean()
-        self.assertNotIn("recheck", self.order())
+        self.assertFalse({"recheck.run", "tests-after-gate.run"} & set(self.order()))
         self.assertNotIn("sync", self.order())  # it falls through to the recheck: without it the path is left out
         self.assertEqual({e["id"]: e for e in flow.plan(self.p, "feature-delivery")}["merge-gate"]["exits"], {})
-        self.assertTrue(any("side step `recheck`" in w and "needs `verify`" in w for w in self.report.warnings))
+        self.assertTrue(any("side step `recheck.run`" in w and "needs `verify`" in w for w in self.report.warnings))
         self.assertEqual(sdlc.unmet_needs(self.p, "feature-delivery"), [])
         self.starts()
 
     def test_a_patch_without_the_pr_steps_passes_and_starts(self):  # (b)
         self.project({"skip": ["open-pr", "name-in-pr"]})
         self.clean()
-        self.assertFalse({"sync", "recheck"} & set(self.order()))
-        self.assertFalse({"sync", "recheck"} & set(self.order("quality-fix")))
+        self.assertFalse({"sync", "recheck.run"} & set(self.order()))
+        self.assertFalse({"sync", "recheck.run"} & set(self.order("quality-fix")))
+        self.assertNotIn("tests-after-gate.run", self.order())
         self.starts()
 
     def test_a_patch_without_the_naming_step_goes_on_past_the_side_path(self):  # (c)
@@ -867,7 +869,7 @@ class ConsumerPatches(Base):
         self.clean()
         self.assertTrue(any("`repo:mygate`" in w and "`conflict`" in w for w in self.report.warnings),
                         self.report.warnings)
-        self.assertFalse({"sync", "recheck"} & set(self.order()))
+        self.assertFalse({"sync", "recheck.run"} & set(self.order()))
         self.starts()
 
     def test_a_step_inserted_after_the_naming_step_runs_on_the_normal_pass(self):  # (e)
@@ -897,7 +899,7 @@ class ConsumerPatches(Base):
         self.clean()
         self.assertTrue(any("side step `sync` passes on to `qa`, a step of the normal pass" in w
                             for w in self.report.warnings), self.report.warnings)
-        self.assertFalse({"sync", "recheck"} & set(self.order()))
+        self.assertFalse({"sync", "recheck.run"} & set(self.order()))
         self.walk_from(self.starts(), "name-in-pr", ["qa", "report-merge"])
 
     def test_a_patch_without_the_sync_drops_the_route_to_it_with_a_warning_and_starts(self):  # (i)
@@ -905,7 +907,7 @@ class ConsumerPatches(Base):
         self.clean()
         self.assertTrue(any("`merge-gate` exits.conflict → `sync`" in w for w in self.report.warnings),
                         self.report.warnings)
-        self.assertFalse({"sync", "recheck"} & set(self.order()))
+        self.assertFalse({"sync", "recheck.run"} & set(self.order()))
         self.conflict_goes_back_to_build(self.starts())
 
     def test_the_same_warning_of_two_flows_is_said_once(self):
@@ -917,7 +919,7 @@ class ConsumerPatches(Base):
     def test_a_patch_without_the_merge_gate_leaves_the_side_path_out(self):  # (f)
         self.project({"skip": ["merge-gate"]})
         self.clean()
-        self.assertFalse({"sync", "recheck"} & set(self.order()))
+        self.assertFalse({"sync", "recheck.run"} & set(self.order()))
         self.starts()
 
 

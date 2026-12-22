@@ -13,7 +13,9 @@
       "look-again",
       "watch",
       "sync",
-      "recheck"
+      "recheck",
+      "gate-changed",
+      "tests-after-gate"
     ],
     "set": {
       "approve": {

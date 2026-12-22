@@ -29,9 +29,11 @@ SCHEMA is a new version of the store in sfactory/stores.py, so its file has a ne
 
 from __future__ import annotations
 
+import contextlib
 import datetime as dt
 import json
 import os
+import re
 import secrets
 import sqlite3
 from collections.abc import Iterable
@@ -420,6 +422,7 @@ def end(run_id: str, result: str, auto: bool = False, who: str = "", person: boo
         con.commit()
     finally:
         con.close()
+    undrive(run_id)
     return row
 
 
@@ -498,7 +501,39 @@ def finish(run_id: str, result: str, says: str = "") -> Run:
         con.commit()
     finally:
         con.close()
+    undrive(run_id)
     return run
+
+
+def driven_dir() -> Path:
+    """One file per chat that has an agent step of a session run open, named by the chat's id and holding the run's:
+    the guard's hook looks here before it starts any code. Empty when no chat drives a step."""
+    return Path(os.environ.get("FACTORY_ENGINE_STATE", "~/.local/state/software-factory")).expanduser() / "driven"
+
+
+def drive(run_id: str, session: str) -> None:
+    """`session` has the run's agent step open now; a run resumed in another chat is that chat's."""
+    undrive(run_id)
+    if re.fullmatch(r"[\w-]+", session):
+        driven_dir().mkdir(parents=True, exist_ok=True)
+        (driven_dir() / session).write_text(run_id)
+
+
+def undrive(run_id: str) -> None:
+    """The run's agent step is closed: no chat is held to it."""
+    for mark in driven_dir().glob("*"):
+        with contextlib.suppress(OSError):
+            if mark.read_text() == run_id:
+                mark.unlink(missing_ok=True)
+
+
+def driven(session: str) -> Run | None:
+    """The run whose agent step this chat has open, else None (a marker left behind by a closed step counts for nothing)."""
+    mark = driven_dir() / session
+    if not re.fullmatch(r"[\w-]+", session) or not mark.is_file():
+        return None
+    run = get(mark.read_text())
+    return run if run and not run.ended and run.open_step else None
 
 
 def why(run: Run) -> str:

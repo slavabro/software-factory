@@ -681,6 +681,18 @@ class SettingTests(Base):
                    flow.SplitStage("x", "S"), flow.MergeStage(1), flow.Change("x", "model", "opus")):
             self.assertEqual(flow.op_from_dict(json.loads(json.dumps(flow.op_to_dict(op)))), op)
 
+    def test_a_side_step_a_route_leads_to_is_removed_with_the_route(self):
+        flows = {"side": {"name": "Side", "runs_in": ["engine"], "triggers": [{"manual": True}], "steps": [
+            {"id": "work", "block": "factory:verify"},
+            {"id": "asked", "block": "factory:changed-since", "inputs": {"step": "work"}, "exits": {"changed": "again"}},
+            {"id": "again", "block": "factory:verify", "side": True, "exits": {"ok": "last"}},
+            {"id": "last", "block": "factory:verify"}]}}
+        project = sdlc.load(config.load(make_project(self.base, flows)))
+        changed, done = flow.preview(project, "side", [flow.Remove("again")])
+        self.assertEqual([s["id"] for s in changed["steps"]], ["work", "asked", "last"])
+        self.assertNotIn("again", json.dumps(changed))
+        self.assertIn("no longer changes where the run goes", done[0].after)
+
     def test_publish_opens_a_pr_with_only_the_process_file_changed(self):
         repo = make_project(self.base)
         (repo / "dirty.txt").write_text("the checkout's own work is never touched\n")
@@ -1120,8 +1132,8 @@ class PreapprovedTests(Base):
     def test_a_step_needs_the_checkout_when_it_is_an_agents_or_its_block_says_so(self):
         needs = {e["id"]: flow.step_needs_checkout(self.p, e) for pid in ("feature-delivery", "dispatch")
                  for e in flow.plan(self.p, pid)}
-        self.assertEqual({k: needs[k] for k in ("design", "approve", "verify", "look", "triage")},
-                         {"design": True, "approve": False, "verify": True, "look": False, "triage": True})
+        self.assertEqual({k: needs[k] for k in ("design", "approve", "verify.run", "look", "triage")},
+                         {"design": True, "approve": False, "verify.run": True, "look": False, "triage": True})
         self.assertTrue(flow.needs_checkout(self.p, "dispatch"))
 
 
