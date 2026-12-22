@@ -1,0 +1,58 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>MOCKUP #450: flow figures</title>
+<style>
+:root{--bg:#ffffff;--card:#fbfbfa;--fg:#1e1d1b;--muted:#544e4c;--border:#1e1d1b1f;--line:#8d8986;--track:#efeeec;--head:#f1f0ee;--stripe:#f7f7f5;--accent:#3e63dd;--on-accent:#ffffff;--ink:#3a5bc7;--done:#00705f;--ok:#1e1d1b8c;--warn:#8f5300;--danger:#c01048;--pill-info:#e6edfe;--pill-done:#e0f5ef;--pill-attention:#fff1c2;--pill-negative:#ffe6ec;--pill-neutral:#efeeec;--scrim:rgb(0 0 0 / .28);--shadow:rgb(0 0 0 / .12);--tint-agent:hsl(213 55% 86%);--tint-script:hsl(0 0% 95%);--tint-human:hsl(45 65% 94%);--tint-production:hsl(350 35% 89%);--tint-flow:hsl(280 45% 93%);--sans:system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;--mono:ui-monospace,SFMono-Regular,Menlo,monospace;--size-title:24px;--size-finding:14px;--size-figure:24px;--size-body:14px;--size-note:12px;--size-label:12px;--size-input:16px;--space-xs:4px;--space-s:8px;--space-m:14px;--space-l:22px;--space-xl:32px;--radius:4px;--tap:44px;--control:32px;--side-width:208px;--top-height:48px;--panel-width:720px;color-scheme:light dark}
+@media (prefers-color-scheme:dark){:root{--bg:#111111;--card:#191919;--fg:#fbfbfa;--muted:#c3c2bb;--border:#fbfbfa24;--line:#7b7975;--track:#2a2a28;--head:#222221;--stripe:#161616;--accent:#3e63dd;--on-accent:#ffffff;--ink:#9eb1ff;--done:#0bd8b6;--ok:#fbfbfa8c;--warn:#ffca16;--danger:#ff92ad;--pill-info:#182449;--pill-done:#0d2d2a;--pill-attention:#302008;--pill-negative:#3a141e;--pill-neutral:#2a2a28;--scrim:rgb(0 0 0 / .5);--shadow:rgb(0 0 0 / .4);--tint-agent:hsl(213 34% 19%);--tint-script:hsl(0 0% 19%);--tint-human:hsl(38 45% 13%);--tint-production:hsl(350 35% 13%);--tint-flow:hsl(265 25% 13%)}}
+
+body{margin:0;font:var(--size-body)/1.5 var(--sans);background:var(--bg);color:var(--fg)}
+.banner{background:var(--pill-attention);padding:var(--space-s) var(--space-m);font-weight:600}
+main{max-width:1100px;margin:0 auto;padding:var(--space-m)}
+h1{font-size:var(--size-title);margin:var(--space-m) 0 var(--space-s)} h2{font-size:16px;margin:var(--space-l) 0 var(--space-s)}
+a{color:var(--ink)} .note{color:var(--muted);font-size:var(--size-note)}
+.scroll{overflow-x:auto} table{border-collapse:collapse;width:100%}
+th,td{padding:6px 10px;text-align:left;border-bottom:1px solid var(--border);white-space:nowrap}
+th{background:var(--head);font-size:var(--size-label)} td.n,th.n{text-align:right}
+.cards{display:none} .card{padding:var(--space-s) 0;border-bottom:1px solid var(--border)}
+details.sub{border-top:1px solid var(--border);padding:var(--space-s) 0} summary{cursor:pointer}
+.sub-fact{margin-left:var(--space-s);color:var(--muted)}
+dl.facts{display:grid;grid-template-columns:max-content 1fr;gap:4px var(--space-m);margin:var(--space-s) 0} dt{color:var(--muted)} dd{margin:0}
+.goal{display:grid;gap:var(--space-xs);padding:var(--space-s) 0;border-top:1px solid var(--border)} .goal p{margin:0} .goal-words{font-weight:600}
+.goal dl.facts{grid-template-columns:repeat(3,max-content)} .goal dt,.goal dd{display:inline}
+.bar{width:100%;height:8px} .bar rect{fill:var(--fg)} .bar .track{fill:var(--track)}
+.mark{font-weight:600} ul.plain{list-style:none;padding:0;margin:0} li{padding:4px 0}
+.width{display:flex;gap:var(--space-l);flex-wrap:wrap;align-items:flex-start} .phone{width:390px;border:1px solid var(--border);padding:var(--space-s)}
+@media (max-width:700px){.phone{width:auto}}
+</style></head><body>
+<div class="banner">MOCKUP: not production code. Sample data; real pages are read from the run log.</div>
+<main>
+<h1>Flows</h1>
+<p><strong>6 flows</strong>, each attached to a project <span class="note">· figures cover the last 30 days, read 1 min ago</span></p>
+<div class="scroll"><table><thead><tr><th>Flow</th><th class="n">Runs</th><th class="n">Cost</th><th class="n">Median time ▾</th><th class="n">Finished</th><th class="n">Sent back</th></tr></thead><tbody>
+<tr><td><a href="#">Feature delivery</a></td><td class="n">26</td><td class="n">$642</td><td class="n"><a href="#">4 h 05 min</a></td><td class="n"><a href="#">43%</a></td><td class="n"><a href="#">37%</a></td></tr>
+<tr><td><a href="#">Quick change</a></td><td class="n">9</td><td class="n">$38</td><td class="n"><a href="#">52 min</a></td><td class="n"><a href="#">89%</a></td><td class="n"><a href="#">—</a></td></tr>
+<tr><td><a href="#">Upgrade</a></td><td class="n">2</td><td class="n">$11</td><td class="n"><a href="#">1 h 10 min</a> <span class="note">2 runs</span></td><td class="n"><a href="#">100%</a></td><td class="n">—</td></tr>
+</tbody></table></div>
+<h2>Flow page: Feature delivery</h2>
+<p>14 steps, from Draft to Merge; <strong>Build</strong> takes the most, 31% of $642 in 30 days.<br>
+Build takes 31% of the time spent in steps (an agent working), over 23 runs in 30 days; waiting for a person is 38% of it.</p>
+<h2>Tracked by</h2>
+<div class="goal"><p><a href="#">Cheaper review on a revision</a> <span class="note">median time of Review design</span></p><p class="goal-words">Moved 50% of the way</p>
+<svg class="bar" viewBox="0 0 100 8" preserveAspectRatio="none" aria-hidden="true"><rect class="track" width="100" height="8"/><rect width="50" height="8"/></svg>
+<dl class="facts"><dt>Baseline</dt><dd>1 h 30 min</dd><dt>Now</dt><dd>1 h 08 min</dd><dt>Target</dt><dd>45 min</dd></dl></div>
+<h2>A step's panel: Review design</h2>
+<details class="sub" open><summary><strong>Time and rework</strong><span class="sub-fact">median 42 min · failed 12%</span></summary>
+<dl class="facts"><dt>Median time</dt><dd><a href="#">42 min</a></dd><dt>Slowest</dt><dd><a href="#">3 h 12 min</a></dd><dt>Failed</dt><dd><a href="#">12%</a> <span class="note">of 25 attempts</span></dd><dt>Retried</dt><dd><a href="#">8%</a></dd></dl>
+<h3>Why</h3><ul class="plain">
+<li><span class="mark">✕ Failed</span> <a href="#">the run</a>: build.md was not written; the step ended without its hand-off file. <details><summary class="note">all of it</summary><pre>…</pre></details></li>
+<li><span class="mark">✕ Failed</span> <a href="#">the run</a>: <span class="note">no reason recorded</span></li>
+<li><span class="mark">▲ Changes asked</span> <a href="#">the run</a>: the mockup does not show the empty state.</li></ul>
+<p class="note">Settings that move these, just below: runs on, time budget, extra instructions, must make.</p></details>
+<details class="sub" open><summary><strong>Settings</strong><span class="sub-fact">Opus · 60 min</span></summary><p class="note">The existing form: change, confirm, one PR.</p></details>
+<h2>An approval step: Approve design</h2>
+<details class="sub" open><summary><strong>Time and rework</strong><span class="sub-fact">typical wait 3 h 20 min · sent back 37%</span></summary>
+<dl class="facts"><dt>Typical wait</dt><dd><a href="#">3 h 20 min</a></dd><dt>Answers</dt><dd>Approved 22 · <a href="#">Changes asked 13</a> · Rejected 0</dd></dl></details>
+<h2>At 390 px the list is cards</h2>
+<div class="width"><div class="phone">
+<div class="card"><a href="#">Feature delivery</a><br><span class="note">26 runs · $642 · 4 h 05 min median · 43% finished · 37% sent back</span></div>
+<div class="card"><a href="#">Upgrade</a><br><span class="note">2 runs · $11 · 1 h 10 min median (2 runs) · 100% finished · no approvals</span></div></div></div>
+</main></body></html>
