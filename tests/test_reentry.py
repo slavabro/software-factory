@@ -49,7 +49,15 @@ REVIEWED = {
         {"id": "approve", "block": "factory:approve", "exits": {"changes": "design", "rejected": "end"}},
     ],
 }
-FLOWS = {"feature": FEATURE, "loop": LOOP, "round": ROUND, "reviewed": REVIEWED}
+# LOOP, whose decision may also ask the design's author to revise it (#456): `revise-design` is design again
+REVISED = {**LOOP, "name": "Revised loop", "steps": [
+    *LOOP["steps"][:2],
+    {"id": "approve", "block": "factory:approve",
+     "exits": {"revise": "revise-design", "changes": "design", "rejected": "end"}},
+    {"id": "revise-design", "block": "repo:design", "side": True, "resume": "design",
+     "instructions": flow.REVISE_ONLY, "exits": {"ok": "approve"}},
+]}
+FLOWS = {"feature": FEATURE, "loop": LOOP, "round": ROUND, "reviewed": REVIEWED, "revised": REVISED}
 REVIEW_DESIGN = ROOT / "plugins" / "factory" / "skills" / "review-design" / "SKILL.md"
 DONE_ON_PAPER = "\nThe work may be done on paper (a ticked checklist): check it against this before you report it done."
 GATED = ("\nThe work may be done on paper (a ticked checklist): check it against this, and run the project's gate "
@@ -151,6 +159,30 @@ class SentBackWithWords(Session):
         patch = subprocess.run([*command.replace("<path>", "design.md").split()], cwd=self.repo, check=True,
                                capture_output=True, text=True).stdout
         self.assertIn("+the review's line", patch)
+
+
+class Revised(Session):
+    def test_a_revision_is_told_the_words_the_designs_last_attempt_and_what_changed_since(self):
+        run_id = self.start("revised")
+        flow.begin(self.p, run_id, "design")
+        out = outputs.folder(run_id, "design", 1)
+        outputs.result_path(out).write_text('{"summary": "Wrote the design."}')
+        (self.repo / "design.md").write_text("the design\n")
+        flow.end(self.p, run_id, "design", "ok")
+        self.agent(run_id, "review", **{"design.md": "the design\nthe review's line\n"})
+        flow.answer(self.p, run_id, "approve", "revise", who="p", person=True, note="Name the table orders")
+        nxt = flow.advance(self.p, runlog.get(run_id))
+        self.assertEqual((nxt["step"]["id"], nxt["attempt"]), ("revise-design", 1))
+        began = flow.begin(self.p, run_id, "revise-design")
+        want = expected(asked("Approve", "Name the table orders"))  # worded as a change: skills match these words
+        self.assertEqual(paragraph(began["context"]), want)
+        folder = flow.inputs_folder(run_id, "revise-design", 1) / "reentry"
+        self.assertIn(f"Read also, in {folder}: previous.md", began["context"])
+        files = files_of(run_id, "revise-design", 1)
+        self.assertEqual(files["feedback.md"], want + "\n")
+        self.assertIn("Attempt 1 ended ok.", files["previous.md"])  # the design step's: its own first attempt
+        self.assertIn("It said: Wrote the design.", files["previous.md"])
+        self.assertIn("- design.md: changed (+1 -0)", files["changes.md"])  # what the review changed since
 
 
 class WrittenOnce(Session):

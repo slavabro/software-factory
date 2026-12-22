@@ -7,8 +7,10 @@ from __future__ import annotations
 import io
 import os
 import shutil
+import signal
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -46,7 +48,7 @@ class EveryOsTest(unittest.TestCase):
     def test_every_os_is_in_every_table(self):
         oses = set(hostos.MANAGERS)
         for table in (hostos.KEEP_AWAKE, hostos.NOTIFIERS, hostos.MEMORY, hostos.OPENERS, hostos.TOOL_DIRS,
-                      hostos.BROWSERS):
+                      hostos.BROWSERS, hostos.TERMINALS):
             self.assertEqual(set(table), oses)
 
     def test_every_os_that_finds_tools_knows_where_a_browser_lives(self):
@@ -176,6 +178,43 @@ class EveryOsTest(unittest.TestCase):
                 self.assertFalse(hostos.open_target("https://x", Recorded({(opener[0],): 1})))
         with mock.patch.object(hostos.shutil, "which", lambda t: None):
             self.assertFalse(hostos.open_target("https://x", Recorded()))  # no desktop: never a terminal browser
+
+    def test_a_terminal_runs_the_line_in_a_new_window_of_this_os_or_says_it_cannot(self):
+        line = 'cd \'/my work\' && say "hi" \\ there'
+        for os_name, terminal in hostos.TERMINALS.items():
+            with self.subTest(os_name), mock.patch.object(hostos, "PLATFORM", os_name), \
+                    mock.patch.object(hostos.shutil, "which", lambda t: "/bin/" + t):
+                run = Recorded()
+                self.assertTrue(hostos.open_terminal(line, run))
+                self.assertEqual(run.calls, [terminal.argv(line)])
+                self.assertFalse(hostos.open_terminal(line, Recorded({(terminal.argv(line)[0],): 1})))  # it failed
+            with self.subTest(os_name, tool="missing"), mock.patch.object(hostos, "PLATFORM", os_name), \
+                    mock.patch.object(hostos.shutil, "which", lambda t: None):
+                run = Recorded()
+                self.assertFalse(hostos.open_terminal(line, run))
+                self.assertEqual(run.calls, [])
+        with mock.patch.object(hostos, "PLATFORM", "plan9"):
+            self.assertFalse(hostos.open_terminal(line, Recorded()))
+
+    def test_a_quote_or_backslash_in_the_line_reaches_the_shell_as_it_was(self):
+        line = 'cd \'/my work\' && say "hi" \\ there'
+        script = hostos.TERMINALS["darwin"].argv(line)[2]
+        # AppleScript's string: every backslash and quote escaped, so it ends where the line ends
+        self.assertEqual(script, 'tell application "Terminal" to do script "cd \'/my work\' && say \\"hi\\" \\\\ there"')
+        self.assertEqual(hostos.TERMINALS["linux"].argv(line)[-3:], ["sh", "-c", line])
+
+    def test_a_window_command_is_not_waited_for_but_one_that_fails_at_once_is_reported(self):
+        pid_file = self.tmp / "pid"
+        started = time.monotonic()
+        code, _ = hostos.start_here(["sh", "-c", f'echo $$ > "{pid_file}"; exec sleep 30'], settle=0.3)
+        self.assertEqual(code, 0)
+        self.assertLess(time.monotonic() - started, 10)  # returned while its command still runs
+        deadline = time.monotonic() + 10
+        while not pid_file.exists() and time.monotonic() < deadline:
+            time.sleep(0.05)
+        os.kill(int(pid_file.read_text()), signal.SIGTERM)
+        self.assertEqual(hostos.start_here(["sh", "-c", "exit 3"], settle=5)[0], 3)
+        self.assertEqual(hostos.start_here([str(self.tmp / "no-such-program")])[0], 127)
 
     @unittest.skipIf(isolation.IN_A_RUN, "a flow step's box refuses reading the machine's memory size")
     def test_this_machine_reads_its_own_size_and_name(self):

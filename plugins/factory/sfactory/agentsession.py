@@ -29,6 +29,12 @@ def keep(run_id: str, step: str, client: str, session: str, at: int = 0) -> None
     tmp.replace(path)
 
 
+def how(run_id: str, step: str) -> Path:
+    """What a revision's session was (`Choice.said`), in words: written as it starts, read into the step's note as it
+    ends (`flow._close_outputs`)."""
+    return folder(run_id) / f"{step}.how"
+
+
 def forget(run_id: str) -> None:
     """The run is over: its session records go (the client's own transcripts are the client's)."""
     shutil.rmtree(folder(run_id), ignore_errors=True)

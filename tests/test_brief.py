@@ -128,7 +128,7 @@ class Brief(unittest.TestCase):
         docs = [{"path": "docs/d/design.md", "title": "Design", "kind": "text", "bytes": 9}]
         with mock.patch.object(brief, "record", return_value=rec), mock.patch.object(brief, "_kept", return_value=kept), \
                 mock.patch.object(brief, "written_files", return_value=docs):
-            got = brief.deliverables(mock.Mock(id="r1"))
+            got = brief.deliverables(mock.Mock(), mock.Mock(id="r1"))
         self.assertEqual(got, {"kept": [{"name": "design.md", "from": "design", "seq": 2}], "documents": docs,
                                "other": 10})
 

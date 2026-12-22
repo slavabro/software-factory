@@ -224,14 +224,46 @@ class RunnerAndScheduleTests(Repo):
     def test_a_resumed_prompt_appends_the_clients_resume_args(self):
         write(self.root, ".factory.toml", '[agent]\ncommand = ["my-agent", "{prompt}"]\n')
         cfg = config.load(self.root)
-        self.assertEqual(runner.agent_argv(cfg, "fix it", resume=True), ["my-agent", "fix it", "--continue"])  # the default
-        self.assertEqual(runner.agent_argv(cfg, "fix it"), ["my-agent", "fix it"])
-        write(self.root, ".factory.toml", '[agent]\ncommand = ["my-agent", "{prompt}"]\nresume_args = ["--resume", "last"]\n')
+        # its own command and no keys that say how: no session, so a resume is a fresh prompt (never `--continue`)
+        self.assertEqual(runner.agent_argv(cfg, "fix it", session="s-1", resume=True), ["my-agent", "fix it"])
+        self.assertEqual(runner.agent_argv(cfg, "fix it", session="s-1"), ["my-agent", "fix it"])
+        write(self.root, ".factory.toml", '[agent]\ncommand = ["my-agent", "{prompt}"]\nresume_args = ["--resume", "{session}"]\n'
+                                          'session_args = ["--session-id", "{session}"]\n')
         cfg = config.load(self.root)
-        self.assertEqual(runner.agent_argv(cfg, "fix it", "haiku", resume=True),
-                         ["my-agent", "fix it", "--model", "haiku", "--resume", "last"])
-        write(self.root, ".factory.toml", '[agent]\ncommand = ["my-agent", "{prompt}"]\nresume_args = []\n')
-        self.assertEqual(runner.agent_argv(config.load(self.root), "fix it", resume=True), ["my-agent", "fix it"])  # no resume
+        self.assertEqual(runner.agent_argv(cfg, "fix it", "haiku", session="s-1", resume=True),
+                         ["my-agent", "fix it", "--model", "haiku", "--resume", "s-1"])
+        self.assertEqual(runner.agent_argv(cfg, "fix it", "haiku", session="s-1"),
+                         ["my-agent", "fix it", "--model", "haiku", "--session-id", "s-1"])
+        write(self.root, ".factory.toml", "")
+        default = runner.agent_argv(config.load(self.root), "fix it", session="s-2", resume=True)
+        self.assertEqual(default[default.index("--resume") + 1], "s-2")  # the default client, Claude, by its ID
+        self.assertNotIn("--session-id", default)
+
+    def test_agent_keys_without_a_client_keep_their_arguments_and_wrong_ones_are_refused_in_words(self):
+        """T2b: a project's own command gets the arguments it always had; what cannot hold is refused, saying why."""
+        write(self.root, ".factory.toml", '[agent]\ncommand = ["my-agent", "{prompt}"]\n')
+        cfg = config.load(self.root)
+        self.assertEqual((cfg.agent_client, cfg.agent_model_args, cfg.agent_dir_args, cfg.agent_isolation,
+                          cfg.agent_isolation_args, cfg.agent_plugin_args, cfg.agent_result),
+                         ("custom", ["--model", "{model}"], ["--add-dir", "{dir}"], "allowlist",
+                          ["--settings", "{settings}", "--permission-mode", "dontAsk"], [], "text"))
+        self.assertEqual((cfg.agent_session_args, cfg.agent_resume_args, cfg.agent_interactive_command), ([], [], []))
+        write(self.root, ".factory.toml", '[agent]\nclient = "claude"\nmodel_args = ["-m", "{model}"]\n')
+        cfg = config.load(self.root)
+        self.assertEqual((cfg.agent_command[0], cfg.agent_model_args, cfg.agent_resume_args),
+                         ("claude", ["-m", "{model}"], ["--resume", "{session}"]))  # an explicit key wins
+        for body, words in (
+            ('client = "codex"', "agent.client `codex` cannot run a step yet: its commands do not carry the deny list"),
+            ('client = "gemini"', "agent.client must be one of claude, codex, custom"),
+            ('client = "custom"', "agent.client `custom` needs agent.command"),
+            ('resume_args = ["--continue"]', "agent.resume_args must name {session}"),
+            ('command = ["x"]\nisolation = "sandbox"\nisolation_args = []', 'needs {settings} in agent.isolation_args'),
+        ):
+            with self.subTest(body):
+                write(self.root, ".factory.toml", f"[agent]\n{body}\n")
+                with self.assertRaises(config.ConfigError) as said:
+                    config.load(self.root)
+                self.assertIn(words, str(said.exception))
 
     def _origin(self, files: dict[str, str]):
         """A bare origin with one commit on main holding `files`, and self.root cloned from it."""

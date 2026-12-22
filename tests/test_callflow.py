@@ -277,7 +277,7 @@ class ShippedTests(unittest.TestCase):
             for fid in sdlc.starters():
                 data = sdlc.shipped(fid)
                 made = callflow.expand(project, fid, data)
-                self.assertEqual((made.steps, made.problems), (data["steps"], []), fid)
+                self.assertEqual((made.steps, made.problems), (sdlc.resumed_steps(data["steps"]), []), fid)
 
 
 if __name__ == "__main__":

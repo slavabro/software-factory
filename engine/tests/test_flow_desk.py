@@ -95,7 +95,7 @@ def view(plan_models: str = "sonnet") -> ops.FlowView:
          "model": "sonnet", "settings": {}, "before": [{"name": "task is ready", "script": "scripts/ready.sh"}],
          "after": []},
         {"id": "approve", "kind": "human", "name": "Human step", "asks": "always", "exits": {"changes": "design"},
-         "block": "factory:approve", "settings": {}},
+         "block": "factory:approve", "settings": {}, "sees": {"files": []}},
         {"id": "build", "kind": "agent", "name": "Build", "skill": "implement-feature", "runs": "subagent",
          "block": "repo:build", "does": "Builds.",
          "model": plan_models, "settings": {"model": {"value": plan_models, "from": "step"}}, "before": [],
@@ -521,7 +521,7 @@ class InboxRenderTest(unittest.TestCase):
         self.assertIn('<span class="q-title">CSV export &lt;b&gt;</span>', html)
         self.assertIn("Adds a CSV export button", html)
         self.assertIn("answered in a developer’s session", html)
-        self.assertEqual(html.count('action="/act/answer"'), 3)  # the engine run's approve, changes, reject
+        self.assertEqual(html.count('action="/act/answer"'), 2)  # a row: approve and changes; the rest on its panel
         self.assertIn('<summary>Reject…</summary>', html)
         narrow = self.page([self.item], chosen={"project": "demo"})
         self.assertIn('name="keep" value="project=demo"', narrow)  # an answer from a row keeps the filter

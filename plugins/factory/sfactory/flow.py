@@ -34,7 +34,7 @@ from typing import Any
 
 from . import config as config_mod
 from . import lenses
-from . import callflow, closed, delivery, locks, outputs, runenv, runlog, sdlc, sources, targets, templates
+from . import agentsession, callflow, closed, delivery, locks, outputs, runenv, runlog, sdlc, sources, targets, templates
 from .config import Config
 
 HOOK_TIMEOUT = 600  # seconds, unless an action sets timeout_seconds
@@ -795,7 +795,8 @@ def _open_outputs(run: runlog.Run, row: runlog.StepRow, base: str = "") -> None:
 def _close_outputs(project: sdlc.Project, run: runlog.Run, row: runlog.StepRow, entry: dict[str, Any],
                    ok: bool, problem: str = "") -> tuple[bool, dict[str, Any]]:
     """A step attempt ends: what changed (sorted by kind) committed as one commit named after the step, its kept
-    files and result recorded. A step that ends ok without a file it `makes` fails. (ok, the outputs)"""
+    files and result recorded. A step that ends ok without a file it `makes` fails. A revision's note says which
+    session it ran in (`agentsession.how`). (ok, the outputs)"""
     root, out = Path(run.root), outputs.folder(run.id, row.step, row.attempt)
     record = next((o for o in runlog.outputs(run.id) if o["seq"] == row.seq), None)
     if record is None:  # begun before outputs were recorded: start from here
@@ -822,9 +823,14 @@ def _close_outputs(project: sdlc.Project, run: runlog.Run, row: runlog.StepRow, 
     if ok and missing:
         ok = False
         notes.append("did not make " + ", ".join(missing))
+    how = agentsession.how(run.id, row.step)
+    with contextlib.suppress(OSError):
+        if said := how.read_text().strip():
+            notes.append(f"session: {said}")
     found = {"after": after, "head": outputs.head(root) if outputs.is_repo(root) else "", "commit_sha": made,
              "files": files, "kept": kept, "summary": summary, "links": links, "note": "; ".join(notes)}
     runlog.output_end(run.id, row.seq, **found)
+    how.unlink(missing_ok=True)  # said once: a later attempt says its own
     return ok, {"out": str(out), "commit": made, "files": files, "changed": outputs.tally_words(files),
                 "kept": kept, "summary": summary, "links": links, "note": found["note"]}
 
