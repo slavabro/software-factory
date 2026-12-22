@@ -138,7 +138,7 @@ as a path on the served app, optional `widths`, `schemes`, `wait` (a selector), 
 project's `[look]`, docs/factory-toml.md#look), and cite the id in the criterion: `- [ ] The backlog page has no
 sideways scroll at phone width and reads in both themes (look:backlog)`. Never write "checked by hand" or "a manual
 step of the build": no step can do it.
-Run `factory look --check DESIGN` before you finish: it validates the block and its message is the contract. A design
+Run `factory look --check DESIGN` before you finish: it validates the block and its message is the contract. A look's page must be one the look server serves (docs/factory-toml.md#look); the plan step checks it before the build. A design
 with no page to look at has no `## Looks` section.
 
 ## 7. REVIEW.md and the mockup
