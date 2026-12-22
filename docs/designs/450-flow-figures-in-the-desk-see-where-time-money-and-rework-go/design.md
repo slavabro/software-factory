@@ -983,19 +983,19 @@ words are proved by tests 21 and 22.
 
 ## Acceptance Criteria
 
-- [ ] `sfactory/flowstats.py` has no I/O and names no flow or step; `measure` gives median, slowest, failed and retried share, answers and wait worked out as the tests state, and every figure's runs behind agree with what it counts (`tests/test_flowstats.py`, `test_runs_behind_agree_with_measure`).
-- [ ] The Flows list shows median time, finished share and sent-back share for each flow over 30 days, each sortable, "—" where there is no figure, with the count beside a figure fewer than 3 back (`test_list_columns_sorts_cards`, `test_list_few_runs_shows_count`, look:design-figures).
-- [ ] The flow page's "Time and rework" part says in one sentence where the time goes, or how few finished runs there are, and leaves the cost finding as the page's lede (`test_flow_page_finding_and_goals`).
-- [ ] Each step's panel has "Time and rework" above its Settings with median, slowest, failed, retried, answers and wait as they apply to its kind (`test_step_section`).
-- [ ] Every figure on the list and in the panel is a link that opens `/runs` listing exactly the runs the figure counts (on the list, across every project the flow's row sums), and each run links to its step on its own project's run page, where its outputs and log are (`test_runs_behind_page`, `test_runs_behind_project_and_home`, `test_run_page_step_anchor_and_reason`).
-- [ ] The API reads carry each figure's value and backing, never the raw samples (`test_api_reads_carry_times`).
-- [ ] A failed step and a sent-back approval show their recorded words or "no reason recorded" (`test_step_section`, `test_whys_carry_the_words`).
-- [ ] The panel names the step settings that move each figure, and every one is a field the Settings form offers (`test_moves_are_step_fields`).
-- [ ] A task body with a `[figure]` block shows on its flow's page with baseline, now, target and whether it moved; an unusable block is reported by task (`test_parse_goal`, `test_progress`, `test_flow_page_finding_and_goals`).
-- [ ] `/design` samples `ui.goal`, the list's figure columns and card lines, the flow page's part, step sections and the runs-behind head in the states the Looks section lists; they read at 1280 and 390 px, light and dark, with no sideways scroll, and every link on `/design` answers (`test_design_samples_figures`, look:design-figures, `test_desk_links.py`'s existing crawl).
-- [ ] No store, table or column is added; `runlog.reasons` reads the existing `outputs.note` (`tests/test_runlog.py`).
-- [ ] No result or state is told by red against green alone (`tests/test_design_system.py`).
-- [ ] `docs/tasks.md` describes the `[figure]` block once and `draft-task` points at it (`test_figure_block_described_once`).
+- [x] `sfactory/flowstats.py` has no I/O and names no flow or step; `measure` gives median, slowest, failed and retried share, answers and wait worked out as the tests state, and every figure's runs behind agree with what it counts (`tests/test_flowstats.py`, `test_runs_behind_agree_with_measure`).
+- [x] The Flows list shows median time, finished share and sent-back share for each flow over 30 days, each sortable, "—" where there is no figure, with the count beside a figure fewer than 3 back (`test_list_columns_sorts_cards`, `test_list_few_runs_shows_count`, look:design-figures).
+- [x] The flow page's "Time and rework" part says in one sentence where the time goes, or how few finished runs there are, and leaves the cost finding as the page's lede (`test_flow_page_finding_and_goals`).
+- [x] Each step's panel has "Time and rework" above its Settings with median, slowest, failed, retried, answers and wait as they apply to its kind (`test_step_section`).
+- [x] Every figure on the list and in the panel is a link that opens `/runs` listing exactly the runs the figure counts (on the list, across every project the flow's row sums), and each run links to its step on its own project's run page, where its outputs and log are (`test_runs_behind_page`, `test_runs_behind_project_and_home`, `test_run_page_step_anchor_and_reason`).
+- [x] The API reads carry each figure's value and backing, never the raw samples (`test_api_reads_carry_times`).
+- [x] A failed step and a sent-back approval show their recorded words or "no reason recorded" (`test_step_section`, `test_whys_carry_the_words`).
+- [x] The panel names the step settings that move each figure, and every one is a field the Settings form offers (`test_moves_are_step_fields`).
+- [x] A task body with a `[figure]` block shows on its flow's page with baseline, now, target and whether it moved; an unusable block is reported by task (`test_parse_goal`, `test_progress`, `test_flow_page_finding_and_goals`).
+- [x] `/design` samples `ui.goal`, the list's figure columns and card lines, the flow page's part, step sections and the runs-behind head in the states the Looks section lists; they read at 1280 and 390 px, light and dark, with no sideways scroll, and every link on `/design` answers (`test_design_samples_figures`, look:design-figures, `test_desk_links.py`'s existing crawl).
+- [x] No store, table or column is added; `runlog.reasons` reads the existing `outputs.note` (`tests/test_runlog.py`).
+- [x] No result or state is told by red against green alone (`tests/test_design_system.py`).
+- [x] `docs/tasks.md` describes the `[figure]` block once and `draft-task` points at it (`test_figure_block_described_once`).
 
 ## Open Questions
 
