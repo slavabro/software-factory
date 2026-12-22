@@ -25,6 +25,8 @@ def answer(target: str) -> tuple[str, str] | None:
         return assets.SCRIPT, "text/javascript"
     if url.path.startswith("/sample/") and (page := samples.PAGES.get(url.path.removeprefix("/sample/"))):
         return page(), "text/html"
+    if url.path == "/kept":  # the page a sample frames (the decide page's report): the sample report, whatever it names
+        return samples.report(), "text/html"
     if url.path not in ("/", "/design"):
         return None
     args = dict(parse_qsl(url.query))

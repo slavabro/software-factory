@@ -872,3 +872,8 @@ items 2 and 3) and before it changes any page; `main` has no `/sample/` route. B
   the response on the navigation's own loader) with a test in `tests/test_look_port.py`, because any page with an
   iframe would fail a look the same way. Recommended: keep the fix in this change; serving `/kept` from the preview is
   not needed for the look to pass (the frame shows the preview's "not found").
+- [ ] That driver fix cannot pass this run's look: the look step runs the engine's own build of the factory (main's
+  driver), not the branch's, so look:decide failed again. The preview (item 18's file) now also answers `/kept` with
+  the sample report (task T-7's, the one the decide sample approves), so the frame answers 200 and the look shows the
+  report as the Desk would; `test_every_page_a_sample_frames_is_served_too` in `engine/tests/test_desk_samples.py`
+  holds every sample's frames to it. Recommended: keep both; the driver fix still guards every other project's pages.

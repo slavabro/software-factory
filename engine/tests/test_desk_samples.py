@@ -25,6 +25,15 @@ class EverySamplePageTest(unittest.TestCase):
                 self.assertEqual(served[1], "text/html")
         self.assertIsNone(preview.answer("/sample/no-such-page"))
 
+    def test_every_page_a_sample_frames_is_served_too(self):
+        # a look fails a page when a frame in it answers 404, so the preview serves each frame's address
+        for key, build in samples.PAGES.items():
+            for src in re.findall(r'<iframe[^>]* src="([^"]*)"', build()):
+                with self.subTest(key, src=src):
+                    served = preview.answer(src.replace("&amp;", "&"))
+                    self.assertIsNotNone(served)
+                    self.assertEqual(served[1], "text/html")
+
     def test_each_page_is_in_the_one_frame_and_styles_nothing_itself(self):
         for key, build in samples.PAGES.items():
             if key == "report":  # a document of its own: the report frame's host (test below)
