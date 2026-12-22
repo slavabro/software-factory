@@ -4,6 +4,7 @@ every page, which place each page lights, every component drawn from sample data
 from __future__ import annotations
 
 import contextlib
+import html
 import http.client
 import os
 import re
@@ -379,6 +380,23 @@ class DesignPageTest(DeskOf):
         self.assertEqual(known - drawn - {"row_menu", "frame"}, set())  # the frame is every page's; a row's menu is the list's
         self.assertIn(' row-panel" id="row-', design_page.body({}))
 
+
+    def test_design_samples_figures(self) -> None:
+        """#450 test 29: `/design` holds every state of the flow figures the Looks name, and their links answer it."""
+        body = main_of(self.page("/design"))
+        for words in ("Moved 50% of the way", "Target reached", "Not moved", "Moved the other way", "No figure yet",
+                      "#46 Speed up review: figure.metric is one of", "Only 2 runs finished", "2 runs", "2 answers",
+                      "no reason recorded", "This step has not run", "Answers Approved 20", "Listed:",
+                      "4 h 10 min median time · 43% finished · 37% sent back", "Settings that move these"):
+            self.assertIn(words, " ".join(html.unescape(re.sub(r"<[^>]+>", " ", body)).split()))
+        self.assertRegex(body, r'data-label="Median time">—</td>')  # a flow with no figure: a dash, no link
+        self.assertIn("<details open><summary", body)  # the long reason, opened, wraps
+        timing = body.split("<h2>Flow figures, cards")[1]
+        links = re.findall(r'href="([^"]*)"', timing)
+        self.assertTrue(links)
+        self.assertEqual({h for h in links if h != "/design"}, set())  # every figure and reason link answers /design
+        for href in re.findall(r'<td[^>]*data-label="(?:Median time|Finished|Sent back)">(.*?)</td>', body):
+            self.assertNotRegex(href, r'href="(?!/design")')
 
 class PreviewTest(unittest.TestCase):
     def test_the_preview_serves_the_design_page_alone_as_the_desk_draws_it(self) -> None:

@@ -12,9 +12,10 @@ import os
 import stat
 import subprocess
 import sys
+import tempfile
 import unittest
 from dataclasses import replace
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from unittest import mock
 from urllib.parse import urlencode
@@ -26,7 +27,7 @@ from engine.desk import server as desk_server
 from engine.desk.repos import PR
 from engine.readings import Reading
 from engine.factory import flow as factory_flow
-from engine.factory import install, runlog
+from engine.factory import flowstats, goals, install, runlog, tasks_model, tasks_store
 from engine.factory import sdlc as factory_sdlc
 from tests import STATE
 from tests.repo_fixture import git, make_repo
@@ -133,14 +134,14 @@ def pinned_view() -> ops.FlowView:
 # sha256 of the project page's HTML for pinned_view(), captured before #367 moved a line of it: a change that alters
 # a project's panel or body re-pins here, in the same change, on purpose
 PINNED = {
-    "build/": "69f7605966696d236e3515788832d296952f4dee1496a1cc9a892a5d5e23d241",  # #432: done is teal
-    "build/tok": "eb72bf0e95e86c1edcfe71d4c517845930f097678e50cf42d523d00323d9b64c",  # #432: done is teal
-    "approve/": "cb0b9f2e7efc978cb103ca12e8b037a66eb3eb49552a550d297400b9e97e9705",
-    "approve/tok": "aaa8a26040f8272cfdd23e5f4626fdc139d95e1e3f4b03c9a42ca7d37b6dd343",
+    "build/": "fd9bac412c1ad2fd5011acc7327d6f54c82808cf05e7126cd748d02f786100ef",  # #432: done is teal; #450: Time and rework
+    "build/tok": "08daa1bcfc1e0733d81a8178626fd94a7e1eaad48a51749d00558793a542d29d",  # #432: done is teal; #450: Time and rework
+    "approve/": "ca4e2a9919d5797bb5ab305cbf05c17e4ac5d443f83c52bfcf4bed36320b74c1",  # #450: Time and rework
+    "approve/tok": "25fab5a634d6a50ba3867d0fc43bc65508353ff02e0aa5584c4cf84997a17e9d",  # #450: Time and rework
     "check/": "2cba4c78800b82c8a512d133c387440e5de60e850e72941286e00d93442298c3",
     "check/tok": "6d774a7afe67aab45a689774a5c9c7df6ab24eea450f5e82ca2423a3a3cd79bc",
-    "body/": "06e6007b0f812a2ed3232c7ab9acab6cbec7acb5b017dafa03ca2c1f569fe6bc",  # #425: the legend's shapes carry their kind's tint; #432: done is teal
-    "body/tok": "2c279dacf6c981e446f1e104e8654bd127be03944a7098ae2dc94e2facd661d2",  # #387: Runs in offers the project default; #398; #432: done is teal
+    "body/": "264329614114c504bd3597d024cdc7211a9a1307810d490f911ce0c5d25bce8e",  # #425: the legend's shapes carry their kind's tint; #432: done is teal; #450
+    "body/tok": "ea13c7c71aa1b4ea48fd9dacc926a0b135423bd810ed1664a253dbe2d793b618",  # #387: Runs in offers the project default; #398; #432: done is teal; #450
 }
 
 
@@ -760,6 +761,163 @@ class FlowScheduleTest(unittest.TestCase):
         confirm = pages.confirm_flow_run(settings, "demo", "nightly-check", "tok")
         self.assertIn("this spends money", confirm)
         self.assertIn("flow-run", pages.CONFIRM)
+
+
+class TimingRenderTest(unittest.TestCase):
+    """#450: the flow page's "Time and rework", a step's section, the run page's step anchor and reason; every figure
+    worked by hand from runs built in memory at fixed times."""
+
+    T0 = datetime(2026, 12, 1, 10, tzinfo=timezone.utc)
+    KINDS = {"design": "agent", "approve": "human", "build": "agent"}
+
+    def at(self, seconds: float) -> str:
+        return (self.T0 + timedelta(seconds=seconds)).isoformat()
+
+    def finished(self, rid: str, start: float, build: float, wait: float) -> runlog.Run:
+        """A run whose Build took `build` seconds and whose approval waited `wait` for a person."""
+        return runlog.Run(id=rid, project="demo", root="", process="feature", target="task", subject="T-1", who="",
+                          session="", executor="engine", billing="plan", started=self.at(start),
+                          ended=self.at(start + build + wait), result="ok", steps=[
+                              runlog.StepRow(1, "build", 1, self.at(start), self.at(start + build), "ok"),
+                              runlog.StepRow(2, "approve", 1, self.at(start + build), self.at(start + build + wait),
+                                             "approved", who="desk", person=True)])
+
+    def timed(self, runs: list[runlog.Run], reasons: dict[tuple[str, int], str] | None = None) -> ops.FlowView:
+        v = view()
+        times = flowstats.measure(runs, self.KINDS, reasons or {})
+        v.spend["times"] = times
+        for step in v.spend["steps"]:
+            step["times"] = times.steps[step["id"]]
+        return v
+
+    def enough(self) -> list[runlog.Run]:
+        """Three finished runs and one failed: Build 3 × 1200 = 3600 s of 6000 s of step time, waits 3 × 800 = 2400."""
+        return [self.finished("a", 0, 1200, 800), self.finished("b", 5000, 1200, 800),
+                self.finished("c", 10000, 1200, 800),
+                runlog.Run(id="d", project="demo", root="", process="feature", target="task", subject="T-2", who="",
+                           session="", executor="engine", billing="plan", started=self.at(20000),
+                           ended=self.at(20100), result="failed")]
+
+    def test_flow_page_finding_and_goals(self):
+        settings = settings_mod.EngineSettings(time_zone="UTC")
+        lede = pages.flow_page(settings, view(), None).split('<div class="lede">')[1].split("</div>")[0]
+        page = pages.flow_page(settings, self.timed(self.enough()), None)
+        self.assertEqual(page.split('<div class="lede">')[1].split("</div>")[0], lede)  # the cost finding stays first
+        part = page.split("<h2>Time and rework")[1].split("</section>")[0]
+        self.assertLess(page.index('<div class="meta">'), page.index("<h2>Time and rework"))
+        self.assertLess(page.index("<h2>Time and rework"), page.index('<div class="flowchart">'))
+        self.assertIn("Build, an agent step, takes 60% of the time spent in steps over 4 runs in the last 30 days. "
+                      "People&#x27;s waiting is 40% of all step time.", part)
+        for key, shown in (("wall", "33 min"), ("finish", "75%"), ("sent-back", "0%")):
+            self.assertIn(f'<a href="/runs?project=demo&amp;process=feature&amp;figure={key}">{shown}</a>', part)
+        few = pages.flow_page(settings, self.timed(self.enough()[:2]), None)
+        self.assertIn("Only 2 runs finished in the last 30 days; 3 are needed to say where the time goes.", few)
+        bare = [replace(r, steps=[]) for r in self.enough()]
+        self.assertIn("No step time was recorded in the last 30 days.", pages.flow_page(settings, self.timed(bare), None))
+        flow = "feature"
+        tracked = (
+            ops.GoalView("1", "Faster build", "/backlog?project=demo&task=1",
+                         goals.Goal(flow, "build", "took", 5400, 2700), "Build", 4050),
+            ops.GoalView("2", "Finish more", "u2", goals.Goal(flow, "", "finish", 0.4, 0.8), "", 0.9),
+            ops.GoalView("3", "Quicker runs", "u3", goals.Goal(flow, "", "wall", 2000, 1000), "", 2000),
+            ops.GoalView("4", "Fewer sent back", "u4", goals.Goal(flow, "", "sent-back", 0.2, 0.1), "", 0.3),
+            ops.GoalView("5", "Answer sooner", "u5", goals.Goal(flow, "approve", "wait", 800, 400), "Human step", None))
+        page = pages.flow_page(settings, self.timed(self.enough()), None,
+                               goals=(tracked, ("#6 Broken: figure.metric is one of wall",)))
+        part = page.split("<h2>Time and rework")[1].split("</section>")[0]
+        for words in ("Moved 50% of the way", "Target reached", "Not moved", "Moved the other way", "No figure yet",
+                      "median time of Build", "typical wait of Human step", "#6 Broken: figure.metric is one of wall"):
+            self.assertIn(words, part)
+        self.assertIn('<a href="/backlog?project=demo&amp;task=1">Faster build ↗</a>', part)
+        self.assertEqual(part.count('<div class="goal">'), 5)
+        self.assertNotIn('class="goal"', page.split("</section>", 1)[1].split('<aside class="drawer"', 1)[1])
+
+    def test_flow_goals_read_the_tasks_projection(self):
+        base = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.enterContext(mock.patch.dict(os.environ, {"FACTORY_TASKS_DB": str(base / "tasks.db")}))
+        block = ('```toml\n[figure]\nflow = "feature"\nstep = "build"\nmetric = "took"\nbaseline = 2400\n'
+                 'target = 600\n```')
+        Task = tasks_model.Task
+        tasks_store.TaskStore().apply("demo", "memory", [
+            Task("1", "Faster build", body=block, url="https://example.test/1"),
+            Task("2", "Done one", status="done", body=block.replace("2400", "3000")),
+            Task("3", "Dropped one", status="dropped", body=block),
+            Task("4", "Another flow", body=block.replace('"feature"', '"other"')),
+            Task("5", "Broken", body='```toml\n[figure]\nflow = "feature"\nmetric = "speed"\n```'),
+            Task("6", "Broken elsewhere", body='```toml\n[figure]\nflow = "other"\nmetric = "speed"\n```'),
+            Task("7", "No block")])
+        rows, unusable = ops.flow_goals(settings_mod.EngineSettings(), self.timed(self.enough()))
+        self.assertEqual(sorted((g.key, g.url, g.step_name, g.now) for g in rows),
+                         [("1", "https://example.test/1", "Build", 1200.0),
+                          ("2", "/backlog?project=demo&task=2", "Build", 1200.0)])
+        self.assertEqual(len(unusable), 1)
+        self.assertTrue(unusable[0].startswith("#5 Broken: figure.metric is one of"), unusable)
+
+    def test_step_section(self):
+        settings = settings_mod.EngineSettings(time_zone="UTC")
+        runs = self.enough()
+        runs[3] = replace(runs[3], steps=[
+            runlog.StepRow(1, "build", 1, self.at(20000), self.at(20030), "failed"),
+            runlog.StepRow(2, "build", 2, self.at(20030), self.at(20090), "failed")])
+        runs.append(replace(self.finished("e", 30000, 600, 100), id="e"))
+        runs[4].steps[1] = replace(runs[4].steps[1], result="changes")
+        v = self.timed(runs, {("d", 2): "the tests did not pass"})
+        page = pages.flow_page(settings, v, None, form="tok")
+        build = page.split('id="step-build"')[1].split('<aside class="drawer"')[0]
+        section = build.split('<span class="sub-title">Time and rework</span>')[1]
+        self.assertLess(build.index("Time and rework"), build.index('<span class="sub-title">Settings'))
+        # Build took 30, 60, 600, 1200, 1200, 1200 s: median 900; 2 of its 6 attempts failed
+        self.assertIn('<span class="sub-fact">median time 15 min · failed 33%</span>', section)
+        for key in ("took", "slowest", "failed", "retried"):
+            self.assertIn(f'href="/runs?project=demo&amp;process=feature&amp;figure={key}&amp;step=build"', section)
+        self.assertIn("<dt>Slowest</dt>", section)
+        self.assertIn('<a href="/run?project=demo&amp;process=feature&amp;id=d#step-2"><code>d</code></a>: '
+                      "the tests did not pass", section)
+        self.assertIn('<code>d</code></a>: <span class="note">no reason recorded</span>', section)
+        # a session flow: no time budget to offer (ops.step_fields), so none is named
+        self.assertIn("Settings that move these, just below: runs on, extra instructions, must make.", section)
+        approve = page.split('id="step-approve"')[1].split('<aside class="drawer"')[0]
+        mine = approve.split('<span class="sub-title">Time and rework</span>')[1]
+        self.assertIn('<span class="sub-fact">typical wait 13 min · sent back 25%</span>', mine)
+        self.assertIn("<dt>Answers</dt><dd>Approved 3 · "
+                      '<a href="/runs?project=demo&amp;process=feature&amp;figure=step-sent-back&amp;step=approve">'
+                      "Changes asked 1</a> · Rejected 0</dd>", mine)
+        self.assertIn("Settings that move these, just below: asks you.", mine)
+        design = page.split('id="step-design"')[1].split('<aside class="drawer"')[0]
+        self.assertIn("This step has not run in the last 30 days.", design)
+        base = replace(v, project_id="")
+        self.assertNotIn("Time and rework", pages.flow_body(settings, base, None, "", []))
+
+    def test_run_page_step_anchor_and_reason(self):
+        settings = settings_mod.EngineSettings(time_zone="UTC")
+        v = view()
+        run = v.spend["runs"][0]
+
+        def left(seq: int, note: str) -> dict[str, object]:
+            return {"seq": seq, "step": "design", "attempt": 1, "base": "a", "after": "a", "head": "", "commit_sha": "",
+                    "files": [], "kept": [], "summary": "", "links": [], "note": note}
+
+        run["steps"] = [
+            {**run["steps"][0], "seq": 1, "result": "failed", "outputs": left(1, "the tests did not pass")},
+            {**run["steps"][0], "seq": 2, "result": "failed", "outputs": None},
+            {**run["steps"][0], "seq": 3, "step": "approve", "result": "changes", "person": True,
+             "outputs": left(3, "Split the migration out.")},
+            {**run["steps"][1], "seq": 4}]
+        html = pages.run_page(settings, v, run, [])
+        for seq in (1, 2, 3, 4):
+            self.assertIn(f'<a id="step-{seq}"></a>{seq}', html)
+        self.assertIn('<p class="note">Why: the tests did not pass</p>', html)
+        self.assertIn('<p class="note">Why: Split the migration out.</p>', html)
+        self.assertEqual(html.count('<p class="note">Why: no reason recorded</p>'), 1)  # the ok step has none
+
+    def test_figures_imports_no_page(self):
+        code = ("import sys, engine.desk.figures; "
+                "print(sorted(m for m in sys.modules if m.startswith('engine.desk.')))")
+        out = subprocess.run([sys.executable, "-c", code], cwd=Path(__file__).resolve().parents[1], check=True,
+                             capture_output=True, text=True).stdout.strip()
+        self.assertEqual(out, "['engine.desk.figures']")
+        source = (Path(__file__).resolve().parents[1] / "engine" / "desk" / "figures.py").read_text()
+        self.assertNotRegex(source, r"(from|import) engine\.desk")
 
 
 class RunsPageTest(unittest.TestCase):

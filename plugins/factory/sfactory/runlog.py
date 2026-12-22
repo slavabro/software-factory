@@ -14,6 +14,7 @@ deterministic commands around its steps. The one record every executor writes (a
     finish(run_id, result) -> Run               the run ends: ok, failed, stopped, or a human outcome that ended it
     lose_trust(project, process, step, reason, run) / trust_lost(...)   D-8: a trusted step asks again, and why
     get(run_id) -> Run | None;  runs(project, process, since) -> list[Run];  recent(limit) -> list[Run]
+    reasons(project, since) -> {(run, seq): note}   the words kept with every step attempt of a window, at once
 
 Store: SQLite `runs.v<N>.db` (sfactory/stores.py owns its name and version) in the factory's state folder (`$FACTORY_ENGINE_STATE`, default ~/.local/state/software-factory;
 `$FACTORY_RUNS_DB` overrides the file). Not the usage cache, which is rebuilt from transcripts: runs exist only here.
@@ -690,5 +691,20 @@ def runs(project: str, process: str | None = None, since: dt.datetime | None = N
             sql += " AND started >= ?"
             args.append(since.astimezone(dt.timezone.utc).isoformat(timespec="microseconds"))
         return [_load(con, row) for row in con.execute(sql + " ORDER BY started", args).fetchall()]
+    finally:
+        con.close()
+
+
+def reasons(project: str, since: dt.datetime | None = None) -> dict[tuple[str, int], str]:
+    """The words kept with each step attempt of a project's runs (a failed step's problem, a person's note with an
+    answer): (run id, step seq) → text, only where there are some. One query, so a window of runs is read at once."""
+    con = connect()
+    try:
+        sql, args = ("SELECT o.run, o.seq, o.note FROM outputs o JOIN runs r ON r.id = o.run "
+                     "WHERE r.project=? AND o.note != ''"), [project]
+        if since:
+            sql += " AND r.started >= ?"
+            args.append(since.astimezone(dt.timezone.utc).isoformat(timespec="microseconds"))
+        return {(run, seq): note for run, seq, note in con.execute(sql, args).fetchall()}
     finally:
         con.close()

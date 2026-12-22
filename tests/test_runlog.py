@@ -1,15 +1,18 @@
 """The run log's slot limit (sfactory/runlog.py `Slots`): how many runs may work at once, counted in the same
-transaction as the insert, so two processes (two engine builds side by side) never take one free slot twice.
+transaction as the insert, so two processes (two engine builds side by side) never take one free slot twice; and
+`reasons`, the words of a window's step attempts. `write_run` writes runs at given times for any test that needs them.
 Run: python3 -m unittest discover -s tests"""
 
 from __future__ import annotations
 
+import datetime as dt
 import multiprocessing
 import os
 import sqlite3
 import sys
 import tempfile
 import unittest
+from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any
 from unittest import mock
@@ -103,6 +106,67 @@ class SlotsTest(unittest.TestCase):
             proc.join(DEADLINE)
         self.assertEqual(sorted(got), ["full", "started"])
         self.assertEqual([r.subject for r in runlog.open_runs()], [got["started"]])
+
+
+def write_run(rows: Sequence[Mapping[str, Any]], now: dt.datetime) -> list[runlog.Run]:
+    """Runs, their steps and the words kept with each step, written straight into the run log (`$FACTORY_RUNS_DB`) at
+    given times, because `runlog.start`, `begin` and `end` stamp the real clock. A row: `id`, `project` ("p"), `process`
+    ("flow"), `started` and `ended` in seconds before `now` (`ended` None: still open), `result`, and `steps`, each
+    `step`, `begun`, `ended`, `result`, `person`, `auto`, `cause`, `note` (the words, "" for none)."""
+    def at(ago: float | None) -> str | None:
+        return None if ago is None else (now - dt.timedelta(seconds=ago)).astimezone(dt.timezone.utc).isoformat(
+            timespec="microseconds")
+
+    out = []
+    con = runlog.connect()
+    try:
+        for row in rows:
+            run = runlog.Run(id=row["id"], project=row.get("project", "p"), root="", process=row.get("process", "flow"),
+                             target="project", subject="", who="desk", session="", executor="engine", billing="plan",
+                             started=at(row["started"]) or "", ended=at(row.get("ended")), result=row.get("result"))
+            runlog._insert(con, run)
+            for seq, s in enumerate(row.get("steps", ()), 1):
+                attempt = sum(x["step"] == s["step"] for x in row["steps"][:seq])
+                con.execute("INSERT INTO steps(run, seq, step, attempt, begun, ended, result, model, auto, who, person, "
+                            "cause) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
+                            (run.id, seq, s["step"], attempt, at(s["begun"]), at(s.get("ended")), s.get("result"), "",
+                             int(s.get("auto", False)), "desk" if s.get("person") else "", int(s.get("person", False)),
+                             s.get("cause", "")))
+                con.execute("INSERT INTO outputs(run, seq, step, attempt, base, note) VALUES(?,?,?,?,?,?)",
+                            (run.id, seq, s["step"], attempt, "", s.get("note", "")))
+            out.append(run)
+        con.commit()
+    finally:
+        con.close()
+    return out
+
+
+class ReasonsTest(unittest.TestCase):
+    def setUp(self) -> None:
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        env = mock.patch.dict(os.environ, {"FACTORY_RUNS_DB": str(Path(tmp.name) / "runs.db")})
+        env.start()
+        self.addCleanup(env.stop)
+
+    def test_reasons_reads_the_window(self) -> None:
+        now = dt.datetime(2026, 12, 22, 12, tzinfo=dt.timezone.utc)
+        day = 86400
+        write_run([
+            {"id": "new", "started": day, "ended": day - 60, "result": "failed",
+             "steps": [{"step": "build", "begun": day, "ended": day - 30, "result": "ok"},
+                       {"step": "build", "begun": day - 30, "ended": day - 60, "result": "failed",
+                        "note": "the tests did not pass"}]},
+            {"id": "old", "started": 40 * day, "ended": 40 * day - 60, "result": "failed",
+             "steps": [{"step": "build", "begun": 40 * day, "ended": 40 * day - 60, "result": "failed",
+                        "note": "too old"}]},
+            {"id": "theirs", "project": "q", "started": day, "ended": day - 60, "result": "failed",
+             "steps": [{"step": "build", "begun": day, "ended": day - 60, "result": "failed", "note": "not ours"}]},
+        ], now)
+        self.assertEqual(runlog.reasons("p", now - dt.timedelta(days=30)), {("new", 2): "the tests did not pass"})
+        self.assertEqual(runlog.reasons("p"), {("new", 2): "the tests did not pass", ("old", 1): "too old"})
+        self.assertEqual(runlog.reasons("q"), {("theirs", 1): "not ours"})
+        self.assertEqual(runlog.reasons("nowhere"), {})
 
 
 if __name__ == "__main__":

@@ -7,8 +7,10 @@ import re
 import io
 import json
 import os
+import sys
 import time
 from dataclasses import replace
+from datetime import datetime, timezone
 from pathlib import Path
 import unittest
 from unittest import mock
@@ -21,6 +23,9 @@ from engine.readings import Reader, Reading, Readings
 from tests import STATE
 from tests.test_desk import Isolated, Served
 from tests.test_flows_desk import Fixture
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "tests"))
+from test_runlog import write_run  # noqa: E402 — runs written at given times (tests/test_runlog.py)
 
 
 class TableTest(unittest.TestCase):
@@ -286,6 +291,34 @@ class FlowsReadTest(Fixture, unittest.TestCase):
         self.assertTrue(never["entries"])
         self.assertTrue(all(x["figures"] is None for x in never["entries"]))
         self.assertIsNone(never["figures_as_of"])
+
+    def test_api_reads_carry_times(self):
+        """#450 test 25: the flows read and the flow read carry each timing figure's value and backing, never the
+        samples behind them."""
+        write_run([{"id": "w1", "project": "local/web", "process": "upgrade", "started": 3600, "ended": 600,
+                    "result": "ok", "steps": [{"step": "upgrade", "begun": 3600, "ended": 3000, "result": "failed",
+                                               "note": "it broke"},
+                                              {"step": "upgrade", "begun": 3000, "ended": 600, "result": "ok"}]}],
+                  datetime.now(timezone.utc))
+        ctx = api.Ctx(self.settings, "cli", lambda op: self.fail("a read needs no engine"), readings=Readings())
+        entry, values, _ = api.match("GET", "/flows")
+        with mock.patch.object(Readings, "ask", lambda _self, _kind, _key, read: Reading(read(), time.time())):
+            listed = api.encode(api.run(entry, ctx, values))
+        upgrade = next(x for x in listed["entries"] if x["id"] == "upgrade" and not x["home"])
+        self.assertEqual(upgrade["figures"]["times"],
+                         {"wall": {"value": 3000.0, "backing": 1}, "finish": {"value": 1.0, "backing": 1},
+                          "sent-back": {"value": None, "backing": 0}})
+        entry, values, _ = api.match("GET", "/projects/local/web/flows/upgrade")
+        flow = api.encode(api.run(entry, ctx, values))
+        self.assertEqual(set(flow["spend"]["times"]), {"wall", "finish", "sent-back"})
+        step = next(x for x in flow["spend"]["steps"] if x["id"] == "upgrade")["times"]
+        self.assertEqual(step["took"], {"value": 1500.0, "backing": 2})  # of 600 and 2400 s
+        self.assertEqual(step["failed"], {"value": 0.5, "backing": 2})
+        self.assertEqual([(w["project"], w["run"], w["text"]) for w in step["whys"]], [("local/web", "w1", "it broke")])
+        for read in (listed, flow):
+            text = json.dumps(read)
+            for sample in ('"walls"', '"waits"', '"took": ['):
+                self.assertNotIn(sample, text)
 
 if __name__ == "__main__":
     unittest.main()

@@ -1005,3 +1005,20 @@ words are proved by tests 21 and 22.
 - [ ] Every failure path must leave its words (`FlowStepInput.problem`), or the page says "no reason recorded". The baseline's "5 steps failed for a missing hand-off file" suggests some paths do not. Recommended: after this lands, read the figures for steps that show "no reason recorded" and file a task per path.
 - [ ] A goal's values are in base units (seconds, a share from 0 to 1) in the block. Recommended: keep it so; `draft-task` writes them from the figures on the page. Accepting "2 h" or "35%" is a convenience that can follow.
 - [ ] The finish share counts a run the person stopped as not finished. Recommended: yes, as the baseline does; a stopped run is named in the runs-behind page's Result column.
+- [ ] (build) `ops.runs_behind` takes `home: str | None = None`, not `home: str = ""`: a library flow's home is `""`,
+  so `""` cannot also mean "not given". Recommended: keep it so; the server passes `home` only when the query has the
+  key (`home=` for a library flow).
+- [ ] (build) `ops.flow_goals` keeps its `now` argument but does not use it: the figure now comes with the view, whose
+  spend was read for its own window, and `ops.flow_view` has no `now`. Page tests therefore count their runs back from
+  the real clock read once at the test's start; the `ops` tests pass `now`. Recommended: give `flow_view` a `now`
+  argument in its own change if a fixed clock is wanted there too.
+- [ ] (build) A task with no tracker URL links to its Backlog drawer (`/backlog?project=…&task=…`). Recommended: keep.
+- [ ] (build) A `[figure]` block that cannot be used is reported on a flow's page only when its text names that flow
+  (`flow = "<id>"`), so a broken block for one flow does not show on every flow. Recommended: keep.
+- [ ] (build) `pages.runs_page` takes the figure as a tuple `behind` (metric, times, step, step name, URL of every
+  run) rather than a new public dataclass, as the design allows no other new public name. Recommended: keep.
+- [ ] (build) `api.encode` now encodes every value with `as_dict` by it, so a run read (`runlog.Run.as_dict`) no longer
+  carries `root` (a checkout path), and the usage and org values use their own JSON shapes. Recommended: keep; that is
+  each type's stated JSON form.
+- [ ] (build) The Implementation Checklist is a numbered list with no `- [ ]` boxes, so the build ticked nothing in it;
+  all 20 items are done.

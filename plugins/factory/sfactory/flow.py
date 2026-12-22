@@ -34,7 +34,7 @@ from typing import Any
 
 from . import config as config_mod
 from . import lenses
-from . import callflow, closed, delivery, locks, outputs, runenv, runlog, sdlc, sources, targets, templates
+from . import callflow, closed, delivery, flowstats, locks, outputs, runenv, runlog, sdlc, sources, targets, templates
 from .config import Config
 
 HOOK_TIMEOUT = 600  # seconds, unless an action sets timeout_seconds
@@ -1340,6 +1340,7 @@ class Figures:
     billed: float = 0.0  # cost charged per call
     counted: int = 0  # projects whose spend is in these figures
     missing: tuple[str, ...] = ()  # projects that have the flow but could not be counted (unread, or the flow unplannable)
+    times: flowstats.FlowTimes = field(default_factory=flowstats.FlowTimes)  # how long, how often, how many sent back
 
     @property
     def uncounted(self) -> bool:
@@ -1360,7 +1361,8 @@ class Figures:
 
     def __add__(self, other: Figures) -> Figures:
         return Figures(self.runs + other.runs, self.tokens + other.tokens, self.plan + other.plan,
-                       self.billed + other.billed, self.counted + other.counted, self.missing + other.missing)
+                       self.billed + other.billed, self.counted + other.counted, self.missing + other.missing,
+                       self.times + other.times)
 
 
 def usage_of(projects: Mapping[str, sdlc.Project], since: dt.datetime, current: Path | None = None,
@@ -1387,24 +1389,35 @@ def usage(project: sdlc.Project, pid: str, since: dt.datetime) -> Usage:
 
 
 def project_spend(project: sdlc.Project, pid: str, since: dt.datetime, read: Usage | None = None,
-                  runs: list[runlog.Run] | None = None) -> dict[str, Any]:
-    """`spend` over the usage store and the run log (`read`: what `usage` read already, for this process; `runs`: the
-    project's runs since `read.since`, any process, when the caller read them once for many flows)."""
+                  runs: list[runlog.Run] | None = None,
+                  reasons: Mapping[tuple[str, int], str] | None = None) -> dict[str, Any]:
+    """`spend` over the usage store and the run log, with `times` (flowstats.measure) for the flow and each step
+    (`read`: what `usage` read already, for this process; `runs` and `reasons`: the project's runs since `read.since`,
+    any process, and the words kept with their steps, when the caller read them once for many flows)."""
     read = read or usage(project, pid, since)
     runs = (runlog.runs(project.cfg.project, pid, read.since) if runs is None
             else [r for r in runs if r.process == pid])
+    reasons = runlog.reasons(project.cfg.project, read.since) if reasons is None else reasons
     models = list(project.catalog.models)
+    entries = plan(project, pid)
+    ids = {r.id for r in runs}
     key = (pid, str(project.processes[pid].get("name", pid)),
-           tuple((e["id"], e["name"], e["kind"], e.get("skill")) for e in plan(project, pid)), tuple(models),
-           tuple((r.id, r.ended, r.billing, tuple((x.step, x.begun, x.ended) for x in r.steps)) for r in runs))
+           tuple((e["id"], e["name"], e["kind"], e.get("skill")) for e in entries), tuple(models),
+           tuple((r.id, r.ended, r.billing, tuple((x.step, x.begun, x.ended, x.result) for x in r.steps))
+                 for r in runs),
+           tuple(sorted((k, v) for k, v in reasons.items() if k[0] in ids)))  # the words too: a note written later
+    # for an attempt already in the window is a change
     if (kept := read.worked_out.get(key)) is not None:
         return kept
     records = list(read.records)
     out = spend(project, pid, records, runs)
     out["since"] = read.since.isoformat(timespec="seconds")
     out["runs"] = run_timelines(runs, records)
+    times = flowstats.measure(runs, {e["id"]: e["kind"] for e in entries}, reasons)
+    out["times"] = times
     for step in out["steps"]:
         step["estimate"] = estimate(step["spend"], models)
+        step["times"] = times.steps[step["id"]]
     if len(read.worked_out) >= 32:
         read.worked_out.clear()
     read.worked_out[key] = out
@@ -1414,12 +1427,15 @@ def project_spend(project: sdlc.Project, pid: str, since: dt.datetime, read: Usa
 def flow_figures(project: sdlc.Project, read: Usage) -> dict[str, Figures]:
     """Every flow of the project, as `project_spend` counts it, with the runs the run log holds in the window."""
     runs = runlog.runs(project.cfg.project, None, read.since)  # one query for the project, not one per flow
+    reasons = runlog.reasons(project.cfg.project, read.since)
     out: dict[str, Figures] = {}
     for pid in sorted(project.processes):
         with contextlib.suppress(FlowError):  # a flow that can't be planned has no figure: the catalogue says why
-            total = project_spend(project, pid, read.since, read, runs)["total"]
+            spent = project_spend(project, pid, read.since, read, runs, reasons)
+            total = spent["total"]
             out[pid] = Figures(sum(r.process == pid for r in runs), int(total["tokens"]),
-                               float(total["cost"]["plan"]), float(total["cost"]["billed"]), counted=1)
+                               float(total["cost"]["plan"]), float(total["cost"]["billed"]), counted=1,
+                               times=spent["times"])
     return out
 
 

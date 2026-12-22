@@ -10,8 +10,9 @@ from urllib.parse import urlencode
 from engine import ops, readings
 from engine.desk.pages import (PROJECT_HOW, base_flow_url, cron_words, e, empty, facts, flow_body, flow_url, layout, lede, link,
                                live_region, mark, part, plural, project_label, project_links, read_note)
+from engine.desk import figures as fig_words
 from engine.desk.repos import RepoGitHub
-from engine.factory import flow, flowlib, sdlc, ui, ui_fmt, ui_list
+from engine.factory import flow, flowlib, flowstats, sdlc, ui, ui_fmt, ui_list
 from engine.readings import Reading
 from engine.settings import EngineSettings
 
@@ -22,6 +23,8 @@ STARTS = {"event": "On an event", "schedule": "On a schedule", "manual": "By han
 VIEWS = (ui_list.Choice("cards", "Cards"), ui_list.Choice("table", "Table"))
 FIGURE_SORTS = (("runs", "Runs"), ("tokens", "Tokens"), ("cost", "Cost"),
                 ("avg_tokens", "Tokens per run"), ("avg", "Cost per run"))
+TIME_METRICS = tuple(m for m in flowstats.METRICS if not m.step)  # the flow's timing figures: columns, sorts, card line
+FigureHref = Callable[[flowlib.Entry, str], str]  # a flow and a metric key → the page of the runs behind it
 METHOD = ("Runs, tokens and cost cover the last {days} days, read from the session transcripts and the run log.",
           "Cost is at API list rates: plan usage, not a bill, except where billed is named.",
           "A turn two flows share counts in each. A “per run” figure is the total ÷ runs.",
@@ -68,6 +71,21 @@ def sort_value(f: flow.Figures | None, sort: str) -> float | None:
             "avg": f.avg_cost}.get(sort)
 
 
+def time_value(f: flow.Figures | None, metric: flowstats.Metric) -> float | None:
+    """What a timing sort orders by, largest first; None (sorted last) for a flow with no such figure."""
+    return None if f is None or f.uncounted else metric.value(f.times)
+
+
+def time_cell(f: flow.Figures | None, metric: flowstats.Metric, href: str) -> str:
+    """A timing figure's cell: "—" (never a zero, never a link) with no figure, else the figure linked to its runs."""
+    return str(ui_fmt.DASH) if f is None or f.uncounted else fig_words.cell(metric, f.times, href)
+
+
+def time_line(f: flow.Figures | None, href: Callable[[str], str]) -> str:
+    """The card's timing line (HTML): each figure that has a value, linked; "" when none has."""
+    return "" if f is None or f.uncounted else fig_words.card_line(f.times, href)
+
+
 def composed(entry: flowlib.Entry, by_key: Mapping[tuple[str, str], str]) -> list[str]:
     """What the flow calls and what calls it, a line each; plain text, the caller escapes."""
     return [f"{word} {', '.join(names)}" for word, names in
@@ -104,7 +122,8 @@ def flows_list(view: ops.FlowsView, fig: Callable[[flowlib.Entry], flow.Figures 
                    ui_list.Grouping("from", "Who has it", from_band),
                    ui_list.ONE_LIST),
         sorts=(ui_list.Sort("name", "Name"),
-               *(ui_list.Sort(key, label, lambda x, key=key: sort_value(fig(x), key)) for key, label in FIGURE_SORTS)))
+               *(ui_list.Sort(key, label, lambda x, key=key: sort_value(fig(x), key)) for key, label in FIGURE_SORTS),
+               *(ui_list.Sort(m.key, m.label, lambda x, m=m: time_value(fig(x), m)) for m in TIME_METRICS)))
 
 
 def figures_words(f: flow.Figures | None, window: int, failed: bool = False) -> str:
@@ -163,8 +182,9 @@ def department_words(entry: flowlib.Entry, names: Mapping[str, str]) -> str:
 
 
 def figures_columns(fig: Callable[[flowlib.Entry], flow.Figures | None], window: int, total: int, billed: bool,
-                    departments: Mapping[str, str]) -> list[ui.ListCol[flowlib.Entry]]:
-    """The table's columns (billed only when any flow on the page has billed spend; `departments`: each one's name)."""
+                    departments: Mapping[str, str], href: FigureHref) -> list[ui.ListCol[flowlib.Entry]]:
+    """The table's columns (billed only when any flow on the page has billed spend; `departments`: each one's name;
+    `href`: where a timing figure's runs are listed)."""
     def number(label: str, key: str, sort: str = "", hint: str = "") -> ui.ListCol[flowlib.Entry]:
         return ui.ListCol(label, lambda x: figure(x, fig(x), key, window), num=True, sort=sort, hint=hint)
 
@@ -177,7 +197,9 @@ def figures_columns(fig: Callable[[flowlib.Entry], flow.Figures | None], window:
             number("Cost", "cost", "cost", "At API list rates"),
             number("Tokens/run", "avg_tokens", "avg_tokens"),
             number("Cost/run", "avg", "avg"),
-            *([number("Billed", "billed")] if billed else [])]
+            *([number("Billed", "billed")] if billed else []),
+            *(ui.ListCol(m.label, lambda x, m=m: time_cell(fig(x), m, href(x, m.key)), num=True, sort=m.key)
+              for m in TIME_METRICS)]
 
 
 def entry_url(entry: flowlib.Entry) -> str:
@@ -253,6 +275,11 @@ def flows_page(settings: EngineSettings, view: ops.FlowsView, github: dict[str, 
             return None
         return read.by_project.get((project, x.home, x.id)) if project else read.by_flow.get((x.home, x.id))
 
+    def href(x: flowlib.Entry, key: str) -> str:
+        """A figure's runs: this project's on its own place, else every project the row sums (the catalogue flow's)."""
+        return (fig_words.behind_url(x.id, key, project=project) if project
+                else fig_words.behind_url(x.id, key, home=x.home))
+
     state = ui_list.State.read(flows_list(view, fig, failed), args)
     cards = state.view == "cards"
     names = dict(view.departments)
@@ -290,7 +317,8 @@ def flows_page(settings: EngineSettings, view: ops.FlowsView, github: dict[str, 
                            [" · ".join([*([] if state.group == "department" else [e(department_words(x, names))]),
                                         e(from_words(x)), flow_projects(x, len(view.projects), "card")]),
                             f"Starts {e(starts_words(x))} · {steps_words(x)}", *map(e, composed(x, by_key)),
-                            e(figures_words(fig(x), window, failed))],
+                            e(figures_words(fig(x), window, failed)),
+                            *filter(None, [time_line(fig(x), lambda key: href(x, key))])],
                            (*banded(x), *(project_label(u.project) for u in x.uses)))
 
     live = ""  # the list and its figures; an empty catalogue has none
@@ -305,7 +333,7 @@ def flows_page(settings: EngineSettings, view: ops.FlowsView, github: dict[str, 
     else:
         billed = any((f := fig(x)) is not None and f.billed for x in state.shown(view.entries))
         page = state.paged(view.entries)
-        live += str(ui.list_table(state, page.bands, figures_columns(fig, window, len(view.projects), billed, names),
+        live += str(ui.list_table(state, page.bands, figures_columns(fig, window, len(view.projects), billed, names, href),
                                   "flow", page))
     if view.entries:
         body += live_region("flows-list", every, live)

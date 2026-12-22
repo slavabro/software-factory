@@ -34,7 +34,7 @@ from engine.cli import COMMANDS, cmd_table, parser
 from engine.desk import flows_pages, pages, repos
 from engine.desk.server import Desk
 from engine.factory import flow as factory_flow
-from engine.factory import flowlib, flowsteps, install, runlog, sdlc, ui_fmt
+from engine.factory import flowlib, flowstats, flowsteps, install, runlog, sdlc, ui_fmt
 from engine.readings import READERS, Reading
 from engine.settings import NAMESPACE, EngineSettings
 from engine.worker import make_worker
@@ -422,6 +422,19 @@ def cells(page: str, name: str) -> dict[str, str]:
 
 FIGURES = ("Runs", "Tokens", "Cost", "Tokens/run", "Cost/run")
 SEEN = factory_flow.Figures(runs=2, tokens=3000, plan=0.16, billed=0.04, counted=1)  # $0.20, $0.10 a run, 1,500 a run
+TIMES = ("Median time", "Finished", "Sent back")  # the timing columns (flowstats.METRICS of the whole flow)
+
+
+def timed(walls: tuple[float, ...], ended: int, answers: dict[str, int]) -> factory_flow.Figures:
+    """Figures whose timing is given: each finished run's start to finish, how many runs ended, a person's answers."""
+    approve = flowstats.StepTimes(runs=sum(answers.values()), attempts=sum(answers.values()), answers=answers)
+    times = flowstats.FlowTimes(ended, ended, len(walls), tuple(flowstats.Span(w, f"r{i}") for i, w in enumerate(walls)),
+                                {"approve": approve}, {"approve": "human"})
+    return factory_flow.Figures(runs=ended, counted=1, times=times)
+
+
+# 15000 s over 10 finished runs of 23 that ended, 13 of 35 answers sent back
+WORKED = timed((15000.0,) * 10, 23, {"approved": 20, "changes": 13, "rejected": 2})
 
 
 class FlowsFiguresPageTest(Fixture, unittest.TestCase):
@@ -519,6 +532,46 @@ class FlowsFiguresPageTest(Fixture, unittest.TestCase):
         self.assertIn('<span title="No run in the last 30 days">0</span>', items(table)["Mine"][1])
         self.assertNotIn("$0", table)
         self.assertNotIn("$0", self.page_of({}, figures_of({(WEB, "mine"): none})))
+
+    def test_list_columns_sorts_cards(self):
+        """#450 test 17: 15000 s → "4 h 10 min", 10 of 23 → "43%", 13 of 35 → "37%"; "—" (not a link) with no run;
+        largest first with no figure last; the card's line, a figure with no value left off, none for a flow with none."""
+        read = figures_of({("", "upgrade"): WORKED, (WEB, "mine"): factory_flow.Figures(counted=1)})
+        table = self.page_of({"view": "table"}, read)
+        self.assertEqual({k: cells(table, "Upgrade")[k] for k in TIMES},
+                         {"Median time": "4 h 10 min", "Finished": "43%", "Sent back": "37%"})
+        for key in ("wall", "finish", "sent-back"):  # a list row's runs: every project the row sums
+            self.assertIn(html.escape(f"/runs?home=&process=upgrade&figure={key}"), items(table)["Upgrade"][1])
+        self.assertEqual([cells(table, "Mine")[k] for k in TIMES], ["—"] * 3)
+        self.assertNotIn("/runs?", items(table)["Mine"][1])
+        head = table.split("<thead>")[1].split("</thead>")[0]
+        for label in TIMES:
+            self.assertRegex(head, rf'<a href="/flows[^"]*">{re.escape(label)}( ↓)?</a>')
+        here = Reading(ops.FlowsFigures(datetime.now(timezone.utc) - timedelta(days=30), {}, (),
+                                        {(WEB, WEB, "mine"): WORKED}), time.time())
+        mine = self.page_of({"view": "table", "project": WEB}, here)  # a project's own place: its own runs
+        self.assertIn(html.escape("/runs?" + urlencode({"project": WEB, "process": "mine", "figure": "wall"})),
+                      items(mine)["Mine"][1])
+        sorted_ = figures_of({(WEB, "caller"): timed((3600.0,), 1, {}), (WEB, "mine"): timed((15000.0,), 1, {}),
+                              (WEB, "called"): factory_flow.Figures(counted=1)})
+        for view in ("table", "cards"):
+            page = self.page_of({"group": "from", "sort": "wall", "view": view}, sorted_)
+            self.assertEqual(names_in(section(page, "from-own-local/web")), ["Mine", "Caller", "Called"])
+        cards = self.page_of({}, figures_of({("", "upgrade"): WORKED, (WEB, "mine"): timed((60.0,) * 3, 3, {}),
+                                             (WEB, "caller"): factory_flow.Figures(counted=1)}))
+        self.assertIn("4 h 10 min median time · 43% finished · 37% sent back", text(items(cards)["Upgrade"][1]))
+        self.assertIn(html.escape("/runs?home=&process=upgrade&figure=wall"), items(cards)["Upgrade"][1])
+        mine_card = text(items(cards)["Mine"][1])
+        self.assertIn("1 min median time · 100% finished", mine_card)
+        self.assertNotIn("sent back", mine_card)  # no answer: left off
+        self.assertNotIn("median time", text(items(cards)["Caller"][1]))  # none of the three: no line
+
+    def test_list_few_runs_shows_count(self):
+        """#450 test 18: a median of two runs carries "2 runs"; a sent-back share of two answers carries "2 answers"."""
+        few = timed((14000.0, 16000.0), 2, {"approved": 1, "changes": 1})
+        shown = cells(self.page_of({"view": "table"}, figures_of({("", "upgrade"): few})), "Upgrade")
+        self.assertEqual({k: shown[k] for k in TIMES},
+                         {"Median time": "4 h 10 min 2 runs", "Finished": "100% 2 runs", "Sent back": "50% 2 answers"})
 
     def test_zero_and_nothing_read_apart(self):
         """#398 test 23: 29 runs of a flow that runs no agent spend 0 tokens, and the cell says why."""

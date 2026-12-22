@@ -29,6 +29,7 @@ from dataclasses import asdict, dataclass, field, replace
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Literal, TypeAlias
+from urllib.parse import urlencode
 
 from temporalio.api.enums.v1 import VersionDrainageStatus, WorkerDeploymentVersionStatus, WorkflowExecutionStatus
 from temporalio.api.enums.v1 import TaskQueueType
@@ -66,13 +67,16 @@ from engine.factory import deploy_releases
 from engine.factory import enginedeploy, enginesource
 from engine.factory import flow as factory_flow
 from engine.factory import flowlib as factory_flowlib
+from engine.factory import flowstats as factory_flowstats
 from engine.factory import flowsteps as factory_flowsteps
+from engine.factory import goals as factory_goals
 from engine.factory import org as factory_org
 from engine.factory import runlog as factory_runlog
 from engine.factory import closed as factory_closed
 from engine.factory import sdlc as factory_sdlc
 from engine.factory import sdlcdiff as factory_sdlcdiff
 from engine.factory import targets as factory_targets
+from engine.factory import tasks_store as factory_tasks_store
 from engine.factory import sources as factory_sources
 from engine.factory import starts as factory_starts
 from engine.factory import templates as factory_templates
@@ -1044,6 +1048,114 @@ def base_flow_view(settings: EngineSettings, view: FlowsView, entry: factory_flo
     homes = {fid: entry.home if (entry.home, fid) in known else "" for fid in flow.calls}
     return replace(flow, home=entry.home, call_homes=homes,
                    used_by=tuple((u.project, u.how) for u in entry.uses if u.project in view.roots))
+
+
+# ---- the figures behind a flow's timing: the tasks that set out to move one, and the runs a figure counts -----------
+
+@dataclass(frozen=True)
+class GoalView:
+    """A task that sets out to move a figure of this flow, and the figure now."""
+    key: str
+    title: str
+    url: str
+    goal: factory_goals.Goal
+    step_name: str
+    now: float | None
+
+
+def _tracks(body: str, process: str) -> bool:
+    """A task body whose `[figure]` block names this flow, read as plain text: a block that cannot be parsed is still
+    reported on the flow it names."""
+    return re.search(rf'^\s*flow\s*=\s*["\']{re.escape(process)}["\']', body or "", re.M) is not None
+
+
+def flow_goals(settings: EngineSettings, view: FlowView,
+               now: datetime | None = None) -> tuple[tuple[GoalView, ...], tuple[str, ...]]:
+    """(the goals of this flow's tasks, a note for each task whose [figure] block cannot be used). Read from the
+    tasks projection (`TaskStore.tasks`), tasks not dropped; the figure now is `Metric.value` of the flow's times
+    (`view.spend`, read over the window counted back from `now` when the view was read)."""
+    del now  # the window is the view's: its spend was read for it
+    if view.base or not view.spend:
+        return (), ()
+    times = view.spend.get("times") or factory_flowstats.FlowTimes()
+    names = {e["id"]: e["name"] for e in view.plan}
+    rows: list[GoalView] = []
+    unusable: list[str] = []
+    store = factory_tasks_store.TaskStore()
+    for task in store.tasks(view.project_id, ("open", "approved", "in_progress", "done")):
+        try:
+            goal = factory_goals.parse(task.body)
+        except factory_goals.GoalError as err:
+            if _tracks(task.body, view.process):
+                unusable.append(f"#{task.key} {task.title}: {err}")
+            continue
+        if goal is None or goal.flow != view.process:
+            continue
+        metric = factory_flowstats.BY_KEY[goal.metric]
+        level = times.steps.get(goal.step) if goal.step else times
+        url = task.url or "/backlog?" + urlencode({"project": view.project_id, "task": task.key})
+        rows.append(GoalView(task.key, task.title, url, goal, names.get(goal.step, goal.step),
+                             metric.value(level) if level is not None else None))
+    return tuple(rows), tuple(unusable)
+
+
+def _measured(settings: EngineSettings, project_id: str, process: str, since: datetime
+              ) -> tuple[list[Any], Any, dict[str, str]]:
+    """One project's runs of a flow over the window, their figures, and the flow's step names (as merged)."""
+    root, cfg = _sdlc_repo(settings, project_id)
+    try:
+        with factory_flow.at_ref(root, f"origin/{cfg.default_branch}") as project:
+            if process not in project.processes:
+                raise OpError(f"{project_id} has no process {process}")
+            entries = factory_flow.plan(project, process)
+    except factory_flow.FlowError as e:
+        raise OpError(str(e)) from e
+    runs = factory_runlog.runs(project_id, process, since)
+    reasons = factory_runlog.reasons(project_id, since)
+    times = factory_flowstats.measure(runs, {e["id"]: e["kind"] for e in entries}, reasons)
+    return runs, times, {e["id"]: e["name"] for e in entries}
+
+
+def runs_behind(settings: EngineSettings, process: str, figure: str, step: str = "", project: str = "",
+                home: str | None = None, now: datetime | None = None
+                ) -> tuple[factory_flowstats.Metric, list[factory_runlog.Run], Any, str]:
+    """(the figure, the runs behind it newest first, its times, the step's name). `project`: that project's runs of the
+    flow (a flow page's figure). `home`: every project the catalogue flow (home, process) is used by
+    (`FlowsView.entries[].uses`; "" is the library's), each measured and summed with `FlowTimes.__add__` as
+    `flows_figures` sums the list row, so the runs listed are exactly the ones the row's figure counts; each run keeps
+    its own project for its link. OpError for an unknown figure, neither or both of `project` and `home`, or a step
+    figure with no step (and the reverse). `now`: the clock the window is counted back from (`FLOW_WINDOW_DAYS`),
+    fixed by tests as in `flows_figures`."""
+    metric = factory_flowstats.BY_KEY.get(figure)
+    if metric is None:
+        raise OpError(f"no figure {figure!r}: one of {', '.join(factory_flowstats.BY_KEY)}")
+    if bool(project) == (home is not None):
+        raise OpError("a figure's runs are of one project or of a catalogue flow's: give one of project or home")
+    if metric.step and not step:
+        raise OpError(f"{metric.label} is a figure of a step: name the step")
+    if step and not metric.step:
+        raise OpError(f"{metric.label} is a figure of the whole flow: name no step")
+    since = (now or datetime.now(timezone.utc)) - timedelta(days=FLOW_WINDOW_DAYS)
+    if project:
+        projects = [project]
+    else:
+        view = flows_view(settings)
+        entry = next((x for x in view.entries if x.home == home and x.id == process), None)
+        if entry is None:
+            raise OpError(f"no flow {process} in the catalogue")
+        projects = [u.project for u in entry.uses if u.project in view.roots]
+    runs: list[Any] = []
+    times = factory_flowstats.FlowTimes()
+    names: dict[str, str] = {}
+    for p in projects:
+        got, measured, named = _measured(settings, p, process, since)
+        runs += got
+        times += measured
+        names = {**named, **names}
+    if step and step not in times.kinds:
+        raise OpError(f"{process} has no step {step}")
+    level = times.steps.get(step, factory_flowstats.StepTimes()) if step else times
+    return metric, factory_flowstats.runs_behind(metric, runs, step, level), level, names.get(step, step)
 
 
 # What a person controls on a step and on a flow, and how each is asked: only settings an executor applies today

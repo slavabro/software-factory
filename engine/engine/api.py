@@ -45,10 +45,13 @@ NOTE_CHARS = 300  # a schedule's pause note: enough to say why
 # ---- the one encoder -----------------------------------------------------------------------------------------------
 
 def encode(value: Any) -> Any:
-    """Any value the service returns, as JSON-ready data: dataclasses and the engine's models by their fields, paths
-    and times as text, a Reading as its value with where it came from and how old it is."""
+    """Any value the service returns, as JSON-ready data: a value that says what it carries (`as_dict`: the flow
+    figures, never their samples) by that, dataclasses and the engine's models by their fields, paths and times as
+    text, a Reading as its value with where it came from and how old it is."""
     if isinstance(value, Reading):
         return {"value": encode(value.value), "reading": reading_meta(value)}
+    if callable(getattr(value, "as_dict", None)) and not isinstance(value, type):
+        return encode(value.as_dict())
     if dataclasses.is_dataclass(value) and not isinstance(value, type):
         return {f.name: encode(getattr(value, f.name)) for f in dataclasses.fields(value)}
     if isinstance(value, BaseModel):  # the engine's own models (a rollout run): by their fields, never their repr
@@ -790,13 +793,14 @@ READS: dict[str, Read] = {r.name: r for r in (
          lambda ctx, p: ctx.on_engine(lambda c: ops.feed_views(c, ctx.settings))),
     Read("projects", "/projects", "every project, its flows and schedules", _projects),
     Read("flows", "/flows", "every flow, by department, with the projects that have it; each entry's figures (runs, "
-         "tokens, plan and billed cost over 30 days; null until read), and figures_as_of, figures_since, "
-         "figures_error and figures_unread", _flows),
+         "tokens, plan and billed cost over 30 days, and times: each timing figure's value and backing; null until "
+         "read), and figures_as_of, figures_since, figures_error and figures_unread", _flows),
     Read("flow-base", "/flows/{id}", "one flow as every project starts from it (a project's own: home=): its steps "
          "and the projects that have it", _base_flow),
     Read("report", "/projects/{project}/reports/{subject}", "the engine's facts about one piece of work: its state, stage, step times against their usual and proof counts",
          lambda ctx, p: _work_report(ctx, p)),
-    Read("flow", "/projects/{project}/flows/{process}", "one flow: its steps, spend and runs", _flow),
+    Read("flow", "/projects/{project}/flows/{process}", "one flow: its steps, spend and runs; spend.times and each step's times "
+         "hold each timing figure's value and backing, and a step's latest reasons", _flow),
     Read("ci", "/projects/{project}/ci", "a project's CI: where it runs, targets, runs, what is stuck",
          lambda ctx, p: ops.ci_snapshot(ctx.settings, _project(ctx, p))),
     Read("pipeline", "/projects/{project}/ci/pipelines/{id}", "one CI run, as its stages", _pipeline),

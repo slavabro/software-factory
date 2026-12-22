@@ -360,6 +360,24 @@ class DesignSystemTest(unittest.TestCase):
         self.assertIn('<span class="swatch dashed"', ui.legend(("dashed", "didn’t start")))
         self.assertEqual(ui.bars([], "x"), "")
 
+    def test_goal_component_sampled(self):
+        """#450 test 24: `ui.goal` says where a figure stands in words, its bar only shows it (one tone, no colour
+        pair); `/design` draws it through the function the flow page calls; no page writes its markup itself."""
+        out = ui.goal('<a href="/x">Faster</a>', "Moved 50% of the way", "1 h 30 min", "1 h 07 min", "45 min", 0.5)
+        self.assertIn('<p class="goal-words">Moved 50% of the way</p>', out)
+        self.assertIn('<rect width="50.0" height="8"/>', out)
+        self.assertIn("<dt>Baseline</dt><dd>1 h 30 min</dd><dt>Now</dt><dd>1 h 07 min</dd><dt>Target</dt>", out)
+        self.assertIn('<rect width="0.0"', ui.goal("t", "No figure yet", "—", "—", "1", None))
+        self.assertIn('<rect width="100.0"', ui.goal("t", "Target reached", "2", "0", "1", 3.0))  # never past the end
+        self.assertIn(ui.GOAL_CSS, ui.CSS)
+        self.assertNotRegex(ui.GOAL_CSS, r"fill:var\(--(?:ok|done|danger|warn)\)")  # no tone carries the meaning
+        figures = ROOT / "engine" / "engine" / "desk" / "figures.py"
+        self.assertIn("ui.goal(", figures.read_text())
+        self.assertRegex((ROOT / "engine" / "engine" / "desk" / "design_page.py").read_text(),
+                         r"figures\.flow_section\(FULL, KINDS, NAMES, tracked")
+        for path in [*PAGES, figures]:
+            self.assertNotIn('class="goal', path.read_text(), path.name)
+
     def test_parts_of_a_whole_are_sorted_bars_never_a_pie(self):
         out = ui.shares([("check", 1.0, "10%"), ("review", 9.0, "90%")], "time per step")
         self.assertLess(out.index("review"), out.index("check"))  # largest first
