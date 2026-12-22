@@ -106,7 +106,7 @@
       "side": true,
       "model": "sonnet",
       "budget_minutes": 60,
-      "instructions": "The merge gate found the branch in conflict with main. This step does one thing: resolve the open merge. Resolve the conflicts `git status` shows, keeping both sides' intent, and change nothing else: fix no other finding, tick nothing, and run no full test suite, neither `factory verify` nor a suite's own command: at most the tests of the files you resolved (the next step, recheck, runs the project's gate on the merged tree). This overrides the skill's section on a step that runs again. If no merge is open (a session run), merge origin/main first. Do not commit: the factory commits."
+      "instructions": "The merge gate found the branch in conflict with main. This step does one thing: resolve the open merge. Resolve the conflicts `git status` shows, keeping both sides' intent, and change nothing else: fix no other finding, tick nothing, and run no full test suite, by the factory's command or the suite's own: at most the tests of the files you resolved (the next step, recheck, runs the project's gate on the merged tree). This overrides the skill's section on a step that runs again. If no merge is open (a session run), merge origin/main first. Do not commit: the factory commits."
     },
     {
       "id": "recheck",

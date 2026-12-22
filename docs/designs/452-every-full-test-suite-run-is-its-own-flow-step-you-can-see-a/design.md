@@ -994,16 +994,6 @@ Existing tests this change breaks, which the build updates and runs by name:
 Reuse the fixtures of `tests/test_flow.py` and `tests/test_callflow.py`, `tests/isolation.py`, and the fake-`gh`
 stand-ins of `tests/test_sfactory.py`.
 
-## Looks
-
-```toml
-[[look]]
-id = "delivery-flow"
-page = "/projects/slavabro%2Fsoftware-factory/flows/feature-delivery"
-```
-
-This project sets no `[look] serve`, so the look step records "not taken" and the page stays unverified by a picture.
-
 ## Implementation Checklist
 
 1. [x] Extend calls in `plugins/factory/sfactory/callflow.py`.
@@ -1069,7 +1059,7 @@ This project sets no `[look] serve`, so the look step records "not taken" and th
 - [x] A condition that names a step the flow does not have is refused, never read as "nothing changed" (test 5).
 - [x] An upgrade flow that never opens a PR does not start (test 10).
 - [x] No new `.factory.toml` setting exists, and CI configuration is unchanged.
-- [ ] The feature delivery flow page shows the Full test suite steps and the condition step with its `changed` route (test 11; look:delivery-flow when a look is taken).
+- [ ] The feature delivery flow page shows the Full test suite steps and the condition step with its `changed` route (test 11).
 
 ## Open Questions
 
@@ -1094,3 +1084,5 @@ This project sets no `[look] serve`, so the look step records "not taken" and th
 - [ ] This repo's own `.factory/processes/upgrade.json` still has the one `upgrade` step, so it gets the `needs_after` warning and will not start (schedule included), and its description still says "grouped PRs". A step cannot write `.factory/`. Recommended: in a PR of its own, right after this merges, copy the steps and description of `plugins/factory/sdlc/processes/upgrade.json` into it.
 - [ ] (Build) The code above names a macOS tool in `suite.py`, which `factory os check` refuses outside `hostos.py`. Built as a table per OS in `hostos.py` (`AWAKE_WRAPPERS`) that `suite.py` reads; Linux's own such program is in it too, because every table there covers every OS. Recommended: keep it.
 - [ ] (Build) `factory os check` reads tracked files only, so it passes a new file until it is committed; that is how the first build missed the line above. Recommended: a task of its own to also read new files git does not ignore.
+- [ ] (Build, third attempt) Since this design was written, main gave this repo a `[look] serve` (`engine/desk/preview.py`). It serves only `/design` with sample data and no engine, so it can never answer the page in `## Looks` (`/projects/…/flows/feature-delivery`, a real project's flow). The look step now fails with 404 instead of recording "not taken", which is what the "Looks" section expected. The build cannot fix that: `preview.py` is outside this design's files (the criterion keeps `engine/engine` to `desk/pages.py`), and the build edits nothing in the design but ticks. Recommended: delete the `## Looks` block and the look citation from the last criterion, which test 11 already proves (`engine/tests/test_flow_desk.py`). A preview that serves a sample flow page is a task of its own. It would serve every design that looks at a flow page, not only this one. While this attempt ran, the working tree was changed by something other than the build: the block and the citation were deleted, as recommended. The build kept that edit; whoever owns the design confirms it.
+- [ ] (Build, third attempt) Main's change to the conflict step's text ("neither `factory verify` nor a suite's own command") broke this design's test 3, which refuses any instruction that names a full-suite command, even to forbid it. Changed to "run no full test suite, by the factory's command or the suite's own" in `feature-delivery.json` and `quick-change.json`: main's meaning, with no command named. Recommended: keep it.
