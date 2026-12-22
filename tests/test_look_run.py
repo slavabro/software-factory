@@ -203,7 +203,7 @@ class CliTest(Base):
         self.assertIn("- look:c (/c): not taken; no criterion cites it", (self.out / "looks.md").read_text())
 
     def test_plan_says_what_will_be_looked_at_and_takes_nothing(self):
-        with mock.patch.object(run.chrome, "open", self.unopened), mock.patch.object(run, "serving", self.unopened):
+        with mock.patch.object(run.chrome, "open", self.unopened):
             code, said, _ = self.main(["--plan", self.design(self.BLOCK)], browser=None)
             self.assertEqual(code, 0)
             self.assertIn("Looks declared: 1; taken after the build", said)
@@ -216,6 +216,33 @@ class CliTest(Base):
             self.assertEqual(code, 0)
             self.assertIn("No looks declared", said)
             self.assertIn("No looks declared", (self.out / "looks.md").read_text())
+
+    def test_plan_fails_naming_look_page_and_status_when_the_server_does_not_serve_the_page(self):
+        block = self.BLOCK.replace('page = "/"', 'page = "/no-such-page"')
+        code, _, err = self.main(["--plan", self.design(block)])
+        self.assertEqual(code, 1)
+        self.assertIn("look:home page /no-such-page answered 404", err)
+        self.assertIn("docs/factory-toml.md#look", err)
+        self.assertFalse((self.out / "looks.md").exists())
+
+    def test_plan_fails_when_the_page_times_out(self):
+        def slow(url: str, timeout: float) -> int:
+            if url.endswith("/slow"):
+                raise TimeoutError("timed out")
+            return 200
+        cfg = cfg_for(self.root, f"serve = '{SERVE}'")
+        looks, _ = spec.read(self.BLOCK.replace('page = "/"', 'page = "/slow"'), cfg.look)
+        found = run.unservable(cfg, looks, self.out / "serve.log", fetch=slow)
+        self.assertEqual(len(found), 1)
+        self.assertIn("look:home page /slow did not answer in 10 s", found[0])
+
+    def test_plan_and_take_share_the_request_function(self):
+        calls = []
+        with mock.patch.object(run, "request", lambda url, timeout=2: calls.append(url) or 200):
+            cfg = cfg_for(self.root, f"serve = '{SERVE}'")
+            looks, _ = spec.read(self.BLOCK, cfg.look)
+            self.assertEqual(run.unservable(cfg, looks, self.out / "serve.log", fetch=run.request), [])
+        self.assertEqual(len(calls), 2)  # the ready path, then the page
 
     def test_no_browser_is_not_looked_naming_machine_setup(self):
         code, _, err = self.main([self.design(self.BLOCK)], browser=None)

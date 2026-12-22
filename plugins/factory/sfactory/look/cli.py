@@ -1,5 +1,6 @@
 """`factory look DESIGN`: take the looks the design declares (the flow step `factory:look`); `--check` only says the
-declaration is well formed; `--plan` writes what will be looked at, or cannot be (`factory:look-plan`); `--browser`
+declaration is well formed; `--plan` serves the app, requests each page and fails (1) when one does not answer with a success
+status, else writes what will be looked at, or cannot be (`factory:look-plan`); `--browser`
 prints the browser this machine would use (the machine's `chrome` tool checks with it). Exit 0: every look ok, none
 declared, or none can be taken because `[look] serve` is empty (looks.md lists what is unverified); 1: a look failed or
 the design's block is wrong; 75: not looked (no browser, the app never ready, the browser failed)."""
@@ -30,7 +31,7 @@ def main(argv: list[str], cfg: config_mod.Config,
     ap.add_argument("--check", action="store_true", help="say whether the `## Looks` block and the `look:ID` citations are "
                                                          "well formed; nothing about this project or machine")
     ap.add_argument("--plan", action="store_true", help="write looks.md saying what will be looked at, or cannot be; "
-                                                        "takes nothing")
+                                                        "serves the app and requests each page, takes no image")
     ap.add_argument("--ready", action="store_true", help="check a project with a UI says how to serve it ([look] serve); "
                                                          "needs no design; exit 1 when it does not")
     ap.add_argument("--browser", action="store_true", help="print the browser this machine would drive; exit 1 when none")
@@ -67,6 +68,17 @@ def main(argv: list[str], cfg: config_mod.Config,
     if looks and not cfg.look.serve:
         said = run.write_not_taken(spec.cited_by(text, looks), out, run.commit(cfg))
     elif looks and a.plan:
+        try:
+            unserved = run.unservable(cfg, looks, out / "serve.log")
+        except (run.NotLooked, OSError) as e:
+            print(f"factory look: {e}", file=sys.stderr)
+            _result(f"Not looked: {e}")
+            return NOT_LOOKED
+        for problem in unserved:
+            print(f"factory look: {problem}", file=sys.stderr)
+        if unserved:
+            _result(f"{len(unserved)} of {len(looks)} looks name a page the look server does not serve")
+            return 1
         said = run.write_planned(looks, out)
     else:
         try:
