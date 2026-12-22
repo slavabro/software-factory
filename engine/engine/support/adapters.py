@@ -197,14 +197,15 @@ class EngineOperator:
         return self._runs(f"run {run_id} brings {branch} up to date", run_id)
 
 
-def refused_branch(settings: EngineSettings, root: Path, branch: str) -> str:
-    """Why support may not push to the branch, or "": only the factory's own, that is there, and no open run owns."""
+def refused_branch(settings: EngineSettings, root: Path, branch: str, owned: bool = False) -> str:
+    """Why support may not push to the branch, or "": only the factory's own, that is there, and no open run owns
+    (`owned`: one may, as when support's own push is there already and it resumed that run)."""
     if not branch.startswith(factory_events.FACTORY_HEADS):  # the factory's own runs' branches: all support may touch
         return f"{branch or 'no branch'} is not one of the factory's branches"
     there = heads(root)
     if there is None or branch not in there:
         return "origin could not be asked for its branches" if there is None else f"{branch} is gone"
-    if run := owner(settings, branch):
+    if not owned and (run := owner(settings, branch)):
         return f"run {run.id} is open on {branch}"
     return ""
 
@@ -228,7 +229,7 @@ class TrackerTickets:
 class DesktopNotifier:
     def send(self, title: str, message: str) -> bool:
         try:
-            said = message.strip().rstrip(".")
-            return bool(hostos.notify(title, f"{said}. Open the Inbox."))
+            said = message.strip().rstrip(".")  # a reason, as a sentence of its own
+            return bool(hostos.notify(title, f"{said[:1].upper()}{said[1:]}. Open the Inbox." if said else "Open the Inbox."))
         except Exception:  # noqa: BLE001 — telling a person is best effort: the question waits on the Inbox either way
             return False

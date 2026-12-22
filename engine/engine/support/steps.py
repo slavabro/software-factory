@@ -117,8 +117,9 @@ def file(job: Job) -> Said:
 def _options(asked: Question, quiet_hours: int) -> list[dict[str, object]]:
     names = {"approved": f"Approve: {asked.offer.says if asked.offer else 'try again'}",
              "changes": "Ask for changes: try again with your note", "rejected": "Reject: leave it"}
-    does = {"approved": (f"Support will {asked.offer.says}. If that does not hold, it tries again, looks for the cause "
-                         "or asks you, by the project's rules." if asked.offer
+    does = {"approved": (f"Support will {asked.offer.says}. If that does not hold, it may do it again while the "
+                         "project's tries are left (asking you first if this operation is set to ask), then looks for "
+                         "the cause, then asks you." if asked.offer
                          else "A new round: an operation if one fits, then a new diagnosis, which may file a new ticket."),
             "changes": "The same, and the diagnosis reads your words.",
             "rejected": f"The case closes, and the same cause stays quiet for {quiet_hours} hours."}
@@ -180,14 +181,21 @@ def close(job: Job) -> Said:
     return f"Case {case.id} closed: {reason}", ""
 
 
-def _branch(job: Job) -> tuple[str, Path]:
-    """The factory branch the run works for, and the run's own worktree."""
+def _branch(job: Job, owned: bool = False) -> tuple[str, Path]:
+    """The factory branch the run works for, and the run's own worktree. `owned`: an open run on it is no refusal."""
     branch = job.given("branch")
     if branch == job.cfg.default_branch:
         raise StepError(f"{branch} is the default branch")
-    if said := refused_branch(job.settings, job.root, branch):
+    if said := refused_branch(job.settings, job.root, branch, owned=owned):
         raise StepError(said)
     return branch, Path(job.run.root)
+
+
+def _pushed(tree: Path, branch: str) -> bool:
+    """Whether origin's branch is the worktree's HEAD already: this step's own push, when it is tried again."""
+    there = git(tree, "ls-remote", "origin", f"refs/heads/{branch}").stdout.split()
+    head = git(tree, "rev-parse", "HEAD").stdout.strip()
+    return bool(there and head) and there[0] == head
 
 
 def merge(job: Job) -> Said:
@@ -205,9 +213,12 @@ def merge(job: Job) -> Said:
 
 
 def push(job: Job) -> Said:
-    branch, tree = _branch(job)
-    done = git(tree, "push", "origin", f"HEAD:refs/heads/{branch}")
-    if done.returncode:
+    """Safe twice: when origin has the worktree's HEAD already, the push was done (a try that died before its result
+    was recorded, after it resumed the run that now owns the branch), so it is not refused for that run."""
+    tree = Path(job.run.root)
+    pushed = _pushed(tree, job.given("branch"))
+    branch, tree = _branch(job, owned=pushed)
+    if not pushed and (done := git(tree, "push", "origin", f"HEAD:refs/heads/{branch}")).returncode:
         raise StepError(f"origin refused the push to {branch}: {(done.stderr or done.stdout).strip()[-300:]}")
     said, run = f"{branch} is up to date on origin", run_of(job.settings, branch)
     if run is None or run.result not in ("failed", "interrupted"):

@@ -7,6 +7,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import dataclasses
+import hashlib
 import datetime as dt
 import io
 import json
@@ -39,7 +40,8 @@ from engine import api, feeds, ops, schedules, steps, watch
 from engine.activities import flows as flow_acts
 from engine.activities.flows import FlowActivities
 from engine.activities.support import SupportActivities
-from engine.factory import config, flow, hostos, install, outputs, runlog, runner, stores, supportsettings, tasks_store
+from engine.factory import (config, flow, hostos, identity, install, outputs, runlog, runner, stores, supportsettings,
+                            tasks_store)
 from engine.models import (BEHIND, EmitInput, EmitResult, FeedRef, FlowRef, FlowStepInput, RunPaths, SignalInput,
                            SweepInput)
 from engine.settings import EngineSettings
@@ -553,15 +555,23 @@ class SyncABranch(Department):
 class Guards(Department):
     """No signal is lost, none is written twice, and support never starts itself."""
 
-    async def count(self, n: int) -> None:
-        """`n` signals were started (the server lists a new workflow a moment after it has it)."""
-        found = -1
-        for _ in range(100):
-            found = len([w async for w in self.client.list_workflows("WorkflowType = 'SupportSignal'")])
-            if found == n:
-                return
-            await asyncio.sleep(0.1)
-        self.fail(f"{found} signals, not {n}")
+    async def asyncSetUp(self) -> None:
+        await super().asyncSetUp()
+        self.signals: list[str] = []  # the SupportSignal workflows started, by id, as the client started them
+        real = self.client.start_workflow
+
+        async def start(*args: Any, **kwargs: Any) -> Any:
+            handle = await real(*args, **kwargs)
+            if str(kwargs.get("id", "")).startswith("support-signal/"):
+                self.signals.append(kwargs["id"])
+            return handle
+        patch = mock.patch.object(self.client, "start_workflow", start)
+        patch.start()
+        self.addCleanup(patch.stop)
+
+    @staticmethod
+    def signal_id(id: str) -> str:
+        return f"support-signal/{identity.slug(PROJECT)}/{hashlib.sha256(id.encode()).hexdigest()[:16]}"
 
     async def test_the_same_signal_twice_is_written_once(self) -> None:
         self.switch(False)
@@ -572,7 +582,7 @@ class Guards(Department):
             await self.until(lambda: self.log.get(1), "the case")
             await self.send("support.reported", id="two", key="bill", title="The bill bounced")
             await self.until(lambda: self.case().count == 2, "the second signal")
-            await self.count(2)
+        self.assertEqual(self.signals, [self.signal_id("one"), self.signal_id("two")])
 
     async def test_with_the_spend_switch_off_a_case_waits_until_it_is_on(self) -> None:
         self.switch(False)
@@ -592,7 +602,7 @@ class Guards(Department):
             await self.run_flow("broken")
             await self.send("support.reported", key="bill", title="The bill bounced")
             self.assertEqual((await self.sweep(), self.log.cases(PROJECT, closed=True)), ([], []))
-            await self.count(0)
+        self.assertEqual(self.signals, [])
 
     async def test_supports_own_flows_raise_nothing_and_another_flow_does(self) -> None:
         self.merge({".factory.toml": (self.repo / ".factory.toml").read_text() + '\n[support.flows]\nfeed = "mine"\n'})
@@ -600,10 +610,10 @@ class Guards(Department):
         async with self.worker:
             await self.current()
             for flow_id in (*sorted(catalog.OWN_FLOWS), "mine", "broken"):
-                await self.send("run.failed", flow=flow_id, run="r", cause="work")
+                await self.send("run.failed", id=flow_id, flow=flow_id, run="r", cause="work")
             await self.until(lambda: self.log.get(1), "the one case")
             self.assertEqual([c.data["flow"] for c in self.log.cases(PROJECT)], ["broken"])
-            await self.count(1)
+        self.assertEqual(self.signals, [self.signal_id("broken")])
 
     async def test_a_locked_log_still_takes_the_signal(self) -> None:
         real, tries = service.case_log, []
@@ -673,7 +683,8 @@ class Guards(Department):
         kept = runlog.get(run.id)
         assert kept is not None
         self.assertEqual(kept.result, "failed")
-        await self.count(1)
+        # its signal is started; what it does on a build that cannot read the repo: the test below and Signal's
+        self.assertEqual(self.signals, [self.signal_id(f"run:{run.id}:{kept.ended}")])
 
     def signal(self, id: str = "s1") -> SignalInput:
         return SignalInput(repo=str(self.repo), project=PROJECT, event="run.failed", id=id,
@@ -1205,11 +1216,13 @@ class Signal(unittest.IsolatedAsyncioTestCase):
                          until: str = "") -> tuple[Any, list[str]]:
         """`said`: what each take answers in turn (the last repeats)."""
         called: list[str] = []
+        self.untils: list[str] = []  # the deadline each take was given
         sweeping, released = asyncio.Event(), asyncio.Event()
 
         @activity.defn(name="support_take")
         async def support_take(inp: SignalInput) -> str:
             called.append("take")
+            self.untils.append(inp.until)
             if take:
                 raise take
             return said[min(called.count("take"), len(said)) - 1]
@@ -1252,6 +1265,9 @@ class Signal(unittest.IsolatedAsyncioTestCase):
     async def test_a_repo_ahead_of_the_build_is_waited_for_and_the_signal_written_on_the_next(self) -> None:
         got, called = await self.run_signal(said=(BEHIND, BEHIND, "opened"))
         self.assertEqual((got, called), ("opened", ["take", "take", "take", "sweep"]))
+        first, *later = self.untils  # the deadline set on the first turn goes on with each run after it
+        self.assertEqual((first, later, dt.datetime.fromisoformat(later[0]) > dt.datetime(2026, 1, 1, tzinfo=dt.UTC)),
+                         ("", [later[0]] * 2, True))
 
     async def test_a_repo_still_ahead_at_the_deadline_fails_and_says_so(self) -> None:
         got, called = await self.run_signal(said=(BEHIND,), until="2026-01-01T00:00:00+00:00")

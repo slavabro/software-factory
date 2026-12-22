@@ -776,7 +776,9 @@ A project that sets `[support] enabled` ([factory-toml.md](factory-toml.md#suppo
 cause of trouble: a run that failed or is stuck, a paused schedule, a red CI, a pull request that conflicts or is behind,
 production that went down, or a signal of the project's own. The rules are a runtime module
 (`runtime/factory_runtime/support`, [designs/modules.md](designs/modules.md)); the engine composes it
-(`engine/engine/support`: `catalog.py` says which events raise and clear each kind, and what may be done).
+(`engine/engine/support`). Which kinds and operations the factory has, the events that raise and clear each kind and
+when each operation fits, is data, `plugins/factory/sfactory/support.toml`: the engine's `catalog.py` is built from it,
+and `factory sdlc check` and a settings change check a project's `[support]` against it.
 
 - **In:** every event passes `emit`; one that raises or clears a case starts a `SupportSignal` workflow, which writes it
   into the case log once per event. A failure on a branch an open run owns is recorded and left to that run.
@@ -787,7 +789,7 @@ production that went down, or a signal of the project's own. The rules are a run
 |------|------|------|
 | `support` | no model, no checkout | does the known operation, or asks you |
 | `support-diagnose` | two read-only agents | triages, then does the operation chosen, or finds the cause and files a task that waits for you |
-| `support-sync` | a checkout, an agent on a conflict | merges the default branch into a `factory/…` branch, runs the gate, pushes |
+| `support-sync` | a checkout, an agent on a conflict | merges the default branch into a `factory/…` branch, runs the gate, pushes (tried again once origin has it, it stands) |
 | `support-close` | no model | closes one case with your reason (the action `support.close`) |
 
 - **How far it goes** (D-61): at most `attempts` operations, one diagnosis, then you. A clear signal closes a case; an

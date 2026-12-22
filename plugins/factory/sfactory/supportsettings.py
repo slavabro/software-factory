@@ -3,17 +3,20 @@ engine; this is stdlib only, so the config check and the settings page read it w
 
 from __future__ import annotations
 
+import tomllib
 from collections.abc import Mapping
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Any
 
 NUMBERS = ("max_handling", "attempts", "verify_minutes", "reopen_hours", "stuck_minutes", "log_lines")
 MODES = ("auto", "ask", "off")
 LIGHT_FLOW, AGENT_FLOW = "support", "support-diagnose"  # an operation or a question; a triage and a diagnosis
-# The factory's own signal kinds and operations, by name: what the engine's catalog defines (a test keeps the two in step),
-# here so the config check and a settings change refuse a name nothing has before it is merged.
-OWN_KINDS = ("run", "ci", "pr", "production", "rollout", "reported")
-OWN_OPERATIONS = ("resume-run", "resume-schedule", "release-hold", "rerun-ci", "sync-branch")
+# The factory's own signal kinds and operations (support.toml, the one list): the engine's catalog is built from it, and
+# the config check and a settings change refuse a name nothing has before it is merged.
+OWN: Mapping[str, Any] = tomllib.loads(Path(__file__).with_name("support.toml").read_text())
+OWN_KINDS: tuple[str, ...] = tuple(k["name"] for k in OWN["kind"])
+OWN_OPERATIONS: tuple[str, ...] = tuple(o["id"] for o in OWN["operation"])
 
 
 class SupportSettingsError(ValueError):

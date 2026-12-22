@@ -1,5 +1,7 @@
-"""The factory's signal kinds and operations, and a project's own beside them. A new one is one entry here or in the
-project's `[support]`."""
+"""The factory's signal kinds and operations, and a project's own beside them. Which there are is data, the one list the
+stdlib side checks a project's `[support]` against (plugins/factory/sfactory/support.toml, `supportsettings.OWN`); here
+is how each kind is read (`READS`). A new one is an entry there (and its reading here, for a kind; its doing in
+`adapters.EngineOperator`, for an operation), or one in the project's `[support]`."""
 
 from __future__ import annotations
 
@@ -7,7 +9,7 @@ from collections.abc import Mapping
 from typing import Any
 
 from factory_runtime.support.bindings.command.operator import HOLE, holes
-from factory_runtime.support.core.operations import ALWAYS, TRIAGE, WORLD, Operation
+from factory_runtime.support.core.operations import ALWAYS, TRIAGE, Operation
 from factory_runtime.support.core.policy import Policy
 from factory_runtime.support.core.signals import Kind, events
 
@@ -37,31 +39,29 @@ def _pr_says(event: str, d: Mapping[str, str]) -> str:
     return f"Pull request #{d.get('pr')} {what}"
 
 
-KINDS: tuple[Kind, ...] = (
-    Kind("run", ("run.failed", "run.stuck", "schedule.paused"), ("run.succeeded",),
-         lambda d: f"{d['flow']}:{d.get('subject', '')}" if d.get("flow") else "", _run_says,
-         lambda event, d: d.get("cause", "") in WORLD_RUN or d.get("held") == "spend", recurs="the next run"),
-    Kind("ci", ("ci.failed", "ci.branch_failed"), ("ci.passed", "ci.branch_passed"),
-         lambda d: f"{d['workflow']}:{d.get('branch', '')}" if d.get("workflow") else "",
-         lambda event, d: f"CI workflow {d.get('workflow')} failed on {d.get('branch')}",
-         lambda event, d: d.get("cause", "") == "world", recurs="the next CI run"),
-    Kind("pr", ("pr.conflicted", "pr.behind"), ("pr.clean", "pr.merged"), lambda d: d.get("pr", ""), _pr_says),
-    Kind("production", ("production.down", "production.degraded"), ("production.recovered",),
-         lambda d: _need(d, "environment", "instance"),
-         lambda event, d: f"{d.get('instance')} in {d.get('environment')} is {d.get('health')}"),
-    Kind("rollout", ("rollout.failed",), ("rollout.succeeded",), lambda d: _need(d, "environment", "instance"),
-         lambda event, d: f"A rollout failed on {d.get('instance')} in {d.get('environment')}"),
-    Kind("reported", ("support.reported",), ("support.cleared",), lambda d: d.get("key", ""),
-         lambda event, d: d.get("title", d.get("key", ""))),
-)
+# how each of the factory's kinds is read: the cause its data names ("" none), its sentence, and whether the world failed
+READS: dict[str, dict[str, Any]] = {
+    "run": {"key": lambda d: f"{d['flow']}:{d.get('subject', '')}" if d.get("flow") else "", "says": _run_says,
+            "world": lambda event, d: d.get("cause", "") in WORLD_RUN or d.get("held") == "spend"},
+    "ci": {"key": lambda d: f"{d['workflow']}:{d.get('branch', '')}" if d.get("workflow") else "",
+           "says": lambda event, d: f"CI workflow {d.get('workflow')} failed on {d.get('branch')}",
+           "world": lambda event, d: d.get("cause", "") == "world"},
+    "pr": {"key": lambda d: d.get("pr", ""), "says": _pr_says},
+    "production": {"key": lambda d: _need(d, "environment", "instance"),
+                   "says": lambda event, d: f"{d.get('instance')} in {d.get('environment')} is {d.get('health')}"},
+    "rollout": {"key": lambda d: _need(d, "environment", "instance"),
+                "says": lambda event, d: f"A rollout failed on {d.get('instance')} in {d.get('environment')}"},
+    "reported": {"key": lambda d: d.get("key", ""), "says": lambda event, d: d.get("title", d.get("key", ""))},
+}
 
-OPERATIONS: tuple[Operation, ...] = (
-    Operation("resume-run", "resume the run", ("run",), known=WORLD, needs=("run",), events=("run.failed",)),
-    Operation("resume-schedule", "resume the paused schedules", ("run",), known=WORLD, events=("schedule.paused",)),
-    Operation("release-hold", "release the held run", ("run",), known=WORLD, needs=("run",), when={"held": "spend"}),
-    Operation("rerun-ci", "run CI again", ("ci",), known=WORLD, needs=("run",)),
-    Operation("sync-branch", "bring the branch up to date", ("pr",), known=ALWAYS, needs=("pr", "branch")),
-)
+KINDS: tuple[Kind, ...] = tuple(
+    Kind(k["name"], tuple(k["raises"]), tuple(k.get("clears", ())), recurs=k.get("recurs", ""), **READS[k["name"]])
+    for k in supportsettings.OWN["kind"])
+
+OPERATIONS: tuple[Operation, ...] = tuple(
+    Operation(o["id"], o["says"], tuple(o["kinds"]), known=o["known"], needs=tuple(o.get("needs", ())),
+              events=tuple(o.get("events", ())), when=dict(o.get("when", {})))
+    for o in supportsettings.OWN["operation"])
 
 
 def kinds(settings: supportsettings.SupportSettings) -> list[Kind]:
@@ -82,8 +82,8 @@ def operations(settings: supportsettings.SupportSettings) -> list[Operation]:
 
 
 def problems(settings: supportsettings.SupportSettings) -> list[str]:
-    """What the parse cannot see, in words: the stdlib side's answer (`supportsettings.problems`), which names the
-    factory's own kinds and operations as data kept in step with `KINDS` and `OPERATIONS`."""
+    """What the parse cannot see, in words: the stdlib side's answer (`supportsettings.problems`), from the same data
+    `KINDS` and `OPERATIONS` are built from."""
     said: list[str] = supportsettings.problems(settings)
     return said
 

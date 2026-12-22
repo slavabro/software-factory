@@ -1799,7 +1799,7 @@ support on never sends a repo's history.
     by its title from the tasks projection, linked to the task.
   - Seen: "1 time, since 13:31", with `pages.py`'s own time words for the first sighting.
   - A `ui.reveal` "Close…" with a required reason.
-- Under it a `ui.reveal` "What support does on its own": for each shown project its name, then each operation's words,
+- Under it a `ui.reveal` "What support may do": for each shown project its name, then each operation's words,
   its kinds and its mode in words: "automatic", "asks you first", "off".
 - A project with `catalog.problems`, or whose log cannot be read, is said above the table: "Support is not working for
   <project>: <problem>". The API's read carries the same under `problems`. No cases: "No open support cases." and the

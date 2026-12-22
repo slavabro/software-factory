@@ -71,6 +71,21 @@ class Settings(unittest.TestCase):
         self.assertEqual([found.flow("feed", t) for t in (False, True)], ["mend-feed", "mend-feed"])
         self.assertEqual([found.flow("ci", t) for t in (False, True)], ["support", "support-diagnose"])
 
+    def test_the_factorys_own_kinds_and_operations_are_one_list_that_holds_together(self):
+        own = supportsettings.OWN
+        self.assertEqual(supportsettings.OWN_OPERATIONS,
+                         ("resume-run", "resume-schedule", "release-hold", "rerun-ci", "sync-branch"))
+        self.assertEqual(supportsettings.OWN_KINDS, ("run", "ci", "pr", "production", "rollout", "reported"))
+        raises = {k["name"]: set(k["raises"]) for k in own["kind"]}
+        self.assertEqual(len(set(supportsettings.OWN_KINDS)), len(own["kind"]))
+        self.assertEqual(len(set(supportsettings.OWN_OPERATIONS)), len(own["operation"]))
+        for op in own["operation"]:
+            with self.subTest(op["id"]):
+                self.assertLessEqual(set(op) - {"id", "says", "kinds", "known", "needs", "events", "when"}, set())
+                self.assertIn(op["known"], ("world", "always", "triage"))
+                self.assertLessEqual(set(op["kinds"]), set(raises))
+                self.assertLessEqual(set(op.get("events", ())), set().union(*(raises[k] for k in op["kinds"])))
+
     def test_a_name_nothing_has_is_a_problem_the_config_check_reports(self):
         self.assertEqual(supportsettings.problems(self.config(FEED).support), [])
         typo = FEED.replace('rerun-ci = "off"', 'rerunci = "off"').replace('feed = "mend-feed"', 'fead = "mend-feed"')
