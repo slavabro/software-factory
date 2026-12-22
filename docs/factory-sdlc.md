@@ -44,6 +44,7 @@ factory step open-pr | publish-release | add-to-file | production-facts | settin
 factory sdlc diff BASE [HEAD] [--json] [--require settings]   # settings only, or what runs (exit 1 past --require)
 factory sdlc plan PROCESS [--json]       # the steps in the order they run, and how each runs (conversation, subagent, exec, ask)
 factory sdlc show PROCESS --spend [--since 30d] [--json]   # tokens and cost per step (plan vs billed), runs and sessions
+factory sdlc ruler [--process P] [--since 7d] [--until DATE] [--json]   # per flow: each task's time (machine, waiting for a person, in a queue), failed runs by class, rework, failed rollouts, each step's time and failures, and the settings changes that landed; the engine's /projects/{project}/ruler, from the run log
 factory sdlc set PROCESS STEP KEY=VALUE [--pr]             # one setting, through the one writer; --pr: as a PR off the default branch
 factory sdlc run start PROCESS [--task ID] [--data NAME=VALUE …] [--billing plan|billed]   # a run in this session, of the process as merged; --data: what it is given, as an action's inputs
 factory sdlc run next|status|stop RUN                     # what comes next; the run as recorded; end it
@@ -93,8 +94,11 @@ inbox (`factory engine inbox`, the Desk's Waiting for you) and ends the workflow
 answer RUN STEP OUTCOME`, or one click on the Desk) continues it. An answer may carry a note (`--note`, the Desk's “What
 to change”): the step that runs again is told those words. Every agent step that runs again also gets the re-entry
 files (`flow.REENTRY_FILES`, named in its prompt: that paragraph, its last attempt, and what changed in the work since;
-`flow.reentry_files` owns them). The design review (`factory:review-design`) uses them to re-check
-only what changed and carry the other lenses forward; the words “full review” in the note ask it for a full pass. A process with `"parallel": true` may start while another
+`flow.reentry_files` owns them). The design review (`factory:review-design`) and the review gate (`factory:review-code`)
+use them to re-check only what changed and carry the other lenses forward; the words “full review” in the note ask for
+a full pass. The gate fixes the findings at its bar, the step input `fix` (the block's default `blocking major`), in two
+rounds at most, the second reading only the fixes, and files what is left as one task its block names. Every design is
+also read against the `principles` practice, the principal's standing principles, which the design answers. A process with `"parallel": true` may start while another
 run of it is open (several drafts waiting for you); a task still takes one run at a time. `limits.budget_usd` caps what a run may spend
 (`limits.check_retries`: how often a failing `after` check is sent back to the agent, below); the
 hard budgets stop a run before it starts. The **spend switch**: while it is off, a run a person started starts and
@@ -479,6 +483,15 @@ build is meant to change the code of. The catalog's `binds` lists what a decisio
 
 The service checks an answer by the same rule `flow.answer` records it by, before it starts any flow: an answer it
 refuses leaves the run waiting.
+
+**Every agent step returns its result** (`sfactory/agentresult.py`), in the engine, for every flow and project, through
+the client's structured output (`[agent] result_args`): `done`, or `blocked` with the one question only a person can
+answer. `done` goes on to the step's `after` checks. `blocked` is a wait like a human step's, with no step of its own: the
+agent step stays open, the question is in the inbox (the one answer is `answered`, with the person's words as its note:
+`factory engine flow answer RUN STEP answered --note "…"`), and the answer goes back to the same session, resumed by its
+ID (a client that cannot resume starts fresh with the step's whole prompt and the answer). The step's note keeps what it
+asked and was told. No result, or one that is not the schema's, is the contract's failure: the same session is asked
+once more, then the step fails with the cause `contract` (`causes.CONTRACT`), which no block may report as an outcome.
 
 **A revise step `resume`s the step that wrote the work.** `"resume": "design"` on an agent step (`side: true`, with an
 `exits.ok` saying where the run goes on) makes it that step again: it takes the resumed step's `model`,

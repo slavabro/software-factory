@@ -52,6 +52,9 @@ Design the clean solution as if starting fresh, within the repo's rules:
   them; read `factory practices show NAME` for the rule you are acting on. Do not restate them in the design; cite a rule
   by its id where the design depends on it. After a first draft, `factory practices --applicable --design FILE --digest`
   names those the design touches.
+- Run `factory practices show principles`: the principal's standing principles, which every design answers in its
+  `## Principles` section (section 6) and a fresh reviewer checks. Design to them from the start: they are the reasons
+  designs are sent back.
 - Read the reviewers that will judge the design, so you design to what they check: `factory lenses --design FILE`
   lists them (after you have a first draft; before then, assume the architect lens always applies).
 
@@ -120,17 +123,21 @@ Mandatory sections, in this order:
    starts with its target file path in a comment; code is complete (no `...`, no pseudocode, no "similar to above"),
    with imports; a new file is shown in full; a change shows the whole function or class with enough around it to
    locate it.
-5. **Constraints & Verification.** The rules that prevent drift: names for new files and functions, import
+5. **Principles.** One line per rule of the `principles` practice, `- <rule id>: <answer>`: how this design meets it,
+   naming what a reviewer can check (the existing mechanism it reuses and those weighed, the setting, the systems
+   read, the root cause). A rule the task does not touch gets a few words that say why ("no page"). Never
+   "not applicable" alone.
+6. **Constraints & Verification.** The rules that prevent drift: names for new files and functions, import
    patterns, each error case and what happens, and what not to do. Name no gate run: the flow's own test step
    proves the finished work, and the build runs only the tests the design names.
-6. **Testing Approach.** A table: `#`, `Test`, `File`, `Kind or tier` (use the repo's own tiers if its rules name
+7. **Testing Approach.** A table: `#`, `Test`, `File`, `Kind or tier` (use the repo's own tiers if its rules name
    them), `Description`; and the existing fixtures to reuse.
-7. **Implementation Checklist.** Flat and numbered, no phases. Each item starts with a verb, names a file of the
+8. **Implementation Checklist.** Flat and numbered, no phases. Each item starts with a verb, names a file of the
    Files table, and the order follows dependencies (stored data and its migration, then logic, then API, then UI,
    then tests). The last item is: run the tests named in Testing Approach and fix what they report.
-8. **Acceptance Criteria.** Checkboxes; each names the artifact (file, class, endpoint, table), states the
+9. **Acceptance Criteria.** Checkboxes; each names the artifact (file, class, endpoint, table), states the
    constraint and can be verified by a test, a command or reading the code.
-9. **Open Questions.** `- [ ]` unresolved, `- [x]` resolved with the decision noted.
+10. **Open Questions.** `- [ ]` unresolved, `- [x]` resolved with the decision noted.
 
 **A design that changes what a person sees** asks to be looked at, so its visual criteria are met by a step and not by
 hand. Add a `## Looks` section after Testing Approach holding one fenced `toml` block of `[[look]]` tables (`id`, `page`

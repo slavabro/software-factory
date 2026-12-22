@@ -320,5 +320,27 @@ class FlowsReadTest(Fixture, unittest.TestCase):
             for sample in ('"walls"', '"waits"', '"took": ['):
                 self.assertNotIn(sample, text)
 
+    def test_the_ruler_read_is_the_command_lines_ruler(self):
+        """Plan item 1: the read and `factory sdlc ruler` call the one function over the flows as merged, so the Desk,
+        the API and the command line can't disagree; it needs no engine."""
+        from sfactory import config as factory_config, flow as factory_flow
+
+        write_run([{"id": "w1", "project": "local/web", "process": "upgrade", "started": 3600, "ended": 600,
+                    "result": "failed", "steps": [{"step": "upgrade", "begun": 3600, "ended": 3000, "result": "failed",
+                                                   "cause": "transient"}]}], datetime.now(timezone.utc))
+        ctx = api.Ctx(self.settings, "cli", lambda op: self.fail("a read needs no engine"), readings=Readings())
+        entry, values, _ = api.match("GET", "/projects/local/web/ruler")
+        read = api.encode(api.run(entry, ctx, {**values, "since": "1d", "process": "upgrade"}))
+        upgrade = read["flows"]["upgrade"]
+        self.assertEqual((upgrade["runs_failed"], upgrade["classes"]), (1, {"transient": 1}))
+        cfg = factory_config.load(self.web)
+        with factory_flow.at_ref(self.web, "origin/main") as project:
+            direct = factory_flow.ruler(project, self.web, factory_flow.since_window(read["since"]),
+                                        factory_flow.since_window(read["until"]), "upgrade")
+        self.assertEqual(read["flows"], api.encode(direct["flows"]))
+        self.assertEqual(cfg.project, read["project"])
+        with self.assertRaises(api.Refused):
+            api.run(entry, ctx, {**values, "since": "soon"})
+
 if __name__ == "__main__":
     unittest.main()

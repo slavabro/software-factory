@@ -110,6 +110,7 @@ for name, value in answer.get("files", {}).items():
     (out / name).write_text(value if isinstance(value, str) else json.dumps(value))
 for name, text in answer.get("repo", {}).items():
     Path(name).write_text(text)
+print('{"status": "done"}')  # the step's result, on its last line
 sys.exit(answer.get("exit", 0))
 """
 # a program that keeps what it was called with, one JSON line each, and ends with the code in <name>.exit

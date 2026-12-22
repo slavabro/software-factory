@@ -26,6 +26,7 @@ from engine import actions, backlog, discuss, feeds, ops, production, registry, 
 from engine.factory import board as factory_board
 from engine.factory import config as factory_config
 from engine.factory import deploy_policy
+from engine.factory import flow as factory_flow
 from engine.factory import gh as factory_gh
 from engine.readings import Readings
 from engine.factory import identity as factory_identity
@@ -781,6 +782,16 @@ def _flow(ctx: Ctx, p: dict[str, str]) -> Any:
     return ops.flow_view(ctx.settings, project, process)
 
 
+def _ruler(ctx: Ctx, p: dict[str, str]) -> Any:
+    project = _project(ctx, p)
+    try:
+        since = factory_flow.since_window(p.get("since") or "7d")
+        until = factory_flow.since_window(p["until"]) if p.get("until") else None
+        return ops.ruler(ctx.settings, project, since, until, p.get("process", ""))
+    except (ops.OpError, ValueError) as e:
+        raise Refused(str(e)) from None
+
+
 def _flows(ctx: Ctx, p: dict[str, str]) -> Any:
     """The catalogue, each flow with its runs and spend over the window from the kept reading (the Desk's own, never
     waited for; the CLI's waits, readings.background False): None while it has never been read, never zeros."""
@@ -843,6 +854,10 @@ READS: dict[str, Read] = {r.name: r for r in (
          lambda ctx, p: _work_report(ctx, p)),
     Read("flow", "/projects/{project}/flows/{process}", "one flow: its steps, spend and runs; spend.times and each step's times "
          "hold each timing figure's value and backing, and a step's latest reasons", _flow),
+    Read("ruler", "/projects/{project}/ruler", "the ruler over a window (since: 7d, 2w or a date, default 7d; until: "
+         "a date, default now; process: one flow): per flow, each task's time split into machine, waiting for a "
+         "person and in a queue, failed runs by class, the share of machine time on repeated steps, landings and "
+         "failed rollouts, each step's time and failures; and the settings changes that landed in the window", _ruler),
     Read("ci", "/projects/{project}/ci", "a project's CI: where it runs, targets, runs, what is stuck",
          lambda ctx, p: ops.ci_snapshot(ctx.settings, _project(ctx, p))),
     Read("pipeline", "/projects/{project}/ci/pipelines/{id}", "one CI run, as its stages", _pipeline),

@@ -65,6 +65,7 @@ out = Path(re.search(r"for the person who decides\) in (.+?); repo", prompt).gro
 title = "Filter, smaller" if "make it smaller" in prompt else "Filter the backlog"
 (out / "draft.json").write_text(json.dumps({"title": title, "body": "**Problem.** No filter.", "kind": "feature",
                                             "bucket": "M1", "priority": "P2", "size": "S"}))
+print('{"status": "done"}')  # the step's result, on its last line
 """
 
 

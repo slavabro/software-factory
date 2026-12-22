@@ -520,11 +520,11 @@ def parser() -> argparse.ArgumentParser:
     _subject_options(fr)
     fr.add_argument("--data", action="append", default=[], metavar="NAME=VALUE",
                     help="what the run is given ($FACTORY_DATA_<NAME>), e.g. tag=v1.4.0 for release notes")
-    fa = fs.add_parser("answer", help="answer a run's waiting human step")
+    fa = fs.add_parser("answer", help="answer a run's waiting human step, or the question an agent step is blocked on")
     fa.add_argument("run")
     fa.add_argument("step")
     fa.add_argument("outcome")
-    fa.add_argument("--note", default="", help="what to change, for the step that runs again")
+    fa.add_argument("--note", default="", help="what to change, for the step that runs again; the answer to an agent's question")
     fa.add_argument("--ticked", action="store_true", help="you ticked every box of the decision's form")
     fs.add_parser("discuss", help="talk a waiting decision's revision through with the agent that wrote the work, "
                   "here; what you change together is recorded as Revise").add_argument("run")

@@ -43,7 +43,7 @@ from pathlib import Path
 from typing import Any
 
 from . import stores
-from .causes import ENGINE as ENGINE, RESUMED as RESUMED, TRANSIENT as TRANSIENT  # the run log's causes, read as runlog.TRANSIENT
+from .causes import CONTRACT as CONTRACT, ENGINE as ENGINE, RESUMED as RESUMED, TRANSIENT as TRANSIENT  # the run log's causes, read as runlog.TRANSIENT
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS runs(id TEXT PRIMARY KEY, project TEXT, root TEXT, process TEXT, target TEXT,
