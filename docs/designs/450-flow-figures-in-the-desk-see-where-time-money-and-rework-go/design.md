@@ -1,6 +1,6 @@
 # #450: Flow figures in the Desk: see where time, money and rework go, and act on them
 
-**Design:** awaiting review
+**Design:** reviewed
 
 ## Description
 
@@ -15,30 +15,32 @@ task carry a baseline and a target that the page compares with the figure now.
 
 | # | File | Action | Description |
 |---|------|--------|-------------|
-| 1 | `plugins/factory/sfactory/flowstats.py` | Create | The generic model: `Span`, `Why`, `StepTimes`, `FlowTimes`, `measure`, `finding`, and `METRICS` (the one registry of every figure: label, unit, value, the runs behind it, the settings that move it). No I/O |
+| 1 | `plugins/factory/sfactory/flowstats.py` | Create | The generic model: `Span`, `Why`, `StepTimes`, `FlowTimes`, `measure`, `finding`, and `METRICS` (the one registry of every figure: label, unit, step kinds, value, backing and its noun, the runs behind it and their words, the settings that move it), `summary`. No I/O |
 | 2 | `plugins/factory/sfactory/goals.py` | Create | The `[figure]` block of a task body: `Goal`, `parse`, `progress`. No I/O |
 | 3 | `plugins/factory/sfactory/runlog.py` | Modify | `reasons(project, since)`: the recorded words of every step attempt, one query |
 | 4 | `plugins/factory/sfactory/flow.py` | Modify | `Figures.times`; `flow_figures` and `project_spend` measure the runs they already read; `spend` output gains `times` per step and for the flow |
 | 5 | `plugins/factory/sfactory/ui/html.py` | Modify | `goal` component (baseline, now, target as words and one bar) and its CSS |
-| 6 | `engine/engine/desk/figures.py` | Create | The Desk's words for figures: the finding sentence, a figure cell, a step's "Time and rework" section, the goals list, the "runs behind" page body |
+| 6 | `engine/engine/desk/figures.py` | Create | The Desk's words for figures: the finding sentence, a figure cell, a step's "Time and rework" section, the goals list, the "runs behind" page body. Imports no Desk page module (`pages.py` imports it, never the reverse) |
 | 7 | `engine/engine/desk/flows_pages.py` | Modify | Three sorts, three columns and the card line for time, finish share and send-back share |
-| 8 | `engine/engine/desk/pages.py` | Modify | Flow page: finding sentence and goals above the steps; step panel: the section; run page: a step anchor and the reason; `runs_page` takes the filter |
-| 9 | `engine/engine/desk/server.py` | Modify | `/runs` reads `process`, `step` and `figure` and lists the runs behind that figure |
-| 10 | `engine/engine/desk/design_page.py` | Modify | A sample of the `goal` component and of a figures section on `/design` |
+| 8 | `engine/engine/desk/pages.py` | Modify | Flow page: the "Time and rework" part (finding, figures, goals) above the steps; step panel (`_panel`): the section; run page: a step anchor and the reason; `runs_page` takes the filter |
+| 9 | `engine/engine/desk/server.py` | Modify | `/runs` reads `process`, `step`, `figure` and one of `project` or `home`, and lists the runs behind that figure |
+| 10 | `engine/engine/desk/design_page.py` | Modify | A sample of the `goal` component and of a step's "Time and rework" section (a long reason opened) on `/design` |
 | 11 | `engine/engine/ops.py` | Modify | `flow_goals` (open and done tasks of the project that track this flow) and `runs_behind` (the service read behind `/runs`) |
-| 12 | `engine/engine/api.py` | Modify | `READS["flows"]` and the flow read describe the new fields |
+| 12 | `engine/engine/api.py` | Modify | `encode` encodes a value with `as_dict` by it (the figures, never the samples); `READS["flows"]` and the flow read describe the new fields |
 | 13 | `tests/test_flowstats.py` | Create | The model's contract: every figure worked out by hand |
-| 14 | `tests/test_goals.py` | Create | The block's parse, its refusals and `progress` |
-| 15 | `tests/test_runlog.py` | Modify | `reasons` |
+| 14 | `tests/test_goals.py` | Create | The block's parse, its refusals and `progress`; the block is described once in the docs |
+| 15 | `tests/test_runlog.py` | Modify | `reasons`; the `write_run(rows, now)` helper that writes runs, steps and notes at given times |
 | 16 | `tests/test_flow.py` | Modify | `Figures` sum and `project_spend` carry `times` |
 | 17 | `tests/test_design_system.py` | Modify | `ui.goal` has a sample on `/design`; no page writes its own goal markup |
 | 18 | `engine/tests/test_flows_desk.py` | Modify | The list: columns, sorts, cards, phone |
-| 19 | `engine/tests/test_flow_desk.py` | Modify | The finding, the step section, the goals, the run anchor |
+| 19 | `engine/tests/test_flow_desk.py` | Modify | The finding, the step section, the goals, the run anchor; `figures` imports no page module |
 | 20 | `engine/tests/test_desk_links.py` | Modify | The crawl follows every figure link to a runs page that answers |
 | 21 | `engine/tests/test_api.py` | Modify | The new fields are in the reads |
 | 22 | `docs/tasks.md` | Modify | The `[figure]` block of an optimisation task (the one place it is described) |
 | 23 | `plugins/factory/skills/draft-task/SKILL.md` | Modify | One line: an optimisation task states its baseline and target in that block (points at docs/tasks.md) |
 | 24 | `docs/designs/desk.md` | Modify | The figures on the Flows pages, the `/runs` filter |
+| 25 | `engine/engine/factory.py` | Modify | Export `flowstats` and `goals` like the other `sfactory` modules |
+| 26 | `engine/tests/test_ops.py` | Modify | `moves` are step fields; `runs_behind` over one project and over a catalogue flow two projects use |
 
 ## Technical Design
 
@@ -46,14 +48,14 @@ task carry a baseline and a target that the page compares with the figure now.
 
 | The ask | Answer |
 |---|---|
-| Flows list: median start-to-finish, share that finish, share of approvals sent back, sortable | `FlowTimes.median_wall`, `finish_share`, `sent_back_share`; three columns and three `ui_list.Sort`s from `METRICS` |
-| A flow's page: one plain finding of where the time goes | `flowstats.finding` + `figures.finding_words`, above the steps |
+| Flows list: median start-to-finish, share that finish, share of approvals sent back, sortable | `FlowTimes.median_wall`, `finish_share`, `sent_back_share`; three columns, a card line and three `ui_list.Sort`s from `METRICS` |
+| A flow's page: one plain finding of where the time goes | `flowstats.finding` + `figures.finding_words`, opening the page's "Time and rework" part above the steps (the cost `lede` stays the page's one finding) |
 | Each step's panel: median and slowest, failed and retried share, answers, typical wait | `StepTimes` + section "Time and rework" next to Spend |
 | Generic, agnostic to the flow | Nothing names a step or a flow: steps come from the run log and the plan's `kind`; every figure is one `Metric` row |
-| Dig deeper: every figure links to the runs behind it, then step, output and log | `Metric.behind` picks the runs; `/runs?project&process&step&figure` lists them with the step's reason; a run row links to `/run#step-<seq>` (outputs and the run's log are on that page) |
+| Dig deeper: every figure links to the runs behind it, then step, output and log | `Metric.behind` picks the runs; `/runs?process&figure[&step]` with `project` (a flow page's figure: one project) or `home` (a Flows list row: every project the catalogue flow's `uses` names, as the row sums them) lists them with the step's reason; a run row links to its own project's `/run#step-<seq>` (outputs and the run's log are on that page) |
 | Investigate: why a step failed or an approval was sent back | The words are already kept with the step (`outputs.note`: a failed step's `problem`, a person's note with an answer) but only readable one run at a time. `runlog.reasons` reads them for a whole window; the section and the runs page show them, and say "no reason recorded" when there is none |
-| Change: the step's settings that could move the figure, right there | The section names, per figure, the fields of `ops.step_fields` that move it (`Metric.moves`) and sits directly above the open Settings form, which is the existing flow change (confirm, then one PR) |
-| Close the loop: baseline and target | A `[figure]` block in the task body, read by `goals.parse`; the flow page and the step panel show baseline, now, target and whether it moved |
+| Change: the step's settings that could move the figure, right there | The section ends with one line naming the fields of `ops.step_fields` that move any of its figures (the union of their `Metric.moves`), and sits directly above the Settings form, which is the existing flow change (confirm, then one PR) |
+| Close the loop: baseline and target | A `[figure]` block in the task body, read by `goals.parse`; the flow page's "Time and rework" part shows baseline, now, target and whether it moved (a step's goal names its step) |
 | Phone width | A card line on the list; the section is facts and a short list; checked by a look |
 
 ### Data flow
@@ -64,9 +66,14 @@ run log (runs, steps, outputs.note) ──runlog.runs / runlog.reasons──▶ 
                                                        │
 flow.flow_figures ─▶ Figures(..., times) ─▶ ops.flows_figures (summed over projects) ─▶ readings "flows.figures"
                                                        │
-Desk pages: flows_pages (list) · pages.flow_page (finding, goals) · pages.step_panel (section)
-            └─ every figure ─▶ /runs?figure=KEY ─▶ ops.runs_behind ─▶ Metric.behind(run, step, times)
+Desk pages: flows_pages (list) · pages.flow_page (Time and rework: finding, figures, goals) · pages._panel (section)
+            └─ every figure ─▶ /runs?figure=KEY&(project|home) ─▶ ops.runs_behind ─▶ Metric.behind(run, step, times)
+
+API reads ─▶ api.encode ─▶ FlowTimes.as_dict / StepTimes.as_dict (key → value and backing, from METRICS; never samples)
 ```
+
+Module direction on the Desk: `pages.py` and `flows_pages.py` import `figures.py`; `figures.py` imports only
+`engine.ops` and `engine.factory` (`flowstats`, `goals`, `ui`, `ui_fmt`), never a Desk page module, so no import cycle.
 
 The figures are a projection of the run log, rebuilt by reading again, like the spend beside them: the readings
 layer (`flows.figures`, `flow.usage`) keeps them current, and the Desk changes nothing by showing them. The service
@@ -77,7 +84,8 @@ read `runs_behind` is a read too. No state changes anywhere in this task.
 | Decision | Choice | Rationale |
 |---|---|---|
 | Where the arithmetic lives | `flowstats.py`, a model with no I/O, over `runlog.Run` | The engine rules' model layer; one place to test every figure by hand |
-| One registry | `METRICS`: a figure is one row (key, label, unit, value, runs behind, settings that move it) | The list columns, sorts, the step section, the runs link, the goal block and the API all read it; a new figure is one row (rule: fix the class) |
+| One registry | `METRICS`: a figure is one row (key, label, unit, the step kinds it applies to, value, what backs it, runs behind, settings that move it), in the order the panel shows them | The list columns, sorts, the step section, the "n runs" note, the runs link, the goal block and the API all read it; no other table is keyed by a metric's key; a new figure is one row (rule: fix the class) |
+| What the API carries | `FlowTimes.as_dict()` / `StepTimes.as_dict()`: each metric's value and backing, from `METRICS`; a step's also its latest reasons, each with its project. `api.encode` encodes any value with `as_dict` by it | `encode` sends a dataclass's fields, which here are the raw samples; a client would have to recompute the medians, copying the model |
 | Stored data | None: no schema change, no store version | `steps` already hold begin, end, result, cause, who, person, attempt; `outputs.note` holds the words. A new column would duplicate them |
 | Reasons | Read by one query joined to the window, not moved to a new column | `note` is the one owner of a step's words (failed `problem`, a person's answer note); `reasons` only reads it |
 | Median and slowest | Median of the attempts' seconds; slowest is the largest, with its run | The ask says median and slowest; a percentile of a handful of runs would mislead |
@@ -103,6 +111,7 @@ A figure sums over projects (`__add__`): the samples are kept, never a median of
 
 from __future__ import annotations
 
+import dataclasses
 import statistics
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field
@@ -111,6 +120,8 @@ from typing import Any, NamedTuple
 from . import runlog
 
 MIN_RUNS = 3  # fewer runs than this back a figure: it says how few, and the finding does not name a step
+SHOWN_REASONS = 5  # the latest reasons a step shows (the panel and the API)
+KINDS = ("agent", "script", "human", "flow")  # sdlc.KINDS, the step kinds of flow.plan (the contract test checks they agree)
 SENT_BACK = "changes"  # a person's answer that sends the work back
 ANSWERS = ("approved", "changes", "rejected")
 WHY_RESULTS = ("failed", "changes", "rejected")  # a step attempt that ends so has a reason to read
@@ -124,6 +135,7 @@ class Span(NamedTuple):
 @dataclass(frozen=True)
 class Why:
     """One step attempt that ended badly or sent the work back, and the words kept with it ("" when none were)."""
+    project: str  # the run's project: a figure summed over projects still links each reason to its own run
     run: str
     seq: int
     result: str
@@ -190,7 +202,14 @@ class StepTimes:
     def __add__(self, other: StepTimes) -> StepTimes:
         return StepTimes(self.runs + other.runs, self.attempts + other.attempts, self.failed + other.failed,
                          self.retried + other.retried, self.took + other.took, self.waits + other.waits,
-                         _merge(self.answers, other.answers), self.whys + other.whys)
+                         _merge(self.answers, other.answers),
+                         tuple(sorted(self.whys + other.whys, key=lambda w: w.ended, reverse=True)))
+
+    def as_dict(self) -> dict[str, Any]:
+        """What a reader outside Python gets (api.encode): each step figure's value and backing, the answers, and the
+        latest `SHOWN_REASONS` reasons; never the samples."""
+        return {**summary(self, step=True), "answers": dict(self.answers),
+                "whys": [dataclasses.asdict(w) for w in self.whys[:SHOWN_REASONS]]}
 
 
 @dataclass(frozen=True)
@@ -201,6 +220,7 @@ class FlowTimes:
     finished: int = 0  # ended `ok`
     walls: tuple[Span, ...] = ()  # start to finish of each finished run
     steps: Mapping[str, StepTimes] = field(default_factory=dict)
+    kinds: Mapping[str, str] = field(default_factory=dict)  # the plan's steps by id → kind, as `measure` read them
 
     @property
     def median_wall(self) -> float | None:
@@ -223,7 +243,11 @@ class FlowTimes:
         steps = {k: self.steps.get(k, StepTimes()) + other.steps.get(k, StepTimes())
                  for k in (*self.steps, *(k for k in other.steps if k not in self.steps))}
         return FlowTimes(self.started + other.started, self.ended + other.ended, self.finished + other.finished,
-                         self.walls + other.walls, steps)
+                         self.walls + other.walls, steps, {**self.kinds, **other.kinds})
+
+    def as_dict(self) -> dict[str, Any]:
+        """The flow's figures only (each step's travel with the step, `StepTimes.as_dict`): no samples, no reasons."""
+        return summary(self, step=False)
 
 
 def measure(runs: Iterable[runlog.Run], kinds: Mapping[str, str],
@@ -265,7 +289,7 @@ def measure(runs: Iterable[runlog.Run], kinds: Mapping[str, str],
             if s.result == "failed":
                 a["failed"] += 1
             if s.result in WHY_RESULTS and not (s.auto or kinds[s.step] == "human" and not s.person):
-                a["whys"].append(Why(run.id, s.seq, s.result or "", s.cause, reasons.get((run.id, s.seq), ""),
+                a["whys"].append(Why(run.project, run.id, s.seq, s.result or "", s.cause, reasons.get((run.id, s.seq), ""),
                                      s.ended))
         for step, n in seen.items():
             acc[step]["runs"] += 1
@@ -273,7 +297,7 @@ def measure(runs: Iterable[runlog.Run], kinds: Mapping[str, str],
     steps = {k: StepTimes(a["runs"], a["attempts"], a["failed"], a["retried"], tuple(a["took"]), tuple(a["waits"]),
                           a["answers"], tuple(sorted(a["whys"], key=lambda w: w.ended, reverse=True)))
              for k, a in acc.items()}
-    return FlowTimes(started, ended, finished, tuple(walls), steps)
+    return FlowTimes(started, ended, finished, tuple(walls), steps, dict(kinds))
 
 
 @dataclass(frozen=True)
@@ -296,7 +320,7 @@ def finding(times: FlowTimes, kinds: Mapping[str, str]) -> Finding | None:
         return None
     top = max(spent, key=lambda k: (spent[k], k))
     waiting = sum(s.seconds for t in times.steps.values() for s in t.waits) / total
-    return Finding(top, spent[top] / total, kinds.get(top, ""), waiting, times.ended)
+    return Finding(top, spent[top] / total, kinds.get(top, ""), waiting, times.started)  # every run whose step time counts
 
 
 def _ran(run: runlog.Run, step: str) -> list[runlog.StepRow]:
@@ -305,45 +329,67 @@ def _ran(run: runlog.Run, step: str) -> list[runlog.StepRow]:
 
 @dataclass(frozen=True)
 class Metric:
-    """One figure. `step`: of a step (else of a flow). `value`: from the `FlowTimes` or `StepTimes`. `behind`: whether a
-    run is one the figure counts in its numerator (the runs to dig into); its third argument is the figure's own
-    times. `moves`: the keys of the step settings that can move it (`ops.step_fields`)."""
+    """One figure. `kinds`: the step kinds it applies to (empty: a figure of the whole flow). `value`: from the
+    `FlowTimes` or `StepTimes`. `backing`: how many it rests on, counted in `noun`s (the "2 answers" beside a figure
+    few back). `behind`: whether a run is one the figure counts in its numerator (the runs to dig into); its third
+    argument is the figure's own times; `listed` says in words what those runs are. `moves`: the keys of the step
+    settings that can move it (`ops.step_fields`)."""
     key: str
     label: str
     unit: str  # seconds | share
-    step: bool
+    kinds: tuple[str, ...]
     value: Callable[[Any], float | None]
+    backing: Callable[[Any], int]
+    noun: str  # run | attempt | answer
     behind: Callable[[runlog.Run, str, Any], bool]
+    listed: str  # the runs behind it, in words: the head of /runs?figure=
     moves: tuple[str, ...] = ()
 
+    @property
+    def step(self) -> bool:
+        return bool(self.kinds)
 
-METRICS: tuple[Metric, ...] = (
-    Metric("wall", "Median time", "seconds", False, lambda t: t.median_wall,
-           lambda r, _s, _t: r.result == "ok"),
-    Metric("finish", "Finished", "share", False, lambda t: t.finish_share,
-           lambda r, _s, _t: bool(r.ended) and r.result not in ("ok", "skipped")),
-    Metric("sent-back", "Sent back", "share", False, lambda t: t.sent_back_share,
-           lambda r, _s, _t: any(s.result == SENT_BACK and s.person and not s.auto for s in r.steps)),
-    Metric("took", "Median time", "seconds", True, lambda t: t.median_took,
-           lambda r, s, _t: any(x.ended and x.result != "interrupted" for x in _ran(r, s)),
-           ("model", "budget_minutes", "instructions", "makes")),
-    Metric("slowest", "Slowest", "seconds", True, lambda t: t.slowest.seconds if t.slowest else None,
-           lambda r, _s, t: t.slowest is not None and r.id == t.slowest.run,
-           ("model", "budget_minutes", "instructions")),
-    Metric("failed", "Failed", "share", True, lambda t: t.failed_share,
-           lambda r, s, _t: any(x.result == "failed" for x in _ran(r, s)),
+
+WORKS = ("agent", "script", "flow")  # the kinds whose time is work (a flow step: the flow it calls), not a person's wait
+METRICS: tuple[Metric, ...] = (  # a step's figures in the order its panel shows them
+    Metric("wall", "Median time", "seconds", (), lambda t: t.median_wall, lambda t: t.finished, "run",
+           lambda r, _s, _t: r.result == "ok" and seconds(r.started, r.ended) is not None, "runs that finished"),
+    Metric("finish", "Finished", "share", (), lambda t: t.finish_share, lambda t: t.ended, "run",
+           lambda r, _s, _t: bool(r.ended) and r.result not in ("ok", "skipped"), "runs that did not finish"),
+    Metric("sent-back", "Sent back", "share", (), lambda t: t.sent_back_share, lambda t: t.answered, "answer",
+           lambda r, _s, t: any(t.kinds.get(s.step) == "human" and s.result == SENT_BACK and s.person and not s.auto
+                                for s in r.steps),
+           "runs where a person asked for changes"),
+    Metric("took", "Median time", "seconds", WORKS, lambda t: t.median_took, lambda t: len(t.took), "attempt",
+           lambda r, s, _t: any(x.result != "interrupted" and seconds(x.begun, x.ended) is not None for x in _ran(r, s)),
+           "runs in which this step finished an attempt", ("model", "budget_minutes", "instructions", "makes")),
+    Metric("slowest", "Slowest", "seconds", WORKS, lambda t: t.slowest.seconds if t.slowest else None,
+           lambda t: len(t.took), "attempt", lambda r, _s, t: t.slowest is not None and r.id == t.slowest.run,
+           "the run with the slowest attempt", ("model", "budget_minutes", "instructions")),
+    Metric("failed", "Failed", "share", WORKS, lambda t: t.failed_share, lambda t: t.attempts, "attempt",
+           lambda r, s, _t: any(x.result == "failed" for x in _ran(r, s)), "runs where this step failed",
            ("on_fail", "on_fail.retries", "instructions", "makes", "budget_minutes", "model")),
-    Metric("retried", "Retried", "share", True, lambda t: t.retried_share,
-           lambda r, s, _t: len(_ran(r, s)) > 1,
+    Metric("retried", "Retried", "share", WORKS, lambda t: t.retried_share, lambda t: t.runs, "run",
+           lambda r, s, _t: len(_ran(r, s)) > 1, "runs where this step ran more than once",
            ("on_fail", "on_fail.retries", "instructions", "makes")),
-    Metric("wait", "Typical wait", "seconds", True, lambda t: t.median_wait,
-           lambda r, s, _t: any(x.person and not x.auto and x.ended for x in _ran(r, s)),
-           ("asks",)),
-    Metric("step-sent-back", "Sent back", "share", True, lambda t: t.sent_back_share,
+    Metric("wait", "Typical wait", "seconds", ("human",), lambda t: t.median_wait, lambda t: len(t.waits), "answer",
+           lambda r, s, _t: any(x.person and not x.auto and seconds(x.begun, x.ended) is not None for x in _ran(r, s)),
+           "runs where a person answered this step", ("asks",)),
+    Metric("step-sent-back", "Sent back", "share", ("human",), lambda t: t.sent_back_share, lambda t: t.answered, "answer",
            lambda r, s, _t: any(x.result == SENT_BACK and x.person and not x.auto for x in _ran(r, s)),
-           ("asks", "instructions")),
+           "runs where a person asked for changes at this step", ("asks", "instructions")),
 )
 BY_KEY = {m.key: m for m in METRICS}
+
+
+def of_kind(kind: str) -> list[Metric]:
+    """A step's figures, for a step of this kind, in panel order."""
+    return [m for m in METRICS if kind in m.kinds]
+
+
+def summary(times: Any, step: bool) -> dict[str, dict[str, float | int | None]]:
+    """Each figure of this level: key → value and backing. The one way a figure leaves the model as data."""
+    return {m.key: {"value": m.value(times), "backing": m.backing(times)} for m in METRICS if m.step == step}
 
 
 def runs_behind(metric: Metric, runs: Iterable[runlog.Run], step: str, times: Any) -> list[runlog.Run]:
@@ -376,6 +422,7 @@ from dataclasses import dataclass
 from . import flowstats
 
 FENCE = re.compile(r"```toml[ \t]*\n(.*?)```", re.S)
+FIGURE = re.compile(r"^\s*\[figure\]\s*$", re.M)
 
 
 class GoalError(ValueError):
@@ -402,7 +449,9 @@ def parse(body: str) -> Goal | None:
     for block in FENCE.findall(body or ""):
         try:
             data = tomllib.loads(block)
-        except tomllib.TOMLDecodeError:
+        except tomllib.TOMLDecodeError as err:
+            if FIGURE.search(block):  # the goal's own block, broken: say so, never drop the goal unseen
+                raise GoalError(f"the [figure] block is not valid toml: {err}") from err
             continue  # some other toml in the body
         if "figure" in data:
             return _goal(data["figure"])
@@ -505,7 +554,8 @@ def project_spend(project: sdlc.Project, pid: str, since: dt.datetime, read: Usa
            tuple((e["id"], e["name"], e["kind"], e.get("skill")) for e in entries), tuple(models),
            tuple((r.id, r.ended, r.billing, tuple((x.step, x.begun, x.ended, x.result) for x in r.steps))
                  for r in runs),
-           tuple(sorted(k for k in reasons if k[0] in {r.id for r in runs})))
+           tuple(sorted((k, v) for k, v in reasons.items() if k[0] in {r.id for r in runs})))  # the words too:
+    # a note written later for an attempt already in the window is a change
     if (kept := read.worked_out.get(key)) is not None:
         return kept
     records = list(read.records)
@@ -542,24 +592,31 @@ def flow_figures(project: sdlc.Project, read: Usage) -> dict[str, Figures]:
 # engine/engine/desk/figures.py
 """The Desk's words for a flow's timing figures: one figure's cell, the finding sentence, a step's "Time and rework"
 section, the goals a flow's tasks set, and the page of the runs behind a figure. The arithmetic is
-sfactory/flowstats.py's; a page calls these and writes no figure markup of its own."""
+sfactory/flowstats.py's; a page calls these and writes no figure markup of its own.
+
+Imports no Desk page module: `pages.py` and `flows_pages.py` import this one, never the reverse. A link to a run
+comes in as `run_href` from the page that owns run URLs."""
 
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from typing import Any
 from urllib.parse import urlencode
 
 from engine import ops
-from engine.desk.pages import e, link, mark, plural, run_url_of
 from engine.factory import flowstats, goals, ui, ui_fmt
 
-KIND_WORDS = {"agent": "an agent working", "script": "running", "human": "waiting for a person"}
+KIND_WORDS = {"agent": "an agent step", "script": "a script step", "human": "a person's step",
+              "flow": "a step that runs another flow"}
 ANSWER_WORDS = {"approved": "Approved", "changes": "Changes asked", "rejected": "Rejected"}
 PROGRESS_WORDS = {"unknown": "No figure yet", "reached": "Target reached", "unchanged": "Not moved",
                   "worse": "Moved the other way"}
 REASON_CHARS = 160
-SHOWN_REASONS = 5
+RunHref = Callable[[flowstats.Why], str]  # a reason's run, at its step (pages.run_url_of + "#step-N")
+
+
+def _a(href: str, html: str) -> str:
+    return f'<a href="{ui.e(href)}">{html}</a>'
 
 
 def number(metric: flowstats.Metric, value: float | None) -> str:
@@ -569,27 +626,20 @@ def number(metric: flowstats.Metric, value: float | None) -> str:
     return ui_fmt.duration(value) if metric.unit == "seconds" else ui_fmt.share(value, 1)
 
 
-def behind_url(project: str, process: str, key: str, step: str = "") -> str:
-    """Where the runs behind a figure are listed (`ops.runs_behind`)."""
-    return "/runs?" + urlencode({"project": project, "process": process, "figure": key, **({"step": step} if step else {})})
-
-
-def backing(metric: flowstats.Metric, times: Any) -> int:
-    """How many runs (a flow's figure) or attempts or answers (a step's) the figure rests on, for "n runs" beside a
-    figure that few back."""
-    if not metric.step:
-        return {"wall": times.finished, "finish": times.ended, "sent-back": times.answered}[metric.key]
-    return {"took": len(times.took), "slowest": len(times.took), "failed": times.attempts, "retried": times.runs,
-            "wait": len(times.waits), "step-sent-back": times.answered}[metric.key]
+def behind_url(process: str, key: str, step: str = "", project: str = "", home: str = "") -> str:
+    """Where the runs behind a figure are listed (`ops.runs_behind`): `project` for one project's figure (the flow page,
+    a step's panel), `home` for a Flows list row (every project the catalogue flow is used by). Exactly one is given."""
+    where = {"project": project} if project else {"home": home}
+    return "/runs?" + urlencode({**where, "process": process, "figure": key, **({"step": step} if step else {})})
 
 
 def cell(metric: flowstats.Metric, times: Any, link_to: str = "") -> str:
     """A figure for a list or a fact row: the value (a link to its runs when `link_to`), and how few back it."""
-    n = backing(metric, times)
-    value = e(number(metric, metric.value(times)))
-    shown = f'<a href="{e(link_to)}">{value}</a>' if link_to and metric.value(times) is not None else value
-    few = (f' <span class="note">{e(plural(n, "run" if not metric.step else "sample"))}</span>'
-           if 0 < n < flowstats.MIN_RUNS else "")
+    n = metric.backing(times)
+    value = metric.value(times)
+    text = ui.e(number(metric, value))
+    shown = _a(link_to, text) if link_to and value is not None else text
+    few = f' <span class="note">{ui.e(ui_fmt.plural(n, metric.noun))}</span>' if 0 < n < flowstats.MIN_RUNS else ""
     return shown + few
 
 
@@ -599,59 +649,79 @@ def finding_words(times: flowstats.FlowTimes, kinds: Mapping[str, str], names: M
     found = flowstats.finding(times, kinds)
     if found is None:
         if times.finished < flowstats.MIN_RUNS:
-            return (f"Too few finished runs to say where the time goes: {times.finished} in {window} days, "
-                    f"it takes {flowstats.MIN_RUNS}.")
-        return f"No step time was recorded in {window} days."
-    said = (f"{names.get(found.step, found.step)} takes {ui_fmt.share(found.share, 1)} of the time spent in steps "
-            f"({KIND_WORDS.get(found.kind, 'running')}), over {plural(found.runs, 'run')} in {window} days")
+            return (f"Only {ui_fmt.plural(times.finished, 'run')} finished in the last {window} days; "
+                    f"{flowstats.MIN_RUNS} are needed to say where the time goes.")
+        return f"No step time was recorded in the last {window} days."
+    said = (f"{names.get(found.step, found.step)}, {KIND_WORDS.get(found.kind, 'a step')}, takes "
+            f"{ui_fmt.share(found.share, 1)} of the time spent in steps over {ui_fmt.plural(found.runs, 'run')} in "
+            f"the last {window} days.")
     if found.kind != "human" and found.waiting >= 0.25:
-        said += f"; waiting for a person is {ui_fmt.share(found.waiting, 1)} of it"
-    return said + "."
+        said += f" People's waiting is {ui_fmt.share(found.waiting, 1)} of all step time."
+    return said
 
 
-def reason_html(project: str, process: str, why: flowstats.Why) -> str:
+def reason_html(why: flowstats.Why, run_href: RunHref) -> str:
     """One attempt that went badly, with its words, or the plain fact that none were recorded."""
     word = {"failed": ("failed", "Failed"), "changes": ("degraded", "Changes asked"),
             "rejected": ("stopped", "Rejected")}[why.result]
-    text = (e(ui_fmt.clip(why.text, REASON_CHARS)) if why.text else '<span class="note">no reason recorded</span>')
-    full = (f'<details><summary class="note">all of it</summary><pre class="text">{e(why.text)}</pre></details>'
+    text = (ui.e(ui_fmt.clip(why.text, REASON_CHARS)) if why.text else '<span class="note">no reason recorded</span>')
+    full = (f'<details><summary class="note">all of it</summary><pre class="text">{ui.e(why.text)}</pre></details>'
             if len(why.text) > REASON_CHARS else "")
-    return (f'<li>{mark(*word)} {link(run_url_of(project, process, why.run) + f"#step-{why.seq}", "the run")}: '
-            f'{text}{full}</li>')
+    return f'<li>{ui.mark(*word)} {_a(run_href(why), f"<code>{ui.e(why.run)}</code>")}: {text}{full}</li>'
 
 
 def step_section(project: str, process: str, entry: dict[str, Any], times: flowstats.StepTimes,
-                 fields: Sequence[ops.Field], opened: bool = False) -> str:
-    """The step's panel part: the figures beside Spend, each linked to its runs, what was said about the bad ones, and
-    the settings that move them. `fields`: `ops.step_fields` of the step."""
-    metrics = [m for m in flowstats.METRICS if m.step and m.key != "slowest"]
-    kind = entry["kind"]
-    shown = [m for m in metrics if (m.key in ("wait", "step-sent-back")) == (kind == "human")
-             and (kind != "human" or m.key != "took")]
+                 fields: Sequence[ops.Field], run_href: RunHref, window: int) -> str:
+    """The step's panel part, closed: the figures beside Spend, each linked to its runs, what was said about the bad
+    ones, and the settings that move them. `fields`: `ops.step_fields` of the step. Which figures show is
+    `Metric.kinds`. The closed fact is the step's first time and first share (median and failed; wait and sent back),
+    so a failing step says so without opening."""
     if not times.runs:
-        return ui.details("Time and rework", '<p class="note">This step has not run in the window.</p>', "no runs")
-    rows = [(m.label + ("" if m.key != "took" else ""), cell(m, times, behind_url(project, process, m.key, entry["id"])))
-            for m in shown]
-    if kind != "human" and times.slowest is not None:
-        slow = flowstats.BY_KEY["slowest"]
-        rows.insert(1, (slow.label, cell(slow, times, behind_url(project, process, "slowest", entry["id"]))))
-    if kind == "human" and times.answered:
+        return str(ui.details("Time and rework", f'<p class="note">This step has not run in the last {window} days.</p>',
+                              "no runs"))
+    shown = flowstats.of_kind(entry["kind"])
+    rows = [(m.label, cell(m, times, behind_url(process, m.key, entry["id"], project=project))) for m in shown]
+    if times.answered:
+        back = behind_url(process, "step-sent-back", entry["id"], project=project)
         rows.append(("Answers", " · ".join(
-            f'<a href="{e(behind_url(project, process, "step-sent-back", entry["id"]))}">'
-            f'{e(ANSWER_WORDS.get(k, k))} {n}</a>' if k == flowstats.SENT_BACK else f"{e(ANSWER_WORDS.get(k, k))} {n}"
-            for k, n in times.answers.items())))
-    fact = " · ".join(f"{m.label.lower()} {number(m, m.value(times))}" for m in shown[:2])
+            _a(back, f"{ui.e(ANSWER_WORDS[k])} {n}") if k == flowstats.SENT_BACK and n
+            else f"{ui.e(ANSWER_WORDS[k])} {n}"
+            for k, n in ((k, times.answers.get(k, 0)) for k in flowstats.ANSWERS))))  # fixed order, 0 where none
+    lead = [m for u in ("seconds", "share") if (m := next((x for x in shown if x.unit == u), None))]
+    fact = " · ".join(f"{m.label.lower()} {number(m, m.value(times))}" for m in lead)
     body = str(ui.facts(rows))
     if times.whys:
-        items = "".join(reason_html(project, process, w) for w in times.whys[:SHOWN_REASONS])
-        more = (f'<p class="note">The latest {SHOWN_REASONS} of {len(times.whys)}.</p>'
-                if len(times.whys) > SHOWN_REASONS else "")
+        items = "".join(reason_html(w, run_href) for w in times.whys[:flowstats.SHOWN_REASONS])
+        more = (f'<p class="note">The latest {flowstats.SHOWN_REASONS} of {len(times.whys)}.</p>'
+                if len(times.whys) > flowstats.SHOWN_REASONS else "")
         body += f'<h3>Why</h3><ul class="plain">{items}</ul>{more}'
     keys = {k for m in shown for k in m.moves}
     labels = [f.label.lower() for f in fields if f.key in keys]
     if labels:
-        body += f'<p class="note">Settings that move these, just below: {e(", ".join(labels))}.</p>'
-    return ui.details("Time and rework", body, e(fact), opened)
+        body += f'<p class="note">Settings that move these, just below: {ui.e(", ".join(labels))}.</p>'
+    return str(ui.details("Time and rework", body, ui.e(fact)))
+
+
+def flow_cells(times: flowstats.FlowTimes, href: Callable[[str], str]) -> list[tuple[flowstats.Metric, str]]:
+    """The flow's figures as linked cells, in registry order; `href`: a metric key → its runs (`behind_url`)."""
+    return [(m, cell(m, times, href(m.key))) for m in flowstats.METRICS if not m.step]
+
+
+def card_line(times: flowstats.FlowTimes, href: Callable[[str], str]) -> str:
+    """The card's figures line: each figure that has a value, linked, with its word ("43% finished"); "" when none."""
+    return " · ".join(f"{c} {ui.e(m.label.lower())}" for m, c in flow_cells(times, href) if m.value(times) is not None)
+
+
+def flow_section(project: str, process: str, times: flowstats.FlowTimes, kinds: Mapping[str, str],
+                 names: Mapping[str, str], rows: Sequence[ops.GoalView], unusable: Sequence[str], window: int) -> str:
+    """The flow page's "Time and rework" part: where the time goes, the flow's figures, and the goals tracking it."""
+    href = lambda key: behind_url(process, key, project=project)  # noqa: E731
+    body = f"<p>{ui.e(finding_words(times, kinds, names, window))}</p>"
+    body += str(ui.facts([(m.label, c) for m, c in flow_cells(times, href)]))
+    if rows or unusable:
+        body += "<h3>Tracked by</h3>" + goals_html(rows) + "".join(
+            f'<p class="note">{ui.mark("unknown")} {ui.e(why)}</p>' for why in unusable)
+    return str(ui.section("Time and rework", body))
 
 
 def goals_html(rows: Sequence[ops.GoalView]) -> str:
@@ -662,19 +732,21 @@ def goals_html(rows: Sequence[ops.GoalView]) -> str:
         state = goals.progress(g.goal, g.now)
         words = (f"Moved {ui_fmt.share(state.fraction or 0, 1)} of the way" if state.state == "moved"
                  else PROGRESS_WORDS[state.state])
-        where = f"{metric.label.lower()}" + (f" of {g.step_name}" if g.goal.step else "")
-        out += str(ui.goal(f'{link(g.url, g.title, external=True)} <span class="note">{e(where)}</span>', words,
-                           number(metric, g.goal.baseline), number(metric, g.now), number(metric, g.goal.target),
-                           state.fraction))
+        where = metric.label.lower() + (f" of {g.step_name}" if g.goal.step else "")
+        title = f'{_a(g.url, ui.e(g.title) + " ↗")} <span class="note">{ui.e(where)}</span>'
+        out += str(ui.goal(title, words, number(metric, g.goal.baseline), number(metric, g.now),
+                           number(metric, g.goal.target), state.fraction))
     return out
 
 
-def behind_body(project: str, process: str, metric: flowstats.Metric, step_name: str, runs: Sequence[Any],
-                times: Any, rows: Sequence[list[str]]) -> str:
-    """The head of the runs-behind page: which figure, its value, and how many runs it counts."""
+def behind_body(metric: flowstats.Metric, step_name: str, runs: Sequence[Any], times: Any, all_runs: str) -> str:
+    """The head of the runs-behind page: which figure, its value, and what the listed runs are, in words
+    ("Finished 43% over 30 runs. Listed: 13 runs that did not finish."). `all_runs`: the URL of every run of the flow."""
     what = metric.label + (f" of {step_name}" if step_name else "")
-    return (f'<p>{e(what)}: {e(number(metric, metric.value(times)))} · {e(plural(len(runs), "run"))} behind it. '
-            f'{link("/runs?" + urlencode({"project": project, "process": process}), "All runs of this flow")}</p>')
+    listed = f"{len(runs)} {metric.listed}" if not metric.listed.startswith("the ") else metric.listed
+    return (f'<p>{ui.e(what)}: {ui.e(number(metric, metric.value(times)))} over '
+            f'{ui.e(ui_fmt.plural(metric.backing(times), metric.noun))}. Listed: {ui.e(listed)}. '
+            f'{_a(all_runs, "All runs of this flow")}</p>')
 ```
 
 `ops.py` additions (shapes; the build writes them to these signatures):
@@ -692,27 +764,37 @@ class GoalView:
     now: float | None
 
 
-def flow_goals(settings: EngineSettings, view: FlowView) -> tuple[tuple[GoalView, ...], tuple[str, ...]]:
+def flow_goals(settings: EngineSettings, view: FlowView,
+               now: datetime | None = None) -> tuple[tuple[GoalView, ...], tuple[str, ...]]:
     """(the goals of this flow's tasks, a note for each task whose [figure] block cannot be used). Read from the
     tasks projection (`TaskStore.tasks`), tasks not dropped; the figure now is `Metric.value` of the flow's times."""
     ...
 
 
-def runs_behind(settings: EngineSettings, project_id: str, process: str, step: str,
-                figure: str) -> tuple[factory_flowstats.Metric, list[factory_runlog.Run], Any, str]:
-    """(the figure, the runs behind it newest first, its times, the step's name). OpError for an unknown figure, or a
-    step figure with no step (and the reverse)."""
+def runs_behind(settings: EngineSettings, process: str, figure: str, step: str = "", project: str = "",
+                home: str = "", now: datetime | None = None
+                ) -> tuple[factory_flowstats.Metric, list[factory_runlog.Run], Any, str]:
+    """(the figure, the runs behind it newest first, its times, the step's name). `project`: that project's runs of the
+    flow (a flow page's figure). `home`: every project the catalogue flow (home, process) is used by
+    (`FlowsView.entries[].uses`), each measured and summed with `FlowTimes.__add__` as `flows_figures` sums the list
+    row, so the runs listed are exactly the ones the row's figure counts; each run keeps its own project for its link.
+    OpError for an unknown figure, neither or both of `project` and `home`, or a step figure with no step (and the
+    reverse). `now`: the clock the window is counted back from (`FLOW_WINDOW_DAYS`), fixed by tests as in
+    `flows_figures`."""
     ...
 ```
 
-The page changes name these call sites: `pages.flow_page` puts `figures.finding_words(view.spend["times"], kinds, names, FLOW_WINDOW_DAYS)` as a second
-sentence after the existing finding and `figures.goals_html(goals)` after the meta line; `pages.step_panel` inserts
-`figures.step_section(...)` just before the Settings section for every kind in a project's scope (not the base);
-`flows_pages.figures_columns` adds the three flow figures through `figures.cell`; the sorts come from
-`[m for m in METRICS if not m.step]`; `pages.run_page` writes `<a id="step-{seq}"></a>` in each step row's first cell and
-a `<p class="note">` with the step's reason under a failed or sent-back row; `server.py` `/runs` calls
-`ops.runs_behind` when `figure` is given and renders `figures.behind_body` plus the existing `flow_runs_html` of those
-runs (with a Reason column when the step's reasons are known).
+The page changes name these call sites: `pages.flow_page` leaves its cost `lede` as it is and puts
+`figures.flow_section(...)` after the meta line, before `flow_body`; `pages._panel` (the step's panel) inserts
+`figures.step_section(..., run_href=lambda w: run_url_of(w.project, process, w.run) + f"#step-{w.seq}",
+window=FLOW_WINDOW_DAYS)` just before the Settings section for every kind in a project's scope (not the base);
+`flows_pages.figures_columns` adds the three flow figures through `figures.cell`, each linked with
+`figures.behind_url(entry.id, key, home=entry.home)` (the row sums the projects that use the flow, so its runs are
+theirs); the card (`FlowCard.lines`, which takes HTML) gains a line `figures.card_line(...)` of the same linked cells; the sorts come from `[m for m in METRICS if not m.step]`; `pages.run_page` writes `<a id="step-{seq}"></a>` in
+each step row's first cell and a `<p class="note">` with the step's reason under a failed or sent-back row;
+`server.py` `/runs` calls `ops.runs_behind` when `figure` is given and renders `figures.behind_body` plus the existing
+`flow_runs_html` of those runs, each linked to its own project's run page (with a Reason column when the step's
+reasons are known).
 
 ```python
 # plugins/factory/sfactory/ui/html.py: a new component beside `shares`, exported as `ui.goal`
@@ -740,21 +822,31 @@ already refuses a literal colour or size.
 
 ### Placement of the figures
 
-Flows list: columns `Median time`, `Finished`, `Sent back` after `Cost/run`, numeric, sortable; `figure()` returns
-"—" for a flow with no figure (never a zero) and the count beside a figure few runs back (`figures.cell`). The card
-line becomes `12 runs · $41 · $3.40 a run · 4 h 10 min median · 43% finished · 37% sent back` (words from the same
-cells); a flow with no finished run says "no finished run" for the median. At phone width the list is the cards.
+Flows list, table view: columns `Median time`, `Finished`, `Sent back` after `Cost/run`, numeric, sortable (largest
+first, a flow with no figure last); "—" for a flow with no figure (never a zero, never a link) and the count beside a
+figure few back, in the metric's noun ("2 runs", "2 answers") (`figures.cell`). On a phone the table's rows stack into
+labelled lines, as every Desk table does, and the figures stay links.
 
-Flow page: the existing finding stays as the first sentence; the timing finding follows it; under the meta line a
-"Tracked by" list of goals (`ui.goal` rows) when any task tracks this flow.
+Flows list, cards view: the existing spend line stays as it is (`12 runs · $41 · $3.40 a run`); a new line under it,
+`figures.card_line`, holds the three figures as the same linked cells with their words: `4 h 10 min median · 43%
+finished · 37% sent back`. A figure with no value is left off the line (the table says "—"); a flow with none of the
+three has no such line.
 
-Step panel (project scope only): "Time and rework", before Settings, closed with its two lead figures as the fact,
-open when the step's failed or sent-back share is above zero.
+Flow page: the cost `lede` stays the page's one finding. Under the meta line a part "Time and rework"
+(`figures.flow_section`, a `ui.section`) opens with the timing sentence (`finding_words`), then the flow's three figures
+as facts, each linked to its runs (`project=`), then "Tracked by": the goals (`ui.goal` rows) of the tasks that track
+this flow, and a note naming each task whose block cannot be used. Goals show here only, not in a step's panel: a step
+goal names its step in its words.
+
+Step panel (project scope only): "Time and rework", before Settings, always closed; its fact is the step's first time
+and first share (`median time 42 min · failed 12%`; for a person's step `typical wait 3 h · sent back 37%`), so a
+failing step says so without being opened.
 
 ## Constraints & Verification
 
-- Names: `flowstats.py`, `goals.py`, `runlog.reasons`, `figures.py` (Desk), `ui.goal`, `ops.flow_goals`,
-  `ops.runs_behind`. No other new public name. Import `flowstats` and `goals` in the engine through `engine/factory.py`
+- Names: `flowstats.py`, `goals.py`, `runlog.reasons`, `figures.py` (Desk), `ui.goal`, `ops.GoalView`,
+  `ops.flow_goals`, `ops.runs_behind`, and the module-level names the code examples above give those new modules. No
+  other new public name. Import `flowstats` and `goals` in the engine through `engine/factory.py`
   the way it exports the other `sfactory` modules.
 - `flowstats` imports `runlog` only for `Run` and `parse_ts`; it opens no file and no database.
 - Nothing names a flow or a step: the finding and the section read step ids, names and kinds from the plan.
@@ -768,11 +860,17 @@ open when the step's failed or sent-back share is above zero.
   goals, naming the task) for a block that does not fit; it never guesses a unit.
 - The reasons are read for the window, not per run: `project_spend` and `flow_figures` call `runlog.reasons` once per
   project.
-- The `/runs` filter: `figure` unknown, `step` given for a flow figure or missing for a step figure → 404 page with the
-  reason; a figure with no run behind it → "No run counts in this figure."; the page is a read and changes nothing.
+- The `/runs` filter: `figure` unknown, `step` given for a flow figure or missing for a step figure, neither or both of
+  `project` and `home` → 404 page with the reason; a figure with no run behind it → "No run counts in this figure.";
+  the page is a read and changes nothing. A Flows list figure links with `home` (the runs of every project the row
+  sums); a flow page or step panel figure links with `project`.
+- `engine/engine/desk/figures.py` imports no Desk page module; the pages import it.
+- The API carries a figure's value and backing (`as_dict`), never the samples (`took`, `waits`, `walls`); a reason it
+  carries names its project.
 - No colour pair carries a meaning: results use `mark()` (shape and word); the goal bar is monochrome with words.
 - Do not add a store version, a table or a column. Do not read the usage store for these figures.
-- Do not hold a second copy of a metric's label, unit or settings anywhere but `METRICS`.
+- Do not hold a second copy of a metric's label, unit, step kinds, backing or settings anywhere but `METRICS`: no
+  other table or condition is keyed by a metric's key (the panel's "Answers" row reads `answers`, not a metric).
 
 ## Testing Approach
 
@@ -784,29 +882,38 @@ open when the step's failed or sent-back share is above zero.
 | 4 | `test_failed_and_retried_shares` | `tests/test_flowstats.py` | unit | A step run twice in one run, once failed: attempts 2, failed 1, retried in 1 of the run |
 | 5 | `test_interrupted_attempt_has_no_time` | `tests/test_flowstats.py` | unit | An `interrupted` attempt is not in `took` |
 | 6 | `test_unknown_is_none` | `tests/test_flowstats.py` | unit | No runs, no answers, no attempts → every value `None`, not 0 |
-| 7 | `test_sum_keeps_samples` | `tests/test_flowstats.py` | unit | `FlowTimes + FlowTimes` of two projects: the median is of all samples, not of medians |
-| 8 | `test_finding_names_top_step_and_refuses_few_runs` | `tests/test_flowstats.py` | unit | With two finished runs no finding; with three, the step holding most time, share worked by hand |
-| 9 | `test_metrics_contract` | `tests/test_flowstats.py` | unit | Every metric: key unique, unit seconds or share, `moves` all real step setting keys (`ops` set checked in the engine test), `behind` returns a bool on a run; `runs_behind` is newest first |
+| 7 | `test_sum_keeps_samples` | `tests/test_flowstats.py` | unit | `FlowTimes + FlowTimes` of two projects: the median is of all samples, not of medians; the reasons stay newest first and each keeps its project |
+| 8 | `test_finding_names_top_step_and_refuses_few_runs` | `tests/test_flowstats.py` | unit | With two finished runs no finding; with three finished and one failed, the step holding most time, its share, the waiting share (an agent step 3600 s of 6000 s step time, people's waits 2400 s → 0.6 and 0.4) and `runs` 4 (every started run), all worked by hand; with runs but no step time, None |
+| 9 | `test_metrics_contract` | `tests/test_flowstats.py` | unit | Every metric: key unique, unit seconds or share, `KINDS` equals `sdlc.KINDS`; `kinds` a subset of `KINDS` (empty only for a flow figure), `backing` an int and `value` a number or None on empty and on filled times, `behind` a bool on a run; every kind has at least one figure; `summary` holds every metric of its level; `as_dict` holds no sample; `runs_behind` is newest first |
 | 10 | `test_whys_carry_the_words` | `tests/test_flowstats.py` | unit | A failed attempt with a recorded problem and one without: the text and "" |
+| 10a | `test_runs_behind_agree_with_measure` | `tests/test_flowstats.py` | unit | For every metric in `METRICS`, the runs `runs_behind` returns are exactly the runs that add to that metric's numerator in `measure` (worked by hand per metric). The fixture holds a step the plan no longer has (with a `changes` answer), an auto-approval, an `interrupted` attempt, a `skipped` run and an open run |
 | 11 | `test_parse_goal` | `tests/test_goals.py` | unit | A body with the block parses; with none returns None; other toml is ignored |
-| 12 | `test_goal_refusals` | `tests/test_goals.py` | unit | Unknown metric, step missing or given wrongly, equal baseline and target, a share above 1, a bool |
-| 13 | `test_progress` | `tests/test_goals.py` | unit | 5400 to 2700: now 4050 moved 0.5; 2700 reached; 5400 unchanged; 6000 worse; share going up works the same way |
-| 14 | `test_reasons_reads_the_window` | `tests/test_runlog.py` | unit | Notes of two projects and two ages: only the project's and the window's, keyed (run, seq) |
-| 15 | `test_figures_sum_times` | `tests/test_flow.py` | unit | `Figures.__add__` sums `times`; `flow_figures` gives each flow its own runs |
-| 16 | `test_project_spend_has_times_per_step` | `tests/test_flow.py` | unit | `spend["times"]` and each step's `times`; a new reason is not served from the cache |
-| 17 | `test_list_columns_sorts_cards` | `engine/tests/test_flows_desk.py` | integration | Three columns with worked values, "—" for a flow with no run, sort order largest first with no-figure last, the card line |
-| 18 | `test_list_few_runs_shows_count` | `engine/tests/test_flows_desk.py` | integration | A median of two runs carries "2 runs" |
-| 19 | `test_flow_page_finding_and_goals` | `engine/tests/test_flow_desk.py` | integration | The sentence for enough runs and the "too few" sentence; a goal's words (moved, reached, worse, unreadable block) |
-| 20 | `test_step_section` | `engine/tests/test_flow_desk.py` | integration | Figures with links, the reasons, "no reason recorded", the settings sentence, the human step's answers; absent in the base scope |
-| 21 | `test_run_page_step_anchor_and_reason` | `engine/tests/test_flow_desk.py` | integration | `id="step-N"` and the reason under a failed step |
-| 22 | `test_runs_behind_page` | `engine/tests/test_desk_links.py` | integration | Each figure's link answers 200 and lists exactly the runs its metric counts; unknown figure 404 |
+| 12 | `test_goal_refusals` | `tests/test_goals.py` | unit | Unknown metric, step missing or given wrongly, equal baseline and target, a share above 1, negative seconds, a bool, `figure` not a table, and a `[figure]` block that is not valid toml (GoalError, not None) |
+| 13 | `test_progress` | `tests/test_goals.py` | unit | 5400 to 2700: now 4050 moved 0.5; 2700 reached; 5400 unchanged; 6000 worse; now None unknown; share going up works the same way |
+| 14 | `test_reasons_reads_the_window` | `tests/test_runlog.py` | integration | Notes of two projects and two ages: only the project's and the window's, keyed (run, seq) |
+| 15 | `test_figures_sum_times` | `tests/test_flow.py` | integration | `Figures.__add__` sums `times`; `flow_figures` gives each flow its own runs |
+| 16 | `test_project_spend_has_times_per_step` | `tests/test_flow.py` | integration | `spend["times"]` and each step's `times`; a new reason, and a changed reason's words for the same attempt, are not served from the cache |
+| 17 | `test_list_columns_sorts_cards` | `engine/tests/test_flows_desk.py` | integration | Three columns with worked values rendered: 15000 s → "4 h 10 min", 10 of 23 → "43%", 13 of 35 → "37%" (`ui_fmt.duration`, `ui_fmt.share`: whole percent, half up); "—" (not a link) for a flow with no run, sort order largest first with no-figure last; the card's figures line with its links, a figure with no value left off, no line for a flow with none |
+| 18 | `test_list_few_runs_shows_count` | `engine/tests/test_flows_desk.py` | integration | A median of two runs carries "2 runs"; a sent-back share of two answers carries "2 answers" |
+| 19 | `test_flow_page_finding_and_goals` | `engine/tests/test_flow_desk.py` | integration | The cost lede unchanged; the "Time and rework" part with the sentence for enough runs and the "Only 2 runs finished" sentence, the "People's waiting is 40% of all step time." sentence; "No step time was recorded in the last 30 days."; the three linked figures; a goal's words ("Moved 50% of the way", "Target reached", "Not moved", "Moved the other way", "No figure yet") and the note naming a task with an unusable block |
+| 20 | `test_step_section` | `engine/tests/test_flow_desk.py` | integration | An agent step: its four figures with links, closed with "median time … · failed …"; the reasons, linked by run id, and "no reason recorded"; the settings line. A person's step: wait and sent back, the answers in the fixed order with 0 where none. Absent in the base scope |
+| 21 | `test_run_page_step_anchor_and_reason` | `engine/tests/test_flow_desk.py` | integration | `id="step-N"`; the reason under a failed step and under a sent-back answer; "no reason recorded" under one with no note |
+| 22 | `test_runs_behind_page` | `engine/tests/test_desk_links.py` | integration | Each figure's link, on the list, the flow page and in a panel, answers 200, says what the listed runs are ("runs that did not finish") and lists exactly the runs its metric counts; a figure with none says "No run counts in this figure."; unknown figure, `step` given for a flow figure, `step` missing for a step figure, and neither `project` nor `home`, each 404 with its reason |
 | 23 | `test_moves_are_step_fields` | `engine/tests/test_ops.py` | integration | Every key in any `Metric.moves` is a field `ops.step_fields` offers for some step kind |
 | 24 | `test_goal_component_sampled` | `tests/test_design_system.py` | unit | `ui.goal` is on `/design`; no page file writes `class="goal"` itself |
-| 25 | `test_api_reads_carry_times` | `engine/tests/test_api.py` | integration | `flows` entries' figures and the flow read carry `times` |
+| 25 | `test_api_reads_carry_times` | `engine/tests/test_api.py` | integration | `flows` entries' figures and the flow read carry `times` as key → value and backing; no `took`, `waits` or `walls` in the JSON |
+| 26 | `test_runs_behind_project_and_home` | `engine/tests/test_ops.py` | integration | A catalogue flow two projects use: with `home` the runs of both, matching the list row's summed figure, each with its own project; with `project` that project's only; both or neither, a flow figure with a step, a step figure without → OpError |
+| 27 | `test_figures_imports_no_page` | `engine/tests/test_flow_desk.py` | unit | `engine.desk.figures` imports first in a fresh interpreter, and its source names no `engine.desk` module |
+| 28 | `test_figure_block_described_once` | `tests/test_goals.py` | unit | `docs/tasks.md` holds the block's section once and its example parses with `goals.parse`; `draft-task/SKILL.md` links to that section |
 
-Existing fixtures to reuse: `engine/tests/repo_fixture.py` (a project with a flow and a run log), the run-log
-helpers of `tests/test_runlog.py` (`runlog.start`, `begin`, `end` with the `FACTORY_RUNS_DB` temp file), the fixed-clock
-`now` argument of `ops.flows_figures`, and the sample `Figures` the existing list tests build. Every figure is worked
+Time is fixed in every test. The model tests (1 to 10a) build `runlog.Run` and `runlog.StepRow` values in memory with
+given timestamps; no store. The store and page tests write runs, steps and notes with given `started`/`begun`/`ended`
+times relative to a fixed `NOW`, through one helper (`write_run(rows, now)`, in `tests/test_runlog.py`, importable by the
+engine tests) that inserts into the `FACTORY_RUNS_DB` temp file, because `runlog.start`, `begin` and `end` stamp the real
+clock; the window is counted back from that `NOW` through the `now` argument of `ops.flows_figures`, `ops.runs_behind`,
+`ops.flow_goals` and the flow read the pages call. Reuse `engine/tests/repo_fixture.py` (a project with a flow and a run
+log), including a second project that uses the same catalogue flow for tests 22 and 26, and the sample `Figures` the
+existing list tests build. Every figure is worked
 out by hand in the test (testing.figures), the failure paths sit beside it (testing.unknown-is-unknown), and the rule
 cited by the proof plan is testing.proof-plan.
 
@@ -818,45 +925,67 @@ id = "design-figures"
 page = "/design"
 widths = [1280, 390]
 schemes = ["light", "dark"]
+
+[[look]]
+id = "flows-table-figures"
+page = "/flows?view=table"
+widths = [1280, 390]
+schemes = ["light", "dark"]
+
+[[look]]
+id = "flows-cards-figures"
+page = "/flows"
+widths = [1280, 390]
+schemes = ["light"]
+
+[[look]]
+id = "flow-time-and-rework"
+page = "/flow?project=slavabro/software-factory&process=feature-delivery"
+widths = [1280, 390]
+schemes = ["light", "dark"]
 ```
+
+The `/design` sample of a step section carries a reason longer than `REASON_CHARS` opened, so the look shows the full
+words wrapping (`pre.text` already has `white-space:pre-wrap`).
 
 ## Implementation Checklist
 
-1. Create `plugins/factory/sfactory/flowstats.py` as specified.
-2. Create `tests/test_flowstats.py` (tests 1 to 10) and see them fail, then pass.
-3. Create `plugins/factory/sfactory/goals.py` as specified.
-4. Create `tests/test_goals.py` (tests 11 to 13).
-5. Modify `plugins/factory/sfactory/runlog.py`: add `reasons`.
-6. Modify `tests/test_runlog.py`: test 14.
-7. Modify `plugins/factory/sfactory/flow.py`: `Figures.times`, `project_spend`, `flow_figures`.
+1. Create `tests/test_flowstats.py` (tests 1 to 10a), building runs in memory with fixed timestamps.
+2. Create `plugins/factory/sfactory/flowstats.py` as specified, and see tests 1 to 10a go from failing to passing.
+3. Create `tests/test_goals.py` (tests 11 to 13).
+4. Create `plugins/factory/sfactory/goals.py` as specified.
+5. Modify `tests/test_runlog.py`: the `write_run(rows, now)` helper and test 14.
+6. Modify `plugins/factory/sfactory/runlog.py`: add `reasons`.
+7. Modify `plugins/factory/sfactory/flow.py`: `Figures.times`, `project_spend` (its cache key holds the reasons' words), `flow_figures`.
 8. Modify `tests/test_flow.py`: tests 15 and 16.
 9. Modify `plugins/factory/sfactory/ui/html.py`: add `goal` and `GOAL_CSS` (tokens from `ui/tokens.py`), registered with the stylesheet like the other `*_CSS`.
 10. Modify `engine/engine/factory.py` to export `flowstats` and `goals`.
-11. Modify `engine/engine/ops.py`: `GoalView`, `flow_goals`, `runs_behind`.
-12. Create `engine/engine/desk/figures.py` as specified.
-13. Modify `engine/engine/desk/flows_pages.py`: columns, sorts from the registry, card line, search words.
-14. Modify `engine/engine/desk/pages.py`: the flow page's finding and goals, the step section, the run page's anchor and reason, `runs_page` for the filter.
-15. Modify `engine/engine/desk/server.py`: `/runs` with `process`, `step`, `figure`.
-16. Modify `engine/engine/desk/design_page.py`: samples of `ui.goal` and a figures section.
-17. Modify `engine/engine/api.py`: the descriptions of the reads that carry `times`.
-18. Modify `tests/test_design_system.py` and the four engine test files for tests 17 to 25.
-19. Modify `docs/tasks.md`, `plugins/factory/skills/draft-task/SKILL.md` and `docs/designs/desk.md`.
+11. Modify `engine/engine/ops.py`: `GoalView`, `flow_goals`, `runs_behind` (by `project` or by catalogue `home`), each with a `now` argument.
+12. Create `engine/engine/desk/figures.py` as specified, importing no Desk page module.
+13. Modify `engine/engine/desk/flows_pages.py`: columns and sorts from the registry, the card's figures line.
+14. Modify `engine/engine/desk/pages.py`: the flow page's "Time and rework" part, the step section in `_panel`, the run page's anchor and reason, `runs_page` for the filter.
+15. Modify `engine/engine/desk/server.py`: `/runs` with `process`, `step`, `figure` and one of `project` or `home`.
+16. Modify `engine/engine/desk/design_page.py`: samples of `ui.goal` and of a step's "Time and rework" section with a long reason opened.
+17. Modify `engine/engine/api.py`: `encode` encodes a value with `as_dict` by it; the descriptions of the reads that carry `times`.
+18. Modify `tests/test_design_system.py` (test 24) and the five engine test files (`test_flows_desk.py`, `test_flow_desk.py`, `test_desk_links.py`, `test_api.py`, `test_ops.py`) for tests 17 to 23 and 25 to 27.
+19. Modify `docs/tasks.md`, `plugins/factory/skills/draft-task/SKILL.md` and `docs/designs/desk.md`, and add test 28 to `tests/test_goals.py`.
 20. Run the tests named in Testing Approach and fix what they report.
 
 ## Acceptance Criteria
 
-- [ ] `sfactory/flowstats.py` has no I/O and names no flow or step; `measure` gives median, slowest, failed and retried share, answers and wait worked out as the tests state (`tests/test_flowstats.py`).
-- [ ] The Flows list shows median time, finished share and sent-back share for each flow over 30 days, each sortable, "—" where there is no figure, with the count beside a figure fewer than 3 runs back (`test_list_columns_sorts_cards`, `test_list_few_runs_shows_count`, look:design-figures).
-- [ ] The flow page says in one sentence where the time goes, or says how few finished runs there are (`test_flow_page_finding_and_goals`).
+- [ ] `sfactory/flowstats.py` has no I/O and names no flow or step; `measure` gives median, slowest, failed and retried share, answers and wait worked out as the tests state, and every figure's runs behind agree with what it counts (`tests/test_flowstats.py`, `test_runs_behind_agree_with_measure`).
+- [ ] The Flows list shows median time, finished share and sent-back share for each flow over 30 days, each sortable, "—" where there is no figure, with the count beside a figure fewer than 3 back (`test_list_columns_sorts_cards`, `test_list_few_runs_shows_count`, look:flows-table-figures, look:flows-cards-figures).
+- [ ] The flow page's "Time and rework" part says in one sentence where the time goes, or how few finished runs there are, and leaves the cost finding as the page's lede (`test_flow_page_finding_and_goals`).
 - [ ] Each step's panel has "Time and rework" above its Settings with median, slowest, failed, retried, answers and wait as they apply to its kind (`test_step_section`).
-- [ ] Every figure on the list and in the panel is a link that opens `/runs` listing exactly the runs the figure counts, and each run links to its step on the run page, where its outputs and log are (`test_runs_behind_page`, `test_run_page_step_anchor_and_reason`).
+- [ ] Every figure on the list and in the panel is a link that opens `/runs` listing exactly the runs the figure counts (on the list, across every project the flow's row sums), and each run links to its step on its own project's run page, where its outputs and log are (`test_runs_behind_page`, `test_runs_behind_project_and_home`, `test_run_page_step_anchor_and_reason`).
+- [ ] The API reads carry each figure's value and backing, never the raw samples (`test_api_reads_carry_times`).
 - [ ] A failed step and a sent-back approval show their recorded words or "no reason recorded" (`test_step_section`, `test_whys_carry_the_words`).
 - [ ] The panel names the step settings that move each figure, and every one is a field the Settings form offers (`test_moves_are_step_fields`).
 - [ ] A task body with a `[figure]` block shows on its flow's page with baseline, now, target and whether it moved; an unusable block is reported by task (`test_parse_goal`, `test_progress`, `test_flow_page_finding_and_goals`).
-- [ ] `ui.goal` has a sample on `/design` and reads at 1280 and 390 px in both themes with no sideways scroll (look:design-figures).
+- [ ] `ui.goal` and a step section have a sample on `/design`; it, the Flows list (table and cards) and a flow page read at 1280 and 390 px with no sideways scroll (look:design-figures, look:flows-table-figures, look:flows-cards-figures, look:flow-time-and-rework).
 - [ ] No store, table or column is added; `runlog.reasons` reads the existing `outputs.note` (`tests/test_runlog.py`).
 - [ ] No result or state is told by red against green alone (`tests/test_design_system.py`).
-- [ ] `docs/tasks.md` describes the `[figure]` block once and `draft-task` points at it.
+- [ ] `docs/tasks.md` describes the `[figure]` block once and `draft-task` points at it (`test_figure_block_described_once`).
 
 ## Open Questions
 
