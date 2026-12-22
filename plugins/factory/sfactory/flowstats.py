@@ -1,13 +1,16 @@
 """How long a flow's runs and steps take, how often a step fails, is retried or is sent back, and the words kept with
 each failure and answer: worked out from the run log's `Run`s, nothing else. The model layer: no I/O, no flow's name,
 no step's name. `measure` is the one place a figure is computed; `METRICS` is the one list of figures (the Desk's
-columns, sorts, links to the runs behind a figure, the goals a task records and the API all read it).
+columns, sorts, links to the runs behind a figure, the goals a task records and the API all read it). `rule` is the
+ruler's (flow.ruler): where each task's time goes, failed runs by class, rework and failed rollouts, with each step's
+figures from `measure`.
 
 A figure sums over projects (`__add__`): the samples are kept, never a median of medians."""
 
 from __future__ import annotations
 
 import dataclasses
+import datetime as dt
 import statistics
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field
@@ -292,3 +295,130 @@ def runs_behind(metric: Metric, runs: Iterable[runlog.Run], step: str, times: An
     """The runs a figure counts, newest first."""
     return sorted((r for r in runs if r.result != "skipped" and metric.behind(r, step, times)),
                   key=lambda r: r.started, reverse=True)
+
+
+# ---- the ruler: where a task's time goes, what fails and what lands (flow.ruler reads it) ---------------------------
+
+UNCLASSIFIED = "unclassified"  # a failure whose step recorded no cause (`runlog.StepRow.cause` "")
+ROLLOUT_WATCH = "factory:watch-deploy"  # the block whose failure after a landing is a failed rollout
+
+
+@dataclass(frozen=True)
+class Elapsed:
+    """One task's time in a flow over the window (a run that acts on no task is its own): from its first run's start
+    to its last one's end (the window's end while one is open), split into the machine's time (agent, script and flow
+    steps, and a human step that passed on its own), the time it waited for a person (a human step that asks), and the
+    rest, waiting in a queue (for a place, the spend switch, the engine between steps, the next run)."""
+    unit: str  # "task 12", or the run's id
+    runs: tuple[str, ...]
+    started: str
+    ended: str | None  # None while a run of it is open
+    seconds: float
+    machine: float
+    person: float
+    repeated: float  # machine time in attempts of a step the task had run before (in this run or an earlier one)
+    landed: bool  # a step that deploys (the merge) passed
+
+    @property
+    def queue(self) -> float:
+        return max(self.seconds - self.machine - self.person, 0.0)
+
+    def as_dict(self) -> dict[str, Any]:
+        return {**{f.name: getattr(self, f.name) for f in dataclasses.fields(self)}, "queue": self.queue}
+
+
+@dataclass(frozen=True)
+class Rule:
+    """One flow of one project over a window, as the ruler measures it (`rule`)."""
+    tasks: tuple[Elapsed, ...] = ()
+    ended: int = 0  # runs that ended, refused starts left out
+    failed: int = 0  # of those, ended `failed`
+    classes: Mapping[str, int] = field(default_factory=dict)  # failed runs by the cause their failed step recorded
+    landings: int = 0  # deploying steps (the merge) that passed
+    rollouts_failed: int = 0  # of those, followed in their run by a failed ROLLOUT_WATCH step
+    steps: Mapping[str, StepTimes] = field(default_factory=dict)  # flowstats.measure's, as the flow figures show them
+    kinds: Mapping[str, str] = field(default_factory=dict)
+
+    @property
+    def failed_share(self) -> float | None:
+        return self.failed / self.ended if self.ended else None
+
+    @property
+    def repeated_share(self) -> float | None:
+        machine = sum(t.machine for t in self.tasks)
+        return sum(t.repeated for t in self.tasks) / machine if machine else None
+
+    @property
+    def rollout_failed_share(self) -> float | None:
+        return self.rollouts_failed / self.landings if self.landings else None
+
+    def as_dict(self) -> dict[str, Any]:
+        """Each figure, the tasks behind them, and each step's time and failures (by class)."""
+        done = [t for t in self.tasks if t.ended]
+        medians = {k: statistics.median([getattr(t, k) for t in done]) if done else None
+                   for k in ("seconds", "machine", "person", "queue")}
+        return {"tasks": [t.as_dict() for t in self.tasks], "tasks_ended": len(done), "median": medians,
+                "runs_ended": self.ended, "runs_failed": self.failed, "failed_share": self.failed_share,
+                "classes": dict(self.classes), "repeated_share": self.repeated_share, "landings": self.landings,
+                "rollouts_failed": self.rollouts_failed, "rollout_failed_share": self.rollout_failed_share,
+                "steps": {k: _step_rule(t, self.kinds.get(k, "")) for k, t in self.steps.items()}}
+
+
+def _step_rule(t: StepTimes, kind: str) -> dict[str, Any]:
+    classes: dict[str, int] = {}
+    for w in t.whys:
+        if w.result == "failed":
+            classes[w.cause or UNCLASSIFIED] = classes.get(w.cause or UNCLASSIFIED, 0) + 1
+    return {"kind": kind, "attempts": t.attempts, "failed": t.failed, "failed_share": t.failed_share,
+            "classes": classes, "seconds": sum(s.seconds for s in t.took), "median_seconds": t.median_took,
+            "waited": sum(s.seconds for s in t.waits)}
+
+
+def failure_class(run: runlog.Run) -> str:
+    """The class of a failed run: the cause its last failed step recorded (item 3 of the plan sets one for every
+    failure), UNCLASSIFIED when it recorded none."""
+    failed = next((s for s in reversed(run.steps) if s.result == "failed"), None)
+    return (failed.cause if failed else "") or UNCLASSIFIED
+
+
+def rule(runs: Iterable[runlog.Run], entries: Iterable[Mapping[str, Any]], until: dt.datetime) -> Rule:
+    """The ruler's figures of `runs` of one flow. `entries`: the flow's plan (flow.plan: each step's id, kind, block
+    and what it touches); `until`: the window's end, where an open step or task is counted to."""
+    plan = {e["id"]: e for e in entries}
+    kinds = {k: str(e["kind"]) for k, e in plan.items()}
+    live = [r for r in runs if r.result != "skipped"]
+    units: dict[str, list[runlog.Run]] = {}
+    for r in sorted(live, key=lambda r: r.started):
+        units.setdefault(f"task {r.subject}" if r.on("task") else r.id, []).append(r)
+    end_ts = until.isoformat(timespec="microseconds")
+    tasks: list[Elapsed] = []
+    landings = rollouts_failed = 0
+    for unit, rs in units.items():
+        machine = person = repeated = 0.0
+        landed = False
+        seen: set[str] = set()
+        for r in rs:
+            deployed = False
+            for s in r.steps:
+                took = seconds(s.begun, s.ended or r.ended or end_ts) or 0.0
+                kind = kinds.get(s.step, "")
+                if kind == "human" and not s.auto or not kind and s.person:
+                    person += took
+                else:
+                    machine += took
+                    repeated += took if s.step in seen else 0.0
+                seen.add(s.step)
+                if s.result == "ok" and str(plan.get(s.step, {}).get("touches", "")).startswith("deploy"):
+                    landings, deployed, landed = landings + 1, True, True
+                elif deployed and s.result == "failed" and plan.get(s.step, {}).get("block") == ROLLOUT_WATCH:
+                    rollouts_failed, deployed = rollouts_failed + 1, False
+        ended = None if any(not r.ended for r in rs) else max(str(r.ended) for r in rs)
+        tasks.append(Elapsed(unit, tuple(r.id for r in rs), rs[0].started, ended,
+                             seconds(rs[0].started, ended or end_ts) or 0.0, machine, person, repeated, landed))
+    done = [r for r in live if r.ended]
+    failed = [r for r in done if r.result == "failed"]
+    classes: dict[str, int] = {}
+    for r in failed:
+        classes[failure_class(r)] = classes.get(failure_class(r), 0) + 1
+    return Rule(tuple(tasks), len(done), len(failed), classes, landings, rollouts_failed,
+                measure(live, kinds, {}).steps, kinds)

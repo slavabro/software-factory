@@ -1,0 +1,174 @@
+"""The ruler (sfactory/flow.py `ruler`, flowstats.rule): a fixture run store and a fixture repo with known answers,
+worked out by hand below, and the command line that prints it.
+Run: python3 -m unittest discover -s tests"""
+
+from __future__ import annotations
+
+import contextlib
+import datetime as dt
+import io
+import json
+import os
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from unittest import mock
+
+import isolation  # noqa: F401 — the user's state is never touched (tests/isolation.py)
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "plugins" / "factory"))
+
+from sfactory import config, flow, flowstats, sdlc  # noqa: E402
+
+from test_flow import SHOP, git, make_project  # noqa: E402
+from test_runlog import write_run  # noqa: E402
+
+BASE = dt.datetime(2026, 12, 1, tzinfo=dt.timezone.utc)  # the window: BASE to BASE + 6000 s
+UNTIL = BASE + dt.timedelta(seconds=6000)
+SHIP = {
+    "name": "Ship", "description": "Build, verify, approve, merge, watch.", "runs_in": ["engine"],
+    "triggers": [{"manual": True, "on": "task"}],
+    "steps": [
+        {"id": "build", "block": "repo:build"},
+        {"id": "verify", "block": "factory:verify"},
+        {"id": "approve", "block": "factory:approve"},
+        {"id": "merge", "block": "factory:merge"},
+        {"id": "watch", "block": "factory:watch-deploy", "on_fail": "continue"},
+    ],
+}
+
+
+def s(step: str, begun: float, ended: float | None, result: str | None, **kw: object) -> dict:
+    """A step at seconds after BASE."""
+    return {"step": step, "begun": 6000 - begun, "ended": None if ended is None else 6000 - ended, "result": result,
+            **kw}
+
+
+def r(rid: str, started: float, ended: float | None, result: str | None, steps: list[dict], **kw: object) -> dict:
+    return {"id": rid, "project": SHOP, "process": "ship", "started": 6000 - started,
+            "ended": None if ended is None else 6000 - ended, "result": result, "steps": steps, **kw}
+
+
+def task(subject: str) -> dict[str, str]:
+    return {"target": "task", "subject": subject}
+
+
+STORE = [
+    # task 1, one run: a failed verify sends it back through build (both repeats: 100 + 60 s), a person approves
+    # (300 s), it lands, and the deploy watch fails. Machine 520, person 300, queue 1000 - 820 = 180, repeated 160.
+    r("a1", 0, 1000, "ok", [s("build", 0, 100, "ok"), s("verify", 100, 160, "failed"), s("build", 160, 260, "ok"),
+                            s("verify", 260, 320, "ok"), s("approve", 400, 700, "approved", person=True),
+                            s("merge", 700, 710, "ok"), s("watch", 710, 900, "failed")], **task("1")),
+    # task 2, two runs: the first fails on the world (`transient`), the second builds again (a repeat: 100 s) and
+    # lands. Elapsed 3500 - 2000 = 1500, machine 200 + 100 + 50 + 10 + 40 = 400, person 100, queue 1000, repeated 100.
+    r("b1", 2000, 2300, "failed", [s("build", 2000, 2200, "failed", cause="transient")], **task("2")),
+    r("b2", 3000, 3500, "ok", [s("build", 3000, 3100, "ok"), s("verify", 3100, 3150, "ok"),
+                               s("approve", 3150, 3250, "approved", person=True), s("merge", 3250, 3260, "ok"),
+                               s("watch", 3260, 3300, "ok")], **task("2")),
+    # a run on no task: its own unit, failed with no cause. Elapsed 100, machine 50, queue 50.
+    r("c1", 4000, 4100, "failed", [s("build", 4000, 4050, "failed")]),
+    # task 3, open at the window's end: a person has had the approval for 900 s. Elapsed 1000, machine 100.
+    r("d1", 5000, None, None, [s("build", 5000, 5100, "ok"), s("approve", 5100, None, None)], **task("3")),
+    # left out: a refused start, a run before the window, a run after it, and another flow's run
+    r("e1", 5500, 5500, "skipped", []),
+    r("f1", -100, -50, "failed", [s("build", -100, -50, "failed")], **task("9")),
+    r("g1", 6100, 6200, "failed", [s("build", 6100, 6200, "failed")], **task("9")),
+    {**r("h1", 10, 20, "failed", [s("build", 10, 20, "failed")]), "process": "other"},
+]
+
+
+class RulerTest(unittest.TestCase):
+    def setUp(self) -> None:
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        base = Path(self.tmp.name).resolve()
+        env = mock.patch.dict(os.environ, {"FACTORY_RUNS_DB": str(base / "runs.db")})
+        env.start()
+        self.addCleanup(env.stop)
+        self.repo = make_project(base, {"ship": SHIP, "other": SHIP})
+        # settings changes: three inside the window (the config, a flow, a pull request merged), one after it, and a
+        # change to code; the pull request's commit (its branch's) is not one of main's own
+        for at, rel, title in ((1000, ".factory.toml", "ci: run the tiers"),
+                               (2000, "src/app.py", "fix the app"),
+                               (3000, ".factory/processes/ship.json", "sdlc(ship): build on opus"),
+                               (4000, ".factory/tasks.toml", "on a branch"),
+                               (4500, "", "Merge pull request #7 from x/tasks\n\nTasks: a new bucket"),
+                               (7000, ".factory.toml", "after the window")):
+            when = (BASE + dt.timedelta(seconds=at)).isoformat()
+            with mock.patch.dict(os.environ, {"GIT_AUTHOR_DATE": when, "GIT_COMMITTER_DATE": when}):
+                if not rel:
+                    git("checkout", "-q", "main", cwd=self.repo)
+                    git("merge", "-q", "--no-ff", "-m", title, "tasks", cwd=self.repo)
+                    continue
+                if rel.endswith("tasks.toml"):
+                    git("checkout", "-q", "-b", "tasks", cwd=self.repo)
+                path = self.repo / rel
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text(path.read_text() + "\n" if path.exists() else "x\n")
+                git("add", rel, cwd=self.repo)
+                git("commit", "-qm", title, cwd=self.repo)
+        git("push", "-q", "origin", "main", cwd=self.repo)
+        write_run(STORE, UNTIL)
+        self.project = sdlc.load(config.load(self.repo))
+
+    def test_the_ruler_gives_the_known_answers_of_the_fixture_store(self) -> None:
+        got = flow.ruler(self.project, self.repo, BASE, UNTIL)
+        self.assertEqual((got["project"], got["since"], got["until"]),
+                         (SHOP, "2026-12-01T00:00:00+00:00", "2026-12-01T01:40:00+00:00"))
+        ship = got["flows"]["ship"]
+        tasks = {t["unit"]: t for t in ship["tasks"]}
+        self.assertEqual(set(tasks), {"task 1", "task 2", "c1", "task 3"})
+        figures = ("runs", "seconds", "machine", "person", "queue", "repeated", "landed", "ended")
+        self.assertEqual({u: tuple(t[k] if k != "ended" else bool(t[k]) for k in figures) for u, t in tasks.items()}, {
+            "task 1": (("a1",), 1000, 520, 300, 180, 160, True, True),
+            "task 2": (("b1", "b2"), 1500, 400, 100, 1000, 100, True, True),
+            "c1": (("c1",), 100, 50, 0, 50, 0, False, True),
+            "task 3": (("d1",), 1000, 100, 900, 0, 0, False, False),
+        })
+        self.assertEqual((ship["runs"], ship["tasks_ended"]), (5, 3))
+        self.assertEqual(ship["median"], {"seconds": 1000, "machine": 400, "person": 100, "queue": 180})
+        self.assertEqual((ship["runs_ended"], ship["runs_failed"], ship["failed_share"]), (4, 2, 0.5))
+        self.assertEqual(ship["classes"], {"transient": 1, flowstats.UNCLASSIFIED: 1})
+        self.assertAlmostEqual(ship["repeated_share"], 260 / 1070)
+        self.assertEqual((ship["landings"], ship["rollouts_failed"], ship["rollout_failed_share"]), (2, 1, 0.5))
+        steps = {k: (v["kind"], v["attempts"], v["failed"], v["classes"], v["seconds"], v["waited"])
+                 for k, v in ship["steps"].items()}
+        self.assertEqual(steps, {
+            "build": ("agent", 6, 2, {"transient": 1, flowstats.UNCLASSIFIED: 1}, 650, 0),
+            "verify": ("script", 3, 1, {flowstats.UNCLASSIFIED: 1}, 170, 0),
+            "approve": ("human", 3, 0, {}, 0, 400),
+            "merge": ("script", 2, 0, {}, 20, 0),
+            "watch": ("script", 2, 1, {flowstats.UNCLASSIFIED: 1}, 230, 0),
+        })
+        self.assertEqual((got["flows"]["other"]["runs"], got["flows"]["other"]["runs_failed"]), (1, 1))  # its own
+        self.assertEqual([c["title"] for c in got["settings_changes"]], ["ci: run the tiers", "sdlc(ship): build on opus",
+                                                                       "Tasks: a new bucket"])
+        self.assertEqual(got["settings_changes"][0]["landed"], "2026-12-01T00:16:40+00:00")
+
+    def test_one_flow_and_an_empty_window(self) -> None:
+        got = flow.ruler(self.project, self.repo, BASE, UNTIL, "other")
+        self.assertEqual(list(got["flows"]), ["other"])
+        empty = flow.ruler(self.project, self.repo, UNTIL + dt.timedelta(days=1), UNTIL + dt.timedelta(days=2))
+        ship = empty["flows"]["ship"]
+        self.assertEqual((ship["runs"], ship["tasks"], ship["failed_share"], ship["repeated_share"]), (0, [], None, None))
+        self.assertEqual(ship["median"], {"seconds": None, "machine": None, "person": None, "queue": None})
+        self.assertEqual(empty["settings_changes"], [])
+
+    def test_the_command_line_prints_the_same_numbers(self) -> None:
+        cfg = config.load(self.repo)
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            code = sdlc.main(["ruler", "--since", BASE.isoformat(), "--until", UNTIL.isoformat(), "--json"], cfg)
+        self.assertEqual(code, 0)
+        self.assertEqual(json.loads(out.getvalue()), json.loads(json.dumps(flow.ruler(self.project, self.repo, BASE, UNTIL))))
+        text = io.StringIO()
+        with contextlib.redirect_stdout(text):
+            sdlc.main(["ruler", "--since", BASE.isoformat(), "--until", UNTIL.isoformat()], cfg)
+        printed = text.getvalue()
+        self.assertIn("runs failed 2 of 4 (50%) · by class: transient 1, unclassified 1", printed)
+        self.assertIn("landings 2, rollout failed 1 (50%)", printed)
+        self.assertIn("Settings changes that landed in the window: 3", printed)
+
+
+if __name__ == "__main__":
+    unittest.main()

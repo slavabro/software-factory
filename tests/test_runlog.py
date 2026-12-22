@@ -111,7 +111,7 @@ class SlotsTest(unittest.TestCase):
 def write_run(rows: Sequence[Mapping[str, Any]], now: dt.datetime) -> list[runlog.Run]:
     """Runs, their steps and the words kept with each step, written straight into the run log (`$FACTORY_RUNS_DB`) at
     given times, because `runlog.start`, `begin` and `end` stamp the real clock. A row: `id`, `project` ("p"), `process`
-    ("flow"), `started` and `ended` in seconds before `now` (`ended` None: still open), `result`, and `steps`, each
+    ("flow"), `target` ("project") and `subject` (""), `started` and `ended` in seconds before `now` (`ended` None: still open), `result`, and `steps`, each
     `step`, `begun`, `ended`, `result`, `person`, `auto`, `cause`, `note` (the words, "" for none)."""
     def at(ago: float | None) -> str | None:
         return None if ago is None else (now - dt.timedelta(seconds=ago)).astimezone(dt.timezone.utc).isoformat(
@@ -122,7 +122,7 @@ def write_run(rows: Sequence[Mapping[str, Any]], now: dt.datetime) -> list[runlo
     try:
         for row in rows:
             run = runlog.Run(id=row["id"], project=row.get("project", "p"), root="", process=row.get("process", "flow"),
-                             target="project", subject="", who="desk", session="", executor="engine", billing="plan",
+                             target=row.get("target", "project"), subject=row.get("subject", ""), who="desk", session="", executor="engine", billing="plan",
                              started=at(row["started"]) or "", ended=at(row.get("ended")), result=row.get("result"))
             runlog._insert(con, run)
             for seq, s in enumerate(row.get("steps", ()), 1):
