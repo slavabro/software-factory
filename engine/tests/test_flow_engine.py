@@ -47,11 +47,31 @@ AGENT = ("printf '%s\\036' \"$*\" >> \"$REPO/../agent-calls.log\"; "
          "case \"$*\" in *'must save there: plan.md'*) "
          "echo plan > \"$(printf '%s' \"$*\" | sed -n 's/.*who decides) in \\([^;]*\\);.*/\\1/p')/plan.md\" ;; esac; "
          "case \"$*\" in *'; change nothing else.'*) "
-         "echo saved > \"$(printf '%s' \"$*\" | sed -n 's/^Save \\([^ ]*\\) in \\([^;]*\\); change nothing else\\..*/\\2\\/\\1/p')\" ;; esac")
+         "echo saved > \"$(printf '%s' \"$*\" | sed -n 's/^Save \\([^ ]*\\) in \\([^;]*\\); change nothing else\\..*/\\2\\/\\1/p')\" ;; esac; "
+         # the step's result, on its last line (a text client's): a question for `ask-note` until it is answered; none
+         # from `say-nothing`, even asked again; none from `late-result` until it is asked again; else done
+         "case \"$*\" in "
+         "*'The person answered'*) echo \"$*\" > answered; echo '{\"status\": \"done\"}' ;; "
+         "*ask-note*) echo '{\"status\": \"blocked\", \"question\": \"Which table is the source?\"}' ;; "
+         "*say-nothing*) echo 'I looked around.'; touch silent ;; "
+         "*late-result*) echo 'Done, I think.' ;; "
+         "*'You ended without returning'*) test -e silent || echo '{\"status\": \"done\"}' ;; "
+         "*) echo '{\"status\": \"done\"}' ;; esac")
 SESSION_ARGS = '\nsession_args = ["--session-id", "{session}"]\nresume_args = ["--resume", "{session}"]\n'  # a client that names and resumes
 BLOCKS = {
     "plan.toml": 'kind = "agent"\nname = "Plan"\ndoes = "Plans."\nskill = "write-plan"\nruns_in = ["engine", "session"]\n',
     "build.toml": 'kind = "agent"\nname = "Build"\ndoes = "Builds."\nskill = "build-note"\nruns_in = ["engine", "session"]\n',
+    "ask.toml": 'kind = "agent"\nname = "Ask"\ndoes = "Asks."\nskill = "ask-note"\nruns_in = ["engine"]\n',
+    "silent.toml": 'kind = "agent"\nname = "Silent"\ndoes = "Says nothing."\nskill = "say-nothing"\nruns_in = ["engine"]\n',
+    "late.toml": 'kind = "agent"\nname = "Late"\ndoes = "Says it late."\nskill = "late-result"\nruns_in = ["engine"]\n',
+}
+RESULTS = {  # one agent step each: blocked until answered, then the run goes on; no result ever; a result once asked again
+    "asks": {"name": "Asks", "runs_in": ["engine"], "triggers": [{"manual": True}],
+             "steps": [{"id": "ask", "block": "repo:ask"}, {"id": "build", "block": "repo:build"}]},
+    "silent": {"name": "Silent", "runs_in": ["engine"], "triggers": [{"manual": True}],
+               "steps": [{"id": "look", "block": "repo:silent"}]},
+    "late": {"name": "Late", "runs_in": ["engine"], "triggers": [{"manual": True}],
+             "steps": [{"id": "look", "block": "repo:late"}]},
 }
 DEMO = {
     "name": "Demo delivery", "runs_in": ["engine", "session"], "triggers": [{"manual": True, "on": "task"}],
@@ -117,7 +137,7 @@ def make_flow_repo(base: Path) -> Path:
     (repo / ".factory.toml").write_text(
         f'\n[verify]\ncommands = ["test -f built"]\n\n[agent]\n'
         f'command = ["sh", "-c", {json.dumps(AGENT)}, "agent", "{{prompt}}"]\n' + SESSION_ARGS)
-    for skill in ("write-plan", "build-note"):
+    for skill in ("write-plan", "build-note", "ask-note", "say-nothing", "late-result"):
         (repo / ".claude/skills" / skill).mkdir(parents=True)
         (repo / ".claude/skills" / skill / "SKILL.md").write_text(f"---\nname: {skill}\ndescription: x\n---\n")
     (repo / ".factory/blocks").mkdir(parents=True)
@@ -129,7 +149,7 @@ def make_flow_repo(base: Path) -> Path:
     (repo / ".factory/processes/on-merge.json").write_text(json.dumps(ON_MERGE, indent=2))
     (repo / ".factory/processes/loop.json").write_text(json.dumps(LOOP, indent=2))
     (repo / ".factory/processes/revise.json").write_text(json.dumps(REVISE, indent=2))
-    for name, flow in CHECKED.items():
+    for name, flow in {**CHECKED, **RESULTS}.items():
         (repo / f".factory/processes/{name}.json").write_text(json.dumps(flow, indent=2))
     (repo / ".gitignore").write_text("built\nfixed\n")
     git("add", "-A", cwd=repo)
@@ -681,6 +701,66 @@ class FlowEngineTest(EngineCase):
         self.assertIn("The check `gate` ran after you said you were done and failed (exit 3)", second)
 
 
+class StepResultTest(EngineCase):
+    """Every agent step returns its result: done; blocked with a question, which waits in the inbox with the step
+    open until a person answers, and the answer goes back to the same session; none, and the same session is asked once
+    more, then the step fails with the contract's cause."""
+
+    async def run_of(self, process: str) -> dict:
+        return await self.result(await ops.run_flow(self.client, self.settings, str(self.repo), process))
+
+    async def test_a_blocked_step_waits_in_the_inbox_and_the_answer_goes_back_to_its_session(self):
+        async with self.worker:
+            await self.current()
+            first = await self.run_of("asks")
+            self.assertEqual(first["state"], "waiting")
+            run_id = first["run_id"]
+            run = runlog.get(run_id)
+            self.assertEqual((run.open_step.step, run.open_step.attempt), ("ask", 1))  # the step stays open
+            [item] = ops.inbox(self.settings)
+            self.assertEqual((item["run"], item["step"], item["outcomes"]), (run_id, "ask", ["answered"]))
+            self.assertEqual(item["case"]["headline"], "Which table is the source?")
+            self.assertIn(run_id, ops.waiting_ids(self.settings))  # every reader says it waits for you
+            self.assertEqual(brief.load(run_id, "ask")["question"], "Which table is the source?")
+            with self.assertRaisesRegex(ops.OpError, "your answer is its words"):
+                await ops.answer_flow(self.client, self.settings, run_id, "ask", "answered")
+            with self.assertRaisesRegex(ops.OpError, "an answer is one of answered"):
+                await ops.answer_flow(self.client, self.settings, run_id, "ask", "approved")
+            done = await self.result(await ops.answer_flow(self.client, self.settings, run_id, "ask", "answered",
+                                                           note="The orders table"))
+            self.assertEqual((done["state"], done["run_id"]), ("ok", run_id))
+            asked, answered, build = self.prompts()
+            how, named = self.session(asked)
+            self.assertEqual((how, self.session(answered)), ("new", ("resume", named)))  # the same session, by its ID
+            self.assertTrue(answered.startswith("You stopped to ask: Which table is the source?"), answered)
+            self.assertIn("The orders table", answered)
+            self.assertTrue(build.startswith("/build-note"))
+            run = runlog.get(run_id)
+            self.assertEqual([(s.step, s.result) for s in run.steps], [("ask", "ok"), ("build", "ok")])  # one attempt
+            self.assertIn("asked “Which table is the source?”, answered “The orders table”",
+                          next(o["note"] for o in runlog.outputs(run_id) if o["step"] == "ask"))
+            self.assertEqual(ops.inbox(self.settings), [])
+
+    async def test_no_result_is_asked_once_more_in_the_same_session_then_fails_with_the_contracts_cause(self):
+        async with self.worker:
+            await self.current()
+            res = await self.run_of("silent")
+        self.assertEqual(res["state"], "failed")
+        first, again = self.prompts()
+        self.assertEqual(self.session(again), ("resume", self.session(first)[1]))
+        self.assertTrue(again.startswith("You ended without returning the step's result."), again)
+        run = runlog.get(res["run_id"])
+        self.assertEqual([(s.step, s.result, s.cause) for s in run.steps], [("look", "failed", runlog.CONTRACT)])
+        self.assertIn("without returning the step's result", res["summary"])
+
+    async def test_a_result_given_when_asked_once_more_is_the_steps(self):
+        async with self.worker:
+            await self.current()
+            res = await self.run_of("late")
+        self.assertEqual((res["state"], len(self.prompts())), ("ok", 2))
+        self.assertEqual([(s.step, s.result) for s in runlog.get(res["run_id"]).steps], [("look", "ok")])
+
+
 WATCHER = {"name": "Watcher", "runs_in": ["engine"], "coalesce": True,
            "triggers": [{"manual": True}, {"event": "demo.tick"}, {"schedule": "0 3 1 1 *"}],
            "steps": [{"id": "look", "block": "repo:look"}]}
@@ -890,6 +970,7 @@ with (base / "asked.log").open("a") as f:
 found = re.search(r"for the person who decides\\) in (.+?); repo", prompt)
 if "triage-tasks" in prompt.splitlines()[0]:
     (Path(found.group(1)) / "triage.json").write_text((base / "triage.json").read_text())
+print('{"status": "done"}')  # the step's result, on its last line
 """
 DELIVER = {"name": "Deliver", "runs_in": ["engine"], "triggers": [{"manual": True, "on": "task"}],
            "steps": [{"id": "work", "block": "repo:work"}]}

@@ -1,3 +1,6 @@
 kind = "agent"
 skill = "review-code"
 runs_in = ["engine", "session"]
+
+[defaults.inputs]
+fix = "blocking major"  # the review's bar: the severities the gate fixes (blocking always); a flow's step sets its own

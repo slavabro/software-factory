@@ -260,6 +260,10 @@ class Config:
     # Continue the session {session} (a failed `after` check sent back, a revision); [] when the client cannot resume:
     # the prompt then goes as a fresh one, carrying what it needs.
     agent_resume_args: list[str] = field(default_factory=lambda: list(_CLAUDE.resume_args))
+    # Asks a flow step's agent for its result (agentresult.SCHEMA) by the client's structured output: {result_schema}
+    # is the schema's JSON, {result_schema_file} a file holding it; [] when the client has none: its output's last line
+    # is then read as the result (`result = "text"`).
+    agent_result_args: list[str] = field(default_factory=lambda: list(_CLAUDE.result_args))
     # Opens a session for a person at a terminal (Discuss); [] when the client has no such mode.
     agent_interactive_command: list[str] = field(default_factory=lambda: list(_CLAUDE.interactive_command))
     agent_interactive_isolation_args: list[str] = field(
@@ -304,7 +308,7 @@ SECTIONS = {
     "worktree": {"setup", "path", "env"},
     "agent": {"client", "session_args", "interactive_command", "interactive_isolation_args",
               "command", "allowed_tools", "extra_allowed_tools", "disallowed_tools", "extra_disallowed_tools", "timeout_minutes",
-              "model_args", "resume_args", "dir_args", "plugin_args", "result", "on_denied", "isolation", "isolation_args", "sandbox"},
+              "model_args", "resume_args", "result_args", "dir_args", "plugin_args", "result", "on_denied", "isolation", "isolation_args", "sandbox"},
     "report": {"with"},
     "upgrade": {f.name for f in fields(Upgrade)},
     "merge": {f.name for f in fields(Merge)},
@@ -720,7 +724,7 @@ def _client_keys(cfg: Config, agent: dict[str, Any], spec: agentclients.Client, 
     cfg.agent_command = parts("command")
     if not cfg.agent_command:
         raise ConfigError(f"{path}: agent.client `{cfg.agent_client}` needs agent.command")
-    for key in ("model_args", "dir_args", "plugin_args", "isolation_args", "session_args", "resume_args",
+    for key in ("model_args", "dir_args", "plugin_args", "isolation_args", "session_args", "resume_args", "result_args",
                 "interactive_command", "interactive_isolation_args"):
         setattr(cfg, f"agent_{key}", parts(key))
     if cfg.agent_resume_args and not any("{session}" in a for a in cfg.agent_resume_args):

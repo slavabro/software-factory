@@ -1,6 +1,6 @@
 ---
 name: review-code
-description: Reviews a branch's diff through the fresh-context lenses that apply to it, consolidates their findings mechanically, and in gate mode fixes what blocks and writes the pull request's Review gate block. Use before opening a pull request, when asked to review code, or as the flow's review gate (--gate).
+description: Reviews a branch's diff through the fresh-context lenses that apply to it, consolidates their findings mechanically, and in gate mode fixes what is at its bar, files the rest and writes the pull request's Review gate block. Use before opening a pull request, when asked to review code, or as the flow's review gate (--gate).
 argument-hint: "[--gate] [git ref, file path or scope]"
 metadata:
   department: quality
@@ -29,6 +29,9 @@ rule every lens must check). Pass it to every lens. A lens may also have its own
   file's diff (the whole file when it has no diff); a description means find the files, then review their diff.
 - Gate mode takes only the default scope. If `git status --porcelain` is not empty, stop with: "Commit or discard your
   changes first: the gate reviews what will be pushed." Do not stash.
+- **The bar** is which severities the gate fixes: your input `fix` in a flow (the block's default is `blocking major`; a
+  flow's step may set its own on the Flows page), `blocking major` outside one. Blocking is always in it, whatever it
+  says.
 
 ## 2. Prepare the input
 
@@ -50,6 +53,36 @@ echo "$OUT"
 For another scope write the same files from that range. If `files.txt` is empty, report "nothing to review" and stop.
 Whether a change needs the review gate at all (for example a documentation-only change) is the merge gate's decision
 (`[merge] docs_only`), not this skill's: review what you are given.
+
+## 2b. When this step runs again: review what changed
+
+Your prompt has the paragraph "This step runs again" and names the folder that holds `feedback.md` (that paragraph),
+`previous.md` and `changes.md`: read all three first. Review in full (sections 3 to 7 as written) when any of these
+holds, and say which:
+
+- `previous.md` lists no `review-gate.md` among its kept files, or says the last attempt did not end ok;
+- the person's words in `feedback.md` contain "full review" (in any case), or, when they gave no words, what they wrote
+  where the paragraph points (the task's and the pull request's comments) does;
+- `changes.md` says the change could not be told;
+- `changes.md` shows more changed lines (added plus removed) than half of the branch's own diff.
+
+Otherwise review incrementally: read the earlier `review-gate.md` (in the folder `previous.md` names) and the patch
+`changes.md`'s command shows, choose the lenses as in section 3, and run again only a lens that was not in the earlier
+block, that had a finding not fixed, or whose area the patch or the person's words touch (its skill's description says
+what it judges), or when the patch changes a `CLAUDE.md` or a file of the project's rules or SDLC folder; when unsure,
+run it. Carry every other lens forward: its findings stand as the earlier block has them. Say which lenses run and
+which are carried forward, each with why, and add to each prompt of section 5:
+
+> This is a re-review. Since the last review the change moved as `<the command changes.md gives>` shows, and the person
+> said: <their words, or "nothing">. Your earlier findings: <the lens's findings from the earlier block>. Say for each
+> whether the change still resolves it; then review what moved, and report on an untouched part only what the move
+> breaks.
+
+When `changes.md` says nothing in the work changed and `feedback.md` holds neither the person's words nor a pointer to
+their comments, no lens runs: every lens is carried forward with its findings as they stood.
+
+In both, the person's reasons are a lesson for the bar: record each as the `principles` practice's habit says
+(`factory practices show principles`, "The habit"), so a reason given twice is filed or raised as a `The bar:` task.
 
 ## 3. Choose the lenses
 
@@ -114,9 +147,9 @@ Present the findings by severity, each as `[lens] place: finding. Fix: ...`, and
 with reasons. If nothing is blocking, say so in one line. Ask whether to fix now, fix later or go on as is. Apply the
 requested fixes, then run the tests that cover each fix, by name.
 
-## 7b. Gate mode: no questions
+## 7b. Gate mode: no questions, two rounds at most
 
-For each blocking finding, in order:
+**Round 1.** Note the head the lenses read. For each finding at the bar, in order:
 
 - **Agree**: fix it, commit it with the repo's commit conventions and a subject saying it is a review-gate fix, and
   record `fixed in <short hash>`.
@@ -127,21 +160,34 @@ For each blocking finding, in order:
 
 If you committed any fix, run the tests that cover it, by name; a failure is fixed before you go on. The full suite is a
 step of the flow, never yours, here or in a subagent.
-If it cannot be fixed, say so in the block under the finding it came from.
+
+**Round 2**, only when round 1 committed a fix: save the fixes alone (`git diff <the head round 1 read>..HEAD >
+<OUT>/fixes.patch`) and run again, as in section 5 with `fixes.patch` in place of `diff.patch`, each lens that had a
+finding fixed, adding to its prompt: "This is the second round: the diff holds
+only the fixes of your findings <the findings>. Say whether each is resolved and whether the fix broke anything."
+Act on its findings at the bar as in round 1. There is no third round.
+
+**What is left is filed.** The findings below the bar, and those at it still unresolved after round 2, go into one
+task, unless an earlier attempt's block already filed them: `factory task new --title "Left by the review of <task
+title> (#<task key>)" --body-file F`, its body one line per finding (`[lens, severity] place: finding. Fix: ...`) and a
+link to the task and its branch. Rebutted findings are not filed. The block names the task by its title and key; the
+pull request that carries the block links the two. Outside a flow there is no task to link: present them instead.
 
 Save the block as `review-gate.md` in the folder your prompt names for kept files ("Save any file worth keeping ...
 in <folder>"); the flow puts it in the pull request's body. Print it too. Outside a flow also write it to
 `<OUT>/review-gate.md`. The section heading is exactly `## Review gate`: a project's `[merge] review_block` or
 `review_check` may name it, and the project's merge bar may require it. The block follows
-the review template (`plugins/factory/templates/pr-review.md`: verdict, what it changes, must change, should consider,
-tests):
+the review template (`plugins/factory/templates/pr-review.md`: verdict, what it changes, must change, reviewers, left,
+tests; the block keeps the reviewers at its head):
 
 ```markdown
 ## Review gate
 
-Reviewed `<head>` against `<base branch>` at `<base>`: <N> files.
+Reviewed `<head>` against `<base branch>` at `<base>`: <N> files. <Full | Incremental>, because <the reason>.
+The bar: <the severities fixed>. Rounds: <1 | 2 (the second read only the fixes, `<from>..<to>`)>.
 
-**Lenses run:** <lens, lens, ...>
+**Lenses:**
+- <lens>: ran at attempt <N> | carried forward from attempt <M, where it last ran>
 **Lenses skipped:** <lens: reason; lens: reason> (or: none)
 <If incomplete: **The lens list was incomplete (<why>): every lens of the mode ran.**>
 
@@ -157,16 +203,18 @@ is unresolved.
 ### Must change
 
 **Blocking:** <count>: <x> fixed, <y> rebutted, <z> unresolved
+<One such line for each other severity at the bar, e.g. **Major:** ...>
 
-- **[<lens>]** `<place>`: <finding>
+- **[<lens>, <severity>]** `<place>`: <finding>
   fixed in `<short hash>` | rebutted: <reason> | unresolved: <why>
 
 (or: **Blocking:** none)
 
-### Should consider
+### Left, filed
 
-- [<lens>, major] `<place>`: <finding>. Fix: <fix>
-- [<lens>, minor] `<place>`: <finding>
+<The task's title and key>, holding:
+
+- [<lens>, <severity>] `<place>`: <finding>. Fix: <fix>
 
 (or: none)
 
@@ -178,7 +226,8 @@ is unresolved.
 - [x] or [ ] No blocking finding is unresolved
 ```
 
-Tick boxes honestly; a box is a state in words, never a colour.
+Tick boxes honestly; a box is a state in words, never a colour. A lens carried forward keeps its findings in the block
+as they stood, so the latest block holds every lens and the next round can carry it forward.
 
 ## When nobody can answer
 

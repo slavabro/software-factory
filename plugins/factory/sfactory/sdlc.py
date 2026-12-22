@@ -70,7 +70,7 @@ BLOCK_KEYS = frozenset({"kind", "name", "does", "skill", "run", "run_from", "run
                         "outcomes", "hands_over", "needs_after", "step_inputs"})
 INPUT = re.compile(r"[a-z][a-z0-9_]*")  # an input's name: $FACTORY_IN_<NAME> for a script
 # Words a script block may not report as an outcome: a step's results and the run log's own causes
-NOT_OUTCOMES = ("ok", "failed", causes.TRANSIENT, causes.ENGINE, causes.RESUMED)
+NOT_OUTCOMES = ("ok", "failed", causes.TRANSIENT, causes.ENGINE, causes.RESUMED, causes.CONTRACT)
 INPUT_KINDS = ("from", "template", "source", "path", "data", "decision")  # besides plain text
 INPUT_FORMS = ("text", *INPUT_KINDS)  # every form an input takes: what each layer's table of them must cover
 
@@ -2090,6 +2090,13 @@ def main(argv: list[str], cfg: Config) -> int:
     sp.add_argument("--json", action="store_true")
     sp.add_argument("--spend", action="store_true", help="tokens and cost per step, from the usage store and runs")
     sp.add_argument("--since", default="30d", help="the spend window: 30d, 24h, 2w or a date (default 30d)")
+    rl = sub.add_parser("ruler", help="per flow over a window: each task's time (machine, waiting for a person, in a "
+                        "queue), failed runs by class, rework, failed rollouts, each step's time and failures, and the "
+                        "settings changes that landed (the engine's /projects/{project}/ruler, from the run log)")
+    rl.add_argument("--process", default="", help="one flow only")
+    rl.add_argument("--since", default="7d", help="the window's start: 7d, 24h, 2w or a date (default 7d)")
+    rl.add_argument("--until", default="", help="the window's end: a date (default now)")
+    rl.add_argument("--json", action="store_true")
     pp = sub.add_parser("plan", help="a process's steps in the order they run, with how each runs")
     pp.add_argument("process")
     pp.add_argument("--json", action="store_true")
@@ -2171,6 +2178,8 @@ def main(argv: list[str], cfg: Config) -> int:
         if args.require and sdlcdiff.ORDER[result["verdict"]] > sdlcdiff.ORDER[args.require]:
             return 1
         return 0
+    if args.action == "ruler":
+        return _ruler_main(args, cfg)
     project = load(cfg)
     if args.action in ("plan", "set", "run", "init") or (args.action == "show" and args.spend):
         return _flow_main(args, cfg, project)
@@ -2289,6 +2298,64 @@ def main(argv: list[str], cfg: Config) -> int:
             return 1
         return 0
     return 2
+
+
+def _ruler_main(args: argparse.Namespace, cfg: Config) -> int:
+    """`ruler`: flow.ruler over the flows as merged on the default branch (as the engine reads them), printed."""
+    from . import flow
+    from .ui import fmt
+
+    try:
+        since = flow.since_window(args.since)
+        until = flow.since_window(args.until) if args.until else None
+    except ValueError as e:
+        print(f"factory sdlc ruler: {e}", file=sys.stderr)
+        return 2
+    try:
+        with flow.at_ref(cfg.root, f"origin/{cfg.default_branch}") as project:
+            if args.process and args.process not in project.processes:
+                print(f"factory sdlc ruler: no flow `{args.process}` on origin/{cfg.default_branch}", file=sys.stderr)
+                return 2
+            data = flow.ruler(project, cfg.root, since, until, args.process)
+    except (flow.FlowError, ValueError) as e:
+        print(f"factory sdlc ruler: {e}", file=sys.stderr)
+        return 1
+    if args.json:
+        print(json.dumps(data, indent=1))
+        return 0
+
+    def share(value: float | None) -> str:
+        return fmt.share(value, 1) if value is not None else fmt.DASH
+
+    print(f"{data['project']} · {data['since'][:16]} to {data['until'][:16]}")
+    for pid, f in data["flows"].items():
+        if not f["runs"]:
+            continue
+        print(f"\n{f['name']} ({pid}) · {fmt.plural(f['runs'], 'run')}")
+        if "error" in f:
+            print(f"  not measured: {f['error']}")
+            continue
+        m = f["median"]
+        print(f"  tasks ended {f['tasks_ended']} of {len(f['tasks'])} · median elapsed {fmt.duration(m['seconds'])}: "
+              f"machine {fmt.duration(m['machine'])}, waiting for a person {fmt.duration(m['person'])}, "
+              f"in a queue {fmt.duration(m['queue'])}")
+        classes = ", ".join(f"{k} {v}" for k, v in sorted(f["classes"].items(), key=lambda kv: (-kv[1], kv[0])))
+        print(f"  runs failed {f['runs_failed']} of {f['runs_ended']} ({share(f['failed_share'])})"
+              + (f" · by class: {classes}" if classes else ""))
+        print(f"  machine time on repeated steps {share(f['repeated_share'])} · landings {f['landings']}, "
+              f"rollout failed {f['rollouts_failed']} ({share(f['rollout_failed_share'])})")
+        for sid, s in f["steps"].items():
+            if not s["attempts"]:
+                continue
+            why = ", ".join(f"{k} {v}" for k, v in sorted(s["classes"].items()))
+            spent = s["waited"] if s["kind"] == "human" else s["seconds"]
+            print(f"    {sid:<22} {s['kind']:<6} {fmt.plural(s['attempts'], 'attempt'):>12}  "
+                  f"{fmt.duration(spent):>14}  failed {s['failed']}" + (f" ({why})" if why else ""))
+    changes = data["settings_changes"]
+    print(f"\nSettings changes that landed in the window: {len(changes) or 'none'}")
+    for c in changes:
+        print(f"  {c['landed'][:16]} {fmt.commit(c['commit'])} {c['title']}")
+    return 0
 
 
 TEMPLATE_WORDS = {"factory": "factory", "overridden": "overridden here", "project": "this project only"}

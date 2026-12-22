@@ -37,6 +37,13 @@ class StepResult(BaseModel):
     ok: bool
     message: str = ""
     permanent: bool = False  # not ok, and trying again cannot help (the repo is not opted in, its config is invalid)
+    # a flow step's agent session: the result it returned (agentresult.Answer), "done" or "blocked" with its question;
+    # not ok with a `cause` when the failure was not the work (runlog.CONTRACT: it returned none), and with `feedback`,
+    # the prompt that asks the same session once more
+    status: str = ""
+    question: str = ""
+    cause: str = ""
+    feedback: str = ""
 
 
 Trigger = Literal["manual", "schedule", "event", "answer", "resume"]
@@ -98,6 +105,8 @@ class FlowNext(BaseModel):
     checkout: bool = False  # this step needs the run's worktree and it is not there yet
     start_ref: str = ""  # with `checkout`: what it starts at (the flow's `starts_at`); "" = the default branch
     resume_from: str = ""  # an agent step that revises another (its `resume`): that step's session is continued
+    resume: bool = False  # an agent step a person answered: `prompt` (their answer) continues its own session
+    fallback_prompt: str = ""  # with `resume`: the prompt when there is no session to continue
 
 
 class FlowStepInput(BaseModel):
@@ -112,6 +121,7 @@ class FlowStepInput(BaseModel):
     person: bool = False
     timed_out: bool = False  # an agent step's session ran out of time (interrupted when the machine slept through it)
     problem: str = ""  # why an agent step failed, in words: kept with the step's outputs, where a person reads it
+    cause: str = ""  # why it failed when not the work (runlog.CONTRACT); with flow_wait: nothing
     checked: bool = False  # the step's `after` checks already ran (`flow_check`): end it on their result
     permanent: bool = False  # with flow_fail: trying again cannot help (`StepResult.permanent`, a non-retryable error)
     discussed: bool = False  # a person's own session did the step's work (engine/discuss.py): `flow_check` asks for its files

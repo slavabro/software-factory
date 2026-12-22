@@ -962,6 +962,21 @@ def flow_usage(settings: EngineSettings, project_id: str, process: str) -> facto
         raise OpError(str(e)) from e
 
 
+def ruler(settings: EngineSettings, project_id: str, since: datetime, until: datetime | None = None,
+          process: str = "") -> dict[str, Any]:
+    """The ruler (sfactory/flow.py `ruler`, the same as `factory sdlc ruler`) over the project's flows as merged."""
+    root, cfg = _sdlc_repo(settings, project_id)
+    ref = f"origin/{cfg.default_branch}"
+    try:
+        with factory_flow.at_ref(root, ref) as project:
+            if process and process not in project.processes:
+                raise OpError(f"{project_id} has no process {process} on {ref}")
+            measured: dict[str, Any] = factory_flow.ruler(project, root, since, until, process)
+            return measured
+    except factory_flow.FlowError as e:
+        raise OpError(str(e)) from e
+
+
 def flow_view(settings: EngineSettings, project_id: str, process: str, with_draft: bool = True,
               usage: factory_flow.Usage | None = None, with_spend: bool = True, base: bool = False) -> FlowView:
     """A process as its default branch defines it, with its draft applied when it has one: its steps in order, with
@@ -2304,9 +2319,12 @@ async def stop_run(client: Client, settings: EngineSettings, run_id: str, who: W
     return said
 
 
-def _answered(run_id: str, step: str, attempt: int) -> bool:
-    """Whether the run log holds the answer: that attempt of the step has its result."""
+def _answered(run_id: str, step: str, attempt: int, asked: str = "") -> bool:
+    """Whether the run log holds the answer: that attempt of the step has its result; for an agent step blocked on
+    `asked`, the question no longer waits (the step goes on, open)."""
     run = factory_runlog.get(run_id)
+    if asked and run is not None and factory_agentsession.asked(run_id, step) != asked:
+        return True
     return run is None or not any(s.step == step and s.attempt == attempt and s.result is None for s in run.steps)
 
 
@@ -2350,7 +2368,8 @@ async def answer_flow(client: Client, settings: EngineSettings, run_id: str, ste
                           trigger="answer", answer_step=step, answer=outcome, answer_note=note),
         f"{run_id}/{step}-{attempt}")
     log_action(settings, who, "flow-answer", f"{run.project}/{run.process}/{run_id}.{step}", None, outcome)
-    await recorded(lambda: _answered(run_id, step, attempt), client, workflow_id)
+    asked = str(item.get("question") or "")
+    await recorded(lambda: _answered(run_id, step, attempt, asked), client, workflow_id)
     return workflow_id
 
 

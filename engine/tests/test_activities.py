@@ -26,9 +26,10 @@ from engine.activities.agent import slept_marker
 from engine.settings import EngineSettings
 from engine.worker import build_id
 from tests import STATE
-from engine.factory import agentsession
+from engine.factory import agentresult, agentsession, runlog
 from tests.repo_fixture import make_repo
 
+DONE = '{"status": "done"}'  # a flow step's result, as a text client gives it on its last line
 SESSION_KEYS = 'session_args = ["--session-id", "{session}"]\nresume_args = ["--resume", "{session}"]\n'  # names and resumes
 
 class Plan:
@@ -310,13 +311,15 @@ result = "claude-stream"
         self.assertFalse((worktree / process.PIDFILE).exists())
         self.assertIn("pid", beats[0][0])
 
-    async def kept_session(self, body: str, keys: str = SESSION_KEYS) -> tuple[StepInput, Path, Path]:
+    async def kept_session(self, body: str, keys: str = SESSION_KEYS,
+                           result: str = DONE) -> tuple[StepInput, Path, Path]:
         """A flow step's agent (its run and step named, so its session is kept) that records its argv, then runs
-        `body`; it waits for the returned `go` file where `body` says `$GO`. (step, calls log, go file)."""
+        `body`, then prints `result` (the step's result, as a text client gives it on its last line); it waits for the
+        returned `go` file where `body` says `$GO`. (step, calls log, go file)."""
         aside = Path(tempfile.mkdtemp())
         self.addCleanup(__import__("shutil").rmtree, aside, True)
         calls, go = aside / "calls.log", aside / "go"
-        script = f'printf "%s\\n" "$0 $*" >> {calls}; GO={go}; {body}'
+        script = f'printf "%s\\n" "$0 $*" >> {calls}; GO={go}; {body}' + (f"; printf '%s\\n' '{result}'" if result else "")
         self.repo, self.state, tmp = make_repo("", agent_toml=f"command = [\"sh\", \"-c\", '''{script}''']\n{keys}")
         self.addCleanup(tmp.cleanup)
         self.addCleanup(os.environ.__setitem__, "FACTORY_ENGINE_STATE", STATE)
@@ -348,7 +351,8 @@ result = "claude-stream"
     async def test_a_session_the_client_reports_is_kept_before_it_ends(self):
         said = '{"type":"system","subtype":"init","session_id":"reported-0456"}'
         step, _, go = await self.kept_session(f"printf '%s\\n' '{said}'; " + 'while [ ! -f "$GO" ]; do sleep 0.05; done',
-                                              keys='result = "claude-stream"\n')  # names no session of its own
+                                              keys='result = "claude-stream"\n',  # names no session of its own
+                                              result='{"type":"result","result":"","structured_output":{"status":"done"}}')
         with mock.patch.object(agent, "HEARTBEAT_EVERY", 0.1):
             task = asyncio.create_task(self.env.run(agent.run_agent_session, step))
             await self.until(lambda: agentsession.latest(step.run_id, ["plan"], "custom"), task)
@@ -373,6 +377,18 @@ result = "claude-stream"
                     self.assertIn("--session-id", made[1])
                 else:
                     self.assertNotIn("in a fresh session", Path(step.paths.log).read_text())
+
+    async def test_a_flow_steps_result_is_returned_and_none_is_the_contracts_failure(self):
+        blocked = '{"status": "blocked", "question": "Which table is the source?"}'
+        for printed, want in ((DONE, ("done", "", True, "", "")), (blocked, ("blocked", "Which table is the source?", True, "", "")),
+                              ("", ("", "", False, runlog.CONTRACT, agentresult.ASK_AGAIN))):
+            with self.subTest(printed=printed):
+                step, _, _ = await self.kept_session("true", result=printed)
+                got = await self.env.run(agent.run_agent_session, step)
+                self.assertEqual((got.status, got.question, got.ok, got.cause, got.feedback), want)
+        step, _, _ = await self.kept_session("true", result="")
+        bare = step.model_copy(update={"run_id": "", "step": ""})  # not a flow step: no result is asked for
+        self.assertTrue((await self.env.run(agent.run_agent_session, bare)).ok)
 
     async def test_a_stale_agent_from_a_dead_worker_is_stopped_first(self):
         worktree = await self.setup_repo("true")

@@ -255,6 +255,45 @@ class RunTests(Base):
         self.assertTrue(any(a["phase"] == "run" and a["name"] == "test -f built" and a["code"] == 1 for a in actions))
         self.assertNotIn("output", json.dumps(actions))  # codes and times only
 
+    def test_an_agent_step_blocked_on_a_question_waits_with_it_open_and_the_answer_goes_back_to_it(self):
+        from sfactory import brief
+        run = runlog.start(SHOP, str(self.repo), "feature", target="task", subject="T-7", session="s9")
+        with self.merged() as p:
+            flow.begin(p, run.id, "design", model="opus")
+            self.assertIsNone(flow.waiting(p, runlog.get(run.id)))  # an agent at work waits for nobody
+            for _ in range(2):  # asked again (the engine's retry): one question
+                flow.wait_for_person(run.id, "design", p, question="Which table is the source?")
+            item = flow.waiting(p, runlog.get(run.id))
+            self.assertEqual((item["step"], item["outcomes"], item["question"]),
+                             ("design", ["answered"], "Which table is the source?"))
+            self.assertEqual([i["run"] for i in brief.waiting()], [run.id])  # its kept brief lists it
+            self.assertEqual(flow.answer_prompt(run.id, "design"), "")  # nothing to give it yet
+            with self.assertRaisesRegex(flow.FlowError, "your answer is its words"):
+                flow.answer(p, run.id, "design", "answered")
+            flow.answer(p, run.id, "design", "answered", who="cli", person=True, note="The orders table")
+            flow.answer(p, run.id, "design", "answered", who="cli", person=True, note="The orders table", again=True)
+            with self.assertRaisesRegex(flow.FlowError, "asks nothing"):
+                flow.answer(p, run.id, "design", "answered", who="cli", person=True, note="Another")
+            self.assertIsNone(flow.waiting(p, runlog.get(run.id)))
+            self.assertEqual(brief.waiting(), [])
+            self.assertIn("The person answered:\n\nThe orders table", flow.answer_prompt(run.id, "design"))
+            self.assertEqual(runlog.get(run.id).open_step.step, "design")  # the same step goes on
+            flow.end(p, run.id, "design", "ok")
+            self.assertEqual(flow.answer_prompt(run.id, "design"), "")
+        [row] = [s for s in runlog.get(run.id).steps]
+        self.assertEqual((row.step, row.attempt, row.result), ("design", 1, "ok"))
+        self.assertIn("asked “Which table is the source?”, answered “The orders table”", runlog.outputs(run.id)[0]["note"])
+
+    def test_an_agent_step_that_returned_no_result_fails_with_the_contracts_cause_and_ends_the_run(self):
+        run = runlog.start(SHOP, str(self.repo), "feature", target="task", subject="T-7", session="s9")
+        with self.merged() as p:
+            flow.begin(p, run.id, "design")
+            flow.end(p, run.id, "design", "failed", "no result", cause=runlog.CONTRACT)
+            self.assertEqual(flow.advance(p, runlog.get(run.id))["state"], "done")
+        done = runlog.get(run.id)
+        self.assertEqual(([(s.step, s.result, s.cause) for s in done.steps], done.result),
+                         ([("design", "failed", runlog.CONTRACT)], "failed"))
+
     def test_a_blocking_action_that_fails_fails_the_step_and_ends_the_run(self):
         strict = json.loads(json.dumps(FEATURE))
         strict["steps"][0]["before"] = [{"name": "gate", "run": "echo no >&2; exit 3"}]

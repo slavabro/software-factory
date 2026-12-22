@@ -14,6 +14,9 @@ flow_next activity), so what runs next (retries, a person's answer, the end) has
                      → flow_check (its `after` checks; a failing one goes back to the same session, by its ID, up to
                      `limits.check_retries`, the cost cap and the step's budget) → flow_end (on the last check's
                      result). A step a person's discussion already did (engine/discuss.py) runs no first session.
+                     Every session returns the step's result: none, and the same session is asked once more, then the
+                     step fails `contract`; blocked, and flow_wait opens the wait with the step still open and the
+                     workflow ends: the answer goes back to that session (flow_next's `resume`).
         script step: flow_exec (its commands; then what it announces starts the flows listening)
         human step:  flow_wait, and the workflow ends — the run waits in the inbox, holding nothing open; the answer
                      starts a new FlowWorkflow on the same run (trigger "answer"), which goes on from there
@@ -281,9 +284,10 @@ class FlowWorkflow:
             assert paths is not None
             budget = timedelta(minutes=nxt.budget_minutes)
             agents += 1
-            timed_out, problem, prompt, resume = False, "", nxt.prompt, False
-            fallback, done = "", began.discussed  # a person's own session did this step's work
-            began_at, turns = workflow.now(), 0
+            timed_out, problem, cause, asks = False, "", "", ""
+            prompt, resume, fallback = nxt.prompt, nxt.resume, nxt.fallback_prompt  # a person's answer continues its session
+            done = began.discussed  # a person's own session did this step's work
+            began_at, turns, asked_again = workflow.now(), 0, False
             while True:  # the agent works; its `after` checks run; a failing one goes back to it, within its bounds
                 left = budget - (workflow.now() - began_at)
                 result = "ok"
@@ -298,13 +302,18 @@ class FlowWorkflow:
                                       budget_minutes=max(1, int(left.total_seconds() // 60)), resume=resume),
                             result_type=StepResult, **agent_options(left),
                             summary=f"agent: {prompt.splitlines()[0][:80]}")
+                        if not session.ok and session.feedback and not asked_again:  # no result: once more, same session
+                            asked_again = True
+                            prompt, fallback, resume = session.feedback, f"{nxt.prompt}\n\n{session.feedback}", True
+                            continue
                         result = "ok" if session.ok else "failed"  # not ok: the agent ran but could not do its work
-                        problem = "" if session.ok else session.message
+                        problem, cause = ("", "") if session.ok else (session.message, session.cause)
+                        asks = session.question if session.status == "blocked" else ""
                     except ActivityError as e:
                         result, timed_out = "failed", over_budget(e)
                         problem = str(e.cause or e)[:500]
                 done = False
-                if result != "ok":
+                if result != "ok" or asks:
                     break
                 checked = await self._state("flow_check", this, FlowCheck)
                 assert isinstance(checked, FlowCheck)
@@ -319,7 +328,12 @@ class FlowWorkflow:
                     result, problem = "failed", f"{checked.why}\n({stopped})"
                     break
                 prompt, fallback, resume = checked.feedback, f"{nxt.prompt}\n\n{checked.feedback}", True
+            if asks:  # blocked: the run waits for the person's answer with the step open, as at a human step
+                await self._state("flow_wait", this.model_copy(update={"note": asks}), FlowStepResult, WAIT)
+                self.state = f"waiting for an answer to {nxt.step}"
+                return FlowResult(state="waiting", run_id=self.run_id, summary=f"{nxt.step} asks: {asks[:300]}")
             await self._state("flow_end", this.model_copy(update={
-                "result": result, "timed_out": timed_out, "problem": problem, "checked": result == "ok" or bool(problem)}),
+                "result": result, "timed_out": timed_out, "problem": problem, "cause": cause,
+                "checked": result == "ok" or bool(problem)}),
                 FlowStepResult)
             failed = problem if result != "ok" else ""

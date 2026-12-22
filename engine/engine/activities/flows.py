@@ -249,7 +249,7 @@ class FlowActivities:
             if nxt["state"] == "done":
                 return FlowNext(state="done", result=str(nxt.get("result") or ""), paths=paths)
             entry = nxt["step"]
-            prompt = model = resume_from = ""
+            prompt = model = resume_from = fallback = ""
             minutes = 30
             if entry["kind"] == "agent":
                 prompt = f"/{entry['skill']} {run.subject}".strip()
@@ -262,7 +262,11 @@ class FlowActivities:
                 model = entry.get("model", "")  # every engine step is its own session: the step's model applies
                 minutes = factory_flow.step_minutes(entry, process)
                 resume_from = entry.get("resume", "")  # a revision continues the session of the step it revises
+                if nxt["open"] and (answered := factory_flow.answer_prompt(run.id, entry["id"])):
+                    # a person answered the step's question: their words go back to its own session
+                    prompt, fallback = answered, f"{prompt}\n\n{answered}"
             return FlowNext(state="step", step=entry["id"], kind=entry["kind"], how=nxt["how"], prompt=prompt,
+                            resume=bool(fallback), fallback_prompt=fallback,
                             attempt=int(nxt["attempt"]), resume_from=resume_from,
                             model=model, edits_rules=bool(entry.get("edits_rules")),
                             read_only=bool(entry.get("read_only")), budget_minutes=minutes, paths=paths,
@@ -367,7 +371,7 @@ class FlowActivities:
                         result = "interrupted"
                 try:
                     ended = factory_flow.end(project, inp.run_id, inp.step, result, inp.problem, attempt=inp.attempt,
-                                             checked=inp.checked)
+                                             checked=inp.checked, cause=inp.cause)
                 except factory_flow.FlowError as e:
                     raise _flow_error(e) from None
             discuss.done(inp.run_id, inp.step)  # its work is committed now: the discussion's record goes
@@ -580,7 +584,8 @@ class FlowActivities:
         """The human step opens through the one writer of a wait (flow.wait_for_person, the session's too): its brief is
         written while the run's worktree is there (the same as `factory brief`; its written views come from one cheap
         agent pass, kept per head commit), and the run waits in the inbox. Asking again (a retry) changes nothing. A
-        brief that can't be made never stops the run from waiting."""
+        brief that can't be made never stops the run from waiting. With `note`, an agent step is blocked on that
+        question: the wait is its own open step, the same way."""
         def go() -> FlowStepResult:
             run = runlog.get(inp.run_id)
             assert run is not None
@@ -590,11 +595,12 @@ class FlowActivities:
                 try:  # only opening the merged flow falls back; any other error reaches Temporal and is retried
                     project = stack.enter_context(merged(inp.ref, inp.run_id))
                 except Exception as e:  # noqa: BLE001 — the flow can't be read: the run still waits, through the same writer
-                    note = f"; {factory_flow.wait_for_person(run.id, inp.step)}: {str(e)[:200]}"
+                    note = f"; {factory_flow.wait_for_person(run.id, inp.step, question=inp.note)}: {str(e)[:200]}"
                 else:
                     on = settings_mod.load().unattended  # its written views are an agent pass: only with the switch on
                     note = "; " + factory_flow.wait_for_person(run.id, inp.step, project, write_views=on,
-                                                               unwritten="" if on else factory_brief.SPEND_OFF)
+                                                               unwritten="" if on else factory_brief.SPEND_OFF,
+                                                               question=inp.note)
             report_current(inp.ref, inp.run_id)
             return FlowStepResult(ok=True, message=f"waiting for an answer to {inp.step}{note}")
 
