@@ -10,7 +10,9 @@ import json
 import os
 import tempfile
 import unittest
+import sys
 import uuid
+from datetime import datetime, timezone
 from pathlib import Path
 from unittest import mock
 
@@ -21,11 +23,16 @@ from factory_runtime.temporal import data_converter
 from factory_runtime.testing import local_env
 from engine import cli, ops, schedules, settings as settings_mod
 from engine.desk import overview, pages
+from engine.factory import flowstats as factory_flowstats
 from engine.factory import install, runlog
 from engine.settings import NAMESPACE, EngineSettings
 from engine.worker import make_worker
 from tests import STATE
 from tests.repo_fixture import QA_SCHEDULE, git, make_repo
+from tests.test_flows_desk import API, WEB, Fixture
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "tests"))
+from test_runlog import write_run  # noqa: E402 — runs written at given times (tests/test_runlog.py)
 
 SID = QA_SCHEDULE
 
@@ -402,3 +409,60 @@ class SettingsKeysTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class FlowFiguresOpsTest(unittest.TestCase):
+    """#450 test 23: the settings a figure names are ones the Settings form offers."""
+
+    def test_moves_are_step_fields(self):
+        plan = [{"id": "make", "kind": "agent", "name": "Make", "settings": {"model": {"value": "sonnet"}}},
+                {"id": "check", "kind": "script", "name": "Check", "on_fail": {"back_to": "make", "retries": 1}},
+                {"id": "ok", "kind": "human", "name": "OK"},
+                {"id": "call", "kind": "flow", "name": "Call"}]
+        view = ops.FlowView("p", "", "f", "F", "origin/main", plan, {}, ("opus", "sonnet"), engine=True)
+        offered = {f.key for entry in plan for f in ops.step_fields(view, entry)}
+        moves = {k for m in factory_flowstats.METRICS for k in m.moves}
+        self.assertTrue(moves)
+        self.assertLessEqual(moves, offered, moves - offered)
+
+
+class RunsBehindTest(Fixture, unittest.TestCase):
+    """#450 test 26: the runs behind a figure, of one project or of every project a catalogue flow's row sums."""
+
+    def test_runs_behind_project_and_home(self):
+        now = datetime.now(timezone.utc)
+        day = 86400
+        write_run([
+            {"id": "w1", "project": WEB, "process": "upgrade", "started": 7200, "ended": 3600, "result": "ok",
+             "steps": [{"step": "upgrade", "begun": 7200, "ended": 6000, "result": "failed", "note": "web broke"},
+                       {"step": "upgrade", "begun": 6000, "ended": 3600, "result": "ok"}]},
+            {"id": "w-old", "project": WEB, "process": "upgrade", "started": 40 * day, "ended": 40 * day - 60,
+             "result": "failed", "steps": [{"step": "upgrade", "begun": 40 * day, "ended": 40 * day - 60,
+                                            "result": "failed"}]},
+            {"id": "a1", "project": API, "process": "upgrade", "started": 5000, "ended": 4000, "result": "failed",
+             "steps": [{"step": "upgrade", "begun": 5000, "ended": 4000, "result": "failed"}]},
+        ], now)
+        metric, runs, times, name = ops.runs_behind(self.settings, "upgrade", "failed", "upgrade", home="", now=now)
+        self.assertEqual(metric.key, "failed")
+        self.assertEqual([(r.id, r.project) for r in runs], [("a1", API), ("w1", WEB)])  # newest first, each its own
+        self.assertEqual((times.failed, times.attempts), (2, 3))
+        row = ops.flows_figures(self.settings, ops.flows_view(self.settings), now).by_flow[("", "upgrade")]
+        self.assertEqual(metric.value(row.times.steps["upgrade"]), metric.value(times))  # what the list row shows
+        self.assertEqual([(w.project, w.text) for w in times.whys], [(API, ""), (WEB, "web broke")])
+        self.assertTrue(name)
+        _, mine, own, _ = ops.runs_behind(self.settings, "upgrade", "failed", "upgrade", project=WEB, now=now)
+        self.assertEqual(([r.id for r in mine], own.failed), (["w1"], 1))
+        _, unfinished, whole, _ = ops.runs_behind(self.settings, "upgrade", "finish", home="", now=now)
+        self.assertEqual(([r.id for r in unfinished], whole.ended, whole.finished), (["a1"], 2, 1))
+        for why, call in (
+                ("unknown figure", lambda: ops.runs_behind(self.settings, "upgrade", "speed", home="", now=now)),
+                ("both", lambda: ops.runs_behind(self.settings, "upgrade", "finish", project=WEB, home="", now=now)),
+                ("neither", lambda: ops.runs_behind(self.settings, "upgrade", "finish", now=now)),
+                ("a flow figure with a step",
+                 lambda: ops.runs_behind(self.settings, "upgrade", "finish", "upgrade", home="", now=now)),
+                ("a step figure without one", lambda: ops.runs_behind(self.settings, "upgrade", "failed", home="",
+                                                                      now=now)),
+                ("no such step", lambda: ops.runs_behind(self.settings, "upgrade", "failed", "nope", home="",
+                                                         now=now))):
+            with self.subTest(why), self.assertRaises(ops.OpError):
+                call()

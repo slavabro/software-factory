@@ -7,8 +7,8 @@ from collections.abc import Callable, Mapping
 from typing import Any
 
 from engine import ops
-from engine.desk import inbox_pages, pages
-from engine.factory import flowgraph, ui, ui_fmt, ui_frame, ui_list as listview
+from engine.desk import figures, inbox_pages, pages
+from engine.factory import flowgraph, flowstats, goals, ui, ui_fmt, ui_frame, ui_list as listview
 
 PLAN: list[dict[str, Any]] = [
     {"id": "build", "kind": "agent", "face": "agent", "name": "Build", "calls": (), "group": ""},
@@ -38,6 +38,29 @@ REVISE_PLAN: list[dict[str, Any]] = [  # a human step with Revise on, as a flow'
     {"id": "revise-design", "kind": "agent", "name": "Revise the design", "block": "factory:design-task",
      "face": "agent", "side": True, "resume": "design", "exits": {"ok": "report"}},
     {"id": "build", "kind": "agent", "name": "Build", "block": "factory:implement-feature", "face": "agent"}]
+
+# Sample timing figures (sfactory/flowstats.py), in each state a page shows: plenty of runs, a few, none
+HERE = "/design"  # every figure and reason link of a sample answers this page
+LONG = ("The tests did not pass: test_checkout_totals expected 41.20 and got 41.19 after the rounding change, and two "
+        "more tests in the same file failed for the same reason, so the step stopped before it wrote its notes.")
+WHYS = (flowstats.Why("acme/shop", "feature-delivery-1", 3, "failed", "", LONG, "2026-12-20T10:00:00+00:00"),
+        flowstats.Why("acme/shop", "feature-delivery-2", 3, "failed", "", "", "2026-12-19T10:00:00+00:00"))
+BUILD = flowstats.StepTimes(30, 34, 4, 3, tuple(flowstats.Span(2520.0 + 60 * n, f"r{n}") for n in range(30)), (), {},
+                            WHYS)
+APPROVE = flowstats.StepTimes(20, 35, 0, 0, (), tuple(flowstats.Span(10800.0 + 600 * n, f"r{n}") for n in range(35)),
+                              {"approved": 20, "changes": 13, "rejected": 2},
+                              (flowstats.Why("acme/shop", "feature-delivery-3", 2, "changes", "",
+                                             "Split the migration out of this change.", "2026-12-18T10:00:00+00:00"),))
+KINDS = {"build": "agent", "approve": "human"}
+NAMES = {"build": "Build", "approve": "Approve"}
+FULL = flowstats.FlowTimes(30, 23, 10, tuple(flowstats.Span(15000.0, f"r{n}") for n in range(10)),
+                           {"build": BUILD, "approve": APPROVE}, KINDS)
+FEW = flowstats.FlowTimes(3, 2, 2, (flowstats.Span(14000.0, "a"), flowstats.Span(16000.0, "b")),
+                          {"approve": flowstats.StepTimes(2, 2, 0, 0, (), (flowstats.Span(900.0, "a"),
+                                                                           flowstats.Span(1500.0, "b")),
+                                                          {"approved": 1, "changes": 1})}, KINDS)
+UNANSWERED = flowstats.FlowTimes(30, 23, 10, FULL.walls, {"build": BUILD}, KINDS)  # no answer: sent back left off
+BY_ROW = {ROWS[0][0]: FULL, ROWS[1][0]: flowstats.FlowTimes(), ROWS[2][0]: FEW}  # every other row: FULL
 
 
 def spec() -> listview.Spec[Row]:
@@ -69,7 +92,9 @@ def body(args: Mapping[str, str]) -> str:
     cols = [ui.ListCol("Run", lambda x: f'<a href="/design">{ui.e(x[0])}</a>', sort="name"),
             ui.ListCol("State", lambda x: ui.pill(x[1], x[2])),
             ui.ListCol("Flow", lambda x: ui.e(x[3])),
-            ui.ListCol("Took", lambda x: ui.e(str(ui_fmt.duration(x[4]))), num=True)]
+            ui.ListCol("Took", lambda x: ui.e(str(ui_fmt.duration(x[4]))), num=True),
+            *(ui.ListCol(m.label, lambda x, m=m: figures.cell(m, BY_ROW.get(x[0], FULL), HERE), num=True)
+              for m in flowstats.METRICS if not m.step)]
     listed = ui.toolbar(state, ROWS, "run", "Search runs or flows") + ui.list_table(
         state, page.bands, cols, "run", page, actions=lambda x: ['<a href="/design">Open</a>'],
         select=lambda x: x[0], bulk=ui.Bulk("/design", {}, (("✕ Stop", "stop", "danger"),)))
@@ -89,7 +114,44 @@ def body(args: Mapping[str, str]) -> str:
     states = " ".join(ui.pill(k) for k in ("running", "done", "failed", "paused", "waiting", "unknown"))
     return str(ui.lede(f"{ui.mark('failed', '1 sample run failed')} and 1 waits for you.") + listed + ui.section("Pills", f"<p>{states}</p>{counts}")
             + ui.section("Buttons", controls) + ui.section("A detail page", detail)
-            + ui.card("The part you act from", "<p>One box on a page.</p>") + kept() + answering())
+            + ui.card("The part you act from", "<p>One box on a page.</p>") + kept() + timing() + answering())
+
+
+def timing() -> str:
+    """The flow figures in every state the Flows pages show (engine/desk/figures.py, as the pages call it)."""
+    def href(_key: str) -> str:
+        return HERE
+
+    def run_href(_why: flowstats.Why) -> str:
+        return HERE
+
+    view = ops.FlowView("acme/shop", "", "feature-delivery", "Feature delivery", "origin/main", [], {},
+                        ("opus", "sonnet"), engine=True)
+    build = {"id": "build", "kind": "agent", "settings": {"model": {"value": "sonnet"}}}
+    approve = {"id": "approve", "kind": "human"}
+    flow = "feature-delivery"
+    tracked = (
+        ops.GoalView("41", "Make the build faster", HERE, goals.Goal(flow, "build", "took", 5400, 2700), "Build", 4050),
+        ops.GoalView("42", "Finish more runs", HERE, goals.Goal(flow, "", "finish", 0.4, 0.8), "", 0.85),
+        ops.GoalView("43", "Halve the time a run takes", HERE, goals.Goal(flow, "", "wall", 15000, 7200), "", 15000),
+        ops.GoalView("44", "Fewer designs sent back", HERE, goals.Goal(flow, "", "sent-back", 0.37, 0.2), "", 0.45),
+        ops.GoalView("45", "Answer approvals sooner", HERE, goals.Goal(flow, "approve", "wait", 10800, 3600), "Approve",
+                     None))
+    unusable = ("#46 Speed up review: figure.metric is one of " + ", ".join(flowstats.BY_KEY),)
+    opened = figures.step_section(build, BUILD, ops.step_fields(view, build), href, run_href, 30)
+    opened = opened.replace('<details class="sub">', '<details class="sub" open>', 1).replace(
+        "<details><summary", "<details open><summary", 1)  # the long reason's words, wrapping
+    finish = flowstats.BY_KEY["finish"]
+    return str(ui.section("Flow figures, cards", "".join(
+                   f"<p>{line}</p>" for line in (figures.card_line(FULL, href), figures.card_line(UNANSWERED, href))))
+               + figures.flow_section(FULL, KINDS, NAMES, tracked, unusable, href, 30)
+               + figures.flow_section(FEW, KINDS, NAMES, (), (), href, 30)
+               + ui.section("A step's time and rework", opened
+                            + figures.step_section(approve, APPROVE, ops.step_fields(view, approve), href, run_href, 30)
+                            + figures.step_section(build, flowstats.StepTimes(), ops.step_fields(view, build), href,
+                                                   run_href, 30))
+               + ui.section("The runs behind a figure", figures.behind_body(
+                   finish, "", tuple(range(FULL.ended - FULL.finished)), FULL, HERE)))
 
 
 def answering() -> str:

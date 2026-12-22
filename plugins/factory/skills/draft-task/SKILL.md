@@ -36,6 +36,9 @@ happens today, so the description is true. Don't design or build the solution.
 - `body`: Markdown with **Problem.**, **Outcome.** and **Done when** (checkable lines). Keep every requirement the
   person stated and add none; what you inferred goes in `questions`.
 - `questions`: only what would change the task, each with the answer you recommend.
+- An ask to make a flow or a step faster, fail less or be sent back less is an optimisation task: put the figure, its
+  baseline (from the flow's page in the Desk) and its target in the body's block, as
+  [docs/tasks.md#a-task-that-moves-a-figure](../../../../docs/tasks.md#a-task-that-moves-a-figure) says.
 
 When the step runs again, the prompt says what the person asked you to change: change that, keep the rest.
 

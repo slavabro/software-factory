@@ -340,6 +340,20 @@ class Desk:
         return ([Path(r.root) for r in live.snap.repos if r.problem is None or r.problem.kind != "checkout"]
                 if live.snap else [])
 
+    @staticmethod
+    def runs_behind_page(settings: EngineSettings, args: dict[str, str]) -> Response:
+        """`/runs?process&figure[&step]` with `project` (a flow page's figure) or `home` (a Flows list row's): the runs
+        the figure counts (`ops.runs_behind`); a figure that can't be read is a 404 with why."""
+        process, step, project = args.get("process", ""), args.get("step", ""), args.get("project", "")
+        home = args.get("home") if "home" in args else None
+        try:
+            metric, runs, times, step_name = ops.runs_behind(settings, process, args.get("figure", ""), step, project,
+                                                             home)
+        except ops.OpError as e:
+            return Response(404, pages.error_page(settings, "Runs", str(e), "/runs"))
+        every = pages.flow_url(project, process) if project else pages.base_flow_url(process, home or "")
+        return Response(200, pages.runs_page(settings, runs, project, (metric, times, step, step_name, every)))
+
     def flow(self, settings: EngineSettings, project_id: str, process: str) -> ops.FlowView:
         """A process as merged, with its draft, and its spend worked out from its kept usage (only a flow's first page
         waits for its transcripts; a change to the draft never reads them again)."""
@@ -680,7 +694,8 @@ class Desk:
                     notice = pages.notice("failed", "Not added", refused)
             read = self.readings.of("flow.usage").peek((view.project_id, view.process))
             return Response(200, pages.flow_page(settings, view, prs, form, notice, scheduled, just_added,
-                                                 (args.get("step", ""), refused) if refused else None, read))
+                                                 (args.get("step", ""), refused) if refused else None, read,
+                                                 ops.flow_goals(settings, view)))
         if path in ("/production", "/production/project"):
             prod = self.production_read(settings)
             fleet = ops.fleet(settings)
@@ -729,6 +744,8 @@ class Desk:
             return self.backlog_page(path, args, settings, form)
         if path == "/runs":
             project = args.get("project", "")
+            if "figure" in args:  # the runs behind one figure: a read, it changes nothing
+                return self.runs_behind_page(settings, args)
             return Response(200, pages.runs_page(settings, runlog.recent(pages.RECENT_RUNS, project), project))
         if path == "/engine":
             live = self.live(settings)

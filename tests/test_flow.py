@@ -21,10 +21,11 @@ import isolation  # noqa: F401,E402 — the user's state is never touched (tests
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "plugins" / "factory"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))  # test_cost's fixtures
 
-from sfactory import config, cost, flow, identity, runlog, sdlc, usage  # noqa: E402
+from sfactory import config, cost, flow, flowstats, identity, runlog, sdlc, usage  # noqa: E402
 
 SHOP = "local/shop"  # make_project's id: its origin is a local path, so the checkout's folder names it
 from test_cost import Sandbox, at, turn, typed  # noqa: E402
+from test_runlog import write_run  # noqa: E402
 
 GIT = ["git", "-c", "user.name=t", "-c", "user.email=t@t"]
 
@@ -512,6 +513,23 @@ class FiguresTests(unittest.TestCase):
         self.assertFalse(both.uncounted)  # counted in part
         self.assertFalse(flow.Figures().uncounted)  # nothing missing: no runs, not "not counted"
 
+    def test_figures_sum_times(self):
+        kinds = {"build": "agent"}
+
+        def times(rid, project, seconds):
+            return flowstats.measure([runlog.Run(
+                id=rid, project=project, root="", process="f", target="project", subject="", who="", session="",
+                executor="engine", billing="plan", started="2026-12-01T10:00:00+00:00",
+                ended=f"2026-12-01T10:{seconds // 60:02d}:00+00:00", result="ok", steps=[
+                    runlog.StepRow(1, "build", 1, "2026-12-01T10:00:00+00:00",
+                                   f"2026-12-01T10:{seconds // 60:02d}:00+00:00", "ok")])], kinds, {})
+
+        both = flow.Figures(runs=1, times=times("a", "p", 60)) + flow.Figures(runs=1, times=times("b", "q", 300))
+        self.assertEqual((both.runs, both.times.started, both.times.finished), (2, 2, 2))
+        self.assertEqual(sorted(s.seconds for s in both.times.walls), [60, 300])
+        self.assertEqual(both.times.steps["build"].median_took, 180)  # of both projects' samples
+        self.assertEqual(flow.Figures().times, flowstats.FlowTimes())
+
 
 class FlowFiguresTests(Sandbox):
     def setUp(self):
@@ -598,6 +616,38 @@ class FlowFiguresTests(Sandbox):
         self.assertIn("feature", got)
         self.assertNotIn("review", got)  # absent here, so the catalogue counts it as missing in this project
         self.assertEqual(runs.call_count, 1)
+
+    def test_flow_figures_measure_each_flow_its_own_runs(self):
+        self.seed()
+        read = flow.usage_of({SHOP: self.project}, self.since)[SHOP]
+        got = flow.flow_figures(self.project, read)
+        feature, review = got["feature"].times, got["review"].times
+        self.assertEqual((feature.started, feature.finished), (2, 2))  # the 15 Nov run is outside the window
+        self.assertEqual(feature.steps["design"].took, (flowstats.Span(120, feature.steps["design"].took[0].run),))
+        self.assertEqual((review.started, review.walls), (0, ()))  # review never ran
+        self.assertEqual(set(review.steps), {"look"})
+
+    def test_project_spend_has_times_per_step(self):
+        self.seed()
+        write_run([{"id": "rf", "project": SHOP, "process": "feature", "started": 3600, "ended": 3000,
+                    "result": "failed", "steps": [{"step": "build", "begun": 3600, "ended": 3000, "result": "failed",
+                                                   "note": "first words"}]}], NOW)
+        read = flow.usage_of({SHOP: self.project}, self.since)[SHOP]
+        out = flow.project_spend(self.project, "feature", self.since, read)
+        self.assertEqual((out["times"].started, out["times"].ended, out["times"].finished), (3, 3, 2))
+        for step in out["steps"]:
+            self.assertIs(step["times"], out["times"].steps[step["id"]])
+        build = out["times"].steps["build"]
+        self.assertEqual((build.attempts, build.failed, [w.text for w in build.whys]), (2, 1, ["first words"]))
+        self.assertIs(flow.project_spend(self.project, "feature", self.since, read), out)  # nothing changed: kept
+        runlog.output_end("rf", 1, note="second words")  # the same attempt's words, changed later
+        again = flow.project_spend(self.project, "feature", self.since, read)
+        self.assertEqual([w.text for w in again["times"].steps["build"].whys], ["second words"])
+        write_run([{"id": "rg", "project": SHOP, "process": "feature", "started": 2000, "ended": 1900,
+                    "result": "failed", "steps": [{"step": "build", "begun": 2000, "ended": 1900, "result": "failed",
+                                                   "note": "new words"}]}], NOW)
+        third = flow.project_spend(self.project, "feature", self.since, read)
+        self.assertEqual([w.text for w in third["times"].steps["build"].whys], ["new words", "second words"])
 
 
 class SettingTests(Base):
