@@ -1928,7 +1928,7 @@ schemes = ["light", "dark"]
 - [x] No case gets more than `attempts` operation tries and one diagnosis per round without a person's answer (test 1).
 - [x] `factory engine support close` ends a case through a flow run, and `support` is a settings kind (tests 15, 4).
 - [x] The Inbox lists open cases and the operations in words, each cell labelled for the phone, and says when a project's support is not working (test 14).
-- [ ] It has no sideways scroll at phone width and reads in both themes (look:inbox-cases).
+- [x] It has no sideways scroll at phone width and reads in both themes (look:inbox-cases).
 - [x] `factory verify` passes.
 
 ## Open Questions
@@ -1937,7 +1937,7 @@ schemes = ["light", "dark"]
 - [ ] When does FamilyOffice adopt it? Recommended: its own task under F-24 right after this one (its `rerun_job`, `restart_service`, `refetch_prices`, `reread_documents`, `retry_mail_triage` become operations; a Postgres binding and its driver), because it changes another repo and needs that repo's gate and data.
 - [ ] In FamilyOffice, a code fix today opens a draft PR at once; under this module it files a waiting ticket. Recommended: the ticket, as you asked; decide in the adoption task.
 - [ ] Should `sync-branch` resolve conflicts without asking? Recommended: yes (`auto`), because the gate, CI and your merge approval still judge the result; set it to `ask` per project.
-- [ ] `look:inbox-cases` is not taken in this repo today (`.factory.toml` has no `[look] serve`), so that one criterion stays unticked and the flow's report names it. Recommended: accept, and make `[look] serve` for the Desk its own task.
+- [x] `look:inbox-cases` was not taken at first (no `[look] serve`); main since gained one, the preview now serves `/inbox`, and all four looks are taken and read well.
 - [ ] With the spend switch off, should model-free operations still run? Recommended: no, cases wait: one switch stops everything support does.
 - [ ] `pr.behind` reads GitHub's `mergeStateStatus == "BEHIND"`, which (not tested) is given only where a rule requires
   branches to be up to date; this repo has none. Recommended: a follow-up task that reads how far behind a branch is
