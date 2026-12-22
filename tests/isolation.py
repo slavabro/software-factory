@@ -25,7 +25,11 @@ STATE = tempfile.mkdtemp(prefix="factory-test-state-")
 atexit.register(shutil.rmtree, STATE, True)
 os.environ["FACTORY_ENGINE_STATE"] = STATE
 os.environ["FACTORY_HOME"] = os.path.join(STATE, "cache")  # the usage store and run logs, not ~/.cache
-os.environ.pop("FACTORY_CODE", None)  # a run pins it to the engine's build: the tests run the code under test
+# a run pins it to the engine's build: the tests run the code under test. A pin to this checkout's own code is that code
+# (the engine's tests import helpers from here after `engine.factory` pinned their tree to it), so it stays.
+_OWN = os.path.join(os.path.dirname(os.path.dirname(os.path.realpath(__file__))), "plugins", "factory")
+if os.path.realpath(os.environ.get("FACTORY_CODE") or os.devnull) != _OWN:
+    os.environ.pop("FACTORY_CODE", None)
 for name in ("FACTORY_RUNS_DB", "FACTORY_TASKS_DB", "FACTORY_SUPPORT_DB"):  # an override in the user's shell names the user's files
     os.environ.pop(name, None)
 # the engine's settings (engine.toml: the spend switch, the repos), its builds and the user's factory.toml: the

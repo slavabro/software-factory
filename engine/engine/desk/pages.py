@@ -22,10 +22,11 @@ from urllib.parse import parse_qsl, quote, urlencode, urlsplit
 from zoneinfo import ZoneInfo
 
 from engine import delivery, health as engine_health, ops, production, registry, schedules
+from engine.desk import figures
 from engine.desk.repos import CI, PR, RepoGitHub
 from engine import readings
 from engine.readings import Reading
-from engine.factory import deploy_policy, enginesource, flowgraph, flowlib, identity, install, outputs, report_model, runlog, sdlc, status, ui, ui_detail, ui_fmt, ui_form, ui_frame
+from engine.factory import deploy_policy, enginesource, flowgraph, flowlib, flowstats, identity, install, outputs, report_model, runlog, sdlc, status, ui, ui_detail, ui_fmt, ui_form, ui_frame
 from engine.factory import flow as factory_flow
 from engine.factory import targets as factory_targets
 from engine.factory import ui_list
@@ -855,16 +856,21 @@ def runs_list(runs: list[Any]) -> ui_list.Spec[Any]:
                ui_list.Sort("took", "Took longest", run_took)))
 
 
-def runs_columns(settings: EngineSettings) -> list[ui.ListCol[Any]]:
+def runs_columns(settings: EngineSettings, step: str = "",
+                 reasons: Mapping[str, str] | None = None) -> list[ui.ListCol[Any]]:
+    """The Runs list's columns; `step`: each run links to that step's latest attempt; `reasons` (run id → words): a
+    Reason column."""
     def on(r: Any) -> str:
         url = "/run?" + urlencode({"project": r.project, "process": r.process, "id": r.id})
+        seq = next((x.seq for x in reversed(r.steps) if x.step == step), None) if step else None
+        url += f"#step-{seq}" if seq else ""
         about = " · ".join(x for x in (r.target if r.subject else "", f"by {r.who}" if r.who else "") if x)
         return link(url, r.subject or r.id) + (f' <span class="note">{e(about)}</span>' if about else "")
 
     def took_cell(r: Any) -> str:
         return took(s) if (s := run_took(r)) else "—"
 
-    return [ui.ListCol("On", on),
+    cols = [ui.ListCol("On", on),
             ui.ListCol("Flow", lambda r: f"{e(r.project)} · {e(r.process)}"),
             ui.ListCol("Started", lambda r: f'{when(datetime.fromisoformat(r.started), settings)} '
                                             f'<span class="note">{since_words(r.started)}</span>', sort="started"),
@@ -872,27 +878,47 @@ def runs_columns(settings: EngineSettings) -> list[ui.ListCol[Any]]:
             ui.ListCol("Ran in", lambda r: e("engine" if r.executor == "engine" else "session")
                        + (f" · {e(r.event)}" if r.event else "")),
             ui.ListCol("Took", took_cell, num=True, sort="took")]
+    if reasons is not None:
+        cols.append(ui.ListCol("Reason", lambda r: e(ui_fmt.clip(reasons[r.id], figures.REASON_CHARS))
+                               if reasons.get(r.id) else "—"))
+    return cols
 
 
 def flow_runs_html(runs: list[Any], settings: EngineSettings, project: str = "",
-                   args: Mapping[str, str] | None = None) -> str:
+                   args: Mapping[str, str] | None = None, step: str = "", reasons: Mapping[str, str] | None = None,
+                   none: str = "", behind: bool = False) -> str:
     """The latest flow runs (`project`: whose), from the run log: in a session or in the engine, newest first; narrowed,
-    grouped and sorted through the list's toolbar (`args`: the address's choices)."""
+    grouped and sorted through the list's toolbar (`args`: the address's choices). `step`: each run links to that step's
+    latest attempt on its page; `reasons`: run id → the words kept with that step's bad attempt, a Reason column when
+    given; `none`: what an empty list says instead of how to start a run; `behind`: a figure's runs, no toolbar."""
     if not runs:
+        if none:
+            return f'<p class="note">{e(none)}</p>'
         on = f" on {e(project_label(project))}" if project else ""
         return (f'<p class="note">No flow has run{on} yet. Start one with <code>/factory:run</code> in a session, or '
                 '<code>factory engine flow run</code>.</p>')
     state = ui_list.State.read(runs_list(runs), {**({"project": project} if project else {}), **(args or {})})
-    out = str(ui.toolbar(state, runs, "run", "Search runs"))
+    out = "" if behind else str(ui.toolbar(state, runs, "run", "Search runs"))
     page = state.paged(runs)
     if not page.bands:
         return out + empty("No run matches.", link(state.cleared_url(), "Show all"))
-    return out + str(ui.list_table(state, page.bands, runs_columns(settings), "run", page))
+    return out + str(ui.list_table(state, page.bands, runs_columns(settings, step, reasons), "run", page))
 
 
-def runs_page(settings: EngineSettings, flow_runs: list[Any], project: str = "",
-              args: Mapping[str, str] | None = None) -> str:
-    """The latest flow runs, from the run log: every project's, or one's (its Runs tab)."""
+def runs_page(settings: EngineSettings, flow_runs: list[Any], project: str = "", args: Mapping[str, str] | None = None,
+              behind: tuple[Any, Any, str, str, str] | None = None) -> str:
+    """The latest flow runs, from the run log: every project's, or one's (its Runs tab). With `behind` (the figure's
+    `flowstats.Metric`, its own times, its step, the step's name, the URL of every run of the flow), `flow_runs` are
+    the runs that figure counts (`ops.runs_behind`), said in words first, each linked to its step and with the words
+    kept with it."""
+    if behind is not None:
+        metric, times, step, step_name, all_runs = behind
+        whys = getattr(times, "whys", ())
+        reasons = {w.run: w.text or "no reason recorded" for w in reversed(whys)} if whys else None  # the latest wins
+        body = figures.behind_body(metric, step_name, flow_runs, times, all_runs)
+        body += part("Runs", flow_runs_html(flow_runs, settings, project, None, step, reasons,
+                                            "No run counts in this figure.", True))
+        return layout(f"Runs behind {metric.label.lower()}", "/runs", settings, None, body, project=project, tab="runs")
     older = info(f"The latest {RECENT_RUNS}, newest first. Each run's steps, spend and log are on its page.")
     said = tally_words(run_tally(flow_runs))
     finding = ((f"{plural(len(flow_runs), 'recent run')}: " + ", ".join(said) if said
@@ -1685,6 +1711,8 @@ def _panel(view: ops.FlowView, entry: dict[str, Any], spend: dict[str, Any], est
             stop = (post_form("trust-stop", {"project": view.project_id, "process": view.process, "step": entry["id"]},
                               "Stop trusting", form, css="secondary") if form else "")
             trust = (f'<p class="note">Approves itself since {e(entry["trusted_since"])}.</p>{stop}')
+    if not view.base:  # a project's runs: the base has none
+        parts.append(time_section(view, entry))
     parts.append(section("Settings", settings_fact(view, entry), settings_form(view, entry, form) + trust,
                          opened=True))
     if entry["kind"] == "agent":
@@ -1714,6 +1742,16 @@ def _panel(view: ops.FlowView, entry: dict[str, Any], spend: dict[str, Any], est
     if form and not entry.get("group"):
         parts.append(place_html(view, entry, form))
     return f'<div class="panel">{"".join(parts)}</div>'
+
+
+def time_section(view: ops.FlowView, entry: dict[str, Any]) -> str:
+    """The step's "Time and rework": its figures, each linked to the runs behind it, and the settings that move them."""
+    times = next((s.get("times") for s in view.spend.get("steps", []) if s["id"] == entry["id"]), None)
+    return figures.step_section(
+        entry, times or flowstats.StepTimes(), ops.step_fields(view, entry),
+        href=lambda key: figures.behind_url(view.process, key, entry["id"], project=view.project_id),
+        run_href=lambda w: run_url_of(w.project, view.process, w.run) + f"#step-{w.seq}",
+        window=ops.FLOW_WINDOW_DAYS)
 
 
 def _spend_section(view: ops.FlowView, entry: dict[str, Any], spend: dict[str, Any], est: dict[str, Any] | None) -> str:
@@ -1863,10 +1901,14 @@ def run_page(settings: EngineSettings, view: ops.FlowView, run: dict[str, Any], 
                       for a in acts.get(int(s["seq"]), []))
         attempt = "" if s["attempt"] == 1 else f' <span class="note">(attempt {s["attempt"]})</span>'
         did_html = f'<ul class="plain">{did}</ul>' if did else ""
-        rows.append([str(s["seq"]), f'<strong>{e(entry["name"])}</strong>{attempt}{did_html}', face(entry),
+        rows.append([f'<a id="step-{e(s["seq"])}"></a>{e(s["seq"])}', f'<strong>{e(entry["name"])}</strong>{attempt}{did_html}', face(entry),
                      when(datetime.fromisoformat(s["begun"]), settings), took(s["seconds"]),
                      e(model_word(s["model"])) if s["model"] else "—", count(s["tokens"]), usd(s["cost"]),
                      result_mark(s["result"], bool(s.get("auto")))])
+        if s.get("result") == "failed" or s.get("result") == flowstats.SENT_BACK and s.get("person"):
+            said = (s.get("outputs") or {}).get("note") or ""
+            rows.append(ui.Wide(f'<p class="note">Why: {e(said)}</p>' if said
+                                else '<p class="note">Why: no reason recorded</p>'))
         if s.get("outputs"):
             rows.append(ui.Wide(output_html(run["id"], s)))
     length = (took((datetime.fromisoformat(run["ended"]) - datetime.fromisoformat(run["started"])).total_seconds())
@@ -2100,10 +2142,12 @@ BASE_HINT = ("Open a step for how it runs and what it asks. What it costs and it
 
 def flow_page(settings: EngineSettings, view: ops.FlowView, prs: Reading[tuple[PR, ...]] | None, form: str = "",
               notice: str = "", scheduled: list[ops.FlowSchedule] | None = None, just_added: str = "",
-              refused: tuple[str, str] | None = None, spend_read: Reading[Any] | None = None) -> str:
+              refused: tuple[str, str] | None = None, spend_read: Reading[Any] | None = None,
+              goals: tuple[tuple[ops.GoalView, ...], tuple[str, ...]] = ((), ())) -> str:
     """The process as its building blocks, stage by stage; a block opens into its panel (a disclosure). Above them
-    one sentence and one line of numbers; every explanation behind an ⓘ. The body is `flow_body`, the same as the
-    base flow's on the Flows page."""
+    one sentence and one line of numbers; every explanation behind an ⓘ; then "Time and rework" (where the time
+    goes, the flow's figures, the tasks tracking them: `goals`, `ops.flow_goals`). The body is `flow_body`, the same
+    as the base flow's on the Flows page."""
     spends, _ = step_spends(view)
     runs = view.spend.get("runs", [])
     total, outside = view.spend["total"], view.spend["outside"]
@@ -2135,7 +2179,12 @@ def flow_page(settings: EngineSettings, view: ops.FlowView, prs: Reading[tuple[P
     timing = schedule_state(scheduled or [], settings)
     meta = (f'{trigger_words(view)}{" · " + timing if timing else ""} · {e(view.department or "No department")}'
             f' · {count(total["tokens"])} tokens · {e(plural(total["sessions"], "session"))}{billed} · {last}')
-    body = (notice + lede(f"{finding} {info(explain)}") + (as_of(spend_read) if spend_read else "")
+    kinds = {x["id"]: x["kind"] for x in view.plan}
+    times = figures.flow_section(view.spend.get("times") or flowstats.FlowTimes(), kinds,
+                                 {x["id"]: x["name"] for x in view.plan}, goals[0], goals[1],
+                                 lambda key: figures.behind_url(view.process, key, project=view.project_id),
+                                 ops.FLOW_WINDOW_DAYS)
+    body = (notice + lede(f"{finding} {info(explain)}") + (as_of(spend_read) if spend_read else "") + times
             + flow_body(settings, view, prs, form, scheduled or [], just_added, refused))
     if form:
         body = draft_bar(view, form) + body

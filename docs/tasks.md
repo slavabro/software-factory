@@ -67,3 +67,28 @@ the worked example.
 `[tasks] system = "factory"` (the default) uses this system; `system = "commands"` uses the repo's own `new` /
 `exists` commands instead (e.g. GitHub issues). `id_pattern` is what a task reference looks like in prose;
 capability specs, which must stay free of history, refuse it ([factory-toml.md](factory-toml.md)).
+
+## A task that moves a figure
+
+An optimisation task (make a flow faster, send fewer designs back) says which figure it sets out to move, where it
+stood when the task was written and where it should get to, in one fenced `toml` block anywhere in its body. It works
+the same in every tracker: the block is the task's own words, read by `sfactory/goals.py`.
+
+```toml
+[figure]
+flow = "feature-delivery"
+step = "review-design"   # leave out for a figure of the whole flow
+metric = "took"          # a key of flowstats.METRICS
+baseline = 5400          # the figure when the task was written
+target = 2700
+```
+
+- `metric` is one of the figures the Desk shows for a flow: of the whole flow `wall` (median start to finish),
+  `finish` (share of runs that finish), `sent-back` (share of a person's answers that ask for changes); of a step
+  `took`, `slowest`, `failed`, `retried`, `wait`, `step-sent-back`. A step figure names its `step`; a flow figure
+  names none.
+- Values are in the figure's base unit: seconds, or a share from 0 to 1 (`0.37`, not `37%`). The baseline and the
+  target differ; either may be the larger, so a figure can be meant to go up or down.
+- The flow's page in the Desk lists the open and done tasks that track it under "Time and rework", each with its
+  baseline, the figure now, its target and how far it has moved. A block that cannot be used (an unknown metric, a
+  step missing) is named there with why, never dropped unseen.

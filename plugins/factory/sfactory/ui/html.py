@@ -143,6 +143,16 @@ def shares(rows: Sequence[tuple[str, float, str]], label: str) -> str:
     return f'<ul class="shares" aria-label="{e(label)}">{items}</ul>'
 
 
+def goal(title: str, words: str, baseline: str, now: str, target: str, fraction: float | None) -> str:
+    """A figure a task sets out to move: its title (HTML), where it stands in words, and baseline, now and target as
+    figures, with one bar of how far it has gone. The words say it; the bar only shows it (no colour pair)."""
+    pct = 0.0 if fraction is None else max(0.0, min(fraction, 1.0)) * 100
+    bar = (f'<svg class="goal-bar" viewBox="0 0 100 8" preserveAspectRatio="none" aria-hidden="true">'
+           f'<rect class="track" width="100" height="8"/><rect width="{pct:.1f}" height="8"/></svg>')
+    return (f'<div class="goal"><p class="goal-title">{title}</p><p class="goal-words">{e(words)}</p>{bar}'
+            f'{facts([("Baseline", e(baseline)), ("Now", e(now)), ("Target", e(target))], grid=True)}</div>')
+
+
 _HEADING = re.compile(r"#{1,6}\s+(.*)")
 _ITEM = re.compile(r"\s*(?:[-*+]|(\d+)[.)])\s+(.*)")
 
@@ -1603,3 +1613,9 @@ table.list tr.band th{flex:1 1 100%;padding:0}
 }
 """
 CSS += TOOLBAR_CSS
+
+
+GOAL_CSS = (".goal{display:grid;gap:var(--space-xs);padding:var(--space-s) 0;border-top:1px solid var(--border)}"
+            ".goal p{margin:0}.goal-words{font-weight:600}"
+            ".goal-bar{width:100%;height:8px}.goal-bar rect{fill:var(--fg)}.goal-bar .track{fill:var(--track)}\n")
+CSS += GOAL_CSS

@@ -5,13 +5,17 @@ that lands on the Overview without being meant to, and a nav item that doesn't o
 from __future__ import annotations
 
 import asyncio
+import html
 import json
 import os
+import re
+import sys
 import unittest
 import uuid
 from collections import deque
 from datetime import datetime, timedelta, timezone
 from html.parser import HTMLParser
+from pathlib import Path
 from unittest import mock
 from urllib.parse import parse_qsl, urlencode, urljoin, urlsplit
 
@@ -20,11 +24,14 @@ from factory_runtime.testing import local_env
 from engine import ops
 from engine import settings as settings_mod
 from engine.desk import pages, repos
-from engine.factory import flow as factory_flow, install, runlog
+from engine.factory import flow as factory_flow, flowstats, install, runlog
 from engine.settings import NAMESPACE
 from tests import STATE
 from tests.repo_fixture import PROJECT, git, make_repo
 from tests.test_desk import Isolated, Served
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "tests"))
+from test_runlog import write_run  # noqa: E402 — runs written at given times (tests/test_runlog.py)
 
 LIMIT = 400  # pages a crawl reads at most: every kind of page, many times over
 SHOWN = {path: ("view", "group", "sort") for path in ("/flows", "/runs", "/costs", "/projects")}  # a list's presentation (keys_of)
@@ -256,6 +263,53 @@ class DeskLinksTest(unittest.IsolatedAsyncioTestCase, Isolated, Served):
                    for pair in parse_qsl(urlsplit(href).query) if pair[0] in SHOWN["/flows"]}
         self.assertLessEqual({"view", "group", "sort"}, {k for k, _ in offered})
         self.assertLessEqual(offered, {pair for q in opened for pair in q.items()})
+
+    async def test_runs_behind_page(self) -> None:
+        """#450 test 22: every figure's link (the list's, the flow page's, a panel's) answers, says what it lists and
+        lists exactly the runs its figure counts; a figure with none says so; a link that can't be read is a 404."""
+        now = datetime.now(timezone.utc)
+        write_run([{"id": "qa-failed", "project": PROJECT, "process": "qa", "started": 3600, "ended": 3000,
+                    "result": "failed", "steps": [{"step": "check", "begun": 3600, "ended": 3300, "result": "failed"},
+                                                  {"step": "check", "begun": 3300, "ended": 3000, "result": "failed",
+                                                   "note": "the checks did not pass"}]}],
+                  now)
+        view = ops.flows_view(self.settings)
+        c = await self.crawled()
+        self.assertEqual(c.problems, [], "\n".join(c.problems))
+        crawled = {t for t in c.landed if urlsplit(t).path == "/runs" and "figure" in dict(parse_qsl(urlsplit(t).query))}
+        self.assertTrue(any("step=" in t for t in crawled), crawled)  # a panel's figures
+        self.assertTrue(any("step=" not in t for t in crawled), crawled)  # the flow page's
+        for metric in flowstats.METRICS:
+            step = "check" if metric.step and "script" in metric.kinds else "approve" if metric.step else ""
+            process = "qa" if step != "approve" else "gate"
+            for where in ({"project": PROJECT}, {"home": next(x.home for x in view.entries if x.id == process)}):
+                with self.subTest(metric.key, **where):
+                    target = "/runs?" + urlencode({**where, "process": process, "figure": metric.key,
+                                                   **({"step": step} if step else {})})
+                    status, _, body = await asyncio.to_thread(self.get, target)
+                    self.assertEqual(status, 200, body[:500])
+                    _, runs, _, _ = ops.runs_behind(self.settings, process, metric.key, step,
+                                                    where.get("project", ""), where.get("home"))
+                    listed = re.findall(r'href="/run\?[^"]*?id=([^"#&]+)', body)
+                    self.assertEqual(listed, [r.id for r in runs])
+                    if runs:
+                        self.assertIn(html.escape(metric.listed), body)
+                    else:
+                        self.assertIn("No run counts in this figure.", body)
+        failed = await asyncio.to_thread(self.get, "/runs?" + urlencode(
+            {"project": PROJECT, "process": "qa", "figure": "failed", "step": "check"}))
+        self.assertIn("the checks did not pass", failed[2])  # the latest attempt's words
+        self.assertIn("#step-2", failed[2])  # each run opens at the step's latest attempt
+        self.assertIn("Reason", failed[2])
+        for target, why in (({"project": PROJECT, "process": "qa", "figure": "speed"}, "no figure"),
+                            ({"project": PROJECT, "process": "qa", "figure": "finish", "step": "check"}, "name no step"),
+                            ({"project": PROJECT, "process": "qa", "figure": "failed"}, "name the step"),
+                            ({"process": "qa", "figure": "finish"}, "give one of project or home")):
+            with self.subTest(why):
+                status, _, body = await asyncio.to_thread(self.get, "/runs?" + urlencode(target))
+                self.assertEqual(status, 404)
+                self.assertIn(why, html.unescape(body))
+
 
 if __name__ == "__main__":
     unittest.main()
