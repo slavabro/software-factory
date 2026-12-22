@@ -3,12 +3,14 @@ targets are tried in, and one pipeline as named stages with its checks, what eac
 its usual (sfactory/ci/view.py).
 
 Built from the design system's parts (sfactory/ui) like every page: the finding first, the meaning in tables, the
-mechanics (commits, events, attempts, runners, labels) folded away. Every state is a word and a shape; the time bars
-are SVG drawn with attributes, not inline styles (the desk's CSP allows none).
+mechanics (commits, events, attempts, runners, labels) folded away. Every state is a word and a shape; the stages are a
+`ui.flowchart` and the time bars a `detail.timeline`, placed by classes, not inline styles (the desk's CSP allows
+none).
 """
 
 from __future__ import annotations
 
+from functools import partial
 from itertools import permutations
 from typing import Any, TypeAlias
 from urllib.parse import urlencode
@@ -16,9 +18,9 @@ from urllib.parse import urlencode
 from engine import readings
 from engine.readings import Reading
 from engine.desk.pages import shown as with_age
-from engine.desk.pages import (Col, actions, ago, as_of, change_started, live_region, project_label, project_url, tab_back, confirm_button, confirm_page, details, e, empty, info, layout, lede,
+from engine.desk.pages import (Col, actions, ago, alert, as_of, change_started, live_region, project_label, project_url, tab_back, confirm_button, confirm_page, details, e, empty, info, layout, lede,
                                link, mark, mechanics, notice, part, plural, post_form, table)
-from engine.factory import ci_model, ci_view, ci_words, ui, ui_fmt
+from engine.factory import ci_model, ci_view, ci_words, flowgraph, ui, ui_detail, ui_fmt, ui_form, ui_frame
 from engine.settings import EngineSettings
 
 State = ci_model.State
@@ -34,7 +36,7 @@ ALL_SHOWN = 20  # across projects
 PIPELINES_INFO = ("The newest runs across projects. Each row is one workflow run on one commit; the shapes are its "
                   "stages left to right, ◆ the gate merge and deploy wait for. Plumbing (the router, a retry) is left "
                   "out.")
-TIMELINE_INFO = "From the first job ready to the last one done. Dotted: waiting for a free runner. Solid: running."
+TIMELINE_INFO = "From the first job ready to the last one done. Dashed: waiting for a free runner. Solid: running."
 
 
 def ci_url(name: str) -> str:
@@ -170,7 +172,7 @@ def ci_project_page(settings: EngineSettings, name: str, read: Reading[Snapshot]
     if snap is None:  # nothing read yet: the page keeps asking, and shows the CI once it is read
         return layout(f"{project_label(name)} · CI", "/ci", settings, None, live_region("ci-now", often, as_of(read)),
                       project=name, tab="ci")
-    note_line = f'<p class="alert">{mark("unknown", "Note")} {e(snap.error)}</p>' if snap.error else ""
+    note_line = alert("unknown", "Note", e(snap.error)) if snap.error else ""
     body = note + live_region("ci-now", often, note_line + lede(finding(snap)) + as_of(read))
     body += targets_section(snap, name, form, often)
     body += settings_section(snap, name, form)  # forms are never in a live region: nothing moves under a click
@@ -183,9 +185,9 @@ def ci_project_page(settings: EngineSettings, name: str, read: Reading[Snapshot]
             [[f"<code>{e(r.name)}</code>", mark("passed", "Online") if r.online else mark("stuck", "Offline"),
               "busy" if r.busy else "idle", f'<span class="note">{e(", ".join(r.labels))}</span>'] for r in snap.runners]))
     if snap.moves:
-        items = "".join(f"<li><span class=\"note\">{e(m.get('at', ''))} · {e(m.get('who', ''))}</span> "
-                        f"{e(ci_words.move_words(m))}</li>" for m in snap.moves)
-        rest += part("Changes", f'<ul class="plain">{items}</ul>')
+        rest += part("Changes", ui_detail.plain_list(
+            f"<span class=\"note\">{e(m.get('at', ''))} · {e(m.get('who', ''))}</span> {e(ci_words.move_words(m))}"
+            for m in snap.moves))
     rest += mechanics([("CI system", e(snap.provider)),
                        ("Gate", e(snap.gate) if snap.gate else "none named ([ci] gate)"),
                        ("Order from", "the Desk (live)" if snap.order_source == "live" else ".factory.toml")])
@@ -213,16 +215,15 @@ def targets_section(snap: Snapshot, name: str, form: str, every: float) -> str:
                        "moved. Add <code>[ci]</code> with its targets and order (docs/factory-ci.md), then "
                        "<code>factory ci init</code>.")
     elif not snap.routable:
-        problems = "".join(f"<li>{e(p)}</li>" for p in snap.problems)
-        cant = mark("stuck", "Can't move")
-        choose = (f'<p class="alert">{cant} Its jobs don&#39;t take their runner from the router, so changing the '
-                  f'order would change nothing yet:</p><ul class="plain">{problems}</ul>')
+        choose = (alert("stuck", "Can't move", "Its jobs don&#39;t take their runner from the router, so changing "
+                        "the order would change nothing yet:")
+                  + ui_detail.plain_list(e(p) for p in snap.problems))
     elif form:
         buttons = []
         for order in orders(list(snap.targets)):
             label = " → ".join(order) + (" only" if len(order) == 1 and len(snap.targets) > 1 else "")
             if order == snap.order:
-                buttons.append(f'<span class="chosen">{mark("current", label)}</span>')
+                buttons.append(ui.pill("current", label))
             else:
                 buttons.append(confirm_button("ci-use", {"project": name, "order": ",".join(order)}, label, quiet=True))
         if snap.order_source == "live":
@@ -253,15 +254,13 @@ def settings_section(snap: Snapshot, name: str, form: str) -> str:
                     info(SETTINGS_INFO), anchor="settings")
 
     def text(key: str, label: str, help_: str, wide: bool = False) -> str:
-        return (f'<div class="setting{" wide" if wide else ""}"><label for="ci-{e(key)}">{e(label)}</label>'
-                f'<input type="text" id="ci-{e(key)}" name="{e(key)}" value="{e(f.get(key, ""))}">'
-                f'<span class="help">{e(help_)}</span></div>')
+        box = f'<input type="text" id="ci-{e(key)}" name="{e(key)}" value="{e(f.get(key, ""))}">'
+        return str(ui_form.field(label, box, help=help_, wide=wide, for_id=f"ci-{key}"))
 
     def area(key: str, label: str, help_: str) -> str:
         rows = max(3, f.get(key, "").count("\n") + 2)
-        return (f'<div class="setting wide"><label for="ci-{e(key)}">{e(label)}</label>'
-                f'<textarea id="ci-{e(key)}" name="{e(key)}" rows="{rows}">{e(f.get(key, ""))}</textarea>'
-                f'<span class="help">{e(help_)}</span></div>')
+        box = f'<textarea id="ci-{e(key)}" name="{e(key)}" rows="{rows}">{e(f.get(key, ""))}</textarea>'
+        return str(ui_form.field(label, box, help=help_, wide=True, for_id=f"ci-{key}"))
 
     where = (text("order", "Order (from the file)", "targets, first healthy runs CI; the order buttons above override "
                                                     "it live")
@@ -274,28 +273,30 @@ def settings_section(snap: Snapshot, name: str, form: str) -> str:
     meaning = (area("stages", "Stages", "one per line, in order: Name: job, job* (globs on job names)")
                + area("checks", "What each check proves", "one per line: job (or glob) = what it proves")
                + text("plumbing", "Plumbing", "workflows or jobs that only run CI itself, comma-separated", wide=True))
-    inner = (f'<h3>Where it runs</h3><div class="settings">{where}{targets}</div>'
-             f'<h3>What a run means</h3><div class="settings">{meaning}</div>')
+    inner = (f'<h3>Where it runs</h3>{ui_form.form_grid([where, targets])}'
+             f'<h3>What a run means</h3>{ui_form.form_grid([meaning])}')
+    submit = ui_form.sticky_actions('<button type="submit">Review changes…</button>',
+                                    '<span class="note">Nothing changes until you open the PR on the next page.</span>')
     body = (f'<form method="post" action="/act/ci-settings" class="settings-form" data-dirty>'
             f'<input type="hidden" name="repo" value="{e(name)}"><input type="hidden" name="form" value="{e(form)}">'
-            f'{inner}<div class="sticky-submit"><button type="submit">Review changes…</button>'
-            f'<span class="help">Nothing changes until you open the PR on the next page.</span></div></form>')
+            f'{inner}{submit}</form>')
     return part("Settings", body, info(SETTINGS_INFO), anchor="settings")
 
 
 def stuck_section(snap: Snapshot, name: str, form: str) -> str:
-    items = "".join(stuck_item(name, s) for s in snap.stuck)
+    items = ui_detail.plain_list(stuck_item(name, s) for s in snap.stuck)
     button = ""
     if form and any(s.rescue for s in snap.stuck) and snap.steered and snap.routable:
         button = actions(post_form("ci-tick", {"project": name}, "Re-run what can move now", form, css="secondary",
                                    busy="Re-running…"))
-    return part("Stuck", f'<ul class="plain needs">{items}</ul>{button}')
+    return part("Stuck", items + button)
 
 
 def stuck_item(name: str, s: Stuck) -> str:
-    return (f"<li>{mark('stuck')} {link(pipeline_url(name, s.pipeline.id), s.pipeline.workflow)} · "
+    """One stuck job, a list item's content: where it is, why, and what to do."""
+    return (f"{mark('stuck')} {link(pipeline_url(name, s.pipeline.id), s.pipeline.workflow)} · "
             f"<strong>{e(s.job.name)}</strong> on <code>{e(s.pipeline.branch)}</code><div>{e(s.why)}</div>"
-            f"<div class=\"note\">{e(s.fix)}{' (CI control re-runs it within a minute)' if s.rescue else ''}</div></li>")
+            f"<div class=\"note\">{e(s.fix)}{' (CI control re-runs it within a minute)' if s.rescue else ''}</div>")
 
 
 # ---- one pipeline ----------------------------------------------------------------------------------------------------
@@ -309,7 +310,7 @@ def ci_pipeline_page(settings: EngineSettings, name: str, gate: str, view: View,
     waits = [w for c in view.checks() if (w := c.waited(now)) is not None]
     if waits and max(waits) >= ci_view.WAIT_SAID:
         said += f" Jobs waited up to {duration(max(waits))} for a runner."
-    body = lede(f"{state_mark(p.state)} {said}") + f'<p>{progress(view)}</p>'
+    body = lede(said) + stage_graph(view)
     for st in view.stages:
         body += part(("◆ " if st.gate else "") + st.name, checks_table(st, now))
     for run in view.suites:
@@ -324,15 +325,39 @@ def ci_pipeline_page(settings: EngineSettings, name: str, gate: str, view: View,
                        ("Attempt", e(p.attempt)), ("Plumbing", e(plumbing or "none")),
                        ("Runners", e(", ".join(runners) or "—")),
                        ("On the CI system", link(p.url, "the run", external=True) if p.url else "—")])
-    return layout(f"{p.workflow} · {p.branch}", "/ci", settings, None, body, project=name, back=tab_back(name, "ci"))
+    head = partial(ui_frame.page_head, status=ui.pill(STATE_KEY[p.state]))
+    return layout(f"{p.workflow} · {p.branch}", "/ci", settings, None, body, head=head, project=name,
+                  back=tab_back(name, "ci"))
+
+
+def stage_graph(view: View) -> str:
+    """The run's stages left to right as the one flow picture (`ui.flowchart`): a stage starts a line under its name
+    (the gate's with its diamond), each check a box with its state's shape and word."""
+    if not view.stages:
+        return empty("Nothing ran.")
+    number = 0
+
+    def check(c: Any) -> flowgraph.Node:
+        nonlocal number
+        number += 1
+        short = c.name if len(c.name) <= flowgraph.TITLE else c.name[:flowgraph.TITLE - 1] + "…"
+        return flowgraph.Node(f"check-{number}", "script", short, number, full="" if short == c.name else c.name)
+
+    level = [flowgraph.Node(f"stage-{i}", "stage", ("◆ " if st.gate else "") + st.name,
+                            inside=tuple(check(c) for c in st.checks)) for i, st in enumerate(view.stages)]
+    states = {f"check-{n}": STATE_KEY[c.state] for n, c in enumerate(view.checks(), 1)}
+
+    def face(node: flowgraph.Node) -> ui.NodeFace:
+        return ui.NodeFace(state=states.get(node.id, ""))
+
+    return str(ui.flowchart(level, face, {}, "Stages"))
 
 
 def checks_table(stage: Any, now: float) -> str:
     rows = []
     for c in stage.checks:
-        result = " ".join(
-            (f'<span class="variant">{e(v.label)} {mark(STATE_KEY[v.job.state])}</span>' if v.label
-             else state_mark(v.job.state)) for v in c.variants)
+        result = " · ".join(f"{e(v.label)} {state_mark(v.job.state)}" if v.label else state_mark(v.job.state)
+                            for v in c.variants)
         took = " · ".join(f"{e(v.label) + ' ' if v.label else ''}{duration(v.job.took(now))}" for v in c.variants)
         usual, slow = ui_fmt.against(c.took(now), c.usual)
         pace = (f'<div class="note">{mark("approaching", "slower than usual")} {e(usual)}</div>' if slow
@@ -348,7 +373,8 @@ def checks_table(stage: Any, now: float) -> str:
 
 
 def timeline(jobs: tuple[Job, ...], now: float) -> str:
-    """Each job's wait (dotted) and run (solid) on one time scale, from the pipeline's first ready job."""
+    """Each job's wait (dashed) and run (solid) on one time scale, from the pipeline's first ready job
+    (`detail.timeline`)."""
     timed = [j for j in jobs if j.created is not None and j.state is not State.SKIPPED]
     if not timed:
         return empty("Nothing ran.")
@@ -360,16 +386,11 @@ def timeline(jobs: tuple[Job, ...], now: float) -> str:
         created = j.created or start
         began = j.started if j.started is not None else (now if j.state is State.QUEUED else created)
         stop = j.finished or now
-        x0, x1, x2 = ((v - start) / total * 1000 for v in (created, began, stop))
-        wait = (f'<line class="wait" x1="{x0:.1f}" y1="7" x2="{max(x0, x1):.1f}" y2="7"/>' if x1 - x0 > 1 else "")
-        run = (f'<rect class="run" x="{x1:.1f}" y="2" width="{max(2.0, x2 - x1):.1f}" height="10" rx="2"/>'
-               if j.started is not None else "")
-        rows.append(f'<div class="trow"><span class="tname">{e(j.name)}</span><svg viewBox="0 0 1000 14" '
-                    f'preserveAspectRatio="none" role="img" aria-label="waited {duration(j.waited(now))}, took '
-                    f'{duration(j.took(now))}"><rect class="track" x="0" y="2" width="1000" height="10" rx="2"/>{wait}'
-                    f'{run}</svg><span class="note num">{duration((j.waited(now) or 0) + (j.took(now) or 0))}</span>'
-                    "</div>")
-    return f'<p class="note">{e(TIMELINE_INFO)}</p><div class="timeline">{"".join(rows)}</div>'
+        queued, started, ended = ((v - start) / total for v in (created, began, stop))
+        waited = j.waited(now)
+        rows.append(ui_detail.Bar(j.name, queued, started, ended, ui_fmt.duration(j.took(now)),
+                                  ui_fmt.duration(waited) if waited and began - created >= 1 else ""))
+    return f'<p class="note">{e(TIMELINE_INFO)}</p>{ui_detail.timeline(rows)}'
 
 
 # ---- the change ------------------------------------------------------------------------------------------------------

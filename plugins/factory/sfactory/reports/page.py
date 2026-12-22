@@ -16,7 +16,7 @@ import json
 from typing import Any
 
 from .. import overlay, status
-from ..ui import tokens
+from ..ui import html as ui, tokens
 from . import layout, model
 
 # What both documents may do: run their own inline script and style, show data-URI images, and nothing else.
@@ -44,11 +44,15 @@ HOST_JS = """<script>
 })();
 </script>"""
 
+# The shared report rules: the ground both documents stand on and the states' marks and pills (sfactory/status.py). The
+# frame gets them with the tokens, so a template draws from `var(--…)` and a state through `.mark.pill`; a template's
+# own rules come later in the frame and win (a project's copy that keeps its own `:root` still draws in its colours).
+REPORT_CSS = tokens.css_vars() + ui.BASE_CSS + status.MARK_CSS
+
+# The host's frame around the report: the crumbs, the skipped-file notice, the framed report, the footer.
 HOST_CSS = """
-body{margin:0;background:var(--bg);color:var(--fg);font:var(--size-body)/1.5 var(--sans)}
 .chrome{max-width:1000px;margin:0 auto;padding:var(--space-m) var(--space-m) 0}
 .crumbs{font-size:var(--size-note);color:var(--muted)}
-.crumbs a{color:var(--ink)}
 .notice{margin:var(--space-s) 0;padding:var(--space-s) var(--space-m);border:1px dashed var(--muted);border-radius:var(--radius);color:var(--fg);font-size:var(--size-note);font-weight:600}
 iframe{display:block;width:100%;max-width:1000px;margin:0 auto;border:0;min-height:320px;background:transparent}
 footer{max-width:1000px;margin:0 auto;padding:var(--space-m);font-size:var(--size-note);color:var(--muted)}
@@ -62,12 +66,13 @@ def _json(value: Any) -> str:
 
 
 def enrich(report: dict[str, Any], **host: Any) -> dict[str, Any]:
-    """The report as a template reads it: every state also carries its shape and its word from the one vocabulary
-    (sfactory/status.py), so a template never needs to know the vocabulary and every state it draws has a shape."""
+    """The report as a template reads it: every state also carries its shape, its word and its tone from the one
+    vocabulary (sfactory/status.py), so a template never needs to know the vocabulary, every state it draws has a shape,
+    and its pill takes the system's rules (`mark pill <tone>`)."""
     out = copy.deepcopy(report)
     for s in out.get("states", []) or []:
         st = status.status(s["word"])
-        s["glyph"], s["label"] = st.glyph, st.word
+        s["glyph"], s["label"], s["tone"] = st.glyph, st.word, st.tone
     out["host"] = host
     return out
 
@@ -77,7 +82,7 @@ def _frame_document(data: dict[str, Any], template: str) -> str:
     if body[:9].lower() == "<!doctype":  # the frame document has its own
         body = body[body.find(">") + 1:]
     return (f'<!doctype html><html><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="{html.escape(CSP)}">'
-            f'<meta name="viewport" content="width=device-width,initial-scale=1"></head><body>'
+            f'<meta name="viewport" content="width=device-width,initial-scale=1"><style>{REPORT_CSS}</style></head><body>'
             f'<script type="application/json" id="report-data">{_json(data)}</script>{RUNTIME}{body}</body></html>')
 
 
@@ -101,6 +106,6 @@ def render(report: dict[str, Any], template: str, *, file: str = "default.html",
     frame_doc = _frame_document(data, template)
     return (f'<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">'
             f'<meta http-equiv="Content-Security-Policy" content="{html.escape(HOST_CSP)}"><title>{e(subject["title"])}</title>'
-            f'<style>{tokens.css_vars()}{HOST_CSS}</style></head><body><div class="chrome">{"".join(parts)}</div>'
+            f'<style>{REPORT_CSS}{HOST_CSS}</style></head><body><div class="chrome">{"".join(parts)}</div>'
             f'<iframe id="frame" title="{e(subject["title"])}" sandbox="allow-scripts" srcdoc="{html.escape(frame_doc, quote=True)}"></iframe>'
             f'{foot}{HOST_JS}</body></html>')

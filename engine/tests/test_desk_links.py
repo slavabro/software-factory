@@ -34,7 +34,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "tests"))
 from test_runlog import write_run  # noqa: E402 — runs written at given times (tests/test_runlog.py)
 
 LIMIT = 400  # pages a crawl reads at most: every kind of page, many times over
-SHOWN = {"/flows": ("view", "group", "sort")}  # a list's presentation (keys_of)
+SHOWN = {path: ("view", "group", "sort") for path in ("/flows", "/runs", "/costs", "/projects")}  # a list's presentation (keys_of)
+SHOWN |= {"/backlog": ("view", "group", "lanes", "sort", "fold"), "/inbox": ("open",)}  # the board's lanes; the open panel
 
 
 def keys_of(target: str) -> tuple[str, ...]:

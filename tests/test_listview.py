@@ -121,6 +121,31 @@ class ModelTest(unittest.TestCase):
             with self.assertRaises(ValueError, msg=str(broken)):
                 replace(SPEC, **broken)
 
+    def test_a_filter_with_a_default_is_never_off_and_a_scoped_path_keeps_its_scope(self):
+        """A window (the backlog's done window): with no value in the address its default narrows, choosing the
+        default leaves the address, and its menu has no "All". A list scoped by its path (one project's) keeps it."""
+        windows = Facet("within", "Pages up to", [Choice("500", "500"), Choice("1000", "1000")],
+                        lambda x: ("500", "1000") if x.pages is None else tuple(w for w in ("500", "1000")
+                                                                                  if x.pages <= int(w)),
+                        default="500")
+        spec = replace(SPEC, path="/books?shelf-of=me", facets=(*SPEC.facets, windows), views=())
+        st = state(spec)
+        self.assertEqual(names(st.shown(BOOKS)), ["Cells", "Paint", "Dust"])  # apes' 900 pages are past the default
+        self.assertEqual((dict(st.chosen), st.active(), st.url()), ({}, [], "/books?shelf-of=me"))
+        wide = state(spec, within="1000")
+        self.assertEqual(len(wide.shown(BOOKS)), 4)
+        self.assertEqual(wide.url(), "/books?shelf-of=me&within=1000")
+        self.assertEqual(wide.url(within="500"), "/books?shelf-of=me")
+        self.assertEqual(dict(state(spec, within="500").chosen), {})
+        self.assertEqual(dict(st.counts(windows, BOOKS)), {"500": 3, "1000": 4})  # what each would show
+        self.assertEqual(st.count_of(Quick("all", "All"), BOOKS), 3)
+        bar = ui.toolbar(st, BOOKS, "book", "Search books")
+        menu = bar.split('data-facet="within"', 1)[1].split("</details>", 1)[0]
+        self.assertNotIn(">All<", menu)
+        self.assertIn('aria-current="true"><span class="menu-tick" aria-hidden="true">✓</span>500', menu)
+        self.assertIn('<form class="search" method="get" action="/books"', bar)  # a GET form drops its action's query
+        self.assertIn('<input type="hidden" name="shelf-of" value="me">', bar)
+
     def test_counts_are_under_the_other_filters(self):
         """Test 3: Biology holds Cells (new, long) and apes (new); Art holds Paint (long); Archive holds Dust."""
         shelf, tag = SPEC.facets

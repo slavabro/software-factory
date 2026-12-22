@@ -1018,12 +1018,12 @@ class BaseFlowPageTest(Fixture, unittest.TestCase):
         next(x for x in view.plan if x["id"] == "docs")["does"] = ""
         page = pages.flow_body(settings, view, None, "", [])
         design = drawer_of(page, "design")
-        for part in ('<p class="sentence">', '<span class="sub-title">Settings', "<code>/factory:design-task</code>", "Designs a task by key", "What it’s asked", "Checks around it",
+        for part in ('<div class="lede">', '<span class="sub-title">Settings', "<code>/factory:design-task</code>", "Designs a task by key", "What it’s asked", "Checks around it",
                      '<span class="sub-title">Inputs', '<span class="sub-title">Output'):
             self.assertIn(part, design)
         self.assertNotIn("Default: set by the factory", design)  # every setting of it is the step's own
         start = drawer_of(page, "start")  # a setting tagged as the project page tags it, then the note, once
-        self.assertIn('<span class="src">default</span>', start)
+        self.assertIn(' · default</div>', start)
         self.assertEqual(start.count("Default: set by"), 1)
         self.assertIn('</div><p class="note">Default: set by the factory. A project may set its own.</p>', start)
         self.assertIn("It must make <code>build.md</code>.", drawer_of(page, "build"))
@@ -1069,7 +1069,7 @@ class BaseFlowPageTest(Fixture, unittest.TestCase):
         page = self.page("/flows/one?id=feature-delivery")
         self.assertIn('action="/confirm"', page)  # the Projects picker: signed in, with a token
         the_flow = page.split("<h2>The flow</h2>")[1].split("<h2>Projects</h2>")[0]
-        for control in ("<form", "/act", "/confirm", "add-tile", "add-stage"):
+        for control in ("<form", "/act", "/confirm", 'class="add"', "/add-step"):
             self.assertNotIn(control, the_flow)
         self.assertNotIn("Read only here: open it in a project to change a step.", page)
 

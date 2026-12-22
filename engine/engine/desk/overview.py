@@ -7,7 +7,7 @@ its detail; what isn't built yet is a placeholder that says so and names its bac
 
 Pure, like every page module: the server reads (`Reads`), this renders. Built from the design system (sfactory/ui):
 the finding, the vitals strip, the rail, the split with its card, windows (`tiles`), small charts (`bars`,
-`shares`), placeholders (`planned`), tables.
+`shares`), placeholders (`planned`), tables, and `detail`'s plain lists and budget meter.
 """
 
 from __future__ import annotations
@@ -26,7 +26,7 @@ from engine.desk.pages import (Col, actions, anchor, as_of, ci_mark, confirm_but
                                info, layout, lede, link, live_region, mark, part, plural, post_form, prs_html, shown,
                                table, usd, when)
 from engine.desk.repos import RepoGitHub
-from engine.factory import ci_model, install, runlog, ui, ui_fmt
+from engine.factory import ci_model, install, runlog, ui, ui_detail, ui_fmt
 from engine.readings import Reading
 from engine.settings import EngineSettings
 
@@ -272,7 +272,7 @@ def problems(r: Reads, settings: EngineSettings, form: str = "") -> list[Problem
     costs = r.costs.value if r.costs else None
     for m in (costs.meters if costs else ()):
         if m["state"] in ("near", "over"):
-            out.append(Problem(pages.METER_KEYS[m["state"]], m["word"], f'<strong>{link("/costs", m["label"])}</strong>',
+            out.append(Problem(m["state"], m["word"], f'<strong>{link("/costs", m["label"])}</strong>',
                                e(f'{m["window"]}: {m["used"]} of {m["limit"]}' + (" · stops runs" if m["hard"]
                                                                                    else ""))))
     if snap is not None:
@@ -631,14 +631,14 @@ def quick_actions(r: Reads, settings: EngineSettings, form: str) -> str:
     rows: list[tuple[str, str]] = []
     if flows:
         options = "".join(f'<option value="{e(v)}">{e(t)}</option>' for v, t in flows)
-        rows.append(("Run a flow", '<form method="get" action="/confirm" class="act"><input type="hidden" '
+        rows.append(("Run a flow", '<form method="get" action="/confirm" class="inline"><input type="hidden" '
                      'name="action" value="flow-run"><label class="sr" for="qa-flow">Flow</label>'
                      f'<select id="qa-flow" name="flow">{options}</select>'
                      '<button type="submit" class="quiet">Run now…</button></form>'))
     trackers = [p for p, read in r.backlog.items() if read.value is not None]
     if trackers:
         options = "".join(f'<option value="{e(p)}">{e(pages.project_label(p))}</option>' for p in trackers)
-        rows.append(("New task", '<form method="get" action="/backlog/new" class="act">'
+        rows.append(("New task", '<form method="get" action="/backlog/new" class="inline">'
                      f'<label class="sr" for="qa-task">Project</label><select id="qa-task" name="project">{options}'
                      '</select><button type="submit" class="quiet">New task…</button></form>'))
     switch = (post_form("spend-off", {}, "Turn off", form, css="quiet") if settings.unattended
@@ -673,9 +673,9 @@ def waiting_part(r: Reads, settings: EngineSettings, form: str) -> str:
 
 
 def needs_html(broken: list[Problem]) -> str:
-    items = "".join(f'<li>{mark(p.key, p.word)} {p.what}' + (f'<div class="note">{p.why}</div>' if p.why else "")
-                    + (f"<div>{p.act}</div>" if p.act else "") + "</li>" for p in broken)
-    body = f'<ul class="plain needs">{items}</ul>' if broken else empty("Nothing needs you right now.")
+    items = [f'{mark(p.key, p.word)} {p.what}' + (f'<div class="note">{p.why}</div>' if p.why else "")
+             + (f"<div>{p.act}</div>" if p.act else "") for p in broken]
+    body = ui_detail.plain_list(items) if broken else empty("Nothing needs you right now.")
     return f'<section class="part" id="needs"><h2>Needs you</h2>{body}</section>'
 
 
@@ -886,12 +886,12 @@ def runs_trend(r: Reads, settings: EngineSettings) -> str:
                         dashed=[parts["didnt_start"][d] for d in days], wide=True, now=False))
     key = str(ui.legend(("now", "finished or still open"), ("hollow", "didn’t finish"),
                         *((("dashed", "didn’t start"),) if tally["didnt_start"] else ())))
-    latest = "".join(f'<li>{mark(*run_mark(x))} '
-                     f'{link(pages.run_url_of(x.project, x.process, x.id), subject_words(r, x))} '
-                     f'<span class="note">{e(flow_name(r, x.project, x.process))} · {e(pages.since_words(x.started))}'
-                     '</span></li>' for x in r.runs[:RUNS_SHOWN - 1])
+    latest = ui_detail.plain_list(f'{mark(*run_mark(x))} '
+                                  f'{link(pages.run_url_of(x.project, x.process, x.id), subject_words(r, x))} '
+                                  f'<span class="note">{e(flow_name(r, x.project, x.process))} · '
+                                  f'{e(pages.since_words(x.started))}</span>' for x in r.runs[:RUNS_SHOWN - 1])
     said = ", ".join(pages.tally_words(tally)) or "all finished"
-    return tile("Runs per day", "/runs", chart + key + f'<ul class="plain">{latest}</ul>',
+    return tile("Runs per day", "/runs", chart + key + latest,
                 fact=f'{total} <span class="note">in {TREND_DAYS} days · {said}</span>')
 
 
@@ -908,10 +908,12 @@ def spend_trend(r: Reads) -> str:
     key = str(ui.legend(("now", "today"), ("", "the days before")))
     meters = c.meters
     if meters:
-        worst = max(meters, key=lambda m: ("within", "approaching", "near", "over").index(m["state"])
-                    if m["state"] in ("within", "approaching", "near", "over") else 0)
-        budget = (f'{mark(pages.METER_KEYS.get(worst["state"], "unknown"), worst["word"])} '
-                  f'<span class="note">{e(worst["label"])}: {e(worst["used"])} of {e(worst["limit"])}</span>')
+        rising = ui_detail.BUDGET_STATES  # the budget's states are status keys, rising: the worst is the last
+        worst = max(meters, key=lambda m: rising.index(m["state"]) if m["state"] in rising else 0)
+        said = f'{worst["label"]}: {worst["used"]} of {worst["limit"]}'
+        budget = (ui_detail.meter(float(worst["pct"]), 100.0, said, worst["state"], worst["word"])
+                  if worst["state"] in rising and worst.get("pct") is not None
+                  else f'{mark(worst["state"], worst["word"])} <span class="note">{e(said)}</span>')
     else:
         budget = '<span class="note">No budgets set: they live in <code>[[budgets]]</code> (Costs says how).</span>'
     fact = usd(c.today) + (f' <span class="note">today · a usual day {usd(usual)}</span>' if usual is not None
@@ -1020,26 +1022,27 @@ def coming_html(r: Reads, settings: EngineSettings) -> str:
     upcoming = sorted(((repo, fs) for repo, fs in flows if not fs.schedule.paused and fs.schedule.next_run),
                       key=lambda x: x[1].schedule.next_run or datetime.max.replace(tzinfo=timezone.utc))
     paused = [(repo, fs) for repo, fs in flows if fs.schedule.paused and not off_by_choice(fs.schedule)]
-    items = "".join(f'<li>{when(fs.schedule.next_run, settings)} '
-                    f'{link(flow_url(repo.project, fs.process), f"{repo.label} · {fs.process}")}</li>'
-                    for repo, fs in upcoming[:COMING_SHOWN])
-    items += "".join(f'<li>{mark("paused")} {link(flow_url(repo.project, fs.process), f"{repo.label} · {fs.process}")}'
-                     "</li>" for repo, fs in paused)
-    body = (f'<ul class="plain">{items}</ul>' if items
+    items = [f'{when(fs.schedule.next_run, settings)} '
+             f'{link(flow_url(repo.project, fs.process), f"{repo.label} · {fs.process}")}'
+             for repo, fs in upcoming[:COMING_SHOWN]]
+    items += [f'{mark("paused")} {link(flow_url(repo.project, fs.process), f"{repo.label} · {fs.process}")}'
+              for repo, fs in paused]
+    body = (ui_detail.plain_list(items) if items
             else empty("Nothing on a schedule: flows start by hand or on events."))
     return f'<section class="part" id="coming"><h2>{link("/projects", "Coming up")}</h2>{body}</section>'
 
 
 def machines_window(r: Reads, settings: EngineSettings) -> str:
     silent = [m for m in r.machines if (rep := pages.machine_report(m, r.now)).read_at is None or rep.stale(r.now)]
-    items = "".join(f'<li>{mark("degraded", "Silent") if m in silent else mark("done", "Reporting")} {e(m.label)}'
-                    f'<span class="note"> · {e(", ".join(x.replace("-", " ") for x in m.roles) or "no role yet")}'
-                    "</span></li>" for m in r.machines)
+    items = ui_detail.plain_list(
+        f'{mark("degraded", "Silent") if m in silent else mark("done", "Reporting")} {e(m.label)}'
+        f'<span class="note"> · {e(", ".join(x.replace("-", " ") for x in m.roles) or "no role yet")}</span>'
+        for m in r.machines)
     fact = (f"{len(r.machines)}" + (f' <span class="note">· {len(silent)} silent</span>' if silent else "")
             if r.machines else "0")
     planned = (f'<p class="note">{mark("planned")} · build boxes and Run sidecars. '
                f'Owner: {task_link(r, TOPOLOGY[0], TOPOLOGY[1])}</p>')
-    return tile("Machines", "/fleet", f'<ul class="plain">{items}</ul>{planned}', fact=fact)
+    return tile("Machines", "/fleet", items + planned, fact=fact)
 
 
 def planned_windows(r: Reads) -> list[str]:

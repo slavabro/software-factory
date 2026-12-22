@@ -119,7 +119,8 @@ class CiRenderTest(unittest.TestCase):
         self.assertIn("waited</span></span> 5 min 50 s for a runner", html)  # a long wait is marked on its row
         self.assertIn("Jobs waited up to 5 min 50 s for a runner.", html)  # and said once in the finding
         self.assertIn("Pick runner", html.split("Technical details")[1])  # the router: mechanics, not a stage
-        self.assertIn('class="wait"', html)
+        self.assertIn('class="seg wait ', html)  # the wait drawn dashed on the timeline (detail.timeline)
+        self.assertIn('aria-label="waited 5 min 50 s, took 1 min 40 s"', html)  # and said in words
         self.assertNotIn("style=", html)
 
     def test_a_sharded_suite_is_one_part_with_its_shards_budget_and_proof_and_a_finding_at_the_ceiling(self):

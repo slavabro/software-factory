@@ -22,7 +22,7 @@ from urllib.parse import urlencode
 
 from engine import ops, schedules
 from engine import settings as settings_mod
-from engine.desk import inbox_pages, overview, pages
+from engine.desk import assets, inbox_pages, overview, pages
 from engine.desk import server as desk_server
 from engine.desk.repos import PR
 from engine.readings import Reading
@@ -134,14 +134,14 @@ def pinned_view() -> ops.FlowView:
 # sha256 of the project page's HTML for pinned_view(), captured before #367 moved a line of it: a change that alters
 # a project's panel or body re-pins here, in the same change, on purpose
 PINNED = {
-    "build/": "fd9bac412c1ad2fd5011acc7327d6f54c82808cf05e7126cd748d02f786100ef",  # #432: done is teal; #450: Time and rework
-    "build/tok": "08daa1bcfc1e0733d81a8178626fd94a7e1eaad48a51749d00558793a542d29d",  # #432: done is teal; #450: Time and rework
-    "approve/": "0525a2709037472c6bc93e4a425363802fa1916b56ba666337c0626fc020cda6",  # #450: Time and rework; #456: the Revise section
-    "approve/tok": "bc482b43717d07dfdb28c7ffe1c91c062c0c440624550a69ef49eb714f592eb1",  # #450: Time and rework; #456
-    "check/": "2cba4c78800b82c8a512d133c387440e5de60e850e72941286e00d93442298c3",
-    "check/tok": "6d774a7afe67aab45a689774a5c9c7df6ab24eea450f5e82ca2423a3a3cd79bc",
-    "body/": "a11d539c8659db3adddcae738f3e0c2a0a320e1ca152befa35889eb495452e9b",  # #425: the legend's shapes carry their kind's tint; #432: done is teal; #450; #456
-    "body/tok": "25a1f7366279fd25ffbafd7a3fb0f8fa3c328419b775378cccf664b9dc7e2681",  # #387: Runs in offers the project default; #398; #432: done is teal; #450; #456
+    "build/": "ff8cbaabe17cf8f5fb7a56b3ee51be935a157403eb0162b80fe057f04fb29b7c",  # #434: on the design system's components; #450: Time and rework
+    "build/tok": "4ccd74133518fcff93810b485c3af57a86486015d9f8f9736a750b402b809cc3",  # #434: on the design system's components; #450: Time and rework
+    "approve/": "fea571eda04f5ec90274bb3c42290956b5532a6de71c648e3dda338bf60a7d21",  # #434: on the design system's components; #456: the Revise section; #450: Time and rework
+    "approve/tok": "711c24874aeece83c2645b64247faa02feb6ee3858be3d13592bf1336e1a230b",  # #434: on the design system's components; #456; #450: Time and rework
+    "check/": "75532f7c7ca41a71778a20d0efa909ed5c97e5121d3f5ae8fae0c4b1c6d97cde",  # #434: on the design system's components
+    "check/tok": "b69e8769870a7c091f2614ac83c2786ab9c35777805c4fa080cb9101db1dce89",  # #434: on the design system's components
+    "body/": "e672eec22f0c486173849c7c3ff686cf8637153e67a6a0b9daa8443d88930971",  # #434: on the design system's components; #456; #450: Time and rework
+    "body/tok": "1b854c39185213ba9d6bc6269928839b7564e1812a1127e8eac97096bbb36b73",  # #434: on the design system's components; #456; #450: Time and rework
 }
 
 
@@ -266,14 +266,14 @@ class FlowRenderTest(unittest.TestCase):
         self.assertIn("Asks you to decide: approve → the next step, changes → Design.", html)
         self.assertEqual(html.count('<details class="sub" open><summary><span class="sub-title">Settings'), 3)
         self.assertIn('<span class="sub-title">Checks around it</span><span class="sub-fact">1 before</span>', html)
-        self.assertIn("<strong>task is ready</strong><code>scripts/ready.sh</code>", html)
+        self.assertIn("<strong>task is ready</strong><br><code>scripts/ready.sh</code>", html)
         self.assertIn("script · blocks the step when it fails", html)
         self.assertIn("command · doesn&#x27;t block", html)
         self.assertIn('<span class="sub-title">Recent runs</span><span class="sub-fact">1 run · last done</span>', html)
-        self.assertIn('$1.75 in 30 days<span class="share">', html)  # plan and billed together, per step, in its panel
+        self.assertIn('$1.75 in 30 days <span class="meter"', html)  # plan and billed together, per step, in its panel
         self.assertIn("$1.75 in 30 days", html)  # the spend part's fact
         self.assertIn("2 sessions · 1 run</dd>", html)
-        self.assertIn("<rect width=\"100.0\" height=\"8\"/>", html)  # the share bar: SVG, no inline style (CSP)
+        self.assertIn('<span class="fill" data-pct="100">', html)  # the share bar: a class, no inline style (CSP)
         self.assertNotIn("style=", html)
         self.assertIn("Sonnet 5.5 1.5K", html)  # model names and counts in words
         self.assertEqual(html.count('<select name="f.model"'), 2)  # every agent step: its model, or its default
@@ -286,15 +286,15 @@ class FlowRenderTest(unittest.TestCase):
         settings = settings_mod.EngineSettings(time_zone="UTC")
         v = view()
         html = pages.flow_page(settings, v, None, form="tok")
-        self.assertIn('<span class="face face-gate"><span aria-hidden="true">✋</span> You decide</span>', html)
+        self.assertIn('<svg class="shape kind-human" viewBox="0 0 16 16" aria-hidden="true"><path d="M4.5 3h7L15 8l-3.5 5h-7L1 8Z"/></svg> You decide</span>', html)
         self.assertIn('href="/run?project=demo&amp;process=feature&amp;id=feature-1">T-7</a>', html)  # runs, newest first
         self.assertIn("2 of 3", html)
         self.assertIn("One session on each model", html)
         run_html = pages.run_page(settings, v, v.spend["runs"][0], [
             {"seq": 2, "phase": "after", "name": "skills check", "kind": "command", "code": 0, "seconds": 1.5,
              "ts": "x"}])
-        self.assertIn("Feature delivery on <strong>task T-7</strong>", run_html)
-        self.assertIn("in 4 min", run_html)
+        self.assertIn("<dt>Flow</dt><dd>Feature delivery</dd><dt>On</dt><dd><strong>task T-7</strong></dd>", run_html)
+        self.assertIn("<dt>Took</dt><dd>4 min</dd>", run_html)
         self.assertIn("after: skills check · exit 0 · 2 s", run_html)
         self.assertIn('<a class="back" href="/runs?project=demo">', run_html.split("<main")[1].split("<h1>")[0])
         shown = ops.ChangePreview((("Model · Build", "Sonnet", "Haiku"),), True,
@@ -728,10 +728,12 @@ class InboxRenderTest(unittest.TestCase):
                  for n in range(30)]
         html = self.page(items)
         self.assertIn('data-filter=".queue li"', html)
-        self.assertIn('href="/inbox?step_name=Approve+the+merge">Approve the merge <span class="note">10</span>', html)
-        self.assertNotIn('aria-label="Project"', html)  # one project: nothing to choose
+        self.assertIn('href="/inbox?step_name=Approve+the+merge"><span class="menu-tick" aria-hidden="true"></span>'
+                      'Approve the merge<span class="note">10</span>', html)  # the list toolbar's Add filter
+        self.assertNotIn('data-facet="project"', html)  # one project: nothing to choose
         narrow = self.page(items, chosen={"step_name": "Approve the merge"})
         self.assertEqual(narrow.count('class="queue-row"'), 10)
+        self.assertIn('aria-label="Remove filter Decision: Approve the merge"', narrow)  # the filter in use, a tag
         self.assertIn('href="/inbox?step_name=Approve+the+merge&amp;open=demo-0.approve"', narrow)
         self.assertEqual(self.page(items[:1], chosen={"step_name": "Gone"}).count('class="queue-row"'), 1)
 
@@ -774,7 +776,7 @@ class InboxRenderTest(unittest.TestCase):
         self.assertNotIn("Doesn’t apply to this run.", page)
         self.assertIn('<a href="/changed?run=demo-1&amp;path=docs%2Fx%2Fdesign.md">The export design</a>', page)
         self.assertIn('href="/kept?run=demo-1&amp;seq=1&amp;name=m.html"', page)
-        self.assertIn('<input type="checkbox" name="box-0"> Tests cover the change', page)
+        self.assertIn('<input type="checkbox" name="box-0">Tests cover the change', page)
         self.assertIn('name="outcome" value="approved"', page)
         self.assertIn("This run is in a developer’s session", inbox_pages.decide_page(settings, dict(b, executor="session"),
                                                                               "tok", waiting=True))
@@ -844,7 +846,7 @@ class InboxRenderTest(unittest.TestCase):
                 html = inbox_pages.inbox_page(settings, [item], [], "tok", "", {}, "demo-1.approve", self.detail)
                 self.assertEqual(html.count(says), 2)  # its row and its panel
                 self.assertNotIn('action="/act/answer"', html)
-                self.assertIn('<p class="notice" role="status"><span class="mark ', html)  # a word and a shape
+                self.assertIn('role="status"><strong><span class="mark ', html)  # a word and a shape (a callout)
                 page = inbox_pages.decide_page(settings, dict(self.decision, discussion=state), "tok", waiting=True)
                 self.assertIn(says, page)
                 self.assertNotIn('action="/act/answer"', page)
@@ -926,9 +928,9 @@ class InboxRenderTest(unittest.TestCase):
         self.assertIn("<span>Not opened</span>", there)
 
     def test_the_answer_boxes_are_big_enough_that_a_phone_does_not_zoom(self):
-        rule = pages.STYLE[pages.STYLE.index("details.answer textarea,form.decide textarea{"):]
+        rule = assets.STYLE[assets.STYLE.index("details.answer textarea,form.decide textarea{"):]
         self.assertIn("font-size:var(--size-input)", rule[:rule.index("}")])
-        self.assertIn("--size-input:16px", pages.STYLE)
+        self.assertIn("--size-input:16px", assets.STYLE)
         self.assertIn('<details class="answer"><summary>Revise…</summary><form', self.foot(self.revisable))
         self.assertIn('<form method="post" action="/act/answer" class="decide">',
                       inbox_pages.decide_page(self.settings, self.decision, "tok", waiting=True))
@@ -1048,7 +1050,7 @@ class TimingRenderTest(unittest.TestCase):
         page = pages.flow_page(settings, self.timed(self.enough()), None)
         self.assertEqual(page.split('<div class="lede">')[1].split("</div>")[0], lede)  # the cost finding stays first
         part = page.split("<h2>Time and rework")[1].split("</section>")[0]
-        self.assertLess(page.index('<div class="meta">'), page.index("<h2>Time and rework"))
+        self.assertLess(page.index('class="head-meta"'), page.index("<h2>Time and rework"))
         self.assertLess(page.index("<h2>Time and rework"), page.index('<div class="flowchart">'))
         self.assertIn("Build, an agent step, takes 60% of the time spent in steps over 4 runs in the last 30 days. "
                       "People&#x27;s waiting is 40% of all step time.", part)
@@ -1180,8 +1182,43 @@ class RunsPageTest(unittest.TestCase):
         self.assertIn("4 min", html)
         self.assertIn("No flow has run yet", pages.runs_page(settings, []))
 
+    def test_a_filter_narrows_the_runs_and_the_address_keeps_it(self):
+        """#402: the list narrows by flow, project and state, and every choice's address carries the filter."""
+        settings = settings_mod.EngineSettings(time_zone="UTC")
+        done = runlog.Run(id="f-1", project="demo", root="/x", process="feature", target="task", subject="T-7", who="",
+                          session="s", executor="session", billing="plan", started="2026-11-29T10:00:00+00:00",
+                          ended="2026-11-29T10:04:00+00:00", result="ok")
+        failed = runlog.Run(id="f-3", project="web", root="/z", process="nightly", target="project", subject="",
+                            who="", session="", executor="engine", billing="plan",
+                            started="2026-11-30T08:00:00+00:00", ended="2026-11-30T08:02:00+00:00", result="failed")
+        for args, kept, gone in (({"flow": "feature"}, "id=f-1", "id=f-3"), ({"project": "web"}, "id=f-3", "id=f-1"),
+                                 ({"state": "didnt_finish"}, "id=f-3", "id=f-1")):
+            html = pages.flow_runs_html([failed, done], settings, args=args)
+            self.assertIn(kept, html, args)
+            self.assertNotIn(gone, html, args)
+            [(key, value)] = args.items()
+            self.assertIn(f"/runs?group=flow&amp;{key}={value}", html)  # grouping keeps the filter
+        self.assertIn("Flow: feature", pages.runs_page(settings, [failed, done], args={"flow": "feature"}))
+
 
 class CostsRenderTest(unittest.TestCase):
+    def test_the_costs_list_groups_narrows_and_sorts_by_the_address(self):
+        """#403: one list of where the spend went, grouped by what it is counted by, narrowed to one kind, sorted."""
+        settings = settings_mod.EngineSettings(time_zone="UTC")
+        t = {"cost": 30.0, "tokens": 1_500_000, "sessions": 3, "cache_hit": 0.9}
+        view = ops.CostsView(days=3, total={**t, "cost": 40.0}, today=5.0, by_day=[("2026-11-30", 40.0)],
+                             by_department=[("Engineering", t), ("Upkeep", dict(t, cost=10.0, tokens=9_000_000))],
+                             by_project=[("demo", t)], by_model=[("claude-opus-5-5", t)], by_task=[], meters=[])
+        grouped = pages.costs_page(settings, view)
+        self.assertLess(grouped.index("By department"), grouped.index("By project"))
+        self.assertLess(grouped.index('<td class="title">Engineering'), grouped.index('<td class="title">Upkeep'))
+        models = pages.costs_page(settings, view, args={"by": "model"})
+        self.assertIn('<td class="title">Opus 5.5', models)
+        self.assertNotIn('<td class="title">Engineering', models)
+        self.assertIn('href="/costs?sort=tokens&amp;by=model"', models)  # a sort keeps the filter
+        by_tokens = pages.costs_page(settings, view, args={"sort": "tokens"})
+        self.assertLess(by_tokens.index('<td class="title">Upkeep'), by_tokens.index('<td class="title">Engineering'))
+
     def test_the_costs_view_states_the_finding_and_reads_by_day_and_department(self):
         settings = settings_mod.EngineSettings(time_zone="UTC")
         t = {"cost": 30.0, "tokens": 1_500_000, "sessions": 3, "cache_hit": 0.9}
@@ -1195,7 +1232,7 @@ class CostsRenderTest(unittest.TestCase):
         self.assertIn("agents used <strong>$40</strong> across 3 sessions; <strong>Engineering</strong> took the most, 75%",
                       html)
         self.assertIn('aria-label="Spend per day, 2026-11-28 to 2026-11-30, the most $30"', html)
-        self.assertIn("<title>2026-11-29: $0</title>", html)
+        self.assertIn("11-28 to 11-30 · most in a day: $30", html)  # ui.bars: the chart's span and peak in words
         self.assertIn("Near limit", html)
         self.assertIn("$90 of $100 · stops runs", html)
         self.assertIn("Opus 5.5", html)
@@ -1204,6 +1241,22 @@ class CostsRenderTest(unittest.TestCase):
 
 
 class ProjectsListTest(unittest.TestCase):
+    def test_the_projects_are_searched_and_grouped_by_the_address(self):
+        """#404: a search narrows the projects, a grouping bands them, and each choice's address keeps the other."""
+        settings = settings_mod.EngineSettings(time_zone="UTC")
+        broken = schedules.Problem("settings", "its settings are refused", "bad key", "Fix .factory.toml")
+        shop = ops.RepoView("~/shop", "/r/shop", "acme/shop", processes={"feature": "Feature delivery"})
+        site = ops.RepoView("~/site", "/r/site", "acme/site", problem=broken)
+        live = pages.Live(ops.EngineSnapshot(settings, (shop, site), (), (), None))
+        found = pages.projects(settings, live, {}, {}, args={"q": "feature"})
+        self.assertIn('id="repo-acme~shop"', found)
+        self.assertNotIn('id="repo-acme~site"', found)
+        self.assertIn("Search: feature", found)
+        grouped = pages.projects(settings, live, {}, {}, args={"group": "state"})
+        self.assertLess(grouped.index("Can’t be read"), grouped.index('id="repo-acme~site"'))
+        self.assertLess(grouped.index('id="repo-acme~site"'), grouped.index("No schedule paused"))
+        self.assertIn('href="/projects?group=state&amp;sort=flows"', grouped)  # a sort keeps the grouping
+
     def test_each_repo_card_links_its_processes_or_says_why_not(self):
         repo = ops.RepoView("~/x", "/x", "demo", processes={"feature": "Feature", "doctor": "Doctor"},
                             departments={"feature": "build", "doctor": ""})
@@ -1256,7 +1309,7 @@ class FlowDeskTest(unittest.TestCase, Isolated, Served):
         runlog.end(run.id, "ok")
         status, _, page = self.get(f"/run?project=local/demo&process=feature&id={run.id}")
         self.assertEqual(status, 200, page)
-        self.assertIn("on <strong>task T-9</strong>", page)
+        self.assertIn("<dt>On</dt><dd><strong>task T-9</strong></dd>", page)
         self.assertEqual(self.get("/run?project=local/demo&process=feature&id=nope")[0], 404)
         self.assertIn("<strong>task is ready</strong>", body)  # the check before Design, in full
         self.assertIn("<code>scripts/ready.sh</code>", body)
@@ -1369,9 +1422,9 @@ class FlowDeskTest(unittest.TestCase, Isolated, Served):
     def test_a_draft_gathers_structure_and_settings_then_publishes_as_one_pr(self):
         status, _, page = self.get("/add-step?project=local/demo&process=feature&stage=0")
         self.assertEqual(status, 200, page)
-        self.assertIn("<legend>Scripts <span", page)
+        self.assertIn("<legend>Scripts (", page)
         self.assertIn('value="factory:verify"', page)
-        self.assertIn("<legend>You decide <span", page)
+        self.assertIn("<legend>You decide (", page)
         # a check added in a new stage, Build moved earlier, a setting: each into the draft, nothing published
         body = self.follow("draft-add", project="local/demo", process="feature", step="", op="insert", block="factory:verify",
                            stage="new", new_stage="Prove", name="Prove it")
@@ -1380,12 +1433,12 @@ class FlowDeskTest(unittest.TestCase, Isolated, Served):
         body = self.follow("draft-add", project="local/demo", process="feature", step="build", **{"f.model": "haiku"})
         # the panel the change was made in says so, with the draft's count and Review, not only the bar behind it
         panel = body.split('<aside class="drawer" id="step-build"')[1].split("</aside>")[0]
-        self.assertIn("Added to the draft</span></span><span>Runs on · Build: Sonnet → <strong>Haiku</strong>", panel)
+        self.assertIn("Added to the draft</span></span></strong> Runs on · Build: Sonnet → <strong>Haiku</strong>", panel)
         self.assertIn("4 changes not published", panel)
         self.assertIn('name="action" value="draft-publish"', panel)
         self.assertIn("4 changes not published", body)  # the insert is two: the step, then its stage
-        self.assertIn('<span class="draft-mark">new</span>', body)
-        self.assertIn('<span class="draft-mark">moved</span>', body)
+        self.assertIn('data-state="draft"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M17 3a2.85 2.85 0 0 1 4 4L7.5 20.5 2 22l1.5-5.5Z"/><path d="m15 5 4 4"/></svg><span>new</span>', body)
+        self.assertIn('<span>moved</span></span>', body)
         self.assertIn('<h3 class="fc-stage">Prove', body)
         self.assertNotIn('"create"', self.gh_log.read_text())
         # undo the model change; a refused edit says why and leaves the draft as it was
@@ -1393,7 +1446,7 @@ class FlowDeskTest(unittest.TestCase, Isolated, Served):
         self.assertIn("3 changes not published", body)
         page = self.follow("draft-add", project="local/demo", process="feature", step="design", op="move", to="earlier")
         panel = page.split('<aside class="drawer" id="step-design"')[1].split("</aside>")[0]
-        self.assertIn("Not added</span></span><span>it is the first step already", panel)  # in its own panel
+        self.assertIn("Not added</span></span></strong> it is the first step already", panel)  # in its own panel
         again = self.get("/flow?project=local/demo&process=feature&done=refused&step=design")[2]
         self.assertNotIn("Not added", again)  # shown once, never read from the URL
         # reviewed, then one PR with the new shape
@@ -1453,7 +1506,7 @@ class FlowDeskTest(unittest.TestCase, Isolated, Served):
         # a refused move comes back with the call's id, which no panel has: said at the top of the page
         page = self.follow("draft-add", project="local/demo", process="caller", step="pair", op="move", to="earlier")
         top = page.split('<div class="flowchart">')[0]
-        self.assertIn("Not added</span></span><span>it is the first step already", top)
+        self.assertIn("Not added</span></span></strong> it is the first step already", top)
         # an accepted one is in the draft
         page = self.follow("draft-add", project="local/demo", process="caller", step="pair", op="move", to="later")
         self.assertIn("1 change not published", page)

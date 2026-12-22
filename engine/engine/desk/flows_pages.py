@@ -12,7 +12,7 @@ from engine.desk.pages import (PROJECT_HOW, base_flow_url, cron_words, e, empty,
                                live_region, mark, part, plural, project_label, project_links, read_note)
 from engine.desk import figures as fig_words
 from engine.desk.repos import RepoGitHub
-from engine.factory import flow, flowlib, flowstats, sdlc, ui, ui_fmt, ui_list
+from engine.factory import flow, flowlib, flowstats, sdlc, ui, ui_detail, ui_fmt, ui_list
 from engine.readings import Reading
 from engine.settings import EngineSettings
 
@@ -248,8 +248,8 @@ def open_changes(view: ops.FlowsView, github: dict[str, RepoGitHub], flow_id: st
             use = next((u for u in x.uses if u.project == project), None) if x else None
             words = flowlib.change_words(verb, use.how if use else flowlib.AS_IS, bool(x and x.everywhere))
             said = words.format(name=x.name if x else fid, project=project_label(project)) + ": applies once merged."
-            out += (f'<p class="notice" role="status">{mark("running", "PR open")} {e(said)} '
-                    f'{link(pr.url, f"PR #{pr.number}", external=True)}</p>')
+            out += ui_detail.callout("running", f'{e(said)} {link(pr.url, f"PR #{pr.number}", external=True)}',
+                                     "PR open", live=True)
     return out
 
 
@@ -258,8 +258,8 @@ def notices(args: dict[str, str], changes: str) -> str:
     going, with a link to Runs. Never two notices for one PR."""
     if changes or args.get("done") != "act":
         return changes
-    return (f'<p class="notice" role="status">{mark("queued", "Sent")} {e(args.get("what", ""))}: the run has not '
-            f'opened its PR yet. {link("/runs", "See Runs")}</p>')
+    return str(ui_detail.callout("queued", f'{e(args.get("what", ""))}: the run has not opened its PR yet. '
+                                 f'{link("/runs", "See Runs")}', "Sent", live=True))
 
 
 def flows_page(settings: EngineSettings, view: ops.FlowsView, github: dict[str, RepoGitHub],
@@ -341,8 +341,8 @@ def flows_page(settings: EngineSettings, view: ops.FlowsView, github: dict[str, 
         options = "".join(f'<option value="{e(p)}"{" selected" if p == project else ""}>{e(project_label(p))}</option>'
                           for p in view.projects)
         body += part("New flow", '<p class="note">Built from one project’s own skills.</p>'
-                     f'<form method="get" action="/setup" class="act"><label>Project <select name="project">{options}'
-                     '</select></label><button type="submit" class="secondary">New flow…</button></form>')
+                     f'<form method="get" action="/setup" class="inline"><label>Project <select name="project">'
+                     f'{options}</select></label><button type="submit" class="secondary">New flow…</button></form>')
     return layout("Flows", "/flows", settings, None, body, project=state.chosen.get("project", ""), tab="flows")
 
 
@@ -376,7 +376,7 @@ def setup_html(entry: flowlib.Entry, project: str) -> str:
                      else str(ui.reveal(f'{need.value.splitlines()[0]}{" …" if chr(10) in need.value else ""} · Change',
                                         f'{box}<p class="note">{e(note)}</p>')))
         else:
-            body += (f'<pre class="text">{e(need.value)}</pre>' if need.value else "")
+            body += ui_detail.codeblock(need.value) if need.value else ""
             body += f'<p class="note">{e(f"Change it in .factory.toml, {need.where}: the desk can’t rewrite it in place.")}</p>'
         out += f'<div class="setting">{body}</div>'
     return out

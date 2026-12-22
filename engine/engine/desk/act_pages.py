@@ -9,29 +9,27 @@ from typing import Any
 from urllib.parse import urlencode
 
 from engine.actions import Plan
-from engine.desk.pages import actions, e, flow_url, hidden, layout, link, mark, place_of, project_label
-from engine.factory import targets as factory_targets
+from engine.desk.pages import alert, e, flow_url, hidden, layout, link, mark, place_of, project_label
+from engine.factory import targets as factory_targets, ui_form
 from engine.settings import EngineSettings
 
 
 def input_html(i: Any, value: str) -> str:
+    """One input of an action as a form field (`in.<name>`), holding `value`; a flag is a tick box, ticked by "yes"."""
+    fid, label = f"in-{i.name}", i.label if i.required else f"{i.label} (optional)"
     req = " required" if i.required else ""
-    label = f'<label for="in-{e(i.name)}">{e(i.label)}{"" if i.required else " <span class=note>(optional)</span>"}</label>'
-    help_ = f'<span class="help">{e(i.help)}</span>' if i.help else ""
     if i.type == "flag":
-        box = (f'<input type="checkbox" id="in-{e(i.name)}" name="in.{e(i.name)}" value="yes"'
-               f'{" checked" if value == "yes" else ""}>')
-        help_ = f'<span class="help">{e(i.help)}</span>' if i.help else ""
-        return f'<div class="setting wide"><label class="check" for="in-{e(i.name)}">{box} {e(i.label)}</label>{help_}</div>'
-    if i.type == "choice":
+        control = (f'<input type="checkbox" id="{e(fid)}" name="in.{e(i.name)}" value="yes"'
+                   f'{" checked" if value == "yes" else ""}>')
+    elif i.type == "choice":
         opts = '<option value="">—</option>' + "".join(
             f'<option value="{e(v)}"{" selected" if v == value else ""}>{e(t)}</option>' for v, t in i.options)
-        field = f'<select id="in-{e(i.name)}" name="in.{e(i.name)}"{req}>{opts}</select>'
+        control = f'<select id="{e(fid)}" name="in.{e(i.name)}"{req}>{opts}</select>'
     elif i.type == "long":
-        field = f'<textarea id="in-{e(i.name)}" name="in.{e(i.name)}" rows="6"{req}>{e(value)}</textarea>'
+        control = f'<textarea id="{e(fid)}" name="in.{e(i.name)}" rows="6"{req}>{e(value)}</textarea>'
     else:
-        field = f'<input type="text" id="in-{e(i.name)}" name="in.{e(i.name)}" value="{e(value)}"{req}>'
-    return f'<div class="setting{" wide" if i.type != "choice" else ""}">{label}{field}{help_}</div>'
+        control = f'<input type="text" id="{e(fid)}" name="in.{e(i.name)}" value="{e(value)}"{req}>'
+    return str(ui_form.field(label, control, help=i.help, wide=i.type != "choice", for_id=fid))
 
 
 def plan_words(p: Plan) -> str:
@@ -93,17 +91,15 @@ def confirm_act(settings: EngineSettings, p: Plan, form: str, back: str) -> str:
     lead = plan_words(p)
     if p.refused and not p.fillable:
         return layout(title, here, settings, None,
-                      f'<section class="card confirm">{lead}<p class="alert">{mark("failed", "Can’t run")} '
-                      f'{e(p.refused)}</p>{actions(link(back, "Back"))}</section>', project=project)
+                      f'<section class="card confirm">{lead}{alert("failed", "Can’t run", e(p.refused))}'
+                      f'{ui_form.sticky_actions(link(back, "Back"))}</section>', project=project)
     subject = {factory_targets.BY_KEY[p.target].data: p.subject} if p.subject else {}
     fields = {"project": p.project, "act": p.action, **subject, "flow": p.flow,
               "back": back, "form": form, "confirmed": "yes"}
     # each box holds what the subject has now; `was.<name>` says so, and only what you change is sent
-    inputs = "".join(input_html(i, p.given.get(i.name, i.value)) for i in p.inputs)
+    inputs = [input_html(i, p.given.get(i.name, i.value)) for i in p.inputs]
     fields |= {f"was.{i.name}": i.value for i in p.inputs if i.value}
     label = f"{p.action_name} · {p.flow_name}"
-    go = (f'<form method="post" action="/act/act" class="act-form">{hidden(fields)}'
-          + (f'<div class="settings act-inputs">{inputs}</div>' if inputs else "")
-          + f'<div class="actions"><button type="submit" data-busy="Starting…">{e(label)}</button>'
-            f'{link(back, "Cancel")}</div></form>')
+    go = ui_form.form_grid(inputs, "/act/act", hidden(fields), ui_form.sticky_actions(
+        f'<button type="submit" data-busy="Starting…">{e(label)}</button>', link(back, "Cancel")))
     return layout(title, here, settings, None, f'<section class="card confirm">{lead}{go}</section>', project=project)

@@ -686,8 +686,8 @@ class SafetyTest(unittest.TestCase, Isolated, Served):
         self.sign_in()
         overview = self.follow("spend-off")
         self.assertFalse(settings_mod.load().unattended)
-        self.assertIn('class="notice"', overview)
-        self.assertIn('data-state="paused"><svg', overview.split('class="notice"')[1])  # a shape and a word
+        self.assertIn('role="status"', overview)  # announced (#434: a live callout)
+        self.assertIn('data-state="paused"><svg', overview.split('role="status"')[1])  # a shape and a word
         self.assertIn("Unattended agent runs are off", overview)
 
         status, headers, _ = self.post("spend-on")  # not confirmed: to the confirm page, nothing changed
@@ -1001,7 +1001,7 @@ class DeskServerTest(unittest.IsolatedAsyncioTestCase, Isolated, Served):
         page = await asyncio.to_thread(self.follow, "resume", schedule=SID, note="first run was good")
         s = await self.scheduled()
         self.assertEqual((s.paused, s.note), (False, "first run was good"))
-        notice = page.split('class="notice"')[1].split("</p>")[0]
+        notice = page.split('role="status"')[1].split("</div>")[0]
         self.assertIn('data-state="active"><svg', notice)
         self.assertIn("Resumed", notice)
         self.assertIn('action="/act/pause"', page)  # the flow's page now offers the opposite
