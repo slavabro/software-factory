@@ -272,7 +272,7 @@ def problems(r: Reads, settings: EngineSettings, form: str = "") -> list[Problem
     costs = r.costs.value if r.costs else None
     for m in (costs.meters if costs else ()):
         if m["state"] in ("near", "over"):
-            out.append(Problem(pages.METER_KEYS[m["state"]], m["word"], f'<strong>{link("/costs", m["label"])}</strong>',
+            out.append(Problem(m["state"], m["word"], f'<strong>{link("/costs", m["label"])}</strong>',
                                e(f'{m["window"]}: {m["used"]} of {m["limit"]}' + (" · stops runs" if m["hard"]
                                                                                    else ""))))
     if snap is not None:
@@ -910,7 +910,7 @@ def spend_trend(r: Reads) -> str:
     if meters:
         worst = max(meters, key=lambda m: ("within", "approaching", "near", "over").index(m["state"])
                     if m["state"] in ("within", "approaching", "near", "over") else 0)
-        budget = (f'{mark(pages.METER_KEYS.get(worst["state"], "unknown"), worst["word"])} '
+        budget = (f'{mark(worst["state"], worst["word"])} '
                   f'<span class="note">{e(worst["label"])}: {e(worst["used"])} of {e(worst["limit"])}</span>')
     else:
         budget = '<span class="note">No budgets set: they live in <code>[[budgets]]</code> (Costs says how).</span>'

@@ -780,17 +780,17 @@ items 2 and 3) and before it changes any page; `main` has no `/sample/` route. B
 
 ## Implementation Checklist
 
-1. Modify `tests/test_design_system.py`: add the guard tests (1 to 4, 9) and see them fail for the right reason.
-2. Create `engine/desk/samples.py` with the sample for the run page and the `PAGES` map; fill `flow_view` and `run_record` from the real types.
-3. Modify `engine/desk/preview.py` to serve `/sample/<page>`; take the "before" looks of the pages already sampled.
-4. Modify `plugins/factory/sfactory/status.py`: add the `draft` status; delete `pages.METER_KEYS` and have `pages.py` and `overview.py` pass the budget states as status keys.
-5. Create `plugins/factory/sfactory/ui/detail.py` with its components and `DETAIL_CSS`.
-6. Create `plugins/factory/sfactory/ui/form.py` with its components and `FORM_CSS`.
-7. Modify `plugins/factory/sfactory/ui/frame.py`: `page_head(meta=…)` and the `.head-meta` rule.
-8. Modify `plugins/factory/sfactory/ui/html.py`: fold `details.more` into `details`; remove CSS the new modules own.
-9. Modify `engine/engine/factory.py` and `engine/desk/assets.py`: export and serve the new modules' sheets.
-10. Create `tests/test_ui_form_detail.py` (tests 5 to 8).
-11. Modify `engine/desk/design_page.py`: a sample of each new component.
+1. [x] Modify `tests/test_design_system.py`: add the guard tests (1 to 4, 9) and see them fail for the right reason.
+2. [x] Create `engine/desk/samples.py` with the sample for the run page and the `PAGES` map; fill `flow_view` and `run_record` from the real types.
+3. [x] Modify `engine/desk/preview.py` to serve `/sample/<page>`; take the "before" looks of the pages already sampled.
+4. [x] Modify `plugins/factory/sfactory/status.py`: add the `draft` status; delete `pages.METER_KEYS` and have `pages.py` and `overview.py` pass the budget states as status keys.
+5. [x] Create `plugins/factory/sfactory/ui/detail.py` with its components and `DETAIL_CSS`.
+6. [x] Create `plugins/factory/sfactory/ui/form.py` with its components and `FORM_CSS`.
+7. [x] Modify `plugins/factory/sfactory/ui/frame.py`: `page_head(meta=…)` and the `.head-meta` rule.
+8. [x] Modify `plugins/factory/sfactory/ui/html.py`: fold `details.more` into `details`; remove CSS the new modules own.
+9. [x] Modify `engine/engine/factory.py` and `engine/desk/assets.py`: export and serve the new modules' sheets.
+10. [x] Create `tests/test_ui_form_detail.py` (tests 5 to 8).
+11. [x] Modify `engine/desk/design_page.py`: a sample of each new component.
 12. Modify `engine/desk/pages.py`: move the run page, then the flow, add-step, skill, setup and template pages; add each to `samples.PAGES` with its "before" look.
 13. Modify `engine/desk/pages.py`: move Engine, Deploy, Fleet, Production, Costs, the confirm, message and error pages.
 14. Modify `engine/desk/overview.py`, `flows_pages.py`, `ci_pages.py`: move their pages; replace the timeline and graph.
@@ -833,3 +833,15 @@ items 2 and 3) and before it changes any page; `main` has no `/sample/` route. B
 - [ ] Should the standalone costs export (`costpage.render`) keep its own document, or become the Desk's costs page? Recommended: keep it a self-contained file (it is mailed and kept) built from `ui.CSS + DETAIL_CSS`; do not merge it with `pages.costs_page`.
 - [ ] Does `/decide` go in this task? `docs/designs/design-system.md` says "The Inbox's panel takes [the tick boxes] and `/decide` goes (#434)". Recommended: not here. This task keeps every route (Constraints, "Behaviour is unchanged"), and moving an approval into the Inbox panel changes how a decision is made, which is a behaviour change with its own design. This task moves the decide page onto `form.checks` and `detail.kept_page`; file a follow-up task "Approve from the Inbox panel and retire `/decide`" and point the doc line at it.
 - [ ] The sample builders (`flow_view`, `run_record`) must be filled from the real constructors; the design leaves their field values to the build because the types are large. Recommended: build them from `engine/tests/repo_fixture.py` helpers where one exists.
+- [ ] The build ran before #400 to #404 landed (all five open on 2026-12-22), against the order recommended above.
+  Recommended: build items 1 to 11 now (the components, the guard and the samples: the cut point named under "Split?"),
+  which touch no list those tasks own, and leave items 12 to 22 for a run after they land: the page moves edit
+  `pages.py`, `inbox_pages.py` and `backlog_pages.py`, which they are rewriting, and `pages.STYLE` (item 18) cannot go
+  while the Inbox, Backlog, Runs, Costs and Projects lists still use its rules. Until then the guard tests 1 and 3 stay
+  red by design (red-first), and so does test 4: `backlog_pages.STYLE` still restates `fieldset.choices` and
+  `label.choice` for the settings page's tracker choice, which item 15 moves onto `form.choice_grid`.
+- [ ] `form.form_grid` writes `class="settings-form"`, which no sheet in the design defines, so test 8 ("every class
+  `form` writes is defined") could not pass. Recommended: `FORM_CSS` gives it its spacing after the form
+  (`form.settings-form{margin:0 0 var(--space-m)}`); built so.
+- [ ] Until item 18, `assets.STYLE` serves what is left of `pages.STYLE` after the four component sheets (the rules the
+  components now own were moved out of it). Recommended: item 18 drops `pages.STYLE` from that sum; no other change.

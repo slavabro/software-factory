@@ -22,7 +22,7 @@ from sfactory.tasks import form as tasks_form, store as tasks_store  # noqa: E40
 from sfactory.ci import cli as ci_words, control as ci, graph as ci_graph, model as ci_model  # noqa: E402
 from sfactory.ci import providers as ci_providers, settings as ci_settings, view as ci_view, write as ci_write  # noqa: E402
 from sfactory.ui import flowgraph, fmt as ui_fmt, html as ui, tokens as ui_tokens  # noqa: E402
-from sfactory.ui import frame as ui_frame  # noqa: E402
+from sfactory.ui import detail as ui_detail, form as ui_form, frame as ui_frame  # noqa: E402
 from sfactory.ui import listview as ui_list  # noqa: E402
 from sfactory.reports import fill as report_fill, layout as report_layout, model as report_model, page as report_page  # noqa: E402
 from sfactory.deploy import health as deploy_health, model as deploy_model, records as deploy_records  # noqa: E402
@@ -31,5 +31,5 @@ from sfactory.deploy import inventory as deploy_inventory, settings as deploy_se
 
 os.environ[install.CODE_VAR] = str(PLUGIN)
 
-__all__ = ["agent", "agentresult", "bindings", "board", "callflow", "delivery", "dispatch", "flowgraph", "flowlib", "flowsteps", "targets", "org", "settingskinds", "starts", "gh", "deploy_health", "deploy_model", "deploy_records", "deploy_inventory", "deploy_settings", "deploy_policy", "deploy_releases", "deploy_write", "tasks_form", "tasks_model", "tasks_port", "tasks_settings", "tasks_store", "ui", "ui_fmt", "ui_frame", "ui_list", "ui_tokens", "ci", "ci_graph", "ci_model", "ci_providers", "ci_settings", "ci_view", "ci_words", "ci_write", "brief", "closed", "config", "enginedeploy", "enginesource", "enginesource", "cost", "events", "flow", "hostos", "identity", "install", "keptpage", "outputs", "rulesguard", "runenv", "runlog", "runner", "sdlc", "sdlcdiff", "sources", "status", "stores",
+__all__ = ["agent", "agentresult", "bindings", "board", "callflow", "delivery", "dispatch", "flowgraph", "flowlib", "flowsteps", "targets", "org", "settingskinds", "starts", "gh", "deploy_health", "deploy_model", "deploy_records", "deploy_inventory", "deploy_settings", "deploy_policy", "deploy_releases", "deploy_write", "tasks_form", "tasks_model", "tasks_port", "tasks_settings", "tasks_store", "ui", "ui_detail", "ui_fmt", "ui_form", "ui_frame", "ui_list", "ui_tokens", "ci", "ci_graph", "ci_model", "ci_providers", "ci_settings", "ci_view", "ci_words", "ci_write", "brief", "closed", "config", "enginedeploy", "enginesource", "enginesource", "cost", "events", "flow", "hostos", "identity", "install", "keptpage", "outputs", "rulesguard", "runenv", "runlog", "runner", "sdlc", "sdlcdiff", "sources", "status", "stores",
            "templates", "usage", "report_fill", "report_layout", "report_model", "report_page"]

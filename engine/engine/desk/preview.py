@@ -1,5 +1,5 @@
-"""`python -m engine.desk.preview --port N`: `/design` alone, on loopback, with no engine, settings or token, for
-`[look] serve`. It shows sample data only and takes no changes."""
+"""`python -m engine.desk.preview --port N`: `/design` and the sample pages (`/sample/<page>`, desk/samples.py), on
+loopback, with no engine, settings or token, for `[look] serve`. It shows sample data only and takes no changes."""
 
 from __future__ import annotations
 
@@ -8,7 +8,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qsl, urlsplit
 
 from engine import ops
-from engine.desk import assets, design_page, pages
+from engine.desk import assets, design_page, pages, samples
 from engine.desk.pages import mark
 
 SAMPLES = ops.FrameState(("acme/shop", "acme/site"), (("acme/shop", 1),))  # so the frame is seen whole
@@ -23,6 +23,8 @@ def answer(target: str) -> tuple[str, str] | None:
         return assets.STYLE, "text/css"
     if url.path == "/desk.js":
         return assets.SCRIPT, "text/javascript"
+    if url.path.startswith("/sample/") and (page := samples.PAGES.get(url.path.removeprefix("/sample/"))):
+        return page(), "text/html"
     if url.path not in ("/", "/design"):
         return None
     args = dict(parse_qsl(url.query))

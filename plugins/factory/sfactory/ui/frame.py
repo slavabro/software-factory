@@ -68,10 +68,11 @@ def frame(brand: str, sections: Sequence[NavSection], here: str, main: str, stat
 
 def page_head(title: str, *, count: int | None = None, back: tuple[str, str] = ("", ""), status: str = "",
               read: str = "", refresh: str = "", pills: str = "", primary: str = "",
-              more: Sequence[str] = ()) -> str:
+              more: Sequence[str] = (), meta: str = "") -> str:
     """A page's title line. A list: `count` leads the title ("6 Schedules"), with `refresh` (the page's own address),
     `read` (how current, HTML), `pills` (`status_counts`) and one `primary` button (HTML) at the right. A detail page:
-    `back` (label, address), `status` (a pill) before the name, `primary`, and `more` behind "More actions"."""
+    `back` (label, address), `status` (a pill) before the name, `primary`, `more` behind "More actions", and `meta`
+    (HTML: trigger, department, last run) as one muted line under the title."""
     link = f'<a class="back" href="{e(back[1])}">‹ {e(back[0])}</a>' if back[1] else ""
     name = f"{count:,} {e(title)}" if count is not None else e(title)
     again = f'<a href="{e(refresh)}">Refresh</a>' if refresh else ""
@@ -79,8 +80,9 @@ def page_head(title: str, *, count: int | None = None, back: tuple[str, str] = (
     if more:
         acts += menu("More actions", "<ul>" + "".join(f"<li>{m}</li>" for m in more) + "</ul>", "end", "frame")
     current = f'<span class="head-read">{again}{read}</span>' if again or read else ""
+    line = f'<p class="head-meta">{meta}</p>' if meta else ""
     return (f'{link}<div class="page-head">{status}<h1>{name}</h1>{current}{pills}'
-            f'<div class="head-actions">{acts}</div></div>')
+            f'<div class="head-actions">{acts}</div>{line}</div>')
 
 
 FRAME_CSS = """
@@ -113,6 +115,8 @@ margin:0 0 var(--space-m)}
 .page-head>a,.head-read a{display:inline-flex;align-items:center;min-height:var(--control)}
 .head-read{display:inline-flex;align-items:center;gap:var(--space-s);font-size:var(--size-note);color:var(--muted)}
 .head-actions{margin-left:auto;display:flex;flex-wrap:wrap;gap:var(--space-s)}
+.head-meta{flex:1 1 100%;display:flex;flex-wrap:wrap;align-items:center;gap:var(--space-xs) var(--space-s);margin:0;
+color:var(--muted);font-size:var(--size-note)}
 @media (max-width:900px){
 .app{grid-template-columns:minmax(0,1fr);grid-template-rows:1fr minmax(var(--top-height),auto)}
 nav.side[popover]:not(:popover-open){display:none}

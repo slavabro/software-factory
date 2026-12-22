@@ -6,7 +6,7 @@ from __future__ import annotations
 from collections.abc import Mapping
 from typing import Any
 
-from engine.factory import flowgraph, ui, ui_fmt, ui_frame, ui_list as listview
+from engine.factory import flowgraph, ui, ui_detail as detail, ui_fmt, ui_form as form, ui_frame, ui_list as listview
 
 PLAN: list[dict[str, Any]] = [
     {"id": "build", "kind": "agent", "face": "agent", "name": "Build", "calls": (), "group": ""},
@@ -67,7 +67,7 @@ def body(args: Mapping[str, str]) -> str:
     states = " ".join(ui.pill(k) for k in ("running", "done", "failed", "paused", "waiting", "unknown"))
     return str(ui.lede(f"{ui.mark('failed', '1 sample run failed')} and 1 waits for you.") + listed + ui.section("Pills", f"<p>{states}</p>{counts}")
             + ui.section("Buttons", controls) + ui.section("A detail page", detail)
-            + ui.card("The part you act from", "<p>One box on a page.</p>") + kept())
+            + ui.card("The part you act from", "<p>One box on a page.</p>") + kept() + forms() + details())
 
 
 def kept() -> str:
@@ -89,3 +89,44 @@ def kept() -> str:
                        ui.section("Giving it to projects", ui.picker("Projects", picks, "", {})))
             + ui.panel("sample", "Waits for you", "Approve the merge", "<p>Opened beside the list.</p>")
             + ui.mechanics([("Build", "<code>6a21797</code>")]))
+
+
+def forms() -> str:
+    """How an input, a setting and a form look (sfactory/ui/form.py)."""
+    model = '<select id="sample-model"><option>Sonnet</option><option>Opus</option></select>'
+    fields = [form.field("Model", model, help="Which model the step runs on.", for_id="sample-model"),
+              form.field("Budget", '<input type="text" id="sample-budget" value="$40">', for_id="sample-budget"),
+              form.field("Keep", form.checks("keep", "What a run keeps", [("report", "The report", True),
+                                                                           ("log", "The log", False)]), wide=True)]
+    steps = [form.Choice("design", "Design", "Designs a task and writes its review."),
+             form.Choice("build", "Build", "Builds an approved design by its checklist."),
+             form.Choice("look", "Look", "Takes screenshots of the pages a design names.")]
+    pending = form.pending_changes("<strong>2 changes not published</strong>",
+                                   ["<li>Model · Build: Sonnet → Opus</li>", "<li>New step: Look</li>"],
+                                   '<button type="button">Review and open the PR…</button>')
+    return str(ui.section("A form", form.form_grid(fields, submit=form.sticky_actions(
+                   '<button type="button">Save</button>', '<button type="button" class="quiet">Cancel</button>')))
+               + ui.section("Pick one", form.choice_grid("sample-step", "Steps", steps, "build", find="Find a step"))
+               + ui.section("Changes not published", pending + ui.pill("draft", "changed") + " "
+                            + form.add_link("/design", "Add a step")
+                            + form.inline_form("/design", "", '<select aria-label="Move to"><option>Build</option>'
+                                               '</select><button type="button" class="quiet">Move</button>')
+                            + form.danger_zone('<button type="button" class="danger">✕ Remove the step</button>')))
+
+
+def details() -> str:
+    """What a detail page shows beside facts and tables (sfactory/ui/detail.py)."""
+    bars = [detail.Bar("lint", 0.0, 0.0, 0.15, "1 min"), detail.Bar("unit tests", 0.0, 0.2, 0.7, "5 min", "2 min"),
+            detail.Bar("deploy", 0.7, 0.7, 1.0, "3 min")]
+    return str(ui.section("Callouts", detail.callout("failed", "The build's tests failed twice.", "Why it ended")
+                          + detail.callout("waiting", "The design waits for your approval.", "Waits for you")
+                          + detail.callout("done", "The run started.", "Started", live=True))
+               + ui.section("Explained", "<p>Spend this month " + detail.info("<p>Plan and billed, per step.</p>")
+                            + "</p>" + detail.tags(["Read", "Edit", "Bash(git *)"])
+                            + detail.plain_list(["One line", "Another line"]))
+               + ui.section("Budgets", detail.plain_list([detail.meter(30, 40, "$30 of $40", "approaching"),
+                                                          detail.meter(5, 4, "$5 of $4", "over"),
+                                                          detail.meter(0, 0, "No limit set")]))
+               + ui.section("When each job ran", detail.timeline(bars))
+               + ui.section("What a step kept", detail.artifact("REVIEW.md", "/design")
+                            + detail.codeblock("$ factory verify\nok: 412 tests", small=True)))

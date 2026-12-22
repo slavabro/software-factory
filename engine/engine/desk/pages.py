@@ -1064,10 +1064,8 @@ def access_html(view: ops.FlowView, entry: dict[str, Any]) -> tuple[str, str]:
     groups = "".join(
         (f'<li><span class="label">{e(name)}</span> <span class="note">{len(items)}</span>{chips(items)}</li>'
          if len(items) <= 8 else
-         f'<li><details class="more"><summary><span class="label">{e(name)}</span> <span class="note">{len(items)}'
-         f'</span></summary>{chips(items)}</details></li>') for name, items in tool_groups(allowed))
-    kept = (f'<details class="more"><summary><span class="label">Kept from</span> <span class="note">{len(denied)}'
-            f'</span></summary>{chips(denied)}</details>' if denied else "")
+         f'<li>{details(name, chips(items), str(len(items)))}</li>') for name, items in tool_groups(allowed))
+    kept = details("Kept from", chips(denied), str(len(denied))) if denied else ""
     files = []
     if view.engine:
         files.append(f"In the engine: its own worktree of {e(project_label(view.project_id))}, fresh from the default branch, on a "
@@ -1769,11 +1767,10 @@ def draft_bar(view: ops.FlowView, form: str) -> str:
         for i, (what, before, after) in enumerate(shown.rows))
     lands = "settings only" if shown.light else "changes what runs: reviewed as code"
     review = confirm_button("draft-publish", where, "Review and open the PR…")
+    listed = details("What changes", f'<ul class="plain draft-list">{items}</ul>')
     return (f'<section class="draft-bar"><div class="draft-head"><strong>{plural(len(shown.rows), "change")} not '
             f'published</strong> <span class="note">{e(lands)}</span>{review}'
-            f'{post_form("draft-discard", where, "Discard", form, css="secondary")}</div>'
-            f'<details class="more"><summary><span class="label">What changes</span></summary>'
-            f'<ul class="plain draft-list">{items}</ul></details></section>')
+            f'{post_form("draft-discard", where, "Discard", form, css="secondary")}</div>{listed}</section>')
 
 
 def add_step_page(settings: EngineSettings, view: ops.FlowView, stage: str,
@@ -2127,9 +2124,6 @@ document.querySelectorAll("form[data-dirty]").forEach((f) => {
 
 # ---- costs ---------------------------------------------------------------------------------------------------------
 
-METER_KEYS = {"within": "done", "approaching": "paused", "near": "degraded", "over": "failed"}
-
-
 def day_chart(by_day: list[tuple[str, float]]) -> str:
     """Spend per day as bars on one scale (SVG: no inline style under the desk's CSP), the top value labelled."""
     if not by_day:
@@ -2177,7 +2171,7 @@ def costs_page(settings: EngineSettings, view: ops.CostsView, read: Reading[Any]
     meters = ""
     if view.meters:
         rows = "".join(
-            f'<li>{mark(METER_KEYS.get(m["state"], "unknown"), m["word"])} <strong>{e(m["label"])}</strong> '
+            f'<li>{mark(m["state"], m["word"])} <strong>{e(m["label"])}</strong> '
             f'<span class="note">{e(m["window"])}: {e(m["used"])} of {e(m["limit"])}'
             f'{" · stops runs" if m["hard"] else ""}</span>{_bar(min(m["pct"], 100), 100)}</li>' for m in view.meters)
         meters = part("Budgets", f'<ul class="plain meters">{rows}</ul>')
@@ -2357,13 +2351,12 @@ def deploy_page(settings: EngineSettings, run: ops.DeployRun) -> str:
     return layout(f"Deploy {run.deploy_id}", "/engine", settings, None, body, back=("Engine", "/engine"))
 
 
-STYLE: str = ui.CSS + ui_frame.FRAME_CSS + """
+# what is left of the Desk's own rules, served after the components' (desk/assets.py) until each page moves onto them
+STYLE: str = """
 section{margin:22px 0}
 .alert{border:1px solid var(--border);border-radius:var(--radius);padding:10px 14px;background:var(--card)}
 .grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(300px,1fr));gap:12px}
 .grid .card{margin:0}
-ul.plain{list-style:none;padding:0;margin:4px 0}
-ul.plain li{padding:4px 0}
 ul.needs li{padding:10px 0;border-bottom:1px solid var(--border)}
 ul.needs li:last-child{border-bottom:0}
 ul.runs{list-style:none;padding:0;margin:0}
@@ -2397,19 +2390,12 @@ tr.out-row td{border-top:0;padding-top:0}
 .panel .sentence{font-size:var(--size-body);margin:14px 0 6px}
 .panel h3{font-size:var(--size-note);margin:12px 0 4px}
 ul.tool-groups li{padding:4px 0}
-ul.tool-groups .label,details.more .label{font-size:var(--size-note);font-weight:600}
-details.more>summary{cursor:pointer;min-height:32px;display:flex;align-items:center;gap:6px;list-style:none}
-details.more>summary::-webkit-details-marker{display:none}
-details.more>summary::before{content:"▸";color:var(--muted);width:1em}
-details.more[open]>summary::before{content:"▾"}
+ul.tool-groups .label{font-size:var(--size-note);font-weight:600}
 details.flow-settings{margin:-6px 0 18px;border-bottom:1px solid var(--border)}
 form.settings,div.settings{display:grid;grid-template-columns:repeat(auto-fill,minmax(230px,1fr));gap:12px 20px;
 margin:2px 0 4px}
-.setting{display:flex;flex-direction:column;gap:4px;min-width:0}
-.setting.wide{grid-column:1/-1}
 .setting.submit{flex-direction:row;flex-wrap:wrap;align-items:center;gap:10px}
 .setting>label,.setting>.label{font-size:var(--size-note);color:var(--muted)}
-.setting select,.setting input[type=text],.setting textarea{width:100%;box-sizing:border-box}
 .setting input,.setting textarea{font:inherit;color:var(--fg);background:var(--bg);border:1px solid var(--border);
 border-radius:var(--radius);min-height:44px;padding:0 10px}
 .setting textarea{padding:8px 10px;min-height:56px;resize:vertical;max-width:760px}
@@ -2444,35 +2430,17 @@ details.stage-tools>summary::-webkit-details-marker{display:none}
 details.stage-tools[open]{flex:1}
 .stage-tools-body{display:flex;flex-wrap:wrap;gap:8px 16px;align-items:end;margin:6px 0}
 form.inline-form{grid-template-columns:repeat(auto-fill,minmax(200px,1fr));margin:8px 0}
-.danger-zone{margin-top:12px;padding-top:10px;border-top:1px solid var(--border)}
 form.add-step fieldset.choices{border:0;padding:0;margin:0 0 14px}
 form.add-step legend{font-size:var(--size-label);font-weight:600;color:var(--muted);text-transform:uppercase;letter-spacing:.05em;
 margin-bottom:6px}
-.choice-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(250px,1fr));gap:8px}
-label.choice{display:grid;grid-template-columns:auto 1fr;gap:2px 10px;align-items:start;padding:10px 12px;
-border:1px solid var(--border);border-radius:var(--radius);cursor:pointer;background:var(--card);min-height:44px;
-box-sizing:border-box}
-label.choice[hidden]{display:none}
 .sticky-submit{position:sticky;bottom:0;display:flex;flex-wrap:wrap;align-items:center;gap:12px;padding:12px 0;
 background:var(--bg);border-top:1px solid var(--border)}
-label.choice:has(input:checked){border-color:var(--ink)}
-label.choice input{margin-top:4px;grid-row:1/3}
-.choice-name{font-weight:600}
-.choice-does{font-size:var(--size-note);color:var(--muted);grid-column:2;display:-webkit-box;-webkit-line-clamp:2;
--webkit-box-orient:vertical;overflow:hidden}
 details.add>summary{cursor:pointer;color:var(--ink);font-size:var(--size-body);min-height:44px;display:flex;align-items:center}
 ul.chips{list-style:none;padding:0;margin:4px 0 10px;display:flex;flex-wrap:wrap;gap:6px}
 ul.chips li code{font-size:var(--size-label);border:1px solid var(--border);border-radius:var(--radius);padding:2px 6px;display:inline-block}
 pre.text.small{font-size:var(--size-label);padding:8px 10px;margin:4px 0}
 .panel .change{display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin-top:10px}
 .panel .change .label{font-size:var(--size-note);color:var(--muted)}
-details.info{display:inline-block;position:relative}
-details.info>summary{list-style:none;cursor:pointer;display:inline-flex;align-items:center;justify-content:center;
-min-width:28px;min-height:28px;border-radius:var(--radius);color:var(--ink)}
-details.info>summary::-webkit-details-marker{display:none}
-details.info[open]>.info-body{position:absolute;z-index:5;left:0;top:30px;width:min(520px,80vw);background:var(--card);
-border:1px solid var(--border);border-radius:var(--radius);padding:10px 14px;font-size:var(--size-note);color:var(--fg);
-box-shadow:0 6px 24px var(--shadow)}
 .stage-name{font-size:var(--size-label);font-weight:600;color:var(--muted);text-transform:uppercase;letter-spacing:.05em;margin:0 0 6px}
 .n{font-size:var(--size-label);color:var(--muted);font-variant-numeric:tabular-nums}
 .face{font-size:var(--size-note);font-weight:600;white-space:nowrap}
@@ -2487,13 +2455,7 @@ svg.bar{width:90px;height:8px;display:block}
 svg.bar rect{fill:var(--ink)}
 svg.bar rect.track{fill:var(--track)}
 .pct{font-size:var(--size-label);color:var(--muted);font-variant-numeric:tabular-nums;min-width:30px}
-form.inline{display:flex;flex-wrap:nowrap;align-items:center;gap:6px;margin:0}
 form.inline select{min-height:36px}
-button[aria-busy="true"]::before{content:"";display:inline-block;width:.8em;height:.8em;margin-right:.45em;
-vertical-align:-.1em;border:2px solid currentColor;border-right-color:transparent;border-radius:50%;
-animation:spin .8s linear infinite}
-@keyframes spin{to{transform:rotate(360deg)}}
-@media (prefers-reduced-motion:reduce){button[aria-busy="true"]::before{animation:none;border-right-color:currentColor}}
 .place-row{gap:8px}
 form.move-to{display:inline-flex;gap:6px;align-items:center;margin:0}
 form.move-to select{min-height:44px}
@@ -2503,13 +2465,8 @@ pre.text{white-space:pre-wrap;overflow-wrap:anywhere;font:var(--size-note)/1.45 
 background:var(--card);border:1px solid var(--border);border-radius:var(--radius);padding:12px}
 pre.text.brief{max-height:60vh;overflow:auto}
 section.view h3{margin:0 0 6px}
-.full-page{margin:0}
-.full-page a{display:inline-flex;align-items:center;min-height:var(--tap)}
-iframe.kept-page{display:block;width:100%;height:70vh;resize:vertical;border:1px solid var(--border);border-radius:var(--radius)}
 .drawer.has-page .drawer-panel{width:min(960px,100vw)}
 .panel-foot .q-acts,.decide .q-acts{justify-content:flex-start}
-label.check{display:flex;gap:8px;align-items:center;min-height:44px}
-label.check input{width:20px;height:20px}
 fieldset.boxes,fieldset.setting{border:1px solid var(--border);border-radius:var(--radius);padding:8px 12px;margin:8px 0}
 form.decide .actions{display:flex;flex-wrap:wrap;gap:8px;margin-top:8px}
 @media (max-width:640px){
@@ -2545,14 +2502,9 @@ border-radius:var(--radius)}
 .pjob[data-state=failed]{border:2px solid var(--danger)}
 .pgate .pjob{border:2px solid var(--ink)}
 .pname{font-size:var(--size-body);font-weight:600;overflow-wrap:anywhere}
-.timeline{display:grid;gap:6px}
-.trow{display:grid;grid-template-columns:minmax(90px,220px) 1fr 76px;gap:10px;align-items:center;font-size:var(--size-note)}
-.trow .tname{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .trow svg{display:block;width:100%;height:14px}
-.trow .track{fill:var(--track)}
 .trow .run{fill:var(--fg);opacity:.75}
 .trow .wait{stroke:var(--warn);stroke-width:3;stroke-dasharray:6 5}
-.trow .num{text-align:right;font-variant-numeric:tabular-nums}
 @media (max-width:900px){.sticky-submit{bottom:var(--top-height)}}
 """
 

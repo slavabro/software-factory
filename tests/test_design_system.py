@@ -36,6 +36,18 @@ LIST_PART = re.compile(r'class="(?:toolbar|menu|active-filters|list-summary)\b' 
 OLD_FILTERS = {"ui.chips(": "inbox_pages.py", 'class="bfilters': "backlog_pages.py"}  # until each moves to ui.toolbar
 UI = ROOT / "plugins" / "factory" / "sfactory" / "ui" / "html.py"
 FRAME_PY = UI.with_name("frame.py")
+FORM_PY, DETAIL_PY = UI.with_name("form.py"), UI.with_name("detail.py")
+COMPONENTS = [UI, FRAME_PY, FORM_PY, DETAIL_PY]  # the design system's own sheets
+DESK = ROOT / "engine" / "engine" / "desk"
+OLD_SELECTORS = ("table.flowt", ".pgraph", ".pstage", ".pjob", ".pconn", ".pname", "td.nowrap", ".plain-table",
+                 "tr.out-row", ".stage-name", ".face-event", ".face-gate", ".face-production", ".face-script",
+                 "div.meta", "div.schedule", ".draft-strip", "details.more", "pre.text", "ul.chips")
+# A ratchet on the component sheets: green from the start (it reads no `pages.py`) and kept green. What keeps rules
+# out of `pages.py` is the first guard test. `form.act` is not listed: the board's own `.bsource form.act` stays (#401).
+OWN_SHEET = {"backlog_pages.py"}  # the board's lists: #401 and #404 move them, and this entry goes with them
+COSTPAGE = ROOT / "plugins" / "factory" / "sfactory" / "costpage.py"  # its own sheet holds the export's grid and no more
+CLASS = re.compile(r'class="([^"{}]+)"')
+SCRIPT_TEXT = re.compile(r'^(?:SCRIPT|JS)(?:: str)? = [^\n]*"""(.*?)"""', re.S | re.M)  # tests/ never imports the engine
 
 
 def rules(css: str) -> list[tuple[str, str]]:
@@ -127,6 +139,53 @@ SIGHTS = {"full": ((1, 0, 0), (0, 1, 0), (0, 0, 1)),  # Machado et al. 2009, sev
           "deutan": ((0.367322, 0.860646, -0.227968), (0.280085, 0.672501, 0.047413), (-0.011820, 0.042940, 0.968881))}
 
 
+def served_selectors() -> str:
+    """Every selector of every sheet the Desk serves: the components', the marks' and the board's."""
+    return " ".join(sel for path in [*COMPONENTS, UI.parent.parent / "status.py", DESK / "backlog_pages.py"]
+                    for css in stylesheets(path) for _, sel in rules(css))
+
+
+def script_text() -> str:
+    """The text of the Desk's scripts only (pages.SCRIPT, backlog_pages.SCRIPT, ui.JS), not the files around them."""
+    return "".join(m for path in (DESK / "pages.py", DESK / "backlog_pages.py", UI)
+                   for m in SCRIPT_TEXT.findall(path.read_text()))
+
+
+def names(text: str, name: str) -> bool:
+    """`name` appears in `text` as a whole class name, not inside a longer one (`row` is not `rows`)."""
+    return re.search(rf"(?<![\w-]){re.escape(name)}(?![\w-])", text) is not None
+
+
+class TestEveryPageIsTheSystems(unittest.TestCase):
+    def test_a_page_carries_no_stylesheet_of_its_own(self):
+        for path in PAGES:
+            if path.parent == DESK and path.name not in OWN_SHEET:
+                self.assertEqual(stylesheets(path), [], f"{path.name}: a page's rules belong in sfactory/ui")
+
+    def test_the_costs_export_styles_its_grid_only(self):
+        self.assertTrue(stylesheets(COSTPAGE), "costpage.py: its grid sheet is not found (renamed?)")
+        for css in stylesheets(COSTPAGE):
+            for _, sel in rules(css):
+                self.assertTrue(sel.lstrip().startswith(".cost-grid"), f"costpage.py: {sel!r} belongs in sfactory/ui")
+
+    def test_no_old_rule_comes_back(self):
+        served = served_selectors()
+        for old in OLD_SELECTORS:
+            self.assertNotIn(old, served, f"{old}: its meaning is a component in sfactory/ui")
+
+    def test_every_class_a_page_writes_is_styled_or_read_by_the_script(self):
+        # A class built at run time (`tone-{tone}`) is skipped here; the component tests check those.
+        served, script = served_selectors(), script_text()
+        self.assertTrue(names("a rows b", "rows") and not names("rows", "row"))  # whole names, seen working
+        for path in PAGES:
+            for classes in CLASS.findall(path.read_text()):
+                for name in classes.split():
+                    if names(script, name):  # a class only the script reads
+                        continue
+                    self.assertRegex(served, rf"\.{re.escape(name)}(?![\w-])",
+                                     f"{path.name}: class {name!r} is defined in no served stylesheet")
+
+
 class ProseTest(unittest.TestCase):
     def test_an_agents_markdown_reads_and_never_runs(self):
         out = ui.prose("## Why\n\n- **one** `two`\n  more\n- <img src=x>\n\n```\n<b>\n```\n[a](javascript:x)")
@@ -150,12 +209,13 @@ class DesignSystemTest(unittest.TestCase):
             self.assertEqual(CARD_SECTION.findall(text), [], f"{path.name}: a page section is part(); the part you act from is ui.card()")
 
     def test_sizes_and_radii_are_tokens_only(self):
-        for path in [*PAGES, UI, FRAME_PY]:
+        for path in [*PAGES, *COMPONENTS]:
             found = SIZE.findall(path.read_text())
             self.assertEqual(found, [], f"{path.name}: a type size or a radius belongs in sfactory/ui/tokens.py")
 
     def test_every_stylesheet_parses(self):
-        sheets = [(path.name, css) for path in [*PAGES, UI, FRAME_PY] for css in stylesheets(path)]
+        sheets = [(path.name, css) for path in [*PAGES, *COMPONENTS] for css in stylesheets(path)]
+        self.assertTrue(stylesheets(FORM_PY) and stylesheets(DETAIL_PY))  # read by the scan, not skipped
         self.assertGreaterEqual(len(sheets), 4)  # ui, the desk's, the backlog's, the costs page's
         for name, css in sheets:
             try:
@@ -166,8 +226,8 @@ class DesignSystemTest(unittest.TestCase):
             rules("a{color:red}\nborder-radius:999px;color:var(--fg)}\nb{color:blue}")
 
     def test_a_page_never_restates_a_rule_the_design_system_owns(self):
-        parts = {r for css in stylesheets(UI) for r in rules(css)}
-        framed = parts | {r for css in stylesheets(FRAME_PY) for r in rules(css)}  # served on the Desk's pages only
+        parts = {r for path in (UI, DETAIL_PY) for css in stylesheets(path) for r in rules(css)}  # the costs export's too
+        framed = parts | {r for path in (FRAME_PY, FORM_PY) for css in stylesheets(path) for r in rules(css)}  # the Desk's
         for path in PAGES:
             owned = framed if path.parent.name == "desk" else parts
             for css in stylesheets(path):
@@ -238,7 +298,7 @@ class DesignSystemTest(unittest.TestCase):
 
     def test_only_the_phone_rule_forces_a_text_boxs_size(self):
         forced = []
-        for path in [*PAGES, UI, FRAME_PY]:
+        for path in [*PAGES, *COMPONENTS]:
             for css in stylesheets(path):
                 forced += re.findall(r"([^{}]+)\{[^{}]*font-size:[^;}]*!important", css)
         self.assertEqual([x.strip() for x in forced], ["input:not([type=checkbox],[type=radio]),select,textarea"])
@@ -261,9 +321,16 @@ class DesignSystemTest(unittest.TestCase):
         self.assertNotIn('class="back"', frame.page_head("x"))
         self.assertIn("<h1>0 Runs</h1>", frame.page_head("Runs", count=0))
 
+    def test_a_detail_pages_meta_line_sits_under_its_title(self):
+        out = frame.page_head("Feature delivery", back=("Flows", "/flows"), meta="Manual · <b>Delivery</b>")
+        self.assertIn('<h1>Feature delivery</h1>', out)
+        self.assertLess(out.index("<h1>"), out.index('<p class="head-meta">Manual · <b>Delivery</b></p>'))
+        self.assertNotIn("head-meta", frame.page_head("Feature delivery"))
+        self.assertIn(".head-meta", " ".join(sel for _, sel in rules(frame.FRAME_CSS)))
+
     def test_no_stylesheet_uses_a_token_that_is_gone(self):
         """Test 1: every `var()` without a fallback names a token, or a property the stylesheets set."""
-        sheets = {path.name: "".join(stylesheets(path)) for path in [*PAGES, UI, FRAME_PY]}
+        sheets = {path.name: "".join(stylesheets(path)) for path in [*PAGES, *COMPONENTS]}
         sheets |= {"html.CSS": ui.CSS, "reports/page.py": report_page.HOST_CSS}
         known = set(re.findall(r"(--[\w-]+):", tokens.css_vars() + "".join(sheets.values())))
         for name, css in sheets.items():

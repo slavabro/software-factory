@@ -17,6 +17,7 @@ States:
     blocked · waiting                          a task: waits on another; its run waits for a person (with running,
                                                stopped: sfactory/board.py)
     planned                                    a part of a page that is not built yet: a placeholder, never a figure
+    draft                                      a change made but not published (a step the flow designer changed)
     unknown                                    not known (a read failed, a state not seen before)
 """
 
@@ -50,6 +51,7 @@ _DASHED = ('<path d="M10.1 2.2a10 10 0 0 1 3.8 0"/><path d="M17.6 3.9a10 10 0 0 
            '<path d="M13.9 21.8a10 10 0 0 1-3.8 0"/><path d="M6.4 20.1a10 10 0 0 1-2.5-2.9"/>'
            '<path d="M2.2 13.9a10 10 0 0 1 0-3.8"/><path d="M3.9 6.4a10 10 0 0 1 2.9-2.5"/>')
 _FUNNEL = '<path d="M3 4h18l-7 8.5V19l-4 2v-8.5Z"/>'
+_PENCIL = '<path d="M17 3a2.85 2.85 0 0 1 4 4L7.5 20.5 2 22l1.5-5.5Z"/><path d="m15 5 4 4"/>'
 _QUESTION = _CIRCLE + '<path d="M9.09 9a3 3 0 0 1 5.83 1c0 2-3 3-3 3"/><path d="M12 17h.01"/>'
 
 
@@ -88,6 +90,7 @@ STATUSES: dict[str, Status] = {s.key: s for s in (
     Status("waiting", "Waits for you", "◆", ATTENTION, _DIAMOND),  # a run at a person's decision
     Status("bottleneck", "Longest wait", "▽", ATTENTION, _FUNNEL),  # where work has waited longest (a rail)
     Status("planned", "Not built yet", "◌", NEUTRAL, _DASHED),  # a placeholder: what will fill it, and who owns it
+    Status("draft", "Not published", "✎", NEUTRAL, _PENCIL),  # a change in the flow designer's draft: new, changed
     Status("unknown", "Unknown", "?", NEUTRAL, _QUESTION),
 )}
 
