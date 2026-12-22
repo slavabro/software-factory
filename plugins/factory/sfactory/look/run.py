@@ -26,6 +26,17 @@ class NotLooked(RuntimeError):
     """A setup problem (no browser, the app never ready): not the change's fault, and no verdict on any look."""
 
 
+def request(url: str, timeout: float = 2) -> int:
+    """The status the app answers `url` with (after redirects); OSError when it does not answer in time. The one
+    place a page is requested: `serving` asks it for the ready path, `unservable` for each declared page."""
+    try:
+        with urllib.request.urlopen(url, timeout=timeout) as response:
+            return int(response.status)
+    except urllib.error.HTTPError as e:
+        e.close()
+        return e.code
+
+
 def free_port() -> int:
     with socket.socket() as s:
         s.bind(("127.0.0.1", 0))
@@ -52,10 +63,7 @@ def serving(cfg: config_mod.Config, log: Path, clock: Callable[[], float] = time
             if process.poll() is not None:
                 raise NotLooked(f"the app exited ({process.returncode}) before it answered; its output is in {log.name}")
             try:
-                with urllib.request.urlopen(base + cfg.look.ready, timeout=2):
-                    break
-            except urllib.error.HTTPError as e:
-                if e.code < 500:
+                if request(base + cfg.look.ready) < 500:
                     break
             except OSError:
                 pass
@@ -65,6 +73,28 @@ def serving(cfg: config_mod.Config, log: Path, clock: Callable[[], float] = time
         yield base
     finally:
         runner.stop_group(process, grace=10)
+
+
+PAGE_SECONDS = 10
+
+
+def unservable(cfg: config_mod.Config, looks: list[Look], log: Path, fetch: Callable[[str, float], int] = request) -> list[str]:
+    """Serve the app as `take` does and request each look's page; a line for each page that does not answer with a
+    success status (2xx) in time. No browser is opened and nothing is photographed. NotLooked when the app will not start."""
+    found: list[str] = []
+    with serving(cfg, log) as base:
+        for look in looks:
+            try:
+                status = fetch(base + look.page, PAGE_SECONDS)
+            except OSError:
+                found.append(f"look:{look.id} page {look.page} did not answer in {PAGE_SECONDS} s; {RULE}")
+                continue
+            if not 200 <= status < 300:
+                found.append(f"look:{look.id} page {look.page} answered {status}; {RULE}")
+    return found
+
+
+RULE = "a look names a page the look server serves (`[look] serve`, docs/factory-toml.md#look)"
 
 
 def browser(cfg: config_mod.Config) -> str:

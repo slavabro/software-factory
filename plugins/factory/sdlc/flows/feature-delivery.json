@@ -196,7 +196,7 @@
       "block": "factory:review-code",
       "description": "Review gate",
       "model": "opus",
-      "budget_minutes": 60,
+      "budget_minutes": 120,
       "instructions": "Gate mode: review as `/review-code --gate` does (non-interactive, the branch against the default branch).",
       "makes": [
         "review-gate.md"

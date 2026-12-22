@@ -445,6 +445,11 @@ real data the project cannot afford to have read or changed. The browser comes f
 tool in `[machine.<role>] requires`); `factory look --browser` prints the one this machine would drive. The width,
 scheme and settle-time rules are the same for this section and a design's block (`sfactory/look/settings.py`).
 
+A look names a page the look server serves; the plan tells you before the build. `factory look --plan` (the flow step
+"Say what will be looked at, and what cannot be") starts `serve` as the look step does, requests each declared page and
+fails with exit 1, naming the look, its page and the status, when one does not answer with a success status in time. It
+opens no browser and takes no image; `--check` stays a test of the declaration's shape only.
+
 A project with a UI sets `serve`: with it empty no page can be looked at, so the look steps record "not taken: no [look]
 serve" and list the criteria left unverified, which the approvals show. `factory look --ready` (a step of the Health
 check) says so in a line when the project has a UI (the `frontend` practice applies: a UI framework dependency, or

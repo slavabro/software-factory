@@ -1073,6 +1073,10 @@ class TheShippedFlow(unittest.TestCase):
         self.assertEqual(steps["merge"]["requires"], {"approve-merge": "approved"})
         self.assertEqual(steps["build"]["requires"], {"approve": "approved"})
 
+    def test_the_review_gate_gets_at_least_the_budget_of_the_build(self):
+        steps = {s["id"]: s for s in self.project().processes["feature-delivery"]["steps"]}
+        self.assertGreaterEqual(steps["gate"]["budget_minutes"], steps["build"]["budget_minutes"])
+
     def test_the_pr_opens_held_and_nothing_holds_it_afterwards(self):
         steps = {s["id"]: s for s in self.project().processes["feature-delivery"]["steps"]}
         self.assertEqual(steps["open-pr"]["inputs"]["hold"], "true")
