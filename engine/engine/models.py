@@ -25,6 +25,10 @@ class StepInput(BaseModel):
     edits_rules: bool = False  # the step's block may edit the repo's own rules (skills folders); every other step may not
     budget_minutes: int = 0  # the flow's budget for the step: the activity stops the agent there (0: no deadline of its own)
     resume: bool = False  # the prompt continues the step's session: a failed check sent back
+    run_id: str = ""  # the flow run and step the session is for: where its session ID is kept (sfactory/agentsession.py)
+    step: str = ""
+    resume_from: str = ""  # a revision: continue the newest session of this step or of the one it names
+    fallback_prompt: str = ""  # the prompt when a session was wanted and there is none to resume ("" = `prompt`)
 
 
 class StepResult(BaseModel):
@@ -89,6 +93,7 @@ class FlowNext(BaseModel):
     budget_minutes: int = 30
     paths: RunPaths | None = None
     checkout: bool = False  # this step needs the run's worktree and it is not there yet
+    resume_from: str = ""  # an agent step that revises another (its `resume`): that step's session is continued
 
 
 class FlowStepInput(BaseModel):
@@ -104,11 +109,13 @@ class FlowStepInput(BaseModel):
     timed_out: bool = False  # an agent step's session ran out of time (interrupted when the machine slept through it)
     problem: str = ""  # why an agent step failed, in words: kept with the step's outputs, where a person reads it
     checked: bool = False  # the step's `after` checks already ran (`flow_check`): end it on their result
+    discussed: bool = False  # a person's own session did the step's work (engine/discuss.py): `flow_check` asks for its files
 
 
 class FlowStepResult(BaseModel):
     ok: bool
     message: str = ""
+    discussed: bool = False  # flow_begin: a discussion already did this step's work, so no first session runs
 
 
 class FlowCheck(BaseModel):

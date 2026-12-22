@@ -36,6 +36,7 @@
       },
       "approve-merge": {
         "exits": {
+          "revise": "revise-merge",
           "changes": "design",
           "rejected": "end"
         },
@@ -48,6 +49,14 @@
               "file": "brief.html"
             }
           ]
+        }
+      },
+      "revise-merge": {
+        "block": "factory:design-task",
+        "resume": "design",
+        "description": "Revise the design",
+        "exits": {
+          "ok": "complete"
         }
       },
       "merge-gate": {

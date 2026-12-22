@@ -80,6 +80,7 @@ class AgentResult:
     failed: bool = False  # the client itself reports the session ended in error
     boxed: tuple[Boxed, ...] = ()  # commands the box refused: a different stop with a different fix than a denial
     trail: tuple[str, ...] = ()  # the shell commands it ran, in order: what it was doing when it stopped
+    session: str = ""  # the session's ID, as the client reports it ("" when its output names none)
 
 
 def _text(raw: str) -> AgentResult:
@@ -105,7 +106,7 @@ def _claude_json(raw: str) -> AgentResult:
                 what = given.get("command", "") if isinstance(given, dict) else ""
                 denials.append(Denial(str(d.get("tool_name", "")), what if isinstance(what, str) else ""))
         return AgentResult(message=str(data.get("result") or ""), denials=tuple(denials),
-                           failed=bool(data.get("is_error")))
+                           failed=bool(data.get("is_error")), session=str(data.get("session_id") or ""))
     return _text(raw)  # no JSON object: an agent that was killed, or a client that printed text
 
 
@@ -133,7 +134,7 @@ def _claude_stream(raw: str) -> AgentResult:
     commands: dict[str, str] = {}  # tool_use id -> the shell command it ran
     trail: list[str] = []
     boxed: list[Boxed] = []
-    last_text, final = "", None
+    last_text, final, session = "", None, ""
     for line in raw.splitlines():
         line = line.strip()
         if not line.startswith("{"):
@@ -144,6 +145,7 @@ def _claude_stream(raw: str) -> AgentResult:
             continue
         if not isinstance(event, dict):
             continue
+        session = str(event.get("session_id") or "") or session
         kind, body = event.get("type"), event.get("message")
         items = body.get("content") if isinstance(body, dict) else None
         if kind == "assistant" and isinstance(items, list):
@@ -171,7 +173,8 @@ def _claude_stream(raw: str) -> AgentResult:
         elif kind == "result":
             final = event
     if final is None:
-        return AgentResult(message=last_text or ("" if trail or boxed else raw), boxed=tuple(boxed), trail=tuple(trail))
+        return AgentResult(message=last_text or ("" if trail or boxed else raw), boxed=tuple(boxed), trail=tuple(trail),
+                           session=session)
     denials = []
     for d in final.get("permission_denials") or []:
         if isinstance(d, dict):
@@ -179,11 +182,35 @@ def _claude_stream(raw: str) -> AgentResult:
             what = given.get("command", "") if isinstance(given, dict) else ""
             denials.append(Denial(str(d.get("tool_name", "")), what if isinstance(what, str) else ""))
     return AgentResult(message=str(final.get("result") or last_text), denials=tuple(denials),
-                       failed=bool(final.get("is_error")), boxed=tuple(boxed), trail=tuple(trail))
+                       failed=bool(final.get("is_error")), boxed=tuple(boxed), trail=tuple(trail), session=session)
+
+
+def _codex_json(raw: str) -> AgentResult:
+    """`codex exec --json`: one JSON event per line. `thread.started` names the session (`thread_id`); the last
+    `agent_message` item is the message; `turn.failed` is the client's own failure."""
+    session, message, failed = "", "", False
+    for line in raw.splitlines():
+        line = line.strip()
+        if not line.startswith("{"):
+            continue
+        try:
+            event = json.loads(line)
+        except ValueError:
+            continue
+        if not isinstance(event, dict):
+            continue
+        item = event.get("item")
+        if event.get("type") == "thread.started":
+            session = str(event.get("thread_id") or "")
+        elif event.get("type") == "turn.failed":
+            failed = True
+        elif event.get("type") == "item.completed" and isinstance(item, dict) and item.get("type") == "agent_message":
+            message = str(item.get("text") or "")
+    return AgentResult(message=message or ("" if session else raw), failed=failed, session=session)
 
 
 FORMATS: dict[str, Callable[[str], AgentResult]] = {"text": _text, "claude-json": _claude_json,
-                                                    "claude-stream": _claude_stream}
+                                                    "claude-stream": _claude_stream, "codex-json": _codex_json}
 
 
 def read(fmt: str, raw: str) -> AgentResult:

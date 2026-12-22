@@ -41,9 +41,12 @@ with `open: true` was already begun: finish it, never begin it again. Act on `ne
 - **`exec`**: `factory sdlc run exec RUN STEP`. When it fails, show each failing command's `tail`.
 - **`ask`**: run `factory brief RUN --step STEP` and show its text to the principal as it prints: the views, the kept files in full, the form's answers and its boxes. (Its written views come from one
   cheap agent pass, kept per commit.) Then ask with AskUserQuestion: the step's name and `shows`, with the outcomes
-  as options (`approved`, `changes`, `rejected`). When the brief has a form with boxes, ask first, as a multi-select,
+  as options: the step's own `outcomes` from `next` (never `timeout`), and "Approve with a note" beside Approve unless
+  the step has `binds: "head"`. When the brief has a form with boxes, ask first, as a multi-select,
   which boxes hold. Approve only when every box is ticked, with `factory sdlc run answer RUN STEP approved --ticked`;
-  otherwise answer `changes`. Send any other outcome as `factory sdlc run answer RUN STEP <outcome>`. The wait is
+  otherwise answer `changes`. A note with an approval goes as `--note "<words>"` (later steps are told it). `revise` and
+  `changes` need the person's words, sent as `--note`: ask for them before you answer. Send any other outcome as
+  `factory sdlc run answer RUN STEP <outcome>`. The wait is
   already recorded when `next` names this step: it stays in `factory inbox` and on the Desk until answered, from
   here or later with the command the inbox prints (docs/factory-sdlc.md, "Where a run executes").
 

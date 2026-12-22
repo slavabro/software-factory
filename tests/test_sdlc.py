@@ -512,6 +512,128 @@ class Preapproved(Project):
             self.assertProblem('preapproved: {"data"')
 
 
+class Revisions(Project):
+    """A `resume` step is the resumed step again (#456): checked for the flow's author, filled in from that step, and
+    offered at a decision only where a route leads to it."""
+
+    STEPS = [
+        {"id": "design", "block": "factory:design-task", "model": "opus", "budget_minutes": 30, "makes": ["design.md"],
+         "instructions": "Write it."},
+        {"id": "approve", "block": "factory:approve",
+         "exits": {"revise": "revise-design", "changes": "design", "rejected": "end"}},
+        {"id": "revise-design", "block": "factory:design-task", "side": True, "resume": "design",
+         "instructions": "Only that.", "exits": {"ok": "approve"}},
+        {"id": "verify", "block": "factory:verify"},
+    ]
+
+    def with_steps(self, **changed):
+        """STEPS with step `id` changed (a value of None drops the key)."""
+        steps = json.loads(json.dumps(self.STEPS))
+        for sid, over in changed.items():
+            step = next(s for s in steps if s["id"] == sid.replace("_", "-"))
+            step.update(over)
+            for key in [k for k, v in over.items() if v is None]:
+                del step[key]
+        self.proc("sample", process(steps=steps, runs_in=["session", "engine"]))
+
+    def test_a_revise_route_and_its_step_check_clean(self):
+        self.with_steps()
+        self.assertEqual(self.errors(), [])
+
+    def test_each_mistake_is_named_for_the_flows_author(self):
+        for changed, words in (
+            ({"revise_design": {"exits": {"ok": "approve", "done": "verify"}}}, "exits: `done` is not `ok`"),
+            ({"revise_design": {"resume": "approve"}}, "resume: `approve` is not an earlier agent step"),
+            ({"revise_design": {"block": "factory:implement-feature"}},
+             "resume: `design` runs block `factory:design-task`, and this step `factory:implement-feature`"),
+            ({"revise_design": {"side": None}}, "resume: only an answer or a failure leads to it: set `side: true`"),
+            ({"approve": {"exits": {"revise": "verify", "changes": "design"}}},
+             "exits.revise: `verify` is not a step that resumes another"),
+        ):
+            with self.subTest(changed=changed):
+                self.with_steps(**changed)
+                self.assertProblem(words)
+
+    def test_a_revise_path_that_cannot_end_where_it_should_is_said_in_words(self):
+        # a side path of the resume step and a check after it: each step says where the run goes on
+        steps = json.loads(json.dumps(self.STEPS))
+        del steps[2]["exits"]
+        steps.insert(3, {"id": "recheck", "block": "factory:verify", "side": True, "exits": {"ok": "approve"}})
+        self.proc("sample", process(steps=steps, runs_in=["session", "engine"]))
+        self.assertProblem("step `revise-design`: resume: say where the run goes on when it is done: `exits.ok`")
+        # alone, the path is left out with the route to it, as any side path that cannot run (a note, not an error)
+        for changed, words in (({"revise_design": {"resume": "nowhere"}}, "resumes `nowhere`, which this flow does not have"),
+                               ({"revise_design": {"exits": None}}, "end its side path with a step whose `exits.ok`")):
+            with self.subTest(changed=changed):
+                self.with_steps(**changed)
+                report = sdlc.check(config.load(self.root))
+                self.assertEqual(report.errors, [])
+                self.assertTrue(any("`approve` exits.revise → `revise-design` is left out" in w and words in w
+                                    for w in report.warnings), report.warnings)
+
+    def test_a_resume_step_takes_the_resumed_steps_settings_unless_it_sets_its_own(self):
+        made = {s["id"]: s for s in sdlc.resumed_steps(self.STEPS)}
+        revise = made["revise-design"]
+        self.assertEqual((revise["model"], revise["budget_minutes"], revise["makes"], revise["block"]),
+                         ("opus", 30, ["design.md"], "factory:design-task"))
+        self.assertEqual(revise["instructions"], "Write it.\n\nOnly that.")  # the step's own after the resumed one's
+        self.assertEqual(made["design"], self.STEPS[0])  # every other step as it was
+        own = sdlc.resumed_steps([self.STEPS[0], {**self.STEPS[2], "model": "haiku", "instructions": ""}])
+        self.assertEqual((own[1]["model"], own[1]["instructions"]), ("haiku", "Write it."))
+        self.assertEqual(sdlc.resumed_steps([{"id": "x", "resume": "gone"}]), [{"id": "x", "resume": "gone"}])
+        self.assertEqual(self.STEPS[2]["instructions"], "Only that.")  # pure: the input is not changed
+
+    def test_a_patch_that_skips_the_resumed_step_checks_clean_and_offers_no_revise_there(self):
+        from sfactory import flow
+        patch = json.loads(sdlc.starters()["design-to-main"].read_text())["patch"]  # the file, before it is applied
+        del patch["set"]["revise-merge"]  # a project's copy from before #456: build is skipped, revise-merge resumes it
+        self.write(".factory.toml", '[verify]\ncommands = ["true"]\n[ci]\ngate = "Tests"\n')
+        self.proc("lean", {"extends": "factory:feature-delivery", "name": "Lean", "patch": patch})
+        report = sdlc.check(config.load(self.root))
+        self.assertEqual(report.errors, [])
+        self.assertTrue(any("resumes `build`, which this flow does not have" in w for w in report.warnings),
+                        report.warnings)
+        outcomes = {e["id"]: e["outcomes"] for e in flow.plan(sdlc.load(config.load(self.root)), "lean")
+                    if e["kind"] == "human"}
+        self.assertNotIn("revise", outcomes["approve-merge"])
+        self.assertIn("revise", outcomes["approve"])  # the design is still there to revise
+
+    def test_every_shipped_flow_checks_clean_and_offers_revise_as_designed(self):
+        from sfactory import flow
+        self.write(".factory.toml", '[verify]\ncommands = ["true"]\n[ci]\ngate = "Tests"\n')
+        project = sdlc.load(config.load(self.root))
+        for fid in sdlc.starters():  # a flow a project copies (a document's) is checked as the project's copy
+            if fid not in project.processes:
+                self.proc(fid, sdlc.shipped(fid))
+        self.assertEqual(self.errors(), [])
+        project = sdlc.load(config.load(self.root))
+        # (flow, decision) -> (the step it resumes, where the run goes on): the design's table
+        designed = {
+            ("feature-delivery", "approve"): ("design", "report"),
+            ("feature-delivery", "approve-merge"): ("build", "verify.run"),  # verify calls the test-suite flow
+            ("quick-change", "approve-merge"): ("build", "verify.run"),
+            ("incident", "approve"): ("write", "approve"),
+            ("architecture-doc", "approve"): ("write", "check"),
+            ("release-notes", "approve"): ("write", "check"),
+            ("task-intake", "approve"): ("draft", "check"),
+            ("quality-fix", "approve"): ("design", "report"),
+            ("design-to-main", "approve-merge"): ("design", "complete"),
+        }
+        for fid in sdlc.starters():
+            plan = {e["id"]: e for e in flow.plan(project, fid)}
+            for (pid, step), (resumes, then) in designed.items():
+                if pid != fid:
+                    continue
+                with self.subTest(flow=fid, step=step):
+                    self.assertIn("revise", plan[step]["outcomes"])
+                    side = plan[plan[step]["exits"]["revise"]]
+                    self.assertEqual((side["resume"], side["exits"]["ok"], side["side"]), (resumes, then, True))
+                    self.assertEqual(side["block"], plan[resumes]["block"])
+        move = [e for e in flow.plan(project, "move-tasks") if e["kind"] == "human"]
+        self.assertTrue(move)
+        self.assertFalse([e["id"] for e in move if "revise" in e["outcomes"]])  # no author agent: no Revise
+
+
 class Coalesce(Project):
     """A flow that runs one at a time, woken by its events, turned off by its schedule."""
 

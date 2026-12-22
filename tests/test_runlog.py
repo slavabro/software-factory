@@ -105,5 +105,35 @@ class SlotsTest(unittest.TestCase):
         self.assertEqual([r.subject for r in runlog.open_runs()], [got["started"]])
 
 
+class StreakTest(unittest.TestCase):
+    """T5c: the trust streak (D-7) counts approvals as is: one that carried a note was not, so it ends the count."""
+
+    def setUp(self) -> None:
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        env = mock.patch.dict(os.environ, {"FACTORY_RUNS_DB": str(Path(tmp.name) / "runs.db")})
+        env.start()
+        self.addCleanup(env.stop)
+
+    def answer(self, result: str, note: str = "") -> None:
+        run = runlog.start("p", "", "feature", subject=f"{result}-{note}")
+        row = runlog.begin(run.id, "approve")
+        runlog.end(run.id, result, who="desk", person=True)
+        if note:  # kept with the answer, as flow.answer keeps a person's words
+            runlog.output_begin(run.id, row.seq, "approve", row.attempt, "")
+            runlog.output_end(run.id, row.seq, note=note)
+        runlog.finish(run.id, "stopped")
+
+    def test_an_approval_with_a_note_ends_the_streak_and_one_without_counts(self) -> None:
+        self.answer("approved")
+        self.answer("approved", "keep the old name in the docs")
+        self.assertEqual(runlog.streak("p", "feature", "approve"), 0)  # the newest was not as is
+        self.answer("approved")
+        self.answer("approved")
+        self.assertEqual(runlog.streak("p", "feature", "approve"), 2)  # back to the one with a note
+        self.answer("changes", "rename it")
+        self.assertEqual(runlog.streak("p", "feature", "approve"), 0)
+
+
 if __name__ == "__main__":
     unittest.main()

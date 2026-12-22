@@ -395,7 +395,8 @@ class QuickChange(unittest.TestCase):
 
     def test_it_keeps_every_gate_to_the_merge(self):
         self.assertEqual(self.ids, ["start", "build", "verify", "gate", "gate-changed", "tests-after-gate", "open-pr",
-                                    "name-in-pr", "sync", "recheck", "approve-merge", "release", "merge-gate", "merge", "watch"])
+                                    "name-in-pr", "sync", "recheck", "approve-merge", "revise-merge", "release",
+                                    "merge-gate", "merge", "watch"])
         main = next(s for s in self.project.processes["feature-delivery"]["steps"] if s["id"] == "approve-merge")
         mine = next(s for s in self.flow["steps"] if s["id"] == "approve-merge")
         self.assertEqual((mine["asks"], mine["binds"]), (main["asks"], main["binds"]))
@@ -403,7 +404,7 @@ class QuickChange(unittest.TestCase):
     def test_it_has_two_agent_steps_and_the_review_is_not_on_the_dearest_model(self):
         by = {s["id"]: s for s in self.flow["steps"]}
         agents = [s["id"] for s in self.flow["steps"] if s["block"] in ("factory:quick-change", "factory:review-code")]
-        self.assertEqual(agents, ["build", "gate", "sync"])
+        self.assertEqual(agents, ["build", "gate", "sync", "revise-merge"])  # the last two only when routed to
         self.assertEqual(by["gate"]["model"], "sonnet")
 
     def test_a_merge_conflict_takes_the_main_flows_short_path_and_asks_again(self):
@@ -419,8 +420,8 @@ class QuickChange(unittest.TestCase):
         the two in step is this: each shared step is the same, unless it names a step or a file this flow leaves out."""
         by = {s["id"]: s for s in self.flow["steps"]}
         main = {s["id"]: s for s in self.project.processes["feature-delivery"]["steps"]}
-        differ = {"start": "its stage", "build": "its block", "sync": "its block and input", "gate": "its model and looks input",
-                  "approve-merge": "no report to show"}
+        differ = {"start": "its stage", "build": "its block", "revise-merge": "its block, as build's",
+                  "sync": "its block and input", "gate": "its model and looks input", "approve-merge": "no report to show"}
         for sid in by:
             if sid in differ:
                 continue
@@ -1032,12 +1033,13 @@ class TheShippedStageSkills(unittest.TestCase):
 
 
 class TheShippedFlow(unittest.TestCase):
-    IDS = ["start", "design", "review", "look-plan", "report", "approve", "build", "docs", "verify", "look", "complete", "gate",
-           "look-again", "gate-changed", "tests-after-gate", "open-pr", "name-in-pr", "sync", "recheck", "report-merge",
-           "approve-merge", "release", "merge-gate", "merge", "watch"]
-    PLAN = ["start", "design", "review", "look-plan", "report", "approve", "build", "docs", "verify.run", "look", "complete",
-            "gate", "look-again", "gate-changed", "tests-after-gate.run", "open-pr", "name-in-pr", "sync", "recheck.run",
-            "report-merge", "approve-merge", "release", "merge-gate", "merge", "watch"]  # the calls as the steps they run
+    IDS = ["start", "design", "review", "look-plan", "report", "approve", "revise-design", "build", "docs", "verify", "look",
+           "complete", "gate", "look-again", "gate-changed", "tests-after-gate", "open-pr", "name-in-pr", "sync", "recheck",
+           "report-merge", "approve-merge", "revise-merge", "release", "merge-gate", "merge", "watch"]
+    PLAN = ["start", "design", "review", "look-plan", "report", "approve", "revise-design", "build", "docs", "verify.run",
+            "look", "complete", "gate", "look-again", "gate-changed", "tests-after-gate.run", "open-pr", "name-in-pr", "sync",
+            "recheck.run", "report-merge", "approve-merge", "revise-merge", "release", "merge-gate", "merge", "watch"]
+    # the calls as the steps they run
 
     def project(self, text='[verify]\ncommands = ["true"]\n[ci]\ngate = "Tests"\n', **kw):
         return sdlc.load(repo_with(self, text, **kw))

@@ -96,6 +96,7 @@
         ]
       },
       "exits": {
+        "revise": "revise-design",
         "changes": "design",
         "rejected": "end"
       },
@@ -105,6 +106,17 @@
           "from": "review",
           "file": "auto-ok.md"
         }
+      }
+    },
+    {
+      "id": "revise-design",
+      "block": "factory:design-task",
+      "description": "Revise the design",
+      "side": true,
+      "resume": "design",
+      "instructions": "Change only what the person asked for: leave everything else as it is, and say in your summary what you changed.",
+      "exits": {
+        "ok": "report"
       }
     },
     {
@@ -306,10 +318,22 @@
         ]
       },
       "exits": {
+        "revise": "revise-merge",
         "changes": "build",
         "rejected": "end"
       },
       "binds": "head"
+    },
+    {
+      "id": "revise-merge",
+      "block": "factory:implement-feature",
+      "description": "Revise the change",
+      "side": true,
+      "resume": "build",
+      "instructions": "Change only what the person asked for: leave everything else as it is, and say in your summary what you changed.",
+      "exits": {
+        "ok": "verify"
+      }
     },
     {
       "id": "release",

@@ -79,6 +79,23 @@ class IsolationTest(unittest.TestCase):
                      "Bash(git push*--force*)"):
             self.assertIn(rule, denied)
 
+    def test_a_session_a_person_opens_has_the_same_box_and_denies_and_the_person_answers_its_prompts(self):
+        cfg = self.load()
+        unattended = agentsandbox.build(cfg, self.root, ["/run/folder"])
+        interactive = agentsandbox.build(cfg, self.root, ["/run/folder"], interactive=True)
+        self.assertEqual(interactive["sandbox"], unattended["sandbox"])
+        self.assertEqual(interactive["permissions"]["deny"], unattended["permissions"]["deny"])
+        self.assertTrue(interactive["permissions"]["deny"])  # the protected rules, in both
+        self.assertNotIn("defaultMode", interactive["permissions"])
+        self.assertNotIn("denyInsteadOfPrompting", interactive["permissions"])
+        argv = runner.agent_argv(cfg, "p", settings=self.root / "s.json", session="s-1", resume=True, interactive=True)
+        self.assertEqual(argv[argv.index("--settings") + 1], str(self.root / "s.json"))
+        self.assertNotIn("--permission-mode", argv)  # the person is asked: never refused without a word
+        denied = argv[argv.index("--disallowedTools") + 1].split(",")
+        for rule in ("Bash(factory engine flow discuss*)", "Bash(factory engine do discuss*)",
+                     "Bash(factory engine flow answer*)", "Bash(gh pr merge*)"):
+            self.assertIn(rule, denied)
+
     def test_mistakes_in_the_sandbox_table_are_named(self):
         for body, needle in [('[agent.sandbox]\nbogus = 1\n', "bogus"), ('[agent.sandbox]\ndomains = "x"\n', "domains"),
                              ('[agent.sandbox]\nformat = "nope"\n', "format"), ('[agent]\nisolation = "wide-open"\n', "isolation"),

@@ -10,7 +10,8 @@ So an agent run is built in layers, each one a different kind of fact:
     2. the deny list (`[agent] disallowed_tools`) and the guard hook: refused in every mode.
     3. the outward commands (gh, git push), which cannot run inside the sandbox, are allowed one by one: that list is the
        few things that leave the machine, and it does not grow with what the agent tries.
-    4. no prompts: anything else is refused at once, never waited on.
+    4. no prompts: anything else is refused at once, never waited on. A session a person opens (`interactive`: Discuss) has
+       the same box and the same denies; the person answers its prompts.
 
 `[agent] isolation = "sandbox"` is this; `"allowlist"` is for a client with no sandbox and keeps the command list as the
 only fence. A format is what one client needs, listed in FORMATS (as agentresult's formats are): how to write its settings
@@ -54,8 +55,10 @@ def protected(cfg: Any, worktree: Path, edits_rules: bool = False) -> list[str]:
     return list(dict.fromkeys([*(str(here / rel) for rel in rules), *git]))
 
 
-def _claude(cfg: Any, worktree: Path, folders: list[str], edits_rules: bool = False) -> dict[str, Any]:
-    """Claude Code's settings: the sandbox (docs: code.claude.com/docs/en/sandboxing) and no prompts."""
+def _claude(cfg: Any, worktree: Path, folders: list[str], edits_rules: bool = False,
+            interactive: bool = False) -> dict[str, Any]:
+    """Claude Code's settings: the sandbox (docs: code.claude.com/docs/en/sandboxing) and no prompts (`interactive`: a
+    person is there to answer them)."""
     box = cfg.agent_sandbox
     rules = protected(cfg, worktree, edits_rules)
     return {
@@ -71,7 +74,7 @@ def _claude(cfg: Any, worktree: Path, folders: list[str], edits_rules: bool = Fa
                            "denyRead": [str(Path(p).expanduser()) for p in box.hide]},
             "network": {"allowedDomains": [*box.domains, *box.extra_domains], "allowLocalBinding": box.local_binding},
         },
-        "permissions": {"defaultMode": "dontAsk", "denyInsteadOfPrompting": True,
+        "permissions": {**({} if interactive else {"defaultMode": "dontAsk", "denyInsteadOfPrompting": True}),
                         "deny": [rule for path in rules for rule in (f"Edit(/{path})", f"Edit(/{path}/**)")]},  # // = from the root
     }
 
@@ -151,25 +154,28 @@ def _weaken_claude(document: dict[str, Any], kind: str) -> dict[str, Any]:
 @dataclass(frozen=True)
 class Format:
     name: str
-    render: Callable[[Any, Path, list[str], bool], dict[str, Any]]  # (config, worktree, the run's folders, edits_rules) -> the client's document
-    verify: Callable[[dict[str, Any], Boundary], list[str]]  # (document, boundary) -> what is wrong; [] when it holds
+    render: Callable[[Any, Path, list[str], bool, bool], dict[str, Any]]  # (config, worktree, the run's folders, edits_rules, interactive) -> the client's document
+    verify: Callable[[dict[str, Any], Boundary], list[str]]  # (the unattended document, boundary) -> what is wrong; [] when it holds
     weaken: Callable[[dict[str, Any], str], dict[str, Any]]  # (document, a WEAKENINGS name) -> a document wrong that way
 
 
 FORMATS: dict[str, Format] = {"claude": Format("claude", _claude, _verify_claude, _weaken_claude)}
 
 
-def build(cfg: Any, worktree: Path, folders: list[str], edits_rules: bool = False) -> dict[str, Any] | None:
+def build(cfg: Any, worktree: Path, folders: list[str], edits_rules: bool = False,
+          interactive: bool = False) -> dict[str, Any] | None:
     """The settings document for a run, or None when the config keeps the command list as the only fence. The project's rules
-    are not writable; `edits_rules` (a block that keeps skills true to the code) opens the skills folders and nothing else."""
+    are not writable; `edits_rules` (a block that keeps skills true to the code) opens the skills folders and nothing else.
+    `interactive`: a person is at the session, so what no rule settles is asked, not refused."""
     if cfg.agent_isolation != "sandbox":
         return None
-    return FORMATS[cfg.agent_sandbox.format].render(cfg, worktree, folders, edits_rules)
+    return FORMATS[cfg.agent_sandbox.format].render(cfg, worktree, folders, edits_rules, interactive)
 
 
-def write(cfg: Any, worktree: Path, folders: list[str], where: Path, edits_rules: bool = False) -> Path | None:
+def write(cfg: Any, worktree: Path, folders: list[str], where: Path, edits_rules: bool = False,
+          interactive: bool = False) -> Path | None:
     """Write the run's settings to `where` / SETTINGS_NAME; the path, or None when there is no sandbox."""
-    document = build(cfg, worktree, folders, edits_rules)
+    document = build(cfg, worktree, folders, edits_rules, interactive)
     if document is None:
         return None
     where.mkdir(parents=True, exist_ok=True)

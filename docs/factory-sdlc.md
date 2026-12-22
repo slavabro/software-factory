@@ -364,7 +364,7 @@ model = "sonnet"
 order: each `{"run": "a command"}` or `{"script": "path/in/repo", "args": […]}`, with an optional `name`,
 `blocking` (default true: a failure fails the step; `after` runs only when the agent succeeded) and
 `timeout_seconds` (default 600). In the engine a failing `after` check goes back to the agent: its name, exit code and
-output become the next prompt of the same session (`[agent] resume_args`), up to `limits.check_retries` extra turns
+output become the next prompt of the same session, resumed by its ID (`[agent] resume_args`; a client that cannot resume starts fresh with the step's whole prompt and the check's output), up to `limits.check_retries` extra turns
 (0 to 5, default 2), never past the run's `limits.budget_usd` or the step's time budget; the last check's result is the
 step's. A step that still fails keeps the check's name, exit code and output (its last 25 lines) as its note, in the
 run's engine log and in the workflow's result. They see `$FACTORY_RUN`, `$FACTORY_PROCESS`, `$FACTORY_STEP`, `$FACTORY_PHASE`,
@@ -458,6 +458,53 @@ checks that against the work now, and refuses to run on other work: `the decisio
 changes what a person approved cannot reach a merge or a deploy on that approval; it asks again. `binds: "none"` (the
 catalog's default) leaves the decision standing whatever changed: a design's approval is for the design, which the
 build is meant to change the code of. The catalog's `binds` lists what a decision can bind to; a new kind is one more.
+
+**A person answers a decision in one of four ways** (the step's `outcomes`, each only where it applies):
+- **Approve**, or **Approve with a note**: the run goes on, and every later agent step is told the note. An approval
+  that carries one is not an approval as is, so it ends the trust streak. A step with `binds: "head"` takes no note:
+  nothing changes the work after it.
+- **Revise** (`revise`): the agent that wrote the work changes only what the person wrote, then the run goes on from
+  where the step says and the person is asked again. It is offered only by a step whose `exits.revise` names a side
+  step that `resume`s an earlier agent step; it needs a person and their words.
+- **Ask for changes** (`changes`): the work goes back to an earlier step and through every step after it.
+- **Reject** (`rejected`).
+
+The service checks an answer by the same rule `flow.answer` records it by, before it starts any flow: an answer it
+refuses leaves the run waiting.
+
+**A revise step `resume`s the step that wrote the work.** `"resume": "design"` on an agent step (`side: true`, with an
+`exits.ok` saying where the run goes on) makes it that step again: it takes the resumed step's `model`,
+`budget_minutes`, `inputs`, `makes`, `before` and `after` unless it sets its own, its instructions come after the
+resumed step's, its earlier attempts are the resumed step's (so it is told the person's words, that step's
+`previous.md` and what changed since), and the files it keeps count as that step's work (a later step and the decision
+read the revised file). Its agent session is the one that wrote the work, resumed by its ID where the client can
+(`[agent] session_args`, `resume_args`; the IDs are kept in the factory's state folder, never in the run log, the worktree
+or `outputs/`), else a fresh one; the step's note says which. `factory sdlc check` refuses an `exits` key other than
+`ok` on an agent step, a `resume` that is not an earlier agent step with the same block, a `resume` step that is not a
+side step or has no `exits.ok`, and an `exits.revise` that names no `resume` step. A project's flow that skips the
+resumed step keeps checking clean, without Revise there. The shipped flows' revise steps:
+
+| Flow | Decision → revise step | resumes | goes on from |
+|---|---|---|---|
+| feature-delivery | approve → `revise-design` | design | report |
+| feature-delivery, quick-change | approve-merge → `revise-merge` | build | verify (the checks, looks and review gate run again, and the approval binds the new head) |
+| design-to-main | approve-merge → `revise-merge` | design | complete |
+| quality-fix | approve → `revise-design` | design | report |
+| incident | approve → `revise-write` | write | approve |
+| architecture-doc, release-notes | approve → `revise-write` | write | check |
+| task-intake | approve → `revise-draft` | draft | check |
+
+A human step's panel on the Flow page has a **Revise** section to turn it on or off and pick who revises and where the
+run goes on, through the draft (`set-revise`), so nobody edits `exits` by hand.
+
+**Discuss** is Revise done by the person with that agent, in a terminal: the Desk's Discuss (or `factory engine flow
+discuss RUN`, run by the person, never by a flow step) opens the resumed session in the run's worktree, in a window of
+this machine (`engine.toml` `discuss_in`; from another machine the Desk shows the command). The session has the same box
+and deny list as an unattended step, the person answers its prompts, and it cannot answer the decision. When it ends,
+the engine records what it changed as the answer `revise`, and the revise step commits it, with no agent session of its
+own, and asks again; a session that changed nothing leaves the decision waiting. While a discussion is open, or has left
+changes not yet recorded, the decision shows that in place of its answers, and the run is not answered or stopped under
+it.
 
 **A gate nothing requires is refused.** In a flow with a human step, a step that touches one of the catalog's
 `gated_resources` (a `deploy`) after it must `require` one: `factory sdlc check` says so. Without it, the flow's order is

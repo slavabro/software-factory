@@ -18,6 +18,7 @@
         "description": "Approve the plan",
         "shows": "the plan and any mockup; your answer is the record of the approval, and Build needs it",
         "exits": {
+          "revise": "revise-design",
           "changes": "design",
           "rejected": "end"
         }

@@ -46,11 +46,12 @@ from temporalio.client import Client
 from temporalio.common import WorkerDeploymentVersion
 from temporalio.service import RPCError, RPCStatusCode
 
-from engine import feeds, registry, schedules
+from engine import discuss, feeds, registry, schedules
 from engine.recorded import recorded
 from engine import settings as settings_mod
 from engine.activities import flows as flow_acts
 from engine.activities import upkeep as upkeep_acts
+from engine.factory import agentsession as factory_agentsession
 from engine.factory import callflow as factory_callflow
 from engine.factory import ci as factory_ci
 from engine.factory import ci_model as factory_ci_model
@@ -1660,6 +1661,13 @@ def form_ops(view: FlowView, step: str, form: dict[str, str]) -> list[Any]:
         return [F.Move(step, target, len(groups[target]))]
     if op == "split-stage":
         return [F.SplitStage(step, form.get("name", ""))]
+    if op == "set-revise":  # a human step's Revise: `on` ticked, who revises (`by`), then where the run goes on (`then`)
+        if not form.get("on"):
+            return [F.SetRevise(step, "", "")]
+        by, then = form.get("by", "").strip(), form.get("then", "").strip()
+        if not by or not then:
+            raise OpError("choose who revises and where the run goes on")
+        return [F.SetRevise(step, by, then)]
     if op in ("rename-stage", "merge-stage"):
         try:
             index = int(form.get("index", ""))
@@ -1843,16 +1851,20 @@ def decision_case(run_id: str, brief: dict[str, Any]) -> dict[str, Any]:
     return dict(factory_brief.case(run, brief)) if run else {}
 
 
-def inbox_detail(run_id: str, step: str) -> dict[str, Any]:
+def inbox_detail(settings: EngineSettings, run_id: str, step: str) -> dict[str, Any]:
     """What the one decision being read also shows: the files under review, the views of its brief and the files its run
-    left. Read only for
-    the open one, so a list of dozens stays quick."""
+    left, read in the run's project as the engine merges it (a revision's file takes the place of the step's it resumes).
+    Read only for the open one, so a list of dozens stays quick."""
     run = factory_runlog.get(run_id)
     if run is None:
         raise OpError(f"no run {run_id}")
+    opened = _resolver(settings)(run)
+    if opened is None:
+        raise OpError(f"{run.project} is not a project this engine hosts")
     kept = factory_brief.load(run_id, step) or {}
-    return {"outputs": factory_brief.deliverables(run), "views": kept.get("views", []),
-            "files": kept.get("files", [])}
+    with opened as project:
+        left = factory_brief.deliverables(project, run)
+    return {"outputs": left, "views": kept.get("views", []), "files": kept.get("files", [])}
 
 
 def _resolver(settings: EngineSettings) -> Callable[[factory_runlog.Run], Any]:
@@ -1875,6 +1887,8 @@ def inbox(settings: EngineSettings) -> list[dict[str, Any]]:
         item["boxes"] = factory_brief.form_boxes(project, run.process, item["step"])
         item["case"] = factory_brief.case(run, factory_brief.load(run.id, item["step"]))
         item["title"] = _subject_title(run.project, run.target, run.subject)
+        # a discussion that needs the person shows in place of the answers: its session is open, or left changes
+        item["discussion"] = discuss.state(run.id, Path(run.root)) if run.executor == "engine" else ""
 
     found: list[dict[str, Any]] = factory_brief.waiting(resolve=_resolver(settings), extra=extra)
     return found
@@ -2022,6 +2036,8 @@ def stop_preview(settings: EngineSettings, run_id: str) -> dict[str, Any]:
         raise OpError(f"no run {run_id}")
     if run.ended:
         raise OpError(f"run {run_id} has ended ({run.result})")
+    if discuss.is_open(run_id):  # stopping removes the worktree under the person's session
+        raise OpError(discuss.OPEN)
     at = run.open_step.step if run.open_step else ("waits for the spend switch" if run.held else "between steps")
     return {"run": run.id, "project": run.project, "flow": run.process, "on": run.about or "the project", "at": at,
             "then": "it ends `stopped`; a session already running is stopped; unpushed work in its worktree is kept"}
@@ -2112,6 +2128,7 @@ async def stop_run(client: Client, settings: EngineSettings, run_id: str, who: W
             await repo_acts.remove_worktree(StepInput(repo=ref.repo, paths=paths))
         elif root.is_dir() and not any(root.iterdir()):
             root.rmdir()  # a light run's own folder, left empty
+    factory_agentsession.forget(run.id)  # a stopped run is never resumed: its sessions' records go
     log_action(settings, who, "flow-stop", f"{run.project}/{run.process}/{run.id}", said["at"], "stopped")
     return said
 
@@ -2123,10 +2140,14 @@ def _answered(run_id: str, step: str, attempt: int) -> bool:
 
 
 async def answer_flow(client: Client, settings: EngineSettings, run_id: str, step: str, outcome: str,
-                      who: Who = "cli", ticked: set[int] | bool = False, person: bool = True, note: str = "") -> str:
+                      who: Who = "cli", ticked: set[int] | bool = False, person: bool = True, note: str = "",
+                      discussed: bool = False) -> str:
     """Answer a run's waiting human step: a new FlowWorkflow on the same run records it, with who answered and
     whether a person did, and goes on. Approve needs every box of the decision's form ticked (`ticked`: their
-    indexes, or True for all), and a person: a script's token can't give the yes a production step relies on."""
+    indexes, or True for all), and a person: a script's token can't give the yes a production step relies on. The
+    answer's rules (flow.answer_refusal) are asked here, so a refused one starts no flow and the run still waits.
+    `discussed`: the answer records a person's discussion (engine/discuss.py), whose revise step then runs no first
+    session; any other answer waits while a discussion is open or left changes no answer has recorded."""
     if outcome == "approved" and not person:
         raise OpError("an approval is a person's: a script's token can't give it (make a person's token, --kind person)")
     run = factory_runlog.get(run_id)
@@ -2135,13 +2156,22 @@ async def answer_flow(client: Client, settings: EngineSettings, run_id: str, ste
     item = next((i for i in inbox(settings) if i["run"] == run_id), None)
     if item is None or item["step"] != step:
         raise OpError(f"run {run_id} is not waiting for {step}")
-    if outcome not in item["outcomes"]:
-        raise OpError(f"an answer is one of {', '.join(item['outcomes'])}")
+    if said := factory_flow.answer_refusal(item["outcomes"], item["approve_note"], outcome, person, note):
+        raise OpError(said)
     if outcome == "approved" and ticked is not True:
         if left := [b for i, b in enumerate(item.get("boxes") or []) if i not in (ticked or set())]:
             raise OpError("tick every box of the form before you approve: " + "; ".join(left))
     if run.executor != "engine":
         raise OpError("this run is in a developer's session: answer it there")
+    if discussed:
+        discuss.answered(run_id)  # before the flow starts: its revise step takes the work as done
+    elif discuss.is_open(run_id):
+        raise OpError(discuss.OPEN)
+    elif discuss.pending(run_id).exists():
+        if discuss.changed(run_id, Path(run.root)):
+            raise OpError("a discussion left changes that are not recorded: run "
+                          f"`factory engine flow discuss {run_id}` again")
+        discuss.pending(run_id).unlink(missing_ok=True)  # it changed nothing: nothing to credit
     ref = FlowRef(repo=str(flow_root(settings, run.project)), project_id=run.project, process=run.process)
     attempt = run.open_step.attempt if run.open_step else 1
     workflow_id = await flow_acts.start_flow(
