@@ -25,8 +25,8 @@ from engine.readings import Reading, Readings
 
 GIT_TIMEOUT = 10
 FACTORY_BRANCH = "factory/"  # the branches factory runs push (sfactory/guard.py holds runs to them)
-PIN_ERE = r"software-factory(\.git)?(@|/archive/)[0-9a-f]{7,40}"  # for git grep -E
-PIN = re.compile(r"software-factory(?:\.git)?(?:@|/archive/)([0-9a-f]{7,40})")
+PIN_ERE = r"solo(\.git)?(@|/archive/)[0-9a-f]{7,40}"  # for git grep -E
+PIN = re.compile(r"solo(?:\.git)?(?:@|/archive/)([0-9a-f]{7,40})")
 PIN_FILES = (".github", "*.txt", "*.toml", "*.lock", "*.cfg", "*.yml", "*.yaml")  # where a repo pins the factory
 FAILING = {"failure", "timed_out", "startup_failure"}
 

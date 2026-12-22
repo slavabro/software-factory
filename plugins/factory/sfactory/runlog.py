@@ -16,7 +16,7 @@ deterministic commands around its steps. The one record every executor writes (a
     get(run_id) -> Run | None;  runs(project, process, since) -> list[Run];  recent(limit) -> list[Run]
     reasons(project, since) -> {(run, seq): note}   the words kept with every step attempt of a window, at once
 
-Store: SQLite `runs.v<N>.db` (sfactory/stores.py owns its name and version) in the factory's state folder (`$FACTORY_ENGINE_STATE`, default ~/.local/state/software-factory;
+Store: SQLite `runs.v<N>.db` (sfactory/stores.py owns its name and version) in the factory's state folder (`$FACTORY_ENGINE_STATE`, default ~/.local/state/solo;
 `$FACTORY_RUNS_DB` overrides the file). Not the usage cache, which is rebuilt from transcripts: runs exist only here.
 Only names, times, models, results and exit codes are kept, never a command's output; a step's outputs are kept as
 what changed (paths, kinds, line counts), its commit, its kept files' names and hashes, and its result's summary and
@@ -70,7 +70,7 @@ class RunLogError(ValueError):
 
 
 def db_path() -> Path:
-    state = Path(os.environ.get("FACTORY_ENGINE_STATE", "~/.local/state/software-factory")).expanduser()
+    state = Path(os.environ.get("FACTORY_ENGINE_STATE", "~/.local/state/solo")).expanduser()
     return stores.path(state, "runs")  # FACTORY_RUNS_DB names another file
 
 
@@ -509,7 +509,7 @@ def finish(run_id: str, result: str, says: str = "") -> Run:
 def driven_dir() -> Path:
     """One file per chat that has an agent step of a session run open, named by the chat's id and holding the run's:
     the guard's hook looks here before it starts any code. Empty when no chat drives a step."""
-    return Path(os.environ.get("FACTORY_ENGINE_STATE", "~/.local/state/software-factory")).expanduser() / "driven"
+    return Path(os.environ.get("FACTORY_ENGINE_STATE", "~/.local/state/solo")).expanduser() / "driven"
 
 
 def drive(run_id: str, session: str) -> None:

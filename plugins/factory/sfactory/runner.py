@@ -23,7 +23,7 @@ from . import config as config_mod
 from .config import CONFIG_NAME, Config
 from .runenv import REPORT_REL, RUN_DIR, SCRUB
 
-HOME = Path(os.environ.get("FACTORY_HOME", Path.home() / ".cache" / "software-factory"))
+HOME = Path(os.environ.get("FACTORY_HOME", Path.home() / ".cache" / "solo"))
 PRUNE_DAYS = 30
 
 PROMPTS = {

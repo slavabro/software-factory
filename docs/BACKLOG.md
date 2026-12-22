@@ -3,7 +3,7 @@
 Direction: [VISION.md](VISION.md). Inventory of what exists and where: [INVENTORY.md](INVENTORY.md).
 
 **The record of tasks is the tracker** (D-40): this repo's GitHub Issues, shown on the Desk as a board (Projects →
-software-factory → Backlog, or `factory task board`). Each issue's milestone is the bucket below, its labels carry kind,
+solo → Backlog, or `factory task board`). Each issue's milestone is the bucket below, its labels carry kind,
 priority and size, and its body says where it stands. This file keeps what an issue can't: the order and why, the
 scenarios that prove each layer, and the decisions (their IDs are cited all over the code and docs, so they stay here).
 It holds no task rows; old F-numbers in other docs are history, and a task is its issue number.
@@ -69,11 +69,11 @@ Each is also an issue (closed when decided; the open ones are folded into the ta
 | ID | Decision | Recommendation |
 |----|----------|----------------|
 | D-1 | **Portability rule scope.** CLAUDE.md rule 2 (standard library only) — does it cover only the factory's tools and hooks, or also the shared runtime (F-42), which needs Temporal, LiteLLM and Pydantic? | **Decided 2026-11-11, updated 2026-11-13:** the rule covers the tools, skills, hooks and the CI action; `runtime/` and `engine/` are the two folders with their own dependencies (Temporal, LiteLLM, Pydantic), each tested in its own CI job |
-| D-2 | **Where the shared runtime lives** — this repo or its own repo | **Decided 2026-11-13** (replaces 2026-11-11's own repo): this repo, in `runtime/`, as the installable package `factory-runtime`; products pin it by the factory's version tag (`git+…/software-factory@vX.Y#subdirectory=runtime`), so tools and runtime always match, and the upgrade capability (F-01) moves the pin |
+| D-2 | **Where the shared runtime lives** — this repo or its own repo | **Decided 2026-11-13** (replaces 2026-11-11's own repo): this repo, in `runtime/`, as the installable package `factory-runtime`; products pin it by the factory's version tag (`git+…/solo@vX.Y#subdirectory=runtime`), so tools and runtime always match, and the upgrade capability (F-01) moves the pin |
 | D-3 | **Who merges factory PRs** (F-02) | **Decided 2026-11-11:** the tower merges with the same gate; ASK for changes to hooks, guards and the gate itself |
 | D-4 | **Release model for the factory** (F-05) | **Decided 2026-11-11:** a separate install copy on each laptop that follows `main` (updates itself about hourly), so a change is live only after it merges |
 | D-5 | **Where the factory's engine code lives** (F-50). Its workflows need the Temporal SDK, and D-1 keeps this repo standard-library only | **Decided 2026-11-12:** an `engine/` package in this repo with its own dependencies, built on `runtime/` (F-42); rule 2 keeps covering the tools, skills, hooks and the CI action, which must run on a bare laptop |
-| D-6 | **Where the SDLC is designed** (F-26) | **Decided 2026-11-22:** on the Factory Desk: each project's processes built from blocks (agents with their model, checks, commands, human steps, events), their triggers (event, schedule, click) and its gates; where that is stored is D-14 |
+| D-6 | **Where the SDLC is designed** (F-26) | **Decided 2026-11-22:** on the Solo Desk: each project's processes built from blocks (agents with their model, checks, commands, human steps, events), their triggers (event, schedule, click) and its gates; where that is stored is D-14 |
 | D-7 | **How a human checkpoint stops asking** (F-26) | **Decided 2026-11-22:** a checkpoint set to "until trusted" asks the principal once, after 10 approvals as is in a row, whether to stop asking; only a yes stops it |
 | D-8 | **What a miss does** (F-26) | **Decided 2026-11-22:** a change, rejection, revert, rollback or correction at a trusted checkpoint sends it back to asking at once, with the reason under Needs you. **Built 2026-12-01:** a run that ends badly after a trusted step approved itself, or **Stop trusting** on the Desk, takes the trust away at once (run state, no PR); the reason shows in the inbox and on the block. Reverts and rollbacks join when those events exist |
 | D-9 | **Specs and acceptance scenarios** — adopt living specs? | **Decided by building (F-34):** yes, one file per capability, SHALL sentences with their proving tests, edited in place by the implementing PR, no delta files; `factory spec check` in CI. Borrowed from OpenSpec without its delta merge. [designs/capability-specs.md](designs/capability-specs.md) |

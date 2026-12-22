@@ -1,4 +1,4 @@
-"""The engine's tests run on a state folder of their own, never the user's (`~/.local/state/software-factory`):
+"""The engine's tests run on a state folder of their own, never the user's (`~/.local/state/solo`):
 the run log, the tasks projection, worktrees, outputs, engine.toml (the spend switch) and the builds that the installed engine, Desk and `factory` CLI use. Set
 here, when the package is imported, before any test module imports `engine.factory`; a test that wants a folder of
 its own still sets FACTORY_ENGINE_STATE (or FACTORY_RUNS_DB) itself."""

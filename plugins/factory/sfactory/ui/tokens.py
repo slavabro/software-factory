@@ -1,5 +1,5 @@
 """The factory's design tokens: the one place a colour, a typeface, a type size or a space is defined. Every page the
-factory renders (the Factory Desk, the costs page) and every component (sfactory/ui/html.py) takes them from here as CSS
+factory renders (the Solo Desk, the costs page) and every component (sfactory/ui/html.py) takes them from here as CSS
 custom properties; no other module writes a colour or a font (a test greps for it).
 
 Colours are Temporal's Web UI's. Red-green safe (CLAUDE.md rule 6): every tone that carries meaning comes with a

@@ -1,7 +1,7 @@
 """The tools a part needs on a machine, and their installing (docs/designs/machines.md §5): setup's `tools` stage
 finds each one and installs what is missing with the machine's package manager. How a tool is found and installed is
 data (tools.toml), changed by a project's `[machine.tools.<name>]` and by this machine's own `[machine.tools.<name>]`
-in ~/.config/software-factory/factory.toml. No tool, package manager or platform is named in this code."""
+in ~/.config/solo/factory.toml. No tool, package manager or platform is named in this code."""
 
 from __future__ import annotations
 

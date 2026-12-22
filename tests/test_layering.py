@@ -1,4 +1,4 @@
-"""The layers keep to their own side (software-factory engineering rules): the factory's plugin is standard library only
+"""The layers keep to their own side (solo engineering rules): the factory's plugin is standard library only
 and never reaches into the runtime, which ships apart from it and has its own dependencies."""
 
 from __future__ import annotations

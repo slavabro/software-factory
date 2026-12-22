@@ -68,7 +68,7 @@ input_tokens, output_tokens, cache_write_tokens, cache_read_tokens, cost_usd
 plus, for sessions, the raw signals it was worked out from (skill/stage, subagent type, capability, branch, cwd,
 tools, speed, geo). It is the efficiency scout's runtime schema with project added.
 
-- **Store**: SQLite at `~/.cache/software-factory/usage.db` (stdlib `sqlite3`, WAL): files (size, mtime, offset
+- **Store**: SQLite at `~/.cache/solo/usage.db` (stdlib `sqlite3`, WAL): files (size, mtime, offset
   read, fingerprint), turns, skill events, cwd → project, merged PRs. An unchanged transcript is not opened; a grown
   one is read from its offset. A schema change rebuilds the store from the transcripts.
 - **Prices**: defaults from Anthropic's pricing page (checked 2026-11-17; cache TTLs, fast mode, US-only, long Haiku
@@ -78,7 +78,7 @@ tools, speed, geo). It is the efficiency scout's runtime schema with project add
 
 ## Config
 
-`[org]`, `[cost]`, `[[budgets]]` in the user file (`~/.config/software-factory/factory.toml`) and in a repo's
+`[org]`, `[cost]`, `[[budgets]]` in the user file (`~/.config/solo/factory.toml`) and in a repo's
 `.factory.toml`; reference in [../factory-toml.md](../factory-toml.md). Budgets use a product's spending-rule
 vocabulary — `daily_spend_usd`, `monthly_spend_usd`, `monthly_call_count` — plus `daily_tokens`, `monthly_tokens`
 and `run_spend_usd` (each run of a capability); scope by department, project, project + department, agent, task or

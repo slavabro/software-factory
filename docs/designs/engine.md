@@ -18,16 +18,16 @@ history. The factory changes a product only through pull requests; it never talk
 
 | Piece | Runs as | Where |
 |-------|---------|-------|
-| Temporal server 1.32 (≥ 1.29.1 for Worker Versioning) | Docker Compose project `software-factory` | home machine (F-06 setting); host port 7243 → container 7233 |
-| Postgres 16 | same project, named volume `software-factory-temporal-db` | history survives restarts |
+| Temporal server 1.32 (≥ 1.29.1 for Worker Versioning) | Docker Compose project `solo` | home machine (F-06 setting); host port 7243 → container 7233 |
+| Postgres 16 | same project, named volume `solo-temporal-db` | history survives restarts |
 | Temporal UI 2.60 | same project | host port 8243 → container 8080 |
 | Setup (one-shot) | same project, `temporalio/admin-tools` | creates namespace `factory` (retention 30 days) |
 | Worker | host process, launchd (macOS) / systemd user service (Linux) | needs git, `gh`, agent CLIs, Orca on the host |
-| Factory Desk | host process, service `com.software-factory.engine.desk`, on the current build | 127.0.0.1:8245 ([desk.md](desk.md)); log `~/.local/state/software-factory/desk.log` |
+| Solo Desk | host process, service `com.solo.engine.desk`, on the current build | 127.0.0.1:8245 ([desk.md](desk.md)); log `~/.local/state/solo/desk.log` |
 
 Not `temporal server start-dev`: it keeps no history, and a product's dev script may stop every `start-dev` on the
 machine (FamilyOffice's `start_all.sh` does). Only host ports change, never the container's; ports and versions are
-settings in `~/.config/software-factory`. `factory engine install | start | stop | status | upgrade` manages the
+settings in `~/.config/solo`. `factory engine install | start | stop | status | upgrade` manages the
 set, and `status` names any port already taken; after an `upgrade` nothing old is left but what a person's or a
 flow's open run still needs (section 6). `factory engine backup` keeps one archive (Temporal's databases, the
 state, `engine.toml`; never a token) and `uninstall` removes every piece of the set after one; leaving a machine is
@@ -48,7 +48,7 @@ engine/                        its own pyproject + lockfile: factory-runtime (..
 ├── engine/ops.py              the engine's reads and actions (snapshot, pause, run a flow, answer, emit, deploy, …),
 │                              shared with the desk
 ├── engine/cli.py              flow, inbox, emit, pause, resume, status, spend, … (what `factory engine …` calls), on ops.py
-├── engine/desk/               the Factory Desk (docs/designs/desk.md): server.py (safety, reads, changes), pages.py, repos.py (gh)
+├── engine/desk/               the Solo Desk (docs/designs/desk.md): server.py (safety, reads, changes), pages.py, repos.py (gh)
 ├── engine/worker.py           the one worker: task queue `factory`, Worker Versioning
 └── tests/                     activity tests, flow runs against a local Temporal
 ```
@@ -92,7 +92,7 @@ appends the time), `<event>-<8 hex>` from an event, `<run id>/<step>-<attempt>` 
 | close | `flow_close` | 2 min, 3 attempts | after three failed engine runs of the flow in a row (`runlog.failed_in_a_row`, `PAUSE_AFTER_FAILURES`), pauses the flow's schedules with a note naming the last run |
 
 **Names.** Everything is named by the run log's id: branch `factory/flow-<process>/<run id>`, worktree
-`~/.local/state/software-factory/worktrees/<repo>/flow-<process>/<run id>`, log and report under
+`~/.local/state/solo/worktrees/<repo>/flow-<process>/<run id>`, log and report under
 `logs/<repo>/flow-<process>/`. An answer continues in the same worktree.
 
 **The worker keeps the machine awake while it does work** (`engine/awake.py`; `caffeinate -i -w <pid>` on macOS,
@@ -205,7 +205,7 @@ breaks a run in flight and needs no patching. A run that waits for a person has 
   (`sfactory/config.py` `governing_ref`); only a check of a tree reads the tree's files. The pin goes when the run ends;
   a resumed run takes a new one, of the branch as merged then, so a fix to the flow or its settings applies. A failure of an activity outside a
   step's own result (`flow_fail`) ends the run `failed` with why, so no run stays open saying Running.
-- **Each build is frozen:** its committed code is copied to `~/.local/share/software-factory/engine/builds/<build>`
+- **Each build is frozen:** its committed code is copied to `~/.local/share/solo/engine/builds/<build>`
   with its own virtualenv and its own worker service, so restarting a worker never runs another build's code.
 - **Upgrade** (`factory engine upgrade`, which a rollout of delivery control or a person's Deploy starts, or you by hand), in this order: start a
   worker on the new Build ID next to the old one; set it **Current** in Worker Deployment `factory-engine`; restart

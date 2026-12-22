@@ -136,7 +136,7 @@ class EngineInstallTest(unittest.TestCase):
         self.assertEqual(sorted(engine.settings()["repos"]), sorted(f"~/r{i}" for i in range(12)))
 
     def test_paths_under_home_are_kept_in_tilde_form(self):
-        self.assertEqual(engine.home_form(Path.home() / "Dev" / "software-factory"), "~/Dev/software-factory")
+        self.assertEqual(engine.home_form(Path.home() / "Dev" / "solo"), "~/Dev/solo")
         self.assertEqual(engine.home_form(Path("/opt/factory")), str(Path("/opt/factory").resolve()))
 
     def test_upgrade_holds_the_deploy_lock_and_says_who_holds_it(self):

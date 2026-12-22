@@ -1,11 +1,11 @@
 # F-26 design: the SDLC command center
 
-On the Factory Desk, the principal designs how each project is developed. They build **processes** from a small
+On the Solo Desk, the principal designs how each project is developed. They build **processes** from a small
 set of **blocks** (agents, checks, commands, human steps, events). Each process starts on an **event**, a
 **schedule** or a **click**. **Gates** on merging and deploying decide where the principal must say yes.
 
 The day-to-day work is not on the Desk (D-13). A task in flight, a PR waiting and an agent's question all stay in
-each developer's own tool (Claude Code, Cursor, Orca). software-factory is a project like any other (F-04).
+each developer's own tool (Claude Code, Cursor, Orca). solo is a project like any other (F-04).
 Mockup (interactive, sample data marked): https://claude.ai/artifact/Jsz6U7aePHpkPpskVQtuiw
 
 Decided by the principal:
@@ -112,7 +112,7 @@ Each project has two gates, and every process passes them:
   GitHub, and the deploy log.
 - **Floors** always ask, and the Desk can't remove them (D-11):
   - a PR changing `.factory.toml`, `.factory/` or CI;
-  - a PR touching the repo's ask paths (software-factory: hooks, guards and the gate, D-3), once F-02 adds
+  - a PR touching the repo's ask paths (solo: hooks, guards and the gate, D-3), once F-02 adds
     `[land] ask_paths`;
   - a project's first production deploy.
 - **Autonomy cap.** A project-wide maximum autonomy that no agent step can exceed.
@@ -153,9 +153,9 @@ Desk. F-25's **Needs you** adds only admin items: a failed publish, a process fa
 - **Long waits.** An engine run that reaches a human step saves its place and ends, and the answer continues it.
   That way no Pinned workflow stays open for days (engine.md; the details are F-12's).
 
-## 6. software-factory as a project (F-04)
+## 6. solo as a project (F-04)
 
-software-factory gets a `.factory.toml`:
+solo gets a `.factory.toml`:
 - verify commands: the unit tests, skillcheck, plugin validation, and the runtime and engine suites in their own
   virtualenvs;
 - `[land] check = "CI OK"`, with an aggregate job added to `ci.yml`;
@@ -190,7 +190,7 @@ The spec format is OpenSpec-compatible, built into the task system.
    the gates (F-02).
 4. **Desk:** Projects, Designer, Library and Triggers, read-only first, then editing and publishing.
 5. **The session runner:** `/factory:run`. FamilyOffice's pipeline becomes its Feature delivery process.
-6. **software-factory as a project.**
+6. **solo as a project.**
 
 ## Tests
 

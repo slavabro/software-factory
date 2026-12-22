@@ -15,13 +15,13 @@ from tests import STATE
 
 class IsolationTest(unittest.TestCase):
     def test_the_run_log_the_tasks_and_the_engine_state_are_the_tests_own(self):
-        users = Path("~/.local/state/software-factory").expanduser().resolve()
+        users = Path("~/.local/state/solo").expanduser().resolve()
         for path in (runlog.db_path(), tasks_store.db_path(), EngineSettings().state):
             self.assertFalse(Path(path).expanduser().resolve().is_relative_to(users), path)
         self.assertTrue(runlog.db_path().resolve().is_relative_to(Path(STATE).resolve()))
 
     def test_a_support_log_or_an_engine_named_outside_is_not_what_a_test_sees(self):
-        outside = Path("~/.local/state/software-factory/support.db").expanduser()
+        outside = Path("~/.local/state/solo/support.db").expanduser()
         env = {**os.environ, "FACTORY_SUPPORT_DB": str(outside), "FACTORY_ENGINE_PYTHON": "/a/builds/python"}
         code = ("import os; from tests import STATE; from engine.factory import stores; from engine.settings import "
                 "EngineSettings; found = stores.path(EngineSettings().state, 'support'); "

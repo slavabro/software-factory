@@ -1,5 +1,5 @@
 """`[cost]`, `[org]` and `[[budgets]]` (and `[efficiency] runtime_usage`): the same sections in the user's
-`~/.config/software-factory/factory.toml` (all spend; the place for the org) and in a repo's `.factory.toml` (that
+`~/.config/solo/factory.toml` (all spend; the place for the org) and in a repo's `.factory.toml` (that
 repo's spend; its `[org]` only maps its own skills). Reference: docs/factory-toml.md."""
 
 from __future__ import annotations
@@ -12,7 +12,7 @@ from pathlib import Path
 
 from . import org as org_mod
 
-USER_CONFIG = Path(os.environ.get("FACTORY_USER_CONFIG", "~/.config/software-factory/factory.toml")).expanduser()
+USER_CONFIG = Path(os.environ.get("FACTORY_USER_CONFIG", "~/.config/solo/factory.toml")).expanduser()
 
 COST_KEYS = {"task_pattern", "plan_monthly_usd", "stale_hours", "web_search_usd", "prices"}
 # Budget vocabulary as a product's spending rules: monthly_spend_usd, daily_spend_usd, monthly_call_count; plus tokens

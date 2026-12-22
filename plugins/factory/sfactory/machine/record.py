@@ -1,4 +1,4 @@
-"""This machine's record of what it hosts: `~/.config/software-factory/machine.toml` (docs/designs/machines.md §6).
+"""This machine's record of what it hosts: `~/.config/solo/machine.toml` (docs/designs/machines.md §6).
 Setup adds a part, teardown removes it. A local binding, like
 engine.toml's `repos`: which product instance runs here is still decided by the product's `[deploy]` places."""
 

@@ -2,7 +2,7 @@
 
 A state is always a word plus a shape, never colour alone (CLAUDE.md rule 6, the principal is red-green
 colour-deficient): the shape is a glyph in plain text and an icon on a page, and the colour (a tone) only adds to
-them. Pages (the Factory Desk, the costs page) take `mark()` and, through sfactory/ui, `MARK_CSS`; terminal output takes `text()`.
+them. Pages (the Solo Desk, the costs page) take `mark()` and, through sfactory/ui, `MARK_CSS`; terminal output takes `text()`.
 
 States:
 

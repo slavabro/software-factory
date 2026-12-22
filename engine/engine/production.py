@@ -2,7 +2,7 @@
 record and its health from its probe, as readings (their source and age) (docs/designs/deployments.md §5).
 
 The factory engine's own builds are a record too (`factory-engine`): the factory's release is the build the engine
-runs (D-4), so software-factory shows on the same page the same way.
+runs (D-4), so solo shows on the same page the same way.
 """
 
 from __future__ import annotations

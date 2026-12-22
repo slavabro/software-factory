@@ -1,4 +1,4 @@
-# software-factory
+# solo
 
 **Ideas in, shipped code out**: the system that produces slavabro's code — [docs/VISION.md](docs/VISION.md), work in [docs/BACKLOG.md](docs/BACKLOG.md).
 
@@ -17,7 +17,7 @@ every laptop. Each project keeps only what is specific to it (its domain reviewe
 | `plugins/factory/skills/upgrade/` | `/factory:upgrade` — dependency upgrades end to end: release notes, code changes, then the flow's test suite and deprecation steps, one PR per run through the repo's gate | part of the `factory` plugin |
 | `home/skills/fleet/` | `/fleet` — Orca control tower: one session watches, relays and lands for every agent | `~/.claude/skills/fleet` |
 | `home/bin/tower` | starts the tower session (Sonnet, Telegram channel) | `~/.local/bin/tower` |
-| `runtime/` | **factory-runtime** — the shared runtime products install ([runtime/README.md](runtime/README.md)): the Temporal core today (settings, client, data converter, sandbox, activity helpers, run history, test kit), the process engine and the decisions and support modules. Needs Temporal and Pydantic | `factory-runtime @ https://github.com/slavabro/software-factory/archive/<commit>.tar.gz#subdirectory=runtime` (same commit as the action pin) |
+| `runtime/` | **factory-runtime** — the shared runtime products install ([runtime/README.md](runtime/README.md)): the Temporal core today (settings, client, data converter, sandbox, activity helpers, run history, test kit), the process engine and the decisions and support modules. Needs Temporal and Pydantic | `factory-runtime @ https://github.com/slavabro/solo/archive/<commit>.tar.gz#subdirectory=runtime` (same commit as the action pin) |
 | `docs/INVENTORY.md` | what moved here and what stays per project | — |
 
 Rule catalog with sources: [plugins/factory/skills/skills-review/references/rules.md](plugins/factory/skills/skills-review/references/rules.md).
@@ -25,15 +25,15 @@ Rule catalog with sources: [plugins/factory/skills/skills-review/references/rule
 ## Install on a laptop
 
 ```sh
-gh repo clone slavabro/software-factory ~/Dev/software-factory
-~/Dev/software-factory/install.sh [PART …]
+gh repo clone slavabro/solo ~/Dev/solo
+~/Dev/solo/install.sh [PART …]
 ```
 
 It symlinks, so `git pull` updates everything; new Claude Code sessions pick it up. Given parts (`factory`,
 `<owner>/<repo>:production`, `<owner>/<repo>:dev`), it then sets them up on this machine — tools, checkout, secrets
 and services — with `factory machine setup` ([docs/designs/machines.md](docs/designs/machines.md)). Alternative for a machine
-without a clone: `claude plugin marketplace add slavabro/software-factory` then
-`claude plugin install factory@software-factory` (plugin only — no `/fleet`, no PATH tools).
+without a clone: `claude plugin marketplace add slavabro/solo` then
+`claude plugin install factory@solo` (plugin only — no `/fleet`, no PATH tools).
 
 ## Use in a repo
 
@@ -42,7 +42,7 @@ without a clone: `claude plugin marketplace add slavabro/software-factory` then
 
   ```yaml
   - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-  - uses: slavabro/software-factory@<commit sha>  # pin it; Dependabot (github-actions) bumps it
+  - uses: slavabro/solo@<commit sha>  # pin it; Dependabot (github-actions) bumps it
   ```
 
 - Config: `.skillcheck.toml` at the repo root — `[budgets]`, `[paths] allow/ignore`, `[scan] include` (extra docs such as a testing guide), `[[banned]]` patterns with the

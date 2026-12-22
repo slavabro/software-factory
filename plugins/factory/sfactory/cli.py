@@ -1,4 +1,4 @@
-"""factory — the software factory's command line.
+"""factory — Solo's command line.
 
     factory config                         the repo's resolved .factory.toml
     factory upgrade scan [--json|--md]     what can be upgraded, how far, with release-notes links

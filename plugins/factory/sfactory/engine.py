@@ -2,9 +2,9 @@
 
 The engine is its own program: a Docker Compose project (Temporal server, Postgres, UI) and a worker on the host.
 Each Build ID gets a frozen snapshot of the code and its own virtualenv under
-~/.local/share/software-factory/engine/builds/<build>, and its own worker service, so a worker can be restarted at
+~/.local/share/solo/engine/builds/<build>, and its own worker service, so a worker can be restarted at
 any time without ever running another build's code (Worker Versioning pins each run to the build it started on).
-The Factory Desk (docs/designs/desk.md) is one more service, DESK_LABEL, always on the current build.
+The Solo Desk (docs/designs/desk.md) is one more service, DESK_LABEL, always on the current build.
 
     factory engine install [--repo PATH …]   server up, deploy this checkout's build, schedules from config
     factory engine upgrade                    deploy this checkout's build if it is new; move the engine's upkeep
@@ -53,8 +53,8 @@ from pathlib import Path
 from . import enginesource, hostos, locks, pin
 
 FACTORY = Path(__file__).resolve().parents[3]  # the checkout this command runs from
-CONFIG_DIR = Path(os.environ.get("FACTORY_ENGINE_CONFIG_DIR", "~/.config/software-factory")).expanduser()
-SHARE = Path(os.environ.get("FACTORY_ENGINE_HOME", "~/.local/share/software-factory/engine")).expanduser()
+CONFIG_DIR = Path(os.environ.get("FACTORY_ENGINE_CONFIG_DIR", "~/.config/solo")).expanduser()
+SHARE = Path(os.environ.get("FACTORY_ENGINE_HOME", "~/.local/share/solo/engine")).expanduser()
 BUILDS = SHARE / "builds"
 CURRENT = SHARE / "current"
 SOURCE = SHARE / "source"  # the checkout the current build was deployed from (`~/…`), the one the desk deploys
@@ -62,19 +62,19 @@ DEPLOY_SOURCE = SHARE / "deploy-source.toml"  # where the engine's code comes fr
 DEPLOY_CLONE = SHARE / "deploy-clone"  # the deploy-only clone of origin the default source deploys from
 DEPLOY_LOCK = SHARE / "deploy.lock"  # held by whoever deploys, starts or stops: the desk runs upgrade
 ENV_FILE = CONFIG_DIR / "engine.env"
-DESK_TOKEN = CONFIG_DIR / "desk.token"  # the Factory Desk's access token (0600); `factory engine desk` prints the sign-in link
+DESK_TOKEN = CONFIG_DIR / "desk.token"  # the Solo Desk's access token (0600); `factory engine desk` prints the sign-in link
 # engine.toml: the one owner of its path. FACTORY_ENGINE_CONFIG names the file (the worker and the engine's CLI get
 # it from here); without it, the file is in CONFIG_DIR. engine/settings.py reads this name, never its own.
 SETTINGS = Path(os.environ.get("FACTORY_ENGINE_CONFIG") or CONFIG_DIR / "engine.toml").expanduser()
 COMPOSE = "engine/infra/docker-compose.yml"
-LABEL = os.environ.get("FACTORY_ENGINE_LABEL", "com.software-factory.engine")
+LABEL = os.environ.get("FACTORY_ENGINE_LABEL", "com.solo.engine")
 DESK = "desk"
-DESK_LABEL = f"{LABEL}.{DESK}"  # the Factory Desk's service: one label, always on the current build
+DESK_LABEL = f"{LABEL}.{DESK}"  # the Solo Desk's service: one label, always on the current build
 CODE_VAR = pin.VAR  # the factory code a process tree runs (pin.py)
 # Passed on to every service when set, so the services find the files where this command put them.
 SERVICE_ENV = {"FACTORY_ENGINE_STATE", "FACTORY_ENGINE_HOME", "FACTORY_ENGINE_CONFIG_DIR", "FACTORY_ENGINE_LABEL",
                "FACTORY_ENGINE_PROJECT", "SSH_AUTH_SOCK"}
-PROJECT = os.environ.get("FACTORY_ENGINE_PROJECT", "software-factory")  # Docker Compose project
+PROJECT = os.environ.get("FACTORY_ENGINE_PROJECT", "solo")  # Docker Compose project
 SNAPSHOT = ("engine", "runtime", "plugins/factory")  # what a build needs at run time
 COMMIT = "COMMIT"  # in each build: the commit it was snapshotted from (not an input of the Build ID)
 DESK_STOP_WAIT = 20.0  # seconds the service manager may take to let the desk go
@@ -105,7 +105,7 @@ def build_id(root: Path) -> str:
 def state_dir() -> Path:
     """Logs, worktrees, team notebooks, deploy logs (FACTORY_ENGINE_STATE overrides, read at each call); the one
     owner of its default, engine/settings.py reads it here."""
-    return Path(os.environ.get("FACTORY_ENGINE_STATE", "~/.local/state/software-factory")).expanduser()
+    return Path(os.environ.get("FACTORY_ENGINE_STATE", "~/.local/state/solo")).expanduser()
 
 
 @functools.cache
@@ -310,7 +310,7 @@ def ensure_env_file() -> None:
 
 
 def read_desk_token() -> str | None:
-    """The Factory Desk's token as it is on disk (None when there is none yet); never makes one, so a desk request
+    """The Solo Desk's token as it is on disk (None when there is none yet); never makes one, so a desk request
     can't. A token file anyone but the user can read is made private again, and the repair is said on stderr."""
     try:
         mode = DESK_TOKEN.stat().st_mode & 0o777
@@ -325,7 +325,7 @@ def read_desk_token() -> str | None:
 
 
 def desk_token() -> str:
-    """The Factory Desk's token, made once (random, readable only by the user). Only the desk's startup and
+    """The Solo Desk's token, made once (random, readable only by the user). Only the desk's startup and
     `factory engine desk` call this; requests only read it (`read_desk_token`)."""
     token = read_desk_token()
     if token:
@@ -643,18 +643,18 @@ def worker_service(build: str, build_dir: Path, python: Path) -> hostos.Service:
     # The stop signal goes to the worker alone, which cancels its sessions and kills their groups itself; only what
     # is left after the allowance is killed.
     return hostos.Service(
-        label=service_label(build), description=f"software factory engine worker {build}",
+        label=service_label(build), description=f"Solo engine worker {build}",
         argv=[str(python), "-m", "engine.worker", "--build-id", build], cwd=build_dir, log=worker_log(build),
         env=service_env(), restart_delay=30, stop_timeout=SHUTDOWN_ALLOWANCE, stop_main_only=True,
     )  # fmt: skip
 
 
 def desk_service(build_dir: Path, python: Path) -> hostos.Service:
-    """The Factory Desk (`python -m engine.desk`) on the current build: one label whatever the build, the worker's
+    """The Solo Desk (`python -m engine.desk`) on the current build: one label whatever the build, the worker's
     environment (so `gh` is found), restarted when it stops, its log in the state dir. What it leaves behind is
     stopped with it; the upgrade it starts is not its child (hostos.spawn_detached)."""
     return hostos.Service(
-        label=DESK_LABEL, description="software factory desk", argv=[str(python), "-m", "engine.desk"],
+        label=DESK_LABEL, description="Solo desk", argv=[str(python), "-m", "engine.desk"],
         cwd=build_dir, log=state_dir() / "desk.log", env=service_env(), restart_delay=10, stop_main_only=True,
     )  # fmt: skip
 
@@ -665,7 +665,7 @@ AGENT_LABEL = f"{LABEL}.agent"  # a joined machine's factory agent (sfactory/age
 def agent_service() -> hostos.Service:
     """The factory agent on a joined machine: `factory fleet agent` from this checkout, restarted when it fails."""
     return hostos.Service(
-        label=AGENT_LABEL, description="software factory agent",
+        label=AGENT_LABEL, description="Solo agent",
         argv=[str(FACTORY / "home" / "bin" / "factory"), "fleet", "agent"], cwd=FACTORY, log=state_dir() / "agent.log",
         env=service_env(), restart=hostos.Restart.ON_FAILURE, restart_delay=30, background=True,
     )  # fmt: skip
@@ -1001,7 +1001,7 @@ def backup(to: Path | None = None) -> tuple[Path, list[str]]:
             f"machine: {machine_id()}\ntaken: {time.strftime('%Y-%m-%d %H:%M:%S %z')}\n"
             f"build: {build or 'none'}\ncommit: {build_commit(build) if build else 'none'}\n"
             + "".join(f"- {line}\n" for line in said)
-            + "restore Temporal: docker compose -p software-factory exec -T db psql -U temporal -d postgres < temporal.sql\n")
+            + "restore Temporal: docker compose -p solo exec -T db psql -U temporal -d postgres < temporal.sql\n")
         archive = dest / f"{name}.tar.gz"
         fd = os.open(archive, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
         with os.fdopen(fd, "wb") as raw, tarfile.open(fileobj=raw, mode="w:gz") as tar:

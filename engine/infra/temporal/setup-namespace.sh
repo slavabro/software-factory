@@ -13,7 +13,7 @@ until temporal operator cluster health --address "${TEMPORAL_ADDRESS}" >/dev/nul
 done
 if ! temporal operator namespace describe --namespace "${NS}" --address "${TEMPORAL_ADDRESS}" >/dev/null 2>&1; then
   temporal operator namespace create --namespace "${NS}" --retention 720h \
-    --description "software factory engine" --address "${TEMPORAL_ADDRESS}"
+    --description "Solo engine" --address "${TEMPORAL_ADDRESS}"
 fi
 # A namespace just created takes a moment to be visible to the search-attribute API.
 attempt=0

@@ -1,6 +1,6 @@
 {
   "$schema": "https://anthropic.com/claude-code/marketplace.schema.json",
-  "name": "software-factory",
+  "name": "solo",
   "owner": { "name": "slavabro" },
   "description": "slavabro's agent tooling: skill linting, review workflows, fleet control.",
   "plugins": [

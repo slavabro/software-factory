@@ -107,7 +107,7 @@ add that a page stylesheet that sets the frame's width or margin fails.
 | # | Test | File | Kind or tier | Description |
 |---|---|---|---|---|
 | 1 | `test_every_page_has_the_one_frame` | `tests/test_design_system.py` | unit | fails today on the four local frame rules; passes after |
-| 2 | by eye (the person, on the running Desk) | none | manual | on a wide window, open Overview, Backlog, a project's board and Runs: "Factory Desk" and the title do not move |
+| 2 | by eye (the person, on the running Desk) | none | manual | on a wide window, open Overview, Backlog, a project's board and Runs: "Solo Desk" and the title do not move |
 
 ## Implementation Checklist
 

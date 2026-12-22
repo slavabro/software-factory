@@ -98,7 +98,7 @@ How the templates change:
 ## 4. Release notes
 
 - **When.** The Release process (F-19) emits `release.published` after a production deploy passes its health
-  check. software-factory releases on every merge (D-4), so its notes are batched weekly.
+  check. solo releases on every merge (D-4), so its notes are batched weekly.
 - **From.**
   - the PRs merged since the last release;
   - their task records (title and why);
@@ -139,12 +139,12 @@ delivers it. The factory's default templates and flows, and how a project overri
 
 1. **The map as a product (F-07):**
    - the format, the viewer and `factory map check|build|open`, extracted from today's map;
-   - software-factory's and FamilyOffice's maps moved into their own repos;
+   - solo's and FamilyOffice's maps moved into their own repos;
    - the check in CI.
 2. **The Desk's Maps page:** each project's map, plus the composed "All projects" view.
 3. **`docs-sync` and `docs-check` in the templates (F-36).** This needs F-26's step types on the engine; until
    then they run as session skills.
-4. **Release notes (F-36):** needs `release.published` from the Release process (F-19). software-factory's weekly
+4. **Release notes (F-36):** needs `release.published` from the Release process (F-19). solo's weekly
    batch comes first.
 5. **Docs drift (F-36):** a standing process (F-23's code health).
 6. **Marketing (F-37):** opt-in, with its floor.

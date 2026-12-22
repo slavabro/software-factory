@@ -11,7 +11,7 @@ The factory is a construction company; each project is a house it builds and mai
 
 | In the picture | What it is |
 |---|---|
-| The company's office | the Factory Desk: see and configure, never the day-to-day work (D-13) |
+| The company's office | the Solo Desk: see and configure, never the day-to-day work (D-13) |
 | The night crew and its notebook | the factory engine and its own Temporal: development work that runs unattended |
 | A house | a project, for example FamilyOffice |
 | Living in the house | the project's production: its containers, its Temporal, its data, its users |

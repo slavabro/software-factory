@@ -58,7 +58,7 @@ adding a block.
   branch did not edit a generated block or lose a task).
 - **After a merge to the default branch:** `factory task render`, committed by a bot in a docs-only commit.
 
-A repo runs these with the pinned action (`uses: slavabro/software-factory@<sha>` with `run: setup`, which puts
+A repo runs these with the pinned action (`uses: slavabro/solo@<sha>` with `run: setup`, which puts
 `factory` on PATH), so CI and laptops use one version. FamilyOffice's `task-specs.yml` and `task-tables.yml` are
 the worked example.
 

@@ -373,7 +373,7 @@ def settings_change(cfg: config_mod.Config, name: str, fields: dict[str, str]) -
         lines = "\n".join(f"- **{what}:** {before} → {after_}" for what, before, after_ in changed)
         title = (f"ci: {changed[0][0][0].lower()}{changed[0][0][1:]}" if len(changed) == 1
                  else f"ci: {len(changed)} changes to [ci]")
-        body = (f"Changes `[ci]` in `.factory.toml` from the Factory Desk:\n\n{lines}\n\n"
+        body = (f"Changes `[ci]` in `.factory.toml` from the Solo Desk:\n\n{lines}\n\n"
                 + ("The router workflow is rewritten to match (`factory ci init`).\n\n" if len(touched) > 1 else "")
                 + "Runs read the default branch, so this applies once it merges.")
         return touched, title, body

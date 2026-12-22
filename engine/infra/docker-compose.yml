@@ -1,8 +1,8 @@
 # The factory engine's own Temporal: server, Postgres and UI, separate from every product's (docs/designs/engine.md,
-# section 1). Started by `factory engine install` as Compose project `software-factory`; nothing here is shared
+# section 1). Started by `factory engine install` as Compose project `solo`; nothing here is shared
 # with a product's containers. Host ports only change (container ports stay Temporal's); Postgres is not published.
-# Secrets come from ~/.config/software-factory/engine.env (written by install, mode 600).
-name: software-factory
+# Secrets come from ~/.config/solo/engine.env (written by install, mode 600).
+name: solo
 
 x-logging: &logging
   driver: json-file

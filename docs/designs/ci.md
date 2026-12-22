@@ -57,7 +57,7 @@ One engine per host: a Temporal server (Postgres-backed) with its own namespaces
 host that runs a pool (Linux, systemd, Docker, no prod: the `no-prod` guard) runs its own engine and the `factory-ci`
 worker; a prod host runs its own, for its own work. A product's application Temporal is never shared with the
 factory's (engine.md section 1). Each host keeps working when another is down: the pool needs no other machine, and
-the route variables let `auto` fall back to hosted when the pool host is gone. The Factory Desk (F-25) lists every
+the route variables let `auto` fall back to hosted when the pool host is gone. The Solo Desk (F-25) lists every
 host's engine as a remote (name, address, health) and reads and acts on it through that engine's own `ops` layer; a
 host the Desk cannot reach shows as unreachable and nothing else changes.
 
@@ -233,7 +233,7 @@ A worker crash resumes where it was; containers outlive the worker, and `adopt` 
 duplicates. Status comes from Temporal (workflow queries, run results), not a journal. All routing facts stay in
 the repo variables so they work with no engine and no runner.
 
-## Factory Desk panel (F-25)
+## Solo Desk panel (F-25)
 
 One CI page per project on the Desk, built on F-25's `ops` layer and action log; there is no second settings writer
 and the Desk holds no credential. `ops` gains read functions that return dataclasses (the same ones `factory ci

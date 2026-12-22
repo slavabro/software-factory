@@ -1,4 +1,4 @@
-"""No test may resolve the user's own state folder (~/.local/state/software-factory): the installed engine, Desk and
+"""No test may resolve the user's own state folder (~/.local/state/solo): the installed engine, Desk and
 `factory` CLI on this machine read it, and a test that writes there (a run log in another schema, a task) breaks
 them. tests/isolation.py and engine/tests/__init__.py point the state at a temp folder; this checks they do, and
 that every test module takes it before it imports the factory."""
@@ -17,7 +17,7 @@ from sfactory import costconfig, engine, runlog  # noqa: E402
 from sfactory.tasks import store  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
-USERS = Path("~/.local/state/software-factory").expanduser()
+USERS = Path("~/.local/state/solo").expanduser()
 
 
 class Isolation(unittest.TestCase):
@@ -49,7 +49,7 @@ class Isolation(unittest.TestCase):
         self.assertEqual(out.stdout.strip(), "True False", out.stderr)
 
     def test_the_engines_settings_builds_and_the_users_config_are_the_tests_own(self):
-        users = [Path(p).expanduser().resolve() for p in ("~/.config/software-factory", "~/.local/share/software-factory")]
+        users = [Path(p).expanduser().resolve() for p in ("~/.config/solo", "~/.local/share/solo")]
         for path in (engine.SETTINGS, engine.CONFIG_DIR, engine.SHARE, costconfig.USER_CONFIG):
             self.assertFalse(any(path.resolve().is_relative_to(u) for u in users), path)
             self.assertTrue(path.resolve().is_relative_to(Path(isolation.STATE).resolve()), path)

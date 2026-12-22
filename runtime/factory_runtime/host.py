@@ -1,4 +1,4 @@
-"""The one place the runtime knows which OS it runs on (software-factory engineering rules §5; `factory os check`).
+"""The one place the runtime knows which OS it runs on (solo engineering rules §5; `factory os check`).
 The runtime ships apart from the factory, so it keeps its own owner; every other runtime module asks this one.
 
 What it knows is the process table: who is running, whose child, since when. It is read through the OS's own interface

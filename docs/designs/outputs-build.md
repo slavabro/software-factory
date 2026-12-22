@@ -13,7 +13,7 @@ Step 1 (three kinds) is in #74.
 |---|---|---|---|
 | **The factory** (`plugins/factory/`) | catalog (kinds, views, review sets, sources), ready-made blocks, their skills and commands, default templates, starter flows | The same for every project; the factory improves them for everyone | `install.sh` links the plugin; the engine's next build carries it (its Build ID counts `sfactory`) |
 | **A project** (its repo, reviewed by PR) | `.factory.toml` (`[files]` globs, `[review]` defaults), `.factory/processes`, `.factory/blocks`, `.factory/templates` (overrides and its own), its deploy scripts | What only this project knows; it changes through the project's own review | Merged on the default branch; runs read only what is merged (D-14) |
-| **A machine** (the state folder, `~/.local/state/software-factory`) | the run log (`runs.v<schema>.db`), each step's output folder and kept files, briefs | A run's own record; never committed, kept as long as the run log keeps the run | Written by whichever executor runs the step: the session's CLI or the engine's worker |
+| **A machine** (the state folder, `~/.local/state/solo`) | the run log (`runs.v<schema>.db`), each step's output folder and kept files, briefs | A run's own record; never committed, kept as long as the run log keeps the run | Written by whichever executor runs the step: the session's CLI or the engine's worker |
 
 **Rules that follow:**
 - **Mechanism versus policy.** The factory never names a product's environment, branch policy or document.

@@ -64,7 +64,7 @@ def problems(cfg: config_mod.Config) -> list[str]:
     for practice, applies, why in practices.applicability(cfg):
         if practice.name == UI_PRACTICE and applies:
             return [f"this project has a UI ({why}) and .factory.toml has no `[look] serve`, so no page can be looked at: "
-                    "add one (docs/factory-toml.md#look in software-factory)"]
+                    "add one (docs/factory-toml.md#look in solo)"]
     return []
 ```
 
@@ -120,7 +120,7 @@ reads = ["look.serve"]
 <!-- plugins/factory/skills/design-task/SKILL.md, Looks: after "`factory look --check DESIGN` validates the block." -->
 When the project has no `[look] serve` (`factory config` shows `look.serve` empty), no page can be looked at: declare no
 looks, and put the visual criteria under `## Open Questions` as `- [ ] These criteria cannot be looked at: this project
-has no [look] serve. Recommended: add one (docs/factory-toml.md#look in software-factory); a later design or review
+has no [look] serve. Recommended: add one (docs/factory-toml.md#look in solo); a later design or review
 can then look at these pages.`
 ```
 

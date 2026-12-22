@@ -1,4 +1,4 @@
-"""The Factory Desk's server (docs/designs/desk.md, "The desk itself" and "Safety").
+"""The Solo Desk's server (docs/designs/desk.md, "The desk itself" and "Safety").
 
 A standard-library `ThreadingHTTPServer` on engine.toml's `listen` (127.0.0.1 by default) that renders each page on the server from fresh reads. The
 Temporal client lives on one asyncio loop in a background thread, and only Temporal calls run there; request threads
@@ -92,7 +92,7 @@ HEADERS = {
     MARKER: "1",
 }
 SECRET = re.compile(r"(token=)[^&\s'\"]*")
-REFUSED = ("This is the Factory Desk. Open it with the link `factory engine desk` prints (`factory engine desk --open` "
+REFUSED = ("This is the Solo Desk. Open it with the link `factory engine desk` prints (`factory engine desk --open` "
            "opens it); the link signs this browser in.\n")
 
 
@@ -509,22 +509,22 @@ class Desk:
         try:
             settings = self.load_settings()
         except Exception as e:  # noqa: BLE001 — a broken engine.toml: say so, don't crash
-            return refused(500, f"Factory Desk: engine.toml could not be read: {_short(e)}\n")
+            return refused(500, f"Solo Desk: engine.toml could not be read: {_short(e)}\n")
         scheme = served_hosts(settings, port).get(host or "")
         if scheme is None:
-            return refused(403, "Factory Desk: this host name is not served here; use the link `factory engine "
+            return refused(403, "Solo Desk: this host name is not served here; use the link `factory engine "
                                 "desk` prints.\n")
         if (path := urlsplit(target).path) == API_ROOT or path.startswith(API_ROOT + "/"):
             return self.api(req, settings)  # its own auth: a bearer token, never the Desk's cookie
         token = install.read_desk_token()  # only read: a request never makes the token
         if token is None:
-            return refused(403, "Factory Desk: there is no desk token yet; `factory engine desk` makes one.\n")
+            return refused(403, "Solo Desk: there is no desk token yet; `factory engine desk` makes one.\n")
         parts = urlsplit(target)
         query = parse_qs(parts.query, keep_blank_values=True)
         name = f"factory_desk_{port}"
         if "token" in query:
             if not hmac.compare_digest(query["token"][-1].encode(), token.encode()):
-                return refused(403, "Factory Desk: that link's token is not this desk's (desk.token has changed). "
+                return refused(403, "Solo Desk: that link's token is not this desk's (desk.token has changed). "
                                     + REFUSED)
             rest = {k: v for k, v in query.items() if k != "token"}
             clean = parts.path + ("?" + urlencode(rest, doseq=True) if rest else "")
@@ -543,11 +543,11 @@ class Desk:
             # SameSite treats every localhost port as one site, so a change must also show it comes from the desk's
             # own page: its exact origin (scheme, host and port) and the form token only the desk's pages carry.
             if req.origin is None or req.origin != f"{scheme}://{host}":
-                return refused(403, f"Factory Desk: a change is taken only from the desk's own pages (Origin "
+                return refused(403, f"Solo Desk: a change is taken only from the desk's own pages (Origin "
                                     f"{scheme}://{host}); this request's Origin is {req.origin or 'missing'}.\n")
             form = {k: v[-1] for k, v in parse_qs(req.body.decode("utf-8", "replace"), keep_blank_values=True).items()}
             if not hmac.compare_digest(form.get("form", "").encode(), form_token(token).encode()):
-                return refused(403, "Factory Desk: this form's token is missing or out of date; reload the page and "
+                return refused(403, "Solo Desk: this form's token is missing or out of date; reload the page and "
                                     "try again.\n")
         if method == "POST":
             return self.post(parts.path, form, settings, came_from(req.referer, scheme, host), on_this_machine(
@@ -1363,7 +1363,7 @@ class Handler(BaseHTTPRequestHandler):
         except ValueError:
             length = -1
         if not 0 <= length <= BODY_LIMIT:
-            resp = refused(413, "Factory Desk: that request's body is not a form the desk takes.\n")
+            resp = refused(413, "Solo Desk: that request's body is not a form the desk takes.\n")
             self.close_connection = True
         else:
             body = self.rfile.read(length) if length else b""
@@ -1374,7 +1374,7 @@ class Handler(BaseHTTPRequestHandler):
             try:
                 resp = self.desk.handle(req)
             except Exception as e:  # noqa: BLE001 — a bug in a page: a short error, never a dead server
-                resp = refused(500, f"Factory Desk: this page failed: {_short(e)}\n")
+                resp = refused(500, f"Solo Desk: this page failed: {_short(e)}\n")
         body = resp.body if isinstance(resp.body, bytes) else resp.body.encode()
         if self.command == "GET" and resp.status == 200 and resp.content_type.startswith("text/html"):
             tag = '"' + hashlib.sha256(body).hexdigest()[:20] + '"'  # a live region asks again: unchanged costs nothing

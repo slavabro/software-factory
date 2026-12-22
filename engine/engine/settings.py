@@ -1,8 +1,8 @@
-"""The engine's settings: `~/.config/software-factory/engine.toml`, defaults below. Its path has one owner,
+"""The engine's settings: `~/.config/solo/engine.toml`, defaults below. Its path has one owner,
 `sfactory/engine.py` `SETTINGS` (FACTORY_ENGINE_CONFIG names the file, else it is in FACTORY_ENGINE_CONFIG_DIR).
 
 ```toml
-repos = ["~/Dev/my-app", "~/Dev/software-factory"]   # repos whose flows the engine runs
+repos = ["~/Dev/my-app", "~/Dev/solo"]   # repos whose flows the engine runs
 server_port = 7243        # host port of the engine's own Temporal server (container port stays 7233)
 ui_port = 8243
 unattended = true         # false: no flow starts an agent session (the spend switch)

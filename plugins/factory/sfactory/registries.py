@@ -17,7 +17,7 @@ from typing import Callable
 from . import tls
 
 Fetch = Callable[[str], dict]
-UA = {"User-Agent": "software-factory-upgrade-scout"}
+UA = {"User-Agent": "solo-upgrade-scout"}
 GITHUB_RE = re.compile(r"github\.com[/:]([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+?)(?:\.git)?(?:[/#?].*)?$")
 
 

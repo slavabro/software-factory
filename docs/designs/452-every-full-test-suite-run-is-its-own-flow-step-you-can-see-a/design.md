@@ -820,7 +820,7 @@ Update the module docstring: the git rules apply in unattended runs; the full-su
         "hooks": [
           {
             "type": "command",
-            "command": "set -- \"${FACTORY_ENGINE_STATE:-$HOME/.local/state/software-factory}\"/driven/*; [ -n \"$FACTORY_RUN\" ] || [ -e \"$1\" ] || exit 0; sh \"${CLAUDE_PLUGIN_ROOT}/launch\" sfactory.guard",
+            "command": "set -- \"${FACTORY_ENGINE_STATE:-$HOME/.local/state/solo}\"/driven/*; [ -n \"$FACTORY_RUN\" ] || [ -e \"$1\" ] || exit 0; sh \"${CLAUDE_PLUGIN_ROOT}/launch\" sfactory.guard",
             "timeout": 10
           }
         ]
@@ -834,7 +834,7 @@ The hook's folder is the one `runlog.driven_dir()` returns; a test runs the hook
 def driven_dir() -> Path:
     """One file per chat that has an agent step of a session run open, named by the chat's id and holding the run's:
     the guard's hook looks here before it starts any code. Empty when no chat drives a step."""
-    return Path(os.environ.get("FACTORY_ENGINE_STATE", "~/.local/state/software-factory")).expanduser() / "driven"
+    return Path(os.environ.get("FACTORY_ENGINE_STATE", "~/.local/state/solo")).expanduser() / "driven"
 
 
 def drive(run_id: str, session: str) -> None:

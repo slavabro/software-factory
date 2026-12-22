@@ -364,7 +364,7 @@ def save_secrets(part_id: str, checkout: str, host: Host) -> list[str]:
         raise MachineError(f"{part_id} names no secrets ([machine.{role}] secrets)")
     if store is None:
         raise MachineError(f"{project} has no secret store: [machine.secret_store] in its .factory.toml, or in "
-                           "this machine's ~/.config/software-factory/factory.toml")
+                           "this machine's ~/.config/solo/factory.toml")
     part = Part(part_id, Path(written).expanduser())
     tools_mod.ensure(store.tools(), machine_settings.catalog(cfg.machine), host)
     return secrets_mod.save(part, settings.secrets, store, host)

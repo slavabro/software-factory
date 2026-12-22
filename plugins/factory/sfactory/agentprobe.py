@@ -223,7 +223,7 @@ def fingerprint(wcfg: config_mod.Config, tree: Path, model: str) -> str:
 
 
 def proof_path() -> Path:
-    state = Path(os.environ.get("FACTORY_ENGINE_STATE", "~/.local/state/software-factory")).expanduser()
+    state = Path(os.environ.get("FACTORY_ENGINE_STATE", "~/.local/state/solo")).expanduser()
     return stores.path(state, "agent-proof")
 
 

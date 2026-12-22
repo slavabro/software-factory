@@ -58,7 +58,7 @@ class Restart(Enum):
 class Service:
     """A long-running job, in words no service manager owns."""
 
-    label: str  # its name in the service manager, e.g. com.software-factory.engine.desk
+    label: str  # its name in the service manager, e.g. com.solo.engine.desk
     description: str
     argv: list[str]
     cwd: Path
@@ -338,7 +338,7 @@ def spawn_detached(name: str, argv: list[str], cwd: Path, log: Path, env: dict[s
 
 KEEP_AWAKE: dict[str, Callable[[int], list[str]]] = {  # pid -> a command that holds off idle sleep while it lives
     "darwin": lambda pid: ["caffeinate", "-i", "-w", str(pid)],
-    "linux": lambda pid: ["systemd-inhibit", "--what=idle:sleep", "--who=software-factory", "--why=agent session",
+    "linux": lambda pid: ["systemd-inhibit", "--what=idle:sleep", "--who=solo", "--why=agent session",
                           "tail", f"--pid={pid}", "-f", "/dev/null"],
 }
 

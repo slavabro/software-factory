@@ -4,7 +4,7 @@ from it; teardown makes sure the store has what this machine ran with before any
 never loses a secret and none travels by hand.
 
 Which store is configuration: `[machine.secret_store]` in the project's .factory.toml (the team's), or in this
-machine's ~/.config/software-factory/factory.toml (a person's, which wins). A store is one class here, registered in
+machine's ~/.config/solo/factory.toml (a person's, which wins). A store is one class here, registered in
 STORES, that passes the conformance suite (tests/test_secret_stores.py): `bitwarden`, `command` (any other store:
 1Password, sops, Vault, pass, through its own commands) and `folder` (a directory: an encrypted or synced volume).
 """
