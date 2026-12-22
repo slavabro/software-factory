@@ -152,7 +152,8 @@ class TheSteps(Base):
 
     def setUp(self):
         super().setUp()
-        self.repo = make_project(self.base, toml='[verify]\ncommands = ["true"]\n[ci]\ngate = "CI OK"\n')
+        self.repo = make_project(self.base, toml='[verify]\ncommands = ["true"]\n[ci]\ngate = "CI OK"\n'
+                                                 '[dispatch]\nmax_parallel = 1\n')  # one run place
         (self.repo / ".factory/tasks.toml").write_text(
             '[tracker]\nkind = "memory"\nboard = "shop"\n\n[[kinds]]\nid = "feature"\ndepartment = "engineering"\n')
         self.push()

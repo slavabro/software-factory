@@ -973,6 +973,7 @@ class Dispatching(EngineCase):
                                         depth=1, held=held)
 
     async def test_each_start_is_the_factorys_own_and_one_refused_leaves_the_others(self):
+        self.toml.write_text(self.toml.read_text() + "max_parallel = 1\n")  # the machine has one run place
         async with self.worker:
             await self.current()
             first, second, thinks = await self.task("One"), await self.task("Two"), await self.task("Three", "quality")
@@ -981,11 +982,12 @@ class Dispatching(EngineCase):
                                    self.item(first), self.item(second), self.item("", "project.doctor"), self.item("T-99"))
             self.assertIn("task.create started in ", said[0])
             self.assertIn(f"{first} started in deliver", said[1])
-            self.assertIn(f"{second} not started: ", said[2])
-            self.assertIn("no free slot", said[2])
+            self.assertIn(f"{second} started in deliver", said[2])  # it waits for the place the first holds
             self.assertEqual(said[3], "project.doctor not started: this step may not start project.doctor")
             self.assertIn("T-99 not started: ", said[4])
-            [run] = self.runs("deliver")
+            await self.until(lambda: runlog.get(self.runs("deliver")[1].id).held == "place", "the second waits")
+            run, waits = self.runs("deliver")
+            self.assertEqual((run.held, waits.subject, waits.steps), ("", second, []))
             self.assertEqual((run.subject, run.who, run.person, run.depth, run.trigger), (first, "factory", False, 1, "manual"))
             self.assertEqual({k: run.data[k] for k in ("handover", "started_because", "design_preapproved", runlog.SLOT)},
                              {"handover": "r.s.1.1", "started_because": "because <it fits>", "design_preapproved": "yes",
@@ -1004,8 +1006,35 @@ class Dispatching(EngineCase):
                 self.assertEqual(await self.give("r.s.1", self.item("", "task.create", title="Made", kind="feature")),
                                  ["task.create was already handed over: see Runs"])
             self.go.touch()
-            await self.until(lambda: self.runs("deliver")[0].ended, "the delivery ends")
-            self.assertEqual(len(self.runs("deliver")), 1)
+            await self.until(lambda: all(r.ended for r in self.runs("deliver")), "both deliveries end")
+            self.assertEqual([r.subject for r in self.runs("deliver")], [first, second])
+
+    async def test_every_start_takes_a_run_place_and_a_third_waits_for_one_named_by_the_read(self):
+        """Two run places a project (the default): three starts by a person, as the Desk and the command line make
+        them. The third is recorded and waits, saying who holds the places, and goes on once one is given back: told
+        by the `place_free` signal, long before its recheck."""
+        async with self.worker:
+            await self.current()
+            keys = [await self.task(title) for title in ("One", "Two", "Three")]
+            self.go.unlink()
+            for key in keys:
+                await actions.act(self.client, self.settings, "local/demo", "task.start", key)
+            await self.until(lambda: len(self.runs("deliver")) == 3 and self.runs("deliver")[2].held == "place"
+                             and all(r.open_step for r in self.runs("deliver")[:2]), "two work and the third waits")
+            one, two, three = self.runs("deliver")
+            self.assertEqual(three.steps, [])
+            state = await self.client.get_workflow_handle(three.workflow).query("status")
+            self.assertIn(f"this project's 2 held by deliver on task {keys[0]} ({one.id}); "
+                          f"deliver on task {keys[1]} ({two.id})", state["state"])
+            places = ops.places(self.settings)
+            [demo] = [x for x in places.projects if x.project == "local/demo"]
+            self.assertEqual((demo.limit, [h.run for h in demo.holders], [w.run for w in demo.waiting], places.used),
+                             (2, [one.id, two.id], [three.id], 2))
+            self.go.touch()
+            await self.until(lambda: all(r.ended for r in self.runs("deliver")), "all three end")
+            one, two, three = self.runs("deliver")
+            self.assertEqual([r.result for r in (one, two, three)], ["ok", "ok", "ok"])
+            self.assertGreaterEqual(three.steps[0].begun, min(one.ended or "", two.ended or ""))  # after a place came free
 
     async def test_a_step_hands_over_and_says_so_unless_its_schedule_was_paused_or_the_chain_is_at_its_end(self):
         await schedules.reconcile(self.client, self.settings)

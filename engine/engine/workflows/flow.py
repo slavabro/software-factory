@@ -2,7 +2,10 @@
 /factory:run). A thin durable loop over the same state machine as a session (sfactory/flow.py `advance`, in the
 flow_next activity), so what runs next (retries, a person's answer, the end) has one owner:
 
-    flow_start (budgets, one run per subject, the slot limit, a run in the run log) → loop:
+    flow_start (budgets, one run per subject, a run in the run log) → loop:
+        before the first step that works (in every workflow: a start, an answer, a resume): flow_place, the run
+                     limit; with no free place the run waits its turn, held in the run log, until the `place_free`
+                     signal or a recheck finds one
         before the first step that needs the code: prepare_worktree (a run that never reaches one has no worktree; one
                      that can't be made ends the run failed, and a resume makes it again)
         agent step:  flow_hold (the spend switch: while it is off the run waits here, held in the run log, until the
@@ -80,6 +83,7 @@ COMMANDS = timedelta(hours=2)  # a script step's commands (each has its own time
 BEHIND_RECHECK = timedelta(minutes=2)  # a start the engine's age refused asks again this often
 BEHIND_LIMIT = timedelta(hours=2)  # and gives up (skipped, saying why) after this long: the deploy did not come
 HOLD_RECHECK = timedelta(minutes=30)  # a run held for the spend switch reads it again this often, signal or not
+PLACE_RECHECK = timedelta(minutes=10)  # a run waiting for a run place reads again this often, signal or not
 
 
 @workflow.defn(name="FlowWorkflow", versioning_behavior=VersioningBehavior.PINNED)
@@ -89,12 +93,18 @@ class FlowWorkflow:
         self.state = "starting"
         self.run_id = inp.run_id
         self.spend_on = False  # the `spend_on` signal came while the run was held for the switch
+        self.place_free = False  # the `place_free` signal came while the run waited for a run place
         self.again = False  # the `again` signal came: a coalesced flow runs once more after this pass
 
     @workflow.signal(name="spend_on")
     def spend_switch_on(self) -> None:
         """The spend switch was turned on: a run held for it reads it again now."""
         self.spend_on = True
+
+    @workflow.signal(name="place_free")
+    def a_place_is_free(self) -> None:
+        """A run gave its run place back: a run waiting for one reads again now."""
+        self.place_free = True
 
     @workflow.query
     def status(self) -> dict[str, str]:
@@ -160,6 +170,22 @@ class FlowWorkflow:
             permanent = isinstance(e.cause, ApplicationError) and e.cause.non_retryable
             return await self._fail(step_in, str(e.cause or e)[:500], permanent)
 
+    async def _place(self, step_in: FlowStepInput) -> None:
+        """Take a run place (flow_place), or wait for one: woken by `place_free` when a run gives one back, and reading
+        again every PLACE_RECHECK in case that signal was missed. Durable: the wait is a timer and a signal."""
+        self.place_free = False  # before each read: a signal that comes while it reads is kept, not lost
+        placed = await self._state("flow_place", step_in, FlowHold)
+        assert isinstance(placed, FlowHold)
+        while not placed.go:
+            self.state = placed.says
+            try:
+                await workflow.wait_condition(lambda: self.place_free, timeout=PLACE_RECHECK)
+            except asyncio.TimeoutError:
+                pass
+            self.place_free = False
+            placed = await self._state("flow_place", step_in, FlowHold)
+            assert isinstance(placed, FlowHold)
+
     async def _fail(self, step_in: FlowStepInput, problem: str, permanent: bool) -> FlowResult:
         """End the run failed outside any step, with why; `permanent`: trying again cannot help."""
         await self._state("flow_fail", step_in.model_copy(update={"problem": problem, "permanent": permanent}),
@@ -175,6 +201,7 @@ class FlowWorkflow:
             await self._state("flow_answer", step_in.model_copy(update={
                 "step": inp.answer_step, "outcome": inp.answer, "who": inp.who, "person": inp.person, "note": inp.answer_note}), FlowStepResult)
         paths: RunPaths | None = None
+        placed = False  # the run took its run place in this workflow (flow_place)
         agents = 0  # agent sessions this workflow ran: a run that had one delivers its report
         failed = ""  # why the last agent step failed: the run's summary when it ends there
         while True:
@@ -200,6 +227,10 @@ class FlowWorkflow:
                 await self._state("flow_close", step_in, FlowStepResult)
                 self.state = nxt.result
                 return FlowResult(state=nxt.result, run_id=self.run_id, summary=failed if nxt.result == "failed" else "")
+            if nxt.how != "ask" and not placed:
+                placed = True
+                if workflow.patched("run-places"):  # a run begun before the run limit goes on without it
+                    await self._place(this)
             if nxt.checkout:
                 assert paths is not None
                 self.state = "preparing"

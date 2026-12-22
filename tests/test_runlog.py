@@ -1,5 +1,6 @@
-"""The run log's slot limit (sfactory/runlog.py `Slots`): how many runs may work at once, counted in the same
-transaction as the insert, so two processes (two engine builds side by side) never take one free slot twice; and
+"""The run log's run places (sfactory/runlog.py `Slots`, `take`): how many runs may work at once, every start and
+every resume taking one in one transaction, so two processes (two engine builds side by side) never take one free
+place twice, and a run with none free waiting its turn, a resume before a new start; and
 `reasons`, the words of a window's step attempts. `write_run` writes runs at given times for any test that needs them.
 Run: python3 -m unittest discover -s tests"""
 
@@ -26,19 +27,20 @@ HOLDS = {runlog.SLOT: "yes"}
 DEADLINE = 60.0
 
 
-def start(project: str, key: str, within: runlog.Slots | None = None, data: dict[str, str] | None = None) -> runlog.Run:
-    return runlog.start(project, "", "feature", target="task", subject=key, executor="engine",
-                        data=HOLDS if data is None else data, within=within)
+def start(project: str, key: str, data: dict[str, str] | None = None, placed: bool = True) -> runlog.Run:
+    """A run on a task; `placed`: it took its run place (a roomy limit), else it is recorded waiting for one."""
+    run = runlog.start(project, "", "feature", target="task", subject=key, executor="engine",
+                       data=HOLDS if data is None else data)
+    if placed:
+        assert runlog.take(run.id, runlog.Slots(99, 99)).go
+    return run
 
 
-def compete(db: str, key: str, about_to_call: Any, said: Any) -> None:
-    """One engine process taking the last free slot."""
+def compete(db: str, run_id: str, about_to_call: Any, said: Any) -> None:
+    """One engine process taking the last free place."""
     os.environ["FACTORY_RUNS_DB"] = db
     about_to_call.set()
-    try:
-        said.put(("started", start("p", key, runlog.Slots(1, 9)).subject))
-    except runlog.Full:
-        said.put(("full", key))
+    said.put(("placed" if runlog.take(run_id, runlog.Slots(1, 9)).go else "waits", run_id))
 
 
 class SlotsTest(unittest.TestCase):
@@ -67,13 +69,58 @@ class SlotsTest(unittest.TestCase):
         runs = runlog.open_runs()
         for project, machine, free in ((1, 9, 0), (2, 9, 1), (9, 2, 0), (9, 3, 1), (4, 4, 2), (1, 1, 0)):
             self.assertEqual(runlog.Slots(project, machine).free(runs, "p"), free, (project, machine))
-        with self.assertRaises(runlog.Full):
-            start("p", "3", runlog.Slots(1, 9))
-        with self.assertRaises(runlog.Full):
-            start("p", "3", runlog.Slots(9, 2))
-        self.assertEqual([r.subject for r in runlog.runs("p")], ["1"])  # nothing recorded for a refused start
-        start("p", "3", runlog.Slots(2, 3))
-        start("p", "4")  # a person's start is held to no limit
+        third = start("p", "3", placed=False)
+        self.assertEqual(runlog.get(third.id).held, "place")  # recorded waiting for a place
+        self.assertEqual(runlog.Slots(2, 9).free(runlog.open_runs(), "p"), 0)  # the place left is its, not a new one's
+        self.assertEqual(runlog.take(third.id, runlog.Slots(1, 9)).limit, "project")
+        self.assertEqual(runlog.take(third.id, runlog.Slots(9, 2)).limit, "machine")
+        self.assertTrue(runlog.take(third.id, runlog.Slots(2, 3)).go)
+        self.assertEqual(runlog.get(third.id).held, "")
+
+    def test_a_third_start_waits_while_two_hold_the_places_and_says_who(self) -> None:
+        slots = runlog.Slots(2, 9)
+        one, two, three = start("p", "1", placed=False), start("p", "2", placed=False), start("p", "3", placed=False)
+        self.assertTrue(runlog.take(one.id, slots).go and runlog.take(two.id, slots).go)
+        place = runlog.take(three.id, slots)
+        self.assertFalse(place.go)
+        self.assertEqual([r.id for r in place.holders], [one.id, two.id])
+        self.assertEqual(place.says, f"waits for a run place: this project's 2 held by feature on task 1 ({one.id}); "
+                                     f"feature on task 2 ({two.id})")
+        runs = runlog.open_runs()
+        self.assertEqual((runlog.get(three.id).held, slots.used(runs, "p"), slots.free(runs, "p")), ("place", 2, 0))
+        self.assertEqual(runlog.take(three.id, slots).go, False)  # asked again: still its turn to wait
+        runlog.finish(one.id, "ok")
+        self.assertTrue(runlog.take(three.id, slots).go)
+        self.assertEqual(runlog.get(three.id).held, "")
+        self.assertTrue(runlog.take(three.id, slots).go)  # asked again: it keeps its place
+
+    def test_a_resume_goes_before_a_waiting_new_start(self) -> None:
+        working, waiting = start("p", "1", placed=False), start("p", "2")
+        asking = runlog.Slots(1, 9, frozenset({waiting.id}))  # it waits for a person: it holds no place
+        self.assertTrue(runlog.take(working.id, asking).go)
+        late_start = start("p", "3", placed=False)
+        self.assertFalse(runlog.take(late_start.id, asking).go)  # the new start waits first
+        slots = runlog.Slots(1, 9)
+        runlog.begin(waiting.id, "design")  # the waiting run has worked; the person answers and it goes on
+        runlog.wait_for_place(waiting.id)
+        self.assertFalse(runlog.take(waiting.id, slots).go)
+        self.assertEqual([r.id for r in slots.queue(runlog.open_runs(), "p")], [waiting.id, late_start.id])
+        runlog.finish(working.id, "ok")
+        place = runlog.take(late_start.id, slots)
+        self.assertEqual((place.go, place.ahead), (False, 1))  # the resume is ahead of it
+        self.assertTrue(runlog.take(waiting.id, slots).go)
+        self.assertIn("feature on task 2", runlog.take(late_start.id, slots).says)
+
+    def test_a_run_waiting_for_a_person_or_with_no_slot_goes_at_once_or_holds_none(self) -> None:
+        light = start("p", "1", data={}, placed=False)
+        self.assertEqual(runlog.get(light.id).held, "")
+        self.assertTrue(runlog.take(light.id, runlog.Slots(1, 1)).go)
+        runlog.wait_for_place(light.id)
+        self.assertEqual(runlog.get(light.id).held, "")
+        asks = start("p", "2", placed=False)
+        self.assertTrue(runlog.take(asks.id, runlog.Slots(1, 1)).go)
+        third = start("p", "3", placed=False)
+        self.assertTrue(runlog.take(third.id, runlog.Slots(1, 1, frozenset({asks.id}))).go)
 
     def test_the_latest_runs_of_one_project_among_others_newer_ones(self) -> None:
         for n, (project, key) in enumerate((("p", "1"), ("p", "2"), ("p", "3"), ("other", "4"), ("other", "5"))):
@@ -85,11 +132,11 @@ class SlotsTest(unittest.TestCase):
         self.assertEqual([r.subject for r in runlog.recent(3)], ["5", "4", "3"])
         self.assertEqual(runlog.recent(3, "nowhere"), [])
 
-    def test_two_processes_on_one_free_slot_record_one_run(self) -> None:
-        runlog.connect().close()  # the schema is there before the lock is held
+    def test_two_processes_on_one_free_place_place_one_run(self) -> None:
+        ids = [start("p", key, placed=False).id for key in ("1", "2")]
         ctx = multiprocessing.get_context("spawn")
         said, ready = ctx.Queue(), [ctx.Event(), ctx.Event()]
-        both = [ctx.Process(target=compete, args=(self.db, key, event, said)) for key, event in zip(("1", "2"), ready)]
+        both = [ctx.Process(target=compete, args=(self.db, key, event, said)) for key, event in zip(ids, ready)]
         gate = sqlite3.connect(self.db, isolation_level=None)
         self.addCleanup(gate.close)
         gate.execute("BEGIN IMMEDIATE")  # neither can count or insert until both are about to
@@ -104,8 +151,9 @@ class SlotsTest(unittest.TestCase):
         got = dict(said.get(timeout=DEADLINE) for _ in both)
         for proc in both:
             proc.join(DEADLINE)
-        self.assertEqual(sorted(got), ["full", "started"])
-        self.assertEqual([r.subject for r in runlog.open_runs()], [got["started"]])
+        self.assertEqual(sorted(got), ["placed", "waits"])
+        self.assertEqual(runlog.get(got["waits"]).held, "place")
+        self.assertEqual(runlog.get(got["placed"]).held, "")
 
 
 def write_run(rows: Sequence[Mapping[str, Any]], now: dt.datetime) -> list[runlog.Run]:

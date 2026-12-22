@@ -385,7 +385,7 @@ default, so a project without the section is complete.
 
 ```toml
 [dispatch]
-max_parallel = 1             # task runs working at once in this project; one that waits for a person holds no place
+max_parallel = 2             # task runs working at once in this project, however started; one waiting for a person holds no place
 max_failures = 2             # failed runs in a row after which a task is left alone (a person starts it by hand)
 kinds = []                   # the task kinds it takes ([[kinds]] ids); empty: every kind
 flows = ["quick-change"]     # besides the kind's own flow and the main one, for a simple task that may skip your approval
@@ -398,8 +398,11 @@ The levels (`simple`, `standard`, `complex`) and the red flags that make any tas
 skipped only when the level allows it **and** the design review kept `auto-ok.md`; the merge approval is never skipped. Save it
 through a pull request with the `settings.change` action, kind `dispatch` (numbers as they are, lists space-separated).
 
-A machine has a limit of its own over every project on it: `max_parallel` in `engine.toml` (default 1). A start takes a
-place only when both have one free.
+A machine has a limit of its own over every project on it: `max_parallel` in `engine.toml` (default 2). These are the
+**run places**, and they hold for every run on a task that needs the code, however it started (dispatch, a hand-over,
+the Desk, the command line) and when it goes on after a person's answer or a resume. Before its first step that works
+the run takes a place where both have one free; with none it waits its turn (a resume before a new start), and
+`factory engine get /places` names who holds them and who waits.
 
 ## Merged branches (`[branches]`)
 

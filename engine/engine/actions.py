@@ -238,12 +238,11 @@ def workflow_key(plan_: Plan) -> str:
 
 async def act(client: Client, settings: EngineSettings, project_id: str, action: str, subject: str = "",
               flow: str = "", given: dict[str, str] | None = None, who: Who = "cli", person: bool = True,
-              extra: Mapping[str, str] | None = None, key: str = "",
-              capped: bool = False, depth: int = 0) -> Acted:
+              extra: Mapping[str, str] | None = None, key: str = "", depth: int = 0) -> Acted:
     """Start the flow bound to the action (or `flow`) on the subject, with the action, the target, the subject and
     what it was given as the run's data; logged. `extra`: run data that is no input of the action (a hand-over's).
     `key`: a workflow key that starts once ever (Temporal refuses it again), for a start that may be tried twice.
-    `capped`: refused when it would take a slot and none is free (runlog.Slots).
+    A run that takes a run place waits for one when none is free, as every start does (runlog.take).
     `depth`: how many flows started each other before this one (the catalog's `chain_depth` bounds it)."""
     checked = await asyncio.to_thread(plan, settings, project_id, action, subject, flow, given)
     if not checked.ok:
@@ -256,7 +255,7 @@ async def act(client: Client, settings: EngineSettings, project_id: str, action:
         workflow_id = await flow_acts.start_flow(
             client, FlowInput(ref=ref.model_copy(update={"process": checked.flow}), target=target.key,
                               subject=subject, who=who, person=person, trigger="manual", data=data,
-                              capped=capped, depth=depth),
+                              depth=depth),
             key or workflow_key(checked), once=bool(key))
     except RPCError as e:
         if e.status == RPCStatusCode.ALREADY_EXISTS:

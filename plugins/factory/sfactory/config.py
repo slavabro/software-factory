@@ -214,7 +214,7 @@ class Efficiency:
 @dataclass
 class Dispatch:
     """`[dispatch]`: what the dispatch flow may start (docs/factory-toml.md#dispatch)."""
-    max_parallel: int = 1  # task runs working at once in this project (one waiting for a person holds no slot)
+    max_parallel: int = 2  # run places: task runs working at once in this project, however started (runlog.Slots)
     max_failures: int = 2  # failed runs in a row after which a task is left alone
     kinds: list[str] = field(default_factory=list)  # the task kinds it takes; empty: every kind
     flows: list[str] = field(default_factory=lambda: ["quick-change"])  # besides the kind's own, for a simple task

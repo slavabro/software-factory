@@ -6,7 +6,7 @@ repos = ["~/Dev/my-app", "~/Dev/solo"]   # repos whose flows the engine runs
 server_port = 7243        # host port of the engine's own Temporal server (container port stays 7233)
 ui_port = 8243
 unattended = true         # false: no flow starts an agent session (the spend switch)
-max_parallel = 1          # task runs working at once on this machine, over every project ([dispatch] max_parallel: per project)
+max_parallel = 2          # task runs working at once on this machine, over every project ([dispatch] max_parallel: per project)
 time_zone = "Asia/Jerusalem"  # the company's zone: flows' cron schedules, "today" on the Desk; default: the system's
 machine = "home-mbp"      # this machine's fleet id (docs/designs/fleet.md); default: from its host name
 listen = "127.0.0.1:8245" # where the Desk and its API listen; loopback by default (only this machine)
@@ -97,7 +97,7 @@ class EngineSettings:
     server_port: int = 7243
     ui_port: int = 8243
     unattended: bool = True
-    max_parallel: int = 1  # task runs working at once on this machine, over every project
+    max_parallel: int = 2  # task runs working at once on this machine, over every project
     time_zone: str = field(default_factory=local_time_zone)  # what flows' cron schedules mean
     machine: str = field(default_factory=install.default_machine)
     listen: str = "127.0.0.1:8245"

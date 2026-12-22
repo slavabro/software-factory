@@ -1,6 +1,6 @@
 """A step hands work over: the engine starts the actions it names, on any target, through the same action service a
 person's Start uses (engine/actions.py). The step's block says which actions it may start (`hands_over`); a start that
-takes a slot is held to the limit where the run is recorded (runlog.Slots). Safe to run twice: each start carries
+takes a run place waits for one like every start (runlog.take). Safe to run twice: each start carries
 `handover` = <run>.<step>.<attempt>.<n> in its run's data and as its once-only workflow key."""
 
 from __future__ import annotations
@@ -46,7 +46,7 @@ async def hand_over(client: Client, settings: EngineSettings, project_id: str, s
                 continue
             await actions.act(client, settings, project_id, action, subject, flow, item["given"], who="factory",
                               person=False, extra={**item["data"], "handover": handover, "started_because": item["note"]},
-                              key=f"handover-{handover}", capped=True, depth=depth)
+                              key=f"handover-{handover}", depth=depth)
             said.append(f"{what} started in {checked.flow}")
         except ops.OpError as e:
             said.append(f"{what} not started: {e}")

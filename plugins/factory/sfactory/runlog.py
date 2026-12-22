@@ -99,7 +99,8 @@ class StepRow:
     basis: str = ""  # the version of the work a decision was given for (flow.version); "" when it binds to nothing
 
 
-HOLDS = {"spend": "waits for the spend switch"}  # what holds a run besides a step, and how a page says it
+PLACE = "place"  # held for a run place (`Slots`, `take`)
+HOLDS = {"spend": "waits for the spend switch", PLACE: "waits for a run place"}  # what holds a run besides a step, and how a page says it
 
 
 @dataclass
@@ -179,18 +180,94 @@ SLOT = "slot"  # the run data of a run that takes a slot, recorded at its start:
 
 @dataclass(frozen=True)
 class Slots:
-    """How many runs may work at once. A run recorded with `SLOT` holds one until it ends, except while it waits for
-    a person (`waiting`: those runs' ids)."""
+    """How many runs may work at once: the run places. A run recorded with `SLOT` holds one while it works, until it
+    ends, except while it waits for a person (`waiting`: those runs' ids) or for a place itself (held `PLACE`). It is
+    recorded waiting for one (`start`), and again when it goes on after a person's answer (`wait_for_place`) or is
+    resumed (`reopen`): before its first step that works it takes one (`take`), or waits its turn."""
     project: int
     machine: int
     waiting: frozenset[str] = frozenset()
 
+    def holds(self, run: Run) -> bool:
+        return bool(run.data.get(SLOT)) and not run.ended and run.id not in self.waiting and run.held != PLACE
+
+    def holders(self, runs: Iterable[Run], project: str = "") -> list[Run]:
+        return [r for r in runs if self.holds(r) and (not project or r.project == project)]
+
     def used(self, runs: Iterable[Run], project: str = "") -> int:
-        return sum(1 for r in runs if r.data.get(SLOT) and not r.ended and r.id not in self.waiting
-                   and (not project or r.project == project))
+        return len(self.holders(runs, project))
+
+    def queue(self, runs: Iterable[Run], project: str = "") -> list[Run]:
+        """The runs waiting for a place, in their turn: a resume (a run that has worked) before a new start, then
+        the oldest first."""
+        return sorted((r for r in runs if r.data.get(SLOT) and not r.ended and r.held == PLACE
+                       and r.id not in self.waiting and (not project or r.project == project)), key=turn)
 
     def free(self, runs: list[Run], project: str) -> int:
-        return max(0, min(self.project - self.used(runs, project), self.machine - self.used(runs)))
+        """The places no run holds and none waits for: what a new start would get at once."""
+        return max(0, min(self.project - self.used(runs, project) - len(self.queue(runs, project)),
+                          self.machine - self.used(runs) - len(self.queue(runs))))
+
+
+def turn(run: Run) -> tuple[bool, str, str]:
+    """A run's place in the queue for run places: a resume goes before a new start, then by when it started."""
+    return (not run.steps, run.started, run.id)
+
+
+def wait_for_place(run_id: str) -> None:
+    """A run that takes a place goes on after a person's answer: it waits for one again until it takes it (`take`)."""
+    run = _need(run_id)
+    if run.data.get(SLOT) and not run.ended and run.held != PLACE:
+        _set(run_id, held=PLACE)
+
+
+@dataclass(frozen=True)
+class Place:
+    """What `take` found: whether the run may work now, else who holds the places and how many wait before it."""
+    go: bool
+    holders: tuple[Run, ...] = ()
+    ahead: int = 0
+    limit: str = ""  # the limit that holds it back: "project" or "machine"
+
+    @property
+    def says(self) -> str:
+        if self.go:
+            return ""
+        whose = "this project's" if self.limit == "project" else "this machine's"
+        held = "; ".join(f"{r.process} on {r.target} {r.subject}".strip() + f" ({r.id})" for r in self.holders)
+        before = f"; {self.ahead} waiting before it" if self.ahead else ""
+        return f"{HOLDS[PLACE]}: {whose} {len(self.holders)} held by {held}{before}"
+
+
+def take(run_id: str, slots: Slots) -> Place:
+    """The one check every start and every resume passes before it works: the run takes a run place, or waits its
+    turn for one, held `PLACE` (a resume before a new start, `turn`). Counted and written in one transaction, so two
+    engine processes never take one free place twice. A run that waits for no place (no `SLOT`, or it holds one)
+    goes at once, so it is safe to run twice."""
+    con = connect()
+    try:
+        con.execute("BEGIN IMMEDIATE")  # the count and the mark hold the write lock together
+        runs = _open(con)
+        run = next((r for r in runs if r.id == run_id), None)
+        if run is None or run.held != PLACE:  # it holds its place, or takes none
+            con.execute("ROLLBACK")
+            return Place(go=True)
+        others = [r for r in runs if r.id != run_id]
+        ahead = [r for r in slots.queue(others) if turn(r) < turn(run)]
+        mine = slots.holders(others, run.project)
+        if len(mine) + sum(r.project == run.project for r in ahead) >= slots.project:
+            place = Place(False, tuple(mine), sum(r.project == run.project for r in ahead), "project")
+        elif slots.used(others) + len(ahead) >= slots.machine:
+            place = Place(False, tuple(slots.holders(others)), len(ahead), "machine")
+        else:
+            place = Place(go=True)
+        want = "" if place.go else PLACE
+        if run.held != want:
+            con.execute("UPDATE runs SET held=? WHERE id=?", (want, run_id))
+        con.execute("COMMIT")
+        return place
+    finally:
+        con.close()
 
 
 def connect() -> sqlite3.Connection:
@@ -250,10 +327,6 @@ class Busy(RunLogError):
                 else f"factory sdlc run stop {self.run.id}")
 
 
-class Full(RunLogError):
-    """Every slot is taken: a start held to a limit (`Slots`) was refused."""
-
-
 def _exclusive(target: str) -> bool:
     from . import targets
 
@@ -286,11 +359,11 @@ def busy(project: str, process: str, target: str, subject: str, trigger: str = "
 def start(project: str, root: str, process: str, *, target: str = "project", subject: str = "", who: str = "",
           session: str = "", executor: str = "session", billing: str = "plan", event: str = "",
           data: dict[str, str] | None = None, depth: int = 0, workflow: str = "", trigger: str = "manual",
-          person: bool = False, execution: str = "", parallel: bool = False, within: Slots | None = None) -> Run:
+          person: bool = False, execution: str = "", parallel: bool = False) -> Run:
     """A new run, in one transaction with the one-at-a-time rule (`busy`): Busy when an open run keeps it back. An
     engine start names its workflow `execution`: started again by a retry of the same execution (an attempt that
-    died after it recorded the run), it gets that run back, never Busy on itself.
-    `within`: held to this many runs at once, counted with the insert: Full when none is free."""
+    died after it recorded the run), it gets that run back, never Busy on itself. A run that takes a run place takes
+    it later, before its first step that works (`take`)."""
     if billing not in BILLING:
         raise RunLogError(f"billing is one of {', '.join(BILLING)}")
     if trigger not in TRIGGERS:
@@ -309,9 +382,6 @@ def start(project: str, root: str, process: str, *, target: str = "project", sub
         if kept_back and (holder := _busy(con, project, process, run.target, subject)):
             con.execute("ROLLBACK")
             raise Busy(holder)
-        if within is not None and not within.free(_open(con), project):
-            con.execute("ROLLBACK")
-            raise Full("no free slot")
         _insert(con, run)
         con.execute("COMMIT")
     finally:
@@ -322,8 +392,9 @@ def start(project: str, root: str, process: str, *, target: str = "project", sub
 def _new(project: str, root: str, process: str, **fields: Any) -> Run:
     fields["target"] = fields.get("target") or "project"
     fields["data"] = dict(fields.get("data") or {})
+    held = PLACE if fields["data"].get(SLOT) else ""  # it waits for a run place until it takes one (`take`)
     return Run(id=f"{process}-{dt.datetime.now(dt.timezone.utc):%Y%m%d-%H%M%S}-{secrets.token_hex(2)}",
-               project=project, root=root, process=process, started=now(), **fields)
+               project=project, root=root, process=process, started=now(), held=held, **fields)
 
 
 def _insert(con: sqlite3.Connection, run: Run) -> None:
@@ -569,7 +640,8 @@ def reruns(run: Run) -> str:
 
 
 def reopen(run_id: str) -> Run:
-    """Open a resumable run again, unless another run now holds its work (`Busy`). Already open: left as it is."""
+    """Open a resumable run again, unless another run now holds its work (`Busy`); one that takes a run place waits
+    for one again (`take`). Already open: left as it is."""
     run = _need(run_id)
     if not run.ended:
         return run
@@ -580,7 +652,8 @@ def reopen(run_id: str) -> Run:
         con.execute("BEGIN IMMEDIATE")  # the check and the write as one, as in `start`
         if other := _busy(con, run.project, run.process, run.target, run.subject):
             raise Busy(other)
-        con.execute("UPDATE runs SET ended=NULL, result=NULL, says='' WHERE id=?", (run_id,))
+        con.execute("UPDATE runs SET ended=NULL, result=NULL, says='', held=? WHERE id=?",  # it takes a place again
+                    (PLACE if run.data.get(SLOT) else run.held, run_id))
         if reruns(run):  # it runs again, however often it failed or was cut short: a person says its cause is fixed
             con.execute("UPDATE steps SET cause=? WHERE run=? AND seq=?", (RESUMED, run_id, run.steps[-1].seq))
         con.commit()
