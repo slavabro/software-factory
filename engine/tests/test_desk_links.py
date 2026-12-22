@@ -27,7 +27,8 @@ from tests.repo_fixture import PROJECT, git, make_repo
 from tests.test_desk import Isolated, Served
 
 LIMIT = 400  # pages a crawl reads at most: every kind of page, many times over
-SHOWN = {"/flows": ("view", "group", "sort")}  # a list's presentation (keys_of)
+SHOWN = {path: ("view", "group", "sort") for path in ("/flows", "/runs", "/costs", "/projects")}  # a list's presentation (keys_of)
+SHOWN |= {"/backlog": ("view", "group", "lanes", "sort", "fold"), "/inbox": ("open",)}  # the board's lanes; the open panel
 
 
 def keys_of(target: str) -> tuple[str, ...]:

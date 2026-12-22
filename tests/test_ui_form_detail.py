@@ -114,6 +114,12 @@ class DetailClassesTest(unittest.TestCase):
         self.assertIn("<code>&lt;t&gt;</code>", detail.tags(["<t>"]))
         self.assertIn('href="/a?b=1&amp;c=2"', detail.artifact("a", "/a?b=1&c=2"))
 
+    def test_a_kept_page_runs_nothing_unless_told_and_opens_whole_in_a_new_tab(self):
+        self.assertIn('sandbox=""', detail.kept_page("/k", "Report"))
+        told = detail.kept_page("/k", "Report", "allow-popups", "Open the page full size")
+        self.assertIn('sandbox="allow-popups"', told)
+        self.assertIn('target="_blank" rel="noopener">Open the page full size</a>', told)
+
 
 class FieldTest(unittest.TestCase):
     def test_a_label_is_tied_to_its_control(self):
@@ -153,6 +159,9 @@ class ChoiceAndChecksTest(unittest.TestCase):
         self.assertEqual(out.count('<label class="check">'), 2)
         self.assertEqual(out.count(" checked"), 1)
         self.assertIn("A &lt;1&gt;", out)
+        each = form.checks("", "Tick each", [("box-0", "Tests", False), ("box-1", "Notes", False)], named=True)
+        self.assertIn('<input type="checkbox" name="box-0">Tests', each)  # each box its own field: all must be ticked
+        self.assertNotIn("value=", each)
         self.assertIn("min-height:var(--tap)", declared(form.FORM_CSS, "label.check"))
         self.assertIn("width:20px;height:20px", declared(form.FORM_CSS, "label.check input"))
         self.assertIn("min-height:var(--tap)", declared(form.FORM_CSS, "form.inline select,form.inline button"))

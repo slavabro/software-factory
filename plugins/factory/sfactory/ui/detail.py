@@ -38,10 +38,13 @@ def tags(items: Iterable[str]) -> str:
     return '<ul class="tags">' + "".join(f"<li><code>{ui.e(x)}</code></li>" for x in items) + "</ul>"
 
 
-def kept_page(href: str, title: str) -> str:
-    """A page a step kept (a report), framed at 70% of the screen's height with a link to open it whole."""
-    return (f'<p class="full-page"><a href="{ui.e(href)}">Open {ui.e(title)} on its own page</a></p>'
-            f'<iframe class="kept-page" src="{ui.e(href)}" title="{ui.e(title)}" sandbox></iframe>')
+def kept_page(href: str, title: str, sandbox: str = "", opens: str = "") -> str:
+    """A page a step kept (a report), framed at 70% of the screen's height with a link to open it whole in a new tab.
+    `sandbox`: what the frame may do (none by default; sfactory/keptpage.py SANDBOX for a kept page that links out);
+    `opens`: the link's words."""
+    return (f'<p class="full-page"><a href="{ui.e(href)}" target="_blank" rel="noopener">'
+            f'{ui.e(opens or f"Open {title} on its own page")}</a></p>'
+            f'<iframe class="kept-page" sandbox="{ui.e(sandbox)}" src="{ui.e(href)}" title="{ui.e(title)}"></iframe>')
 
 
 def artifact(label: str, href: str) -> str:

@@ -26,10 +26,10 @@ from engine.actions import Plan
 from engine.backlog import BoardView, SettingsView, runnable
 from engine.desk.act_pages import input_html
 from engine.desk.pages import flow_url, has_report, report_url, run_url_of as run_url
-from engine.desk.pages import (Col, actions, ago, change_started, confirm_button, confirm_page, details, e, empty, facts, hidden, info, layout, lede,
+from engine.desk.pages import (Col, actions, ago, alert, change_started, confirm_button, confirm_page, details, e, empty, facts, hidden, info, layout, lede,
                                link, mark, mechanics, notice, part, plural, post_form, project_label,
                                project_url, tab_back, table)
-from engine.factory import bindings as factory_bindings, ui
+from engine.factory import bindings as factory_bindings, ui, ui_detail, ui_form, ui_list
 from engine.factory import board as factory_board
 from engine.factory import identity, tasks_model, tasks_port, tasks_settings
 from engine.factory import targets as factory_targets
@@ -105,8 +105,8 @@ def value_html(value: Any) -> str:
             return _when(value)
         return e(value)
     if isinstance(value, (list, tuple)):
-        if all(not isinstance(v, (dict, list, tuple)) for v in value):
-            return '<ul class="chips">' + "".join(f"<li>{value_html(v)}</li>" for v in value) + "</ul>"
+        if all(isinstance(v, str) and not URL.fullmatch(v) and not ISO.match(v) for v in value):
+            return str(ui_detail.tags(value))  # names (labels, tools): a short run of tags
         return "<br>".join(value_html(v) for v in value)
     if isinstance(value, Mapping):
         if "url" in value and ("title" in value or "number" in value):
@@ -329,9 +329,7 @@ def plan_html(b: Board, project_id: str) -> str:
             cells.append(f'<a href="{e(url)}">{n}</a>' if n else '<span class="note">·</span>')
         done = sum(1 for c in cards if c.task.status == "done")
         whole = sum(1 for c in cards if c.task.status != "dropped")
-        bar = (f'<span class="share"><svg class="bar" viewBox="0 0 90 8" aria-hidden="true"><rect class="track" '
-               f'width="90" height="8" rx="4"/><rect width="{round(90 * done / whole) if whole else 0}" height="8" '
-               f'rx="4"/></svg><span class="pct">{done} of {whole}</span></span>')
+        bar = ui_detail.meter(done, whole, f"{done} of {whole}")
         name = bucket or factory_board.NO_BUCKET
         url = backlog_url(project_id, b.filters.query(view="board", bucket=bucket or "-"))
         rows.append([f'<a href="{e(url)}">{e(name)}</a>', *cells, bar])
@@ -339,50 +337,78 @@ def plan_html(b: Board, project_id: str) -> str:
     return table(cols, rows, cls="plan", empty_text="No task matches these filters.")
 
 
-def filters_html(b: Board, project_id: str) -> str:
-    f = b.filters
+FLAGS = (("blocked", "Blocked"), ("in_flow", "In a flow"), ("has_pr", "Has a PR"))  # board.Filters' yes-or-no filters
+SCOPE = ("view", "sort", "fold")  # what the address keeps that is not a filter: the list's path carries it
 
-    def select(name: str, label: str, options: list[tuple[str, str]], current: str) -> str:
-        opts = "".join(f'<option value="{e(v)}"{" selected" if v == current else ""}>{e(t)}</option>' for v, t in options)
-        return (f'<label class="fsel"><span class="sr">{e(label)}</span><select name="{e(name)}" aria-label="{e(label)}">'
-                f'<option value="">{e(label)}: all</option>{opts}</select></label>')
 
-    def check(name: str, label: str, on: bool) -> str:
-        return (f'<label class="fchk"><input type="checkbox" name="{e(name)}" value="1"{" checked" if on else ""}>'
-                f' {e(label)}</label>')
+def board_query(args: Mapping[str, str]) -> dict[str, str]:
+    """The address as `board.Filters` reads it: the toolbar's Group is the board's lanes (`group` is the list's name
+    for it, `lanes` the CLI's and the API's)."""
+    return {**args, "lanes": args["group"]} if args.get("group") else dict(args)
 
-    keep = {"view": f.view, **({"sort": f.sort} if f.sort != "key" else {}), **({"fold": ",".join(f.fold)} if f.fold else {})}
-    days = "".join(f'<option value="{d}"{" selected" if d == f.days else ""}>Done, dropped: {d} days</option>'
-                   for d in DAYS_CHOICES)
-    lanes = "".join(f'<option value="{e(v)}"{" selected" if v == f.lanes else ""}>Lanes: {e(t)}</option>'
-                    for v, t in b.options["lanes"])
-    body = (hidden({"project": project_id, **keep})
-            + f'<input class="fsearch" type="search" name="q" value="{e(f.q)}" placeholder="Search key or title" '
-              'aria-label="Search key or title" data-search-key="/">'
-            + select("kind", "Kind", b.options["kind"], f.kind)
-            + select("department", "Department", b.options["department"], f.department)
-            + select("bucket", "Bucket", b.options["bucket"], f.bucket)
-            + select("priority", "Priority", b.options["priority"], f.priority)
-            + select("size", "Size", b.options["size"], f.size)
-            + (select("column", "Where", b.options["column"], f.column) if f.view != "board" else "")
-            + check("blocked", "Blocked", f.blocked) + check("in_flow", "In a flow", f.in_flow)
-            + check("has_pr", "Has a PR", f.has_pr)
-            + (f'<label class="fsel"><span class="sr">Lanes</span><select name="lanes" aria-label="Lanes">{lanes}'
-               '</select></label>' if f.view == "board" else "")
-            + f'<label class="fsel"><span class="sr">Done window</span><select name="days" aria-label="Done window">'
-              f'{days}</select></label>'
-            + '<button type="submit" class="secondary" data-apply>Apply</button>')
-    def said(name: str, value: str) -> str:  # a filter's value as its own control names it (a column's name, not its id)
-        return str(dict(b.options.get(name, [])).get(value, value))
-    chips = "".join(
-        f'<li><a href="{e(backlog_url(project_id, f.query(**{name: False if isinstance(getattr(f, name), bool) else ""})))}"'
-        f' aria-label="Remove the filter {e(FIELD_WORDS.get(name, name))} {e(said(name, value))}">'
-        f'{e(FIELD_WORDS.get(name, name.replace("_", " ").capitalize()))}: {e(said(name, value))} '
-        f'<span aria-hidden="true">×</span></a></li>' for name, value in f.active)
-    clear = (f'<li><a class="clear" href="{e(backlog_url(project_id, {"view": f.view}))}">Clear all</a></li>'
-             if len(f.active) > 1 else "")
-    return (f'<form class="bfilters" method="get" action="/backlog" data-autosubmit role="search">{body}</form>'
-            + (f'<ul class="fchips" aria-label="Filters on">{chips}{clear}</ul>' if chips else ""))
+
+def whole_filters(f: Any) -> Any:
+    """The board's arrangement with nothing narrowing it and every task done in the longest window: what the
+    toolbar counts its choices over, and where a task opened from a link outside the filters is found."""
+    return factory_board.Filters(view=f.view, lanes=f.lanes, sort=f.sort, fold=f.fold, days=3650)
+
+
+def _windows(c: Card, now: dt.datetime) -> tuple[str, ...]:
+    """The done windows a task shows in (board.Filters `days`): every one while it is open, else those it closed in."""
+    every = tuple(str(d) for d in DAYS_CHOICES)
+    if c.column not in ("done", "dropped"):
+        return every
+    try:
+        closed = dt.datetime.fromisoformat((c.task.closed or c.task.updated).replace("Z", "+00:00"))
+    except ValueError:
+        return every
+    if closed.tzinfo is None:
+        closed = closed.replace(tzinfo=dt.timezone.utc)
+    return tuple(str(d) for d in DAYS_CHOICES if closed >= now - dt.timedelta(days=d))
+
+
+def backlog_list(b: Board, project_id: str, now: dt.datetime | None = None) -> ui_list.Spec[Card]:
+    """The backlog's registry, over the same address `board.Filters` reads (so a link, the CLI and the API agree): a
+    filter per field, the yes-or-no ones, the done window (a filter with a default); the board's lanes are its
+    groupings. The view, the sort and the folded lanes are the list's scope, in its path."""
+    f, now = b.filters, now or dt.datetime.now(dt.timezone.utc)
+    scope = {k: v for k, v in f.query().items() if k in SCOPE or (k == "lanes" and f.view != "board")}
+
+    def choices(name: str) -> list[ui_list.Choice]:
+        return [ui_list.Choice(v, str(t)) for v, t in b.options.get(name, [])]
+
+    def none(value: str) -> tuple[str, ...]:
+        return (value or "-",)
+
+    facets = [ui_list.Facet("kind", "Kind", choices("kind"), lambda c: none(c.task.kind)),
+              ui_list.Facet("department", "Department", choices("department"), lambda c: none(c.department)),
+              ui_list.Facet("bucket", "Bucket", choices("bucket"), lambda c: none(c.task.bucket)),
+              ui_list.Facet("priority", "Priority", choices("priority"), lambda c: none(c.task.priority)),
+              ui_list.Facet("size", "Size", choices("size"), lambda c: none(c.task.size))]
+    if f.view != "board" or f.column:  # on the board, where a task is is its column (unless a plan's link chose one)
+        facets.append(ui_list.Facet("column", "Where", choices("column"), lambda c: (c.column,)))
+    test = {"blocked": lambda c: bool(c.blocked), "in_flow": lambda c: c.run is not None,
+            "has_pr": lambda c: bool(c.open_prs)}
+    facets += [ui_list.Facet(key, label, [ui_list.Choice("1", "Yes")],
+                             lambda c, key=key: ("1",) if test[key](c) else ()) for key, label in FLAGS]
+    facets.append(ui_list.Facet("days", "Done, dropped", [ui_list.Choice(str(d), f"in the last {d} days")
+                                                          for d in DAYS_CHOICES],
+                                lambda c: _windows(c, now), default=str(factory_board.DONE_DAYS)))
+    lanes = [ui_list.Grouping(v, str(t), None if v == "none" else lambda c: ui_list.Band(0, c.lane, c.lane))
+             for v, t in b.options["lanes"] if f.view == "board" or v == f.lanes]
+    return ui_list.Spec(backlog_url(project_id, scope), name=lambda c: f"{c.task.key} {c.task.title}",
+                        words=lambda c: (f"#{c.task.key}",), facets=facets, groupings=lanes,
+                        sorts=(ui_list.Sort("key", "Key"),),
+                        quick=(ui_list.Quick("all", "All"), ui_list.Quick("in_flow", "In a flow", {"in_flow": "1"}),
+                               ui_list.Quick("blocked", "Blocked", {"blocked": "1"})))
+
+
+def filters_html(b: Board, project_id: str, whole: Board | None = None) -> str:
+    """Narrowing the tasks: the list's quick views and toolbar (search, Add filter, the lanes as Group), counted over
+    every task (`whole`, else what the board shows)."""
+    args = {**b.filters.query(), "group": b.filters.lanes}
+    state = ui_list.State.read(backlog_list(b, project_id), args)
+    return str(ui.toolbar(state, (whole or b).cards, "task", "Search key or title"))
 
 
 def views_html(b: Board, project_id: str) -> str:
@@ -592,7 +618,7 @@ def dispatch_strip(queue: Any, over: Mapping[str, str], schedule: Any, readable:
     return str(ui.strip([("Dispatch", on, note),
                      ("Running", f"{queue.running} of {queue.max_parallel}",
                       "waiting: this machine is at its limit" if full else "runs at once"),
-                     ("Next up", figure, under)])) + (f'<div class="strip-act">{button}</div>' if button and form else "")
+                     ("Next up", figure, under)])) + (actions(button) if button and form else "")
 
 
 def confirm_dispatch_on(settings: EngineSettings, queue: Any, project_id: str, schedule_id: str, form: str) -> str:
@@ -603,7 +629,7 @@ def confirm_dispatch_on(settings: EngineSettings, queue: Any, project_id: str, s
                + (reviewed if auto else "its flow asks you, if it has a design approval")),
               ("Standard", reviewed if auto == "standard" else "its flow asks you, if it has a design approval"),
               ("Complex", "always asks you about its design")]
-    skips = "<ul class=\"plain\">" + "".join(f"<li><strong>{w}</strong>: {e(t)}.</li>" for w, t in levels) + "</ul>" + (
+    skips = ui_detail.plain_list(f"<strong>{w}</strong>: {e(t)}." for w, t in levels) + (
         f"<p>Always asks, whatever the level: {e(kinds)}.</p>" if kinds and auto else "")
     first = (f"First: {e(key_text(queue.ready[0].key))} {e(queue.ready[0].title)}." if queue.ready
              else "Nothing can start now.")
@@ -616,22 +642,22 @@ def confirm_dispatch_on(settings: EngineSettings, queue: Any, project_id: str, s
 
 
 def backlog_page(settings: EngineSettings, view: BoardView, project_id: str, args: Mapping[str, str], form: str,
-                 dispatch: str = "") -> str:
+                 dispatch: str = "", whole: Board | None = None) -> str:
+    """One project's backlog: the finding, dispatch, the toolbar, the view and a task's details. `whole`: the board
+    with nothing narrowing it (`whole_filters`), which the toolbar counts over and a task outside the filters is
+    found on."""
     b = view.board
     can_create = "create" in view.can
     new = f'<a class="button" href="{e(new_url(project_id))}">+ New task</a>' if can_create else ""
     head = (f'<div class="bhead">{views_html(b, project_id)}<div class="btools">{new}</div></div>'
-            f'{freshness(b, project_id, form, view)}{filters_html(b, project_id)}')
-    problems = "".join(f'<p class="alert">{mark("failed", "Can’t read")} {e(p)}</p>' for p in b.problems)
+            f'{freshness(b, project_id, form, view)}{filters_html(b, project_id, whole)}')
+    problems = "".join(alert("failed", "Can’t read", e(p)) for p in b.problems)
     body = {"board": lambda: board_html(view, b, project_id), "list": lambda: list_html(view, b, project_id),
             "plan": lambda: plan_html(b, project_id)}[b.filters.view]()
     drawer = ""
     if key := args.get("task", ""):
         card = b.card(key)
-        if card is None:  # outside the filters: find it on the whole board
-            wide = factory_board.Filters(days=3650, lanes=b.filters.lanes)
-            from engine import backlog as backlog_ops
-            whole = backlog_ops.board(settings, project_id, wide).board
+        if card is None and whole is not None:  # outside the filters: find it on the whole board
             card = whole.card(key)
         if card is not None:
             drawer = drawer_html(view, b, card, project_id, args.get("expand") == "1", form)
@@ -686,7 +712,7 @@ def project_card(pb: ProjectBacklog) -> str:
                 if pb.problem else
                 '<span class="note">No tracker yet</span>')
         way = settings_link if pb.problem else link(settings_url(p), "Choose a tracker")
-        return (f'<article class="pcard bare"><h2>{e(name)}</h2><p class="pline pclamp">{said}</p>'
+        return (f'<article class="pcard"><h2>{e(name)}</h2><p class="pline pclamp">{said}</p>'
                 f'<p class="pways">{way}</p></article>')
     b = pb.view.board
     n = b.counts
@@ -772,35 +798,33 @@ def words_form(p: Plan, form: str, back: str) -> str:
         return f'<p>{link(act_url(p.project, p.action), "Write it in your own words…")}</p>'
     send = {"project": p.project, "act": p.action, "flow": p.flow, "back": back, "form": form, "confirmed": "yes"}
     held = (' The spend switch is off: it waits until you turn it on.' if p.held_for_spend else "")
-    return (f'<form method="post" action="/act/act" class="settings new-task">{hidden(send)}'
-            + "".join(input_html(i, p.given.get(i.name, "")) for i in p.inputs)
-            + f'<p class="note">An agent drafts the task and looks for duplicates and conflicts (it spends money). '
-              f'Nothing is created until you approve it in the {link("/inbox", "Inbox")}.{held}</p>'
-              '<div class="setting wide submit"><button type="submit" data-busy="Starting…">Draft the task</button>'
-              f'{link(back, "Cancel")}</div></form>')
+    said = (f'<p class="note">An agent drafts the task and looks for duplicates and conflicts (it spends money). '
+            f'Nothing is created until you approve it in the {link("/inbox", "Inbox")}.{held}</p>')
+    return str(ui_form.form_grid([input_html(i, p.given.get(i.name, "")) for i in p.inputs], "/act/act",
+                                 hidden(send), said + ui_form.sticky_actions(
+                                     '<button type="submit" data-busy="Starting…">Draft the task</button>',
+                                     link(back, "Cancel"))))
 
 
 def new_task_page(settings: EngineSettings, p: Plan, form: str, words: Plan | None = None) -> str:
     """A new task: the catalog action's inputs as a form (whatever the catalog asks for). A flow that spends nothing
     and touches no production runs on submit, with what it does said on the form; any other goes to its confirm
     page first."""
-    inputs = "".join(input_html(i, p.given.get(i.name, "")) for i in p.inputs)
+    inputs = [input_html(i, p.given.get(i.name, "")) for i in p.inputs]
     back = backlog_url(p.project)
     direct = p.light and not p.spends and not p.production
     send = {"project": p.project, "act": "task.create"}
-    if direct:
-        opening = '<form method="post" action="/act/act" class="settings new-task">'
+    if direct:  # it runs on submit
         send |= {"flow": p.flow, "back": back, "form": form, "confirmed": "yes"}
-        button = '<button type="submit" data-busy="Creating…">Create task</button>'
-    else:
-        opening = '<form method="get" action="/confirm" class="settings new-task">'
-        send = {"action": "act", **send}
-        button = '<button type="submit">Review and create</button>'
+        submit = ui_form.sticky_actions('<button type="submit" data-busy="Creating…">Create task</button>',
+                                        link(back, "Cancel"))
+        made = ui_form.form_grid(inputs, "/act/act", hidden(send), submit)
+    else:  # its confirm page first: a GET, so the fields fill that page and nothing is sent yet
+        submit = ui_form.sticky_actions('<button type="submit">Review and create</button>', link(back, "Cancel"))
+        made = (f'<form class="settings-form" method="get" action="/confirm">{hidden({"action": "act", **send})}'
+                f'{ui_form.form_grid(inputs, submit=submit)}</form>')
     fields = (lede(f"A new task in {e(project_label(p.project))}&rsquo;s tracker, made by the flow its department binds "
-                 f"to <code>task.create</code> (now <strong>{e(p.flow_name)}</strong>).")
-            + f'{opening}{hidden(send)}{inputs}'
-              f'<div class="setting wide submit">{button}{link(back, "Cancel")}'
-              f'</div></form>')
+                   f"to <code>task.create</code> (now <strong>{e(p.flow_name)}</strong>).") + made)
     body = fields if words is None else (lede("Say what you want in your own words.") + words_form(words, form, back)
                                          + '<h2>Or fill the fields yourself</h2>' + fields)
     return layout("New task", "/backlog", settings, None, body, project=p.project, back=tab_back(p.project, "backlog"))
@@ -865,32 +889,28 @@ def settings_page(settings: EngineSettings, v: SettingsView, view: BoardView | N
                             busy="Reading…"))
     status = (f'<div class="bsource tstatus"><span>{health}</span><span>{read} · {every}</span>{sync}</div>'
               if ts is not None else f'<div class="bsource tstatus"><span>{health}</span></div>')
-    problems = "".join(f'<p class="alert">{mark("failed", "Problem")} {e(x)}</p>' for x in v.problems)
+    problems = "".join(alert("failed", "Problem", e(x)) for x in v.problems)
     if feed and feed.error:
-        problems += (f'<p class="alert">{mark("failed", "Last read failed")} {e(feed.error)} '
-                     f'<span class="note">{_when(feed.error_at)}</span></p>')
+        problems += alert("failed", "Last read failed", f'{e(feed.error)} <span class="note">{_when(feed.error_at)}</span>')
 
     # 1 · the source: one choice per adapter, then the chosen one's options
-    reload = e(settings_url(v.project))
-    choices = "".join(
-        f'<label class="choice"><input type="radio" name="tracker_kind" value="{e(k)}" data-reload="{reload}"'
-        f'{" checked" if k == kind else ""}><span class="cname">{e(a.name)}</span>'
-        f'<span class="note">{e(", ".join(o.label for o in a.options) or "nothing to fill in")}</span></label>'
-        for k, a in adapters)
+    choices = ui_form.choice_grid("tracker_kind", "Source", [
+        ui_form.Choice(k, a.name, ", ".join(o.label for o in a.options) or "nothing to fill in") for k, a in adapters],
+        picked=kind)
     now_opts = dict(ts.tracker) if same and ts else {}
-    opts = "".join(
-        f'<div class="setting"><label for="s-{e(o.key)}">{e(o.label)}</label><input type="text" id="s-{e(o.key)}" '
-        f'name="tracker.{e(o.key)}" value="{e(now_opts.get(o.key, "") if isinstance(now_opts.get(o.key, ""), str) else "")}"'
-        f'><span class="help">{e(o.help)}</span></div>' for o in chosen.options)
+    opts = [ui_form.field(o.label, f'<input type="text" id="s-{e(o.key)}" name="tracker.{e(o.key)}" value="'
+                                   f'{e(now_opts.get(o.key, "") if isinstance(now_opts.get(o.key, ""), str) else "")}">',
+                          help=o.help, for_id=f"s-{o.key}") for o in chosen.options]
     kept = [k for k, val in now_opts.items() if not isinstance(val, str)]
     if kept:
-        opts += (f'<p class="help setting wide">Kept as the file has them: '
-                 f'{e(", ".join(f"[tracker] {k}" for k in kept))}.</p>')
+        opts.append(f'<p class="help setting wide">Kept as the file has them: '
+                    f'{e(", ".join(f"[tracker] {k}" for k in kept))}.</p>')
     if not same and ts is not None:
-        opts += ('<p class="help setting wide">A new source reads every task anew; the board shows them once the PR '
-                 'merges and the feed has read it.</p>')
-    source = (f'<fieldset class="choices"><legend class="sr">Source</legend>{choices}</fieldset>'
-              + (f'<div class="settings">{opts}</div>' if opts else ""))
+        opts.append('<p class="help setting wide">A new source reads every task anew; the board shows them once the '
+                    'PR merges and the feed has read it.</p>')
+    # another source shows its own options: the page reloads with it (backlog_pages.SCRIPT, `data-reload`)
+    source = (f'<div data-reload="{e(settings_url(v.project))}">{choices}</div>'
+              + (ui_form.form_grid(opts) if opts else ""))
 
     # 2 · the fields: where each lives, beside what the tasks hold
     mapping = {**chosen.map, **(dict(ts.map) if same and ts else {})}
@@ -974,13 +994,13 @@ def settings_page(settings: EngineSettings, v: SettingsView, view: BoardView | N
                  + '<p class="help">The board&rsquo;s lanes follow this: the plan by its order (1 first), then the '
                    'others by due date, then the parked ones folded at the end.</p>')
 
-    designs = (f'<div class="settings"><div class="setting wide"><label for="s-designs">Where a task&rsquo;s design is '
-               f'written</label><input type="text" class="mono" id="s-designs" name="designs" '
-               f'value="{e(ts.designs if ts else tasks_settings.DEFAULT_DESIGNS)}"><span class="help">a path in the repo; '
-               '{key} is the task&rsquo;s key, {slug} its title in short</span></div></div>')
-    submit = ('<div class="sticky-submit"><button type="submit">Review changes…</button><span class="help">Nothing '
-              f'changes until you open the PR on the next page; it changes <code>{e(v.path)}</code> and applies once '
-              'merged.</span></div>')
+    designs = ui_form.form_grid([ui_form.field(
+        "Where a task’s design is written", f'<input type="text" class="mono" id="s-designs" name="designs" '
+        f'value="{e(ts.designs if ts else tasks_settings.DEFAULT_DESIGNS)}">',
+        help="a path in the repo; {key} is the task’s key, {slug} its title in short", wide=True, for_id="s-designs")])
+    submit = ui_form.sticky_actions('<button type="submit">Review changes…</button>', '<span class="note">Nothing '
+                                    f'changes until you open the PR on the next page; it changes <code>{e(v.path)}'
+                                    '</code> and applies once merged.</span>')
     body_form = (f'<form method="get" action="/confirm" class="settings-form" data-dirty>'
                  f'{hidden({"action": "tasks-settings", "project": v.project})}'
                  + part("Where the tasks live", source, info(
@@ -1032,14 +1052,14 @@ def confirm_settings(settings: EngineSettings, project_id: str, before: str, aft
                 [[f"<strong>{e(what)}</strong>", lines(now), f"<strong>{lines(new)}</strong>"]
                  for what, now, new in changes])
     body = (f"<p><strong>{e(project_label(project_id))}</strong> · <code>{e('.factory/tasks.toml')}</code></p>{tbl}"
-            + details("The file after", f'<pre class="text small">{e(after)}</pre>')
+            + details("The file after", ui_detail.codeblock(after, small=True))
             + '<p class="note">This opens one PR; the settings apply once you merge it.</p>')
     title = "Open a PR for this change?" if len(changes) == 1 else f"Open a PR for these {len(changes)} changes?"
     return confirm_page(settings, title, body, "tasks-settings", {"project": project_id, **fields}, "Open the PR", form,
                         settings_url(project_id))
 
 
-# ---- the board's own styles and script (served after the desk's: pages.STYLE, pages.SCRIPT) --------------------
+# ---- the board's own styles and script (served after the design system's sheets and pages.SCRIPT) ------------
 # Tokens only (sfactory/ui/tokens.py); a state's tone only adds to its mark's shape and word. The column count is a
 # class, not an inline style (the desk's CSP allows none).
 
@@ -1082,23 +1102,7 @@ text-decoration:none;font-size:var(--size-body)}
 nav.views a:hover{background:var(--track)}
 nav.views a[aria-current=page]{background:var(--fg);color:var(--bg);font-weight:600}
 .bsource{display:flex;flex-wrap:wrap;align-items:center;gap:6px 14px;font-size:var(--size-note);color:var(--muted);margin:0 0 10px}
-.bsource form.act{display:inline}
 .bsource button.quiet{min-height:30px;font-size:var(--size-note)}
-form.bfilters{display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin:0 0 8px}
-form.bfilters select,form.bfilters input[type=search]{font:inherit;font-size:var(--size-note);color:var(--fg);background:var(--bg);
-border:1px solid var(--border);border-radius:var(--radius);min-height:34px;padding:0 8px;max-width:220px}
-form.bfilters input[type=search]{min-width:200px;padding:0 10px}
-form.bfilters select:focus-visible,form.bfilters input:focus-visible{outline:2px solid var(--ink);outline-offset:1px}
-label.fchk{display:inline-flex;align-items:center;gap:5px;font-size:var(--size-note);color:var(--fg);min-height:34px;
-padding:0 10px;border:1px solid var(--border);border-radius:var(--radius);cursor:pointer}
-label.fchk:has(input:checked){border-color:var(--ink);color:var(--ink);font-weight:600}
-form.bfilters button{min-height:34px;padding:0 14px;font-size:var(--size-note)}
-.js form.bfilters [data-apply]{display:none}
-ul.fchips{list-style:none;padding:0;margin:0 0 12px;display:flex;flex-wrap:wrap;gap:6px}
-ul.fchips a{display:inline-flex;gap:6px;align-items:center;font-size:var(--size-label);color:var(--ink);text-decoration:none;
-border:1px solid var(--ink);border-radius:999px;padding:3px 10px}
-ul.fchips a:hover{background:var(--track)}
-ul.fchips a.clear{border-color:var(--border);color:var(--muted)}
 .kanban{--colw:236px;overflow:auto;max-height:calc(100vh - 150px);border:1px solid var(--border);border-radius:var(--radius);
 background:var(--card);margin:0 0 8px;overscroll-behavior:contain}
 .kanban:focus-visible{outline:2px solid var(--ink);outline-offset:2px}
@@ -1184,16 +1188,7 @@ margin:22px 0 6px}
 .body-text ul{margin:0 0 10px;padding-left:20px}.body-text li{margin:0 0 4px}
 .body-text h4{font-size:var(--size-body);margin:14px 0 6px}
 .body-text code{font-family:var(--mono);font-size:var(--size-note);background:var(--track);padding:0 3px;border-radius:var(--radius)}
-.act-inputs{margin:14px 0 4px}
 .tstatus{gap:6px 16px;margin:0 0 14px}
-fieldset.choices{border:0;padding:0;margin:0 0 14px;display:grid;grid-template-columns:repeat(auto-fill,minmax(220px,1fr));gap:8px}
-label.choice{display:grid;grid-template-columns:auto 1fr;gap:2px 10px;align-items:baseline;padding:10px 12px;
-border:1px solid var(--border);border-radius:var(--radius);background:var(--bg);cursor:pointer}
-label.choice input{grid-row:1/3;margin:0}
-label.choice .cname{font-weight:600}
-label.choice .note{font-size:var(--size-label)}
-label.choice:has(input:checked){border-color:var(--ink);box-shadow:inset 0 0 0 1px var(--ink)}
-label.choice:has(input:focus-visible){outline:2px solid var(--ink);outline-offset:2px}
 table.sedit td{vertical-align:middle}
 table.sedit input[type=text],table.sedit select{font:inherit;font-size:var(--size-note);color:var(--fg);background:var(--bg);
 border:1px solid var(--border);border-radius:var(--radius);min-height:34px;padding:0 8px;width:100%;box-sizing:border-box;
@@ -1204,27 +1199,22 @@ table.sedit select[name$=".place"]{max-width:190px}
 .settings-form .setting input.mono{max-width:560px}
 input.mono{font-family:var(--mono);font-size:var(--size-note)}
 label.rm{display:inline-flex;gap:5px;align-items:center;font-size:var(--size-note);color:var(--muted);white-space:nowrap}
-form.new-task{margin-top:10px}
 @media (max-width:700px){
 .kanban{--colw:78vw;max-height:none;scroll-snap-type:x mandatory}
 .col,.colhead{scroll-snap-align:start}
 .btools{margin-left:0}
-form.bfilters input[type=search]{min-width:0;flex:1 1 100%;max-width:none}
 }
 @media (prefers-reduced-motion:reduce){.col,details.lane>summary::before{transition:none}}
 """ + "".join(f".cols-{n}{{grid-template-columns:repeat({n},minmax(var(--colw),1fr))}}" for n in range(1, MAX_COLUMNS + 1))
 
 SCRIPT = r"""(() => {
 document.documentElement.classList.add("js");
-// filters apply as they change; `/` searches; b, l, p switch the view
-document.querySelectorAll("form[data-autosubmit]").forEach((f) => {
-  f.addEventListener("change", (ev) => { if (ev.target.type !== "search") f.requestSubmit(); });
-});
+// `/` searches; b, l, p switch the view
 document.addEventListener("keydown", (ev) => {
   const typing = /^(INPUT|SELECT|TEXTAREA)$/.test(document.activeElement?.tagName || "");
   if (typing || ev.metaKey || ev.ctrlKey || ev.altKey) return;
   if (ev.key === "/") {
-    const s = document.querySelector("[data-search-key]");
+    const s = document.querySelector("input[data-list-search]");
     if (s) { ev.preventDefault(); s.focus(); s.select(); }
     return;
   }
@@ -1241,10 +1231,10 @@ document.querySelectorAll("details.lane").forEach((lane) => {
   });
 });
 // the Tasks settings page: another source shows its own options
-document.querySelectorAll("[data-reload]").forEach((sel) => {
-  sel.addEventListener("change", () => {
-    const url = new URL(sel.dataset.reload, location.href);
-    url.searchParams.set("kind", sel.value);
+document.querySelectorAll("[data-reload]").forEach((box) => {
+  box.addEventListener("change", (ev) => {
+    const url = new URL(box.dataset.reload, location.href);
+    url.searchParams.set("kind", ev.target.value);
     location.href = url;
   });
 });

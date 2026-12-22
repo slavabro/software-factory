@@ -600,6 +600,31 @@ class PageUnitTests(unittest.TestCase):
         self.assertAlmostEqual(sum(r["t"].cost for r in folded), sum(t.cost for _, t in rows))
         self.assertEqual(costpage.share_title(folded, "x"), f"g0 drove {round(10 / 54 * 100)}% of spend")
 
+    def test_the_export_is_drawn_by_the_design_system(self):
+        """Test 13: the design system's sheets and the page's grid only; a budget's meter from detail.meter."""
+        from sfactory.ui import detail, html as ui
+        budget = cost.Meter(label="All spend", window="this month", unit="usd", used=30.0, limit=40.0, pct=75.0,
+                            state=cost.APPROACHING, hard=False, warn=75.0, danger=90.0, scope={}, runtime=False,
+                            source="user")
+        bar = costpage.meter(budget)
+        self.assertIn('aria-valuenow="75"', bar)
+        self.assertIn('data-pct="75"', bar)
+        self.assertIn('aria-label="All spend: 75% of limit"', bar)  # the label the meter read before the move
+        self.assertIn('data-state="approaching"', bar)  # the state is a shape and a word, never colour alone
+        period = cost.Period(since=NOW - dt.timedelta(days=30), until=NOW, last="last 30 days", prior="the 30 days before")
+        model = costpage.Model(
+            period=period, now=NOW, spend=cost.Totals(cost=30.0, calls=3), prior_cost=None, prior_first=None,
+            month_cost=30.0, today_cost=1.0, projected=None, budget_pace=None,
+            daily=[(NOW.date() - dt.timedelta(days=1), 10.0, 1, 10), (NOW.date(), 20.0, 2, 20)], meters=[budget],
+            dept_names={}, direct="direct", grid={"projects": [], "rows": [], "totals": {}}, landed=None,
+            landed_tasks=0, breakdowns=[], sessions=[], runtime=None, cache_saved=0.0, cache_premium=0.0,
+            unpriced=[], plan_monthly=None)
+        page = costpage.render(model)
+        sheet = re.search(r"<style>(.*?)</style>", page, re.S).group(1)
+        self.assertEqual(sheet, ui.CSS + detail.DETAIL_CSS + costpage.GRID_CSS)
+        self.assertIn("All spend: 75% of limit", page)
+        self.assertNotIn("style=", page)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -33,7 +33,6 @@ STYLESHEET = re.compile(r'^(?:STYLE|CSS|[A-Z]+_CSS)(?:: str)? = [^\n]*"""(.*?)""
 FRAME = re.compile(r"(?:\.wrap|\bmain)\b[^{}]*\{[^}]*\b(?:max-width|min-width|width|margin)\s*:")
 LIST_PART = re.compile(r'class="(?:toolbar|menu|active-filters|list-summary)\b'  # a list's controls, or its rows and bands
                        r'|<(?:tbody|div|input)\b[^>]*\bdata-(?:group|band|row)\b')
-OLD_FILTERS = {"ui.chips(": "inbox_pages.py", 'class="bfilters': "backlog_pages.py"}  # until each moves to ui.toolbar
 UI = ROOT / "plugins" / "factory" / "sfactory" / "ui" / "html.py"
 FRAME_PY = UI.with_name("frame.py")
 FORM_PY, DETAIL_PY = UI.with_name("form.py"), UI.with_name("detail.py")
@@ -178,11 +177,13 @@ class TestEveryPageIsTheSystems(unittest.TestCase):
         served, script = served_selectors(), script_text()
         self.assertTrue(names("a rows b", "rows") and not names("rows", "row"))  # whole names, seen working
         for path in PAGES:
+            # The costs export is its own document: it serves its grid sheet (test 1 keeps that sheet to the grid).
+            own = " ".join(sel for css in stylesheets(path) for _, sel in rules(css)) if path == COSTPAGE else ""
             for classes in CLASS.findall(path.read_text()):
                 for name in classes.split():
                     if names(script, name):  # a class only the script reads
                         continue
-                    self.assertRegex(served, rf"\.{re.escape(name)}(?![\w-])",
+                    self.assertRegex(served + " " + own, rf"\.{re.escape(name)}(?![\w-])",
                                      f"{path.name}: class {name!r} is defined in no served stylesheet")
 
 
@@ -190,7 +191,7 @@ class ProseTest(unittest.TestCase):
     def test_an_agents_markdown_reads_and_never_runs(self):
         out = ui.prose("## Why\n\n- **one** `two`\n  more\n- <img src=x>\n\n```\n<b>\n```\n[a](javascript:x)")
         self.assertIn("<h4>Why</h4><ul><li><strong>one</strong> <code>two</code> more</li><li>&lt;img src=x&gt;</li></ul>", out)
-        self.assertIn('<pre class="text">&lt;b&gt;</pre><p>[a](javascript:x)</p>', out)
+        self.assertIn('<pre class="code">&lt;b&gt;</pre><p>[a](javascript:x)</p>', out)
         self.assertIn("<td data-label=\"A\">1</td>", ui.prose("| A |\n|---|\n| 1 |"))
         self.assertEqual(ui.prose("  "), "")
 
@@ -293,8 +294,7 @@ class DesignSystemTest(unittest.TestCase):
             self.assertIn(size, declared(ui.CSS, "label.tick"))
         self.assertIn("max-width:62ch", declared(ui.CSS, "p,.note"))
         self.assertIn("width:min(var(--panel-width),100vw)", ui.CSS)
-        desk = (ROOT / "engine" / "engine" / "desk" / "pages.py").read_text()
-        self.assertIn("bottom:var(--top-height)", declared(at_width(desk, "max-width:900px"), ".sticky-submit"))
+        self.assertIn("bottom:var(--top-height)", declared(at_width(FORM_PY.read_text(), "max-width:900px"), ".sticky-actions"))
 
     def test_only_the_phone_rule_forces_a_text_boxs_size(self):
         forced = []
@@ -451,9 +451,6 @@ class DesignSystemTest(unittest.TestCase):
         for path in PAGES:
             text = path.read_text()
             self.assertEqual(LIST_PART.findall(text), [], f"{path.name}: use ui.summary, ui.toolbar, ui.list_table, ui.list_cards")
-            for part, page in OLD_FILTERS.items():
-                if path.name != page:
-                    self.assertNotIn(part, text, f"{path.name}: a list is narrowed through ui.toolbar")
         flows = next(p for p in PAGES if p.name == "flows_pages.py").read_text()
         for own in ("<table", "<details", 'type="search"'):
             self.assertNotIn(own, flows)

@@ -408,6 +408,21 @@ console.log(JSON.stringify({ steps }));
         marked = layout.KIND.marker.format(name="x", hash="a" * 12) + "\n<!DOCTYPE html><html><body>REPORT</body></html>"
         self.assertEqual(self.frame_of(self.render(template=marked)).lower().count("<!doctype"), 1)
 
+    def test_the_frame_carries_the_tokens_and_the_starter_draws_from_them(self):
+        """Test 12: the frame document holds the tokens and the system's pills; the starter has no colour of its own."""
+        frame = self.frame_of(self.render())
+        self.assertIn("--bg:", frame)
+        self.assertIn(".mark.pill.negative", frame)  # a state is drawn through the system's pill rules
+        self.assertLess(frame.index("--bg:"), frame.index("<title>Report</title>"))  # the template's own rules come later
+        self.assertEqual(re.findall(r"\b(?:hsla?|rgba?)\(|(?<![&\w])#[0-9a-fA-F]{3,8}\b", STARTER), [])
+        self.assertNotIn(":root", STARTER.split("-->", 1)[1])
+        self.assertNotRegex(STARTER, r"(?:font-size|border-radius|font):\s*[\d.]+px")  # sizes are tokens
+        self.assertIn('"mark pill "', STARTER.replace("'", '"'))
+        self.assertEqual(layout.lint(STARTER), [])
+        own = '<style>:root { --bg: black; }</style><main id="app">REPORT</main>'  # a project's copy keeps its own colours
+        self.assertIn(":root { --bg: black; }", self.frame_of(self.render(template=own)))
+        self.assertEqual(page.enrich(fixture("failed"))["states"][0]["tone"], status.status("failed").tone)
+
     def test_every_sample_draws_with_the_starter(self):
         for name in ("live", "failed", "design"):
             with self.subTest(name):

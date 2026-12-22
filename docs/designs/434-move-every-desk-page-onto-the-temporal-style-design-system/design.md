@@ -793,22 +793,22 @@ items 2 and 3) and before it changes any page; `main` has no `/sample/` route. B
 9. [x] Modify `engine/engine/factory.py` and `engine/desk/assets.py`: export and serve the new modules' sheets.
 10. [x] Create `tests/test_ui_form_detail.py` (tests 5 to 8).
 11. [x] Modify `engine/desk/design_page.py`: a sample of each new component.
-12. Modify `engine/desk/pages.py`: move the run page, then the flow, add-step, skill, setup and template pages; add each to `samples.PAGES` with its "before" look.
-13. Modify `engine/desk/pages.py`: move Engine, Deploy, Fleet, Production, Costs, the confirm, message and error pages.
-14. Modify `engine/desk/overview.py`, `flows_pages.py`, `ci_pages.py`: move their pages; replace the timeline and graph.
-15. Modify `engine/desk/act_pages.py`, `backlog_pages.py` (forms, the task detail and the confirm pages `confirm_settings` and `confirm_dispatch_on` only) and `inbox_pages.py` (the decide page's boxes): use `ui_form`, `detail.codeblock`, `callout` and the confirm `ui.card`.
-16. Modify `plugins/factory/sfactory/costpage.py`: keep only its grid in its own sheet; use `detail.meter` and the shared strip.
-17. Modify `plugins/factory/sfactory/reports/page.py` and `plugins/factory/reports/default.html`; extend `tests/test_reports.py`.
-18. Modify `engine/desk/pages.py`: delete `STYLE`; run the guard and fix each class it names.
-19. Create `engine/tests/test_desk_samples.py` and fill `samples.PAGES` for every key listed under Constraints.
-20. Modify `docs/designs/design-system.md` (and the data-presentation skill if a rule moved): components table, the lines this task ends.
+12. [x] Modify `engine/desk/pages.py`: move the run page, then the flow, add-step, skill, setup and template pages; add each to `samples.PAGES` with its "before" look.
+13. [x] Modify `engine/desk/pages.py`: move Engine, Deploy, Fleet, Production, Costs, the confirm, message and error pages.
+14. [x] Modify `engine/desk/overview.py`, `flows_pages.py`, `ci_pages.py`: move their pages; replace the timeline and graph.
+15. [x] Modify `engine/desk/act_pages.py`, `backlog_pages.py` (forms, the task detail and the confirm pages `confirm_settings` and `confirm_dispatch_on` only) and `inbox_pages.py` (the decide page's boxes): use `ui_form`, `detail.codeblock`, `callout` and the confirm `ui.card`.
+16. [x] Modify `plugins/factory/sfactory/costpage.py`: keep only its grid in its own sheet; use `detail.meter` and the shared strip.
+17. [x] Modify `plugins/factory/sfactory/reports/page.py` and `plugins/factory/reports/default.html`; extend `tests/test_reports.py`.
+18. [x] Modify `engine/desk/pages.py`: delete `STYLE`; run the guard and fix each class it names.
+19. [x] Create `engine/tests/test_desk_samples.py` and fill `samples.PAGES` for every key listed under Constraints.
+20. [x] Modify `docs/designs/design-system.md` (and the data-presentation skill if a rule moved): components table, the lines this task ends.
 21. Take the "after" looks (`factory look`) and put both sets in the pull request.
 22. Run the project's gate (`factory verify`) and fix what it reports.
-23. Inbox (#400): narrow through the list toolbar (`ui.toolbar` with a `listview.Spec`), then delete `ui.chips`, the `nav.filters` rules and the Inbox's exception in `tests/test_design_system.py`.
-24. Backlog (#401): replace the selects of `form.bfilters` with a `listview.Spec` (the date window becomes a filter); delete the backlog's exception in `tests/test_design_system.py`.
-25. Runs (#402): put the Runs page on a `listview.Spec` with filters for flow, project and state, drawn with `ui.list_table`.
-26. Costs (#403): give the costs page's tables grouping and sort through a `listview.Spec`, drawn with `ui.list_table`.
-27. Projects (#404): give the Projects page search and grouping through a `listview.Spec`.
+23. [x] Inbox (#400): narrow through the list toolbar (`ui.toolbar` with a `listview.Spec`), then delete `ui.chips`, the `nav.filters` rules and the Inbox's exception in `tests/test_design_system.py`.
+24. [x] Backlog (#401): replace the selects of `form.bfilters` with a `listview.Spec` (the date window becomes a filter); delete the backlog's exception in `tests/test_design_system.py`.
+25. [x] Runs (#402): put the Runs page on a `listview.Spec` with filters for flow, project and state, drawn with `ui.list_table`.
+26. [x] Costs (#403): give the costs page's tables grouping and sort through a `listview.Spec`, drawn with `ui.list_table`.
+27. [x] Projects (#404): give the Projects page search and grouping through a `listview.Spec`.
 
 ## Acceptance Criteria
 
@@ -853,3 +853,16 @@ items 2 and 3) and before it changes any page; `main` has no `/sample/` route. B
   (`form.settings-form{margin:0 0 var(--space-m)}`); built so.
 - [ ] Until item 18, `assets.STYLE` serves what is left of `pages.STYLE` after the four component sheets (the rules the
   components now own were moved out of it). Recommended: item 18 drops `pages.STYLE` from that sum; no other change.
+- [ ] Existing desk tests that pinned the old markup (`class="notice"`, `class="act"`, `draft-mark`, `class="src"`,
+  the flow page's PINNED digests, the old timeline's `class="wait"`) could not "pass unchanged" once that markup became
+  components. Recommended: each assertion now checks the new markup with the same words, addresses and fields; the
+  digests are re-pinned with "#434"; built so.
+- [ ] The Inbox's list (#400) has no quick views and no grouping: Waiting and Answered are separate data and the queue
+  has no bands. Recommended: filters (project, decision) through `ui.toolbar` only; built so.
+- [ ] The Backlog's "Needs you" quick view has no filter behind it in `board.Filters`. Recommended: All, In a flow,
+  Blocked now, and "Needs you" with the filter in a follow-up; the design-system doc lists the three. The filters keep
+  their query names (the CLI and API read them) and the done window is the `days` filter, default 14.
+- [ ] Runs (#402) still reads the latest `RECENT_RUNS` (20), so its filters narrow those. Recommended: a follow-up to
+  page through the run log, which changes what the page reads.
+- [ ] The follow-up "Approve from the Inbox panel and retire `/decide`" is not filed by this unattended run (filing is
+  the owner's step). Recommended: file it at merge; the design-system doc's line no longer names #434.

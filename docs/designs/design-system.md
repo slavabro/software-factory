@@ -66,7 +66,7 @@ There is one panel (`ui.panel`, `--panel-width`), and no second page shows the s
 
 | Today | Becomes |
 |---|---|
-| `/decide` shows a decision as a page: only it has an approval's tick boxes | The Inbox's panel takes them and `/decide` goes (#434). Until then the panel links to it |
+| `/decide` shows a decision as a page: only it has an approval's tick boxes (`form.checks`) | The Inbox's panel takes them and `/decide` goes, with its own design (a behaviour change). Until then the panel links to it |
 | Backlog's panel has Expand (1080px) | Stays, as the reader's choice for a long task |
 | A decision with a report page opens a wider panel (960px), so the page can be read | Stays; these two are the only other widths |
 
@@ -86,8 +86,8 @@ Never a grid of cards for facts: facts of many things are a table, of one thing 
 | List | Quick views | Grouped by, default first | Sorted | Form |
 |---|---|---|---|---|
 | Inbox | Waiting, Answered | none, Project | oldest first | queue |
-| Backlog (one project) | All, Needs you, In a flow, Blocked | lanes: milestone, department, kind, priority, none | plan order | Board, List, Plan |
-| Backlog (every project) | All, Needs you, In a flow, Blocked | Project, none | plan order | table, a row a task |
+| Backlog (one project) | All, In a flow, Blocked | lanes: milestone, department, kind, priority, none | plan order | Board, List, Plan |
+| Backlog (every project) | All, In a flow, Blocked | Project, none | plan order | table, a row a task |
 | Runs | All, Running, Waiting for you, Didn't finish, Today | Day, Flow, Project, none | newest | table |
 | Flows | All, On a schedule, Attached to none | none, Department, What starts it, Who has it | name | Table (Department is a column), Cards |
 | All projects | — | none | waiting first | table |
@@ -101,8 +101,8 @@ fewer, and most hold more than one row. Never by what the page is already scoped
 leaves the columns. A list that fits one screen is not grouped: 17 flows in 7 departments are two rows a band, so Flows is
 one list.
 
-The table is the end state. The lists move onto it one by one (#434 and #400 to #404); until then a page keeps its
-present grouping.
+Every list draws from its `listview.Spec` through `toolbar` and `list_table` (or `list_cards`); the Backlog's board
+keeps its lanes.
 
 ## Tokens (`ui/tokens.py`)
 
@@ -147,6 +147,23 @@ Light and dark follow the system setting. No state is told by colour alone: ever
 | `picker` | Giving a thing to some of a list | Bulk actions on a list |
 | `panel`, `queue` | See "Opening something" and "Table, queue, board or cards" | |
 | `card` | The one box: the part a page is acted from, a confirm step | Grouping: `section` |
+
+Forms (`ui/form.py`) and the parts of a detail page (`ui/detail.py`), each with its own sheet beside `ui.CSS`:
+
+| Component | Use it for | Not for |
+|---|---|---|
+| `form.field`, `form_grid` | A labelled setting (label tied to its control) in a grid of as many columns as fit | A one-line control beside other content: `inline_form` |
+| `form.choice_grid` | Picking one of a few by name and what it does, with a box to find one | A long list: `toolbar` |
+| `form.checks` | Tick boxes, a tap-high row each | One switch: a button |
+| `form.inline_form`, `add_link`, `danger_zone` | A one-line action; "+ Add" where the thing shows; a removal set apart | The page's main action |
+| `form.pending_changes`, `sticky_actions` | Changes not yet published, with their actions; the submit row of a long form | |
+| `detail.callout` | What the page needs read first (why a run ended, a problem), or the result of an action (`live`, announced) | A state in a cell: `pill` |
+| `detail.info` | The ⓘ beside a title | Text everyone needs |
+| `detail.codeblock`, `tags`, `plain_list`, `artifact`, `kept_page` | A log or brief; a run of names; a list with no bullets; a kept file; a kept page framed | |
+| `detail.meter`, `timeline` | How much of a whole (a budget, by its state); when each job waited and ran | Parts of a whole: `shares` |
+
+No page carries a stylesheet: a page that needs a look the system lacks adds it to one of these, for every page
+(`tests/test_design_system.py`).
 
 `strip`, `tiles`, `rail`, `split`, `bars`, `shares`, `flowchart` keep their duties, in the new tokens.
 `/design` on the Desk shows each of these with sample data. A part inside a live region keeps what the reader opened

@@ -290,6 +290,13 @@ class BacklogEngineTest(unittest.IsolatedAsyncioTestCase, Isolated, Served):
             self.assertEqual(status, 200, page)
             self.assertRegex(page, r"This view shows 1 of \d+ tasks")
             self.assertIn(">Show all ", page)
+            # narrowed through the list toolbar: the filter in use is a tag, its quick view is the current one
+            self.assertIn('aria-label="Remove filter In a flow: Yes"', page)
+            self.assertRegex(page, r'<a href="[^"]*in_flow=1" aria-current="page">In a flow')
+            self.assertNotIn('class="bfilters', page)
+            status, _, page = self.get(f"/backlog?project={PROJECT}&group=none")  # Group is the board's lanes
+            self.assertEqual(status, 200, page)
+            self.assertIn('<span class="lname">All tasks</span>', page)
             self.assertNotIn("This view shows", self.get(f"/backlog?project={PROJECT}")[2])
             status, _, page = self.get(f"/confirm?action=act&project={PROJECT}&act=task.create&in.title=x")
             self.assertEqual(status, 200, page)
@@ -297,7 +304,7 @@ class BacklogEngineTest(unittest.IsolatedAsyncioTestCase, Isolated, Served):
             status, _, page = self.get(f"/backlog/new?project={PROJECT}")
             self.assertEqual(status, 200, page)
             # it spends nothing: one press creates it, no second page
-            self.assertIn('<form method="post" action="/act/act" class="settings new-task">', page)
+            self.assertIn('<form class="settings-form" method="post" action="/act/act">', page)
             self.assertIn(">Create task</button>", page)
             self.assertIn(">Draft the task</button>", page)
             status, _, page = self.get(f"/backlog/settings?project={PROJECT}")
@@ -609,7 +616,7 @@ class BacklogEngineTest(unittest.IsolatedAsyncioTestCase, Isolated, Served):
             for where in ("/", "/flow?" + urlencode({"project": PROJECT, "process": "dispatch"})):
                 with self.subTest(where):
                     page = (await get(where))[2]
-                    self.assertRegex(page, r'<form method="get" action="/confirm" class="act"><input type="hidden" name="action" '
+                    self.assertRegex(page, r'<form method="get" action="/confirm" class="inline"><input type="hidden" name="action" '
                                            rf'value="resume"><input type="hidden" name="schedule" value="{sid}">')
             [loner] = await ops.flow_schedule_ids(self.client, str(self.repo), "loner")
             [plain] = await ops.flow_schedule_ids(self.client, str(self.repo), "plain")

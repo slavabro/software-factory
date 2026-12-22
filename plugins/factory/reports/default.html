@@ -1,47 +1,45 @@
 <!-- default.html: the factory's starter report template. One self-contained page: it draws itself from window.REPORT
      (the data contract is sfactory/reports/model.py: the engine's facts about one piece of work). It cannot talk to the page
      around it. Copy it, change anything, name the copy `failed.html`, `design.html` ... and it is used for that state or stage.
-     Short on purpose: the state and where the work is; the rest one line until opened. -->
+     Short on purpose: the state and where the work is; the rest one line until opened.
+     Its colours, type and sizes are the factory's tokens, which the page puts in this frame before it (`var(--bg)`, `var(--size-note)` ...),
+     with the system's marks: a state is a `mark pill <tone>` (its shape, word and tone come with the report). A copy may set
+     its own `:root` instead; its rules come later and win. -->
 <title>Report</title>
 <style>
-:root { --bg:#fff; --fg:#15202b; --muted:#566879; --line:#d3dbe4; --soft:#e8edf3; --accent:#1f5fbf; --ok:#566879; --attn:#1f5fbf; --fail:#15202b; --sans: ui-monospace,SFMono-Regular,Menlo,Consolas,monospace; --mono: ui-monospace,SFMono-Regular,Menlo,monospace; }
-@media (prefers-color-scheme: dark) { :root { --bg:#0f161d; --fg:#e6edf3; --muted:#93a4b5; --line:#2a3846; --soft:#1d2a36; --accent:#7db1ff; --ok:#93a4b5; --attn:#7db1ff; --fail:#e6edf3; color-scheme: dark; } }
-* { box-sizing: border-box; }
-body { margin: 0; background: var(--bg); color: var(--fg); font: 13px/1.45 var(--sans); padding: 8px 16px 32px; max-width: 980px; margin-inline: auto; }
-h1 { font: 600 17px/1.3 var(--sans); margin: 8px 0 6px; max-width: 80ch; }
-:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
-.st { display: inline-flex; gap: 6px; align-items: center; font-size: 12px; font-weight: 600; border: 1.5px solid currentColor; border-radius: 4px; padding: 1px 8px; margin: 0 6px 6px 0; }
-.st.failed, .st.stopped, .st.over { border-width: 3px; font-weight: 700; } .st.waiting { border-width: 2px; }
-.st.done, .st.passed { color: var(--ok); } .st.waiting, .st.blocked, .st.paused { color: var(--attn); } .st.failed, .st.stopped, .st.over { color: var(--fail); }
-.st.planned, .st.unknown { color: var(--muted); border-style: dashed; }
-.label { font-size: 13px; color: var(--muted); margin: 14px 0 0; }
-.claim { font: 600 13px/1.4 var(--sans); margin: 0 0 6px; max-width: 86ch; }
-details.fold { border-top: 1px solid var(--line); }
-details.fold > summary { display: grid; grid-template-columns: 190px minmax(0, 1fr) 24px; gap: 4px 12px; align-items: center; cursor: pointer; padding: 10px 0; min-height: 48px; list-style: none; }
+body { padding: var(--space-s) var(--space-m) var(--space-xl); max-width: 980px; margin-inline: auto; }
+h1 { font-size: var(--size-title); font-weight: 600; line-height: 1.3; margin: var(--space-s) 0 var(--space-xs); max-width: 80ch; }
+:focus-visible { outline: 2px solid var(--ink); outline-offset: 2px; }
+.states .mark.pill { margin: 0 var(--space-xs) var(--space-xs) 0; }
+.label { font-size: var(--size-note); color: var(--muted); margin: var(--space-m) 0 0; }
+.claim { font-weight: 600; margin: 0 0 var(--space-xs); max-width: 86ch; }
+details.fold { border-top: 1px solid var(--border); }
+details.fold > summary { display: grid; grid-template-columns: 190px minmax(0, 1fr) 24px; gap: var(--space-xs) var(--space-m); align-items: center; cursor: pointer; padding: var(--space-s) 0; min-height: var(--tap); list-style: none; }
 details.fold > summary::-webkit-details-marker { display: none; }
-details.fold > summary::after { content: "+"; font: 500 18px var(--mono); color: var(--accent); text-align: center; }
+details.fold > summary::after { content: "+"; font: 500 var(--size-figure) var(--mono); color: var(--ink); text-align: center; }
 details.fold[open] > summary::after { content: "−"; }
-.hd { font: 600 13px var(--sans); letter-spacing: .07em; text-transform: uppercase; color: var(--muted); } .sm { min-width: 0; }
-.fold .inner { padding: 2px 0 14px; }
+.hd { font-size: var(--size-label); font-weight: 600; letter-spacing: .07em; text-transform: uppercase; color: var(--muted); } .sm { min-width: 0; }
+.fold .inner { padding: 2px 0 var(--space-m); }
 .rail { list-style: none; margin: 0; padding: 0; display: flex; position: relative; }
 .rail::before { content: ""; position: absolute; left: 6%; right: 6%; top: 17px; border-top: 2px solid var(--line); }
 .rail li { flex: 1 1 0; text-align: center; position: relative; min-width: 0; }
-.rail .sh { width: 34px; height: 34px; margin: 0 auto 4px; display: grid; place-items: center; font-weight: 700; background: var(--bg); border: 2px solid var(--muted); border-radius: 50%; position: relative; }
-.rail .done .sh { background: var(--ok); border-color: var(--ok); color: var(--bg); } .rail .here .sh { border: 3px solid var(--accent); color: var(--accent); }
-.rail .failed .sh { border: 3px solid var(--fail); color: var(--fail); border-radius: 6px; } .rail .todo .sh { border-style: dashed; color: var(--muted); }
-.rail .w { font-size: 13px; color: var(--muted); } .rail .failed .w { color: var(--fail); font-weight: 600; } .rail .here .w { color: var(--accent); font-weight: 600; }
-.tl { display: grid; gap: 8px; } .tr { display: grid; grid-template-columns: 150px minmax(0, 1fr) 220px; gap: 4px 10px; align-items: center; font-size: 14px; }
-.trk { position: relative; height: 18px; background: var(--soft); border-radius: 3px; } .b { position: absolute; top: 0; bottom: 0; background: var(--accent); border-radius: 3px; min-width: 3px; }
-.b.slow { background: repeating-linear-gradient(135deg, var(--fail) 0 5px, var(--bg) 5px 8px); border: 1.5px solid var(--fail); } .b.you { background: var(--muted); }
-.u { position: absolute; top: -3px; bottom: -3px; width: 2px; background: var(--fg); } .v { font: 13px var(--mono); color: var(--muted); } .tr.sl .v { color: var(--fail); font-weight: 600; }
-.pb { display: grid; grid-template-columns: 220px minmax(0, 1fr) 190px; gap: 10px; align-items: center; margin-bottom: 6px; font-size: 14px; }
-.pb .tr2 { display: flex; height: 16px; border-radius: 3px; overflow: hidden; background: var(--soft); } .pb .ok { background: var(--ok); }
-.pb .bad { background: repeating-linear-gradient(135deg, var(--fail) 0 5px, var(--bg) 5px 8px); border: 1.5px solid var(--fail); }
-dl { display: grid; grid-template-columns: 150px minmax(0, 1fr); gap: 2px 12px; font-size: 14px; margin: 0 0 12px; } dt { color: var(--muted); } dd { margin: 0; font-family: var(--mono); font-size: 13px; overflow-wrap: anywhere; }
+.rail .sh { width: 34px; height: 34px; margin: 0 auto var(--space-xs); display: grid; place-items: center; font-weight: 700; background: var(--bg); border: 2px solid var(--line); border-radius: 50%; position: relative; }
+.rail .done .sh { background: var(--done); border-color: var(--done); color: var(--bg); } .rail .here .sh { border: 3px solid var(--ink); color: var(--ink); }
+.rail .failed .sh { border: 3px solid var(--danger); color: var(--danger); border-radius: var(--radius); } .rail .todo .sh { border-style: dashed; color: var(--muted); }
+.rail .w { font-size: var(--size-note); color: var(--muted); } .rail .failed .w { color: var(--danger); font-weight: 600; } .rail .here .w { color: var(--ink); font-weight: 600; }
+.tl { display: grid; gap: var(--space-s); } .tr { display: grid; grid-template-columns: 150px minmax(0, 1fr) 220px; gap: var(--space-xs) var(--space-s); align-items: center; }
+.tr.sl > :first-child { font-weight: 600; }
+.trk { position: relative; height: 18px; background: var(--track); border-radius: var(--radius); } .b { position: absolute; top: 0; bottom: 0; background: var(--ink); border-radius: var(--radius); min-width: 3px; }
+.b.slow { background: repeating-linear-gradient(135deg, var(--danger) 0 5px, var(--bg) 5px 8px); border: 1.5px solid var(--danger); } .b.you { background: var(--muted); }
+.u { position: absolute; top: -3px; bottom: -3px; width: 2px; background: var(--fg); } .v { font: var(--size-note) var(--mono); color: var(--muted); } .tr.sl .v { color: var(--danger); font-weight: 600; }
+.pb { display: grid; grid-template-columns: 220px minmax(0, 1fr) 190px; gap: var(--space-s); align-items: center; margin-bottom: var(--space-xs); }
+.pb .tr2 { display: flex; height: 16px; border-radius: var(--radius); overflow: hidden; background: var(--track); } .pb .ok { background: var(--done); }
+.pb .bad { background: repeating-linear-gradient(135deg, var(--danger) 0 5px, var(--bg) 5px 8px); border: 1.5px solid var(--danger); }
+dl { display: grid; grid-template-columns: 150px minmax(0, 1fr); gap: 2px var(--space-m); margin: 0 0 var(--space-m); } dt { color: var(--muted); } dd { margin: 0; font: var(--size-note) var(--mono); overflow-wrap: anywhere; }
 @media (max-width: 760px) {
   details.fold > summary { grid-template-columns: minmax(0, 1fr) 24px; } .sm { grid-column: 1; grid-row: 2; } details.fold > summary::after { grid-row: 1; grid-column: 2; }
-  .rail { flex-direction: column; gap: 6px; } .rail::before { display: none; } .rail li { display: flex; gap: 10px; align-items: center; text-align: left; } .rail .sh { margin: 0; flex: none; }
-  .tr { grid-template-columns: minmax(0, 1fr); } .pb { grid-template-columns: 1fr; gap: 2px; } dl { grid-template-columns: 1fr; } h1 { font-size: 24px; }
+  .rail { flex-direction: column; gap: var(--space-xs); } .rail::before { display: none; } .rail li { display: flex; gap: var(--space-s); align-items: center; text-align: left; } .rail .sh { margin: 0; flex: none; }
+  .tr { grid-template-columns: minmax(0, 1fr); } .pb { grid-template-columns: 1fr; gap: 2px; } dl { grid-template-columns: 1fr; }
 }
 @media (prefers-reduced-motion: reduce) { * { scroll-behavior: auto !important; transition: none !important; } }
 </style>
@@ -50,7 +48,7 @@ dl { display: grid; grid-template-columns: 150px minmax(0, 1fr); gap: 2px 12px; 
 (function () {
   var R = window.REPORT, app = document.getElementById("app");
   function esc(s) { return String(s == null ? "" : s).replace(/[&<>"']/g, function (c) { return { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]; }); }
-  function mark(word, glyph, label, text) { return '<span class="st ' + esc(word) + '"><span aria-hidden="true">' + esc(glyph) + "</span>" + esc(text || label) + "</span>"; }
+  function mark(s) { return '<span class="mark pill ' + esc(s.tone) + '" data-state="' + esc(s.word) + '"><span aria-hidden="true">' + esc(s.glyph) + " </span><span>" + esc(s.text || s.label) + "</span></span>"; }
   function minutes(m) { var sec = Math.round(m * 60); if (sec < 60) return sec + (sec === 1 ? " second" : " seconds"); var x = Math.round(m * 10) / 10; return x + (x === 1 ? " minute" : " minutes"); }
 
   function stages() { var s = R.stages; return '<ol class="rail" aria-label="Stages">' + s.items.map(function (n, i) {
@@ -60,7 +58,7 @@ dl { display: grid; grid-template-columns: 150px minmax(0, 1fr); gap: 2px 12px; 
   function timeline() { var t = R.timeline; return '<p class="claim">' + esc(t.claim) + '</p><div class="tl">' + t.rows.map(function (r) {
     var slow = r.flag === "slow", you = r.flag === "you", w = Math.max(r.duration / t.total * 100, .6), cmp = r.usual == null ? " · no usual yet" : slow ? " ▲ slower than usual (" + minutes(r.usual) + ")" : "";
     var lab = minutes(r.duration) + cmp, u = r.usual == null ? "" : '<span class="u" style="left:' + ((r.start + r.usual) / t.total * 100) + '%"></span>';
-    return '<div class="tr' + (slow ? " sl" : "") + '"><span' + (slow ? ' style="font-weight:600"' : "") + ">" + esc(r.step) + (slow ? " ✕" : "") + '</span><span class="trk" role="img" aria-label="' + esc(r.step + ": " + lab) + '"><span class="b' + (slow ? " slow" : "") + (you ? " you" : "") + '" style="left:' + (r.start / t.total * 100) + "%;width:" + w + '%"></span>' + u + '</span><span class="v">' + esc(lab) + "</span></div>"; }).join("") + "</div>" + (t.usual_note ? '<p class="label">' + esc(t.usual_note) + "</p>" : ""); }
+    return '<div class="tr' + (slow ? " sl" : "") + '"><span>' + esc(r.step) + (slow ? " ✕" : "") + '</span><span class="trk" role="img" aria-label="' + esc(r.step + ": " + lab) + '"><span class="b' + (slow ? " slow" : "") + (you ? " you" : "") + '" style="left:' + (r.start / t.total * 100) + "%;width:" + w + '%"></span>' + u + '</span><span class="v">' + esc(lab) + "</span></div>"; }).join("") + "</div>" + (t.usual_note ? '<p class="label">' + esc(t.usual_note) + "</p>" : ""); }
   function proof() { return R.proof.bars.map(function (b) { var ok = b.total ? b.ok / b.total * 100 : 0, bad = b.total ? b.bad / b.total * 100 : 0;
       return '<div class="pb"><span>' + esc(b.label) + '</span><span class="tr2" role="img" aria-label="' + esc(b.label + ": " + (b.note || "")) + '"><span class="ok" style="width:' + ok + '%"></span><span class="bad" style="width:' + bad + '%"></span></span><span class="v">' + esc(b.note || "") + "</span></div>"; }).join(""); }
   function summary(name) {
@@ -73,7 +71,7 @@ dl { display: grid; grid-template-columns: 150px minmax(0, 1fr); gap: 2px 12px; 
   function fold(name, head, inner, open) { return '<details class="fold"' + (open ? " open" : "") + '><summary><span class="hd">' + esc(head) + '</span><span class="sm">' + esc(summary(name)) + "</span></summary><div class=\"inner\">" + inner + "</div></details>"; }
   var failedHere = (R.states || []).some(function (s) { return s.word === "failed"; });
 
-  var h = "<h1>" + esc(R.subject.title) + "</h1>" + (R.states || []).map(function (s) { return mark(s.word, s.glyph, s.label, s.text); }).join("");
+  var h = "<h1>" + esc(R.subject.title) + "</h1>" + ((R.states || []).length ? '<div class="states">' + R.states.map(mark).join("") + "</div>" : "");
   if (R.stages) h += fold("stages", "Where it is", stages(), R.stages.failed);
   if (R.timeline) h += fold("timeline", "Where the time went", timeline(), failedHere);
   if (R.proof && R.proof.bars.length) h += fold("proof", "Proof", proof(), false);

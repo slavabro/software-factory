@@ -34,12 +34,15 @@ class Choice:
     does: str
 
 
-def choice_grid(group: str, legend: str, choices: Sequence[Choice], picked: str = "", find: str = "") -> str:
+def choice_grid(group: str, legend: str, choices: Sequence[Choice], picked: str = "", find: str = "",
+                required: bool = False) -> str:
     """Pick one of a few by name and one line of what it does (the add-step page). Radio inputs, so no script to pick.
     `find` (a label, e.g. "Find a step") adds the search box desk.js already serves (`data-filter`): it hides the
-    choices that do not match with the `hidden` attribute, which FORM_CSS keeps honoured on a grid cell."""
+    choices that do not match with the `hidden` attribute, which FORM_CSS keeps honoured on a grid cell. `required`:
+    the form is not sent until one is picked (several grids of one `group` are one choice)."""
+    need = " required" if required else ""
     cells = "".join(
-        f'<label class="choice"><input type="radio" name="{ui.e(group)}" value="{ui.e(c.value)}"'
+        f'<label class="choice"><input type="radio" name="{ui.e(group)}" value="{ui.e(c.value)}"{need}'
         f'{" checked" if c.value == picked else ""}><span class="choice-name">{ui.e(c.name)}</span>'
         f'<span class="choice-does">{ui.e(c.does)}</span></label>' for c in choices)
     box = (f'<input type="search" class="filter" aria-label="{ui.e(find)}" placeholder="{ui.e(find)}" data-filter="label.choice">'
@@ -48,10 +51,12 @@ def choice_grid(group: str, legend: str, choices: Sequence[Choice], picked: str 
             f'<div class="choice-grid">{cells}</div></fieldset>')
 
 
-def checks(group: str, legend: str, items: Sequence[tuple[str, str, bool]]) -> str:
-    """Tick boxes (value, word, ticked): one TAP-high row each, the box 20 px, the whole row the target."""
-    rows = "".join(f'<label class="check"><input type="checkbox" name="{ui.e(group)}" value="{ui.e(v)}"'
-                   f'{" checked" if on else ""}>{ui.e(w)}</label>' for v, w, on in items)
+def checks(group: str, legend: str, items: Sequence[tuple[str, str, bool]], named: bool = False) -> str:
+    """Tick boxes (value, word, ticked): one TAP-high row each, the box 20 px, the whole row the target. `named`: each
+    item's first part is its own field's name instead of a value of `group` (a form that needs every box ticked)."""
+    rows = "".join(f'<label class="check"><input type="checkbox" name="{ui.e(v if named else group)}"'
+                   + ("" if named else f' value="{ui.e(v)}"')
+                   + f'{" checked" if on else ""}>{ui.e(w)}</label>' for v, w, on in items)
     return f'<fieldset class="checks"><legend>{ui.e(legend)}</legend>{rows}</fieldset>'
 
 

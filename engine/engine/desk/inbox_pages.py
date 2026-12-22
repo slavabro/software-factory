@@ -12,13 +12,13 @@ from typing import Any
 from urllib.parse import quote, urlencode
 from datetime import datetime, timezone
 
-from engine.factory import keptpage, ui
+from engine.factory import keptpage, ui, ui_detail, ui_form, ui_list
 from engine.settings import EngineSettings
 
-from .pages import (INBOX, OUTCOME_LABELS, answered_html, confirm_button, decide_url, details, doc_url, e, has_report, hidden, info, kept_url, layout, lede, link, note_field, project_label,
+from .pages import (INBOX, OUTCOME_LABELS, alert, answered_html, confirm_button, decide_url, details, doc_url, e, has_report, hidden, info, kept_url, layout, lede, link, note_field, project_label,
                     report_url, run_url_of, since_words, subject_html, trust_words)
 
-FILTERS = (("project", "Project"), ("step_name", "Decision"))
+FILTERS = (("project", "Project"), ("step_name", "Decision"))  # the address's keys: an answer keeps them (server.py)
 SEARCH_FROM = 8  # a list this long gets a box to search it
 ANSWERS = ("approved", "changes", "rejected")
 
@@ -90,24 +90,21 @@ def inbox_html(items: list[dict[str, Any]], linked: bool = True, titles: dict[tu
     rows = [_row(i, titles or {}, inbox_url(chosen or {}, key_of(i)), key_of(i) == current, form, keep)
             for i in items]
     title = link(INBOX, "Waiting for you") if linked else "Waiting for you"  # elsewhere than the Inbox: its link
-    return (f'<section class="inbox"><h2>{title} <span class="count">{total or len(items)}</span></h2>'
+    return (f'<section><h2>{title} <span class="count">{total or len(items)}</span></h2>'
             f'{ui.queue(rows, "" if linked else "Search what waits")}</section>')
 
 
-def filters_html(items: list[dict[str, Any]], chosen: dict[str, str]) -> str:
-    """Narrow a long queue by project or by kind of decision, where there is more than one to choose from."""
-    out = []
-    for field, label in FILTERS:
-        counts: dict[str, int] = {}
-        for i in items:
-            counts[i[field]] = counts.get(i[field], 0) + 1
-        if len(counts) < 2:
-            continue
-        links = [("", "All", len(items))] + [(v, project_label(v) if field == "project" else v, n)
-                                             for v, n in sorted(counts.items())]
-        out.append(ui.chips(label, [(name, inbox_url(chosen | {field: v}), n, chosen.get(field, "") == v)
-                                    for v, name, n in links]))
-    return "".join(out)
+def inbox_list(items: list[dict[str, Any]], chosen: dict[str, str]) -> ui_list.Spec[dict[str, Any]]:
+    """The Inbox's registry: narrowed by project or by kind of decision where there is more than one to choose from
+    (or one is in the address); one list, oldest first, as `ops.inbox` gives it."""
+    def values(key: str) -> list[ui_list.Choice]:
+        seen = sorted({i[key] for i in items} | ({chosen[key]} if chosen.get(key) else set()))
+        return [ui_list.Choice(v, project_label(v) if key == "project" else v) for v in seen]
+
+    facets = [ui_list.Facet(key, label, values(key), lambda i, key=key: (i[key],)) for key, label in FILTERS
+              if len({i[key] for i in items}) > 1 or chosen.get(key)]
+    return ui_list.Spec(INBOX, name=lambda i: i["step_name"], facets=facets, groupings=(ui_list.ONE_LIST,),
+                        sorts=(ui_list.Sort("oldest", "Oldest first"),))
 
 
 def case_html(case: dict[str, Any], shows: str) -> str:
@@ -154,9 +151,8 @@ def _file_html(run: str, f: dict[str, Any]) -> str:
     if f["missing"]:
         body = '<p class="note">Not kept in this run.</p>'
     elif _drawn([f]):  # drawn in place; the frame and the file's own policy let it run nothing
-        return (f'<section class="part view"><p class="full-page"><a href="{e(url)}" target="_blank" rel="noopener">'
-                f'Open the page full size</a></p><iframe class="kept-page" sandbox="{e(keptpage.SANDBOX)}" '
-                f'src="{e(url)}" title="Report page: what you are deciding"></iframe></section>')
+        return (f'<section class="part view">{ui_detail.kept_page(url, "Report page: what you are deciding", keptpage.SANDBOX, "Open the page full size")}'
+                '</section>')
     elif f["text"] is not None:
         body = _brief_text(f["text"])
     else:
@@ -256,24 +252,23 @@ def panel(item: dict[str, Any], detail: dict[str, Any], items: list[dict[str, An
                         close=inbox_url(chosen), opened=True, cls="has-page" if drawn else ""))
 
 
-def narrowed(items: list[dict[str, Any]], chosen: dict[str, str]) -> list[dict[str, Any]]:
-    return [i for i in items if all(not chosen.get(f) or i[f] == chosen[f] for f, _ in FILTERS)]
-
-
 def inbox_page(settings: EngineSettings, items: list[dict[str, Any]], answered: list[dict[str, Any]], form: str = "",
                notice_html: str = "", chosen: dict[str, str] | None = None, open_: str = "",
                detail: dict[str, Any] | None = None, titles: dict[tuple[str, str], str] | None = None) -> str:
     """The finding, the queue (narrowed as asked), the open decision's panel, then what was answered lately."""
     chosen, titles = chosen or {}, titles or {}
-    shown = narrowed(items, chosen)
+    state = ui_list.State.read(inbox_list(items, chosen), chosen)
+    shown = state.shown(items)
     if items and not shown:  # what the filter showed is answered: the whole queue again
         chosen, shown = {}, items
+        state = ui_list.State.read(inbox_list(items, chosen), chosen)
     oldest = since_words(items[0].get("since")) if items else ""
     finding = ("Nothing waits for you." if not items else f"1 decision waits for you, asked {e(oldest)}."
                if len(items) == 1 else f"{len(items)} decisions wait for you; the oldest was asked {e(oldest)}.")
     explain = info("A flow run that reaches a “You decide” step saves its place and waits here. Answer from its row, or "
                    "open it to read first; answered from its panel, the next one opens. Keys: j and k move, Esc closes.")
-    body = (notice_html + lede(f"{finding} {explain}") + filters_html(items, chosen)
+    tools = str(ui.toolbar(state, items, "decision")) if state.spec.facets else ""
+    body = (notice_html + lede(f"{finding} {explain}") + tools
             + inbox_html(shown, linked=False, titles=titles, chosen=chosen, current=open_, form=form))
     body += details("Answered lately", answered_html(answered, settings), str(len(answered)))
     found = next((i for i in shown if key_of(i) == open_), None)
@@ -301,11 +296,10 @@ def decide_page(settings: EngineSettings, b: dict[str, Any], form: str, waiting:
         if v.get("pending"):
             body = f'<p class="note">Not written yet: {e(v["pending"])}</p>'
         elif v.get("items"):
-            body = '<ul class="plain">' + "".join(
-                f'<li>{link(doc_url(b["run"], i), i.get("title") or i["name"])}'
+            body = ui_detail.plain_list(
+                link(doc_url(b["run"], i), i.get("title") or i["name"])
                 + (f' <span class="note">{e(i["path"])}</span>' if i.get("path") and "seq" not in i else
-                   f' <span class="note">from {e(i["from"])}</span>')
-                + "</li>" for i in v["items"]) + "</ul>"
+                   f' <span class="note">from {e(i["from"])}</span>') for i in v["items"])
         else:
             body = _brief_text(v["text"])
         parts.append(f'<section class="part view"><h3>{e(v["name"])}</h3>{body}</section>')
@@ -317,25 +311,23 @@ def decide_page(settings: EngineSettings, b: dict[str, Any], form: str, waiting:
     if drawn:  # the page is what is read; a form, what could not be written and the answers stay in the open
         folded = "".join(parts) + nothing
         parts = [details("Everything else", folded, FOLDED)] if folded else []
-    boxes = ""
+    boxes: list[tuple[str, str, bool]] = []
     if b["form"]:
         answers = "".join(f'<h3>{e(s["title"])}</h3>' + (_brief_text(s["answer"]) or '<p class="note">Not answered.</p>')
                           for s in b["form"]["sections"])
         parts.append(f'<section class="part view"><h2>Form: {e(b["form"]["template"])}</h2>{answers}</section>')
-        boxes = "".join(f'<label class="check"><input type="checkbox" name="box-{i}"> {e(x)}</label>'
-                        for i, x in enumerate(b["form"]["boxes"]))
+        boxes = [(f"box-{i}", x, False) for i, x in enumerate(b["form"]["boxes"])]
     if not waiting:
-        act = '<p class="note">This decision is no longer waiting.</p>'
+        act = alert("skipped", "Not waiting", "This decision is no longer waiting.")
     elif b["executor"] != "engine":
-        act = (f'<p class="note">This run is in a developer’s session: answer it there with '
-               f'<code>{e(b["answer"])}</code>.</p>')
+        act = alert("active", "In a session", f'This run is in a developer’s session: answer it there with '
+                    f'<code>{e(b["answer"])}</code>.')
     elif form:
         buttons = "".join(f'<button type="submit" name="outcome" value="{o}"{"" if o == "approved" else " class=secondary"}>'
                           f'{e(OUTCOME_LABELS.get(o, o))}</button>'
                           for o in ("approved", "changes", "rejected") if o in b["outcomes"])
-        tick = (f'<fieldset class="boxes"><legend>Before you approve, tick each</legend>{boxes}</fieldset>'
-                if boxes else "")
-        act = (f'<form method="post" action="/act/answer" class="decide">'
+        tick = ui_form.checks("", "Before you approve, tick each", boxes, named=True) if boxes else ""
+        act = (f'<form method="post" action="/act/answer">'
                f'{hidden({"run": b["run"], "step": b["step"], "form": form})}{tick}'
                + (note_field(b["run"]) if "changes" in b["outcomes"] else "")
                + f'<div class="actions{" q-acts" if drawn else ""}">{buttons}</div></form>')
@@ -343,7 +335,7 @@ def decide_page(settings: EngineSettings, b: dict[str, Any], form: str, waiting:
         act = ""
     head_line = (e(b["shows"][:1].upper() + b["shows"][1:] + ".") if b["shows"] else e(b["step_name"]))
     if b["written"]:
-        parts.insert(0, f'<p class="note">Some parts could not be written: {e(b["written"])}</p>')
+        parts.insert(0, alert("interrupted", "Not all written", f'Some parts could not be written: {e(b["written"])}'))
     if nothing and not drawn:
         parts.append(nothing)
     if drawn:

@@ -522,7 +522,7 @@ class Desk:
             notice = pages.repo_notice(done, args, settings, live) if done in ("add-repo", "remove-repo") else ""
             notice = pages.setup_notice(args) if done == "sdlc-init" else notice
             return Response(200, pages.projects(settings, live, *self.repo_reads(live), form, notice,
-                                                only=args.get("project", "")))
+                                                only=args.get("project", ""), args=args))
         if path in ("/flows", "/flows/one"):
             catalogue = ops.flows_view(settings)
             github = self.github.repos([Path(r) for r in catalogue.roots.values()])
@@ -672,14 +672,14 @@ class Desk:
                 spend = self.costs(settings)
             except Exception as e:  # noqa: BLE001 — the reason, never a traceback
                 return Response(500, pages.error_page(settings, "Costs", _short(e)))
-            return Response(200, pages.costs_page(settings, spend, self.readings.of("costs").peek("costs")))
+            return Response(200, pages.costs_page(settings, spend, self.readings.of("costs").peek("costs"), args))
         if path in ("/ci", "/ci/project", "/ci/pipeline"):
             return self.ci_page(path, args, settings, form)
         if path.startswith("/backlog"):
             return self.backlog_page(path, args, settings, form)
         if path == "/runs":
             project = args.get("project", "")
-            return Response(200, pages.runs_page(settings, runlog.recent(pages.RECENT_RUNS, project), project))
+            return Response(200, pages.runs_page(settings, runlog.recent(pages.RECENT_RUNS, project), project, args))
         if path == "/engine":
             live = self.live(settings)
             try:
@@ -742,14 +742,17 @@ class Desk:
                 words = actions.plan(settings, project_id, "task.capture")
                 return Response(200, backlog_pages.new_task_page(settings, made, form, words))
             if path == "/backlog":
-                shown = backlog.board(settings, project_id, factory_board.Filters.parse(args))
+                filters = factory_board.Filters.parse(backlog_pages.board_query(args))
+                shown = backlog.board(settings, project_id, filters)
+                whole = backlog.board(settings, project_id, backlog_pages.whole_filters(filters)).board  # the counts
                 snap = self.live(settings).snap
                 schedule = next((s for s in (snap.schedules if snap else [])
                                  if s.project_id == project_id and s.name.startswith("flow-dispatch-")), None)
                 over = backlog.dispatch_passed_over(project_id)
                 strip_html = backlog_pages.dispatch_strip(backlog.dispatch_queue(settings, project_id), over, schedule,
                                                           snap is not None, settings.unattended, form)
-                return Response(200, backlog_pages.backlog_page(settings, shown, project_id, args, form, strip_html))
+                return Response(200, backlog_pages.backlog_page(settings, shown, project_id, args, form, strip_html,
+                                                                whole))
         except ops.OpError as e:
             return Response(409, pages.error_page(settings, "Backlog", str(e), backlog_pages.settings_url(project_id)))
         return Response(404, pages.message_page(settings, "Not found", "The desk has no such page."))

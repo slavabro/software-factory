@@ -22,6 +22,7 @@ import re
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Generic, TypeVar
+from urllib.parse import parse_qsl
 
 from .. import status
 from . import flowgraph, fmt, listview, tokens
@@ -179,7 +180,7 @@ def prose(text: str) -> str:
     for line in text.strip().splitlines():
         if fence is not None:
             if line.lstrip().startswith("```"):
-                out.append(f'<pre class="text">{e(chr(10).join(fence))}</pre>')
+                out.append(f'<pre class="code">{e(chr(10).join(fence))}</pre>')
                 fence = None
             else:
                 fence.append(line)
@@ -210,7 +211,7 @@ def prose(text: str) -> str:
             para.append(line.strip())
     flush()
     if fence is not None:
-        out.append(f'<pre class="text">{e(chr(10).join(fence))}</pre>')
+        out.append(f'<pre class="code">{e(chr(10).join(fence))}</pre>')
     return f'<div class="prose">{"".join(out)}</div>' if out else ""
 
 
@@ -256,14 +257,6 @@ def queue(rows: Sequence[QueueRow], search: str = "", search_from: int = 8) -> s
     box = (f'<input type="search" class="filter" data-filter=".queue li" placeholder="{e(search)}" '
            f'aria-label="{e(search)}" hidden>' if search and len(rows) >= search_from else "")
     return f'{box}<ul class="queue">{items}</ul>'
-
-
-def chips(label: str, links: Sequence[tuple[str, str, int, bool]]) -> str:
-    """Narrow a list: links, each (name, where, how many, is the one in use)."""
-    here = ' aria-current="true"'
-    return (f'<nav class="filters" aria-label="{e(label)}"><span class="note">{e(label)}</span>' + "".join(
-        f'<a href="{e(href)}"{here if on else ""}>{e(name)} <span class="note">{n}</span></a>'
-        for name, href, n, on in links) + "</nav>")
 
 
 def pager(before: str, after: str, at: int, total: int) -> str:
@@ -814,7 +807,8 @@ const narrow = (box) => {
   const left = found.filter((el) => !el.hidden).length;
   const said = box.closest(".toolbar").querySelector("[data-found]");
   const paged = box.form && box.form.dataset.pages ? " on this page. Enter searches all" : "";
-  said.textContent = words.length ? `${left} match${left === 1 ? "es" : ""} the search${paged}` : "";
+  // a list drawn without rows (a board) is searched on Enter only: typing says nothing
+  said.textContent = words.length && found.length ? `${left} match${left === 1 ? "es" : ""} the search${paged}` : "";
 };
 const searches = () => document.querySelectorAll("input.filter[data-filter]");
 searches().forEach((box) => { box.hidden = false; if (box.value) narrow(box); });
@@ -830,13 +824,18 @@ document.addEventListener("factory:updated", () => searches().forEach((box) => {
 
 # ---- the stylesheet ----------------------------------------------------------------------------------------------
 
-CSS: str = tokens.css_vars() + """
+# The document's ground: what any page the factory draws starts from, the Desk's and a report's frame alike
+# (sfactory/reports/page.py injects it beside the tokens).
+BASE_CSS = """
 *{box-sizing:border-box}
-html{scrollbar-gutter:stable}
-.wrap{padding:var(--space-m) var(--space-l)}
 body{margin:0;background:var(--bg);color:var(--fg);font:var(--size-body)/1.5 var(--sans)}
 a{color:var(--ink)}
 code{font:var(--size-note) var(--mono);overflow-wrap:anywhere}
+"""
+
+CSS: str = tokens.css_vars() + BASE_CSS + """
+html{scrollbar-gutter:stable}
+.wrap{padding:var(--space-m) var(--space-l)}
 h1{font-size:var(--size-title);font-weight:600;margin:12px 0 8px;text-wrap:balance}
 h2{font-size:var(--size-body);margin:0 0 8px;display:flex;flex-wrap:wrap;align-items:center;gap:8px}
 h3{font-size:var(--size-body);margin:14px 0 4px}
@@ -882,6 +881,9 @@ details.sub[open]>summary .sub-title::before{content:"▾"}
 details.sub>summary .sub-fact{font-size:var(--size-note);color:var(--muted);text-align:right;overflow-wrap:anywhere}
 details.sub>.sub-body{padding:0 0 14px 1.1em;font-size:var(--size-body)}
 .actions{position:relative;display:flex;flex-wrap:wrap;align-items:flex-end;gap:10px 14px;margin-top:12px}
+span.progress{display:inline-flex;flex-wrap:wrap;align-items:center;gap:2px var(--space-xs)}
+span.progress .arrow{color:var(--muted);font-size:var(--size-label)}
+span.progress .step.gate .mark{color:var(--ink)}
 .empty{color:var(--muted);font-size:var(--size-body)}
 .stat .label a{color:inherit}
 .tiles{display:grid;grid-template-columns:repeat(auto-fill,minmax(300px,1fr));gap:0 var(--space-l);
@@ -965,10 +967,6 @@ a.queue-row{flex:1 1 0;min-width:0;display:block;padding:var(--space-s) 0;color:
 .q-acts form{margin:0}
 .q-acts:has(details[open]){flex:1 1 100%;justify-content:flex-start;padding-bottom:var(--space-s)}
 .q-acts button,.q-acts details.answer>summary{min-height:36px;padding:0 12px}
-nav.filters{display:flex;flex-wrap:wrap;align-items:center;gap:var(--space-s);margin:0 0 var(--space-s)}
-nav.filters a{display:inline-flex;align-items:center;gap:var(--space-xs);min-height:36px;padding:0 10px;
-border:1px solid var(--border);border-radius:var(--radius);text-decoration:none}
-nav.filters a[aria-current]{border-color:var(--ink);font-weight:600}
 nav.move{display:flex;justify-content:space-between;align-items:center;gap:var(--space-s);margin-top:var(--space-s)}
 nav.move a{display:inline-flex;align-items:center;min-height:var(--tap)}
 .case .finding{font-size:var(--size-finding);line-height:1.45;margin:var(--space-s) 0 var(--space-m)}
@@ -1248,11 +1246,12 @@ def _option(name: str, href: str, on: bool, count: int | None = None) -> str:
 
 def _facet(state: listview.State[T], facet: listview.Facet[T], items: Sequence[T], only: bool) -> str:
     counts = state.counts(facet, items)
-    chosen = state.chosen.get(facet.key, "")
+    chosen = state.chosen.get(facet.key, "") or facet.default  # a filter with a default has no "All": it is never off
     found = [v for v in facet.values if counts.get(v.key) or v.key == chosen]
     if not found:
         return ""
-    rows = _option("All", state.url(**{facet.key: ""}), not chosen, len(state.shown(items, skip=facet.key)))
+    rows = "" if facet.default else _option("All", state.url(**{facet.key: ""}), not chosen,
+                                            len(state.shown(items, skip=facet.key)))
     rows += "".join(_option(v.label, state.url(**{facet.key: v.key}), v.key == chosen, counts.get(v.key, 0))
                     for v in found)
     long = len(found) > FACET_FOLD
@@ -1289,10 +1288,11 @@ def toolbar(state: listview.State[T], items: Sequence[T], noun: str, search: str
         default = spec.defaults()
         kept = {"view": state.view, "group": state.group, "sort": state.sort, "per": str(state.per),
                 "hide": ",".join(sorted(state.hidden)), **state.chosen}
-        carry = "".join(f'<input type="hidden" name="{e(k)}" value="{e(v)}">' for k, v in kept.items()
-                        if v and v != default.get(k))
+        path, _, scope = spec.path.partition("?")  # a GET form drops its action's query: the scope rides as fields
+        carry = "".join(f'<input type="hidden" name="{e(k)}" value="{e(v)}">' for k, v in
+                        [*parse_qsl(scope), *((k, v) for k, v in kept.items() if v and v != default.get(k))])
         more = ' data-pages="yes"' if len(state.shown(items)) > state.per or state.q else ""
-        parts += (f'<form class="search" method="get" action="{e(spec.path)}"{more}>{carry}'
+        parts += (f'<form class="search" method="get" action="{e(path)}"{more}>{carry}'
                   f'<input type="search" class="filter" name="q" value="{e(state.q)}" data-filter="[data-row]" '
                   f'data-list-search placeholder="{e(search)}" aria-label="{e(search)}"></form>')
     filled = [f for f in spec.facets if any(state.counts(f, items))]
@@ -1474,6 +1474,17 @@ def list_cards(state: listview.State[T], bands: Sequence[tuple[listview.Band | N
         out += (f'<div id="{anchor}" class="band-cards" data-group><div class="band">'
                 f"{_band(anchor, band.title, [fmt.plural(len(found), noun)])}</div>{cards(found)}</div>")
     return f"<div data-list>{out}</div>" + _nomatch(noun)
+
+
+def list_blocks(blocks: Sequence[tuple[str, Sequence[str]]]) -> str:
+    """A group's items for `list_cards` when each is a whole part of the page (a project's section): (its HTML, the
+    words it is found by that it does not show), each one row the toolbar's search narrows."""
+    out = ""
+    for body, words in blocks:
+        more = "\n".join(words)
+        search = f' data-search="{e(more)}"' if more else ""
+        out += f"<div data-row{search}>{body}</div>"
+    return out
 
 
 TOOLBAR_CSS = """

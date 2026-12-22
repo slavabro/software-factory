@@ -27,11 +27,14 @@ class Choice:
 
 @dataclass(frozen=True)
 class Facet(Generic[T]):
-    """One filter dimension: its query key, its name, every value it can take (in menu order) and an item's values."""
+    """One filter dimension: its query key, its name, every value it can take (in menu order) and an item's values.
+    `default`: the value in use when the address names none (a window of days), so it is never off and never a tag;
+    without one, no value means every item."""
     key: str
     label: str
     values: Sequence[Choice]
     of: Callable[[T], Collection[str]]
+    default: str = ""
 
     def word(self, value: str) -> str:
         return next((v.label for v in self.values if v.key == value), value)
@@ -137,7 +140,8 @@ class State(Generic[T]):
         number = args.get("page", "")
         page = int(number) if number.isascii() and number.isdigit() and len(number) < 7 and int(number) else 1
         return cls(spec, use["view"], use["group"], use["sort"],
-                   {f.key: args[f.key] for f in spec.facets if args.get(f.key)}, args.get("q", "").strip(), per, page,
+                   {f.key: args[f.key] for f in spec.facets if args.get(f.key) and args[f.key] != f.default},
+                   args.get("q", "").strip(), per, page,
                    frozenset(k for k in args.get("hide", "").split(",") if k))
 
     def url(self, **change: str) -> str:
@@ -151,9 +155,10 @@ class State(Generic[T]):
         if set(change) - {"page", "hide"}:
             now["page"] = "1"
         now.update(change)
-        default = self.spec.defaults()
+        default = {**self.spec.defaults(), **{f.key: f.default for f in self.spec.facets}}
         kept = [(k, now[k]) for k in keys if now.get(k) and now[k] != default.get(k)]
-        return self.spec.path + (f"?{urlencode(kept)}" if kept else "")
+        joint = "&" if "?" in self.spec.path else "?"  # a list scoped by its path (one project's) keeps that scope
+        return self.spec.path + (f"{joint}{urlencode(kept)}" if kept else "")
 
     def cleared_url(self) -> str:
         return self.url(q="", **{f.key: "" for f in self.spec.facets})
@@ -165,7 +170,8 @@ class State(Generic[T]):
 
     def shown(self, items: Sequence[T], skip: str = "") -> list[T]:
         """The items the search and every chosen filter keep (`skip`: leave that dimension's out)."""
-        wanted = [(f, self.chosen[f.key]) for f in self.spec.facets if f.key != skip and self.chosen.get(f.key)]
+        wanted = [(f, self.chosen.get(f.key) or f.default) for f in self.spec.facets
+                  if f.key != skip and (self.chosen.get(f.key) or f.default)]
         return [x for x in items if all(value in f.of(x) for f, value in wanted) and self.found(x)]
 
     def count_of(self, quick: Quick, items: Sequence[T]) -> int:
