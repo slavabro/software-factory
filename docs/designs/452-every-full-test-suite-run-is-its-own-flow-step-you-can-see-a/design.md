@@ -1059,7 +1059,7 @@ stand-ins of `tests/test_sfactory.py`.
 - [x] A condition that names a step the flow does not have is refused, never read as "nothing changed" (test 5).
 - [x] An upgrade flow that never opens a PR does not start (test 10).
 - [x] No new `.factory.toml` setting exists, and CI configuration is unchanged.
-- [ ] The feature delivery flow page shows the Full test suite steps and the condition step with its `changed` route (test 11).
+- [x] The feature delivery flow page shows the Full test suite steps and the condition step with its `changed` route (test 11).
 
 ## Open Questions
 
