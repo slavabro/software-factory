@@ -14,7 +14,7 @@ project makes them its own; a project's own part is configuration and guidance, 
 
 | The factory owns (same everywhere) | The project says | Where |
 |---|---|---|
-| the flow: start, design, review, **you approve the design**, build, docs, verify, complete, review gate, PR (opened held), name the task, **you approve the merge**, release, merge gate, merge, watch | which of its departments' tasks run it; a change to one step | `[[kinds]] department` in tasks.toml; a patch flow (below) |
+| the flow: start, design, review, **you approve the design**, build, docs, the full test suite, complete, review gate (and the tests again when it changed files), PR (opened held), name the task, **you approve the merge**, release, merge gate, merge, watch | which of its departments' tasks run it; a change to one step | `[[kinds]] department` in tasks.toml; a patch flow (below) |
 | the stage skills: how to design, review, build, sync docs, finish, review | rules only this project has | guidance files (below) |
 | the reviewers and when each runs | its own reviewers; a different scope for a general one | `[[lens]]` |
 | hold and release of a pull request, by the label the merge gate reads | the label | `[merge] hold_label` |
@@ -135,7 +135,7 @@ skill names its `skill` only; its description is the SKILL.md's, derived, never 
 |---|---|---|
 | `design-task` | research, questions, the design, REVIEW.md, a mockup for UI | `factory task design-path KEY`, CLAUDE.md files, guidance |
 | `review-design` | one lens per applicable reviewer, findings applied, a coherence pass | `factory lenses --design` |
-| `implement-feature` | builds from the checklist, tests as it goes | the design, `[verify]`, `factory config` for the default branch |
+| `implement-feature` | builds from the checklist, tests as it goes | the design, `factory config` for the default branch |
 | `sync-docs` | CLAUDE.md files, skills and docs the change made false | the diff |
 | `complete-feature` | checks the acceptance criteria, commits | the design |
 | `review-code` | the **Review gate** block (the factory's format, which a project's `[merge] review_block` names) | `factory lenses --changed` |
@@ -149,11 +149,12 @@ capabilities above; the lens fan-out becomes separate engine steps when the engi
   a folder per task, its REVIEW.md and mockup beside it); `--exists` for a step that must leave one. `[delivery] designs` of the
   first draft is gone: one owner.
 - **What proves a change**: `factory verify` runs `[verify]` and the `[[verify.tier]]` the change touches (every tier when git cannot
-  tell): the flow's verify step and the agent that builds call the one function.
+  tell). Only the flow's test steps run it (calls of the `test-suite` flow); the agent that builds runs the tests it names
+  ([factory-sdlc.md](../factory-sdlc.md#the-full-test-suite-is-a-flow)).
 - **Why a step runs again**: the engine adds to a re-run step what sent it back (a failed step's note, or that the person asked
   for changes and where to read what) and reminds that a ticked checklist is not a proof; the stage skills have a re-entry section.
 - **That a step really finished**: `build` and `complete` declare `makes` (`build.md`, `complete.md`), written only when the
-  checklist is done and the gate passed, or every criterion is verified; without it the step fails and the run waits for a person.
+  checklist is done and the named tests pass, or every criterion is verified; without it the step fails and the run waits for a person.
   `design` checks that the task is on the board before and that the design exists after.
 - **Unattended**: the catalog's one `unattended` note is added by the engine to every agent step; an unattended design never splits
   a task (the split is a person's), it is recorded under Open Questions.

@@ -64,10 +64,13 @@ class Pinned(unittest.TestCase):
         for package in ("sfactory", "skillcheck"):
             (self.build / package / "__main__.py").write_text("print('the pinned build')\n")
         (self.build / "sfactory" / "guard.py").write_text("print('the pinned build')\n")
+        ran = []
         for command in commands:
             if "/launch" in command and ">/dev/null 2>&1" not in command:
                 done = subprocess.run(["sh", "-c", command], env=env, capture_output=True, text=True)
                 self.assertEqual(done.stdout, "the pinned build\n", command)
+                ran.append(command)
+        self.assertTrue(any("sfactory.guard" in c for c in ran), "the guard's hook was not among the commands run")
         done = subprocess.run([str(ROOT / "home/bin/skillcheck")], env=env, capture_output=True, text=True)
         self.assertEqual(done.stdout, "the pinned build\n", done.stderr)
 

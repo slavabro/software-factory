@@ -1,0 +1,10 @@
+{
+  "name": "Deprecation check",
+  "description": "Runs the project's deprecation check (the suites with warnings shown) and fails on a deprecation raised from our code.",
+  "department": "quality",
+  "runs_in": ["engine", "session"],
+  "triggers": [{"manual": true, "on": "project"}],
+  "steps": [
+    {"id": "run", "block": "factory:deprecations", "description": "No deprecations in our code"}
+  ]
+}

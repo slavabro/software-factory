@@ -27,7 +27,6 @@ HOME = Path(os.environ.get("FACTORY_HOME", Path.home() / ".cache" / "software-fa
 PRUNE_DAYS = 30
 
 PROMPTS = {
-    "upgrade": "/factory:upgrade",
     "efficiency": "/factory:efficiency",
 }
 

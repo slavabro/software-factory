@@ -1,6 +1,6 @@
 ---
 name: upgrade
-description: Upgrades a repo's dependencies end to end — scans what can move, reads every release note in between, changes the code for breaking changes and deprecations, proves the code still works with the repo's own checks, and lands grouped upgrade PRs through the repo's gate; risky moves and new capabilities become tasks. Use when asked to upgrade or update dependencies, check for new versions, or when a scheduled factory upgrade run starts.
+description: Upgrades a repo's dependencies end to end — scans what can move, reads every release note in between, changes the code for breaking changes and deprecations, and leaves one tested change per run on the run's branch for the flow to prove and open as a PR; risky moves and new capabilities become tasks. Use when asked to upgrade or update dependencies, check for new versions, or when a scheduled factory upgrade run starts.
 argument-hint: "[package ...] [--report-only]"
 metadata:
   department: upkeep
@@ -10,7 +10,7 @@ metadata:
 
 You own this repo's dependencies for one run. Everything repo-specific comes from its `.factory.toml` — read it
 first with `factory config`; never assume conventions from another repo that this config doesn't state. An
-unattended run sets `$FACTORY_BRANCH` (your branch prefix) and `$FACTORY_REPORT` (where the digest goes: `.factory-run/report.md`, relative to the worktree root and git-ignored).
+unattended run sets `$FACTORY_REPORT` (where the digest goes: `.factory-run/report.md`, relative to the worktree root and git-ignored).
 Arguments: `$ARGUMENTS` (packages to limit to; `--report-only` = steps 1–3 and the report, no changes).
 
 The full playbook with commands per ecosystem: [references/playbook.md](references/playbook.md).
@@ -18,7 +18,7 @@ The full playbook with commands per ecosystem: [references/playbook.md](referenc
 ## 1. Scan
 
 `factory upgrade scan --json` → candidates (`current`, `latest`, `bump`, `risky`, `locations`, `notes`,
-`required_by`). Skip a package that already has an open PR (`gh pr list --state open --search "<name> in:title"`)
+`required_by`). Skip a package that already has an open PR (`gh pr list --state open --search "<name> in:title,body"`)
 or task (`factory task exists "Upgrade <name>"`).
 
 ## 2. Read the notes — every version in between
@@ -43,41 +43,41 @@ we wrote ourselves.
 
 | Class | Rule | Outcome |
 |-------|------|---------|
-| security | any advisory fixed | first PR of the run, whatever the bump |
-| safe | patch/minor library bump, no breaking change touching our usage | grouped into one PR per ecosystem |
-| breaking | major, a breaking change we use, or any runtime image / language version (they change what every test runs on) | its own PR with the code changes |
+| security | any advisory fixed | in this run's change, whatever the bump |
+| safe | patch/minor library bump, no breaking change touching our usage | in this run's change, together with the security ones |
+| breaking | major, a breaking change we use, or any runtime image / language version (they change what every test runs on) | only when there is no security or safe upgrade, and alone: one package (with those that move with it) and its code changes; else it waits for a later run |
 | risky | name matches `[upgrade] risky`, or data/infra whose upgrade needs a migration or downtime | a task (`[tasks] new`) with the notes and a migration plan — never a PR |
 | opportunity | a new feature worth adopting | a task/idea with the release-note link and the code it would change |
 
 Never `git push` the default branch and never merge — the tools for both are denied; if a step seems to need
-one, stop and say so in the report. At most `[upgrade] max_prs` PRs per run; the rest wait for the next run (say so in the report).
+one, stop and say so in the report. One PR per run: what is not in it waits for the next run (say so in the report).
 
-## 5. Change, verify, prove no deprecations
+## 5. Change it, on the branch you began on
 
-Per PR group, on its own branch `$FACTORY_BRANCH-<group>` cut from the default branch:
 1. Bump the manifests at every `locations` entry (keep the repo's pin style). Packages linked by `required_by`
    move together: bump the parent, let the installer resolve, then re-pin what changed (playbook → Bumping).
    Run `[upgrade] install`.
 2. Apply every code change the notes require — breaking changes **and** deprecations the new versions announce
    for APIs we call. Prefer the replacement API the notes name.
-3. Run `[verify] commands` (the repo's full local gate). Fix until green; if a package can't be made green in
-   reasonable effort, drop it from the group and file it as *breaking* with what failed.
-4. Run `[upgrade] deprecation_check` and pipe its output to `factory upgrade deprecations` — it lists warnings
-   raised **from our code**. Fix every one (including ones the upgrade didn't introduce, in files you touched);
-   re-run until it reports `0 in our code`.
+3. Run only the tests you name (those that cover the code you changed or that uses a moved package); the full suite is a
+   step of the flow, never yours, here or in a subagent. If a package can't be made to work in reasonable effort, take it
+   out of the change and file it as *breaking* with what failed.
 
-## 6. Land
+The flow's next steps prove the change on this branch: the full test suite, then the deprecation check. When one sends
+you back, read the `Full output` file its paragraph names, then fix what it reports or drop the package and file it.
+Fix a deprecation raised **from our code** even when the upgrade didn't introduce it.
 
-Tasks you filed are files in the repo for some task systems: commit them on `$FACTORY_BRANCH-tasks` and land
-that branch like any other, or they are lost when the run ends. Open each PR with
-`factory step open-pr --branch <branch> --title "<title>" --body-file <file>` (it pushes the branch and opens the PR,
-or updates the open one). The repo's own gate (CI, review, the tower or the principal) merges it — never merge,
-never push the default branch.
-PR body: what moved (from → to), why it is safe (notes read, usage checked, verify + deprecation results),
-code changes, links to every release note read.
+## 6. Leave it for the flow to land
+
+Commit nothing to another branch, push nothing and open no PR: the flow commits what you leave and opens one PR from this
+branch once the checks pass. Tasks you filed that are files in the repo stay in the same change.
+
+Write the PR's body as `pr.md` in the folder your prompt names for kept files: every package moved, by name (from → to), why it is safe (notes read, usage
+checked, tests run by name), the code changes, links to every release note read. Name every package: the next run finds an
+open PR by the names in its body. When nothing moves, write "Nothing to upgrade" and why.
 
 ## 7. Report
 
-Write one short digest to `.factory-run/report.md` at the worktree root (the `$FACTORY_REPORT` path; never `git add` it) and end your run by printing it — the runner falls back to your last message: PRs opened (link, what moved), tasks
+Write one short digest to `.factory-run/report.md` at the worktree root (the `$FACTORY_REPORT` path; never `git add` it) and end your run by printing it — the runner falls back to your last message: what moved, tasks
 filed, packages left for the next run, deprecations fixed, lookups that failed. Plain words, no colour-only
 signals. This is what the principal reads; the runner delivers it (`[report] with`).

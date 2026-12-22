@@ -30,6 +30,8 @@
                                            the same into a folder, as <date>-<the run's subject>.md
     factory step production-facts [--environment E]
                                            keep the run's environment's production facts as facts.md (read only)
+    factory step changed                   did a step (input `step`), or the run's branch, change files
+    factory step deprecations              run [upgrade] deprecation_check; fails on a deprecation from our code
     factory step settings-change           the run's settings change (kind, name, values) as one PR
                                            (sfactory/settingskinds.py; the `settings.change` action's step)
                                            (each `step` option defaults to the step's input of that name)
@@ -38,7 +40,7 @@
     factory inbox [--json]                 every decision that waits, from sessions and the engine, with its answer
     factory doc check [DOC] [--template T] every section of a document's template answered (default: the step's
                                            inputs `document` and `template`, $FACTORY_IN_DOCUMENT / _TEMPLATE)
-    factory run CAPABILITY [--dry-run]     run a capability once, here and now, in a fresh worktree (e.g. `upgrade`);
+    factory run CAPABILITY [--dry-run]     run a capability once, here and now, in a fresh worktree (e.g. `efficiency`);
                                            scheduled and event-driven runs belong to the engine
     factory engine ...                     the factory engine: install, upgrade, status, flow run … (`factory engine --help`)
     factory machine ...                    set up and leave this machine: setup, teardown, show (`factory machine --help`)
@@ -188,6 +190,7 @@ def step(cfg: config_mod.Config, args: argparse.Namespace) -> int:
         return Path(value) if value else None
 
     run = runlog.get(os.environ["FACTORY_RUN"]) if os.environ.get("FACTORY_RUN") else None
+    outcome = ""  # the word the step reports, for the flow to route on
     try:
         if args.action == "open-pr":
             if args.body_file is not None and not args.body_file.is_file():
@@ -227,6 +230,24 @@ def step(cfg: config_mod.Config, args: argparse.Namespace) -> int:
             links = []
         elif args.action == "settings-change":
             summary, links = settings_change(cfg, run, os.environ)
+        elif args.action == "changed":
+            from . import flow
+
+            if run is None:
+                raise delivery.DeliveryError("this runs inside a flow run (no FACTORY_RUN)")
+            ref = config_mod.governing_ref(cfg.root, cfg.default_branch, run.id)
+            with flow.at_ref(cfg.root, ref) as project:  # the flow this run follows, not the one its branch may change
+                if step := given("step"):
+                    moved, name = flow.changed_since_tests(project, run, step, os.environ.get("FACTORY_STEP", ""))
+                    summary = f"{name} changed {'' if moved else 'no '}files since the tests last passed"
+                else:
+                    moved = flow.branch_changed(project, run)
+                    summary = f"This run's branch has {'changes' if moved else 'nothing'} to land"
+            outcome, links = "changed" if moved else "unchanged", []
+        elif args.action == "deprecations":
+            from . import upgrade
+
+            summary, links = upgrade.check_deprecations(cfg), []
         else:
             src = args.file or as_file(given("file"))
             into = args.into or given("into")  # a folder: the file is named after the day and what the run acts on
@@ -243,7 +264,8 @@ def step(cfg: config_mod.Config, args: argparse.Namespace) -> int:
         print(f"factory step {args.action}: {e}", file=sys.stderr)
         return 1
     if result := os.environ.get("FACTORY_RESULT"):
-        Path(result).write_text(json.dumps({"summary": summary, "links": links}))
+        Path(result).write_text(json.dumps({"summary": summary, "links": links,
+                                            **({"outcome": outcome} if outcome else {})}))
     print(summary + "".join(f"\n{x['label']}: {x['url']}" for x in links))
     return 0
 
@@ -472,6 +494,8 @@ def main(argv: list[str] | None = None) -> int:
     sf = st.add_parser("production-facts")
     sf.add_argument("--environment", default="")
     st.add_parser("settings-change", help="the run's settings change as one PR (inputs kind, name, values)")
+    st.add_parser("changed", help="did a step (input step), or the run's branch, change files: reports `changed` or `unchanged`")
+    st.add_parser("deprecations", help="run [upgrade] deprecation_check; fails on a deprecation from our code")
     ef = sub.add_parser("efficiency").add_subparsers(dest="action", required=True)
     es = ef.add_parser("scan")
     es.add_argument("--since", help="window: 7d, 24h, 2w or a date (default: [efficiency] since)")

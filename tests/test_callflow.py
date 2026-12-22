@@ -119,13 +119,14 @@ class RuleTests(Base):
         self.assertTrue(any(words in p for p in made.problems), made.problems)
 
     def test_each_refusal_says_why_and_brings_no_steps(self):
-        project = self.project(land=LAND, main=MAIN)
+        tasked = flow_of({"id": "a", "block": "repo:make"}, triggers=[{"manual": True, "on": "task"}])
+        project = self.project(land=LAND, main=MAIN, tasked=tasked)
         call = {"id": "c", "block": "factory:flow", "flow": "land"}
         cases = [
             ([{**call, "flow": "nope"}], None, "no flow `nope` here or in the factory's library"),
             ([{**call, "model": "opus"}], None, "unknown key `model`"),
             ([{"id": "c", "block": "factory:flow"}], None, "needs `flow`"),
-            ([call], [{"manual": True, "on": "task"}], "`land` doesn't act on task"),
+            ([{**call, "flow": "tasked"}], None, "`tasked` doesn't act on project"),
             ([{**call, "when": "hold"}], None, None),  # accepted: no step of land has its own `when`
             ([{"id": "g", "steps": [call, {"id": "x", "block": "repo:make"}]}], None, "a parallel step can't call a flow"),
         ]
@@ -141,6 +142,13 @@ class RuleTests(Base):
             {"id": "a", "block": "repo:make", "when": "x"})})
         self.assertRefused(callflow.expand(whenever, "caller", flow_of({**call, "flow": "w", "when": "y"})),
                            "`when` on the call and on a step of `w`: keep one")
+
+    def test_a_flow_that_acts_on_the_project_can_be_called_by_any_flow(self):
+        project = self.project(land=LAND)
+        made = self.problems(project, [{"id": "c", "block": "factory:flow", "flow": "land"}],
+                             [{"manual": True, "on": "task"}])
+        self.assertEqual(made.problems, [])
+        self.assertEqual(made.steps[0]["id"], "c.write")
 
     def test_recursion_and_depth(self):
         project = self.project(land=LAND)
@@ -277,7 +285,9 @@ class ShippedTests(unittest.TestCase):
             for fid in sdlc.starters():
                 data = sdlc.shipped(fid)
                 made = callflow.expand(project, fid, data)
-                self.assertEqual((made.steps, made.problems), (data["steps"], []), fid)
+                self.assertEqual(made.problems, [], fid)
+                if not callflow.calls(data):  # a flow with a call holds the called flow's steps (test_suite_flows.py)
+                    self.assertEqual(made.steps, data["steps"], fid)
 
 
 if __name__ == "__main__":

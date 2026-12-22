@@ -138,9 +138,9 @@ PINNED = {
     "approve/": "20958368a67d3c74cf69a3819a0ae82718f47cee88a4548dc55ff237d6d152a2",  # #434: on the design system's components
     "approve/tok": "1d1db3a91cf46e2dd3009703e1224a463567acc2422a0036e2af3dabe020b718",  # #434: on the design system's components
     "check/": "75532f7c7ca41a71778a20d0efa909ed5c97e5121d3f5ae8fae0c4b1c6d97cde",  # #434: on the design system's components
-    "check/tok": "75532f7c7ca41a71778a20d0efa909ed5c97e5121d3f5ae8fae0c4b1c6d97cde",  # #434: on the design system's components
+    "check/tok": "b69e8769870a7c091f2614ac83c2786ab9c35777805c4fa080cb9101db1dce89",  # #434: on the design system's components
     "body/": "2235a624ee7b561f8d0bc7f2af8b4715a59ae36ad110444ee62b0c9ab0483fd2",  # #434: on the design system's components
-    "body/tok": "c70d8f4228afbcc41792ef99b43016bb7badace8dbecea3508014198e5b56275",  # #434: on the design system's components
+    "body/tok": "f21ef9ad24242640bf944122f8eb15ba4cffe1527e7b74ccba2eb85021999d9c",  # #434: on the design system's components
 }
 
 
@@ -1066,6 +1066,52 @@ class FlowDeskTest(unittest.TestCase, Isolated, Served):
         self.follow("draft-add", project="local/demo", process="feature", step="approve", **{"f.asks": "never"})
         body = self.follow("draft-discard", project="local/demo", process="feature")
         self.assertNotIn("not published", body)
+
+    def test_a_called_flow_is_moved_and_removed_from_its_first_steps_panel(self):
+        script = {"block": "factory:verify"}
+        two = {"name": "Two checks", "runs_in": ["session"], "triggers": [{"manual": True}],
+               "steps": [{"id": "one", **script}, {"id": "other", **script}]}
+        caller = {**two, "name": "Caller", "steps": [{"id": "pair", "block": "factory:flow", "flow": "two"},
+                                                     {"id": "last", **script}]}
+        for pid, flow in (("two", two), ("caller", caller)):
+            (self.repo / f".factory/processes/{pid}.json").write_text(json.dumps(flow))
+        git("add", "-A", cwd=self.repo)
+        git("commit", "-q", "-m", "a flow that calls another", cwd=self.repo)
+        git("push", "-q", "origin", "main", cwd=self.repo)
+
+        def panel(page: str, step: str) -> str:
+            return page.split(f'<aside class="drawer" id="step-{step}"')[1].split("</aside>")[0]
+
+        # the shipped flow: each call of the QA flow has its box, and its panel removes the call by the flow's name
+        page = self.get("/flow?project=local/demo&process=feature-delivery")[2]
+        for call in ("verify", "tests-after-gate", "recheck"):
+            shown = panel(page, f"{call}.run")
+            self.assertIn("Remove Full test suite from the flow", shown)
+            self.assertIn(f'name="step" value="{call}"', shown)
+            self.assertIn(f'href="#step-{call}.run"', page.split('<div class="flowchart">')[1])
+        self.assertIn("changed → Tests after the review gate", panel(page, "gate-changed"))
+        chart = page.split('<div class="flowchart">')[1].split('<aside class="drawer"')[0]
+        self.assertIn("Did the gate change files?", chart)
+        self.assertIn("changed", chart)
+        base = ops.flows_view(settings_mod.load())
+        entry = next(x for x in base.entries if x.id == "feature-delivery")
+        read = pages.flow_body(settings_mod.load(), ops.base_flow_view(settings_mod.load(), base, entry), None, "tok", [])
+        self.assertNotIn("Remove Full test suite", read)  # the base scope changes nothing
+        # a call of two steps is one step of this flow: the first panel says so, the second has no button
+        page = self.get("/flow?project=local/demo&process=caller")[2]
+        self.assertIn("Remove Two checks (all 2 steps) from the flow", panel(page, "pair.one"))
+        self.assertNotIn("Remove", panel(page, "pair.other"))
+        # a refused move comes back with the call's id, which no panel has: said at the top of the page
+        page = self.follow("draft-add", project="local/demo", process="caller", step="pair", op="move", to="earlier")
+        top = page.split('<div class="flowchart">')[0]
+        self.assertIn("Not added</span></span></strong> it is the first step already", top)
+        # an accepted one is in the draft
+        page = self.follow("draft-add", project="local/demo", process="caller", step="pair", op="move", to="later")
+        self.assertIn("1 change not published", page)
+        self.assertNotIn("Not added", page)
+        page = self.follow("draft-add", project="local/demo", process="caller", step="pair", op="remove")
+        self.assertIn("2 changes not published", page)
+        self.assertNotIn('id="step-pair.one"', page)
 
     def test_add_a_flow_from_the_repos_skills_through_a_preview_and_a_pr(self):
         for skill in ("write-plan", "ship-it"):
