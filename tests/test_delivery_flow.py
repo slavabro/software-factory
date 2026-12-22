@@ -394,9 +394,8 @@ class QuickChange(unittest.TestCase):
         self.assertEqual(self.ids[:2], ["start", "build"])
 
     def test_it_keeps_every_gate_to_the_merge(self):
-        self.assertEqual(self.ids, ["start", "build", "verify", "gate", "gate-changed", "tests-after-gate", "open-pr",
-                                    "name-in-pr", "sync", "recheck", "approve-merge", "revise-merge", "release",
-                                    "merge-gate", "merge", "watch"])
+        self.assertEqual(self.ids, ["start", "build", "open-pr", "checks", "gate", "push", "name-in-pr", "sync",
+                                    "approve-merge", "revise-merge", "release", "merge-gate", "merge", "watch"])
         main = next(s for s in self.project.processes["feature-delivery"]["steps"] if s["id"] == "approve-merge")
         mine = next(s for s in self.flow["steps"] if s["id"] == "approve-merge")
         self.assertEqual((mine["asks"], mine["binds"]), (main["asks"], main["binds"]))
@@ -411,8 +410,9 @@ class QuickChange(unittest.TestCase):
         by = {s["id"]: s for s in self.flow["steps"]}
         main = {s["id"]: s for s in self.project.processes["feature-delivery"]["steps"]}
         self.assertEqual(by["merge-gate"]["exits"], main["merge-gate"]["exits"])
-        self.assertEqual((by["recheck"]["exits"], by["recheck"]["on_fail"]), (main["recheck"]["exits"], main["recheck"]["on_fail"]))
-        self.assertTrue(by["sync"]["side"] and by["recheck"]["side"])
+        self.assertEqual(by["sync"]["exits"], main["sync"]["exits"])
+        self.assertEqual(by["sync"]["exits"], {"ok": "push"})  # the merged work is pushed, CI runs on it and you are asked again
+        self.assertTrue(by["sync"]["side"])
         self.assertNotIn("inputs", by["sync"])  # no design approval to hand it
 
     def test_the_steps_it_shares_with_the_main_flow_are_the_main_flows_own(self):
@@ -1033,13 +1033,10 @@ class TheShippedStageSkills(unittest.TestCase):
 
 
 class TheShippedFlow(unittest.TestCase):
-    IDS = ["start", "design", "review", "look-plan", "report", "approve", "revise-design", "build", "docs", "verify", "look",
-           "complete", "gate", "look-again", "gate-changed", "tests-after-gate", "open-pr", "name-in-pr", "sync", "recheck",
-           "report-merge", "approve-merge", "revise-merge", "release", "merge-gate", "merge", "watch"]
-    PLAN = ["start", "design", "review", "look-plan", "report", "approve", "revise-design", "build", "docs", "verify.run",
-            "look", "complete", "gate", "look-again", "gate-changed", "tests-after-gate.run", "open-pr", "name-in-pr", "sync",
-            "recheck.run", "report-merge", "approve-merge", "revise-merge", "release", "merge-gate", "merge", "watch"]
-    # the calls as the steps they run
+    IDS = ["start", "design", "review", "look-plan", "report", "approve", "revise-design", "build", "docs", "open-pr",
+           "checks", "look", "complete", "gate", "look-again", "push", "name-in-pr", "sync", "report-merge", "approve-merge",
+           "revise-merge", "release", "merge-gate", "merge", "watch"]
+    PLAN = IDS  # it calls no other flow: CI on the pull request is the one full test run
 
     def project(self, text='[verify]\ncommands = ["true"]\n[ci]\ngate = "Tests"\n', **kw):
         return sdlc.load(repo_with(self, text, **kw))
@@ -1055,11 +1052,9 @@ class TheShippedFlow(unittest.TestCase):
         self.assertEqual(sdlc.check(project.cfg).errors, [])
         self.assertEqual([e["id"] for e in flow.plan(project, "feature-delivery")], self.PLAN)
 
-    def test_a_project_without_a_gate_is_told_what_to_state_by_name_before_a_run(self):
+    def test_a_project_needs_to_state_nothing_before_a_run(self):
         project = self.project("")
-        found = sdlc.unmet_needs(project, "feature-delivery")
-        self.assertEqual(len(found), 1, found)
-        self.assertIn("`verify`", found[0])  # the one thing every project must state; a gate check's name is optional ("every check")
+        self.assertEqual(sdlc.unmet_needs(project, "feature-delivery"), [])  # CI proves the change: no local gate to state
 
     def test_every_agent_step_has_a_model_and_a_budget_and_the_human_gates_ask_always(self):
         project = self.project()
@@ -1080,14 +1075,17 @@ class TheShippedFlow(unittest.TestCase):
     def test_the_pr_opens_held_and_nothing_holds_it_afterwards(self):
         steps = {s["id"]: s for s in self.project().processes["feature-delivery"]["steps"]}
         self.assertEqual(steps["open-pr"]["inputs"]["hold"], "true")
+        self.assertEqual(steps["push"]["inputs"]["hold"], "true")  # a revision pushed after a release is held again
         self.assertNotIn("hold", steps)  # no window between opening and holding
+        self.assertEqual(self.IDS[self.IDS.index("build") + 1:][:3], ["docs", "open-pr", "checks"])  # once it is built
+        self.assertEqual(steps["checks"]["on_fail"], {"back_to": "build", "retries": 2})
 
     def test_the_merge_ships_to_the_catalogs_production_unless_a_flow_says_another(self):
         entry = next(e for e in flow.plan(self.project(), "feature-delivery") if e["id"] == "merge")
         self.assertEqual(entry.get("env", "production"), "production")
 
     def test_docs_come_before_the_gate_so_one_gate_judges_the_finished_tree(self):
-        self.assertLess(self.IDS.index("docs"), self.IDS.index("verify"))
+        self.assertLess(self.IDS.index("docs"), self.IDS.index("gate"))
         docs = next(e for e in flow.plan(self.project(), "feature-delivery") if e["id"] == "docs")
         self.assertEqual([a["run"] for a in docs["after"]], ["factory skillcheck . --strict"])
 

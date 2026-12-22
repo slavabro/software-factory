@@ -14,7 +14,7 @@ from collections.abc import Iterable, Iterator
 
 from . import hostos, runenv
 
-REFUSED = ("the full test suite is a step of the flow, never an agent's: run only the tests you name "
+REFUSED = ("the full test suite is CI's, never an agent's: run only the tests you name "
            "(for example `python3 -m unittest tests.test_name`, `pytest tests/test_name.py`)")
 
 CHECKERS = frozenset({"mypy", "ruff", "flake8", "pylint", "pyright", "tsc", "eslint", "prettier", "skillcheck"})

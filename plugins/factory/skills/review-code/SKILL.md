@@ -125,8 +125,8 @@ For each blocking finding, in order:
 - **Cannot fix** (needs a decision, or a larger change than a fix): record `unresolved: <why>`. State it plainly in the
   block; never hide it.
 
-If you committed any fix, run the tests that cover it, by name; a failure is fixed before you go on. The full suite is a
-step of the flow, never yours, here or in a subagent.
+If you committed any fix, run the tests that cover it, by name; a failure is fixed before you go on. The full suite is
+CI's, never yours, here or in a subagent.
 If it cannot be fixed, say so in the block under the finding it came from.
 
 Save the block as `review-gate.md` in the folder your prompt names for kept files ("Save any file worth keeping ...

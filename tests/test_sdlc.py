@@ -139,14 +139,14 @@ class FactoryLayer(unittest.TestCase):
                 # what a starter needs of a project (its `[verify]`) is asked when a run starts, not of a plain repo
                 self.assertEqual([x for x in found if sdlc.NEEDS_UNSET not in x], [], tid)
 
-    def test_feature_delivery_looks_after_verify_and_again_after_gate(self):
+    def test_feature_delivery_looks_after_the_checks_and_again_after_gate(self):
         """The look step runs outside the agent's box (a script block); Complete reads the first look, the merge report
         and its approval the second, taken at the head the approval binds."""
         self.assertEqual(sdlc.factory_blocks()["factory:look"].kind, "script")
         flow = sdlc.shipped("feature-delivery")
         steps = {s["id"]: s for s in flow["steps"]}
         order = [s["id"] for s in flow["steps"]]
-        self.assertEqual(order[order.index("verify") + 1], "look")
+        self.assertEqual(order[order.index("checks") + 1], "look")
         self.assertEqual(order[order.index("gate") + 1], "look-again")
         for sid in ("look", "look-again"):
             self.assertEqual((steps[sid]["block"], steps[sid]["makes"]), ("factory:look", ["looks.md"]))
@@ -610,8 +610,8 @@ class Revisions(Project):
         # (flow, decision) -> (the step it resumes, where the run goes on): the design's table
         designed = {
             ("feature-delivery", "approve"): ("design", "report"),
-            ("feature-delivery", "approve-merge"): ("build", "verify.run"),  # verify calls the test-suite flow
-            ("quick-change", "approve-merge"): ("build", "verify.run"),
+            ("feature-delivery", "approve-merge"): ("build", "open-pr"),  # pushed, and CI runs on it
+            ("quick-change", "approve-merge"): ("build", "open-pr"),
             ("incident", "approve"): ("write", "approve"),
             ("architecture-doc", "approve"): ("write", "check"),
             ("release-notes", "approve"): ("write", "check"),
@@ -876,8 +876,8 @@ class Cli(Project):
         self.assertEqual(code, 0, out)
         written = json.loads((self.root / ".factory/processes/upgrade.json").read_text())
         self.assertEqual([(s["id"], s.get("flow", s["block"])) for s in written["steps"]], [
-            ("upgrade", "factory:upgrade"), ("moved", "factory:changed-since"), ("verify", "test-suite"),
-            ("deprecations", "deprecation-check"), ("open-pr", "factory:open-pr")])
+            ("upgrade", "factory:upgrade"), ("moved", "factory:changed-since"),
+            ("deprecations", "deprecation-check"), ("open-pr", "factory:open-pr"), ("checks", "factory:ci-checks")])
         self.assertEqual(self.run_cli("check")[0], 0)
         code, out, _ = self.run_cli("show", "upgrade", "--json")
         step = json.loads(out)["steps"][0]
@@ -889,8 +889,8 @@ class Cli(Project):
         code, out, _ = self.run_cli("block", "factory:verify", "--json")
         used = json.loads(out)["used_by"]  # the project's flows, then the factory's own
         self.assertEqual(used[:2], ["sample:verify", "doctor:gate"])
-        self.assertTrue({"feature-delivery:verify.run", "quality-fix:verify.run", "quick-change:verify.run",
-                         "test-suite:run"} <= set(used))
+        self.assertTrue({"support-sync:verify", "test-suite:run"} <= set(used))
+        self.assertFalse([u for u in used if u.split(":")[0] in ("feature-delivery", "quality-fix", "quick-change")])
         self.assertEqual(self.run_cli("block", "factory:nope")[0], 1)
 
     def test_check_fails_with_every_problem_named(self):

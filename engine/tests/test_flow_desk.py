@@ -1484,21 +1484,16 @@ class FlowDeskTest(unittest.TestCase, Isolated, Served):
         def panel(page: str, step: str) -> str:
             return page.split(f'<aside class="drawer" id="step-{step}"')[1].split("</aside>")[0]
 
-        # the shipped flow: each call of the QA flow has its box, and its panel removes the call by the flow's name
-        page = self.get("/flow?project=local/demo&process=feature-delivery")[2]
-        for call in ("verify", "tests-after-gate", "recheck"):
-            shown = panel(page, f"{call}.run")
-            self.assertIn("Remove Full test suite from the flow", shown)
-            self.assertIn(f'name="step" value="{call}"', shown)
-            self.assertIn(f'href="#step-{call}.run"', page.split('<div class="flowchart">')[1])
-        self.assertIn("changed → Tests after the review gate", panel(page, "gate-changed"))
-        chart = page.split('<div class="flowchart">')[1].split('<aside class="drawer"')[0]
-        self.assertIn("Did the gate change files?", chart)
-        self.assertIn("changed", chart)
+        # a shipped flow: its call of the QA flow has its box, and its panel removes the call by the flow's name
+        page = self.get("/flow?project=local/demo&process=upgrade")[2]
+        shown = panel(page, "deprecations.run")
+        self.assertIn("Remove Deprecation check from the flow", shown)
+        self.assertIn('name="step" value="deprecations"', shown)
+        self.assertIn('href="#step-deprecations.run"', page.split('<div class="flowchart">')[1])
         base = ops.flows_view(settings_mod.load())
-        entry = next(x for x in base.entries if x.id == "feature-delivery")
+        entry = next(x for x in base.entries if x.id == "upgrade")
         read = pages.flow_body(settings_mod.load(), ops.base_flow_view(settings_mod.load(), base, entry), None, "tok", [])
-        self.assertNotIn("Remove Full test suite", read)  # the base scope changes nothing
+        self.assertNotIn("Remove Deprecation check", read)  # the base scope changes nothing
         # a call of two steps is one step of this flow: the first panel says so, the second has no button
         page = self.get("/flow?project=local/demo&process=caller")[2]
         self.assertIn("Remove Two checks (all 2 steps) from the flow", panel(page, "pair.one"))

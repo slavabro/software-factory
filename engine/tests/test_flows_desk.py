@@ -167,7 +167,7 @@ class Fixture(Isolated, Served):
         return body
 
 
-UPGRADE = ["upgrade", "moved", "verify.run", "deprecations.run", "open-pr"]  # the shipped flow's plan
+UPGRADE = ["upgrade", "moved", "deprecations.run", "open-pr", "checks"]  # the shipped flow's plan
 
 
 def text(page: str) -> str:
@@ -1038,8 +1038,8 @@ class BaseFlowPageTest(Fixture, unittest.TestCase):
         self.assertIn("Approves itself since 2026-11-30.", project)
         self.assertIn("Stop trusting", project)
         facts_of = {sid: re.search(r'Depends on the project</span><span class="sub-fact">([^<]*)<',
-                                   drawer_of(page, sid)).group(1) for sid in ("design", "verify.run", "approve")}
-        self.assertEqual(facts_of, {"design": "spend, runs, access, last output", "verify.run": "runs, last output",
+                                   drawer_of(page, sid)).group(1) for sid in ("design", "checks", "approve")}
+        self.assertEqual(facts_of, {"design": "spend, runs, access, last output", "checks": "runs, last output",
                                     "approve": "runs"})
         self.assertIn("Its recent runs depend on the project", text(approve))
 
