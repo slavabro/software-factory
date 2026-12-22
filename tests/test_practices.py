@@ -420,5 +420,35 @@ class ShippedPractices(unittest.TestCase):
                 self.assertTrue(any(i in fixture.read_text() for i in ids), f"{fixture} names none of the practice's rule ids")
 
 
+class ThePrinciples(unittest.TestCase):
+    """The principal's standing principles are one shipped practice every design answers and a fresh reviewer checks."""
+
+    def test_every_design_in_every_project_is_reviewed_against_them(self):
+        principles = practices.shipped()["principles"]
+        self.assertEqual((principles.markers, principles.when, principles.when_text), ([], [], []))  # nothing to match: always
+        cfg = repo_with(self, shipped=False)  # a bare project: no manifest, no config
+        called = lenses.calls_for(cfg, "design", paths=[], text="a design that names nothing")
+        self.assertIn(("principles", "factory:lens-practice"), [(l["name"], l["skill"]) for l in called["lenses"]])
+        self.assertNotIn("principles", [l["name"] for l in lenses.calls_for(cfg, "code", paths=["x.py"], added=[])["lenses"]])
+
+    def test_a_project_adds_to_them_and_relaxes_none(self):
+        principles = practices.shipped()["principles"]
+        self.assertTrue(principles.digest)
+        self.assertEqual(sorted(principles.fixed), sorted(r for r, _ in principles.digest))
+
+    def test_the_habit_is_written_where_a_send_back_is_handled(self):
+        said = " ".join((practices.SKILLS_DIR / "practice-principles" / "SKILL.md").read_text().split())
+        self.assertIn("gives twice", said)
+        for skill in ("review-design", "review-code"):
+            with self.subTest(skill=skill):
+                text = (practices.SKILLS_DIR / skill / "SKILL.md").read_text()
+                self.assertIn("principles", text)
+                self.assertIn("The bar:", text)
+
+    def test_a_design_is_asked_to_answer_them(self):
+        text = (practices.SKILLS_DIR / "design-task" / "SKILL.md").read_text()
+        self.assertIn("factory practices show principles", text)
+        self.assertIn("## Principles", text)
+
 if __name__ == "__main__":
     unittest.main()

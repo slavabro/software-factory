@@ -93,8 +93,11 @@ inbox (`factory engine inbox`, the Desk's Waiting for you) and ends the workflow
 answer RUN STEP OUTCOME`, or one click on the Desk) continues it. An answer may carry a note (`--note`, the Desk's “What
 to change”): the step that runs again is told those words. Every agent step that runs again also gets the re-entry
 files (`flow.REENTRY_FILES`, named in its prompt: that paragraph, its last attempt, and what changed in the work since;
-`flow.reentry_files` owns them). The design review (`factory:review-design`) uses them to re-check
-only what changed and carry the other lenses forward; the words “full review” in the note ask it for a full pass. A process with `"parallel": true` may start while another
+`flow.reentry_files` owns them). The design review (`factory:review-design`) and the review gate (`factory:review-code`)
+use them to re-check only what changed and carry the other lenses forward; the words “full review” in the note ask for
+a full pass. The gate fixes the findings at its bar, the step input `fix` (the block's default `blocking major`), in two
+rounds at most, the second reading only the fixes, and files what is left as one task its block names. Every design is
+also read against the `principles` practice, the principal's standing principles, which the design answers. A process with `"parallel": true` may start while another
 run of it is open (several drafts waiting for you); a task still takes one run at a time. `limits.budget_usd` caps what a run may spend
 (`limits.check_retries`: how often a failing `after` check is sent back to the agent, below); the
 hard budgets stop a run before it starts. The **spend switch**: while it is off, a run a person started starts and

@@ -49,6 +49,16 @@ REVIEWED = {
         {"id": "approve", "block": "factory:approve", "exits": {"changes": "design", "rejected": "end"}},
     ],
 }
+# build → the shipped review gate (`factory:review-code`) → the merge approval, whose `changes` goes back to build
+GATE = {
+    "name": "Gate", "description": "Build, the shipped review gate, the merge approval.", "runs_in": ["session"],
+    "triggers": [{"manual": True}],
+    "steps": [
+        {"id": "build", "block": "repo:build", "stage": "Build"},
+        {"id": "gate", "block": "factory:review-code", "description": "Review gate", "makes": ["review-gate.md"]},
+        {"id": "approve-merge", "block": "factory:approve", "exits": {"changes": "build", "rejected": "end"}},
+    ],
+}
 # LOOP, whose decision may also ask the design's author to revise it (#456): `revise-design` is design again
 REVISED = {**LOOP, "name": "Revised loop", "steps": [
     *LOOP["steps"][:2],
@@ -57,8 +67,9 @@ REVISED = {**LOOP, "name": "Revised loop", "steps": [
     {"id": "revise-design", "block": "repo:design", "side": True, "resume": "design",
      "instructions": flow.REVISE_ONLY, "exits": {"ok": "approve"}},
 ]}
-FLOWS = {"feature": FEATURE, "loop": LOOP, "round": ROUND, "reviewed": REVIEWED, "revised": REVISED}
+FLOWS = {"feature": FEATURE, "loop": LOOP, "round": ROUND, "reviewed": REVIEWED, "revised": REVISED, "gate": GATE}
 REVIEW_DESIGN = ROOT / "plugins" / "factory" / "skills" / "review-design" / "SKILL.md"
+REVIEW_CODE = ROOT / "plugins" / "factory" / "skills" / "review-code" / "SKILL.md"
 DONE_ON_PAPER = "\nThe work may be done on paper (a ticked checklist): check it against this before you report it done."
 GATED = ("\nThe work may be done on paper (a ticked checklist): check it against this, and run the tests you name "
          "for what you change (the full suite is a step of the flow), before you report it done.")
@@ -417,6 +428,43 @@ class DesignReview(Session):
         skill = REVIEW_DESIGN.read_text()  # what the skill says to do with exactly these names
         for name in ("feedback.md", "previous.md", "changes.md", "review-findings.md", "full review",
                      "This step runs again"):
+            self.assertIn(name, skill)
+
+
+class GateReview(Session):
+    """#372: the shipped review gate, sent back from the merge approval with "changes", is handed what its skill's
+    re-entry section reads, and the bar it fixes to. The wiring and the skill's text, not what a model chooses."""
+
+    def gate(self, run_id: str, block: str) -> dict:
+        began = flow.begin(self.p, run_id, "gate")
+        self.assertTrue(began["ok"], began)
+        (Path(began["out"]) / "review-gate.md").write_text(block)  # what the skill keeps, as it says to
+        flow.end(self.p, run_id, "gate", "ok")
+        return began
+
+    def test_the_gate_is_handed_its_bar_its_last_block_the_words_and_the_change(self):
+        run_id = self.start("gate")
+        entry = {e["id"]: e for e in flow.plan(self.p, "gate")}["gate"]
+        self.assertEqual(entry["skill"].split(":")[-1], "review-code")  # the shipped skill runs this step
+        self.assertIn("blocking", entry["inputs"]["fix"])  # the bar is the block's default, a step may set its own
+        self.agent(run_id, "build", **{"code.py": "x = 1\n"})
+        first = self.gate(run_id, "## Review gate\n\nReviewed it. Full, because first review.\n\n**Lenses:**\n- code: ran at attempt 1\n")
+        self.assertIn(f"- fix: {entry['inputs']['fix']}", first["context"])
+        self.assertNotIn("This step runs again", first["context"])
+        flow.answer(self.p, run_id, "approve-merge", "changes", who="p", person=True, note="Name the constant")
+        self.agent(run_id, "build", **{"code.py": "LIMIT = 1\n"})
+        began = flow.begin(self.p, run_id, "gate")
+        self.assertTrue(began["ok"], began)
+        self.assertIn(f"- fix: {entry['inputs']['fix']}", began["context"])
+        self.assertIn(f"Read also, in {flow.inputs_folder(run_id, 'gate', 2) / 'reentry'}: previous.md", began["context"])
+        files = files_of(run_id, "gate", 2)
+        self.assertEqual(sorted(files), sorted(flow.REENTRY_FILES))
+        self.assertIn(f"in {outputs.folder(run_id, 'gate', 1)}: review-gate.md.", files["previous.md"])
+        self.assertIn("in these words: Name the constant", files["feedback.md"])
+        self.assertIn("- code.py: changed", files["changes.md"])
+        skill = REVIEW_CODE.read_text()  # what the skill says to do with exactly these names
+        for name in ("feedback.md", "previous.md", "changes.md", "review-gate.md", "full review", "This step runs again",
+                     "ran at attempt", "carried forward from attempt", "`fix`"):
             self.assertIn(name, skill)
 
 
