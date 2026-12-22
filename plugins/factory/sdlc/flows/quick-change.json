@@ -1,6 +1,6 @@
 {
   "name": "Quick change",
-  "description": "A small, local task (a colour, a touch-up, a copy fix): one build that plans, changes, tests and syncs the docs, the gate, a lighter review and straight to a PR. No design, no design review, no report. Your approval of the merge, the merge gate and the deploy watch stay; only the merged PR closes the task.",
+  "description": "A small, local task (a colour, a touch-up, a copy fix): one build that plans, changes, tests and syncs the docs, the full test suite, a lighter review, the tests again when it changed files, and straight to a PR. No design, no design review, no report. Your approval of the merge, the merge gate and the deploy watch stay; only the merged PR closes the task.",
   "department": "engineering",
   "runs_in": [
     "engine",
@@ -37,8 +37,9 @@
     },
     {
       "id": "verify",
-      "block": "factory:verify",
-      "description": "The project's gate on the finished tree",
+      "block": "factory:flow",
+      "flow": "test-suite",
+      "description": "Tests on the finished work",
       "on_fail": {
         "back_to": "build",
         "retries": 2
@@ -55,6 +56,31 @@
       "makes": [
         "review-gate.md"
       ]
+    },
+    {
+      "id": "gate-changed",
+      "block": "factory:changed-since",
+      "description": "Did the gate change files?",
+      "inputs": {
+        "step": "gate"
+      },
+      "exits": {
+        "changed": "tests-after-gate"
+      }
+    },
+    {
+      "id": "tests-after-gate",
+      "block": "factory:flow",
+      "flow": "test-suite",
+      "description": "Tests after the review gate",
+      "side": true,
+      "exits": {
+        "ok": "open-pr"
+      },
+      "on_fail": {
+        "back_to": "build",
+        "retries": 2
+      }
     },
     {
       "id": "open-pr",
@@ -80,12 +106,13 @@
       "side": true,
       "model": "sonnet",
       "budget_minutes": 60,
-      "instructions": "The merge gate found the branch in conflict with main. This step does one thing: resolve the open merge. Resolve the conflicts `git status` shows, keeping both sides' intent, and change nothing else: fix no other finding, tick nothing, and run no full test suite, neither `factory verify` nor a suite's own command: at most the tests of the files you resolved (the next step, recheck, runs the project's gate on the merged tree). This overrides the skill's section on a step that runs again. If no merge is open (a session run), merge origin/main first. Do not commit: the factory commits."
+      "instructions": "The merge gate found the branch in conflict with main. This step does one thing: resolve the open merge. Resolve the conflicts `git status` shows, keeping both sides' intent, and change nothing else: fix no other finding, tick nothing, and run no full test suite, by the factory's command or the suite's own: at most the tests of the files you resolved (the next step, recheck, runs the project's gate on the merged tree). This overrides the skill's section on a step that runs again. If no merge is open (a session run), merge origin/main first. Do not commit: the factory commits."
     },
     {
       "id": "recheck",
-      "block": "factory:verify",
-      "description": "The project's gate on the merged tree",
+      "block": "factory:flow",
+      "flow": "test-suite",
+      "description": "Tests on the merged work",
       "side": true,
       "exits": {
         "ok": "open-pr"

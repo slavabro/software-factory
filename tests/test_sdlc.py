@@ -15,7 +15,7 @@ from pathlib import Path
 import isolation  # noqa: F401,E402 — the user's state is never touched (tests/isolation.py)
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "plugins" / "factory"))
 
-from sfactory import cli, config, sdlc  # noqa: E402
+from sfactory import cli, config, flow, runlog, sdlc, starts  # noqa: E402
 
 PLUGIN = Path(__file__).resolve().parents[1] / "plugins" / "factory"
 
@@ -58,6 +58,56 @@ class Project(unittest.TestCase):
         with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
             code = cli.main(["--repo", str(self.root), "sdlc", *argv])
         return code, out.getvalue(), err.getvalue()
+
+
+class WorkThatNothingLands(Project):
+    """A block whose change another block lands (`needs_after`): the upgrade, which prepares a PR and opens none."""
+    ALONE = [{"id": "upgrade", "block": "factory:upgrade"}]
+    WHY = "step `upgrade` prepares a change, and no later step of this flow lands it"
+
+    def start_problem(self, pid):
+        return starts.check(sdlc.load(config.load(self.root)), pid, "engine", "project", "")
+
+    def test_a_lone_upgrade_step_is_a_warning_and_does_not_start(self):
+        self.proc("up", process(steps=self.ALONE))
+        found = sdlc.check(config.load(self.root))
+        self.assertEqual(found.errors, [])
+        self.assertTrue(any(self.WHY in w for w in found.warnings), found.warnings)
+        self.assertIn(self.WHY, self.start_problem("up"))
+        self.proc("up", process(steps=[*self.ALONE, {"id": "open-pr", "block": "factory:open-pr"}]))
+        self.assertFalse(any(self.WHY in w for w in sdlc.check(config.load(self.root)).warnings))
+        self.assertEqual(self.start_problem("up"), "")
+
+    def test_a_condition_on_a_step_the_flow_lacks_does_not_start(self):
+        self.proc("odd", process(steps=[{"id": "verify", "block": "factory:verify"},
+                                        {"id": "moved", "block": "factory:changed-since", "inputs": {"step": "gate"}}]))
+        self.assertIn("inputs.step: `gate` is not an earlier step", self.start_problem("odd"))
+
+    def test_an_old_upgrade_run_that_is_resumed_is_refused_at_its_step_and_starts_no_agent(self):
+        """What the refusal raises is what the engine ends the run `failed` with (engine/workflows/flow.py, `flow_fail`)."""
+        self.proc("upgrade", process(steps=self.ALONE))
+        project = sdlc.load(config.load(self.root))
+        run = runlog.start("old", str(self.root), "upgrade", executor="engine")
+        runlog.begin(run.id, "upgrade", "m")
+        runlog.end(run.id, "failed")
+        runlog.finish(run.id, "failed")
+        runlog.reopen(run.id)
+        self.assertEqual(flow.advance(project, runlog.get(run.id))["step"]["id"], "upgrade")
+        with self.assertRaisesRegex(flow.FlowError, self.WHY):
+            flow.begin(project, run.id, "upgrade", own_session=True)
+        after = runlog.get(run.id)
+        self.assertEqual((len(after.steps), after.open_step), (1, None))
+
+    def test_a_delivery_run_recorded_with_the_old_step_ids_goes_on_after_its_answer(self):
+        with flow.at_library() as library:
+            run = runlog.start("old", str(self.root), "feature-delivery", target="task", subject="7")
+            for step in ("build", "docs", "verify", "gate", "open-pr", "recheck", "report-merge"):
+                runlog.begin(run.id, step)
+                runlog.end(run.id, "ok")
+            self.assertEqual(flow.advance(library, runlog.get(run.id))["step"]["id"], "approve-merge")
+            runlog.begin(run.id, "approve-merge")
+            runlog.end(run.id, "approved", person=True)
+            self.assertEqual(flow.advance(library, runlog.get(run.id))["step"]["id"], "release")
 
 
 class FactoryLayer(unittest.TestCase):
@@ -703,7 +753,9 @@ class Cli(Project):
         code, out, _ = self.run_cli("new", "upgrade", "--from", "upgrade")
         self.assertEqual(code, 0, out)
         written = json.loads((self.root / ".factory/processes/upgrade.json").read_text())
-        self.assertEqual(written["steps"], [{"id": "upgrade", "block": "factory:upgrade", "stage": "Upgrade"}])
+        self.assertEqual([(s["id"], s.get("flow", s["block"])) for s in written["steps"]], [
+            ("upgrade", "factory:upgrade"), ("moved", "factory:changed-since"), ("verify", "test-suite"),
+            ("deprecations", "deprecation-check"), ("open-pr", "factory:open-pr")])
         self.assertEqual(self.run_cli("check")[0], 0)
         code, out, _ = self.run_cli("show", "upgrade", "--json")
         step = json.loads(out)["steps"][0]
@@ -715,7 +767,8 @@ class Cli(Project):
         code, out, _ = self.run_cli("block", "factory:verify", "--json")
         used = json.loads(out)["used_by"]  # the project's flows, then the factory's own
         self.assertEqual(used[:2], ["sample:verify", "doctor:gate"])
-        self.assertTrue({"feature-delivery:verify", "quality-fix:verify", "quick-change:verify"} <= set(used))
+        self.assertTrue({"feature-delivery:verify.run", "quality-fix:verify.run", "quick-change:verify.run",
+                         "test-suite:run"} <= set(used))
         self.assertEqual(self.run_cli("block", "factory:nope")[0], 1)
 
     def test_check_fails_with_every_problem_named(self):

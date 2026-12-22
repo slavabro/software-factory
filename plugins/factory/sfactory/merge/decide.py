@@ -116,7 +116,7 @@ def decide(snap: Snapshot, policy: Policy, now: float, fixes_base: bool = False)
     if pr.mergeable == "CONFLICTING":  # the one FIX a flow may route (a failed branch update may be auth or network)
         g.outcome = "conflict"
         return fix(f"merge conflict with {base}",
-                   f"Merge origin/{base} into the branch, resolve the conflicts, run the project's checks, push.")
+                   f"Merge origin/{base} into the branch, resolve the conflicts, push.")
     light_seen = next((c for c in checks if policy.light_check and c.name == policy.light_check), None)
     light = bool(light_seen) and light_seen.conclusion == "success"
     if light:

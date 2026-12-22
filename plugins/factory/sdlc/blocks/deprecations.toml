@@ -1,0 +1,6 @@
+kind = "script"
+name = "Check deprecations"
+does = "Runs [upgrade] deprecation_check; fails when a command fails or warns of a deprecation raised from our code."
+run = ["factory step deprecations"]
+runs_in = ["session", "engine"]
+reads = ["upgrade.deprecation_check"]

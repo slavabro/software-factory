@@ -41,7 +41,7 @@ def bring_current(forge: Forge, g: Gate, base: str = "the base branch") -> Gate:
         g.reasons = [f"was behind {base} in code: brought current, CI re-running"]
         return g
     g.verdict, g.update = Verdict.FIX, False
-    g.fix = f"updating the branch failed ({failed}). Merge {base} into it, resolve the conflicts, run the checks, push."
+    g.fix = f"updating the branch failed ({failed}). Merge {base} into it, resolve the conflicts, push."
     return g
 
 

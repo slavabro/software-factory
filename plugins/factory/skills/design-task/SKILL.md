@@ -121,13 +121,13 @@ Mandatory sections, in this order:
    with imports; a new file is shown in full; a change shows the whole function or class with enough around it to
    locate it.
 5. **Constraints & Verification.** The rules that prevent drift: names for new files and functions, import
-   patterns, each error case and what happens, what not to do, and the gate the build must pass (the project's
-   gate is `factory verify`; `factory verify --list` shows what it runs: do not name a tool of your own).
+   patterns, each error case and what happens, and what not to do. Name no gate run: the flow's own test step
+   proves the finished work, and the build runs only the tests the design names.
 6. **Testing Approach.** A table: `#`, `Test`, `File`, `Kind or tier` (use the repo's own tiers if its rules name
    them), `Description`; and the existing fixtures to reuse.
 7. **Implementation Checklist.** Flat and numbered, no phases. Each item starts with a verb, names a file of the
    Files table, and the order follows dependencies (stored data and its migration, then logic, then API, then UI,
-   then tests). The last item is: run the project's gate and fix what it reports.
+   then tests). The last item is: run the tests named in Testing Approach and fix what they report.
 8. **Acceptance Criteria.** Checkboxes; each names the artifact (file, class, endpoint, table), states the
    constraint and can be verified by a test, a command or reading the code.
 9. **Open Questions.** `- [ ]` unresolved, `- [x]` resolved with the decision noted.
