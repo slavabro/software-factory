@@ -2,130 +2,206 @@
 
 Every page the factory renders (the Factory Desk, the costs page) and every figure it writes (the terminal included)
 comes from one place, `plugins/factory/sfactory/ui/`. The rules it puts into code are the data-presentation skill's
-(`plugins/factory/skills/data-presentation/`); this document says where each lives. Decided 2026-12-04 after an audit of
-every Desk page.
+(`plugins/factory/skills/data-presentation/`); this document says where each lives. The look is Temporal's Web UI's
+(2.60.1). The arrangement is the factory's own, from what a person comes to do. The design is copied, not the stack:
+server-rendered Python, no JavaScript framework.
 
-## What the audit found
+## What the Desk is for
 
-The same faults ran across pages, so they are fixed in the base, not page by page:
+In order of use. A page, a column or a control that serves none of these is left out.
 
-| Fault | Where | Fixed by |
+| # | The person comes to | Where | So |
+|---|---|---|---|
+| 1 | **Decide** what waits for them, often on a phone | Inbox | The count is on every page; reading and answering happen beside the queue |
+| 2 | **Check** that nothing is broken or stuck | Overview | The finding first; only exceptions are loud |
+| 3 | **Follow** where an idea, a task or a run is | Backlog, Runs | State first in every row; one click to the run |
+| 4 | **Look at one project** | the project's tabs | A project is a place in the sidebar, not a filter remembered |
+| 5 | **Start** work | Backlog, Flows, Overview | One primary button on the page that owns the thing |
+| 6 | **Set up** how work is done, rarely | Flows, project Setup, System, Costs | Last in the sidebar |
+
+## What is taken from Temporal, and what is not
+
+| Temporal does | Here | Why |
 |---|---|---|
-| Mechanics as the main label: build IDs in every header, hosts, namespaces and paths as the Engine page's content, runner IDs and attempts on CI | header, Engine, CI | the three layers (below); `mechanics()` |
-| No finding: the title only names the page | Overview, Projects, Runs, Engine | `lede()` on every page, written from the data |
-| No "compared to what": durations and costs alone | CI, flow runs, costs | `fmt.usual`, `fmt.against`, `fmt.share` |
-| Boxes inside boxes: a card per section, equal-height project cards | Overview, Projects, Engine, costs | `section()`: space and a hairline |
-| Two primary buttons side by side; a primary button repeated per row | Needs you, Templates | `actions(primary, *quiet)` |
-| Tables hand-built in four styles, only one stacking on a phone | everywhere | `table()`, with `Col` and `Wide` |
-| Tokens defined twice (the Desk and the costs page); money, durations and "ago" formatted two or three ways | status.py, costpage.py, pages.py, ci | `tokens.py`, `fmt.py` |
-| Grammar from code: "1 steps", "1 sessions"; a finding saying "from Upgrade to Upgrade" | Flow, Costs | `fmt.plural`, findings that read the shape |
-| A disclosure (ⓘ) inside a paragraph, pushed onto its own line | Templates | `lede()` is a block |
-| Boxes for reading, none for acting: the Overview's actions a row among the figures (2026-12-06: "the quick actions could be a card") | Overview, costs | `card()`: the one box, for the part you act from; the costs page's unused card rules removed |
+| Left sidebar, icon and word, the one in use filled, a line between two groups | Taken, with section headings and the projects listed | Eleven unlike destinations read better in groups |
+| Namespace picker that scopes every page | **Not taken**: each project is a sidebar item with its own tabs | A namespace is a world of its own; projects share one inbox and one budget, and a remembered scope would hide a waiting decision |
+| Page head: count as title, Refresh, status counts, one button | Taken for lists | |
+| Saved views in a bar above the table | Taken as quick views, fixed by the page; none stored | One person; an address is a saved view |
+| Filter chips, "Add filter" | Taken; no query language | Tens to hundreds of rows, not millions |
+| Framed dense table, footer with page size and columns | Taken | |
+| No group-by in a list | **Partly taken**: one list unless the bands answer the question | Runs by day, tasks by milestone or project, production by product. Flows follow Temporal: one list |
+| No card view | Mostly taken: a table unless the shape is the information | Below |
+| Details open as a full page or an expanded row; drawers only for settings | A page or an expanded row, **and** a reading panel for a queue worked through | Deciding in a queue must not lose the place |
+| Bottom bar on a phone | Taken: the top bar moves to the bottom | Menu and the waiting count sit under the thumb |
+| Collapsible icon sidebar | Not taken | It needs stored state and a script; 208px leaves tables room |
+| Timezone picker, codec, batch jobs, raw query | Not taken | Nothing here needs them |
 
-## The parts
+## Navigation
 
-| Module | Owns |
+| Sidebar section | Items | Holds |
+|---|---|---|
+| (none) | Overview, Inbox (count) | what to look at first |
+| Work | Backlog, Runs | work across every project |
+| Projects | each project (its waiting count), All projects | one project |
+| Shipping | CI, Production | what leaves the factory |
+| Factory | Flows, Costs, System (Engine, Machines as tabs) | the factory itself |
+
+| Rule | |
 |---|---|
-| `ui/tokens.py` | every colour (light and dark), font stack, type size, space, radius (`--radius`, and `--radius-s` for what sits in a line of text), tap size (`--tap`, a finger; `--control`, a toolbar control under a mouse), the page width (`--page-width`); `css_vars()` |
-| `ui/fmt.py` | how a figure reads: `usd`, `usd_exact`, `tokens`, `duration`, `age` (how long something has waited: `12 min`, `5 h`, `2 days`), `ago`, `plural`, `share`, `commit`, `usual`, `against` |
-| `ui/listview.py` | a list page's model, no HTML: `Facet`, `Grouping` (`ONE_LIST`), `Sort`, `Spec` (the registry) and `State` (the query read, what shows, counts, groups, every choice's address) |
-| `ui/html.py` | the components and their stylesheet `CSS`: `lede`, `strip` (a label may open its page), `table` (`Col`, `Wide`, totals; a `Col` with `href` and `sort` is a heading that sorts the list), `choice` (one of a few ways to see the same list, as a segmented control), `summary`, `toolbar`, `list_table` with `ListCol`, and `list_cards` (a list page, below), `facts`, `section`, `details`, `mechanics`, `actions`, `empty`, `mark`, `reading` (a live value and how current it is: read, stale, not current, being read), `as_of` and `read_note` (the same for a section, and in a list's finding line), `tiles` and `tile` (windows onto other pages, hairlines, never boxes), `planned` (a window not built yet: a word, a shape and its owner, never a figure), `bars` (a small series, today darkest; `hollow`, a second part outlined on top, read apart by shape; `wide`, a trend filling its window) and `legend` (what solid and hollow mean, in words), `shares` (parts of a whole as sorted bars, never a pie), `rail` and `Stage` (work moving through stages: each stage's count, its oldest item, a flag; left to right on a desk, stacked with ↓ on a phone), `split` (a main column and a side column, one under the other below 900 px), `card` (the part a page is acted from, its actions, and a confirm step: the one box), `picker` and `Pick` (giving a thing to some of a list, below), `flowchart`, `NodeFace`, `flowline`, `flow_cards` and `flow_key` (drawing a flow, below; the layout as data in `ui/flowgraph.py`), the page frame (`.wrap`: one width, the same place on every page) |
-| `status.py` | the states' words and shapes (`mark`, `MARK_CSS`), which `ui.CSS` includes; ▽ **Longest wait** marks where work has waited longest (a rail's bottleneck) |
+| One place lit | A page about one project (a run, a flow, a task form, a pipeline) lights that project, whichever list you came from; any other lights its own item. A confirm step lights what it goes back to; "Not found" and `/design` light nothing |
+| One way back | A page below another has one back link above its title; no breadcrumbs |
+| A project's place | Its name, then tabs: Backlog, Runs, Flows, CI, Production, Setup. Each tab is that page with `?project=`, so the address holds the place. A project whose setup can't be read stays listed: it opens its Setup, which says why, and Backlog, CI and Production lead there |
+| Cross-project lists stay whole | Inbox, Runs, Backlog, Flows from the sidebar show every project; Project is a filter or a group there |
+| Under 900px | The sidebar is behind a Menu button (a popover: no script); the top bar sits at the bottom |
 
-A page is three layers, in order:
+## Opening something
 
-1. **The decision** (`lede`): one sentence a person acts on, written from the data ("Nothing waits for you. 1
-   schedule is paused. CI passes on both projects."). A list page states its finding, a count, in one quiet line
-   instead (`summary`).
-2. **The meaning**: what happened and whether it is normal (`strip`, `table`, `facts`), each figure with what it is
-   compared to.
-3. **The mechanics** (`mechanics`): IDs, hosts, paths, attempts, runners, folded behind "Technical details".
+| What is opened | Opens as | Test |
+|---|---|---|
+| A thing worked through in a list: a decision, a task, a flow's step | The panel beside the list, with its own address; full width on a phone | You will go back to the list and take the next one |
+| A few facts about one row: a run's step | The row expands under itself | Fits in a few lines |
+| A thing with parts of its own: a run, a flow, a project, a CI pipeline | A full page with a back link and tabs | It has tabs |
+
+There is one panel (`ui.panel`, `--panel-width`), and no second page shows the same thing. Two things still differ:
+
+| Today | Becomes |
+|---|---|
+| `/decide` shows a decision as a page: only it has an approval's tick boxes | The Inbox's panel takes them and `/decide` goes (#434). Until then the panel links to it |
+| Backlog's panel has Expand (1080px) | Stays, as the reader's choice for a long task |
+| A decision with a report page opens a wider panel (960px), so the page can be read | Stays; these two are the only other widths |
+
+## Table, queue, board or cards
+
+| Form | When | Used by |
+|---|---|---|
+| **Table** (the default) | Many of one kind compared by the same fields | Runs, Flows, All projects, CI, Production, Costs, Machines, Backlog's List |
+| **Queue** (two lines a row) | Each item is read as a sentence and answered | Inbox |
+| **Board** | Where an item sits is the information | Backlog |
+| **Cards** | A card shows something a row cannot: a picture | Flows' second view (the flow's shape) |
+
+Never a grid of cards for facts: facts of many things are a table, of one thing `facts`.
+
+## Every list
+
+| List | Quick views | Grouped by, default first | Sorted | Form |
+|---|---|---|---|---|
+| Inbox | Waiting, Answered | none, Project | oldest first | queue |
+| Backlog (one project) | All, Needs you, In a flow, Blocked | lanes: milestone, department, kind, priority, none | plan order | Board, List, Plan |
+| Backlog (every project) | All, Needs you, In a flow, Blocked | Project, none | plan order | table, a row a task |
+| Runs | All, Running, Waiting for you, Didn't finish, Today | Day, Flow, Project, none | newest | table |
+| Flows | All, On a schedule, Attached to none | none, Department, What starts it, Who has it | name | Table (Department is a column), Cards |
+| All projects | — | none | waiting first | table |
+| CI runs | All, Failed, Running | none, Project | newest | table |
+| Production | — | Product | environment order | table |
+| Costs | By department, project, model, task (tabs over one table) | none | cost | table |
+| Machines | — | none | name | table |
+
+**When to group:** by default only when the band changes what you do or how you scan, there are about ten bands or
+fewer, and most hold more than one row. Never by what the page is already scoped to. A value the whole band shares
+leaves the columns. A list that fits one screen is not grouped: 17 flows in 7 departments are two rows a band, so Flows is
+one list.
+
+The table is the end state. The lists move onto it one by one (#434 and #400 to #404); until then a page keeps its
+present grouping.
+
+## Tokens (`ui/tokens.py`)
+
+| Kind | Values (light / dark) |
+|---|---|
+| Page, surface | `#ffffff` / `#111111`, `#fbfbfa` / `#191919` |
+| Text, muted | `#1e1d1b` / `#fbfbfa`, `#544e4c` / `#c3c2bb` |
+| Accent | indigo `#3e63dd` as a fill (white text on it); as link text `#3a5bc7` / `#9eb1ff` |
+| States | running blue (the link indigo), done teal `#00705f` / `#0bd8b6`, attention amber `#8f5300` / `#ffca16`, failed crimson `#c01048` / `#ff92ad`; each with its pill fill |
+| Tables | tinted header row, alternating rows |
+| Type | system sans everywhere, mono for IDs and payloads; 24px titles and figures, 14px body, 12px labels and notes; 16px in a phone's text box |
+| Shape | 4px corners, round pills, thin translucent borders |
+| Sizes | 32px controls under a mouse, 44px under a finger; sidebar 208px, top bar 48px, panel up to 720px; content at full width |
+
+Light and dark follow the system setting. No state is told by colour alone: every one has its word and its shape
+(`sfactory/status.py`).
+
+## The frame (`ui/frame.py`)
+
+| Part | Rule |
+|---|---|
+| Sidebar | Sections as above; an app declares them, the frame draws them |
+| Top bar | The same on every page: how many wait for you (a link to the Inbox), "Runs off" while unattended runs are off, the engine's health. "What waits is not read" and "1 project can’t be read" when so. A phone leaves out an engine that runs well |
+| Page head (`page_head`) | A list: the count is the title ("128 Runs"), Refresh and read time, one primary button at the right, and status count pills only when the list has no quick views. A project's tab: the project's name, what waits there, and the tab's own button and read time. A detail page: back link, status and name, one button and "More actions" |
+| Content | Full width; running prose and notes stay under 62ch |
+
+## Components (`ui/html.py`), and when to use each
+
+| Component | Use it for | Not for |
+|---|---|---|
+| `lede` | The one-sentence finding under a title: what to act on | A second sentence of explanation |
+| `pill` | A state in a table cell, a page head or a count | A state inside a sentence: `mark` |
+| `status_counts` | How many are in each state, each opening that filter, for a list with no quick views | A list with quick views: they count already |
+| `button`, `button.secondary`, `.quiet`, `.danger`, `button_link` | Actions; one primary in a section | A link to read something |
+| `menu`, `row_menu` | "More actions"; a row's actions, an icon at the row's start (a popover, so the table never cuts it off). What holds a `menu` is `position:relative` | A single action: a button |
+| `table`, `list_table` | Rows to compare; framed, compact, underlined links | Named values of one thing: `facts` |
+| `Fold` (a row of `table`) | A row whose detail is read on demand | Detail everyone needs: a column |
+| table footer (`list_table`) | Page size, paging, shown columns | A table that is not a list |
+| `tabs` | A project's places, the parts of one detail page, quick views, each with its count; the address holds the tab | |
+| `facts` | A detail page's facts, as a grid | A comparison |
+| `toolbar` (quick views, search, Add filter, Group, view, Sort) | Narrowing and arranging a list | Anything a page draws by hand |
+| `picker` | Giving a thing to some of a list | Bulk actions on a list |
+| `panel`, `queue` | See "Opening something" and "Table, queue, board or cards" | |
+| `card` | The one box: the part a page is acted from, a confirm step | Grouping: `section` |
+
+`strip`, `tiles`, `rail`, `split`, `bars`, `shares`, `flowchart` keep their duties, in the new tokens.
+`/design` on the Desk shows each of these with sample data. A part inside a live region keeps what the reader opened
+or ticked by its own key (`data-keep`).
+
+A page is three layers, in order: **the decision** (`lede` or the page head), **the meaning** (tables, facts, strips,
+each figure with what it is compared to), **the mechanics** (`mechanics`, folded).
 
 ## A list page
 
-A page that lists many of one thing (#398; the Flows page is the first) is three parts, and the data starts on the
-first screen:
-
-1. **The finding line** (`ui.summary`): one sans sentence that counts ("16 flows · 4 attached to no project"), how
-   current its figures are beside it (`ui.read_note`), and the method behind "ⓘ How this is counted".
-2. **The toolbar** (`ui.toolbar`), one line: search, Filter, Group, the view toggle, Sort. Under it, only while
-   something is filtered, a removable tag for each filter and how many items are left. A control with nothing to
-   choose is left out.
-3. **The list**: `ui.list_table` (one table, one header row, one line a row, each group a band that folds) or
-   `ui.list_cards` (the page's cards under the same bands).
-
-**The registry.** A page declares a `listview.Spec`: its path, its filters (`Facet`), groupings, sorts and views. The
-first of each list is its default and stays out of the address. A new filter is one more `Facet`, a new grouping one more
-`Grouping`, a new column one more `ListCol`; no page writes a control, a band or a list table of its own, and
-`tests/test_design_system.py` holds it.
+A page declares a `listview.Spec` (path, `Facet`s, `Grouping`s, `Sort`s, views, `Quick` views, the words a row is
+found by). No page writes a control, a band or a list table of its own.
 
 | Rule | What it means |
 |---|---|
-| The address is the view | Every choice is a link, so a view can be bookmarked and sent. An unknown view, group or sort is the default; an unknown filter value matches nothing and shows as a tag to remove |
-| Counts say what a click gives | Each value is counted under the other filters; a value with none is hidden unless it is the one in use |
-| A long filter folds | One with more than 7 values is folded and has a box to find one, so 80 departments take the room of one |
-| One list | `ONE_LIST` among the groupings: no bands, the sort runs over every item. A column that names its `band` says what the bands said whenever the list is not grouped by it |
-| Said once | With `fold`, a value every row of a group shares is in the group's line, and a column that says one thing in every group is left out. Never in one list, which has no line to say it |
-| "—" and zero | "—" is no figure (no runs, not counted, not read). A zero is "0", with what it means on it; a figure that cannot apply says why ("no agent"). Unknown figures sort last, by name |
-| Sort is offered once | The table sorts by its headings, with ↑ or ↓; the Sort menu is for cards and for a phone's table |
-| Search | It reads every `[data-row]`, which the components mark, and the words in `data-search` the row does not show; a row found by one says "matches …". It opens folded groups while it runs |
-| Control sizes | `--control` (32px) under a mouse, `--tap` (44px) under a finger and at phone width; a filter tag looks smaller than the area that takes the click |
-| On a phone | Rows wrap into labelled values, a panel spans the toolbar, a text box is 16px so that iPhone Safari does not zoom the page |
-| Without script | Filters, groups, sort, view and folding are links, disclosures and checkboxes; only the search needs script, and its box stays hidden without it |
-| Quiet by default | Controls are body ink with hairlines; what is in use is marked by weight, fill and ✓, never by colour alone |
+| Quick views first | A named set of filters above the toolbar, each with its count |
+| Add filter, then chips | Each filter in use is a tag to remove; "Clear all" from two |
+| The address is the view | Quick view, filters, search, group, sort, view, page, page size and hidden columns are all in it. An unknown value of a choice is the default; an unknown filter value matches nothing |
+| A choice starts at page one | Changing a filter, search, group, sort or page size goes back to the first page |
+| Search | Typing narrows what is on the page; Enter searches the whole list, on the server, and works without script. A list of several pages says so when nothing on this page matches |
+| Counts say what a click gives | Counted under the other filters; a value with none is hidden unless in use |
+| A long filter folds | More than 7 values: folded, with a box to find one |
+| "—" and zero | "—" is no figure; a zero is "0"; unknown sorts last |
 
-**What it is taken from** (read 2026-12-19):
+## Lists: actions
 
-| Source | Taken |
+| Rule | What it means |
 |---|---|
-| Linear [display options](https://linear.app/docs/display-options), [filters](https://linear.app/docs/filters) | Which rows (Filter) apart from how they show (Group, Sort); a count in each band; the address is the view |
-| [GitHub issues](https://docs.github.com/en/issues/tracking-your-work-with-issues/using-issues/filtering-and-searching-issues-and-pull-requests) | Sort as one menu; one control clears every filter |
-| [Datadog facets](https://docs.datadoghq.com/logs/explorer/facets/) | Quiet counts beside values; a find box in a long filter |
-| Stripe [filter controls](https://docs.stripe.com/stripe-apps/patterns/filter-controls.md), [empty states](https://docs.stripe.com/stripe-apps/patterns/empty-state.md) | Removable tags, only while filtering; "nothing matches" apart from "could not be read" |
-| Airtable [grouping](https://support.airtable.com/docs/grouping-records-in-airtable), [row height](https://support.airtable.com/docs/row-height) | The controls' order; folding bands in one grid; short rows |
-| [Jira list view](https://support.atlassian.com/jira-software-cloud/docs/organize-the-list-view) | Search first, then Filter and Group |
-| [Notion views](https://www.notion.com/help/views-filters-and-sorts) | A view keeps its filters, sort and group (here in its address, not stored) |
-| [Grafana lists of objects](https://grafana.com/developers/saga/templates/lists-of-objects/) | The toolbar directly on the list; an empty or failed list says why in its place |
-| Vercel Geist [table](https://vercel.com/geist/table), [filter params](https://vercel.com/geist/filter-params) | Sortable headings, "—" for unknown, tabular figures, filters in the address |
+| A row's actions | One icon button at the start of the row (`row_menu`), never a row of buttons. The queue keeps its two quiet answers in the row |
+| Bulk actions | Tick boxes only where acting on many is safe, and the bar appears only while a row is ticked; its buttons are secondary, or danger with ✕. No bulk approve |
+| A change is shown first | Every action opens its confirm step |
 
-**Still to move onto it**, each its own task:
+## Phone
 
-- [Inbox: filter through the list toolbar](https://github.com/slavabro/software-factory/issues/400)
-- [Backlog: filters and grouping on the list page](https://github.com/slavabro/software-factory/issues/401)
-- [Runs: list page](https://github.com/slavabro/software-factory/issues/402)
-- [Costs: tables on the list page](https://github.com/slavabro/software-factory/issues/403)
-- [Projects: list page](https://github.com/slavabro/software-factory/issues/404)
-
-## Giving a thing to some of a list
-
-Attaching a thing to members of a list, or detaching it (a flow and the projects), is one control: `ui.picker`, one
-list of every member, always in view, ticked when it has the thing, with one button to review every change. Each row
-says how the member has it and "Needs setup" in words while something is unset; what it needs is filled in place,
-under its row while it is ticked, and goes with the same review, so attaching and setting up are one step, not a
-trip to a panel and back. No page has per-row Attach or Detach buttons, a second select for the same job, a gear, or
-its own list. Changes pass the confirm step like any other change. `tests/test_design_system.py` holds it.
+The sidebar folds behind Menu, the top bar sits at the bottom, rows stack into labelled lines, the panel is full
+width, tap targets are 44px, no page scrolls sideways.
 
 ## Drawing a flow
 
-A flow is `ui.flowchart` (one line, `ui.flowline`): left to right, wrapping at any width. A step's box holds its
-number, a short name and one line. The outline says the kind (agent pill, script square, decision hexagon, production
-octagon, called flow stacked), always with the word; the box and its shape are also softly tinted by kind (`NODE_TINTS`,
-the `tint-*` tokens), never as the only signal; on a run page a step's state colour replaces the tint. `tests/test_design_system.py` holds
-it.
+`ui.flowchart` (one line: `ui.flowline`): left to right, wrapping. A step's box holds its number, a short name and one
+line. The outline says the kind (agent pill, script square, decision hexagon, production octagon, called flow
+stacked), always with the word; the tint is never the only signal; on a run page the state's colour replaces the tint.
 
 ## What is configuration, not code
 
-Words that belong to a project live in its `.factory.toml`, never in the factory's code: a CI stage's name and the jobs
-it holds (`[[ci.stages]]`), what a check proves (`[ci.checks]`), which workflows only run CI itself (`[ci] plumbing`)
-— docs/factory-ci.md. The factory's own vocabulary (a target kind's words, a state's word) lives with the model that
-owns it (`ci.model.Kind.words`, `status.STATUSES`).
+Words that belong to a project live in its `.factory.toml`: a CI stage's name and jobs, what a check proves
+(docs/factory-ci.md). The factory's own vocabulary lives with the model that owns it (`ci.model.Kind.words`,
+`status.STATUSES`).
 
 ## Held by tests
 
-`tests/test_design_system.py` fails a page module that writes a colour, a font stack, a type size or a radius
-(`999px`, fully round, is a shape and allowed), builds a `<table>` by hand or boxes a section as a card; it parses every
-stylesheet (a brace left open or a fragment with no selector fails) and fails a page stylesheet that restates a rule
-`ui.CSS` owns (change it there, for every page) or that sets the frame's width or margin (`.wrap`, `main`); it checks that every token reaches the stylesheet in both themes, that a table stacks
-into labelled rows on a phone, that a list's controls, rows and bands come only from the list components (above), that a rail and a split stack on one, that a bar's second part reads by its shape (an outline in the same ink), and that parts of a whole are sorted bars. A page that needs something the system lacks adds it to `sfactory/ui` for every page. The Overview's tests
-(`engine/tests/test_overview.py`) hold that a placeholder shows no figure, that every window and stage opens its page, that
-the stage where work waited longest is the one marked, and that a run past twice its step's usual is called slow.
+`tests/test_design_system.py` fails a page module that writes a colour, a font stack, a type size or a radius, builds a
+table by hand, boxes a section, draws a list control, or restates a rule or the frame the system owns; it parses every
+stylesheet; it checks that every token reaches both themes, that text and pills read (4.5:1), that step tints stay apart
+without red and green, that a table and a list stack on a phone, that the sidebar folds, that no stylesheet uses a token
+that is gone, and (`engine/tests/test_desk_design.py`) that every component named here has its sample on `/design` and
+that no page lights more than one sidebar item, and each but `/design` and "Not found" lights one
+(`engine/tests/test_desk_links.py`).

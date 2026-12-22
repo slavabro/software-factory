@@ -39,14 +39,19 @@ def mark(key: str, word: str | None = None) -> str:
     return str(status.mark(key, word))
 
 
+def pill(key: str, word: str | None = None) -> str:
+    """A state as a round pill: its shape and word on its tone's fill."""
+    return str(status.mark(key, word, "pill"))
+
+
 def lede(sentence: str) -> str:
-    """The finding: what the page shows, first, in the serif. `sentence` is HTML (escape what goes in it); a block,
+    """The finding: what the page shows, first. `sentence` is HTML (escape what goes in it); a block,
     so an explanation folded beside it (a disclosure) stays on its line."""
     return f'<div class="lede">{sentence}</div>'
 
 
 def strip(items: Iterable[tuple[str, str, str] | tuple[str, str, str, str]]) -> str:
-    """Headline figures in one strip, label above, figure in the serif, a short note under (never a card each). An
+    """Headline figures in one strip, label above, then the figure, a short note under (never a card each). An
     item's fourth part, when given, is where its label leads: the page that owns the figure."""
     cells = []
     for label, figure, note, *where in items:
@@ -57,8 +62,8 @@ def strip(items: Iterable[tuple[str, str, str] | tuple[str, str, str, str]]) -> 
 
 
 def tile(title: str, href: str, body: str, fact: str = "", cls: str = "") -> str:
-    """A window onto one part of the system: its title opens the page that owns the detail, its key fact in the
-    serif, then a few lines (HTML). Windows sit in `tiles`, separated by hairlines, never boxed."""
+    """A window onto one part of the system: its title opens the page that owns the detail, its key fact, then a
+    few lines (HTML). Windows sit in `tiles`, separated by hairlines, never boxed."""
     head = f'<a href="{e(href)}">{e(title)} <span aria-hidden="true">›</span></a>' if href else e(title)
     key = f'<div class="fact">{fact}</div>' if fact else ""
     return f'<div class="tile{" " + e(cls) if cls else ""}"><h2>{head}</h2>{key}{body}</div>'
@@ -384,8 +389,8 @@ def projects(links: Sequence[ProjectLink], key: str, what: str, total: int | Non
 
 @dataclass(frozen=True)
 class Stage:
-    """One stage of a rail (`rail`): its name, the page that owns it, what sits in it now (HTML, in the serif), a
-    line under (HTML), and its flag (a mark: the longest wait, stuck), if any."""
+    """One stage of a rail (`rail`): its name, the page that owns it, what sits in it now (HTML), a line
+    under (HTML), and its flag (a mark: the longest wait, stuck), if any."""
 
     name: str
     href: str
@@ -439,38 +444,62 @@ def _head(col: Col) -> str:
                                                                    else word) + "</th>"
 
 
-def table(cols: Sequence[Col], rows: Iterable[Sequence[str] | Wide], cls: str = "", empty_text: str = "",
+@dataclass(frozen=True)
+class Fold:
+    """A row of `table` whose detail (HTML) opens on demand. `label` names it to a screen reader;
+    `key` is the row's own, when another row may have the same label."""
+    cells: Sequence[str]
+    detail: str
+    label: str
+    open: bool = False
+    key: str = ""
+
+
+def table(cols: Sequence[Col], rows: Iterable[Sequence[str] | Wide | Fold], cls: str = "", empty_text: str = "",
           foot: Sequence[str] | None = None) -> str:
-    """Rows to compare. Cells are HTML; a `Wide` row spans the table. On a phone each row stacks into labelled lines,
-    so the page never scrolls sideways; on a desk a wide table scrolls inside its own frame."""
-    body = []
-    for row in rows:
-        if isinstance(row, Wide):
-            body.append(f'<tr class="wide"><td colspan="{len(cols)}">{row}</td></tr>')
-            continue
-        cells = []
-        for col, cell in zip(cols, row):
+    """Rows to compare. Cells are HTML; a `Wide` row spans the table, a `Fold` row opens its detail under it. On a
+    phone each row stacks into labelled lines, so the page never scrolls sideways; on a desk a wide table scrolls
+    inside its own frame."""
+
+    def cells_of(row: Sequence[str], lead: str = "") -> str:
+        out = []
+        for i, (col, cell) in enumerate(zip(cols, row)):
             kind = ' class="num"' if col.num else ""
             label = f' data-label="{e(col.label)}"' if col.label and col.phone else ""
-            cells.append(f"<td{kind}{label}>{cell}</td>")
-        body.append(f'<tr>{"".join(cells)}</tr>')
-    if not body:
+            out.append(f"<td{kind}{label}>{lead if not i else ''}{cell}</td>")
+        return "".join(out)
+
+    bodies, plain = [], []
+    for row in rows:
+        if isinstance(row, Wide):
+            plain.append(f'<tr class="wide"><td colspan="{len(cols)}">{row}</td></tr>')
+        elif isinstance(row, Fold):
+            if plain:
+                bodies.append(f'<tbody>{"".join(plain)}</tbody>')
+                plain = []
+            checked = " checked" if row.open else ""
+            toggle = (f'<label class="fold-toggle"><input type="checkbox" class="sr"{checked} '
+                      f'data-keep="fold:{e(row.key or row.label)}" aria-label="Details of {e(row.label)}"></label>')
+            bodies.append(f'<tbody class="fold"><tr>{cells_of(row.cells, toggle)}</tr>'
+                          f'<tr class="wide"><td colspan="{len(cols)}">{row.detail}</td></tr></tbody>')
+        else:
+            plain.append(f"<tr>{cells_of(row)}</tr>")
+    if plain:
+        bodies.append(f'<tbody>{"".join(plain)}</tbody>')
+    if not bodies:
         return empty(empty_text) if empty_text else ""
     head = "".join(_head(c) for c in cols)
     total = ""
-    if foot is not None:  # the totals row: figures right-aligned like their columns
-        cells = []
-        for col, cell in zip(cols, foot):  # labelled like the body's cells, so they stack the same on a phone
-            label = f' data-label="{e(col.label)}"' if col.label and col.phone else ""
-            cells.append(f'<td{" class=num" if col.num else ""}{label}>{cell}</td>')
-        total = f'<tfoot><tr>{"".join(cells)}</tr></tfoot>'
+    if foot is not None:  # the totals row: figures right-aligned like their columns, stacking the same on a phone
+        total = f"<tfoot><tr>{cells_of(foot)}</tr></tfoot>"
     return (f'<div class="scroll"><table class="t{" " + e(cls) if cls else ""}"><thead><tr>{head}</tr></thead>'
-            f'<tbody>{"".join(body)}</tbody>{total}</table></div>')
+            f'{"".join(bodies)}{total}</table></div>')
 
 
-def facts(rows: Iterable[tuple[str, str]]) -> str:
-    """A few named values (values are HTML)."""
-    return '<dl class="facts">' + "".join(f"<dt>{e(k)}</dt><dd>{v}</dd>" for k, v in rows) + "</dl>"
+def facts(rows: Iterable[tuple[str, str]], grid: bool = False) -> str:
+    """A few named values (values are HTML). `grid`: side by side, as many across as fit."""
+    return (f'<dl class="facts{" grid" if grid else ""}">' + "".join(f"<dt>{e(k)}</dt><dd>{v}</dd>" for k, v in rows)
+            + "</dl>")
 
 
 def section(title: str, body: str, info_html: str = "", anchor: str = "") -> str:
@@ -575,7 +604,7 @@ def progress(steps: Sequence[tuple[str, str, bool]]) -> str:
 def live(region: str, every: float, body: str) -> str:
     """A part of a page kept current while it is open: desk.js reads the page again every `every` seconds (while the
     tab is visible) and puts this region's new HTML in place. Read-only parts only: never a form being filled. View-only
-    state (disclosures, folded groups) is kept as the reader left it."""
+    state (disclosures, folded groups) is kept as the reader left it; ticks and folded rows by their key (`data-keep`)."""
     return f'<div class="live" id="live-{e(region)}" data-live data-every="{int(every)}">{body}</div>'
 
 
@@ -765,8 +794,8 @@ const narrow = (box) => {
   found.forEach((el) => {
     const why = el.querySelector("[data-why]");
     if (why) why.textContent = "";
-    let shown = el.textContent;  // a closed list of projects shows none of its names
-    el.querySelectorAll("details.projects:not([open]) ul").forEach((u) => { shown = shown.replace(u.textContent, ""); });
+    let shown = el.textContent;  // a closed list of projects shows none of its names, nor a row's menu its actions
+    el.querySelectorAll("details.projects:not([open]) ul, .row-panel").forEach((u) => { shown = shown.replace(u.textContent, ""); });
     const seen = (shown + " " + (el.title || "")).toLowerCase();
     const unseen = (el.dataset.search || "").split("\n").filter(Boolean);
     const all = (seen + " " + unseen.join(" ")).toLowerCase();
@@ -783,11 +812,12 @@ const narrow = (box) => {
   });
   document.querySelectorAll("[data-nomatch]").forEach((p) => { p.hidden = !found.length || found.some((el) => !el.hidden); });
   const left = found.filter((el) => !el.hidden).length;
-  const said = box.parentElement.querySelector("[data-found]");
-  said.textContent = words.length ? `${left} match${left === 1 ? "es" : ""} the search` : "";
+  const said = box.closest(".toolbar").querySelector("[data-found]");
+  const paged = box.form && box.form.dataset.pages ? " on this page. Enter searches all" : "";
+  said.textContent = words.length ? `${left} match${left === 1 ? "es" : ""} the search${paged}` : "";
 };
 const searches = () => document.querySelectorAll("input.filter[data-filter]");
-searches().forEach((box) => { box.hidden = false; });
+searches().forEach((box) => { box.hidden = false; if (box.value) narrow(box); });
 document.addEventListener("input", (ev) => {
   if (ev.target instanceof HTMLInputElement && ev.target.matches("input.filter[data-filter]")) narrow(ev.target);
 });
@@ -803,18 +833,19 @@ document.addEventListener("factory:updated", () => searches().forEach((box) => {
 CSS: str = tokens.css_vars() + """
 *{box-sizing:border-box}
 html{scrollbar-gutter:stable}
-.wrap{max-width:var(--page-width);margin:0 auto;padding:12px 16px}
+.wrap{padding:var(--space-m) var(--space-l)}
 body{margin:0;background:var(--bg);color:var(--fg);font:var(--size-body)/1.5 var(--sans)}
 a{color:var(--ink)}
 code{font:var(--size-note) var(--mono);overflow-wrap:anywhere}
-h1{font-family:var(--serif);font-size:var(--size-title);font-weight:600;margin:20px 0 8px;text-wrap:balance}
-h2{font-size:var(--size-finding);margin:0 0 8px;display:flex;flex-wrap:wrap;align-items:center;gap:8px}
+h1{font-size:var(--size-title);font-weight:600;margin:12px 0 8px;text-wrap:balance}
+h2{font-size:var(--size-body);margin:0 0 8px;display:flex;flex-wrap:wrap;align-items:center;gap:8px}
 h3{font-size:var(--size-body);margin:14px 0 4px}
 .note{color:var(--muted);font-size:var(--size-note)}
+p,.note{max-width:62ch}
 .reading{white-space:normal}
 .as-of{margin:-6px 0 12px}
 .scroll+.as-of{margin-top:8px}
-.lede{font-family:var(--serif);font-size:var(--size-finding);line-height:1.45;max-width:62ch;margin:4px 0 18px;
+.lede{font-size:var(--size-finding);line-height:1.45;max-width:62ch;margin:4px 0 18px;
 text-wrap:pretty}
 section.part{margin:var(--space-l) 0;padding-top:var(--space-m);border-top:1px solid var(--border)}
 section.part:first-of-type{border-top:0;padding-top:0}
@@ -823,17 +854,21 @@ border-bottom:1px solid var(--border);margin:0 0 var(--space-l)}
 .stat{padding:12px 16px 12px 0;min-width:0}
 .stat+.stat{padding-left:16px;border-left:1px solid var(--border)}
 .stat .label{font-size:var(--size-label);color:var(--muted)}
-.stat .value{font-family:var(--serif);font-size:var(--size-figure);font-variant-numeric:tabular-nums;line-height:1.2}
+.stat .value{font-size:var(--size-figure);font-variant-numeric:tabular-nums;line-height:1.2}
 .stat .value .mark{white-space:normal}
 .stat .value .words{font-size:var(--size-finding);line-height:1.3;display:block}
 dl.facts{display:grid;align-items:baseline;grid-template-columns:max-content 1fr;gap:6px 16px;margin:0}
 dl.facts dt{color:var(--muted);font-size:var(--size-note);padding-top:2px}
 dl.facts dd{margin:0;min-width:0;overflow-wrap:anywhere}
-.scroll{overflow-x:auto;margin-top:12px}
+.scroll{overflow-x:auto;margin-top:12px;border:1px solid var(--border);border-radius:var(--radius)}
 table{width:100%;border-collapse:collapse;font-size:var(--size-body)}
-th{text-align:left;font-size:var(--size-label);font-weight:600;color:var(--muted);border-bottom:1px solid var(--border);
-padding:6px 8px}
-td{border-bottom:1px solid var(--border);padding:8px;vertical-align:top}
+th{text-align:left;font-size:var(--size-label);font-weight:600;color:var(--muted);background:var(--head);
+border-bottom:1px solid var(--border);padding:var(--space-xs) var(--space-s)}
+td{border-bottom:1px solid var(--border);padding:var(--space-xs) var(--space-s);vertical-align:top}
+tbody tr:nth-child(even){background:var(--stripe)}
+tbody.fold>tr{background:none}
+tbody.fold:nth-of-type(even)>tr{background:var(--stripe)}
+table>tbody:last-child>tr:last-child td{border-bottom:0}
 th.num,td.num{text-align:right;font-variant-numeric:tabular-nums;white-space:nowrap}
 tr.wide td{border-top:0;padding-top:0}
 tfoot td{font-weight:600;border-bottom:0}
@@ -846,7 +881,7 @@ details.sub>summary .sub-title::before{content:"▸";display:inline-block;width:
 details.sub[open]>summary .sub-title::before{content:"▾"}
 details.sub>summary .sub-fact{font-size:var(--size-note);color:var(--muted);text-align:right;overflow-wrap:anywhere}
 details.sub>.sub-body{padding:0 0 14px 1.1em;font-size:var(--size-body)}
-.actions{display:flex;flex-wrap:wrap;align-items:flex-end;gap:10px 14px;margin-top:12px}
+.actions{position:relative;display:flex;flex-wrap:wrap;align-items:flex-end;gap:10px 14px;margin-top:12px}
 .empty{color:var(--muted);font-size:var(--size-body)}
 .stat .label a{color:inherit}
 .tiles{display:grid;grid-template-columns:repeat(auto-fill,minmax(300px,1fr));gap:0 var(--space-l);
@@ -855,9 +890,9 @@ margin:var(--space-l) 0}
 .tile h2{font-size:var(--size-body);margin:0 0 var(--space-xs)}
 .tile h2 a{color:var(--fg);text-decoration:none}
 .tile h2 a:hover,.tile h2 a:focus-visible{text-decoration:underline}
-.tile .fact{font-family:var(--serif);font-size:var(--size-figure);line-height:1.2;
+.tile .fact{font-size:var(--size-figure);line-height:1.2;
 font-variant-numeric:tabular-nums;margin:0 0 var(--space-xs)}
-.tile .fact .mark{font-family:var(--sans);font-size:var(--size-body)}
+.tile .fact .mark{font-size:var(--size-body)}
 .tile p{margin:var(--space-xs) 0}
 .tile.planned{border-top-style:dashed}
 svg.bars{width:140px;height:28px;display:block;margin:var(--space-xs) 0}
@@ -886,8 +921,8 @@ grid-auto-columns:minmax(0,1fr);border-top:1px solid var(--border);border-bottom
 .rail-stage+.rail-stage::before{content:"›";position:absolute;left:-0.35em;top:var(--space-s);background:var(--bg);color:var(--muted);
 padding:0 2px}
 .rail-name{font-size:var(--size-label);color:var(--muted);font-weight:600}
-.rail-figure{font-family:var(--serif);font-size:var(--size-figure);line-height:1.2;font-variant-numeric:tabular-nums}
-.rail-figure .mark{font-family:var(--sans);font-size:var(--size-body)}
+.rail-figure{font-size:var(--size-figure);line-height:1.2;font-variant-numeric:tabular-nums}
+.rail-figure .mark{font-size:var(--size-body)}
 .rail-flag{margin-top:var(--space-xs)}
 .rail-stage.flagged .rail-figure{font-weight:600}
 .split{display:grid;grid-template-columns:minmax(0,2fr) minmax(0,1fr);gap:0 var(--space-l);align-items:start}
@@ -902,13 +937,13 @@ section.card h2{font-size:var(--size-body)}
 .drawer:target,.drawer.is-open{visibility:visible;pointer-events:auto}
 .drawer .scrim{position:absolute;inset:0;background:var(--scrim);opacity:0;transition:opacity .18s}
 .drawer:target .scrim,.drawer.is-open .scrim{opacity:1}
-.drawer-panel{position:absolute;top:0;right:0;bottom:0;width:min(640px,100vw);box-sizing:border-box;overflow:auto;
+.drawer-panel{position:absolute;top:0;right:0;bottom:0;width:min(var(--panel-width),100vw);box-sizing:border-box;overflow:auto;
 background:var(--bg);border-left:1px solid var(--border);box-shadow:-12px 0 32px var(--shadow);
 padding:0 22px 28px;transform:translateX(100%);transition:transform .2s ease-out}
 .drawer:target .drawer-panel,.drawer.is-open .drawer-panel{transform:none}
 .drawer-head{position:sticky;top:0;z-index:1;background:var(--bg);padding:16px 0 10px;border-bottom:1px solid var(--border);
 display:grid;grid-template-columns:1fr auto;align-items:center;gap:2px 12px}
-.drawer-head h2{grid-column:1;margin:0;font-family:var(--serif);font-size:var(--size-finding)}
+.drawer-head h2{grid-column:1;margin:0;font-size:var(--size-finding)}
 .drawer-head .kicker{font-size:var(--size-note);color:var(--muted);display:flex;gap:6px;align-items:center}
 .drawer-head .close{grid-column:2;grid-row:1/3;display:inline-flex;align-items:center;justify-content:center;
 min-width:44px;min-height:44px;font-size:var(--size-title);color:var(--fg);text-decoration:none;border-radius:50%}
@@ -936,7 +971,7 @@ border:1px solid var(--border);border-radius:var(--radius);text-decoration:none}
 nav.filters a[aria-current]{border-color:var(--ink);font-weight:600}
 nav.move{display:flex;justify-content:space-between;align-items:center;gap:var(--space-s);margin-top:var(--space-s)}
 nav.move a{display:inline-flex;align-items:center;min-height:var(--tap)}
-.case .finding{font-family:var(--serif);font-size:var(--size-finding);line-height:1.45;margin:var(--space-s) 0 var(--space-m)}
+.case .finding{font-size:var(--size-finding);line-height:1.45;margin:var(--space-s) 0 var(--space-m)}
 .case h3{font-size:var(--size-label);font-weight:600;color:var(--muted);text-transform:uppercase;letter-spacing:.05em;
 margin:var(--space-l) 0 var(--space-xs)}
 .panel details.sub{margin:0}
@@ -994,6 +1029,36 @@ details.projects li+li{border-top:1px solid var(--border)}
 details.projects li[hidden]{display:none}
 details.projects input.filter{margin:0 0 var(--space-xs)}
 @media (prefers-reduced-motion:reduce){.drawer .scrim,.drawer-panel{transition:none}}
+.pill{display:inline-block;padding:0 var(--space-s);border-radius:999px;background:var(--pill-neutral);
+font-size:var(--size-label)}
+ul.status-counts{list-style:none;margin:0;padding:0;display:flex;flex-wrap:wrap;gap:var(--space-s)}
+ul.status-counts a{display:inline-flex;align-items:center;min-height:var(--control);text-decoration:none}
+ul.status-counts a[aria-current] .pill{outline:2px solid currentColor}
+button,a.button{display:inline-flex;align-items:center;justify-content:center;gap:var(--space-xs);font:inherit;
+font-weight:600;color:var(--on-accent);background:var(--accent);border:1px solid var(--accent);
+border-radius:var(--radius);min-height:var(--control);padding:0 var(--space-m);cursor:pointer;text-decoration:none}
+button.secondary,a.button.secondary{background:transparent;color:var(--ink);border-color:var(--ink)}
+button.quiet,a.button.quiet{background:transparent;color:var(--ink);border-color:var(--border);font-weight:500}
+button.danger,a.button.danger{background:transparent;color:var(--danger);border-color:var(--danger)}
+button.secondary:disabled{color:var(--muted);border-color:var(--border);cursor:default}
+button[aria-busy="true"]{cursor:progress;opacity:.75}
+input[type=text],select{font:inherit;color:var(--fg);background:var(--bg);border:1px solid var(--border);
+border-radius:var(--radius);min-height:var(--control);padding:0 var(--space-s)}
+input[type=text]{min-width:min(320px,100%)}
+nav.tabs{display:flex;flex-wrap:wrap;gap:0 var(--space-m);border-bottom:1px solid var(--border);
+margin:0 0 var(--space-m)}
+nav.tabs a{display:inline-flex;align-items:center;gap:var(--space-xs);min-height:var(--control);color:var(--muted);
+text-decoration:none;border-bottom:2px solid transparent}
+nav.tabs a[aria-current]{color:var(--fg);font-weight:600;border-bottom-color:var(--accent)}
+.count{font-size:var(--size-label);background:var(--pill-neutral);border-radius:999px;padding:0 var(--space-s)}
+tbody.fold:not(:has(.fold-toggle input:checked))>tr.wide{display:none}
+.fold-toggle{display:inline-flex;align-items:center;justify-content:center;min-width:var(--control);
+min-height:var(--control);cursor:pointer}
+.fold-toggle::before{content:"▸";color:var(--muted)}
+.fold-toggle:has(input:checked)::before{content:"▾"}
+.fold-toggle:has(input:focus-visible){outline:2px solid var(--ink)}
+dl.facts.grid{grid-template-columns:repeat(auto-fill,minmax(200px,1fr));gap:var(--space-s) var(--space-m)}
+@media (max-width:640px){input:not([type=checkbox],[type=radio]),select,textarea{font-size:var(--size-input)!important}}
 """ + status.MARK_CSS + """
 @media (max-width:900px){
 .split{grid-template-columns:minmax(0,1fr)}
@@ -1022,7 +1087,7 @@ dl.facts{grid-template-columns:1fr;gap:0}
 dl.facts dd{margin-bottom:8px}
 table.t{min-width:0}
 table.t thead{display:none}
-table.t tr{display:block;padding:10px 0;border-bottom:1px solid var(--border)}
+table.t tr{display:block;padding:10px var(--space-s);border-bottom:1px solid var(--border)}
 table.t td{display:block;border:0;padding:2px 0;text-align:left}
 table.t td[data-label]::before{content:attr(data-label) ": ";color:var(--muted);font-size:var(--size-label)}
 table.t tr.wide{padding-top:0}
@@ -1065,7 +1130,7 @@ ol.fc>li.fc-end{min-height:58px;justify-content:center;font-size:var(--size-labe
 .fc-node{display:flex;width:148px;min-height:58px;color:var(--fg);text-decoration:none;--edge:var(--line);
 --fill:var(--tint,var(--card))}
 .fc-face{flex:1;display:flex;flex-direction:column;justify-content:center;min-width:0;padding:6px 14px;
-border:1px solid var(--edge);border-radius:var(--radius-s);background:var(--fill);overflow-wrap:anywhere}
+border:1px solid var(--edge);border-radius:var(--radius);background:var(--fill);overflow-wrap:anywhere}
 .fc-title{font-size:var(--size-note);font-weight:600;line-height:1.3}
 .fc-n,.fc-kind,.fc-exit{color:var(--muted);font-weight:400}
 .fc-kind,.fc-exit,.fc-state{font-size:var(--size-label);line-height:1.4}
@@ -1115,16 +1180,62 @@ def choice(label: str, options: Sequence[tuple[str, str, bool]]) -> str:
         f'<a href="{e(href)}"{here if on else ""}>{e(name)}</a>' for name, href, on in options) + "</nav>")
 
 
-def _menu(head: str, body: str, cls: str = "") -> str:
-    """A button that opens a panel, no script (`name`: one open at a time). `head` and `body` are HTML."""
-    return (f'<details class="menu{" " + cls if cls else ""}" name="toolbar"><summary>{head}</summary>'
+def status_counts(counts: Sequence[tuple[str, str, int, str, bool]]) -> str:
+    """How many are in each state, each a pill that opens that view: (status key, word, how many, where, in use)."""
+    here = ' aria-current="true"'
+    items = "".join(f'<li><a href="{e(href)}"{here if on else ""}>{pill(key, f"{n:,} {word}")}</a></li>'
+                    for key, word, n, href, on in counts)
+    return f'<ul class="status-counts" aria-label="By state">{items}</ul>' if items else ""
+
+
+def button_link(label: str, href: str, kind: str = "primary") -> str:
+    """A link drawn as a button (`kind`: primary, secondary, quiet, danger): it opens, it never changes anything."""
+    return f'<a class="button {e(kind)}" href="{e(href)}">{e(label)}</a>'
+
+
+def menu(head: str, body: str, cls: str = "", name: str = "toolbar", label: str = "") -> str:
+    """A button that opens a panel, no script (`name`: one open at a time). `head` and `body` are HTML; `label` names
+    a button whose head is only an icon. Where it sits has `position:relative`: its panel is placed from there on a
+    narrow screen."""
+    said = f' aria-label="{e(label)}"' if label else ""
+    group = f' name="{e(name)}"' if name else ""
+    return (f'<details class="menu{" " + e(cls) if cls else ""}"{group}><summary{said}>{head}</summary>'
             f'<div class="menu-panel">{body}</div></details>')
 
+
+def row_menu(of: str, items: Sequence[str], key: str = "") -> str:
+    """A row's actions behind one icon at its start (`items`: links or forms, HTML); "" when it has none. A popover, so
+    the table's own scrolling never cuts it off. `key`: the row's own, when another row may have the same name."""
+    if not items:
+        return ""
+    ident = "row-" + re.sub(r"[^A-Za-z0-9_-]", "-", key or of)
+    body = "".join(f"<li>{i}</li>" for i in items)
+    return (f'<button type="button" class="row-menu quiet" popovertarget="{ident}" aria-label="Actions for {e(of)}">'
+            f'<span aria-hidden="true">⋯</span></button><div class="menu-panel row-panel" id="{ident}" popover>'
+            f"<ul>{body}</ul></div>")
+
+
+@dataclass(frozen=True)
+class Tab:
+    label: str
+    href: str
+    count: int | None = None
+    current: bool = False
+
+
+def tabs(label: str, items: Sequence[Tab]) -> str:
+    """The views of one thing as links (the address holds which), each with its count."""
+    out = ""
+    for t in items:
+        here = ' aria-current="page"' if t.current else ""
+        n = "" if t.count is None else f' <span class="count">{t.count:,}</span>'
+        out += f'<a href="{e(t.href)}"{here}>{e(t.label)}{n}</a>'
+    return f'<nav class="tabs" aria-label="{e(label)}">{out}</nav>' if items else ""
 
 def summary(sentence: str, about: str = "", beside: str = "", about_word: str = "How this is counted") -> str:
     """A list page's finding in one quiet line, how current it is beside it, and the method behind a button.
     All three are HTML."""
-    how = _menu(f'<span aria-hidden="true">ⓘ</span> {e(about_word)}', about, "about") if about else ""
+    how = menu(f'<span aria-hidden="true">ⓘ</span> {e(about_word)}', about, "about") if about else ""
     return f'<div class="list-summary"><p>{sentence}</p>{beside}{how}</div>'
 
 
@@ -1152,23 +1263,41 @@ def _facet(state: listview.State[T], facet: listview.Facet[T], items: Sequence[T
             f'<summary>{e(facet.label)}<span class="note">{said}</span></summary>{find}<ul>{rows}</ul></details>')
 
 
+def quick_views(state: listview.State[T], items: Sequence[T]) -> str:
+    """The list's named views above its toolbar, each with how many it shows; "" when it names none."""
+    keys = [f.key for f in state.spec.facets]
+    return tabs("Quick views", [
+        Tab(q.label, state.url(**{k: q.filters.get(k, "") for k in keys}), state.count_of(q, items),
+            dict(state.chosen) == dict(q.filters)) for q in state.spec.quick])
+
+
+def column_key(label: str) -> str:
+    """A column's name in the address."""
+    return re.sub(r"[^a-z0-9]+", "-", label.lower()).strip("-")
+
+
 def toolbar(state: listview.State[T], items: Sequence[T], noun: str, search: str = "",
             headings_sort: bool = False) -> str:
-    """The one line above a list: text search, Filter, Group, view toggle, Sort; under it, only when something is
-    filtered, a tag for each filter. Every choice is a link and the menus are disclosures, so it works without
-    script; `JS` adds the text search (`search` says what it reads; "": none) over every `[data-row]`, which
-    `list_table` and `flow_cards` mark, and Esc and click-outside.
-    A control with nothing to choose is left out. `headings_sort`: the list's column headings sort it, so the Sort
-    menu shows only on a phone, where there are no headings. `noun`: what is listed ("flow")."""
+    """The list's quick views, then one line: search, Add filter, Group, view toggle, Sort; under it, only while
+    something narrows the list, a tag for each filter. Every choice is a link, the menus are disclosures and the search
+    is a form (Enter searches the whole list), so all of it works without script; `JS` narrows the page as one types.
+    A control with nothing to choose is left out. `headings_sort`: the column headings sort, so the Sort menu shows only
+    on a phone. `noun`: what is listed ("flow")."""
     spec = state.spec
     parts = ""
     if search:
-        parts += ('<input type="search" class="filter" data-filter="[data-row]" data-list-search '
-                  f'placeholder="{e(search)}" aria-label="{e(search)}" hidden>')
+        default = spec.defaults()
+        kept = {"view": state.view, "group": state.group, "sort": state.sort, "per": str(state.per),
+                "hide": ",".join(sorted(state.hidden)), **state.chosen}
+        carry = "".join(f'<input type="hidden" name="{e(k)}" value="{e(v)}">' for k, v in kept.items()
+                        if v and v != default.get(k))
+        more = ' data-pages="yes"' if len(state.shown(items)) > state.per or state.q else ""
+        parts += (f'<form class="search" method="get" action="{e(spec.path)}"{more}>{carry}'
+                  f'<input type="search" class="filter" name="q" value="{e(state.q)}" data-filter="[data-row]" '
+                  f'data-list-search placeholder="{e(search)}" aria-label="{e(search)}"></form>')
     filled = [f for f in spec.facets if any(state.counts(f, items))]
     if facets := "".join(_facet(state, f, items, len(filled) == 1) for f in spec.facets):
-        n = len(state.active())
-        parts += _menu("Filter" + (f" <strong>{n}</strong>" if n else ""), facets)
+        parts += menu("Add filter", facets)
     menus = {}
     for word, key, choices, current in (("Group", "group", spec.groupings, state.group),
                                         ("Sort", "sort", spec.sorts, state.sort)):
@@ -1176,22 +1305,24 @@ def toolbar(state: listview.State[T], items: Sequence[T], noun: str, search: str
             menus[key] = ""
             continue
         used = next(c for c in choices if c.key == current)
-        menus[key] = _menu(f'{word}<span class="menu-value">: <strong>{e(used.label)}</strong></span>',
-                           "<ul>" + "".join(_option(c.label, state.url(**{key: c.key}), c.key == current)
-                                            for c in choices) + "</ul>",
-                           "" if key == "group" else "end narrow" if headings_sort else "end")
+        menus[key] = menu(f'{word}<span class="menu-value">: <strong>{e(used.label)}</strong></span>',
+                          "<ul>" + "".join(_option(c.label, state.url(**{key: c.key}), c.key == current)
+                                           for c in choices) + "</ul>",
+                          "" if key == "group" else "end narrow" if headings_sort else "end")
     parts += menus["group"]
     if len(spec.views) > 1:
         parts += choice("View", [(v.label, state.url(view=v.key), v.key == state.view) for v in spec.views])
     parts += menus["sort"]
     parts += '<span class="note" data-found role="status"></span>' if search else ""
-    out = f'<div class="toolbar">{parts}</div>'
-    active = state.active()
+    out = f'{quick_views(state, items)}<div class="toolbar">{parts}</div>'
+    active = [(f.key, f.label, f.word(v)) for f, v in state.active()]
+    if state.q:
+        active.append(("q", "Search", state.q))
     if not active:
         return out
     tags = "".join(
-        f'<li><a href="{e(state.url(**{f.key: ""}))}" aria-label="Remove filter {e(f.label)}: {e(f.word(v))}">'
-        f'{e(f.label)}: {e(f.word(v))} <span aria-hidden="true">✕</span></a></li>' for f, v in active)
+        f'<li><a href="{e(state.url(**{key: ""}))}" aria-label="Remove filter {e(label)}: {e(word)}">'
+        f'{e(label)}: {e(word)} <span aria-hidden="true">✕</span></a></li>' for key, label, word in active)
     if len(active) > 1:
         tags += f'<li><a class="clear" href="{e(state.cleared_url())}">Clear all</a></li>'
     tags += f'<li class="note">{len(state.shown(items)):,} of {e(fmt.plural(len(items), noun))}</li>'
@@ -1223,20 +1354,63 @@ def _band(anchor: str, title: str, facts: Sequence[str]) -> str:
             f'<span class="band-title">{e(title)}</span> <span class="note">{" · ".join(facts)}</span></label>')
 
 
-def _nomatch(noun: str) -> str:
-    return f'<p class="empty" data-nomatch hidden>No {e(noun)} matches the search.</p>'
+def _nomatch(noun: str, paged: bool = False) -> str:
+    """What a search with nothing left says (`paged`: the list has more pages than the one it looked through)."""
+    said = "on this page matches. Press Enter to search all" if paged else "matches the search"
+    return f'<p class="empty" data-nomatch hidden>No {e(noun)} {said}.</p>'
+
+
+@dataclass(frozen=True)
+class Bulk:
+    """What can be done to the ticked rows of a list: a GET to `action` with `fields`, `pick.<key>=yes` for each, and
+    `do=<value>` of the button pressed. Only where acting on many is safe. The rows' own `actions` are then links: a form
+    cannot sit inside this one."""
+    action: str
+    fields: Mapping[str, str]
+    buttons: Sequence[tuple[str, str, str]]  # (label, value, kind: "secondary", or "danger" with its ✕)
+
+
+def table_footer(state: listview.State[T], page: listview.Page[T], noun: str,
+                 columns: Sequence[tuple[str, str]]) -> str:
+    """Under a list's table: what shows of how many, the page size, previous and next, and which columns show
+    (`columns`: (key, label) of those that may be hidden)."""
+    if not page.total:
+        return ""
+    last = page.first + sum(len(found) for _, found in page.bands) - 1
+    said = f"{page.first:,}–{last:,} of {fmt.plural(page.total, noun)}"
+    sizes = choice("Rows per page", [(str(n), state.url(per=str(n)), n == state.per) for n in listview.PAGE_SIZES])
+    move = ""
+    if page.pages > 1:
+        before = (f'<a rel="prev" href="{e(state.url(page=str(page.number - 1)))}">‹ Previous</a>'
+                  if page.number > 1 else "")
+        after = (f'<a rel="next" href="{e(state.url(page=str(page.number + 1)))}">Next ›</a>'
+                 if page.number < page.pages else "")
+        move = f'<nav class="move">{before}<span class="note">{page.number} of {page.pages}</span>{after}</nav>'
+    cols = ""
+    if columns:
+        rows = "".join(_option(label, state.url(hide=",".join(sorted(state.hidden ^ {key}))), key not in state.hidden)
+                       for key, label in columns)
+        cols = menu("Columns", f"<ul>{rows}</ul>", "end", "footer")
+    return (f'<div class="table-foot"><span class="note">{said}</span><span class="note">Rows</span>{sizes}'
+            f"{move}{cols}</div>")
 
 
 def list_table(state: listview.State[T], bands: Sequence[tuple[listview.Band | None, Sequence[T]]],
-               cols: Sequence[ListCol[T]], noun: str, find: Callable[[T], Sequence[str]] = lambda x: ()) -> str:
+               cols: Sequence[ListCol[T]], noun: str, page: listview.Page[T] | None = None,
+               actions: Callable[[T], Sequence[str]] | None = None,
+               select: Callable[[T], str] | None = None, bulk: Bulk | None = None) -> str:
     """The list as one table: one header row, each group a band that folds (a checkbox: no script), one line a row.
-    A list that is not grouped (its band None) has no band line, and every column says its value on each row.
-    The first column names the row. `find`: words a row is also found by that it does not show; a search that finds
-    it by one says which."""
+    The first column names the row; `actions` (links or forms, HTML) sit behind an icon before it; `select` is a row's own key
+    (two rows may share a name); with `bulk` too, a tick box per row and a bar that shows while one is ticked. `page` (`state.paged`): the bands are
+    its, and the footer offers page size, paging and columns; a band still says its whole count and what all its rows, on
+    any page, have in common. A row is also found
+    by the spec's `words`; a search that finds it by one says which."""
     one = any(band is None for band, _ in bands)
-    folded = {} if one else {i: [len({c.cell(x) for x in found}) == 1 for _, found in bands]
+    whole = [page.whole.get(band, found) if page and band else found for band, found in bands]
+    folded = {} if one else {i: [len({c.cell(x) for x in every}) == 1 for every in whole]
                              for i, c in enumerate(cols) if c.fold and i and c.band != state.group}
-    kept = [i for i, c in enumerate(cols) if c.band != state.group and not (i in folded and all(folded[i]))]
+    offered = [i for i, c in enumerate(cols) if c.band != state.group and not (i in folded and all(folded[i]))]
+    kept = [i for i in offered if not i or column_key(cols[i].label) not in state.hidden]
     head = "".join(
         _head(Col(cols[i].label, num=cols[i].num, hint=cols[i].hint,
                   href=state.url(sort=cols[i].sort) if cols[i].sort else "",
@@ -1252,25 +1426,39 @@ def list_table(state: listview.State[T], bands: Sequence[tuple[listview.Band | N
                 col, value = cols[i], cols[i].cell(x)
                 label = f' data-label="{e(col.label)}"' if i else ""
                 if i == 0:
-                    cells += f'<td class="title">{value} <span class="note" data-why></span></td>'
+                    key = select(x) if select else state.spec.name(x)
+                    tick = (f'<label class="tick"><input type="checkbox" name="pick.{e(key)}" value="yes" '
+                            f'data-keep="pick:{e(key)}" aria-label="Select {e(state.spec.name(x))}"></label>'
+                            if bulk and select else "")
+                    acts = row_menu(state.spec.name(x), actions(x), key) if actions else ""
+                    cells += f'<td class="title">{tick}{acts}{value} <span class="note" data-why></span></td>'
                 elif i in folded and folded[i][at]:
                     cells += f'<td class="said"><span class="sr">{value}</span></td>'
                 else:
                     cells += f'<td{" class=num" if col.num else ""}{label}>{value}</td>'
-            more = "\n".join(find(x))
+            more = "\n".join(state.spec.words(x))
             search = f' data-search="{e(more)}"' if more else ""
             rows += f"<tr data-row{search}>{cells}</tr>"
         if band is None:
             out += f"<tbody>{rows}</tbody>"
             continue
-        said = [fmt.plural(len(found), noun)]
-        said += [("all " if len(found) > 1 else "") + cols[i].cell(found[0])
+        total = len(whole[at])
+        said = [fmt.plural(total, noun)]
+        said += [("all " if total > 1 else "") + cols[i].cell(found[0])
                  for i, same in folded.items() if same[at]]
         anchor = e(_anchor(state, band))
         out += (f'<tbody id="{anchor}" data-group><tr class="band"><th colspan="{len(kept)}" scope="rowgroup">'
                 f"{_band(anchor, band.title, said)}</th></tr>{rows}</tbody>")
-    return f'<div class="scroll" data-list><table class="t list"><thead><tr>{head}</tr></thead>{out}</table></div>' \
-        + _nomatch(noun)
+    made = f'<div class="scroll" data-list><table class="t list"><thead><tr>{head}</tr></thead>{out}</table></div>'
+    if page:
+        made += table_footer(state, page, noun, [(column_key(cols[i].label), cols[i].label) for i in offered if i])
+    if bulk:
+        hidden_ = "".join(f'<input type="hidden" name="{e(k)}" value="{e(v)}">' for k, v in bulk.fields.items())
+        buttons = "".join(f'<button type="submit" class="{e(kind)}" name="do" value="{e(v)}">{e(label)}</button>'
+                          for label, v, kind in bulk.buttons)
+        made = (f'<form class="bulk-form" method="get" action="{e(bulk.action)}">{hidden_}'
+                f'<div class="bulk">{buttons}</div>{made}</form>')
+    return made + _nomatch(noun, page is not None and page.pages > 1)
 
 
 def list_cards(state: listview.State[T], bands: Sequence[tuple[listview.Band | None, Sequence[T]]],
@@ -1297,9 +1485,9 @@ margin:0 0 var(--space-s);font-size:var(--size-note)}
 .toolbar{position:relative;display:flex;flex-wrap:wrap;align-items:center;gap:var(--space-s);margin:0 0 var(--space-s);
 font-size:var(--size-note)}
 .toolbar input.filter{flex:1 1 200px;max-width:320px;width:auto;min-height:var(--control);margin:0;
-padding:0 var(--space-s);font-size:var(--size-note);border-radius:var(--radius-s)}
+padding:0 var(--space-s);font-size:var(--size-note);border-radius:var(--radius)}
 details.menu>summary{list-style:none;cursor:pointer;display:inline-flex;align-items:center;gap:var(--space-xs);
-min-height:var(--control);padding:0 var(--space-s);border:1px solid var(--border);border-radius:var(--radius-s);
+min-height:var(--control);padding:0 var(--space-s);border:1px solid var(--border);border-radius:var(--radius);
 white-space:nowrap}
 details.menu>summary::-webkit-details-marker{display:none}
 details.menu>summary::after{content:"▾";color:var(--muted)}
@@ -1318,7 +1506,7 @@ details.end .menu-panel{left:auto;right:0}
 .menu-panel ul{list-style:none;margin:0;padding:0}
 .menu-panel li[hidden]{display:none}
 .menu-panel a{display:flex;align-items:center;gap:var(--space-xs);min-height:var(--control);padding:0 var(--space-xs);
-text-decoration:none;color:var(--fg);overflow-wrap:anywhere;border-radius:var(--radius-s)}
+text-decoration:none;color:var(--fg);overflow-wrap:anywhere;border-radius:var(--radius)}
 .menu-panel a:hover,.menu-panel a:focus-visible{background:var(--track)}
 .menu-panel a[aria-current]{font-weight:600}
 .menu-panel a .note{margin-left:auto}
@@ -1330,7 +1518,7 @@ details.menu-facet>summary::-webkit-details-marker{display:none}
 details.menu-facet>summary::before{content:"▸";color:var(--muted);width:1.2em}
 details.menu-facet[open]>summary::before{content:"▾"}
 details.menu-facet>summary .note{margin-left:auto;font-weight:400}
-nav.choice{display:inline-flex;border:1px solid var(--border);border-radius:var(--radius-s)}
+nav.choice{display:inline-flex;border:1px solid var(--border);border-radius:var(--radius)}
 nav.choice a{display:inline-flex;align-items:center;min-height:var(--control);padding:0 var(--space-s);
 text-decoration:none;color:var(--fg)}
 nav.choice a+a{border-left:1px solid var(--border)}
@@ -1338,18 +1526,17 @@ nav.choice a[aria-current]{font-weight:600;background:var(--track)}
 ul.active-filters{list-style:none;margin:0 0 var(--space-s);padding:0;display:flex;flex-wrap:wrap;align-items:center;
 gap:var(--space-s);font-size:var(--size-label)}
 ul.active-filters a{position:relative;display:inline-flex;align-items:center;gap:var(--space-xs);min-height:var(--space-l);
-padding:0 var(--space-s);border:1px solid var(--border);border-radius:var(--radius-s);text-decoration:none;
+padding:0 var(--space-s);border:1px solid var(--border);border-radius:var(--radius);text-decoration:none;
 color:var(--fg)}
 ul.active-filters a::after{content:"";position:absolute;inset:calc((var(--space-l) - var(--control))/2) 0}
 ul.active-filters a.clear{border-color:transparent;color:var(--ink)}
-table.list{font-size:var(--size-note)}
+table.list{font-size:var(--size-body)}
 table.list th,table.list td{padding:var(--space-xs) var(--space-s);vertical-align:middle;white-space:nowrap}
-table.list td.title a{display:inline-block;max-width:40ch;overflow:hidden;text-overflow:ellipsis;vertical-align:middle;
-color:var(--fg);font-weight:600;text-decoration:none}
+table.list td.title{min-width:28ch;white-space:normal}
+table.list td.title a{display:inline-block;vertical-align:middle;font-weight:600}
 table.list td.title .note{white-space:normal}
 table.list th a{display:inline-flex;align-items:center;min-height:var(--control);color:var(--fg);text-decoration:none}
 table.list th a:hover,table.list th a:focus-visible{text-decoration:underline}
-table.list td.title a:hover,table.list td.title a:focus-visible{text-decoration:underline}
 table.list td.said{position:relative}
 table.list tr.band th{padding-top:var(--space-m);color:var(--fg);font-size:var(--size-note)}
 .band label{position:relative;display:flex;align-items:center;gap:var(--space-s);min-height:var(--control);
@@ -1361,8 +1548,21 @@ cursor:pointer;font-size:var(--size-note);font-weight:600}
 .band-cards+.band-cards{margin-top:var(--space-m)}
 [data-list]:not([data-searching]) tbody:has(>.band input:not(:checked))>tr:not(.band),
 [data-list]:not([data-searching]) .band-cards:has(>.band input:not(:checked))>:not(.band){display:none}
-.tag{display:inline-block;padding:0 var(--space-xs);border:1px dashed var(--line);border-radius:var(--radius-s);
+.tag{display:inline-block;padding:0 var(--space-xs);border:1px dashed var(--line);border-radius:var(--radius);
 font-size:var(--size-label);color:var(--muted)}
+.toolbar form.search{display:contents}
+button.row-menu{min-width:var(--control);padding:0;margin-right:var(--space-xs);border-color:transparent;
+color:var(--fg)}
+.row-panel[popover]{position:fixed;inset:auto;margin:0;width:max-content;min-width:180px;max-width:280px;
+color:var(--fg);position-area:bottom span-right;position-try-fallbacks:flip-block}
+label.tick{display:inline-flex;align-items:center;justify-content:center;vertical-align:middle;
+min-width:var(--control);min-height:var(--control);cursor:pointer}
+.table-foot{position:relative;display:flex;flex-wrap:wrap;align-items:center;gap:var(--space-s) var(--space-m);margin-top:var(--space-s);
+font-size:var(--size-note)}
+.table-foot nav.move{margin:0;gap:var(--space-s)}
+.table-foot .menu-panel{top:auto;bottom:100%}
+.bulk{display:none;flex-wrap:wrap;gap:var(--space-s);margin:var(--space-s) 0 0}
+form.bulk-form:has(input[name^="pick."]:checked) .bulk{display:flex}
 @media (pointer:coarse),(max-width:640px){:root{--control:var(--tap)}
 ul.active-filters a{min-height:var(--tap)}
 ul.active-filters a::after{content:none}
@@ -1375,13 +1575,13 @@ details.end .menu-panel{left:0;right:auto}}
 .toolbar .menu:not(.end) .menu-value{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0)}
 .menu-panel,details.end .menu-panel,details.about .menu-panel{left:0;right:0;width:auto}
 details.menu.narrow{display:block}
-table.list tr{display:flex;flex-wrap:wrap;align-items:baseline;gap:0 var(--space-s);padding:var(--space-xs) 0}
+table.list tr{display:flex;flex-wrap:wrap;align-items:baseline;gap:0 var(--space-s);padding:var(--space-xs) var(--space-s)}
 table.list tr[hidden]{display:none}
 table.list th,table.list td{padding:0}
 table.list td.title{flex:1 1 100%;max-width:100%;white-space:normal}
 table.list td.title a{max-width:100%}
 table.list td.said{display:none}
-table.list tr.band{border:0;padding:var(--space-s) 0 0}
+table.list tr.band{border:0;padding:var(--space-s) var(--space-s) 0}
 table.list tr.band th{flex:1 1 100%;padding:0}
 }
 """

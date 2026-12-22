@@ -317,7 +317,7 @@ class BacklogEngineTest(unittest.IsolatedAsyncioTestCase, Isolated, Served):
             self.assertIn('sandbox="allow-scripts"', page)
             self.assertIn("Feeds push and pull", page)
             self.assertEqual(headers.get("content-security-policy"), report_page.HOST_CSP)  # the page sets its own policy
-            self.assertNotIn("waits for you", page)  # nothing on this page asks or answers: it states facts
+            self.assertNotIn("waits for you", page.split("<main")[-1])  # nothing on this page asks or answers: it states facts
             self.assertEqual(set(stored) - {"schema", "subject", "updated"}, {"states", "stages", "timeline", "proof", "details", "runs"})  # the engine's blocks, no one's words
             status, _, page = self.get(f"/report?project={PROJECT}&subject=task-999")  # no run, no report: said, never worked out
             self.assertEqual(status, 404, page)
@@ -327,7 +327,7 @@ class BacklogEngineTest(unittest.IsolatedAsyncioTestCase, Isolated, Served):
             self.assertIn("Stage, times and proof counts", page)
             status, _, page = self.get("/backlog")  # every project at a glance: its figures, where, the way in
             self.assertEqual(status, 200, page)
-            self.assertIn("1 waits for you", page)
+            self.assertIn("1 waits for you", page.split("<main")[1])  # the top bar says it on every page
             self.assertIn('<article class="pcard waits">', page)
             self.assertIn("need you", page)
             self.assertIn(f'href="/backlog?project={PROJECT.replace("/", "%2F")}&amp;in_flow=1"', page)

@@ -133,7 +133,7 @@ A joined machine runs the **factory agent** (a small service like today's worker
 | Schedules | run on the `control-plane` machine (F-06 becomes a role) |
 | CI | the pool names its machines (`[ci.targets.pool] machines = ["minipc"]`); runners are named `<machine>-<n>`; the CI pages show each machine and its load |
 | Engine | every machine's factory build and health; "Upgrade" per machine, as work its agent pulls |
-| A **Fleet** page (`/fleet`) | one row per machine: roles, what runs on it (instances placed on it, CI runners, sessions, the engine), load, build, last report; "the Desk runs here" computed; join, set and remove |
+| A **Fleet** page (`/fleet`, the Machines tab of System) | one row per machine: roles, what runs on it (instances placed on it, CI runners, sessions, the engine), load, build, last report; "the Desk runs here" computed; join, set and remove |
 
 ## 7. Build order
 

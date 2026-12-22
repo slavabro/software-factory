@@ -16,7 +16,7 @@ from urllib.parse import urlencode
 from engine import readings
 from engine.readings import Reading
 from engine.desk.pages import shown as with_age
-from engine.desk.pages import (Col, actions, ago, as_of, change_started, live_region, project_label, confirm_button, confirm_page, details, e, empty, info, layout, lede,
+from engine.desk.pages import (Col, actions, ago, as_of, change_started, live_region, project_label, project_url, tab_back, confirm_button, confirm_page, details, e, empty, info, layout, lede,
                                link, mark, mechanics, notice, part, plural, post_form, table)
 from engine.factory import ci_model, ci_view, ci_words, ui, ui_fmt
 from engine.settings import EngineSettings
@@ -37,8 +37,8 @@ PIPELINES_INFO = ("The newest runs across projects. Each row is one workflow run
 TIMELINE_INFO = "From the first job ready to the last one done. Dotted: waiting for a free runner. Solid: running."
 
 
-def project_url(name: str) -> str:
-    return "/ci/project?" + urlencode({"project": name})
+def ci_url(name: str) -> str:
+    return project_url(name, "ci")
 
 
 def pipeline_url(name: str, pid: str) -> str:
@@ -113,7 +113,7 @@ def ci_page(settings: EngineSettings, rows: list[tuple[str, Reading[Snapshot]]],
     for name, read in rows:
         snap = read.value
         if snap is None:
-            projects.append([link(project_url(name), project_label(name)), with_age(read, "").strip(), "", "", ""])
+            projects.append([link(ci_url(name), project_label(name)), with_age(read, "").strip(), "", "", ""])
             continue
         stale = with_age(read, "", quiet=True)
         h = snap.health.get(snap.current)
@@ -121,8 +121,8 @@ def ci_page(settings: EngineSettings, rows: list[tuple[str, Reading[Snapshot]]],
         stuck += len(snap.stuck)
         order = " → ".join(e(t) for t in snap.order) + (' <span class="note">(live)</span>'
                                                          if snap.order_source == "live" else "")
-        projects.append([link(project_url(name), project_label(name)) + stale
-                         + (f'<div class="note">{link(project_url(name) + "#settings", "Settings")}</div>'
+        projects.append([link(ci_url(name), project_label(name)) + stale
+                         + (f'<div class="note">{link(ci_url(name) + "#settings", "Settings")}</div>'
                             if has_settings(snap) else ""),
                          target_word(snap, snap.current) + " " + (health_mark(snap, snap.current) if h else ""),
                          order + ("" if snap.steered else ' <span class="note">shown only: no [ci]</span>'),
@@ -142,7 +142,7 @@ def ci_page(settings: EngineSettings, rows: list[tuple[str, Reading[Snapshot]]],
 def pipelines_table(rows: list[tuple[str, Snapshot, Pipeline]], now: float, with_project: bool = False) -> str:
     out = []
     for name, snap, p in rows:
-        cells = [link(project_url(name), project_label(name))] if with_project else []
+        cells = [link(ci_url(name), project_label(name))] if with_project else []
         cells += [state_mark(p.state), f'{link(pipeline_url(name, p.id), p.workflow)}<div class="note">'
                   f'{e(p.title[:80])}</div>', f"<code>{e(p.branch[:40])}</code>", progress(snap.views.get(p.id)),
                   duration(p.took()), e(ago(now - p.created) if p.created else "—")]
@@ -166,11 +166,10 @@ def orders(targets: list[str]) -> list[tuple[str, ...]]:
 
 def ci_project_page(settings: EngineSettings, name: str, read: Reading[Snapshot], form: str, note: str,
                     now: float) -> str:
-    crumbs = f'<p class="crumbs">{link("/ci", "CI")} ›</p>'
     snap, often = read.value, readings.every(read)
     if snap is None:  # nothing read yet: the page keeps asking, and shows the CI once it is read
         return layout(f"{project_label(name)} · CI", "/ci", settings, None, live_region("ci-now", often, as_of(read)),
-                      crumbs)
+                      project=name, tab="ci")
     note_line = f'<p class="alert">{mark("unknown", "Note")} {e(snap.error)}</p>' if snap.error else ""
     body = note + live_region("ci-now", often, note_line + lede(finding(snap)) + as_of(read))
     body += targets_section(snap, name, form, often)
@@ -191,7 +190,7 @@ def ci_project_page(settings: EngineSettings, name: str, read: Reading[Snapshot]
                        ("Gate", e(snap.gate) if snap.gate else "none named ([ci] gate)"),
                        ("Order from", "the Desk (live)" if snap.order_source == "live" else ".factory.toml")])
     body += live_region("ci-runs", often, rest)
-    return layout(f"{project_label(name)} · CI", "/ci", settings, None, body, crumbs)
+    return layout(f"{project_label(name)} · CI", "/ci", settings, None, body, project=name, tab="ci")
 
 
 def targets_section(snap: Snapshot, name: str, form: str, every: float) -> str:
@@ -303,7 +302,6 @@ def stuck_item(name: str, s: Stuck) -> str:
 
 def ci_pipeline_page(settings: EngineSettings, name: str, gate: str, view: View, now: float) -> str:
     p = view.pipeline
-    crumbs = f'<p class="crumbs">{link("/ci", "CI")} › {link(project_url(name), project_label(name))} ›</p>'
     said = e(ci_view.verdict(view, gate, now))
     slowest = view.slowest(now)
     if slowest is not None and p.state.finished and len(view.checks()) > 1:
@@ -326,7 +324,7 @@ def ci_pipeline_page(settings: EngineSettings, name: str, gate: str, view: View,
                        ("Attempt", e(p.attempt)), ("Plumbing", e(plumbing or "none")),
                        ("Runners", e(", ".join(runners) or "—")),
                        ("On the CI system", link(p.url, "the run", external=True) if p.url else "—")])
-    return layout(f"{p.workflow} · {p.branch}", "/ci", settings, None, body, crumbs)
+    return layout(f"{p.workflow} · {p.branch}", "/ci", settings, None, body, project=name, back=tab_back(name, "ci"))
 
 
 def checks_table(stage: Any, now: float) -> str:
@@ -377,7 +375,7 @@ def timeline(jobs: tuple[Job, ...], now: float) -> str:
 # ---- the change ------------------------------------------------------------------------------------------------------
 
 def confirm_ci_use(settings: EngineSettings, name: str, snap: Snapshot | None, order: str, form: str) -> str:
-    back = project_url(name)
+    back = ci_url(name)
     if order == "default":
         what = "back to the order in <code>.factory.toml</code>"
     else:
@@ -404,7 +402,7 @@ def confirm_ci_settings(settings: EngineSettings, name: str, rows: list[tuple[st
             "fallback changes). Runs read the default branch, so it applies once you merge it.</p>")
     title = "Open a PR for this change?" if len(rows) == 1 else f"Open a PR for these {len(rows)} changes?"
     return confirm_page(settings, title, body, "ci-settings", {"project": name, **fields}, "Open the PR", form,
-                        project_url(name) + "#settings")
+                        ci_url(name) + "#settings")
 
 
 def _lines(text: str) -> str:

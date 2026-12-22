@@ -677,7 +677,7 @@ class ConsoleTest(unittest.TestCase, Isolated):
         current = self.page()
         self.assertIn("Up to date", self.strip(current))
         self.assertNotIn('<button type="submit">', current.split("Release another version")[0])  # no primary
-        self.assertNotIn("<button", self.page(form=""))  # read-only without the form token
+        self.assertNotIn("<button", self.page(form="").split("<main")[1])  # read-only without the form token
 
     def test_a_recent_release_on_a_down_app_makes_roll_back_the_primary(self):
         self.record.kept["production/internal"].insert(0, rollout("4444444", "deployed", 5))

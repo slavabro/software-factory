@@ -252,7 +252,7 @@ class FlowsPageTest(Fixture, unittest.TestCase):
         self.assertIn('href="/flow?project=local%2Fweb&amp;process=upgrade">Open steps</a>', body)
         self.assertIn("Needs setup", body)  # api has no [verify] commands
         self.assertIn('name="set.local/api.verify"', body)
-        self.assertNotIn('name="set.local/web.verify"', body.split("<details")[0])  # set: folded behind Change
+        self.assertNotIn('name="set.local/web.verify"', body.split("<main")[1].split("<details")[0])  # set: folded behind Change
         self.assertIn("· Change</summary>", body)
         # a starter attached nowhere is still drawn
         drawn = self.page("/flows/one?id=efficiency")
@@ -623,7 +623,41 @@ class FlowsFiguresPageTest(Fixture, unittest.TestCase):
                 by_word = {n for n, (hidden, body) in found.items() if department.lower() in f"{hidden} {text(body)}".lower()}
                 self.assertEqual(by_word, theirs, (group, view))
                 said = {n for n, (hidden, _) in found.items() if department in hidden.split("\n")}
-                self.assertEqual(said, theirs if group == "department" else set(), (group, view))
+                # a card shows its department unless its group does; a table's rows always carry the list's own words
+                self.assertEqual(said, theirs if group == "department" or view == "table" else set(), (group, view))
+
+    def test_enter_finds_what_typing_does(self):
+        """`?q=` (the server's search) finds a flow by every word its card or its row shows."""
+        read = figures_of({("", "upgrade"): replace(SEEN, tokens=3000)})
+        for view in ("cards", "table"):
+            for name, (_, body) in items(self.page_of({"view": view}, read)).items():
+                for word in set(re.findall(r"[^\s()·,:]+", text(body))) - {"→", "—", "○"}:
+                    found = names_in(self.page_of({"view": view, "q": word}, read))
+                    self.assertIn(name, found, (view, word))
+        self.assertEqual(names_in(self.page_of({"q": "nothing-says-this"}, read)), [])
+        self.assertIn("Show all", self.page_of({"q": "nothing-says-this"}, read))
+
+    def test_a_projects_tab_counts_only_that_project(self):
+        """Its flows, its spend and its New flow form; the whole factory's stay on the Flows page."""
+        entry = self.entry("upgrade")
+        self.assertEqual(sorted(u.project for u in entry.uses), sorted(self.view.projects))  # two projects have it
+        api = next(p for p in self.view.projects if p != WEB)
+        ours, theirs = factory_flow.Figures(2, 3000, 0.2, 0.0, 1), factory_flow.Figures(5, 9000, 7.0, 0.0, 1)
+        read = figures_of({("", "upgrade"): ours + theirs})
+        assert read.value is not None
+        read = replace(read, value=replace(read.value, by_project={(WEB, "", "upgrade"): ours, (api, "", "upgrade"): theirs}))
+        self.assertIn("$7.20", self.page_of({"view": "table"}, read))
+        for project, cost, runs in ((WEB, "$0.20", "2"), (api, "$7.00", "5")):
+            page = self.page_of({"view": "table", "project": project}, read)
+            self.assertEqual((cells(page, "Upgrade")["Cost"], cells(page, "Upgrade")["Runs"]), (cost, runs))
+            here = sum(any(u.project == project for u in x.uses) for x in self.view.entries)
+            name = project.rsplit("/", 1)[-1]
+            self.assertIn(f"<p>{here} flow{'s' if here != 1 else ''} on {name}</p>", page)
+            self.assertIn(f"Spend on {name} at list rates over 30 days", text(page))
+            form = flows_pages.flows_page(self.settings, self.view, {}, {"project": project}, "tok", read)
+            self.assertEqual(re.findall(r'<option value="([^"]*)" selected>', form), [project])
+        whole = flows_pages.flows_page(self.settings, self.view, {}, {}, "tok", read)
+        self.assertIn(f"<p>{len(self.view.entries)} flows", whole)
 
     def test_the_sort_orders_each_group_in_both_views(self):
         """Test 15: by cost, largest first; no runs and not counted last, by name."""
