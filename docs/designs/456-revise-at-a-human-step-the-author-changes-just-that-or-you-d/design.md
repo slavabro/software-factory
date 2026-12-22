@@ -1002,11 +1002,11 @@ desk width, in both themes, before the merge; T12 holds what a test can.
 ```toml
 [[look]]
 id = "inbox-answers"
-page = "/inbox"
+page = "/design"
 
 [[look]]
 id = "flow-revise"
-page = "/flow?project=slavabro/software-factory&process=feature-delivery#step-approve"
+page = "/design"
 ```
 
 ## Capability changes
@@ -1042,7 +1042,8 @@ The repo has no specs folder.
 25. Update `plugins/factory/skills/run/SKILL.md` (offer the step's listed outcomes; a note with approval; revise needs words), `docs/factory-sdlc.md`, `docs/factory-toml.md`.
 26. Extend `tests/test_agentresult.py`, `test_flow.py`, `test_reentry.py`, `test_sdlc.py`, `test_sfactory.py`, `test_runlog.py`, `test_callflow.py`, `test_agentsandbox.py`, `test_brief.py`.
 27. Extend `engine/tests/test_flow_engine.py`, `test_flow_desk.py`, `test_ops.py`, `test_activities.py`; write `engine/tests/test_discuss.py`.
-28. Run `factory verify` and fix what it reports.
+28. Add to `/design` (`engine/engine/desk/design_page.py`) a sample of each new part: the inbox's answer buttons (Approve with a note, Revise, Ask for changes, Discuss), the two discussion states, and the Revise section of a human step; each with a test in `engine/tests/` as the page's other samples have. Point the two looks of `## Looks` at `/design` (ids unchanged, so the criteria that cite `look:inbox-answers` and `look:flow-revise` stand), and run `factory look` on the design.
+29. Run `factory verify` and fix what it reports.
 
 ## Acceptance Criteria
 
@@ -1071,7 +1072,7 @@ The repo has no specs folder.
 - [ ] Is "codex proven by contract tests on its documented output, and refused in `[agent] client` until #370" enough? It is not installed here, it needs #370 for skills and the prompt form, and its commands cannot carry the deny list yet. Recommended: yes, and check the three command lines on a machine with codex when #370 lands.
 - [ ] A Desk viewed from another machine: show the command only? Recommended: yes for now; a terminal in the Desk or the client's remote sessions is its own task, with its own security design.
 - [ ] Does resuming save time and tokens (sessions end at 135k–305k tokens, often with an expired cache)? Recommended: ship resume and compare the revise steps' spend and duration after about ten revisions, using the step's "resumed / started fresh" note; if it does not pay, a `resume_args = []` turns it off.
-- [ ] The look cannot take `/inbox` or `/flow?…`: `[look] serve` runs `engine.desk.preview`, which answers `/design` alone (sample data, no engine) and 404s every other page (look-1: 0 of 8 taken). Which way? A: add samples of the inbox's answers (Approve with a note, Revise, Ask for changes, Discuss, both discussion states) and the Revise section of a human step to `engine/engine/desk/design_page.py`, the repo's rule for a UI part, and point both looks at `/design`. B: make the preview serve every Desk page with sample data, its own task, and these looks wait for it. Recommended: A now, and B filed as a task, since `/flows` and `/backlog` looks in other designs (398, 407, 415) fail the same way. Neither is in this design's file list or Looks block, so the build stops here for your answer.
+- [x] The look cannot take `/inbox` or `/flow?…`: the preview serves `/design` alone. Decided by the principal on 22 December: A. The new parts are samples on `/design` (`engine/engine/desk/design_page.py`), both looks point at `/design`, and the Looks block above is changed to say so. The preview serving every Desk page is task #460, which also makes `factory look --check` refuse a page the server cannot draw; nothing here waits for it and nothing here is removed when it lands.
 - [ ] Should `sync` also resume the build session? Recommended: no, not asked, and it resolves a conflict from the tree itself.
 - [x] Is "approve with a note" a new outcome? No: `approved` with a note.
 - [x] Can Claude Code be given a session ID? `--session-id <uuid>` and `--resume <id>` are in `claude --help`; Codex reports `thread_id` on `thread.started` and resumes with `codex exec resume <id>` (its docs).
