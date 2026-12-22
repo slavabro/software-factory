@@ -3,7 +3,7 @@ look step has something to open with no engine (desk/preview.py). No figure here
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from typing import Any
 
 from engine import ops
@@ -56,7 +56,14 @@ def head(title: str, **more: Any) -> str:
         primary=ui.button_link("Start a run", "/design"), more=(ui.button_link("Export", "/design", "quiet"),)))
 
 
+PARTS: dict[str, Callable[[], str]] = {}  # `/design?part=NAME`: one part alone, so a look can take it whole (filled below)
+
+
 def body(args: Mapping[str, str]) -> str:
+    """The whole page, or the one part `?part=` names: a look keeps at most `look.port.MAX_HEIGHT` of a page, and this
+    page is taller."""
+    if args.get("part") in PARTS:
+        return PARTS[args["part"]]()
     state = listview.State.read(spec(), args)
     page = state.paged(ROWS)
     cols = [ui.ListCol("Run", lambda x: f'<a href="/design">{ui.e(x[0])}</a>', sort="name"),
@@ -119,3 +126,6 @@ def kept() -> str:
                        ui.section("Giving it to projects", ui.picker("Projects", picks, "", {})))
             + ui.panel("sample", "Waits for you", "Approve the merge", "<p>Opened beside the list.</p>")
             + ui.mechanics([("Build", "<code>6a21797</code>")]))
+
+
+PARTS["answering"] = answering

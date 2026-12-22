@@ -1002,11 +1002,11 @@ desk width, in both themes, before the merge; T12 holds what a test can.
 ```toml
 [[look]]
 id = "inbox-answers"
-page = "/design"
+page = "/design?part=answering"
 
 [[look]]
 id = "flow-revise"
-page = "/design"
+page = "/design?part=answering"
 ```
 
 ## Capability changes
@@ -1042,7 +1042,7 @@ The repo has no specs folder.
 25. Update `plugins/factory/skills/run/SKILL.md` (offer the step's listed outcomes; a note with approval; revise needs words), `docs/factory-sdlc.md`, `docs/factory-toml.md`.
 26. Extend `tests/test_agentresult.py`, `test_flow.py`, `test_reentry.py`, `test_sdlc.py`, `test_sfactory.py`, `test_runlog.py`, `test_callflow.py`, `test_agentsandbox.py`, `test_brief.py`.
 27. Extend `engine/tests/test_flow_engine.py`, `test_flow_desk.py`, `test_ops.py`, `test_activities.py`; write `engine/tests/test_discuss.py`.
-28. Add to `/design` (`engine/engine/desk/design_page.py`) a sample of each new part: the inbox's answer buttons (Approve with a note, Revise, Ask for changes, Discuss), the two discussion states, and the Revise section of a human step; each with a test in `engine/tests/` as the page's other samples have. Point the two looks of `## Looks` at `/design` (ids unchanged, so the criteria that cite `look:inbox-answers` and `look:flow-revise` stand), and run `factory look` on the design.
+28. Add to `/design` (`engine/engine/desk/design_page.py`) a sample of each new part: the inbox's answer buttons (Approve with a note, Revise, Ask for changes, Discuss), the two discussion states, and the Revise section of a human step; each with a test in `engine/tests/` as the page's other samples have. Point the two looks of `## Looks` at `/design?part=answering` (the page is taller than a look keeps, so the part is served alone; `design_page.PARTS`) (ids unchanged, so the criteria that cite `look:inbox-answers` and `look:flow-revise` stand), and run `factory look` on the design.
 29. Run `factory verify` and fix what it reports.
 
 ## Acceptance Criteria

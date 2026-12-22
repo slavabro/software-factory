@@ -403,6 +403,13 @@ class DesignPageTest(DeskOf):
 
 
 class PreviewTest(unittest.TestCase):
+    def test_a_part_of_the_design_page_is_served_alone_and_is_short_enough_to_look_at(self) -> None:
+        whole, part = design_page.body({}), design_page.body({"part": "answering"})
+        self.assertIn("Answering a decision", part)
+        self.assertNotIn("Pills", part)
+        self.assertIn(part, whole)
+        self.assertEqual(design_page.body({"part": "no-such-part"}), whole)
+
     def test_the_preview_serves_the_design_page_alone_as_the_desk_draws_it(self) -> None:
         """Test 12."""
         server = preview.server(0)
