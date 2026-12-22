@@ -1,0 +1,43 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Mockup #434</title>
+<style>:root{--bg:#ffffff;--card:#fbfbfa;--fg:#1e1d1b;--muted:#544e4c;--border:#1e1d1b1f;--line:#8d8986;--track:#efeeec;--head:#f1f0ee;--stripe:#f7f7f5;--accent:#3e63dd;--on-accent:#ffffff;--ink:#3a5bc7;--done:#00705f;--ok:#1e1d1b8c;--warn:#8f5300;--danger:#c01048;--pill-info:#e6edfe;--pill-done:#e0f5ef;--pill-attention:#fff1c2;--pill-negative:#ffe6ec;--pill-neutral:#efeeec;--scrim:rgb(0 0 0 / .28);--shadow:rgb(0 0 0 / .12);--tint-agent:hsl(213 55% 86%);--tint-script:hsl(0 0% 95%);--tint-human:hsl(45 65% 94%);--tint-production:hsl(350 35% 89%);--tint-flow:hsl(280 45% 93%);--sans:system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;--mono:ui-monospace,SFMono-Regular,Menlo,monospace;--size-title:24px;--size-finding:14px;--size-figure:24px;--size-body:14px;--size-note:12px;--size-label:12px;--size-input:16px;--space-xs:4px;--space-s:8px;--space-m:14px;--space-l:22px;--space-xl:32px;--radius:4px;--tap:44px;--control:32px;--side-width:208px;--top-height:48px;--panel-width:720px;color-scheme:light dark}
+@media (prefers-color-scheme:dark){:root{--bg:#111111;--card:#191919;--fg:#fbfbfa;--muted:#c3c2bb;--border:#fbfbfa24;--line:#7b7975;--track:#2a2a28;--head:#222221;--stripe:#161616;--accent:#3e63dd;--on-accent:#ffffff;--ink:#9eb1ff;--done:#0bd8b6;--ok:#fbfbfa8c;--warn:#ffca16;--danger:#ff92ad;--pill-info:#182449;--pill-done:#0d2d2a;--pill-attention:#302008;--pill-negative:#3a141e;--pill-neutral:#2a2a28;--scrim:rgb(0 0 0 / .5);--shadow:rgb(0 0 0 / .4);--tint-agent:hsl(213 34% 19%);--tint-script:hsl(0 0% 19%);--tint-human:hsl(38 45% 13%);--tint-production:hsl(350 35% 13%);--tint-flow:hsl(265 25% 13%)}}
+
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--fg);font:var(--size-body)/1.5 var(--sans)}
+.banner{background:var(--pill-attention);color:var(--fg);padding:8px 14px;font-weight:600;border-bottom:1px solid var(--border)}
+.frames{display:flex;flex-wrap:wrap;gap:16px;padding:16px;align-items:flex-start}
+.frame{border:1px solid var(--border);background:var(--bg);overflow:hidden}.frame.desk{width:880px;max-width:100%}.frame.phone{width:390px;max-width:100%}
+.cap{font-size:var(--size-label);color:var(--muted);padding:4px 8px;border-bottom:1px solid var(--border)}
+.app{display:grid;grid-template-columns:150px 1fr}.phone .app{grid-template-columns:1fr}.phone nav.side{display:none}
+nav.side{background:var(--card);border-right:1px solid var(--border);padding:8px;display:flex;flex-direction:column;gap:4px;min-height:420px}
+nav.side a{padding:6px 8px;border-radius:var(--radius)}nav.side a[aria-current]{background:var(--pill-info);color:var(--ink);font-weight:600}
+main{padding:var(--space-m);min-width:0}h1{font-size:var(--size-title);margin:0;font-weight:600}h2{font-size:var(--size-body);margin:16px 0 6px}
+.head{display:flex;flex-wrap:wrap;align-items:center;gap:8px 14px;margin:0 0 14px}.acts{margin-left:auto}.back{font-size:var(--size-label);color:var(--ink);display:inline-block;margin-bottom:4px}
+.btn{border:1px solid var(--border);border-radius:var(--radius);padding:4px 10px;display:inline-block;cursor:pointer;list-style:none}
+.pill{display:inline-block;border-radius:999px;padding:1px 9px;font-size:var(--size-label);font-weight:600}.pill.ok{background:var(--pill-done);color:var(--done)}.pill.bad{background:var(--pill-negative);color:var(--danger)}.pill.info{background:var(--pill-info);color:var(--ink)}
+.facts{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:8px 16px;margin:0 0 12px}.facts dt{font-size:var(--size-label);color:var(--muted)}.facts dd{margin:0}
+.callout{border:1px solid var(--border);border-left:4px solid var(--danger);border-radius:var(--radius);background:var(--card);padding:8px 14px;margin:8px 0}
+.note{color:var(--muted);font-size:var(--size-note)}.scroll{overflow-x:auto}table{border-collapse:collapse;width:100%}th{background:var(--head);text-align:left;font-size:var(--size-label);padding:6px 8px}td{padding:6px 8px;border-top:1px solid var(--border)}tr:nth-child(even) td{background:var(--stripe)}.num{text-align:right}
+</style></head><body><div class="banner">MOCKUP: not production code. The run page after the move: one head, facts as a grid, a callout for the reason, one table. Sample data.</div>
+<div class="frames"><div class="frame desk"><div class="cap">Desk width</div><div class="app"><nav class="side"><b>Factory Desk</b><a>Overview</a><a>Inbox <span class="pill info">2</span></a><a>Backlog</a><a aria-current="page">Runs</a><a>Flows</a><a>CI</a><a>Production</a></nav>
+<main>
+<a class="back" href="#">‹ shop · Runs</a>
+<div class="head"><span class="pill bad">✕ Failed</span><h1>Run · Add a health check</h1><span class="acts"><details><summary class="btn quiet">More actions</summary></details></span></div>
+<dl class="facts"><dt>Flow</dt><dd>feature-delivery</dd><dt>Started by</dt><dd>slavabro</dd><dt>Took</dt><dd>41 min</dd><dt>Cost</dt><dd>$6.20 <span class="note">(plan)</span></dd><dt>Tokens</dt><dd>1.2M</dd></dl>
+<div class="callout bad"><b>✕ Why it ended</b> Verify failed twice: 3 tests red in <code>tests/test_health.py</code>.</div>
+<h2>Steps <span class="info">ⓘ</span></h2>
+<div class="scroll"><table><thead><tr><th>Step</th><th>Kind</th><th>Took</th><th class="num">Cost</th><th>Result</th></tr></thead><tbody>
+<tr><td><b>Design</b></td><td>Agent</td><td>6 min</td><td class="num">$1.10</td><td><span class="pill ok">✓ Done</span></td></tr>
+<tr><td><b>Build</b> <span class="note">(attempt 2)</span></td><td>Agent</td><td>29 min</td><td class="num">$4.80</td><td><span class="pill ok">✓ Done</span></td></tr>
+<tr><td><b>Verify</b></td><td>Script</td><td>6 min</td><td class="num">$0.30</td><td><span class="pill bad">✕ Failed</span></td></tr></tbody></table></div>
+</main></div></div><div class="frame phone"><div class="cap">390 px</div><div class="app"><nav class="side"><b>Factory Desk</b><a>Overview</a><a>Inbox <span class="pill info">2</span></a><a>Backlog</a><a aria-current="page">Runs</a><a>Flows</a><a>CI</a><a>Production</a></nav>
+<main>
+<a class="back" href="#">‹ shop · Runs</a>
+<div class="head"><span class="pill bad">✕ Failed</span><h1>Run · Add a health check</h1><span class="acts"><details><summary class="btn quiet">More actions</summary></details></span></div>
+<dl class="facts"><dt>Flow</dt><dd>feature-delivery</dd><dt>Started by</dt><dd>slavabro</dd><dt>Took</dt><dd>41 min</dd><dt>Cost</dt><dd>$6.20 <span class="note">(plan)</span></dd><dt>Tokens</dt><dd>1.2M</dd></dl>
+<div class="callout bad"><b>✕ Why it ended</b> Verify failed twice: 3 tests red in <code>tests/test_health.py</code>.</div>
+<h2>Steps <span class="info">ⓘ</span></h2>
+<div class="scroll"><table><thead><tr><th>Step</th><th>Kind</th><th>Took</th><th class="num">Cost</th><th>Result</th></tr></thead><tbody>
+<tr><td><b>Design</b></td><td>Agent</td><td>6 min</td><td class="num">$1.10</td><td><span class="pill ok">✓ Done</span></td></tr>
+<tr><td><b>Build</b> <span class="note">(attempt 2)</span></td><td>Agent</td><td>29 min</td><td class="num">$4.80</td><td><span class="pill ok">✓ Done</span></td></tr>
+<tr><td><b>Verify</b></td><td>Script</td><td>6 min</td><td class="num">$0.30</td><td><span class="pill bad">✕ Failed</span></td></tr></tbody></table></div>
+</main></div></div></div></body></html>
