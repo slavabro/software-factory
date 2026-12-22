@@ -1,6 +1,6 @@
 # #450: Flow figures in the Desk: see where time, money and rework go, and act on them
 
-**Design:** reviewed
+**Design:** awaiting review
 
 ## Description
 
@@ -24,7 +24,7 @@ task carry a baseline and a target that the page compares with the figure now.
 | 7 | `engine/engine/desk/flows_pages.py` | Modify | Three sorts, three columns and the card line for time, finish share and send-back share |
 | 8 | `engine/engine/desk/pages.py` | Modify | Flow page: the "Time and rework" part (finding, figures, goals) above the steps; step panel (`_panel`): the section; run page: a step anchor and the reason; `runs_page` takes the filter |
 | 9 | `engine/engine/desk/server.py` | Modify | `/runs` reads `process`, `step`, `figure` and one of `project` or `home`, and lists the runs behind that figure |
-| 10 | `engine/engine/desk/design_page.py` | Modify | A sample of the `goal` component and of a step's "Time and rework" section (a long reason opened) on `/design` |
+| 10 | `engine/engine/desk/design_page.py` | Modify | Samples on `/design` (the one page the look server serves) of the `goal` component, a list row's figure cells and card line, the flow page's "Time and rework" part and a step's section (a long reason opened) |
 | 11 | `engine/engine/ops.py` | Modify | `flow_goals` (open and done tasks of the project that track this flow) and `runs_behind` (the service read behind `/runs`) |
 | 12 | `engine/engine/api.py` | Modify | `encode` encodes a value with `as_dict` by it (the figures, never the samples); `READS["flows"]` and the flow read describe the new fields |
 | 13 | `tests/test_flowstats.py` | Create | The model's contract: every figure worked out by hand |
@@ -56,7 +56,7 @@ task carry a baseline and a target that the page compares with the figure now.
 | Investigate: why a step failed or an approval was sent back | The words are already kept with the step (`outputs.note`: a failed step's `problem`, a person's note with an answer) but only readable one run at a time. `runlog.reasons` reads them for a whole window; the section and the runs page show them, and say "no reason recorded" when there is none |
 | Change: the step's settings that could move the figure, right there | The section ends with one line naming the fields of `ops.step_fields` that move any of its figures (the union of their `Metric.moves`), and sits directly above the Settings form, which is the existing flow change (confirm, then one PR) |
 | Close the loop: baseline and target | A `[figure]` block in the task body, read by `goals.parse`; the flow page's "Time and rework" part shows baseline, now, target and whether it moved (a step's goal names its step) |
-| Phone width | A card line on the list; the section is facts and a short list; checked by a look |
+| Phone width | A card line on the list; the section is facts and a short list; the samples on `/design` are looked at |
 
 ### Data flow
 
@@ -925,28 +925,14 @@ id = "design-figures"
 page = "/design"
 widths = [1280, 390]
 schemes = ["light", "dark"]
-
-[[look]]
-id = "flows-table-figures"
-page = "/flows?view=table"
-widths = [1280, 390]
-schemes = ["light", "dark"]
-
-[[look]]
-id = "flows-cards-figures"
-page = "/flows"
-widths = [1280, 390]
-schemes = ["light"]
-
-[[look]]
-id = "flow-time-and-rework"
-page = "/flow?project=slavabro/software-factory&process=feature-delivery"
-widths = [1280, 390]
-schemes = ["light", "dark"]
 ```
 
-The `/design` sample of a step section carries a reason longer than `REASON_CHARS` opened, so the look shows the full
-words wrapping (`pre.text` already has `white-space:pre-wrap`).
+The look server (`[look] serve`, `engine/engine/desk/preview.py`) serves `/design` alone, with sample data and no
+engine, so the Flows list and the flow page, which read live runs, cannot be looked at: their text is proved by the
+Desk tests, and what a person sees of them is on `/design`, built by the same `figures.py` functions the pages call:
+a list row of figure cells (table) and a card line (phone), the flow page's "Time and rework" part, and a step's
+section with a reason longer than `REASON_CHARS` opened, so the look shows the full words wrapping (`pre.text`
+already has `white-space:pre-wrap`).
 
 ## Implementation Checklist
 
@@ -965,7 +951,7 @@ words wrapping (`pre.text` already has `white-space:pre-wrap`).
 13. Modify `engine/engine/desk/flows_pages.py`: columns and sorts from the registry, the card's figures line.
 14. Modify `engine/engine/desk/pages.py`: the flow page's "Time and rework" part, the step section in `_panel`, the run page's anchor and reason, `runs_page` for the filter.
 15. Modify `engine/engine/desk/server.py`: `/runs` with `process`, `step`, `figure` and one of `project` or `home`.
-16. Modify `engine/engine/desk/design_page.py`: samples of `ui.goal` and of a step's "Time and rework" section with a long reason opened.
+16. Modify `engine/engine/desk/design_page.py`: samples of `ui.goal`, of a list row's figure cells and card line, of the flow page's "Time and rework" part and of a step's section with a long reason opened, each built by the `figures.py` function the page calls.
 17. Modify `engine/engine/api.py`: `encode` encodes a value with `as_dict` by it; the descriptions of the reads that carry `times`.
 18. Modify `tests/test_design_system.py` (test 24) and the five engine test files (`test_flows_desk.py`, `test_flow_desk.py`, `test_desk_links.py`, `test_api.py`, `test_ops.py`) for tests 17 to 23 and 25 to 27.
 19. Modify `docs/tasks.md`, `plugins/factory/skills/draft-task/SKILL.md` and `docs/designs/desk.md`, and add test 28 to `tests/test_goals.py`.
@@ -974,7 +960,7 @@ words wrapping (`pre.text` already has `white-space:pre-wrap`).
 ## Acceptance Criteria
 
 - [ ] `sfactory/flowstats.py` has no I/O and names no flow or step; `measure` gives median, slowest, failed and retried share, answers and wait worked out as the tests state, and every figure's runs behind agree with what it counts (`tests/test_flowstats.py`, `test_runs_behind_agree_with_measure`).
-- [ ] The Flows list shows median time, finished share and sent-back share for each flow over 30 days, each sortable, "—" where there is no figure, with the count beside a figure fewer than 3 back (`test_list_columns_sorts_cards`, `test_list_few_runs_shows_count`, look:flows-table-figures, look:flows-cards-figures).
+- [ ] The Flows list shows median time, finished share and sent-back share for each flow over 30 days, each sortable, "—" where there is no figure, with the count beside a figure fewer than 3 back (`test_list_columns_sorts_cards`, `test_list_few_runs_shows_count`, look:design-figures).
 - [ ] The flow page's "Time and rework" part says in one sentence where the time goes, or how few finished runs there are, and leaves the cost finding as the page's lede (`test_flow_page_finding_and_goals`).
 - [ ] Each step's panel has "Time and rework" above its Settings with median, slowest, failed, retried, answers and wait as they apply to its kind (`test_step_section`).
 - [ ] Every figure on the list and in the panel is a link that opens `/runs` listing exactly the runs the figure counts (on the list, across every project the flow's row sums), and each run links to its step on its own project's run page, where its outputs and log are (`test_runs_behind_page`, `test_runs_behind_project_and_home`, `test_run_page_step_anchor_and_reason`).
@@ -982,7 +968,7 @@ words wrapping (`pre.text` already has `white-space:pre-wrap`).
 - [ ] A failed step and a sent-back approval show their recorded words or "no reason recorded" (`test_step_section`, `test_whys_carry_the_words`).
 - [ ] The panel names the step settings that move each figure, and every one is a field the Settings form offers (`test_moves_are_step_fields`).
 - [ ] A task body with a `[figure]` block shows on its flow's page with baseline, now, target and whether it moved; an unusable block is reported by task (`test_parse_goal`, `test_progress`, `test_flow_page_finding_and_goals`).
-- [ ] `ui.goal` and a step section have a sample on `/design`; it, the Flows list (table and cards) and a flow page read at 1280 and 390 px with no sideways scroll (look:design-figures, look:flows-table-figures, look:flows-cards-figures, look:flow-time-and-rework).
+- [ ] `ui.goal` and a step section have a sample on `/design`; the samples of the list's figure cells and card line, the flow page's part and a step's section read at 1280 and 390 px, light and dark, with no sideways scroll (look:design-figures).
 - [ ] No store, table or column is added; `runlog.reasons` reads the existing `outputs.note` (`tests/test_runlog.py`).
 - [ ] No result or state is told by red against green alone (`tests/test_design_system.py`).
 - [ ] `docs/tasks.md` describes the `[figure]` block once and `draft-task` points at it (`test_figure_block_described_once`).
