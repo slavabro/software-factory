@@ -672,7 +672,7 @@ class Guards(Department):
                 await ops.resume(self.client, self.settings, sid)
                 await self.run_flow("broken")
         paused = [e for e in told if e.event == "schedule.paused"]
-        self.assertEqual((len(paused), len({e.id for e in paused}), paused[0].data["cause"]), (2, 2, "work"))
+        self.assertEqual((len(paused), len({e.id for e in paused}), paused[0].data["cause"]), (2, 2, "change"))
 
     async def test_a_run_whose_repo_moved_ahead_of_the_build_keeps_its_result_and_its_signal(self) -> None:
         run = runlog.start(PROJECT, str(self.repo), "broken", executor="engine")

@@ -206,7 +206,7 @@ class DoctorTest(unittest.TestCase):
         run = runlog.start(cfg.project, str(cfg.root), "doctor", executor="session")
         for step, result in (("gate", "failed"), ("commands", "ok"), ("sandbox", "skipped")):
             runlog.begin(run.id, step)
-            runlog.end(run.id, result)
+            runlog.end(run.id, result, cause=runlog.CHANGE if result == "failed" else "")
         lines: list[str] = []
         self.assertEqual(doctor.report(cfg, run.id, lines.append), 1)
         text = "\n".join(lines)
