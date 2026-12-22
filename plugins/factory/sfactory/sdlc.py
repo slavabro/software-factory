@@ -1492,7 +1492,7 @@ def _pass_target(step: Mapping[str, Any], project: Project) -> Any:
 def side_pruned(project: Project, steps: list[Any]) -> tuple[list[Any], list[str], list[Any]]:
     """(the steps that run, a note for each side path left out that a step that runs routes to, the steps left out).
     A side path is a run of side steps in a row (`"side": true`; never a parallel group), left out whole for the first
-    of: a step on it needs a project setting that is unset; one routes to, or resumes, a step the flow does not have, or routes
+    of: a step on it needs a project setting that is unset; one resumes, or routes to, a step the flow does not have, or routes
     into another side path; its last step's pass has no `exits.ok`/`exits.approved` saying where the path goes (it would
     run onto the normal pass, a merge never pushed, or off the end of the flow, a failure ending the run ok); nothing
     on the normal pass routes to it (said by no note: a patch dropped what routed there). A route to a path left out is
@@ -1535,12 +1535,12 @@ def side_pruned(project: Project, steps: list[Any]) -> tuple[list[Any], list[str
             for need, got in ((n, config_mod.fact(project.cfg, n)) for n in (block.needs if block else [])):
                 if got is not None and not got[0]:
                     return f"side step `{s['id']}` ({block.ref}) needs `{need}` {NEEDS_UNSET} ({got[1]})"
-        for s, t in ((s, t) for s in path for t in _routes(s) if t not in known or (t in side and t not in mine)):
-            return f"side step `{s['id']}` routes to `{t}`, " + ("a step of another side path" if t in known
-                                                                  else "which this flow does not have")
         for s in path:
             if isinstance(s.get("resume"), str) and s["resume"] not in known:
                 return f"side step `{s['id']}` resumes `{s['resume']}`, which this flow does not have"
+        for s, t in ((s, t) for s in path for t in _routes(s) if t not in known or (t in side and t not in mine)):
+            return f"side step `{s['id']}` routes to `{t}`, " + ("a step of another side path" if t in known
+                                                                  else "which this flow does not have")
         if _pass_target(path[-1], project) != "next":
             return ""
         nxt, go = following(ids, side, mine[-1]), ": end its side path with a step whose `exits.ok` says where it goes"
@@ -2085,7 +2085,7 @@ def main(argv: list[str], cfg: Config) -> int:
     ra.add_argument("run")
     ra.add_argument("step")
     ra.add_argument("outcome")
-    ra.add_argument("--note", default="", help="what to change, for the step that runs again")
+    ra.add_argument("--note", default="", help="what to change (revise, changes), or a note for later steps with an approval")
     ra.add_argument("--ticked", action="store_true", help="you ticked every box of the decision's form")
     sub.add_parser("starters", help="the factory's ready-made flows")
     np = sub.add_parser("new", help="start a flow from a starter: a copy (--from), or a patch that keeps following it (--extends)")

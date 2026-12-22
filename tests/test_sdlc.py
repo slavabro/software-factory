@@ -535,8 +535,7 @@ class Revisions(Project):
 
     def test_a_patch_that_skips_the_resumed_step_checks_clean_and_offers_no_revise_there(self):
         from sfactory import flow
-        shipped = sdlc.shipped("design-to-main")
-        patch = json.loads(json.dumps(shipped["patch"]))
+        patch = json.loads(sdlc.starters()["design-to-main"].read_text())["patch"]  # the file, before it is applied
         del patch["set"]["revise-merge"]  # a project's copy from before #456: build is skipped, revise-merge resumes it
         self.write(".factory.toml", '[verify]\ncommands = ["true"]\n[ci]\ngate = "Tests"\n')
         self.proc("lean", {"extends": "factory:feature-delivery", "name": "Lean", "patch": patch})

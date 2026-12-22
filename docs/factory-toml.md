@@ -54,6 +54,9 @@ inside = ""                   # the folder inside $ENV_DIR the link points at (d
                               # (`.factory-run/env/<name>`) and is linked the same way
 
 [agent]
+client = "claude"             # which agent client runs a step: the defaults of every client-shaped key below come from its entry
+                              # (sfactory/agentclients.py CLIENTS); "custom" when you set `command` and no client. `codex` is
+                              # refused until its commands carry the deny list (#370)
 command = ["claude", "-p", "{prompt}", "--allowedTools", "{allowed_tools}", "--disallowedTools", "{disallowed_tools}"]
 allowed_tools = [...]         # replaces the default list (sfactory/config.py DEFAULT_ALLOWED_TOOLS) — narrow on purpose
 extra_allowed_tools = []      # added to it — usually what a repo wants (its own scripts, make targets)
@@ -70,7 +73,10 @@ isolation = "sandbox"         # how the agent is fenced. "sandbox" (default for 
 isolation_args = ["--settings", "{settings}", "--permission-mode", "dontAsk"]  # appended in a sandbox; {settings} = the run's file
 dir_args = ["--add-dir", "{dir}"]    # appended once per folder outside the worktree a step is told to save files in (the run's output folders); [] for a client with no such flag
 model_args = ["--model", "{model}"]   # appended when a flow step names a model; [] for a client that takes none
-resume_args = ["--continue"]   # appended when an engine step's failing `after` check is sent back to its agent: the same session goes on; [] for a client that cannot resume (the check's output then goes as a fresh prompt)
+session_args = ["--session-id", "{session}"]   # names a new session {session} (the factory picks the ID and keeps it in its state folder); [] when the client picks one and its output reports it
+resume_args = ["--resume", "{session}"]   # continues session {session}: a failing `after` check sent back to its agent, and a Revise, resume the step's own session by its ID; must name {session}; [] for a client that cannot resume (the step then starts fresh with its whole prompt)
+interactive_command = ["claude", "{prompt}", "--disallowedTools", "{disallowed_tools}"]   # opens a step's session for a person (Discuss); [] = no Discuss
+interactive_isolation_args = ["--settings", "{settings}"]   # with isolation = "sandbox", for that session: the same box and deny list, and the person answers its prompts
 plugin_args = ["--plugin-dir", "{plugin}"]   # appended in an engine run: the engine build's plugin, instead of the installed copy ([] by default with your own `command`)
 result = "claude-stream"      # how its output is read (sfactory/agentresult.py; default `claude -p --output-format stream-json --verbose`, `claude-json` for the one-object mode): its last message (the run's digest) and the
                               # commands it was refused; the default command prints claude's JSON. A `command` you set here
@@ -218,6 +224,17 @@ budget_seconds = 90           # what one shard may take: the shard count is ceil
 max_shards = 6                # the ceiling (each shard also pays its setup)
 # kind = "command" instead takes list = "<prints one unit per line>" and run = "<runs the units at {units}>"
 ```
+
+**Agent sessions** (#456). Each engine step's session has an ID the factory keeps in its state folder (never in the run
+log, the worktree or `outputs/`): a failed check and a Revise resume that session by its ID, and a resume the client
+could not make runs once more, fresh. Three things changed for a project that set its own keys: a `command` of your own
+with no `client` gets no `--continue` any more (a failed check goes to a fresh session with the whole prompt; set
+`session_args` and `resume_args` naming `{session}` to resume); a `resume_args` without `{session}`, the old
+`["--continue"]` among them, is refused with what to write; and `isolation = "sandbox"` without `{settings}` in
+`isolation_args` is refused. Your model, folder and isolation arguments stay as they were.
+
+**Where a discussion opens** is the machine's: `discuss_in` in `engine.toml`, `terminal` (default: a new window of this
+machine's terminal) or `orca` (a terminal in Orca's active worktree). One that cannot open shows the command to run.
 
 A suite is never listed test by test: its units are found each run, a new one is placed by the same plan in every shard,
 and a run that left any unit out, or ran one twice, fails (docs/designs/test-sharding.md).
@@ -654,7 +671,7 @@ down) name a model SDK (`usage.MODEL_SDKS`) but sets no `runtime_usage` gets a n
 | `factory machine show` · `setup PART …` · `teardown [PART …]` · `resume PART` (`--dry-run`) | set this machine up for the parts it hosts, or leave it: the factory's stages in order, each project's `[machine]` pieces |
 | `factory engine backup [--to DIR]` · `uninstall [--dry-run] [--no-backup]` | one archive of the engine (Temporal's databases, the state, `engine.toml`, never a token); remove every engine service, container, volume, build, state and its own config files (`engine.toml`, `engine.env`, `desk.token`; never `machine.toml`, `factory.toml` or a fleet token), after a backup |
 | `factory engine install --repo PATH` | the engine runs this repo's flows: each flow's `schedule:` trigger becomes a Temporal Schedule (in the engine's time zone, `engine.toml` `time_zone`, default the machine's), paused until its first run by hand |
-| `factory engine flow run` · `status` · `pause` · `resume` · `emit` · `inbox` | run a flow now, see schedules and recent flow runs, pause or resume a flow's schedules (`--repo R --flow P`), send an event, see what waits for you ([engine/README.md](../engine/README.md)) |
+| `factory engine flow run` · `status` · `pause` · `resume` · `emit` · `inbox` · `discuss RUN` | run a flow now, see schedules and recent flow runs, pause or resume a flow's schedules (`--repo R --flow P`), send an event, see what waits for you, talk a waiting decision's revision through with the agent that wrote the work, in this terminal ([engine/README.md](../engine/README.md)) |
 
 ## Moving to another machine or runner
 

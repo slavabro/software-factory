@@ -110,6 +110,41 @@ class ExpansionTests(Base):
         self.assertEqual(by["go.after"]["inputs"]["d"], {"decision": "go.land.approve"})
 
 
+    def test_a_called_flows_revision_resumes_its_own_prefixed_step_with_that_steps_settings(self):
+        """#456: `resume` and `exits.revise` are references like any other, and the resume step is the resumed step
+        again (sdlc.resumed_steps), its inputs already pointing at the called flow's prefixed steps."""
+        blocks = self.base / "p" / ".factory" / "blocks"
+        blocks.mkdir(parents=True)
+        (blocks / "author.toml").write_text('kind = "agent"\nname = "Author"\ndoes = "Writes a report."\n'
+                                            'skill = "fill-template"\nruns_in = ["session", "engine"]\n')
+        report = flow_of(
+            {"id": "facts", "block": "repo:make", "makes": ["facts.md"]},
+            {"id": "write", "block": "repo:author", "model": "opus", "budget_minutes": 20, "makes": ["report.md"],
+             "instructions": "Write the report.", "inputs": {"facts": {"from": "facts", "file": "facts.md"}}},
+            {"id": "approve", "block": "factory:approve",
+             "exits": {"revise": "revise-write", "changes": "write", "rejected": "end"}},
+            {"id": "revise-write", "block": "repo:author", "side": True, "resume": "write",
+             "instructions": flow.REVISE_ONLY, "exits": {"ok": "approve"}},
+            name="Report")
+        caller = flow_of({"id": "start", "block": "repo:make"},
+                         {"id": "report", "block": "factory:flow", "flow": "report"}, name="Caller")
+        project = self.project(report=report, caller=caller)
+        made = callflow.expand(project, "caller")
+        self.assertEqual(made.problems, [])
+        by = {s["id"]: s for s in made.steps}
+        self.assertEqual(by["report.approve"]["exits"],
+                         {"revise": "report.revise-write", "changes": "report.write", "rejected": "end"})
+        side = by["report.revise-write"]
+        self.assertEqual((side["resume"], side["exits"]), ("report.write", {"ok": "report.approve"}))
+        self.assertEqual({k: side.get(k) for k in sdlc.INHERITED},
+                         {"model": "opus", "budget_minutes": 20, "makes": ["report.md"], "before": None, "after": None,
+                          "inputs": {"facts": {"from": "report.facts", "file": "facts.md"}}})
+        self.assertEqual(side["instructions"], "Write the report.\n\n" + flow.REVISE_ONLY)
+        self.assertEqual(made.left_out, [])  # the resumed step is there under its new id: the side path stays
+        self.assertEqual(sdlc.validate_process(project, "caller", caller), [])
+        self.assertIn("revise", {e["id"]: e for e in flow.plan(project, "caller")}["report.approve"]["outcomes"])
+
+
 class RuleTests(Base):
     def problems(self, project, steps, triggers=None):
         made = callflow.expand(project, "caller", flow_of(*steps, triggers=triggers))

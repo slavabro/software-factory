@@ -249,6 +249,48 @@ class OpsServerTest(unittest.IsolatedAsyncioTestCase, Isolated):
             ops.set_deploy_source(self.settings, {"from": "origin"})
             self.assertFalse(install.DEPLOY_SOURCE.exists())  # back to the defaults: no file
 
+    async def test_a_wrong_answer_at_a_revisable_decision_is_refused_before_any_flow_starts(self):
+        """T5b (#456): Revise without words or by a script's token, and a note with an approval bound to the head, are
+        the service's refusals: no flow starts and the run still waits for the same decision."""
+        (self.repo / ".claude/skills/write-plan").mkdir(parents=True)
+        (self.repo / ".claude/skills/write-plan/SKILL.md").write_text("---\nname: write-plan\ndescription: x\n---\n")
+        (self.repo / ".factory/blocks").mkdir()
+        (self.repo / ".factory/blocks/plan.toml").write_text(
+            'kind = "agent"\nname = "Plan"\ndoes = "Plans."\nskill = "write-plan"\nruns_in = ["engine"]\n')
+        (self.repo / ".factory/processes/merge.json").write_text(json.dumps({
+            "name": "Merge", "runs_in": ["engine"], "triggers": [{"manual": True}],
+            "steps": [{"id": "plan", "block": "repo:plan"},
+                      {"id": "approve", "block": "factory:approve", "binds": "head",
+                       "exits": {"revise": "revise-plan"}},
+                      {"id": "revise-plan", "block": "repo:plan", "side": True, "resume": "plan",
+                       "instructions": "Change only what the person asked for.", "exits": {"ok": "approve"}}]}))
+        git("add", "-A", cwd=self.repo)
+        git("commit", "-q", "-m", "a decision bound to the head", cwd=self.repo)
+        git("push", "-q", "origin", "main", cwd=self.repo)
+        run = runlog.start("local/demo", str(self.repo), "merge", target="task", subject="T-1", executor="engine")
+        runlog.begin(run.id, "approve")
+        (item,) = [i for i in ops.inbox(self.settings) if i["run"] == run.id]
+        self.assertIn("revise", item["outcomes"])
+        self.assertFalse(item["approve_note"])  # bound to the head: nothing changes the work after it
+        started = mock.patch.object(ops.flow_acts, "start_flow", side_effect=AssertionError("a flow started"))
+        for outcome, person, note, said in (("revise", True, "", "revise is a person's, with what to change"),
+                                            ("revise", True, "   ", "revise is a person's, with what to change"),
+                                            ("revise", False, "Shorten the summary.", "revise is a person's"),
+                                            ("approved", True, "Mind the docs.", "this approval takes no note")):
+            with self.subTest(outcome=outcome, person=person, note=note), started as start:
+                with self.assertRaises(ops.OpError) as caught:
+                    await ops.answer_flow(self.client, self.settings, run.id, "approve", outcome, person=person,
+                                          note=note)
+                self.assertIn(said, str(caught.exception))
+                start.assert_not_called()
+                self.assertEqual([(i["run"], i["step"]) for i in ops.inbox(self.settings)], [(run.id, "approve")])
+                still = runlog.get(run.id)
+                assert still is not None and still.open_step is not None
+                self.assertEqual((still.ended, still.open_step.step, still.open_step.result), (None, "approve", None))
+        self.assertFalse([a for a in self.actions() if a.action == "flow-answer"])  # nothing was answered
+        workflows = [w async for w in self.client.list_workflows()]
+        self.assertEqual(workflows, [])  # and no flow reached Temporal
+
     async def test_status_prints_one_line_per_schedule_and_run(self):
         await ops.reconcile(self.client, self.settings)
         run = runlog.start("local/demo", str(self.repo), "qa", target="task", subject="T-1", executor="engine")
