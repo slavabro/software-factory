@@ -59,6 +59,7 @@
       "stage": "Decide",
       "description": "Approve the notes",
       "exits": {
+        "revise": "revise-write",
         "changes": "write",
         "rejected": "end"
       },
@@ -70,6 +71,17 @@
             "file": "notes.md"
           }
         ]
+      }
+    },
+    {
+      "id": "revise-write",
+      "block": "factory:fill-template",
+      "description": "Revise the notes",
+      "side": true,
+      "resume": "write",
+      "instructions": "Change only what the person asked for: leave everything else as it is, and say in your summary what you changed.",
+      "exits": {
+        "ok": "check"
       }
     },
     {

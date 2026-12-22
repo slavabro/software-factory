@@ -16,7 +16,10 @@
     {"id": "approve", "block": "factory:approve", "description": "Approve the new task", "asks": "always",
      "shows": "the task as drafted, with what may duplicate or collide with it",
      "review": {"set": "draft", "files": [{"from": "check", "file": "draft.md"}]},
-     "exits": {"changes": "draft", "rejected": "end", "timeout": "end"}},
+     "exits": {"revise": "revise-draft", "changes": "draft", "rejected": "end", "timeout": "end"}},
+    {"id": "revise-draft", "block": "factory:draft-task", "description": "Revise the draft", "side": true, "resume": "draft",
+     "instructions": "Change only what the person asked for: leave everything else as it is, and say in your summary what you changed.",
+     "exits": {"ok": "check"}},
     {"id": "create", "block": "factory:task-create-draft", "description": "Create the task",
      "inputs": {"draft": {"from": "check", "file": "draft.json"}}, "requires": {"approve": "approved"}}
   ]

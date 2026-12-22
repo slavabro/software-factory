@@ -143,6 +143,47 @@ class ClaudeStreamTest(unittest.TestCase):
         self.assertNotIn("cmd 9`", note)
 
 
+# Written from each client's documented events, trimmed, not captured: a person replaces Claude's with what
+# `claude -p --session-id <uuid>` then `claude -p --resume <uuid>` print (design #456, Constraints & Verification).
+SESSIONS = FIXTURES / "agent-sessions"
+
+
+class SessionTest(unittest.TestCase):
+    """T3: the session a client's output names, from the kept samples (`claude -p --session-id`, then `--resume`;
+    `codex exec --json`)."""
+
+    def test_claude_names_the_session_it_was_given_and_the_one_it_resumed(self):
+        new = agentresult.read("claude-stream", (SESSIONS / "claude-new.jsonl").read_text())
+        resumed = agentresult.read("claude-stream", (SESSIONS / "claude-resumed.jsonl").read_text())
+        self.assertEqual(new.session, "3f9a1c2e-7b4d-4e8a-9c61-2d5f0b8e4a17")
+        self.assertEqual(resumed.session, new.session)
+        self.assertEqual((new.message, new.trail, new.failed), ("Wrote the design to design.md.", ("ls docs",), False))
+
+    def test_claude_names_it_before_the_session_ends(self):
+        first = (SESSIONS / "claude-new.jsonl").read_text().splitlines()[0]  # what the engine reads while it runs
+        self.assertEqual(agentresult.read("claude-stream", first + "\n").session, "3f9a1c2e-7b4d-4e8a-9c61-2d5f0b8e4a17")
+        self.assertEqual(agentresult.read("claude-json", json.dumps({**REPLY, "session_id": "s-9"})).session, "s-9")
+
+    def test_codex_names_its_thread_and_its_last_message(self):
+        got = agentresult.read("codex-json", (SESSIONS / "codex-exec.jsonl").read_text())
+        self.assertEqual((got.session, got.message, got.failed),
+                         ("0199a213-81c0-7800-8aa1-bbab2a035a53", "Wrote the design to design.md.", False))
+        cut = (SESSIONS / "codex-exec.jsonl").read_text().splitlines()[0] + "\n"  # killed after it named the thread
+        self.assertEqual(agentresult.read("codex-json", cut).session, "0199a213-81c0-7800-8aa1-bbab2a035a53")
+
+    def test_a_codex_turn_that_failed_says_so(self):
+        raw = "\n".join(json.dumps(e) for e in ({"type": "thread.started", "thread_id": "t-1"},
+                                                 {"type": "turn.failed", "error": {"message": "stream error"}}))
+        self.assertEqual((agentresult.read("codex-json", raw).failed, agentresult.read("codex-json", raw).session),
+                         (True, "t-1"))
+
+    def test_output_that_names_no_session_has_none(self):
+        for name in agentresult.FORMATS:
+            for raw in GARBAGE:
+                with self.subTest(format=name, raw=raw[:20]):
+                    self.assertEqual(agentresult.read(name, raw).session, "")
+
+
 class SettleTest(unittest.TestCase):
     """runner.settle_agent_output: the digest a stopped or finished step leaves, from the one raw file every step shares."""
 

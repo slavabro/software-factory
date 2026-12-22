@@ -586,19 +586,20 @@ def reopen(run_id: str) -> Run:
 
 def streak(project: str, process: str, step: str) -> int:
     """How many of a person's answers to this human step in a row, newest first, were approvals as is (D-7's
-    record). Self-approvals don't count, and the count starts again after the step last lost its trust (D-8)."""
+    record): one that carried a note ends the count, as a change does. Self-approvals don't count, and the count starts again after the step last lost its trust (D-8)."""
     lost = trust_lost(project, process, step)
     con = connect()
     try:
         rows = con.execute(
-            "SELECT s.result FROM steps s JOIN runs r ON r.id = s.run WHERE r.project=? AND r.process=? AND s.step=? "
+            "SELECT s.result, COALESCE(o.note, '') FROM steps s JOIN runs r ON r.id = s.run "
+            "LEFT JOIN outputs o ON o.run = s.run AND o.seq = s.seq WHERE r.project=? AND r.process=? AND s.step=? "
             "AND s.ended IS NOT NULL AND s.auto = 0 AND s.ended > ? ORDER BY s.ended DESC LIMIT 500",
             (project, process, step, lost["at"] if lost else "")).fetchall()
     finally:
         con.close()
     count = 0
-    for (result,) in rows:
-        if result != "approved":
+    for result, note in rows:
+        if result != "approved" or note.strip():
             break
         count += 1
     return count

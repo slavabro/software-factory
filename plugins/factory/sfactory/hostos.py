@@ -6,9 +6,9 @@ OS, its tools or its paths. `factory os check` fails CI when one does (sfactory/
   systemd user units on Linux), written, started, stopped, found and read back the same way on each.
 - Running a command detached, so it outlives whoever started it (a service restarting itself).
 - Keeping the machine awake while a process runs; this machine's system and memory; a desktop notification;
-  opening a file or a link; finding a tool an app installed where the shell's PATH does not look.
+  opening a file or a link; running a command in a new terminal window; finding a tool an app installed where the shell's PATH does not look.
 
-A new OS is one more entry in each table here (`MANAGERS`, `KEEP_AWAKE`, `AWAKE_WRAPPERS`, `NOTIFIERS`, `MEMORY`, `OPENERS`, `TOOL_DIRS`, `BROWSERS`), with its contract
+A new OS is one more entry in each table here (`MANAGERS`, `KEEP_AWAKE`, `AWAKE_WRAPPERS`, `NOTIFIERS`, `MEMORY`, `OPENERS`, `TERMINALS`, `TOOL_DIRS`, `BROWSERS`), with its contract
 test in tests/test_hostos.py; nothing else changes.
 """
 
@@ -426,6 +426,47 @@ def open_target(target: str, run: Runner = run_here) -> bool:
     without a desktop: say so, never a text browser in the terminal)."""
     opener = OPENERS.get(PLATFORM)
     return bool(opener) and shutil.which(opener[0]) is not None and run([*opener, target])[0] == 0
+
+
+def _applescript(text: str) -> str:
+    return '"' + text.replace("\\", "\\\\").replace('"', '\\"') + '"'
+
+
+def start_here(argv: list[str], settle: float = 2.0) -> tuple[int, str]:
+    """A Runner for a command that lives as long as its window: started in a session of its own and never waited for,
+    past the moment it takes to fail (`settle` seconds)."""
+    try:
+        child = subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                                 start_new_session=True)
+    except OSError as exc:
+        return 127, str(exc)
+    try:
+        return child.wait(timeout=settle), ""
+    except subprocess.TimeoutExpired:
+        threading.Thread(target=child.wait, name="reap-terminal", daemon=True).start()
+        return 0, ""
+
+
+@dataclass(frozen=True)
+class Terminal:
+    argv: Callable[[str], list[str]]  # a shell line -> the command that runs it in a new window
+    run: Runner  # `run_here` for a command that returns at once, `start_here` for one that is the window
+
+
+TERMINALS: dict[str, Terminal] = {
+    "darwin": Terminal(lambda line: ["osascript", "-e", f'tell application "Terminal" to do script {_applescript(line)}',
+                                     "-e", 'tell application "Terminal" to activate'], run_here),
+    "linux": Terminal(lambda line: ["x-terminal-emulator", "-e", "sh", "-c", line], start_here),
+}
+
+
+def open_terminal(line: str, run: Runner | None = None) -> bool:
+    """Run a shell line in a new terminal window of this machine; False where it has none or it failed."""
+    terminal = TERMINALS.get(PLATFORM)
+    if terminal is None:
+        return False
+    cmd = terminal.argv(line)
+    return shutil.which(cmd[0]) is not None and (run or terminal.run)(cmd)[0] == 0
 
 
 # Where apps put their command-line tools without every shell's PATH naming the folder (a service manager's PATH is

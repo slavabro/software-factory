@@ -55,11 +55,13 @@ EXIT_TARGETS = ("next", "end")  # besides a step id
 # Settings a step of each kind may carry (and its block may default), besides COMMON_KEYS. An agent step that (or
 # whose block) names a model runs on its own context in a session; without one it runs in the conversation.
 KIND_SETTINGS: dict[str, frozenset[str]] = {
-    "agent": frozenset({"model", "budget_minutes", "instructions", "before", "after", "makes", "inputs"}),
+    "agent": frozenset({"model", "budget_minutes", "instructions", "before", "after", "makes", "inputs", "exits", "resume"}),
     "script": frozenset({"on_fail", "announce", "env", "makes", "inputs", "transient_exits", "transient_retries", "exits"}),
     "human": frozenset({"asks", "shows", "exits", "trusted_since", "review", "binds", "preapproved"}),
     "flow": frozenset({"flow"}),
 }
+# What a step that resumes another takes from it, unless it sets its own (`resumed_steps`)
+INHERITED = ("model", "budget_minutes", "inputs", "makes", "before", "after")
 COMMON_KEYS = frozenset({"id", "block", "stage", "description", "when", "requires", "side"})
 PARALLEL_KEYS = frozenset({"id", "steps", "stage", "description"})
 BLOCK_KEYS = frozenset({"kind", "name", "does", "skill", "run", "run_from", "runs_in", "needs", "reads", "touches", "takes",
@@ -371,9 +373,30 @@ def load_block(path: Path, ref: str, catalog: Catalog) -> tuple[Block | None, li
     return block, [f"{path}: {p}" for p in problems]
 
 
+def resumed_steps(steps: list[Any]) -> list[Any]:
+    """Each step that `resume`s another, filled in as that step again: its settings unless the step sets its own,
+    and its instructions before the step's. Pure; a `resume` that names nothing is left for `check`."""
+    by = {s["id"]: s for s in steps if isinstance(s, dict) and isinstance(s.get("id"), str)}
+    out = []
+    for step in steps:
+        wanted = step.get("resume") if isinstance(step, dict) else None
+        target = by.get(wanted) if isinstance(wanted, str) else None
+        if target is None:
+            out.append(step)
+            continue
+        made = {**{k: copy.deepcopy(target[k]) for k in INHERITED if k in target}, **step}
+        said = [s for s in (target.get("instructions"), step.get("instructions")) if s]
+        if said and all(isinstance(s, str) for s in said):
+            made["instructions"] = "\n\n".join(said)
+        out.append(made)
+    return out
+
+
 def _not_a_default(kind: str, key: str) -> str:
     """Why a setting may not be a default (a block's or the catalog's); "" when it may. A script's `exits` names its
     flow's steps and is checked against its block's words there (`_step_problems`), so it is the step's own."""
+    if kind == "agent" and key in ("exits", "resume"):
+        return f"{key}: it names a step of the flow, so it is the step's own (`{key}` in the flow)"
     if kind == "script" and key == "exits":
         return "exits: a script's routes name its flow's steps, so they are the step's own (`exits` in the flow)"
     return ""
@@ -997,10 +1020,14 @@ def _setting_problems(kind: str, key: str, value: Any, catalog: Catalog, step_id
         if kind == "human":  # a script's words are its block's (`_step_problems`)
             found = [f"exits: `{o}` is not an outcome ({', '.join(catalog.human_outcomes)})" for o in value
                      if o not in catalog.human_outcomes]
+        if kind == "agent":
+            found = [f"exits: `{o}` is not `ok`: an agent step has one way on" for o in value if o != "ok"]
         if step_ids is not None:
             found += [f"exits.{o}: `{t}` is not a step of this process (or next, end)" for o, t in value.items()
                       if t not in EXIT_TARGETS and t not in step_ids]
         return found
+    if key == "resume":  # which step it may name: `resume_problems`
+        return [] if is_step_ref(value) else ["resume: the id of the earlier agent step whose session it continues"]
     if key in HOOK_PHASES:
         return hook_problems(key, value)
     if key == "flow":
@@ -1377,7 +1404,38 @@ def process_problems(process: Any, project: Project, known_events: set[str], pid
     for step in made.left_out:  # a side step left out is still checked for what it says, if not for what it reaches
         problems += _step_problems(step, project, runs_in, [*all_ids, *left], None, inside=False)
     problems += lap_problems(steps, project)
+    problems += resume_problems(process, project)
     return problems
+
+
+def resume_problems(process: dict[str, Any], project: Project) -> list[str]:
+    """`resume` and the answer that leads to it: a step that continues an earlier agent step's session is that step
+    again, entered only by its route, and says where the run goes on; `exits.revise` leads to such a step."""
+    found: list[str] = []
+    agents: dict[Any, Any] = {}  # earlier agent steps: their block
+    every = _all_steps(process)
+    resuming = {s.get("id") for s in every if "resume" in s}
+    for step in every:
+        block = project.blocks.get(step.get("block", "")) if isinstance(step.get("block"), str) else None
+        kind, label = block.kind if block else "", f"step `{step.get('id')}`"
+        if kind == "agent" and "resume" in step and is_step_ref(step["resume"]):
+            named = step["resume"]
+            if named not in agents:
+                found.append(f"{label}: resume: `{named}` is not an earlier agent step")
+            elif agents[named] != step.get("block"):
+                found.append(f"{label}: resume: `{named}` runs block `{agents[named]}`, and this step "
+                             f"`{step.get('block')}`: it is that step again, so the block is the same")
+            if step.get("side") is not True:
+                found.append(f"{label}: resume: only an answer or a failure leads to it: set `side: true`")
+            if not (isinstance(step.get("exits"), dict) and step["exits"].get("ok")):
+                found.append(f"{label}: resume: say where the run goes on when it is done: `exits.ok`")
+        if kind == "human" and isinstance(step.get("exits"), dict) and "revise" in step["exits"] \
+                and step["exits"]["revise"] not in resuming:
+            found.append(f"{label}: exits.revise: `{step['exits']['revise']}` is not a step that resumes another "
+                         "(`resume`): a revision is the work's own author, again")
+        if kind == "agent":
+            agents[step.get("id")] = step.get("block")
+    return found
 
 
 def following(ids: Sequence[Any], side: Container[Any], at: Any) -> Any:
@@ -1394,10 +1452,10 @@ def following(ids: Sequence[Any], side: Container[Any], at: Any) -> Any:
 
 def lap_problems(steps: list[Any], project: Project) -> list[str]:
     """A lap nothing bounds: steps that lead back round to themselves when each passes (an agent's or a script's next
-    step, a script's `exits.ok`), with no person in it (a human step that always asks and is never skipped). A failure's
+    step, or its `exits.ok`), with no person in it (a human step that always asks and is never skipped). A failure's
     way back is bounded (`on_fail.retries`, a reported word's `max_retries`) and a person's answer is theirs; a pass is
     neither, so such a lap would run, and pay, without end. Any other step (a person who may not be asked, a call)
-    passes on. Only a lap through what #365 added is checked (a side step, a script's `exits.ok`): a lap of a person's
+    passes on. Only a lap through what #365 added is checked (a side step, an `exits.ok`): a lap of a person's
     own routes (one who may be skipped, or asks until trusted) is the flow's author's, and passed before."""
     order: list[dict[str, Any]] = []
     for step in steps:
@@ -1406,7 +1464,7 @@ def lap_problems(steps: list[Any], project: Project) -> list[str]:
     ids = [s.get("id") for s in order]
     side = {s.get("id") for s in order if s.get("side") is True}
     after: dict[Any, Any] = {}  # each step's next step when it passes; a person, or the end, leads nowhere
-    jumps: set[Any] = set()  # the steps whose pass is a script's `exits.ok`: with a side step, the edges #365 added
+    jumps: set[Any] = set()  # the steps whose pass is an `exits.ok`: with a side step, the edges #365 added
     for step in order:
         block = project.blocks.get(step.get("block")) if isinstance(step.get("block"), str) else None
         values = {k: v for k, (v, _) in resolve(step, block, project.catalog).items()} \
@@ -1415,7 +1473,7 @@ def lap_problems(steps: list[Any], project: Project) -> list[str]:
         if kind == "human" and values.get("asks", "always") == "always" and not step.get("when"):
             continue  # a person gates the lap
         target = _pass_target(step, project)
-        if kind == "script" and target != "next":
+        if kind in ("script", "agent") and target != "next":
             jumps.add(step.get("id"))
         if target == "next":
             target = following(ids, side, step.get("id"))
@@ -1443,20 +1501,20 @@ def _routes(step: Mapping[str, Any]) -> list[str]:
 
 
 def _pass_target(step: Mapping[str, Any], project: Project) -> Any:
-    """Where a step's pass goes by name: a script's `exits.ok`, a person's `exits.approved` (the step's, or its block's
+    """Where a step's pass goes by name: a script's or an agent's `exits.ok`, a person's `exits.approved` (the step's, or its block's
     default); "next" when it falls through (`following`), as every other step's does."""
     block = project.blocks.get(step.get("block")) if isinstance(step.get("block"), str) else None
-    if block is None or block.kind not in ("script", "human"):
+    if block is None or block.kind not in ("script", "agent", "human"):
         return "next"
     exits = resolve(dict(step), block, project.catalog).get("exits", ({}, ""))[0]
-    return exits.get({"script": "ok", "human": "approved"}[block.kind], "next") if isinstance(exits, dict) else "next"
+    return exits.get({"script": "ok", "agent": "ok", "human": "approved"}[block.kind], "next") if isinstance(exits, dict) else "next"
 
 
 def side_pruned(project: Project, steps: list[Any]) -> tuple[list[Any], list[str], list[Any]]:
     """(the steps that run, a note for each side path left out that a step that runs routes to, the steps left out).
     A side path is a run of side steps in a row (`"side": true`; never a parallel group), left out whole for the first
-    of: a step on it needs a project setting that is unset; one routes to a step the flow does not have, or into
-    another side path; its last step's pass has no `exits.ok`/`exits.approved` saying where the path goes (it would
+    of: a step on it needs a project setting that is unset; one resumes, or routes to, a step the flow does not have, or routes
+    into another side path; its last step's pass has no `exits.ok`/`exits.approved` saying where the path goes (it would
     run onto the normal pass, a merge never pushed, or off the end of the flow, a failure ending the run ok); nothing
     on the normal pass routes to it (said by no note: a patch dropped what routed there). A route to a path left out is
     dropped (a word routed there is a plain failure again, which `on_fail` takes); so is a route a replacing block
@@ -1498,6 +1556,9 @@ def side_pruned(project: Project, steps: list[Any]) -> tuple[list[Any], list[str
             for need, got in ((n, config_mod.fact(project.cfg, n)) for n in (block.needs if block else [])):
                 if got is not None and not got[0]:
                     return f"side step `{s['id']}` ({block.ref}) needs `{need}` {NEEDS_UNSET} ({got[1]})"
+        for s in path:
+            if isinstance(s.get("resume"), str) and s["resume"] not in known:
+                return f"side step `{s['id']}` resumes `{s['resume']}`, which this flow does not have"
         for s, t in ((s, t) for s in path for t in _routes(s) if t not in known or (t in side and t not in mine)):
             return f"side step `{s['id']}` routes to `{t}`, " + ("a step of another side path" if t in known
                                                                   else "which this flow does not have")
@@ -2065,7 +2126,7 @@ def main(argv: list[str], cfg: Config) -> int:
     ra.add_argument("run")
     ra.add_argument("step")
     ra.add_argument("outcome")
-    ra.add_argument("--note", default="", help="what to change, for the step that runs again")
+    ra.add_argument("--note", default="", help="what to change (revise, changes), or a note for later steps with an approval")
     ra.add_argument("--ticked", action="store_true", help="you ticked every box of the decision's form")
     sub.add_parser("starters", help="the factory's ready-made flows")
     np = sub.add_parser("new", help="start a flow from a starter: a copy (--from), or a patch that keeps following it (--extends)")

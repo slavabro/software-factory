@@ -26,8 +26,10 @@ from engine.activities.agent import slept_marker
 from engine.settings import EngineSettings
 from engine.worker import build_id
 from tests import STATE
+from engine.factory import agentsession
 from tests.repo_fixture import make_repo
 
+SESSION_KEYS = 'session_args = ["--session-id", "{session}"]\nresume_args = ["--resume", "{session}"]\n'  # names and resumes
 
 class Plan:
     """A run's paths, as the engine names them for a flow run (flow_paths), and the agent's prompt."""
@@ -307,6 +309,70 @@ result = "claude-stream"
         self.assertEqual(json_pid(worktree), None)
         self.assertFalse((worktree / process.PIDFILE).exists())
         self.assertIn("pid", beats[0][0])
+
+    async def kept_session(self, body: str, keys: str = SESSION_KEYS) -> tuple[StepInput, Path, Path]:
+        """A flow step's agent (its run and step named, so its session is kept) that records its argv, then runs
+        `body`; it waits for the returned `go` file where `body` says `$GO`. (step, calls log, go file)."""
+        aside = Path(tempfile.mkdtemp())
+        self.addCleanup(__import__("shutil").rmtree, aside, True)
+        calls, go = aside / "calls.log", aside / "go"
+        script = f'printf "%s\\n" "$0 $*" >> {calls}; GO={go}; {body}'
+        self.repo, self.state, tmp = make_repo("", agent_toml=f"command = [\"sh\", \"-c\", '''{script}''']\n{keys}")
+        self.addCleanup(tmp.cleanup)
+        self.addCleanup(os.environ.__setitem__, "FACTORY_ENGINE_STATE", STATE)
+        self.env = ActivityEnvironment()
+        plan = Plan(self.repo, "qa-20261221-0456")
+        step = StepInput(repo=str(self.repo), paths=plan.paths, prompt=plan.prompt, run_id="qa-20261221-0456",
+                         step="plan")
+        await self.env.run(repo_acts.prepare_worktree, step)
+        return step, calls, go
+
+    async def until(self, seen, task: asyncio.Task) -> None:  # type: ignore[no-untyped-def]
+        for _ in range(100):
+            if seen() or task.done():
+                return
+            await asyncio.sleep(0.1)
+
+    async def test_a_named_session_is_on_disk_while_the_agent_still_runs(self):
+        step, calls, go = await self.kept_session('while [ ! -f "$GO" ]; do sleep 0.05; done')
+        task = asyncio.create_task(self.env.run(agent.run_agent_session, step))
+        await self.until(calls.exists, task)
+        self.assertFalse(task.done(), "the agent ended before it was let go")
+        named = agentsession.latest(step.run_id, ["plan"], "custom")
+        self.assertTrue(named)
+        self.assertIn(f"--session-id {named}", calls.read_text())  # the ID it was started with, kept before it ran
+        go.write_text("")
+        self.assertTrue((await task).ok)
+        self.assertEqual(agentsession.latest(step.run_id, ["plan"], "custom"), named)
+
+    async def test_a_session_the_client_reports_is_kept_before_it_ends(self):
+        said = '{"type":"system","subtype":"init","session_id":"reported-0456"}'
+        step, _, go = await self.kept_session(f"printf '%s\\n' '{said}'; " + 'while [ ! -f "$GO" ]; do sleep 0.05; done',
+                                              keys='result = "claude-stream"\n')  # names no session of its own
+        with mock.patch.object(agent, "HEARTBEAT_EVERY", 0.1):
+            task = asyncio.create_task(self.env.run(agent.run_agent_session, step))
+            await self.until(lambda: agentsession.latest(step.run_id, ["plan"], "custom"), task)
+            self.assertFalse(task.done(), "the agent ended before it was let go")
+            self.assertEqual(agentsession.latest(step.run_id, ["plan"], "custom"), "reported-0456")
+            go.write_text("")
+            self.assertTrue((await task).ok)
+
+    async def test_a_resume_that_failed_after_changing_a_file_does_not_run_again(self):
+        for body, runs in (("echo half > changed.txt; exit 5", 1), ("exit 5", 2)):  # nothing changed: once more, fresh
+            with self.subTest(body=body):
+                step, calls, _ = await self.kept_session(body)
+                agentsession.keep(step.run_id, "plan", "custom", "old-0456")
+                with self.assertRaises(ApplicationError) as caught:
+                    await self.env.run(agent.run_agent_session, step.model_copy(update={"resume": True}))
+                self.assertEqual(caught.exception.type, "AgentFailed")
+                made = calls.read_text().splitlines()
+                self.assertEqual(len(made), runs, made)
+                self.assertIn("--resume old-0456", made[0])
+                if runs == 2:
+                    self.assertNotIn("--resume", made[1])
+                    self.assertIn("--session-id", made[1])
+                else:
+                    self.assertNotIn("in a fresh session", Path(step.paths.log).read_text())
 
     async def test_a_stale_agent_from_a_dead_worker_is_stopped_first(self):
         worktree = await self.setup_repo("true")

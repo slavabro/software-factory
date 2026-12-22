@@ -18,6 +18,7 @@ import sys
 import uuid
 import tempfile
 import unittest
+from collections.abc import Callable
 from pathlib import Path
 from unittest import mock
 
@@ -28,7 +29,7 @@ from factory_runtime.testing import local_env
 from engine import actions, handover, ops, schedules
 from engine.activities import flows as flow_acts
 from engine.cli import COMMANDS, parser, run_line
-from engine.factory import brief, dispatch, install, runlog, tasks_model, tasks_store
+from engine.factory import agentsession, brief, dispatch, install, outputs, runlog, tasks_model, tasks_store
 from engine.factory import config as factory_config
 from engine.factory import flow as factory_flow
 from engine.factory import sdlc as factory_sdlc
@@ -39,8 +40,15 @@ from engine.worker import make_worker
 from tests.repo_fixture import git
 
 AGENT = ("printf '%s\\036' \"$*\" >> \"$REPO/../agent-calls.log\"; "
+         "case \"$*\" in *fail-resume*--resume*) exit 4 ;; esac; "  # a resume the client could not make
          "case \"$*\" in *build-note*) echo built > built ;; esac; "
-         "case \"$*\" in *'The check `gate`'*) echo fixed > fixed ;; esac")  # a check sent back: the agent fixes it
+         "case \"$*\" in *'The check `gate`'*) echo fixed > fixed ;; esac; "  # a check sent back: the agent fixes it
+         # a file the step must make, in the folder it is told to keep files in; or one a check asks for
+         "case \"$*\" in *'must save there: plan.md'*) "
+         "echo plan > \"$(printf '%s' \"$*\" | sed -n 's/.*who decides) in \\([^;]*\\);.*/\\1/p')/plan.md\" ;; esac; "
+         "case \"$*\" in *'; change nothing else.'*) "
+         "echo saved > \"$(printf '%s' \"$*\" | sed -n 's/^Save \\([^ ]*\\) in \\([^;]*\\); change nothing else\\..*/\\2\\/\\1/p')\" ;; esac")
+SESSION_ARGS = '\nsession_args = ["--session-id", "{session}"]\nresume_args = ["--resume", "{session}"]\n'  # a client that names and resumes
 BLOCKS = {
     "plan.toml": 'kind = "agent"\nname = "Plan"\ndoes = "Plans."\nskill = "write-plan"\nruns_in = ["engine", "session"]\n',
     "build.toml": 'kind = "agent"\nname = "Build"\ndoes = "Builds."\nskill = "build-note"\nruns_in = ["engine", "session"]\n',
@@ -82,6 +90,14 @@ def checked_flow(gate: str, **limits: int | float) -> dict:
             "steps": [{"id": "plan", "block": "repo:plan", "after": [{"name": "gate", "run": gate}]}]}
 
 
+REVISE = {  # a decision whose Revise resumes the plan's session; the review between them does not run again
+    "name": "Revise", "runs_in": ["engine"], "triggers": [{"manual": True, "on": "task"}],
+    "steps": [{"id": "plan", "block": "repo:plan"},
+              {"id": "review", "block": "repo:build"},
+              {"id": "approve", "block": "factory:approve", "exits": {"revise": "revise-plan"}},
+              {"id": "revise-plan", "block": "repo:plan", "side": True, "resume": "plan",
+               "instructions": "Change only what the person asked for.", "exits": {"ok": "approve"}}],
+}
 CHECKED = {"checked": checked_flow(GATE), "passing": checked_flow("true"),
            "stubborn": checked_flow("echo 'line one of why'; echo 'the gate says no'; exit 3"),
            "capped": checked_flow("echo 'the gate says no'; exit 3", budget_usd=1),
@@ -100,7 +116,7 @@ def make_flow_repo(base: Path) -> Path:
         git("config", key, value, cwd=repo)
     (repo / ".factory.toml").write_text(
         f'\n[verify]\ncommands = ["test -f built"]\n\n[agent]\n'
-        f'command = ["sh", "-c", {json.dumps(AGENT)}, "agent", "{{prompt}}"]\n')
+        f'command = ["sh", "-c", {json.dumps(AGENT)}, "agent", "{{prompt}}"]\n' + SESSION_ARGS)
     for skill in ("write-plan", "build-note"):
         (repo / ".claude/skills" / skill).mkdir(parents=True)
         (repo / ".claude/skills" / skill / "SKILL.md").write_text(f"---\nname: {skill}\ndescription: x\n---\n")
@@ -112,6 +128,7 @@ def make_flow_repo(base: Path) -> Path:
     (repo / ".factory/processes/after.json").write_text(json.dumps(AFTER, indent=2))
     (repo / ".factory/processes/on-merge.json").write_text(json.dumps(ON_MERGE, indent=2))
     (repo / ".factory/processes/loop.json").write_text(json.dumps(LOOP, indent=2))
+    (repo / ".factory/processes/revise.json").write_text(json.dumps(REVISE, indent=2))
     for name, flow in CHECKED.items():
         (repo / f".factory/processes/{name}.json").write_text(json.dumps(flow, indent=2))
     (repo / ".gitignore").write_text("built\nfixed\n")
@@ -173,7 +190,14 @@ class EngineCase(unittest.IsolatedAsyncioTestCase):
 
     def calls(self) -> list[str]:
         """Each call as its prompt's first line and its model, e.g. `/write-plan T-1 --model sonnet`."""
-        return [c.splitlines()[0] + " " + " ".join(re.sub(r"--add-dir \S+", "", c).split()[-2:]) for c in self.prompts()]
+        return [c.splitlines()[0] + " " + " ".join(re.sub(r"--(add-dir|session-id|resume) \S+", "", c).split()[-2:])
+                for c in self.prompts()]
+
+    @staticmethod
+    def session(call: str) -> tuple[str, str]:
+        """(how, id) of one call: ("new", id) named by the factory, ("resume", id), or ("", "")."""
+        found = re.search(r"--(session-id|resume) (\S+)", call)
+        return ({"session-id": "new", "resume": "resume"}[found[1]], found[2]) if found else ("", "")
 
     def commit(self, files: dict[str, str]) -> None:
         for rel, text in files.items():
@@ -555,8 +579,8 @@ class FlowEngineTest(EngineCase):
         res, run = await self.checked_run("checked")
         self.assertEqual(res["state"], "ok")
         first, second = self.prompts()  # one extra turn
-        self.assertNotIn("--continue", first)
-        self.assertIn("--continue", second)  # the same session: the client's resume_args
+        how, named = self.session(first)
+        self.assertEqual((how, self.session(second)), ("new", ("resume", named)))  # the same session, by its ID
         self.assertTrue(second.startswith("The check `gate` ran after you said you were done and failed (exit 3)"))
         self.assertIn("fixed is missing: write it", second)  # what it printed
         self.assertEqual([(s.step, s.result) for s in run.steps], [("plan", "ok")])  # one step attempt
@@ -590,6 +614,71 @@ class FlowEngineTest(EngineCase):
         res, run = await self.checked_run("brief")  # a 1-minute step: under a minute is left after its first turn
         self.assertEqual((res["state"], len(self.prompts()), self.gates(run.id)), ("failed", 1, [3]))
         self.assertIn("the gate says no\n(the step's time budget is spent)", res["summary"])
+
+    async def revised(self, note: str, before: Callable[[str], None] = lambda run_id: None) -> runlog.Run:
+        """A run of the revise flow: plan and review, then `revise` at the decision with `note` (after `before(run)`),
+        then an approval once it asks again. The run, ended."""
+        async with self.worker:
+            await self.current()
+            first = await self.result(await ops.run_flow(self.client, self.settings, str(self.repo), "revise", "task", "T-1"))
+            run_id = first["run_id"]
+            before(run_id)
+            again = await self.result(await ops.answer_flow(self.client, self.settings, run_id, "approve", "revise",
+                                                            note=note))
+            self.assertEqual(again["state"], "waiting")  # asked again
+            done = await self.result(await ops.answer_flow(self.client, self.settings, run_id, "approve", "approved"))
+            self.assertEqual(done["state"], "ok")
+        run = runlog.get(run_id)
+        assert run is not None
+        return run
+
+    def step_note(self, run: runlog.Run, step: str) -> str:
+        return next(o["note"] for o in runlog.outputs(run.id) if o["step"] == step)
+
+    async def test_a_revision_resumes_the_writing_steps_session_by_its_id_and_nothing_between_runs_again(self):
+        run = await self.revised("Name the risks in one line")
+        plan, review, revise = self.prompts()  # the review did not run again
+        self.assertTrue(plan.startswith("/write-plan T-1") and review.startswith("/build-note T-1"))
+        how, plan_id = self.session(plan)
+        self.assertEqual((how, self.session(revise)), ("new", ("resume", plan_id)))
+        self.assertNotEqual(self.session(review)[1], plan_id)  # every step its own session
+        self.assertIn("in these words: Name the risks in one line", revise)
+        self.assertEqual([(s.step, s.result) for s in run.steps], [
+            ("plan", "ok"), ("review", "ok"), ("approve", "revise"), ("revise-plan", "ok"), ("approve", "approved")])
+        self.assertEqual(self.step_note(run, "revise-plan"), "session: resumed the plan step's session")
+        # the ID is kept in the state folder only, and goes with the run
+        db = Path(os.environ["FACTORY_RUNS_DB"])
+        for f in [*db.parent.glob(db.name + "*"), *[f for f in outputs.root().rglob("*") if f.is_file()]]:
+            self.assertNotIn(plan_id.encode(), f.read_bytes(), f)
+        self.assertFalse(Path(run.root).exists())  # its worktree is removed, as for any run that ended ok
+        self.assertFalse(agentsession.folder(run.id).exists())
+
+    async def test_a_revision_with_no_session_to_resume_starts_fresh_and_says_so(self):
+        run = await self.revised("Shorter", before=agentsession.forget)  # the record is lost: the run's record is enough
+        revise = self.prompts()[-1]
+        self.assertEqual(self.session(revise)[0], "new")
+        self.assertTrue(revise.startswith("/write-plan T-1"))  # the whole prompt: the words and what it left
+        self.assertIn("in these words: Shorter", revise)
+        self.assertEqual(self.step_note(run, "revise-plan"), "session: started fresh: no session to resume")
+
+    async def test_a_resume_that_fails_having_changed_nothing_runs_once_more_fresh(self):
+        run = await self.revised("fail-resume: shorter")
+        plan, _, resumed, fresh = self.prompts()
+        self.assertEqual(self.session(resumed), ("resume", self.session(plan)[1]))
+        self.assertEqual(self.session(fresh)[0], "new")
+        self.assertEqual(fresh.split(" --model ")[0], resumed.split(" --model ")[0])  # the same prompt, a new session
+        self.assertEqual([(s.step, s.result) for s in run.steps if s.step == "revise-plan"], [("revise-plan", "ok")])
+        self.assertEqual(self.step_note(run, "revise-plan"), "session: started fresh: the session could not be resumed")
+
+    async def test_a_client_that_cannot_resume_gets_the_whole_prompt_and_the_checks_feedback(self):
+        toml = (self.repo / ".factory.toml").read_text()
+        self.commit({".factory.toml": toml.replace('resume_args = ["--resume", "{session}"]', "resume_args = []")})
+        res, run = await self.checked_run("checked")
+        self.assertEqual(res["state"], "ok")
+        first, second = self.prompts()
+        self.assertEqual((self.session(first)[0], self.session(second)[0]), ("new", "new"))
+        self.assertTrue(second.startswith("/write-plan"), second)  # the step's prompt again
+        self.assertIn("The check `gate` ran after you said you were done and failed (exit 3)", second)
 
 
 WATCHER = {"name": "Watcher", "runs_in": ["engine"], "coalesce": True,
