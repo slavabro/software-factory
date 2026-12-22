@@ -1001,7 +1001,8 @@ class BaseFlowPageTest(Fixture, unittest.TestCase):
         page = self.page("/flows/one?id=feature-delivery")
         chart = page.split('<div class="flowchart">')[1]
         ids = [x["id"] for x in view.plan]
-        self.assertEqual(re.findall(r'<a class="fc-node kind-(?!flow)[^>]*href="#step-([^"]+)"', chart), ids)
+        boxes = re.findall(r'<a class="fc-node kind-(?!flow)[^>]*href="#step-([^"]+)"', chart)
+        self.assertEqual(sorted(boxes), sorted(ids))  # a side step is drawn off the step that routes to it
         for sid in ids:
             self.assertEqual(page.count(f'<aside class="drawer" id="step-{sid}"'), 1, sid)
             one = page.split(f'<aside class="drawer" id="step-{sid}"')[1].split("</header>")[0]
