@@ -1521,6 +1521,60 @@ def flow_figures(project: sdlc.Project, read: Usage) -> dict[str, Figures]:
     return out
 
 
+def settings_changes(project: sdlc.Project, repo: Path, since: dt.datetime,
+                     until: dt.datetime) -> list[dict[str, str]]:
+    """The settings changes that landed on the default branch in the window, oldest first: each commit of
+    `origin/<default>`'s own line (a merge is one) that changed the project's config or its SDLC folder (its flows,
+    tasks and actions), with when it landed and its title. Every way a setting changes ends there: a face's
+    `settings.change` run, a flow edited on the Flows page, a change by hand. Read from `repo`'s git, so it works
+    with the engine down; [] when the branch can't be read."""
+    branch = f"origin/{project.cfg.default_branch}"
+    found = subprocess.run(["git", "log", "--first-parent", "--format=%H%x1f%cI%x1f%P%x1f%s%x1f%b%x1e",
+                            f"--since={since.isoformat()}", f"--until={until.isoformat()}", branch, "--",
+                            config_mod.CONFIG_NAME, project.cfg.sdlc.dir], cwd=repo, capture_output=True, text=True)
+    if found.returncode:
+        return []
+    out = []
+    for record in reversed(found.stdout.split("\x1e")):
+        fields = record.strip("\n").split("\x1f")  # not strip(): Python counts the separator as white space
+        if len(fields) != 5:
+            continue
+        sha, when, parents, subject, body = fields
+        title = next((line.strip() for line in body.splitlines() if line.strip()), "") if " " in parents else ""
+        out.append({"commit": sha, "title": title or subject,  # a merge: its pull request's title, the body's first line
+                    "landed": dt.datetime.fromisoformat(when).astimezone(dt.timezone.utc).isoformat(timespec="seconds")})
+    return out
+
+
+def ruler(project: sdlc.Project, repo: Path, since: dt.datetime, until: dt.datetime | None = None,
+          process: str = "") -> dict[str, Any]:
+    """The ruler: per flow of the project (or the one `process`), over the window [since, until), how long each task
+    took and where that time went (the machine, a person, a queue), the share of runs that failed and by which class,
+    the share of machine time on repeated steps, the share of landings whose rollout failed, and each step's time and
+    failures (flowstats.rule; a step's figures are flowstats.measure's, as the flow figures show them). With the
+    settings changes that landed inside the window (`settings_changes`), so a number that moved is read against what
+    changed. Reads the run log and `repo`'s git only: the command line (`factory sdlc ruler`) and the engine's read
+    (`/projects/{project}/ruler`) both call this, so they can't disagree."""
+    until = until or dt.datetime.now(dt.timezone.utc)
+    runs = [r for r in runlog.runs(project.cfg.project, process or None, since)
+            if (runlog.parse_ts(r.started) or until) < until]
+    flows: dict[str, Any] = {}
+    for pid in sorted(project.processes):
+        if process and pid != process:
+            continue
+        mine = [r for r in runs if r.process == pid and r.result != "skipped"]  # a refused start never ran
+        try:
+            entries = plan(project, pid)
+        except FlowError as e:
+            flows[pid] = {"name": str(project.processes[pid].get("name", pid)), "runs": len(mine), "error": str(e)}
+            continue
+        flows[pid] = {"name": str(project.processes[pid].get("name", pid)), "runs": len(mine),
+                      **flowstats.rule(mine, entries, until).as_dict()}
+    return {"project": project.cfg.project, "since": since.isoformat(timespec="seconds"),
+            "until": until.isoformat(timespec="seconds"), "flows": flows,
+            "settings_changes": settings_changes(project, repo, since, until)}
+
+
 def usd(amount: float) -> str:
     """A step's cost as a ledger reads it (sfactory/ui/fmt.py owns the format)."""
     from .ui import fmt as ui_fmt
