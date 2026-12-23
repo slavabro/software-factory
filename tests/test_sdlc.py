@@ -4,6 +4,7 @@ Run: python3 -m unittest discover -s tests"""
 import contextlib
 import io
 import json
+import re
 import subprocess
 import sys
 import tempfile
@@ -61,9 +62,11 @@ class Project(unittest.TestCase):
 
 
 class WorkThatNothingLands(Project):
-    """A block whose change another block lands (`needs_after`): the upgrade, which prepares a PR and opens none."""
+    """A block whose work other blocks take up (`needs_after`): the upgrade, which prepares a PR and opens none, and
+    keeps tasks it cannot file."""
     ALONE = [{"id": "upgrade", "block": "factory:upgrade"}]
-    WHY = "step `upgrade` prepares a change, and no later step of this flow lands it"
+    WHY = "step `upgrade` leaves work for a later step (\"Open the PR\")"
+    UNFILED = "step `upgrade` leaves work for a later step (\"File the tasks\")"
 
     def start_problem(self, pid):
         return starts.check(sdlc.load(config.load(self.root)), pid, "engine", "project", "")
@@ -76,7 +79,22 @@ class WorkThatNothingLands(Project):
         self.assertIn(self.WHY, self.start_problem("up"))
         self.proc("up", process(steps=[*self.ALONE, {"id": "open-pr", "block": "factory:open-pr"}]))
         self.assertFalse(any(self.WHY in w for w in sdlc.check(config.load(self.root)).warnings))
+        self.assertIn(self.UNFILED, self.start_problem("up"))  # its kept tasks.md: nothing would file it (#519)
+        self.proc("up", process(steps=[*self.ALONE, {"id": "file-tasks", "block": "factory:task-file"},
+                                       {"id": "open-pr", "block": "factory:open-pr"}]))
         self.assertEqual(self.start_problem("up"), "")
+
+    def test_a_lone_efficiency_step_does_not_start_with_nothing_to_file_its_tasks(self):
+        self.proc("eff", process(steps=[{"id": "efficiency", "block": "factory:efficiency"}]))
+        self.assertIn("step `efficiency` leaves work for a later step (\"File the tasks\")", self.start_problem("eff"))
+        self.proc("eff", process(steps=[{"id": "efficiency", "block": "factory:efficiency"},
+                                        {"id": "file-tasks", "block": "factory:task-file"}]))
+        self.assertEqual(self.start_problem("eff"), "")
+
+    def test_needs_after_is_one_block_or_a_list_of_them(self):
+        self.assertEqual(sdlc._needs_after({"needs_after": "factory:open-pr"}), ["factory:open-pr"])
+        self.assertEqual(sdlc._needs_after({"needs_after": ["a", "b"]}), ["a", "b"])
+        self.assertEqual(sdlc._needs_after({"needs_after": 3}), [])
 
     def test_a_condition_on_a_step_the_flow_lacks_does_not_start(self):
         self.proc("odd", process(steps=[{"id": "verify", "block": "factory:verify"},
@@ -93,7 +111,7 @@ class WorkThatNothingLands(Project):
         runlog.finish(run.id, "failed")
         runlog.reopen(run.id)
         self.assertEqual(flow.advance(project, runlog.get(run.id))["step"]["id"], "upgrade")
-        with self.assertRaisesRegex(flow.FlowError, self.WHY):
+        with self.assertRaisesRegex(flow.FlowError, re.escape(self.WHY)):
             flow.begin(project, run.id, "upgrade", own_session=True)
         after = runlog.get(run.id)
         self.assertEqual((len(after.steps), after.open_step), (1, None))

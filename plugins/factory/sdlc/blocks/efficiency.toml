@@ -3,6 +3,7 @@ name = "Efficiency reviewer"
 does = "Scans agent sessions, factory runs and the app's own model calls for wasted tokens and repeated work, and turns each pattern into a concrete fix: a task or a small PR."
 skill = "efficiency"
 runs_in = ["engine", "session"]
+needs_after = ["factory:task-file"]
 [defaults]
 model = "sonnet"
 budget_minutes = 60

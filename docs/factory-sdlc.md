@@ -297,7 +297,7 @@ read_only = true                 # agent: its session gets reading tools only (`
 merges_main = true               # agent: the default branch is merged in before it starts, its conflicts left open for it
 outcomes = ["conflict"]          # script: the words its command may report, passed or failed (below)
 hands_over = ["task.start"]      # script: the catalog's actions its step may start (below)
-needs_after = "factory:open-pr"  # the block that lands this one's work: a flow with no later step of it does not start
+needs_after = ["factory:open-pr"]  # the blocks that take up its work: a flow with no later step of each does not start
 step_inputs = ["step"]           # inputs that name an earlier step of the flow: `check` refuses any other
 [defaults]                       # the kind's settings (below)
 model = "sonnet"
@@ -994,8 +994,9 @@ step (on the Desk, or with `patch.skip`).
 - An agent step may not run the full suite, unattended or in a chat that has the step open: the plugin's guard hook
   refuses it (`sfactory/suite.py` says what counts) and the agent runs the tests it names. An ordinary chat runs what it
   likes. A chat left with a step open is freed by `factory sdlc run stop RUN`.
-- A block with `needs_after` prepares work another block lands: `factory:upgrade` needs a later `factory:open-pr`. A flow
-  without it gets a warning from `factory sdlc check` and does not start, so no change is prepared and lost.
+- A block with `needs_after` (one block or a list) leaves work other blocks take up: `factory:upgrade` needs a later
+  `factory:task-file` and `factory:open-pr`, `factory:efficiency` a later `factory:task-file`. A flow without one gets
+  a warning from `factory sdlc check` and does not start, so no change is prepared and no kept task is left unfiled.
 
 ## Who checks what
 

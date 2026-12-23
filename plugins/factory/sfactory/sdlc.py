@@ -167,7 +167,8 @@ class Block:
     outcomes: list[str] = field(default_factory=list)  # script: the words its command may report, passed or failed
     # (its step's `exits` route them; the row's cause records the one it reported)
     hands_over: list[str] = field(default_factory=list)  # script: the actions its step may start
-    needs_after: str = ""  # the block that lands this one's work: a flow without a later step of it does not start
+    needs_after: list[str] = field(default_factory=list)  # the blocks that take up this one's work (land its change, file
+    # the tasks it kept): a flow without a later step of each does not start
     step_inputs: list[str] = field(default_factory=list)  # its inputs that name an earlier step of the flow
 
 
@@ -340,6 +341,8 @@ def load_block(path: Path, ref: str, catalog: Catalog) -> tuple[Block | None, li
     for key in ("runs_in", "needs", "reads", "run", "takes", "step_inputs"):
         if key in raw and not (isinstance(raw[key], list) and all(isinstance(v, str) and v for v in raw[key])):
             problems.append(f"`{key}` must be a list of text")
+    if "needs_after" in raw and not _needs_after(raw):
+        problems.append("`needs_after` names a block, or is a list of blocks")
     problems += [f"unknown executor `{x}`" for x in raw.get("runs_in", []) if x not in catalog.executors]
     if not raw.get("runs_in"):
         problems.append("`runs_in` names where it can run")
@@ -376,7 +379,7 @@ def load_block(path: Path, ref: str, catalog: Catalog) -> tuple[Block | None, li
         changes_code=raw.get("changes_code", False) is True,
         outcomes=list(raw.get("outcomes", [])) if kind == "script" and not _outcomes_problems(raw) else [],
         hands_over=list(raw.get("hands_over", [])) if kind == "script" and not _hands_over_problems(raw, catalog) else [],
-        needs_after=str(raw.get("needs_after", "")), step_inputs=list(raw.get("step_inputs", [])),
+        needs_after=_needs_after(raw), step_inputs=list(raw.get("step_inputs", [])),
     )
     return block, [f"{path}: {p}" for p in problems]
 
@@ -1664,19 +1667,28 @@ def gate_problems(process: dict[str, Any], project: Project) -> list[str]:
     return found
 
 
+def _needs_after(raw: Mapping[str, Any]) -> list[str]:
+    """A block's `needs_after`: one block or a list of them ([] when it is neither)."""
+    value = raw.get("needs_after", [])
+    value = [value] if isinstance(value, str) else value
+    return list(value) if isinstance(value, list) and all(isinstance(v, str) and v for v in value) else []
+
+
 def landing_problems(project: Project, pid: str) -> list[tuple[str, str]]:
-    """A block whose work another block lands (`needs_after`) has a later step of that block. `check` warns of it and
-    `starts.check` refuses the start."""
+    """A block whose work other blocks take up (`needs_after`: the PR that lands its change, the step that files the
+    tasks it kept) has a later step of each. `check` warns of it and `starts.check` refuses the start."""
     steps = list(_all_steps(process_steps(project, pid, project.processes.get(pid, {}))))
     found: list[tuple[str, str]] = []
     for n, step in enumerate(steps):
         block = project.blocks.get(step.get("block", ""))
-        if block and block.needs_after and not any(s.get("block") == block.needs_after for s in steps[n + 1:]):
-            lands = project.blocks[block.needs_after].name if block.needs_after in project.blocks else block.needs_after
+        for needed in block.needs_after if block else []:
+            if any(s.get("block") == needed for s in steps[n + 1:]):
+                continue
+            name = project.blocks[needed].name if needed in project.blocks else needed
             copy = f"copy the steps of `plugins/factory/sdlc/processes/{pid}.json` into it" if pid in starters() else \
-                f"add a step with the block `{block.needs_after}` after it"
-            found.append((str(step.get("id")), f"step `{step.get('id')}` prepares a change, and no later step of this "
-                          f"flow lands it (\"{lands}\"): {copy}"))
+                f"add a step with the block `{needed}` after it"
+            found.append((str(step.get("id")), f"step `{step.get('id')}` leaves work for a later step (\"{name}\"), "
+                          f"and this flow has none: {copy}"))
     return found
 
 

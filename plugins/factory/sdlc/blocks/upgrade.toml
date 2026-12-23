@@ -5,7 +5,7 @@ skill = "upgrade"
 changes_code = true
 runs_in = ["engine", "session"]
 needs = ["verify"]
-needs_after = "factory:open-pr"
+needs_after = ["factory:task-file", "factory:open-pr"]
 [defaults]
 model = "sonnet"
 budget_minutes = 90
