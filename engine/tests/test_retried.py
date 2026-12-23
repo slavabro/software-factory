@@ -19,6 +19,7 @@ TWICE = {
     "flow_resume": "an open run is left as it is",
     "flow_next": "advance holds the run's lock and returns the open step again",
     "flow_hold": "writes the current state of the switch",
+    "flow_place": "runlog.take: a run that holds its place keeps it, one that waits reads its turn again",
     "flow_begin": "names its attempt: flow.begin",
     "flow_check": "runs the step's checks again on the open step, which it never closes; a closed one is refused",
     "flow_end": "names its attempt: flow.end",
