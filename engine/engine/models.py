@@ -103,6 +103,7 @@ class FlowNext(BaseModel):
     budget_minutes: int = 30
     paths: RunPaths | None = None
     checkout: bool = False  # this step needs the run's worktree and it is not there yet
+    code: bool = False  # this step needs the run's code (an agent's, or a script block's `checkout`): it holds a run place
     start_ref: str = ""  # with `checkout`: what it starts at (the flow's `starts_at`); "" = the default branch
     resume_from: str = ""  # an agent step that revises another (its `resume`): that step's session is continued
     resume: bool = False  # an agent step a person answered: `prompt` (their answer) continues its own session

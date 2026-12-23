@@ -122,6 +122,28 @@ class SlotsTest(unittest.TestCase):
         third = start("p", "3", placed=False)
         self.assertTrue(runlog.take(third.id, runlog.Slots(1, 1, frozenset({asks.id}))).go)
 
+    def test_a_run_at_a_step_that_needs_no_code_holds_no_place_and_takes_one_again_to_work(self) -> None:
+        slots = runlog.Slots(1, 9)
+        landing, other = start("p", "1"), start("p", "2", placed=False)
+        runlog.begin(landing.id, "build")
+        self.assertFalse(runlog.take(other.id, slots).go)
+        self.assertTrue(runlog.step_away(landing.id))  # it waits for the lane: the place goes back
+        self.assertFalse(runlog.step_away(landing.id))  # once
+        runs = runlog.open_runs()
+        self.assertEqual((slots.used(runs, "p"), [r.id for r in slots.queue(runs, "p")]), (0, [other.id]))
+        self.assertTrue(runlog.take(other.id, slots).go)
+        runlog.wait_for_place(landing.id)  # put out of the lane: its sync needs the code
+        self.assertEqual((runlog.get(landing.id).held, runlog.get(landing.id).data[runlog.SLOT]), ("place", "yes"))
+        self.assertFalse(runlog.take(landing.id, slots).go)  # the other holds the one place now
+        runlog.finish(other.id, "ok")
+        self.assertTrue(runlog.take(landing.id, slots).go)
+        self.assertEqual(slots.used(runlog.open_runs(), "p"), 1)
+
+    def test_a_run_waiting_for_a_place_or_with_none_gives_nothing_back(self) -> None:
+        waiting, light = start("p", "1", placed=False), start("p", "2", data={})
+        self.assertFalse(runlog.step_away(waiting.id) or runlog.step_away(light.id))
+        self.assertEqual(runlog.get(waiting.id).held, "place")
+
     def test_the_latest_runs_of_one_project_among_others_newer_ones(self) -> None:
         for n, (project, key) in enumerate((("p", "1"), ("p", "2"), ("p", "3"), ("other", "4"), ("other", "5"))):
             run = start(project, key)
