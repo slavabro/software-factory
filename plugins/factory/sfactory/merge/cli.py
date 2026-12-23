@@ -1,5 +1,6 @@
 """`factory pr checks <n>`, `factory pr gate <n>` and `factory pr land <n>`: the checks on its head, may it land, and
-landing it. See docs/designs/merge-gate.md."""
+landing it; `factory pr queue <n>`, `factory pr lane` and `factory pr queued`: the lane onto the default branch. See
+docs/designs/merge-gate.md."""
 
 from __future__ import annotations
 
@@ -15,8 +16,12 @@ from pathlib import Path
 from .. import config as config_mod
 from . import checks as head_checks
 from . import land as landing
+from . import lane as lane_mod
+from . import queue as lane_queue
+from . import rollouts
 from .decide import render
 from .github import GitHubForge
+from .gitrepo import PlainGit
 from .settings import command_hold, policy
 
 trusted_config = config_mod.trusted  # the one reader: a pull request cannot change the gate it is judged by
@@ -57,6 +62,16 @@ def main(argv: list[str], repo: Path | None = None) -> int:
     land.add_argument("--wait-minutes", type=float, default=DEFAULT_WAIT_MINUTES)
     land.add_argument("--watch-minutes", type=float, default=DEFAULT_WATCH_MINUTES)
     land.add_argument("--no-watch", action="store_true")
+    queue = sub.add_parser("queue", help="put the pull request in the lane at its head now (the yes): it lands after the "
+                           "ones before it, on its own candidate's checks")
+    queue.add_argument("number", type=int)
+    queue.add_argument("--first", action="store_true", help="mark it to go first: it jumps the line and may pass a held "
+                       "lane (a revert, an urgent fix; keep it rare)")
+    lane = sub.add_parser("lane", help="land what is queued, one after another: exit 0 when nothing is left or the lane "
+                          "holds, 75 when a candidate's checks are still running at the deadline")
+    lane.add_argument("--wait-minutes", type=float, default=DEFAULT_WAIT_MINUTES)
+    queued = sub.add_parser("queued", help="the lane: each change in its order, with its state and why")
+    queued.add_argument("--json", action="store_true")
     for name, text in (("hold", "put the hold label on a pull request: the gate answers ASK until it is released"),
                        ("release", "take the hold label off: the principal said yes, the gate may merge it")):
         p = sub.add_parser(name, help=text)
@@ -64,7 +79,7 @@ def main(argv: list[str], repo: Path | None = None) -> int:
         p.add_argument("--repo", type=Path, default=repo or Path("."))
     for p in (gate, merge, land):
         p.add_argument("--fixes-base", action="store_true", help="this PR repairs a red default branch")
-    for p in (checks, gate, merge, watch, land):
+    for p in (checks, gate, merge, watch, land, queue, lane, queued):
         p.add_argument("--repo", type=Path, default=repo or Path("."))
     args = ap.parse_args(argv)
     cfg = trusted_config(args.repo.resolve())
@@ -74,11 +89,16 @@ def main(argv: list[str], repo: Path | None = None) -> int:
     hold = command_hold(cfg.merge.ci_hold, cfg.root) if cfg.merge.ci_hold else (lambda head: None)
 
     def deploy(sha: str, minutes: float) -> int:
-        if not cfg.merge.watch_deploy:
-            print("DEPLOY: nothing to watch ([merge] watch_deploy names no command)")
+        if cfg.merge.watch_deploy:  # the project's own command says when it is live
+            return landing.watch(cfg.merge.watch_deploy, sha, clock, minutes * 60, print, str(cfg.root))
+        read = rollouts.reader(cfg)
+        if read is None:
+            print("DEPLOY: nothing ships ([deploy] declares no environment, [merge] watch_deploy names no command)")
             return 0
-        return landing.watch(cfg.merge.watch_deploy, sha, clock, minutes * 60, print, str(cfg.root))
+        return rollouts.watch(read, PlainGit(cfg.root).contains, sha, clock, minutes * 60, print)
 
+    if args.action in ("queue", "lane", "queued"):
+        return lane_command(args, cfg, pol, forge, clock)
     if args.action in ("hold", "release"):
         number = args.number
         if number is None:
@@ -124,6 +144,24 @@ def main(argv: list[str], repo: Path | None = None) -> int:
         return deploy(sha, args.minutes)
     return landing.land(forge, args.number, pol, clock, args.wait_minutes * 60, print, cfg.merge.method, args.fixes_base,
                         None if args.no_watch else lambda sha: deploy(sha, args.watch_minutes), hold)
+
+
+def lane_command(args: argparse.Namespace, cfg: config_mod.Config, pol, forge: GitHubForge, clock: landing.Clock) -> int:
+    if args.action == "queued":
+        held, since = lane_queue.held(cfg.project)
+        shown = lane_queue.entries(cfg.project)
+        if args.json:
+            print(json.dumps({"held": held, "since": since, "entries": [asdict(e) for e in shown]}, indent=2))
+            return 0
+        print(f"LANE {cfg.default_branch}: " + (f"held since {since[:16]}: {held}" if held else "goes on"))
+        for e in shown:
+            print(f"   #{e.pr:<6} {e.state:<8} {e.reason}  {e.title}")
+        return 0
+    lane = lane_mod.Lane(cfg.project, cfg.default_branch, forge, PlainGit(cfg.root), pol, cfg.landing, ci_log(cfg),
+                         clock, print, rollouts.reader(cfg))
+    if args.action == "queue":
+        return lane.enter(args.number, os.environ.get("FACTORY_RUN") or "cli", args.first)
+    return lane.run(args.wait_minutes * 60)
 
 
 if __name__ == "__main__":

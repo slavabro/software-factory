@@ -17,7 +17,7 @@ from enum import StrEnum
 from .decide import DOCS_SETTLE_SECONDS, Policy, ci_words, short, world_failed
 from .forge import Forge, ForgeError
 from .land import POLL_SECONDS, Clock, Say
-from .model import TEMPFAIL, PullRequest
+from .model import TEMPFAIL, Check, PullRequest
 
 LOG_LINES = 200  # of each failed run's log: the end of a test run is where it says what broke
 
@@ -43,17 +43,21 @@ def read(pr: PullRequest, pushed: str | None, files: tuple[str, ...], policy: Po
         return Reading(State.GONE, f"the pull request is {pr.state.lower()}", pr.head)
     if pushed and pushed != pr.head:
         return Reading(State.WAIT, f"the forge has not yet put the push ({short(pushed)}) on the pull request", pr.head)
-    checks = [c for c in pr.checks if c.name]
+    seen = judge(pr.checks, policy, pr.head)
+    if seen.words == "no checks yet" and policy.is_docs_only(files) and now - pr.updated >= DOCS_SETTLE_SECONDS:
+        return Reading(State.PASSED, "docs-only, no checks", pr.head)
+    return seen
+
+
+def judge(checks: tuple[Check, ...], policy: Policy, head: str = "") -> Reading:
+    """The checks of one commit, judged once none of them runs: no checks yet is not known yet. Pure."""
+    checks = tuple(c for c in checks if c.name)
     words, failed, pending = ci_words(checks, policy)
-    if words == "no checks yet":
-        if policy.is_docs_only(files) and now - pr.updated >= DOCS_SETTLE_SECONDS:
-            return Reading(State.PASSED, "docs-only, no checks", pr.head)
-        return Reading(State.WAIT, words, pr.head)
-    if pending:
-        return Reading(State.WAIT, words, pr.head)
+    if words == "no checks yet" or pending:
+        return Reading(State.WAIT, words, head)
     if failed:
-        return Reading(State.WORLD if world_failed(checks, policy) else State.RED, words, pr.head)
-    return Reading(State.PASSED, words, pr.head)
+        return Reading(State.WORLD if world_failed(checks, policy) else State.RED, words, head)
+    return Reading(State.PASSED, words, head)
 
 
 def await_checks(forge: Forge, number: int, policy: Policy, clock: Clock, wait_seconds: float, say: Say,

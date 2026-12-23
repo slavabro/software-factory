@@ -120,7 +120,7 @@ class GitHubForge:
 
     def set_label(self, number: int, label: str, on: bool) -> None:
         if on:  # a repository with no such label gets it; one that has it refuses, which is the answer wanted
-            self._text("gh", "label", "create", label, "--description", "held until the principal decides", "--color", "BFD4F2")
+            self._text("gh", "label", "create", label, "--description", "set by the factory", "--color", "BFD4F2")
         ok, said = self._text("gh", "pr", "edit", str(number), "--add-label" if on else "--remove-label", label)
         if not ok:
             raise ForgeError(f"could not {'put' if on else 'take'} the `{label}` label {'on' if on else 'off'} #{number}: {said[:200]}")
@@ -141,10 +141,25 @@ class GitHubForge:
         ok, _ = self._text("git", "branch", "-d", branch)  # -d, not -D: commits that never reached the PR stay
         return "branch deleted" if ok else "remote branch deleted; local branch kept (held by a worktree or unmerged)"
 
-    def rerun_world_failures(self, head: str) -> bool:
+    def _rerun(self, head: str, conclusions: frozenset[str]) -> bool:
         runs = self._run("run", "list", "--commit", head, "--limit", "20", "--json", "databaseId,conclusion,status")
         asked = False
         for r in runs or []:
-            if r.get("status") == "completed" and r.get("conclusion") in WORLD_CONCLUSIONS:
+            if r.get("status") == "completed" and r.get("conclusion") in conclusions:
                 asked |= self._text("gh", "run", "rerun", str(r["databaseId"]), "--failed")[0]
         return asked
+
+    def rerun_world_failures(self, head: str) -> bool:
+        return self._rerun(head, WORLD_CONCLUSIONS)
+
+    def rerun_failed(self, head: str) -> bool:
+        return self._rerun(head, FAILED_CONCLUSIONS)
+
+    def commit_checks(self, sha: str) -> tuple[Check, ...]:
+        found = self._api(f"{REPO}/commits/{sha}/check-runs?per_page=100") or {}  # the latest run of each check
+        return tuple(_check({"name": r.get("name"), "status": r.get("status"), "conclusion": r.get("conclusion")})
+                     for r in found.get("check_runs", []) if r.get("name"))
+
+    def labelled(self, label: str) -> tuple[int, ...]:
+        raw = self._run("pr", "list", "--label", label, "--state", "open", "--json", "number", "--limit", "100")
+        return tuple(sorted(int(r["number"]) for r in raw or []))

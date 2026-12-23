@@ -54,6 +54,7 @@ STORES = (
     # what was seen, by project: one JSON file each; 2: the newest succeeded rollout too
     Store("production-events", 2, "", "engine/watch.py"),
     Store("agent-proof", 1, ".json", "sfactory/agentprobe.py"),  # what the agent probe last proved, by project
+    Store("lane", 1, ".db", "sfactory/merge/queue.py", "FACTORY_LANE_DB"),  # the landing lane's order and outcomes
     Store("support", 1, ".db", "runtime/factory_runtime/support/bindings/sqlite/store.py", "FACTORY_SUPPORT_DB"),
 )
 BY_NAME = {s.name: s for s in STORES}

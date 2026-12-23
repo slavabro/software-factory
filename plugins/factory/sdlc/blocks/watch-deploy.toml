@@ -1,6 +1,6 @@
 kind = "script"
 name = "Watch the deploy"
-does = "Polls the project's `[merge] watch_deploy` command until the merge commit is live (exit 0), has failed (exit 1) or the time is up. A merge that changed only documentation ships nothing and is not watched (unless a path is `risky`). A project that names no command has nothing to watch."
+does = "Waits until the merge commit is live (exit 0), has failed (exit 1) or the time is up: by the project's `[merge] watch_deploy` command, else by its deploy record (`[deploy]`: the production rollout that carries the commit, healthy or failed). A merge that changed only documentation ships nothing and is not watched (unless a path is `risky`). A project with neither ships nothing, and the step says so."
 run = ["factory pr watch \"$(gh pr view --json number -q .number)\" --minutes \"${FACTORY_IN_WATCH_MINUTES:-15}\""]
 runs_in = ["session", "engine"]
-reads = ["merge.watch_deploy"]  # none: the step says there is nothing to watch, and passes
+reads = ["merge.watch_deploy"]  # none, and no [deploy]: the step says nothing ships, and passes
