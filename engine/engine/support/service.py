@@ -25,11 +25,13 @@ from factory_runtime.support.core.operations import Operation, mode
 from factory_runtime.support.core.policy import ASK, AUTO, OFF
 from factory_runtime.support.core.signals import read, stamp
 from factory_runtime.support.core.support import Facts, Support, Wake
+from factory_runtime.support.events import CLEARED, REPORTED
 
 from engine import ops
 from engine import settings as settings_mod
 from engine.activities import flows as flow_acts
 from engine.factory import ci_providers, config, flow as factory_flow, identity, runlog, stores, tasks_store
+from engine.factory import limits as factory_limits
 from engine.models import EmitInput, FlowInput, FlowRef, SignalInput
 from engine.settings import TASK_QUEUE, EngineSettings
 from engine.support import catalog
@@ -354,6 +356,22 @@ def _stuck(settings: EngineSettings, project: str, minutes: int, now: dt.datetim
     return out
 
 
+def _limits(settings: EngineSettings, project: str, log: Any, now: dt.datetime) -> list[EmitInput]:
+    """The stop rule's case (sfactory/limits.py): the line over a limit is reported while it has no open case, and
+    its open case clears once the line is back under every limit. A case a person closed while the line is still over
+    stays as the module's reopening rules say (one dismissed is not raised again within its reopen window)."""
+    reading = ops.limits(settings, project)
+    key = f"reported:{factory_limits.CASE_KEY}"
+    open_ = any(c.key == key for c in log.cases(project))
+    if reading.over and not open_:
+        return [EmitInput(event=REPORTED, repo="", id=f"limits:{project}:{stamp(now)}", at=stamp(now),
+                          data={"key": factory_limits.CASE_KEY, "title": f"The line is over a limit: {reading.says()}"})]
+    if open_ and not reading.over:
+        return [EmitInput(event=CLEARED, repo="", id=f"limits:{project}:{stamp(now)}:under", at=stamp(now),
+                          data={"key": factory_limits.CASE_KEY})]
+    return []
+
+
 async def _start(client: Client, settings: EngineSettings, repo: Path, cfg: Any, support: Support, wake: Wake,
                  now: dt.datetime) -> str:
     flow = cfg.support.flow(wake.case.kind, triage=wake.step == model.TRIAGE)
@@ -391,6 +409,12 @@ async def sweep(client: Client, settings: EngineSettings, repo: Path, now: dt.da
     for stuck in await asyncio.to_thread(_stuck, settings, cfg.project, cfg.support.stuck_minutes, now):
         await flow_acts.emit(client, settings, stuck.model_copy(update={"repo": str(repo)}))
     support = compose(client, settings, repo, cfg)
+    try:
+        crossed = await asyncio.to_thread(_limits, settings, cfg.project, support.log, now)
+    except ops.OpError as e:  # the line can't be measured: said, and the rest of the sweep goes on
+        said, crossed = [*said, f"the limits could not be read: {e}"], []
+    for limit in crossed:
+        await flow_acts.emit(client, settings, limit.model_copy(update={"repo": str(repo)}))
     known = await facts(client, settings, support, repo, now)
     on = settings_mod.load().unattended
     wakes = await asyncio.to_thread(support.sweep, cfg.project, known, now, on)

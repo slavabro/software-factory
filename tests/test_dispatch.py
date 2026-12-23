@@ -42,16 +42,16 @@ def mark(result: str, pid: str = MAIN, ended: str = "x") -> board.RunMark:
 
 
 def card(key: str, kind: str = "feature", runs: tuple[board.RunMark, ...] = (), **values: Any) -> board.Card:
-    given = {"blocked": (), "run": None, "unmapped": (), **values}
+    given = {"blocked": (), "run": None, "unmapped": (), "department": "", **values}
     return board.Card(task=Task(key=key, title=f"Task {key}", updated="", kind=kind), column=board.APPROVED,
-                      department="", kind_name="", stopped=None, runs=runs, design="", lane="", **given)
+                      kind_name="", stopped=None, runs=runs, design="", lane="", **given)
 
 
 def queue(*cards: board.Card, cfg: Dispatch | None = None, free: int = 9, bound: dict[str, str] | None = None,
-          asks: tuple[str, ...] = (MAIN, "quality-fix"), cannot: tuple[str, ...] = ()) -> dispatch.Queue:
+          asks: tuple[str, ...] = (MAIN, "quality-fix"), cannot: tuple[str, ...] = (), stop: str = "") -> dispatch.Queue:
     flows = {"bug": "quality-fix", **(bound or {})}
     return dispatch.queue(cards, lambda kind: flows.get(kind, MAIN), MAIN, ["feature", "bug", "chore"],
-                          cfg or Dispatch(), lambda pid, key: pid not in cannot, lambda pid: pid in asks, free, 0)
+                          cfg or Dispatch(), lambda pid, key: pid not in cannot, lambda pid: pid in asks, free, 0, stop)
 
 
 def pick(task: str, pid: str = MAIN, level: str = "simple", *flags: str) -> dict[str, Any]:
@@ -79,6 +79,15 @@ class TheQueue(unittest.TestCase):
             self.assertEqual(c.last, "")
         [ended] = queue(card("1", runs=(mark("failed"), mark("ok"), mark("failed")))).ready  # one in a row
         self.assertEqual(ended.key, "1")
+
+    def test_over_a_limit_only_a_fix_to_the_line_starts(self):
+        """Plan item 10, the stop rule: dispatch holds every task but one whose kind is the release department's."""
+        over = "the oldest open change is 11.0 h, over its limit of 10 h"
+        got = queue(card("1"), card("2", department="release"), card("3", kind="bug", department="quality"), stop=over)
+        self.assertEqual(([c.key for c in got.ready], got.stop), (["2"], over))
+        self.assertEqual({h.key: h.why for h in got.held}, {
+            k: f"the line is over a limit, and only a fix to it starts: {over}" for k in ("1", "3")})
+        self.assertEqual([c.key for c in queue(card("1"), card("2", department="release")).ready], ["1", "2"])
 
     def test_a_flow_that_cannot_start_holds_the_task(self):
         self.assertEqual(queue(card("1"), cannot=(MAIN,)).held[0].why, f"its flow `{MAIN}` cannot start here")

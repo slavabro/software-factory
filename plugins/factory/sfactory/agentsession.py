@@ -99,9 +99,21 @@ def answer(run_id: str, step: str, words: str, who: str) -> dict[str, str] | Non
     return found[-1]
 
 
-def settle(run_id: str, step: str) -> list[dict[str, str]]:
-    """The step has ended: what it asked and was answered, for its record; the asks go."""
+def waiting_since(run_id: str, step: str) -> str:
+    """When the question the open step waits on was asked (as the run log writes a time); "" when none waits."""
     found = asks(run_id, step)
+    return found[-1]["asked"] if found and not found[-1]["answer"] else ""
+
+
+def settle(run_id: str, step: str, seq: int) -> list[dict[str, str]]:
+    """The step (attempt `seq`) has ended: what it asked and was answered, for its record; the asks go. A question
+    still waiting was the person's wait until now: kept as a `runlog.WAITED` hook, as an answered one is."""
+    found = asks(run_id, step)
+    if since := waiting_since(run_id, step):
+        start, end = runlog.parse_ts(since), runlog.parse_ts(runlog.now())
+        if start and end and end > start:
+            runlog.hook(run_id, seq, runlog.WAITED, "a person's answer to its question, never given", "person", 0,
+                        (end - start).total_seconds())
     _asks_path(run_id, step).unlink(missing_ok=True)
     return found
 

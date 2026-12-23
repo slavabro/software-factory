@@ -14,14 +14,27 @@ CHANGE = "change"  # a failure class: the change itself failed (a check, a test,
 CLASSES = (WORLD, BUDGET, CONTRACT, CHANGE)
 
 ENGINE = "engine"  # a step failure cause, of the world's class: the engine failed while the step was open
-RESUMED = "resumed"  # a step cause: it ended interrupted or failed and a person resumed the run: it runs again
+RESUMED = "resumed"  # a step cause's mark: it ended interrupted or failed and a person resumed the run: it runs again.
+# The class it failed with stays after the mark ("resumed:change", `resume`), so the ruler still reads it.
 
 _WORLD_ROWS = (ENGINE, "transient")  # "transient": the world's class in rows written before it had its name
 
 
+def resume(cause: str) -> str:
+    """A step's cause once a person resumed the run it ended: marked `RESUMED`, the class it failed with kept."""
+    return cause if resumed(cause) else f"{RESUMED}:{cause}" if cause else RESUMED
+
+
+def resumed(cause: str) -> bool:
+    """A person resumed the run this step ended: it runs again, and nothing it said sends work back or counts a try."""
+    return cause == RESUMED or cause.startswith(f"{RESUMED}:")
+
+
 def class_of(cause: str) -> str:
-    """The class of a failed step's cause; "" when its row recorded none (a row written before every failure had a
-    class) or a person's resume replaced it (`RESUMED`)."""
+    """The class of a failed step's cause, also after a person resumed its run (`resume`); "" when its row recorded
+    none (a row written before every failure had a class, or a resume before the class was kept beside its mark)."""
+    if resumed(cause):
+        cause = cause.partition(":")[2]
     if cause in CLASSES:
         return cause
     if cause in _WORLD_ROWS:

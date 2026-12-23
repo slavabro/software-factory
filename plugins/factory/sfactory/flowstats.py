@@ -305,6 +305,11 @@ UNCLASSIFIED = "unclassified"  # a failure whose row has no class (written befor
 ROLLOUT_WATCH = "factory:watch-deploy"  # the block whose failure after a landing is a failed rollout
 
 
+def deploys(entry: Mapping[str, Any]) -> bool:
+    """A step of the plan (flow.plan) that lands the work when it passes: the merge."""
+    return str(entry.get("touches", "")).startswith("deploy")
+
+
 @dataclass(frozen=True)
 class Elapsed:
     """One task's time in a flow over the window (a run that acts on no task is its own): from its first run's start
@@ -417,7 +422,7 @@ def rule(runs: Iterable[runlog.Run], entries: Iterable[Mapping[str, Any]], until
                     machine += took - asked
                     repeated += took - asked if s.step in seen else 0.0
                 seen.add(s.step)
-                if s.result == "ok" and str(plan.get(s.step, {}).get("touches", "")).startswith("deploy"):
+                if s.result == "ok" and deploys(plan.get(s.step, {})):
                     landings, deployed, landed = landings + 1, True, True
                 elif deployed and s.result == "failed" and plan.get(s.step, {}).get("block") == ROLLOUT_WATCH:
                     rollouts_failed, deployed = rollouts_failed + 1, False

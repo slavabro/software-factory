@@ -1,0 +1,175 @@
+"""The line's limits and the stop rule (sfactory/limits.py, `[limits]` in config.py, the `limits` settings kind): each
+setting with its default, its refusals and `factory config`; the reading over the last tasks, with known answers worked
+out by hand; and `read` over a fixture repo and run store.
+Run: python3 -m unittest discover -s tests"""
+
+from __future__ import annotations
+
+import contextlib
+import datetime as dt
+import io
+import json
+import os
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from unittest import mock
+
+import isolation  # noqa: F401 — the user's state is never touched (tests/isolation.py)
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "plugins" / "factory"))
+
+from sfactory import cli, config, limits, runlog, sdlc, settingskinds  # noqa: E402
+
+from test_flow import git, make_project  # noqa: E402
+from test_ruler import SHIP  # noqa: E402
+from test_runlog import write_run  # noqa: E402
+
+UNTIL = dt.datetime(2026, 12, 1, 1, 40, tzinfo=dt.timezone.utc)  # test_ruler's: a time is seconds before it
+H = 3600
+PLAN = [{"id": "build", "kind": "agent"}, {"id": "approve", "kind": "human"},
+        {"id": "merge", "kind": "script", "touches": "deploy:merge"},
+        {"id": "watch", "kind": "script", "block": "factory:watch-deploy"}]
+
+
+def run(rid: str, subject: str, started: float, ended: float | None, result: str | None, *steps: tuple,
+        process: str = "ship") -> runlog.Run:
+    """A run on a task, its times in hours before UNTIL; a step: (id, begun, ended, result[, cause])."""
+    def at(hours: float | None) -> str | None:
+        return None if hours is None else (UNTIL - dt.timedelta(hours=hours)).isoformat(timespec="microseconds")
+
+    out = runlog.Run(rid, "o/shop", "", process, "task", subject, "desk", "", "engine", "plan", at(started) or "",
+                     at(ended), result)
+    out.steps = [runlog.StepRow(n, st[0], 1, at(st[1]) or "", at(st[2]), st[3], cause=st[4] if len(st) > 4 else "")
+                 for n, st in enumerate(steps, 1)]
+    return out
+
+
+class TheSettings(unittest.TestCase):
+    def setUp(self) -> None:
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+
+    def parse(self, text: str) -> config.Config:
+        return config.parse(self.root, text, self.root / ".factory.toml", "o/shop")
+
+    def test_each_limit_and_the_window_has_its_default_and_a_project_overrides_one(self) -> None:
+        self.assertEqual(config.Limits(), config.Limits(window=20, lead_hours=8, open_hours=10, failed_percent=20,
+                                                        repeated_percent=30, rollout_failed_percent=10))
+        got = self.parse("[limits]\nwindow = 30\nopen_hours = 6\n").limits
+        self.assertEqual((got.window, got.open_hours, got.lead_hours), (30, 6, 8))
+        self.assertEqual(set(config.LIMIT_WORDS) | {"window"}, {f for f in config.SECTIONS["limits"]})
+
+    def test_a_limit_that_is_no_whole_number_from_1_or_a_share_over_100_is_refused(self) -> None:
+        for text, said in (("window = 0", "limits.window is a whole number of at least 1"),
+                           ("failed_percent = 101", "limits.failed_percent .* at most 100"),
+                           ("lead_hours = 7.5", "limits.lead_hours must be int"),
+                           ("open_hours = true", "limits.open_hours must be int"),
+                           ("open = 3", "unknown key limits.open")):
+            with self.subTest(text), self.assertRaisesRegex(config.ConfigError, said):
+                self.parse(f"[limits]\n{text}\n")
+
+    def test_factory_config_shows_the_values_in_force(self) -> None:
+        (self.root / ".factory.toml").write_text("[limits]\nrepeated_percent = 25\n")
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.chdir(self.root):
+            self.assertEqual(cli.main(["config"]), 0)
+        self.assertEqual(json.loads(out.getvalue())["limits"], {
+            "window": 20, "lead_hours": 8, "open_hours": 10, "failed_percent": 20, "repeated_percent": 25,
+            "rollout_failed_percent": 10})
+
+    def test_each_is_a_setting_a_form_writes_through_the_limits_kind(self) -> None:
+        names = {n for n, f in config.WRITABLE_FACTS.items() if f.kind == "limits"}
+        self.assertEqual(names, {f"limits.{k}" for k in config.SECTIONS["limits"]})
+        self.assertEqual(config.WRITABLE_FACTS["limits.open_hours"].label, "Limit on the oldest open change (hours)")
+        tree = self.root
+        settingskinds.KINDS["limits"].change(config.Config(tree), "", {"open_hours": "6", "window": "25"})(tree)
+        got = config.load(tree).limits
+        self.assertEqual((got.open_hours, got.window), (6, 25))
+        for fields, said in (({"open_hours": "0"}, "at least 1"), ({"open_hours": "six"}, "whole number"),
+                             ({"failed_percent": "150"}, "at most 100"), ({"stop": "1"}, "takes window"),
+                             ({}, "takes window"), ({"open_hours": "6"}, "nothing to change")):
+            with self.subTest(fields), self.assertRaisesRegex(settingskinds.REFUSALS, said):
+                settingskinds.KINDS["limits"].change(config.Config(tree), "", fields)(tree)
+
+
+class TheReading(unittest.TestCase):
+    """`judge` over runs whose answers are worked out by hand."""
+
+    def judge(self, runs: dict[str, list[runlog.Run]], **given: int) -> limits.Reading:
+        return limits.judge(runs, {pid: PLAN for pid in runs}, config.Limits(**given), UNTIL)
+
+    def test_the_window_is_the_last_tasks_started_and_each_number_is_read_against_its_limit(self) -> None:
+        ship = [
+            # task 1, before the window: its failure does not count
+            run("a", "1", 30, 29, "failed", ("build", 30, 29, "failed", "change")),
+            # task 2: 4 h, a build repeated, lands; its watch failed
+            run("b", "2", 20, 16, "ok", ("build", 20, 19, "ok"), ("build", 19, 18, "ok"), ("merge", 18, 17, "ok"),
+                ("watch", 17, 16, "failed")),
+            # task 3: two runs, the first failed on the world; 14 h from its first start to its last end
+            run("c1", "3", 18, 17, "failed", ("build", 18, 17, "failed", "world")),
+            run("c2", "3", 6, 4, "ok", ("build", 6, 5, "ok"), ("merge", 5, 4, "ok")),
+        ]
+        quick = [  # task 4, in another delivery flow: 2 h; task 5 open for 12 h, waiting for a person
+            run("d", "4", 10, 8, "ok", ("build", 10, 9, "ok"), ("merge", 9, 8, "ok"), process="quick"),
+            run("e", "5", 12, None, None, ("build", 12, 11, "ok"), ("approve", 11, None, None), process="quick"),
+        ]
+        got = self.judge({"ship": ship, "quick": quick}, window=4)
+        self.assertEqual(got.tasks, ("2", "3", "5", "4"))  # by first start; task 1 is left out
+        figures = {f.key: (round(f.value, 2) if f.value is not None else None, f.backing, f.over) for f in got.figures}
+        self.assertEqual(figures, {
+            "lead_hours": (4.0, 3, False),  # median of 4, 14 and 2 h
+            "open_hours": (12.0, 1, True),  # one change open 12 h: over 10
+            "failed_percent": (25.0, 4, True),  # c1 of b, c1, c2, d: over 20
+            "repeated_percent": (20.0, 4, False),  # b's second build and c2's build: 2 h of 4 + 3 + 2 + 1 h
+            "rollout_failed_percent": (round(100 / 3, 2), 3, True),  # b's watch, of 3 landings: over 10
+        })
+        self.assertEqual([f.key for f in got.over], ["open_hours", "failed_percent", "rollout_failed_percent"])
+        self.assertEqual(got.says().split("; ")[0], "the oldest open change is 12.0 h, over its limit of 10 h")
+        self.assertEqual(got.as_dict()["over"], ["open_hours", "failed_percent", "rollout_failed_percent"])
+
+    def test_one_task_in_two_delivery_flows_is_one_task_from_its_first_start_to_its_last_end(self) -> None:
+        got = self.judge({"ship": [run("a", "1", 30, 28, "ok", ("build", 30, 28, "ok"))],
+                          "quick": [run("b", "1", 10, 9, "ok", ("build", 10, 9, "ok"))]}, lead_hours=1)
+        lead = next(f for f in got.figures if f.key == "lead_hours")
+        self.assertEqual((got.tasks, lead.value, lead.backing), (("1",), 21.0, 1))
+
+    def test_a_number_too_few_back_crosses_nothing_and_an_empty_line_is_under_every_limit(self) -> None:
+        got = self.judge({"ship": [run("a", "1", 30, 1, "failed", ("build", 30, 1, "failed", "change"))]})
+        failed = next(f for f in got.figures if f.key == "failed_percent")
+        self.assertEqual((failed.value, failed.backing, failed.over, got.says()), (100.0, 1, False, ""))
+        empty = self.judge({})
+        self.assertEqual((empty.tasks, empty.over, [f.value for f in empty.figures]), ((), (), [None] * 5))
+
+    def test_a_fix_to_the_line_is_a_task_of_the_release_departments_kind(self) -> None:
+        self.assertEqual([d for d in ("release", "engineering", "quality", "") if limits.fixes(d)], ["release"])
+
+
+class TheRead(unittest.TestCase):
+    """`read`: the project's delivery flows (a step that lands) from its flows as merged, and the run log."""
+
+    def test_read_measures_the_delivery_flows_of_the_run_log(self) -> None:
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        base = Path(tmp.name).resolve()
+        env = mock.patch.dict(os.environ, {"FACTORY_RUNS_DB": str(base / "runs.db")})
+        env.start()
+        self.addCleanup(env.stop)
+        nothing = {**SHIP, "steps": [s for s in SHIP["steps"] if s["id"] == "build"]}
+        repo = make_project(base, {"ship": SHIP, "build-only": nothing}, toml="[limits]\nopen_hours = 1\n")
+        git("fetch", "-q", cwd=repo)
+        project = sdlc.load(config.load(repo))
+        line = limits.delivery_flows(project)
+        self.assertTrue("ship" in line and "build-only" not in line)  # build-only lands nothing
+        write_run([{"id": "a", "project": project.cfg.project, "process": "ship", "target": "task", "subject": "1",
+                    "started": 2 * H, "ended": None, "steps": [{"step": "build", "begun": 2 * H}]},
+                   {"id": "b", "project": project.cfg.project, "process": "build-only", "target": "task",
+                    "subject": "2", "started": 3 * H, "ended": None, "steps": [{"step": "build", "begun": 3 * H}]}],
+                  UNTIL)  # open 2 h in the line, 3 h in a flow that is not the line
+        got = limits.read(project, UNTIL)
+        self.assertEqual((got.tasks, [f.key for f in got.over]), (("1",), ["open_hours"]))
+
+
+if __name__ == "__main__":
+    unittest.main()

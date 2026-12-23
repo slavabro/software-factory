@@ -792,6 +792,14 @@ def _ruler(ctx: Ctx, p: dict[str, str]) -> Any:
         raise Refused(str(e)) from None
 
 
+def _limits(ctx: Ctx, p: dict[str, str]) -> Any:
+    project = _project(ctx, p)
+    try:
+        return ops.limits(ctx.settings, project).as_dict()
+    except ops.OpError as e:
+        raise Refused(str(e)) from None
+
+
 def _flows(ctx: Ctx, p: dict[str, str]) -> Any:
     """The catalogue, each flow with its runs and spend over the window from the kept reading (the Desk's own, never
     waited for; the CLI's waits, readings.background False): None while it has never been read, never zeros."""
@@ -858,6 +866,10 @@ READS: dict[str, Read] = {r.name: r for r in (
          "a date, default now; process: one flow): per flow, each task's time split into machine, waiting for a "
          "person and in a queue, failed runs by class, the share of machine time on repeated steps, landings and "
          "failed rollouts, each step's time and failures; and the settings changes that landed in the window", _ruler),
+    Read("limits", "/projects/{project}/limits", "which limit the line is over: each of the ruler's numbers over the "
+         "last [limits] window tasks of the delivery flows, against its limit, with what it rests on; `over` names the "
+         "crossed ones (dispatch then starts only a fix to the line)",
+         _limits),
     Read("ci", "/projects/{project}/ci", "a project's CI: where it runs, targets, runs, what is stuck",
          lambda ctx, p: ops.ci_snapshot(ctx.settings, _project(ctx, p))),
     Read("pipeline", "/projects/{project}/ci/pipelines/{id}", "one CI run, as its stages", _pipeline),

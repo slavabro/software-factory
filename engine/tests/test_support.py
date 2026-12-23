@@ -1011,6 +1011,36 @@ class Sweeps(Department):
             await self.sweep(dt.timedelta(hours=6))
         self.assertEqual(({e.id for e in sent}, {e.data.get("held", "") for e in sent}), (ids, {"", "spend"}))
 
+    async def test_the_line_over_a_limit_is_one_case_that_clears_when_it_is_back_under(self) -> None:
+        """Plan item 10: a crossing reaches the Inbox as a case, once; back under every limit, the case clears."""
+        from engine.factory import limits as factory_limits
+
+        def reading(hours: float) -> Any:
+            figure = factory_limits.Figure("open_hours", "the oldest open change", "hours", hours, 10, 1, 1)
+            return factory_limits.Reading(20, ("7",), "", (figure,))
+        sent: list[EmitInput] = []
+
+        async def keep(client: Any, settings: Any, inp: EmitInput) -> EmitResult:
+            sent.append(inp)
+            return EmitResult()
+        with mock.patch.object(flow_acts, "emit", keep):
+            with mock.patch.object(ops, "limits", lambda settings, project: reading(4.0)):
+                await self.sweep()
+            self.assertEqual(sent, [])  # under every limit, and no case: nothing to say
+            with mock.patch.object(ops, "limits", lambda settings, project: reading(11.0)):
+                await self.sweep()
+                self.assertEqual([(e.event, e.data) for e in sent], [("support.reported", {
+                    "key": "limits", "title": "The line is over a limit: the oldest open change is 11.0 h, over its "
+                                              "limit of 10 h"})])
+                case = self.took("support.reported", **sent[0].data)
+                sent.clear()
+                await self.sweep(dt.timedelta(minutes=5))
+                self.assertEqual(sent, [])  # its case is open: reported once
+            with mock.patch.object(ops, "limits", lambda settings, project: reading(2.0)):
+                await self.sweep(dt.timedelta(minutes=10))
+        self.assertEqual([(e.event, e.data) for e in sent], [("support.cleared", {"key": "limits"})])
+        self.assertEqual(case.key, "reported:limits")
+
     async def test_the_support_feed_sweeps_each_project_with_support_on_or_a_question_open(self) -> None:
         kind = feeds.kinds()["support"]
         self.assertEqual(await kind.subjects(self.settings), [feeds.Subject(PROJECT, str(self.repo))])
