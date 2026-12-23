@@ -29,18 +29,12 @@ Read the design's acceptance criteria (the task body when it has no design). Che
 tests on this branch, and tick it in the design. Read the proof that exists (the Build step's `build.md`, the gate's result in the
 run); do not run the project's suites yourself: the gate step ran them outside the box, and a suite that needs more than your
 box allows cannot finish here. Run one named test only when a criterion names it and no result shows it. If one is not met, say which and stop: the step reports blocked and the run waits for a person.
-A criterion you cannot verify is not met: say why (one exception, for looks that were not taken, is below).
+A criterion you cannot verify is not met: say why (one exception, for looks, is below).
 
-A criterion citing `look:ID` is checked from the look step's `looks.md` (your input `looks`): every line of that ID is
-taken, and you opened its images and the criterion's words hold (no sideways scroll, the theme reads, the text is
-legible). A scheme line proves only that the browser applied the setting: whether the page reads in it is yours to judge
-from the image.
-A line marked FAILED, or an ID with no line, is not met: say which. Never mark one "not met: blocked by the box" and
-never start a browser: the step ran it.
-The one exception is a `looks.md` that opens with "Not taken: no [look] serve": the project cannot be looked at. The
-criteria it lists are **not taken**, which is neither verified nor unmet: leave them unticked, name them as unverified in
-your report, and still commit and write `complete.md`. Check whatever else those criteria say as usual: a part that can
-be checked and does not hold makes the criterion unmet.
+A criterion citing `look:ID` is not yours to judge: the flow's look step runs after the review, on the head the
+principal approves, and how the page looks is evidence they judge at the merge approval. Leave it unticked, name it in
+your report as "seen at the merge approval", and still commit and write `complete.md`. Never start a browser. Check
+whatever else the criterion says as usual: a part that can be checked and does not hold makes the criterion unmet.
 
 Nothing here marks the task done: the merge of the pull request does.
 
@@ -62,16 +56,16 @@ and commit again; never amend a commit you did not make in this step.
 ## When nobody can answer
 
 In an unattended run (`FACTORY_RUN` is set) there is no one to ask. A criterion that is not met is a stop: make no
-commit, and return the step's result as blocked, with the unmet criterion and its evidence as your question. A criterion that was
-not taken (section 2) is not a stop. If you are unsure whether a changed file
+commit, and return the step's result as blocked, with the unmet criterion and its evidence as your question. A criterion citing `look:ID`
+(section 2) is not a stop. If you are unsure whether a changed file
 belongs to the task, record the question under "Open Questions" in the design with your recommendation, leave the file
 out of the commit when the recommendation is "no", and list it in your result. Interactive runs may ask.
 
 ## The completion report
 
 Your prompt names a folder for kept files ("Save any file worth keeping ... in <folder>"). Write `complete.md` there
-(each acceptance criterion and the evidence; for one not taken, "not verified: no [look] serve") ONLY when every
-criterion is verified or not taken (section 2) and the work is committed. The
+(each acceptance criterion and the evidence; for one citing `look:ID`, "seen at the merge approval") ONLY when every
+criterion is verified or left to the looks (section 2) and the work is committed. The
 flow needs that file: a step that ends without it fails and the run waits for a person. Otherwise write nothing and
 say which criterion is unmet.
 

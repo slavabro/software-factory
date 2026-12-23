@@ -173,30 +173,12 @@
       }
     },
     {
-      "id": "look",
-      "block": "factory:look",
-      "description": "Look at the pages the design names, at its widths and colour schemes",
-      "makes": [
-        "looks.md"
-      ],
-      "on_fail": {
-        "back_to": "build",
-        "retries": 2
-      }
-    },
-    {
       "id": "complete",
       "block": "factory:complete-feature",
       "description": "Complete",
       "model": "sonnet",
       "budget_minutes": 20,
       "instructions": "Stop after the commit: this flow's next steps run the review gate, push the work to its PR and land it.",
-      "inputs": {
-        "looks": {
-          "from": "look",
-          "file": "looks.md"
-        }
-      },
       "makes": [
         "complete.md"
       ]
@@ -213,15 +195,15 @@
       ]
     },
     {
-      "id": "look-again",
+      "id": "look",
       "block": "factory:look",
-      "description": "Look again at the pages, at the head the gate left",
+      "description": "Look at the pages the design names, at its widths and colour schemes, at the head the review left",
       "makes": [
         "looks.md"
       ],
       "on_fail": {
         "back_to": "build",
-        "retries": 1
+        "retries": 2
       }
     },
     {
@@ -264,10 +246,10 @@
       "description": "Write the report",
       "model": "sonnet",
       "budget_minutes": 15,
-      "instructions": "Show the principal what they are approving: the merge. The subject is task-$FACTORY_SUBJECT. Say what the looks found (input `looks`): any failed look or page wider than the screen, and show the pictures that matter. When they were not taken, say why and what stays unverified, in plain words.",
+      "instructions": "Show the principal what they are approving: the merge. The subject is task-$FACTORY_SUBJECT. Say what the looks found (input `looks`) and show the pictures they judge by: one for each acceptance criterion citing `look:ID`, and any page wider than the screen or in a colour scheme the browser did not apply. When they were not taken, say why and what stays unverified, in plain words.",
       "inputs": {
         "looks": {
-          "from": "look-again",
+          "from": "look",
           "file": "looks.md"
         }
       }
@@ -286,7 +268,7 @@
             "file": "brief.html"
           },
           {
-            "from": "look-again",
+            "from": "look",
             "file": "looks.md"
           }
         ]
