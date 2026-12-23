@@ -5,7 +5,6 @@ from __future__ import annotations
 
 import asyncio
 from datetime import timedelta
-import os
 import tempfile
 import unittest
 import uuid
@@ -23,7 +22,6 @@ from engine.cli import COMMANDS, parser
 from engine.factory import install
 from engine.settings import DEPLOYMENT, NAMESPACE, EngineSettings
 from engine.worker import make_worker
-from tests import STATE
 from tests.repo_fixture import QA_SCHEDULE, git, make_repo
 
 SID = QA_SCHEDULE
@@ -35,9 +33,8 @@ class ServerTest(unittest.IsolatedAsyncioTestCase):
             namespace=NAMESPACE, data_converter=data_converter())
         self.addAsyncCleanup(self.env.shutdown)
         self.client: Client = self.env.client
-        self.repo, _, tmp = make_repo("true")
+        self.repo, _, tmp = make_repo(self, "true")
         self.addCleanup(tmp.cleanup)
-        self.addCleanup(os.environ.__setitem__, "FACTORY_ENGINE_STATE", STATE)  # back to the tests' own
         self.settings = EngineSettings(repos=(str(self.repo),), time_zone="UTC")
         tmp_toml = tempfile.TemporaryDirectory()  # the spend switch as this test sets it, never the machine's
         self.addCleanup(tmp_toml.cleanup)

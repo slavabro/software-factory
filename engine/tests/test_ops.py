@@ -27,7 +27,6 @@ from engine.factory import flowstats as factory_flowstats
 from engine.factory import install, runlog
 from engine.settings import NAMESPACE, EngineSettings
 from engine.worker import make_worker
-from tests import STATE
 from tests.repo_fixture import QA_SCHEDULE, git, make_repo
 from tests.test_flows_desk import API, WEB, Fixture
 
@@ -62,9 +61,8 @@ class OpsServerTest(unittest.IsolatedAsyncioTestCase, Isolated):
         self.addAsyncCleanup(self.env.shutdown)
         self.client: Client = self.env.client
         self.base = self.isolate(self)
-        self.repo, self.state, tmp = make_repo("true")
+        self.repo, self.state, tmp = make_repo(self, "true")
         self.addCleanup(tmp.cleanup)
-        self.addCleanup(os.environ.__setitem__, "FACTORY_ENGINE_STATE", STATE)  # back to the tests' own
         install.SETTINGS.write_text(f'repos = ["{self.repo}"]\ntime_zone = "UTC"\n')
         self.settings = settings_mod.load()
 
@@ -169,7 +167,7 @@ class OpsServerTest(unittest.IsolatedAsyncioTestCase, Isolated):
         self.assertEqual(len(self.actions()), len(log))  # nothing changed, nothing logged
 
     async def test_a_repo_without_a_factory_toml_on_its_default_branch_is_not_added(self):
-        other, _, tmp = make_repo("true")
+        other, _, tmp = make_repo(self, "true")
         self.addCleanup(tmp.cleanup)
         (other / ".factory.toml").unlink()
         git("commit", "-qam", "opt out", cwd=other)

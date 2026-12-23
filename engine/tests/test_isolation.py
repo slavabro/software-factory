@@ -15,10 +15,20 @@ from tests import STATE
 
 class IsolationTest(unittest.TestCase):
     def test_the_run_log_the_tasks_and_the_engine_state_are_the_tests_own(self):
+        """What importing the package sets, read in an interpreter of its own: in this one, the tests that ran before
+        (a shard runs any subset of the suite, in any company) may point the state at a folder of their own."""
+        code = ("from pathlib import Path; from tests import STATE; from engine.factory import runlog, tasks_store; "
+                "from engine.settings import EngineSettings; "
+                "print(repr([str(p) for p in (runlog.db_path(), tasks_store.db_path(), EngineSettings().state)]), STATE)")
+        out = subprocess.run([sys.executable, "-c", code], cwd=Path(__file__).resolve().parents[1],
+                             capture_output=True, text=True)
+        self.assertEqual(out.returncode, 0, out.stderr)
+        listed, _, state = out.stdout.strip().rpartition(" ")
+        paths = [Path(p).expanduser().resolve() for p in __import__("ast").literal_eval(listed)]
         users = Path("~/.local/state/solo").expanduser().resolve()
-        for path in (runlog.db_path(), tasks_store.db_path(), EngineSettings().state):
-            self.assertFalse(Path(path).expanduser().resolve().is_relative_to(users), path)
-        self.assertTrue(runlog.db_path().resolve().is_relative_to(Path(STATE).resolve()))
+        for path in paths:
+            self.assertFalse(path.is_relative_to(users), path)
+        self.assertTrue(paths[0].is_relative_to(Path(state).resolve()), (paths[0], state))
 
     def test_a_support_log_or_an_engine_named_outside_is_not_what_a_test_sees(self):
         outside = Path("~/.local/state/solo/support.db").expanduser()
