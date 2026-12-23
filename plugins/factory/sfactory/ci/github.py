@@ -168,8 +168,9 @@ class GitHubActions(Provider):
         except (OSError, subprocess.TimeoutExpired) as e:
             raise ProviderError(f"gh run view failed: {e}") from None
         if done.returncode:
-            raise ProviderError(f"gh run view failed: {(done.stderr or done.stdout).strip()[-200:]}")
-        return "\n".join(done.stdout.splitlines()[-lines:])
+            said = gh_mod.without_hints(done.stderr or done.stdout or "").strip()
+            raise ProviderError(f"gh run view failed: {said[-200:]}")
+        return "\n".join(gh_mod.without_hints(done.stdout or "").splitlines()[-lines:])
 
     def _job(self, j: dict[str, Any]) -> Job:
         state = state_of(j.get("status"), j.get("conclusion"))

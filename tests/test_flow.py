@@ -1285,6 +1285,50 @@ REVISING = {
 }
 
 
+CHECKED = {
+    "name": "Checked", "description": "Build, then CI's checks.", "runs_in": ["session"],
+    "triggers": [{"manual": True}],
+    "steps": [
+        {"id": "build", "block": "repo:build", "stage": "Build"},
+        {"id": "checks", "block": "factory:ci-checks", "on_fail": {"back_to": "build", "retries": 1}},
+    ],
+}
+GH_HINT = ("hint: if you need to wait for this pull request to be reviewed, merged, or closed before continuing, use "
+           "this instead of polling:\n    gh event listen --resource https://github.com/o/r/pull/7 --event x\n"
+           "  - It prints the first event as a JSON line on stdout and exits; run it again to wait for the next one.\n"
+           "  - See `gh event listen --help` for other event types.\n")
+
+
+class RedChecksTests(Base):
+    """CI red on the pull request sends the run back to its build, which is told what broke: the failed job's log,
+    never the hints gh prints for people (`gh.without_hints`)."""
+
+    def test_the_build_is_told_the_failed_jobs_log_tail_and_not_ghs_hints(self):
+        repo = make_project(self.base, {"checked": CHECKED})
+        tools = self.base / "bin"
+        tools.mkdir()
+        log = "\n".join([f"test_{i} ... ok" for i in range(40)] + [
+            "ERROR: test_four_looks (test_look.RealTest.test_four_looks)",
+            "BrowserError: chrome did not open its debugging port", "Ran 1908 tests", "FAILED (errors=1)"])
+        (tools / "gh").write_text(f"#!/bin/sh\nprintf '%s' '{GH_HINT}' >&2\necho 7\n")
+        (tools / "factory").write_text("#!/bin/sh\necho 'CHECKS #7 FAILED: Tests'\necho 'CI (https://x/runs/1):'\n"
+                                       f"cat <<'EOF'\n{log}\nEOF\nexit 1\n")
+        for tool in ("gh", "factory"):
+            (tools / tool).chmod(0o755)
+        p = sdlc.load(config.load(repo))
+        run = runlog.start(SHOP, str(repo), "checked", target="task", subject="T-7")
+        with mock.patch.dict(os.environ, {"PATH": f"{tools}{os.pathsep}{os.environ['PATH']}"}):
+            flow.begin(p, run.id, "build")
+            flow.end(p, run.id, "build", "ok")
+            self.assertFalse(flow.execute(p, run.id, "checks")["ok"])
+            self.assertEqual(flow.advance(p, runlog.get(run.id))["step"]["id"], "build")
+            told = flow.begin(p, run.id, "build")["context"]
+        self.assertIn("FAILED (errors=1)", told)
+        self.assertIn("BrowserError: chrome did not open its debugging port", told)
+        for noise in ("hint:", "gh event listen", "It prints the first event"):
+            self.assertNotIn(noise, told)
+
+
 class ReviseTests(Base):
     """Approve with a note, Revise and the Revise setting (#456), through a real run log on a project's flow and the
     shipped feature delivery; nothing runs an agent."""

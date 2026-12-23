@@ -34,6 +34,7 @@ from pathlib import Path
 from typing import Any
 
 from . import config as config_mod
+from . import gh as gh_mod
 from . import engine as engine_mod
 from . import lenses
 from . import agentsession, callflow, closed, delivery, flowstats, locks, outputs, runenv, runlog, sdlc, sources, targets, templates
@@ -867,11 +868,13 @@ def run_action(root: Path, action: dict[str, Any], env: dict[str, str], log: Pat
     timeout = action.get("timeout_seconds", HOOK_TIMEOUT)
     started = time.monotonic()
     try:
-        done = subprocess.run(argv, cwd=root, env=env, capture_output=True, text=True, timeout=timeout,
-                              stdin=subprocess.DEVNULL)
-        code, output = done.returncode, (done.stdout or "") + (done.stderr or "")
+        # one stream, in the order it was written: what a command prints last (a test run's verdict) stays last
+        done = subprocess.run(argv, cwd=root, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
+                              timeout=timeout, stdin=subprocess.DEVNULL)
+        code, output = done.returncode, gh_mod.without_hints(done.stdout or "")
     except subprocess.TimeoutExpired as exc:  # what it had written comes as bytes, or None
-        wrote = "".join(x.decode(errors="replace") if isinstance(x, bytes) else x or "" for x in (exc.stdout, exc.stderr))
+        wrote = gh_mod.without_hints(exc.stdout.decode(errors="replace") if isinstance(exc.stdout, bytes)
+                                 else exc.stdout or "")
         code, output = 124, wrote + ("\n" if wrote and not wrote.endswith("\n") else "") + f"timed out after {timeout} s"
     except OSError as e:
         code, output = 127, f"could not run: {e.strerror or e}"
@@ -2147,8 +2150,8 @@ def publish_once(cfg: Config, branch: str, change: Any, *, gh: str = "gh") -> di
 
 
 def _create_pr(cfg: Config, branch: str, title: str, body: str, gh: str, cwd: Path) -> dict[str, str]:
-    made = subprocess.run([gh, "pr", "create", "--base", cfg.default_branch, "--head", branch, "--title", title,
-                           "--body", body], cwd=cwd, capture_output=True, text=True)
+    made = gh_mod.call(cwd, "pr", "create", "--base", cfg.default_branch, "--head", branch, "--title", title,
+                       "--body", body, gh=gh, timeout=None)
     if made.returncode:
         raise FlowError(f"the branch {branch} is pushed, but the PR could not be opened: "
                         f"{(made.stderr or made.stdout).strip()[-300:]}")
@@ -2160,8 +2163,8 @@ def publish_change(cfg: Config, prefix: str, change: Any, key: str, *, gh: str =
     `<prefix>-<key>`. Safe to run again under the same key (a retried step): an open PR for the branch is returned as it
     is, and a branch pushed without one gets only its PR, from the commit it holds."""
     branch = f"{prefix}-{key}"
-    listed = subprocess.run([gh, "pr", "list", "--head", branch, "--state", "open", "--json", "url,title",
-                             "--limit", "1"], cwd=cfg.root, capture_output=True, text=True)
+    listed = gh_mod.call(cfg.root, "pr", "list", "--head", branch, "--state", "open", "--json", "url,title",
+                         "--limit", "1", gh=gh, timeout=None)
     try:
         found = json.loads(listed.stdout) if listed.returncode == 0 and listed.stdout.strip() else []
     except json.JSONDecodeError:

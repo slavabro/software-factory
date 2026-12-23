@@ -14,12 +14,12 @@ numbers, branches, titles and links are read: never a body, a comment or a log.
 from __future__ import annotations
 
 import json
-import subprocess
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
+from . import gh as gh_mod
 from .merge.model import WORLD_CONCLUSIONS
 
 CI_MAIN, CI_BRANCH = ("ci.failed", "ci.passed"), ("ci.branch_failed", "ci.branch_passed")
@@ -49,8 +49,7 @@ class EventReadError(RuntimeError):
 
 
 def _gh(root: Path, gh: str, *args: str) -> Any:
-    done = subprocess.run([gh, *args], cwd=root, capture_output=True, text=True, timeout=60,
-                          env={**__import__("os").environ, "GH_PROMPT_DISABLED": "1", "NO_COLOR": "1"})
+    done = gh_mod.call(root, *args, gh=gh, timeout=60)
     if done.returncode:
         raise EventReadError(f"gh {args[0]} {args[1]} failed: {(done.stderr or done.stdout).strip()[-200:]}")
     return json.loads(done.stdout or "[]")

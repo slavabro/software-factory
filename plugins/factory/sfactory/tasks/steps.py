@@ -24,6 +24,7 @@ from collections.abc import Mapping
 from pathlib import Path
 
 from .. import config as config_mod
+from .. import gh as gh_mod
 from .. import runlog, targets
 from ..engine import checkout_of
 from . import intake
@@ -154,15 +155,14 @@ def name_in_pr(env: Mapping[str, str], cwd: Path, gh: str = "gh") -> str:
     if not key:
         raise StepError("the run has no task")
     line = tracker.reference(key, closing=True)
-    got = subprocess.run([gh, "pr", "view", "--json", "number,body"], cwd=cwd, capture_output=True, text=True)
+    got = gh_mod.call(cwd, "pr", "view", "--json", "number,body", gh=gh, timeout=None)
     if got.returncode:
         raise StepError("no open PR for this run's branch: open it before naming the task in it")
     pr = json.loads(got.stdout)
     if line in (pr.get("body") or ""):
         return f"PR #{pr['number']} already names {key}"
     body = (pr.get("body") or "").rstrip() + f"\n\n{line}\n"
-    edited = subprocess.run([gh, "pr", "edit", str(pr["number"]), "--body", body], cwd=cwd, capture_output=True,
-                            text=True)
+    edited = gh_mod.call(cwd, "pr", "edit", str(pr["number"]), "--body", body, gh=gh, timeout=None)
     if edited.returncode:
         raise StepError(f"the PR's body could not be changed: {edited.stderr.strip()}")
     return f"PR #{pr['number']}: {line}"
@@ -233,8 +233,8 @@ def _open_prs(cwd: Path, gh: str) -> str:
     """The open pull requests and the files each changes; why they are missing, when they can't be read (a draft
     that says so is better than none)."""
     try:
-        got = subprocess.run([gh, "pr", "list", "--state", "open", "--limit", "30", "--json", "number,title,files"],
-                             cwd=cwd, capture_output=True, text=True, timeout=60)
+        got = gh_mod.call(cwd, "pr", "list", "--state", "open", "--limit", "30", "--json", "number,title,files", gh=gh,
+                          timeout=60)
         if got.returncode:
             return f"(could not be read: {got.stderr.strip()[:200]})"
         rows = json.loads(got.stdout)
