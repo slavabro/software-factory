@@ -1217,6 +1217,14 @@ def takes_note(entry: dict[str, Any]) -> bool:
 
 
 ANSWERED = "answered"  # the one answer an agent step that is blocked takes: the person's words, back to its session
+CONTINUE, STOP = "continue", "stop"  # the answers to a step past its time budget: on in its session, or failed `budget`
+
+
+def over_budget_question(minutes: int) -> str:
+    """What a step past its time budget asks the person (its session is kept, stopped where it was)."""
+    return (f"This step ran past its {minutes}-minute time budget and was stopped where it was; its session is kept. "
+            f"Continue (it goes on in the same session, with a fresh {minutes} minutes), or stop (the step fails, "
+            "class budget)?")
 
 
 def answer_refusal(outcomes: Sequence[str], approve_note: bool, outcome: str, person: bool, note: str) -> str:
@@ -1244,9 +1252,12 @@ def answer(project: sdlc.Project, run_id: str, step: str, outcome: str, who: str
     if again and run.steps and (last := run.steps[-1]).ended and (last.step, last.result, last.who) == (step, outcome, who):
         _keep_words(run_id, last, step, note)
         return {"step": step, "ok": True, "result": outcome}
+    if again and outcome == STOP and run.steps and (last := run.steps[-1]).ended and last.step == step \
+            and last.cause == runlog.BUDGET:  # a stop already ended the step
+        return {"step": step, "ok": True, "result": outcome}
     entry = _expect(project, run, step, ("human", "agent"))
     if entry["kind"] == "agent":
-        return _answer_asked(run, step, outcome, who, person, note, again)
+        return _answer_asked(project, run, step, outcome, who, person, note, again)
     if said := answer_refusal(entry["outcomes"], takes_note(entry), outcome, person, note):
         raise FlowError(said)
     if run.open_step is None:
@@ -1257,20 +1268,35 @@ def answer(project: sdlc.Project, run_id: str, step: str, outcome: str, who: str
     return {"step": step, "ok": True, "result": outcome}
 
 
-def _answer_asked(run: runlog.Run, step: str, outcome: str, who: str, person: bool, note: str,
+def asked_outcomes(run_id: str, step: str) -> list[str]:
+    """The answers the question an agent step waits on takes: continue or stop past its budget, else the person's
+    words."""
+    return [CONTINUE, STOP] if agentsession.waiting_kind(run_id, step) == agentsession.OVER_BUDGET else [ANSWERED]
+
+
+def _answer_asked(project: sdlc.Project, run: runlog.Run, step: str, outcome: str, who: str, person: bool, note: str,
                   again: bool) -> dict[str, Any]:
     """The answer to the question an agent step is blocked on: kept for its session, which goes on with it; the step
-    stays open, and its brief goes: it no longer waits. Given again (the engine's retry), the answer already kept
-    stands."""
+    stays open, and its brief goes: it no longer waits. Past its budget, `stop` ends the step failed, class `budget`.
+    The person's wait is kept in the run log (a `runlog.WAITED` hook of the step), where the ruler counts it as
+    theirs. Given again (the engine's retry), the answer already kept stands."""
     from . import brief
 
-    if said := answer_refusal((ANSWERED,), False, outcome, person, note):
+    if said := answer_refusal(asked_outcomes(run.id, step), False, outcome, person, note):
         raise FlowError(said)
     brief.path_for(run.id, step).unlink(missing_ok=True)
-    if not agentsession.answer(run.id, step, note.strip()[:NOTE_LIMIT], who):
+    words = note.strip()[:NOTE_LIMIT] or outcome
+    kept = agentsession.answer(run.id, step, words, who)
+    if kept is None:
         last = (agentsession.asks(run.id, step) or [{}])[-1]
-        if not (again and last.get("answer") == note.strip()[:NOTE_LIMIT]):
+        if not (again and last.get("answer") == words):
             raise FlowError(f"step `{step}` asks nothing: it is not waiting for an answer")
+    elif (row := run.open_step) is not None:
+        waited = flowstats.seconds(kept["asked"], kept["answered"]) or 0.0
+        runlog.hook(run.id, row.seq, runlog.WAITED, "a person's answer to its question", "person", 0, waited)
+    if outcome == STOP:
+        _end(project, run.id, step, "failed", f"it ran past its time budget, and {who or 'a person'} said stop",
+             checked=True, cause=runlog.BUDGET)
     return {"step": step, "ok": True, "result": outcome}
 
 
@@ -1280,6 +1306,10 @@ def answer_prompt(run_id: str, step: str) -> str:
     found = agentsession.asks(run_id, step)
     if not found or not found[-1]["answer"]:
         return ""
+    if found[-1]["kind"] == agentsession.OVER_BUDGET:
+        said = found[-1]["answer"]
+        return ("You ran past this step's time budget and were stopped. The person says go on: continue the step from "
+                "where you stopped, with a fresh budget." + (f"\n\nThey added:\n\n{said}" if said != CONTINUE else ""))
     return (f"You stopped to ask: {found[-1]['question']}\n\nThe person answered:\n\n{found[-1]['answer']}\n\n"
             "Go on with the step from where you stopped.")
 
@@ -1611,6 +1641,7 @@ def ruler(project: sdlc.Project, repo: Path, since: dt.datetime, until: dt.datet
     until = until or dt.datetime.now(dt.timezone.utc)
     runs = [r for r in runlog.runs(project.cfg.project, process or None, since)
             if (runlog.parse_ts(r.started) or until) < until]
+    waits = runlog.waits(project.cfg.project, since)  # a person's waits inside agent steps: theirs, not the machine's
     flows: dict[str, Any] = {}
     for pid in sorted(project.processes):
         if process and pid != process:
@@ -1622,7 +1653,7 @@ def ruler(project: sdlc.Project, repo: Path, since: dt.datetime, until: dt.datet
             flows[pid] = {"name": str(project.processes[pid].get("name", pid)), "runs": len(mine), "error": str(e)}
             continue
         flows[pid] = {"name": str(project.processes[pid].get("name", pid)), "runs": len(mine),
-                      **flowstats.rule(mine, entries, until).as_dict()}
+                      **flowstats.rule(mine, entries, until, waits).as_dict()}
     return {"project": project.cfg.project, "since": since.isoformat(timespec="seconds"),
             "until": until.isoformat(timespec="seconds"), "flows": flows,
             "settings_changes": settings_changes(project, repo, since, until)}
@@ -2465,7 +2496,8 @@ def waiting(project: sdlc.Project, run: runlog.Run) -> dict[str, Any] | None:
         return {"run": run.id, "project": run.project, "process": run.process, "asks": "always", "streak": 0,
                 "trust_after": 0, "trust_lost": None, "name": project.processes[run.process].get("name", run.process),
                 "target": run.target, "subject": run.subject, "step": entry["id"], "step_name": entry["name"],
-                "shows": "", "outcomes": [ANSWERED], "exits": {}, "since": open_step.begun, "executor": run.executor,
+                "shows": "", "outcomes": asked_outcomes(run.id, entry["id"]), "exits": {}, "since": open_step.begun,
+                "executor": run.executor,
                 "approve_note": False, "author": "", "goes_on": "", "goes_to": "", "discuss": False,
                 "question": question}
     if entry is None or entry["kind"] != "human":
@@ -2482,14 +2514,15 @@ def waiting(project: sdlc.Project, run: runlog.Run) -> dict[str, Any] | None:
 
 
 def wait_for_person(run_id: str, step: str, project: sdlc.Project | None = None, *, write_views: bool = False,
-                    unwritten: str = "", question: str = "") -> str:
+                    unwritten: str = "", question: str = "", over_budget: bool = False) -> str:
     """The one place a run comes to wait for a person, in either executor: its human step opens first (an open human
     step is the record of the wait), then its brief is kept, so the decision is in `factory inbox` and the Desk whether
     or not the conversation or worker that reached it is still there. Asking again changes nothing. `project` None
     (the merged project could not be read): the step still opens, with no brief. Returns a note for the run's message;
     a brief that can't be made never stops the run from waiting. `write_views`: the written views are an agent pass
     (the engine's, with the spend switch on); a session leaves them to `factory brief`. `question`: an agent step is
-    blocked on it; its own open step is the wait, and the question what it asks."""
+    blocked on it; its own open step is the wait, and the question what it asks; `over_budget`: the question is whether
+    a step past its time budget goes on (`over_budget_question`), answered continue or stop."""
     from . import brief
 
     with _one(run_id, step):  # an engine retry of flow_wait and a second `next` meet here, and the second opens nothing
@@ -2497,7 +2530,7 @@ def wait_for_person(run_id: str, step: str, project: sdlc.Project | None = None,
         if question:
             if fresh.open_step is None or fresh.open_step.step != step:
                 raise FlowError(f"step `{step}` is not the open step of run `{run_id}`: it cannot ask")
-            agentsession.ask(run_id, step, question)
+            agentsession.ask(run_id, step, question, agentsession.OVER_BUDGET if over_budget else "")
         elif fresh.open_step is None:
             runlog.begin(run_id, step)
             fresh = _reload(run_id)
@@ -2518,4 +2551,20 @@ def session_next(project: sdlc.Project, run: runlog.Run) -> dict[str, Any]:
     if nxt["state"] == "step" and nxt["how"] == "ask" and not nxt["open"]:
         wait_for_person(run.id, nxt["step"]["id"], project)
         return {**nxt, "open": True}
+    if nxt["state"] == "step" and nxt["step"]["kind"] == "agent" and nxt["open"]:  # blocked: it asks, or goes on
+        if question := agentsession.asked(run.id, nxt["step"]["id"]):
+            return {**nxt, "asks": question}
+        if answered := answer_prompt(run.id, nxt["step"]["id"]):
+            return {**nxt, "answered": answered}
     return nxt
+
+
+def block(project: sdlc.Project, run_id: str, step: str, question: str) -> dict[str, Any]:
+    """A session's agent step returned blocked with `question`: the step stays open and the run waits for the person,
+    as the engine's does (`wait_for_person`); their answer (`answer` ... `answered`) goes back to the same session."""
+    if not question.strip():
+        raise FlowError("blocked needs the one question only a person can answer (--question)")
+    run = _reload(run_id)
+    _expect(project, run, step, ("agent",))
+    wait_for_person(run_id, step, project, question=question.strip())
+    return {"step": step, "ok": True, "result": "blocked", "question": question.strip()}

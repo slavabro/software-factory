@@ -33,10 +33,10 @@ class Scheduling(unittest.TestCase):
         for world in ("AgentFailed", "AgentInterrupted"):  # a crash, a signal: the world's, not the change's
             self.assertNotIn(world, policy.non_retryable_error_types)
 
-    def test_the_classes_the_workflow_sets_are_the_run_logs(self):
+    def test_the_class_the_workflow_sets_is_the_run_logs(self):
         from engine.factory import runlog
 
-        self.assertEqual((flow.WORLD, flow.BUDGET), (runlog.WORLD, runlog.BUDGET))
+        self.assertEqual(flow.WORLD, runlog.WORLD)
 
     def test_the_grace_covers_a_stop_one_heartbeat_late(self):
         from engine.activities import agent

@@ -150,9 +150,11 @@ class FlowTimes:
 
 
 def measure(runs: Iterable[runlog.Run], kinds: Mapping[str, str],
-            reasons: Mapping[tuple[str, int], str]) -> FlowTimes:
+            reasons: Mapping[tuple[str, int], str], waits: Mapping[tuple[str, int], float] | None = None) -> FlowTimes:
     """The figures of `runs` of one flow. `kinds`: the flow's steps by id → agent, script or human (a step the flow
-    no longer has is left out of the steps, its time stays in the run's); `reasons`: `runlog.reasons`."""
+    no longer has is left out of the steps, its time stays in the run's); `reasons`: `runlog.reasons`; `waits`:
+    `runlog.waits`, a person's waits inside agent steps, which are not the step's time."""
+    waits = waits or {}
     started = ended = finished = 0
     walls: list[Span] = []
     acc: dict[str, dict[str, Any]] = {
@@ -184,7 +186,7 @@ def measure(runs: Iterable[runlog.Run], kinds: Mapping[str, str],
                     if took is not None:
                         a["waits"].append(Span(took, run.id))
             elif took is not None and s.result != "interrupted":
-                a["took"].append(Span(took, run.id))
+                a["took"].append(Span(max(took - waits.get((run.id, s.seq), 0.0), 0.0), run.id))
             if s.result == "failed":
                 a["failed"] += 1
             if s.result in WHY_RESULTS and not (s.auto or kinds[s.step] == "human" and not s.person):
@@ -307,8 +309,8 @@ ROLLOUT_WATCH = "factory:watch-deploy"  # the block whose failure after a landin
 class Elapsed:
     """One task's time in a flow over the window (a run that acts on no task is its own): from its first run's start
     to its last one's end (the window's end while one is open), split into the machine's time (agent, script and flow
-    steps, and a human step that passed on its own), the time it waited for a person (a human step that asks), and the
-    rest, waiting in a queue (for a place, the spend switch, the engine between steps, the next run)."""
+    steps, and a human step that passed on its own), the time it waited for a person (a human step that asks, and an
+    agent step's wait for the answer to its question, `runlog.waits`), and the rest, waiting in a queue (for a place, the spend switch, the engine between steps, the next run)."""
     unit: str  # "task 12", or the run's id
     runs: tuple[str, ...]
     started: str
@@ -383,9 +385,12 @@ def failure_class(run: runlog.Run) -> str:
     return (causes.class_of(failed.cause) or UNCLASSIFIED) if failed else causes.WORLD
 
 
-def rule(runs: Iterable[runlog.Run], entries: Iterable[Mapping[str, Any]], until: dt.datetime) -> Rule:
+def rule(runs: Iterable[runlog.Run], entries: Iterable[Mapping[str, Any]], until: dt.datetime,
+         waits: Mapping[tuple[str, int], float] | None = None) -> Rule:
     """The ruler's figures of `runs` of one flow. `entries`: the flow's plan (flow.plan: each step's id, kind, block
-    and what it touches); `until`: the window's end, where an open step or task is counted to."""
+    and what it touches); `until`: the window's end, where an open step or task is counted to; `waits`: `runlog.waits`,
+    the time agent steps waited for a person's answer, which is the person's."""
+    waits = waits or {}
     plan = {e["id"]: e for e in entries}
     kinds = {k: str(e["kind"]) for k, e in plan.items()}
     live = [r for r in runs if r.result != "skipped"]
@@ -407,8 +412,10 @@ def rule(runs: Iterable[runlog.Run], entries: Iterable[Mapping[str, Any]], until
                 if kind == "human" and not s.auto or not kind and s.person:
                     person += took
                 else:
-                    machine += took
-                    repeated += took if s.step in seen else 0.0
+                    asked = min(waits.get((r.id, s.seq), 0.0), took)
+                    person += asked
+                    machine += took - asked
+                    repeated += took - asked if s.step in seen else 0.0
                 seen.add(s.step)
                 if s.result == "ok" and str(plan.get(s.step, {}).get("touches", "")).startswith("deploy"):
                     landings, deployed, landed = landings + 1, True, True
@@ -423,4 +430,4 @@ def rule(runs: Iterable[runlog.Run], entries: Iterable[Mapping[str, Any]], until
     for r in failed:
         classes[failure_class(r)] = classes.get(failure_class(r), 0) + 1
     return Rule(tuple(tasks), len(done), len(failed), classes, landings, rollouts_failed,
-                measure(live, kinds, {}).steps, kinds)
+                measure(live, kinds, {}, waits).steps, kinds)

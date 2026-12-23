@@ -361,12 +361,6 @@ class FlowActivities:
         def go() -> FlowStepResult:
             result = inp.result or "failed"
             with merged(inp.ref, inp.run_id) as project:
-                if inp.timed_out:  # a timeout the machine's sleep caused is no verdict on the step
-                    entry = next(e for e in factory_flow.plan(project, inp.ref.process) if e["id"] == inp.step)
-                    minutes = factory_flow.step_minutes(entry, project.processes[inp.ref.process])
-                    log = flow_paths(self.settings, inp.ref, inp.run_id).log
-                    if slept_in_budget(slept_marker(log), minutes):
-                        result = "interrupted"
                 try:
                     ended = factory_flow.end(project, inp.run_id, inp.step, result, inp.problem, attempt=inp.attempt,
                                              checked=inp.checked, cause=inp.cause)
@@ -583,27 +577,41 @@ class FlowActivities:
         written while the run's worktree is there (the same as `factory brief`; its written views come from one cheap
         agent pass, kept per head commit), and the run waits in the inbox. Asking again (a retry) changes nothing. A
         brief that can't be made never stops the run from waiting. With `note`, an agent step is blocked on that
-        question: the wait is its own open step, the same way."""
+        question: the wait is its own open step, the same way. With `timed_out`, the agent step ran past its budget:
+        it asks whether to go on (flow.over_budget_question), unless the machine slept through the budget, when the
+        step ends `interrupted` (no verdict) and nothing waits (not ok)."""
         def go() -> FlowStepResult:
             run = runlog.get(inp.run_id)
             assert run is not None
             if run.held == runlog.PLACE:  # answered and asking again before it worked: it waits for the person only
                 runlog.hold(run.id, "")
+            question, over = inp.note, False
+            if inp.timed_out:
+                with merged(inp.ref, inp.run_id) as project:
+                    entry = next(e for e in factory_flow.plan(project, inp.ref.process) if e["id"] == inp.step)
+                    minutes = factory_flow.step_minutes(entry, project.processes[inp.ref.process])
+                    if slept_in_budget(slept_marker(flow_paths(self.settings, inp.ref, inp.run_id).log), minutes):
+                        factory_flow.end(project, inp.run_id, inp.step, "interrupted", attempt=inp.attempt,
+                                         checked=True)
+                        return FlowStepResult(ok=False, message="interrupted: the machine slept through its budget")
+                question, over = factory_flow.over_budget_question(minutes), True
             with contextlib.ExitStack() as stack:
                 try:  # only opening the merged flow falls back; any other error reaches Temporal and is retried
                     project = stack.enter_context(merged(inp.ref, inp.run_id))
                 except Exception as e:  # noqa: BLE001 — the flow can't be read: the run still waits, through the same writer
-                    note = f"; {factory_flow.wait_for_person(run.id, inp.step, question=inp.note)}: {str(e)[:200]}"
+                    note = (f"; {factory_flow.wait_for_person(run.id, inp.step, question=question, over_budget=over)}"
+                            f": {str(e)[:200]}")
                 else:
                     on = settings_mod.load().unattended  # its written views are an agent pass: only with the switch on
                     note = "; " + factory_flow.wait_for_person(run.id, inp.step, project, write_views=on,
                                                                unwritten="" if on else factory_brief.SPEND_OFF,
-                                                               question=inp.note)
+                                                               question=question, over_budget=over)
             report_current(inp.ref, inp.run_id)
             return FlowStepResult(ok=True, message=f"waiting for an answer to {inp.step}{note}")
 
         waits = await asyncio.to_thread(go)
-        await self._freed(inp.ref, inp.run_id, "run.waiting")
+        if waits.ok:
+            await self._freed(inp.ref, inp.run_id, "run.waiting")
         return waits
 
     @activity.defn(name="flow_answer")

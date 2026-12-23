@@ -2136,14 +2136,16 @@ def main(argv: list[str], cfg: Config) -> int:
     rb.add_argument("step")
     rb.add_argument("--model", default="", help="the conversation's model, for a step that runs in it")
     rb.add_argument("--session", default=os.environ.get("CLAUDE_CODE_SESSION_ID", ""))
-    re_ = rs.add_parser("end", help="an agent step ends: its `after` actions run when it is ok")
+    re_ = rs.add_parser("end", help="an agent step ends: its `after` actions run when it is ok; blocked, it waits for a "
+                        "person's answer with the step open")
     re_.add_argument("run")
     re_.add_argument("step")
-    re_.add_argument("--result", choices=["ok", "failed"], required=True)
+    re_.add_argument("--result", choices=["ok", "failed", "blocked"], required=True)
+    re_.add_argument("--question", default="", help="with blocked: the one question only a person can answer")
     rx = rs.add_parser("exec", help="a script step: its commands run, then what it announces")
     rx.add_argument("run")
     rx.add_argument("step")
-    ra = rs.add_parser("answer", help="a human step's answer")
+    ra = rs.add_parser("answer", help="a human step's answer, or `answered` to the question a blocked agent step asks")
     ra.add_argument("run")
     ra.add_argument("step")
     ra.add_argument("outcome")
@@ -2544,6 +2546,8 @@ def _flow_main(args: argparse.Namespace, cfg: Config, project: Project) -> int:
                 result = flow.begin(merged, run.id, args.step, args.model)
                 if result["ok"] and args.session:
                     runlog.drive(run.id, args.session)
+            elif args.run_action == "end" and args.result == "blocked":
+                result = flow.block(merged, run.id, args.step, args.question)
             elif args.run_action == "end":
                 result = flow.end(merged, run.id, args.step, args.result)
             elif args.run_action == "exec":
