@@ -51,6 +51,18 @@ class IdentityTest(unittest.TestCase):
             self.assertEqual(identity.of(other), "acme/shop")
             self.assertEqual(config.load(other).project, "acme/shop")
 
+    def test_a_worktree_of_a_local_checkout_is_that_checkouts_project(self):
+        with tempfile.TemporaryDirectory() as d:
+            repo = Path(d, "demo")
+            subprocess.run(["git", "init", "-q", "-b", "main", str(repo)], check=True)
+            subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m",
+                            "start"], cwd=repo, check=True)
+            subprocess.run(["git", "remote", "add", "origin", str(Path(d, "origin.git"))], cwd=repo, check=True)
+            tree = Path(d, "run-1")  # a run's worktree, in a folder named after the run
+            subprocess.run(["git", "worktree", "add", "-q", "-b", "run-1", str(tree)], cwd=repo, check=True)
+            self.assertEqual(identity.of(tree), identity.of(repo))
+            self.assertEqual(identity.of(repo), "local/demo")
+
     def test_a_folder_named_after_its_repository_is_that_repository(self):
         names = {"App", "acme/App", "app", "a/app", "b/app", "scratchpad", "local/tool", "tool",
                  "web", "local/web", "acme/web"}  # "web": a local repo and a remote one share it: unmerged

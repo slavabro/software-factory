@@ -60,7 +60,16 @@ def of(root: Path) -> str:
     got = subprocess.run(["git", "remote", "get-url", "origin"], cwd=root, capture_output=True, text=True)
     if got.returncode == 0 and (project := from_remote(got.stdout)):
         return project
-    return check(f"{LOCAL}/{_safe(root.name)}")
+    return check(f"{LOCAL}/{_safe(_main_folder(root).name)}")
+
+
+def _main_folder(root: Path) -> Path:
+    """The folder of the checkout whose repository `root` is: `root` itself, or for a worktree (a run's) the main
+    checkout's, so a local project keeps one id in all its worktrees."""
+    got = subprocess.run(["git", "rev-parse", "--path-format=absolute", "--git-common-dir"], cwd=root,
+                         capture_output=True, text=True)
+    common = Path(got.stdout.strip()) if got.returncode == 0 and got.stdout.strip() else None
+    return common.parent if common is not None and common.name == ".git" else root
 
 
 def _safe(name: str) -> str:
