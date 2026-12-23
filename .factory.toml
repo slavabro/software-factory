@@ -36,6 +36,10 @@ path = [".venv/bin"]
 [look]                     # the Desk's design page, with sample data and no engine (engine/desk/preview.py)
 serve = "cd engine && ../.venv/bin/python -m engine.desk.preview --port $PORT"
 
+[[lens]]                   # the Desk's pages are Python that writes HTML: the designer reviews them, and a design that
+name = "designer"          # changes one declares a look (the design step's scope check)
+when_also = ["engine/engine/desk/**", "plugins/factory/sfactory/ui/**"]
+
 [agent]                    # what an unattended run may also run: exactly this repo's own checks (its venv, its tests)
 extra_allowed_tools = [
   "Bash(python3 -m unittest *)",
