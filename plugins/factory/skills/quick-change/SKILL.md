@@ -25,8 +25,8 @@ Follow it and the repo's CLAUDE.md files for every folder you touch.
 5. Fix the docs and CLAUDE.md lines the change made false, with minimal edits, and nothing else.
 6. List in `build.md` the acceptance criteria you proved and any you could not. The factory commits what you leave.
 
-Leave the task's status, labels and milestone alone: a flow moves a task, and the pull request that finishes it
-closes it. Never edit the project's rules (its skills folders, `.factory.toml`, the SDLC folder).
+Leave the task's status, labels and milestone alone: a flow moves a task, and closes it once its change
+lands and its rollout is healthy. Never edit the project's rules (its skills folders, `.factory.toml`, the SDLC folder).
 
 ## When this step runs again
 

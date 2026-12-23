@@ -77,7 +77,8 @@ the lane with each reason.
   run at a time per project, with no agent and no human step; its schedule is its switch.
 - **The delivery flows' tail** is the lane's: after your yes, `queue` puts the change in the lane (`factory pr queue`;
   `factory pr land` says the same) and `landed` waits for it to land and for its rollout (`factory pr landed`), reading
-  the lane's record only. Put out, the word sends it back to its owner: `conflict` to the sync step, `checks` to the
+  the lane's record only; then `factory task step close` closes the run's task, from the same record (the task is
+  done when its rollout is healthy, never on merge: the PR only names it). Put out, the word sends it back to its owner: `conflict` to the sync step, `checks` to the
   build with the log, `rollout` ends the run (the lane holds and asks). Before the merge approval, `unasked`
   (`factory pr unasked`) applies the `[landing]` rules: after a sync whose resolution stayed within the conflicting
   lines (`gitrepo.within`) your yes stands (`ask_after_repair`), and a flow named in `unasked` lands without asking

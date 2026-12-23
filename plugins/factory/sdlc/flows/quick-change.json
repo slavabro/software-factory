@@ -1,6 +1,6 @@
 {
   "name": "Quick change",
-  "description": "A small, local task (a colour, a touch-up, a copy fix): one build that plans, changes, tests and syncs the docs, the PR (opened held) and CI on it, a lighter review, and the reviewed work pushed. No design, no design review, no report. Your approval of the merge stays (or the project's [landing] rules); the lane lands it, and the merged PR closes the task once its rollout is healthy.",
+  "description": "A small, local task (a colour, a touch-up, a copy fix): one build that plans, changes, tests and syncs the docs, the PR (opened held) and CI on it, a lighter review, and the reviewed work pushed. No design, no design review, no report. Your approval of the merge stays (or the project's [landing] rules); the lane lands it, and the task closes once its rollout is healthy.",
   "department": "engineering",
   "runs_in": [
     "engine",
@@ -82,7 +82,7 @@
     {
       "id": "name-in-pr",
       "block": "factory:task-name-in-pr",
-      "description": "Name the task in the PR: merging closes it"
+      "description": "Name the task in the PR: it closes once its change lands and its rollout is healthy"
     },
     {
       "id": "sync",
@@ -148,7 +148,7 @@
     {
       "id": "landed",
       "block": "factory:landed",
-      "description": "Wait for the landing: the lane tests it on main as it is and lands that, then its rollout. Put out, it goes back: a conflict to the sync, red checks to the build with the log",
+      "description": "Wait for the landing: the lane tests it on main as it is and lands that, then its rollout; healthy, the task closes. Put out, it goes back: a conflict to the sync, red checks to the build with the log",
       "inputs": {
         "wait_minutes": "120"
       },

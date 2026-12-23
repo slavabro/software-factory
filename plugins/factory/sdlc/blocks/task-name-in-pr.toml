@@ -1,5 +1,5 @@
 kind = "script"
 name = "Name the task in the PR"
-does = "Adds the tracker's closing reference for the run's task to the run's PR, so merging it closes the task."
+does = "Adds the tracker's reference to the run's task to the run's PR. It never closes the task on merge: the task closes when the change has landed and its rollout is healthy (the landing wait's `factory task step close`)."
 run = ["factory task step name-in-pr"]
 runs_in = ["session", "engine"]

@@ -21,7 +21,7 @@ ancestors, and the project's guidance for this stage if it is given below or in 
 ## Boundaries
 
 Never edit the project's rules: not its skills folders, `.factory.toml` or the SDLC folder (`.factory/`). Never
-change the task's status, labels or milestone: a flow moves a task, and the pull request that finishes it closes it.
+change the task's status, labels or milestone: a flow moves a task, and the flow closes it once its change lands and its rollout is healthy.
 
 ## 1. Find the task and its design
 

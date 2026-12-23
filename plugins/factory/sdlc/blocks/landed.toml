@@ -1,8 +1,8 @@
 kind = "script"
 name = "Wait for the landing"
-does = "Waits until the lane has landed the run's pull request and the production rollout that carries it is healthy (`factory pr landed`), reading the lane's record only: the landing flow does the landing. A project that ships nothing is done once it lands. Reports why the lane put it out, so the flow takes it back to its owner (its `exits`): `conflict` (git could not merge it with the default branch), `checks` (red on its candidate after the re-runs, with the failed jobs' log said last), `rules` (it no longer passes the merge gate's rules: pushed to since the yes, or held); `rollout` when the rollout that carries it failed. Exits 75 while it waits at the deadline, so the step runs again. The step's `env` names the environment the landing deploys to."
+does = "Waits until the lane has landed the run's pull request and the production rollout that carries it is healthy (`factory pr landed`), reading the lane's record only: the landing flow does the landing. A project that ships nothing is done once it lands. Then it closes the run's task (`factory task step close`, which reads the same record): the task is done when its rollout is healthy, never on merge. Reports why the lane put it out, so the flow takes it back to its owner (its `exits`): `conflict` (git could not merge it with the default branch), `checks` (red on its candidate after the re-runs, with the failed jobs' log said last), `rules` (it no longer passes the merge gate's rules: pushed to since the yes, or held); `rollout` when the rollout that carries it failed. Exits 75 while it waits at the deadline, so the step runs again. The step's `env` names the environment the landing deploys to."
 outcomes = ["conflict", "checks", "rules", "rollout"]
-run = ["factory pr landed \"$(gh pr view --json number -q .number)\" --wait-minutes \"${FACTORY_IN_WAIT_MINUTES:-120}\""]
+run = ["factory pr landed \"$(gh pr view --json number -q .number)\" --wait-minutes \"${FACTORY_IN_WAIT_MINUTES:-120}\"", "factory task step close"]
 runs_in = ["session", "engine"]
 reads = ["landing.candidates", "landing.reruns"]
 touches = "deploy"

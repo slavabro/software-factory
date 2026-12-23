@@ -1,6 +1,6 @@
 {
   "name": "Design to main",
-  "description": "Feature delivery with nothing built: the design (or the written decision) is what reaches main, through a PR you approve; merging it closes the task.",
+  "description": "Feature delivery with nothing built: the design (or the written decision) is what reaches main, through a PR you approve; the task closes once it lands (and its rollout, if any, is healthy).",
   "extends": "feature-delivery",
   "department": "design",
   "patch": {
