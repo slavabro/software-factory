@@ -1,6 +1,6 @@
 """Read the versions a repo uses today, from the manifests every ecosystem already has.
 
-pip: `requirements*.txt` pins (`name==x`) and `pyproject.toml` `[project] dependencies` (`==` / `>=`).
+pip: `requirements*.txt` / `requirements*.lock` pins (`name==x`) and `pyproject.toml` `[project] dependencies` (`==` / `>=`).
 npm: `package.json` names, with the installed version from the sibling `package-lock.json` when there is one.
 docker: `image:` lines in compose files and `FROM` lines in Dockerfiles (Docker Hub images with a tag).
 """
@@ -19,6 +19,11 @@ SKIP = ("node_modules/", ".venv/", "venv/", "site-packages/", "dist/", "build/",
 REQ_RE = re.compile(r"^\s*([A-Za-z0-9][A-Za-z0-9._-]*)(\[[^\]]*\])?\s*(==|>=|~=)\s*([0-9][^\s;#,]*)")
 IMAGE_RE = re.compile(r"^\s*image:\s*[\"']?([a-z0-9][a-z0-9._/-]*):([A-Za-z0-9._-]+)[\"']?\s*(#.*)?$")
 FROM_RE = re.compile(r"^\s*FROM\s+(?:--platform=\S+\s+)?([a-z0-9][a-z0-9._/-]*):([A-Za-z0-9._-]+)", re.I)
+REQUIREMENTS = ("requirements*.txt", "requirements*.lock")  # pinned requirement files, one name per format
+
+
+def is_requirements(name: str) -> bool:
+    return any(fnmatch(name, g) for g in REQUIREMENTS)
 
 
 @dataclass
@@ -29,6 +34,11 @@ class Dep:
     manifest: str  # repo-relative
     line: int
     spec: str = "=="  # how it is pinned
+
+    @property
+    def floor(self) -> bool:
+        """A lower bound, not the installed version."""
+        return self.ecosystem == "pip" and self.spec in (">=", "~=")
 
     def as_dict(self) -> dict:
         return asdict(self)
@@ -46,7 +56,7 @@ def detect(root: Path) -> list[str]:
     def ok(f: str) -> bool:
         name = f.rsplit("/", 1)[-1]
         return (
-            fnmatch(name, "requirements*.txt") or name in ("pyproject.toml", "package.json")
+            is_requirements(name) or name in ("pyproject.toml", "package.json")
             or fnmatch(name, "docker-compose*.yml") or fnmatch(name, "docker-compose*.yaml")
             or fnmatch(name, "compose*.yml") or name == "Dockerfile" or fnmatch(name, "*.Dockerfile")
         )
@@ -120,7 +130,7 @@ def read(root: Path, manifests: list[str] | None = None, ecosystems: list[str] |
         name = rel.rsplit("/", 1)[-1]
         if not (root / rel).is_file():
             continue
-        if "pip" in eco and fnmatch(name, "requirements*.txt"):
+        if "pip" in eco and is_requirements(name):
             deps += _pip_requirements(root, rel)
         elif "pip" in eco and name == "pyproject.toml":
             deps += _pyproject(root, rel)

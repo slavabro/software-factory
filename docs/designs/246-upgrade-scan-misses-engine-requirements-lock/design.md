@@ -127,11 +127,11 @@ Reuse `Repo`, `write`, `track` and the fake `fetch` pattern of `ScanTests`. Writ
 
 ## Acceptance Criteria
 
-- [ ] `manifests.detect` returns a tracked `engine/requirements.lock` (test 1).
-- [ ] `[upgrade] manifests` naming a lock file reads its pins (test 2).
-- [ ] A package with a pin and a floor yields one candidate at the pin version; a floor alone yields `floor: true` and `>= x` in the table (test 3).
-- [ ] `docs/factory-toml.md` names the lock pattern.
+- [x] `manifests.detect` returns a tracked `engine/requirements.lock` (test 1).
+- [x] `[upgrade] manifests` naming a lock file reads its pins (test 2).
+- [x] A package with a pin and a floor yields one candidate at the pin version; a floor alone yields `floor: true` and `>= x` in the table (test 3).
+- [x] `docs/factory-toml.md` names the lock pattern.
 
 ## Open Questions
 
-- [ ] Inline pins in `.github/workflows/ci.yml` and `.factory.toml` (mypy, types-PyYAML) stay unseen. Recommended: a separate task, because each needs its own parser or a pins-in-a-requirements-file convention.
+- Inline pins in `.github/workflows/ci.yml` and `.factory.toml` (mypy, types-PyYAML) stay unseen: decided as a separate task, "Upgrade scan misses tool pins inline in ci.yml and .factory.toml". Not yet filed: `factory task new` needs the engine, which was not answering during the build; file it with the body kept in the run's build-1/inline-pins-task.md and put its link here.

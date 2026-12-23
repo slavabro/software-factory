@@ -29,6 +29,7 @@ class Candidate:
     locations: list[str] = field(default_factory=list)  # every manifest:line that pins it
     notes: list[str] = field(default_factory=list)
     required_by: list[str] = field(default_factory=list)  # other scanned packages that depend on it (move together)
+    floor: bool = False  # `current` is a range's lower bound, not an installed version
 
 
 @dataclass
@@ -48,6 +49,8 @@ def _match(name: str, globs: list[str]) -> bool:
 def scan(cfg: Config, fetch: registries.Fetch = registries.fetch_json, workers: int = 8) -> ScanResult:
     up = cfg.upgrade
     deps = [d for d in manifests.read(cfg.root, up.manifests or None, up.ecosystems) if not _match(d.name, up.ignore)]
+    pinned = {(d.ecosystem, d.name) for d in deps if not d.floor}
+    deps = [d for d in deps if not (d.floor and (d.ecosystem, d.name) in pinned)]  # the pin is what is installed
     unique = {(d.ecosystem, d.name) for d in deps}
 
     def look(key):
@@ -86,6 +89,7 @@ def scan(cfg: Config, fetch: registries.Fetch = registries.fetch_json, workers: 
             risky=_match(name, up.risky), newer_count=len(newer),
             locations=[f"{d.manifest}:{d.line}" for d in group], notes=notes,
             required_by=sorted(set(required_by.get(name, [])) & {n for _, n in unique}) if eco == "pip" else [],
+            floor=any(d.floor for d in group),
         ))
     order = {"major": 0, "minor": 1, "patch": 2}
     candidates.sort(key=lambda c: (c.risky, order.get(c.bump, 3), c.ecosystem, c.name))
@@ -96,7 +100,7 @@ def markdown(result: ScanResult) -> str:
     rows = ["| Package | Ecosystem | Now | Latest | Bump | Risky | Required by | Notes |", "|---|---|---|---|---|---|---|---|"]
     for c in result.candidates:
         rows.append(
-            f"| {c.name} | {c.ecosystem} | {c.current} | {c.latest} | {c.bump} | {'yes — task' if c.risky else 'no'} | "
+            f"| {c.name} | {c.ecosystem} | {'>= ' if c.floor else ''}{c.current} | {c.latest} | {c.bump} | {'yes — task' if c.risky else 'no'} | "
             f"{', '.join(c.required_by) or '—'} | " + (c.notes[0] if c.notes else "—") + " |"
         )
     tail = f"\n{len(result.candidates)} can move · {result.up_to_date} up to date"
