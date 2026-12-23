@@ -1,0 +1,99 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>#379 mockup: step panel numbering and pickers skip side steps</title>
+<style>
+/* Token values copied from plugins/factory/sfactory/ui/tokens.py (light, then dark) */
+:root{--bg:#ffffff;--card:#fbfbfa;--fg:#1e1d1b;--muted:#544e4c;--border:#1e1d1b1f;--track:#efeeec;--head:#f1f0ee;
+--ink:#3a5bc7;--done:#00705f;--warn:#8f5300;--danger:#c01048;--pill-neutral:#efeeec;
+--sans:system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;--mono:ui-monospace,SFMono-Regular,Menlo,monospace;
+--size-body:14px;--size-note:12px;--size-title:24px;--space-xs:4px;--space-s:8px;--space-m:14px;--space-l:22px;
+--space-xl:32px;--radius:4px;--panel-width:720px;color-scheme:light dark}
+@media (prefers-color-scheme:dark){:root{--bg:#111111;--card:#191919;--fg:#fbfbfa;--muted:#c3c2bb;--border:#fbfbfa24;
+--track:#2a2a28;--head:#222221;--ink:#9eb1ff;--done:#0bd8b6;--warn:#ffca16;--danger:#ff92ad;--pill-neutral:#2a2a28}}
+*{box-sizing:border-box}
+body{margin:0;font:var(--size-body)/1.45 var(--sans);background:var(--bg);color:var(--fg)}
+.banner{background:var(--warn);color:var(--bg);font-weight:600;text-align:center;padding:var(--space-s)}
+main{padding:var(--space-l);display:grid;gap:var(--space-xl)}
+h1{font-size:var(--size-title);margin:0}
+h2{font-size:16px;margin:0 0 var(--space-s)}
+.note{color:var(--muted);font-size:var(--size-note)}
+.frames{display:flex;gap:var(--space-l);flex-wrap:wrap;align-items:flex-start}
+.frame{border:1px solid var(--border);border-radius:var(--radius);background:var(--card);padding:var(--space-m)}
+.desk{width:var(--panel-width);max-width:100%}
+.phone{width:390px}
+.frame-label{font-size:var(--size-note);color:var(--muted);margin-bottom:var(--space-s)}
+details.sub{border-top:1px solid var(--border);padding:var(--space-s) 0}
+details.sub summary{display:flex;justify-content:space-between;gap:var(--space-m);cursor:pointer;list-style:none;flex-wrap:wrap}
+.sub-title{font-weight:600}
+.sub-fact{color:var(--muted)}
+.was{text-decoration:line-through;color:var(--muted);font-size:var(--size-note);margin-left:var(--space-s)}
+table{border-collapse:collapse;width:100%}
+.scroll{overflow-x:auto}
+th,td{text-align:left;padding:var(--space-xs) var(--space-s);border-bottom:1px solid var(--border);white-space:nowrap}
+th{background:var(--head);font-size:var(--size-note);color:var(--muted)}
+.mark{font-weight:600}
+.gone{color:var(--danger)} .kept{color:var(--done)}
+select{font:inherit;padding:var(--space-xs);max-width:100%}
+code{font-family:var(--mono);font-size:var(--size-note)}
+</style>
+</head>
+<body>
+<div class="banner">MOCKUP: not production code</div>
+<main>
+<div>
+<h1>Step panel: side steps are off the count, and off the pickers</h1>
+<p class="note">Shipped <code>feature-delivery</code>. Stage Design lists 7 steps (1 side: Revise the design); Land lists 15 (2 side: Sync, Revise before merge). Today's label is struck through beside the new one.</p>
+</div>
+
+<section>
+<h2>1. "Place in the flow": the line seen with the part closed</h2>
+<div class="frames">
+ <div class="frame desk"><div class="frame-label">Desk width</div>
+  <details class="sub"><summary><span class="sub-title">Place in the flow</span><span class="sub-fact">Design · 6 of 6<span class="was">6 of 7</span></span></summary></details>
+  <p class="note">Approve the design</p>
+  <details class="sub"><summary><span class="sub-title">Place in the flow</span><span class="sub-fact">Design · side step, runs only when another step sends work here<span class="was">7 of 7</span></span></summary></details>
+  <p class="note">Revise the design (side)</p>
+  <details class="sub"><summary><span class="sub-title">Place in the flow</span><span class="sub-fact">Land · 8 of 13<span class="was">8 of 15</span></span></summary></details>
+  <p class="note">Name in PR</p>
+  <details class="sub"><summary><span class="sub-title">Place in the flow</span><span class="sub-fact">Land · side step, runs only when another step sends work here<span class="was">9 of 15</span></span></summary></details>
+  <p class="note">Sync (side; entered from Landed)</p>
+  <details class="sub"><summary><span class="sub-title">Place in the flow</span><span class="sub-fact">Land · 13 of 13<span class="was">15 of 15</span></span></summary></details>
+  <p class="note">Landed</p>
+ </div>
+ <div class="frame phone"><div class="frame-label">390 px</div>
+  <details class="sub"><summary><span class="sub-title">Place in the flow</span><span class="sub-fact">Land · 8 of 13</span></summary></details>
+  <details class="sub"><summary><span class="sub-title">Place in the flow</span><span class="sub-fact">Land · side step, runs only when another step sends work here</span></summary></details>
+  <p class="note">The fact wraps under the title at this width; no layout change.</p>
+ </div>
+</div>
+</section>
+
+<section>
+<h2>2. Inputs picker: "A file an earlier step makes" for Build</h2>
+<p class="note">Illustrative: no shipped side step makes a file today. Here Revise the design is given <code>makes: notes.md</code> to show the rule.</p>
+<div class="frames">
+ <div class="frame desk"><div class="frame-label">Desk width</div>
+  <div class="scroll"><table>
+   <tr><th>Offered file</th><th>From</th><th>Today</th><th>After</th></tr>
+   <tr><td>📄 looks.md</td><td>Say what will be looked at</td><td>offered</td><td class="kept"><span class="mark">✓</span> offered</td></tr>
+   <tr><td>📄 notes.md</td><td>Revise the design (side)</td><td>offered</td><td class="gone"><span class="mark">✕</span> not offered: may not have run</td></tr>
+  </table></div>
+  <p class="note">Same rule in the human step's "Files in full" picker and its save (Approve the merge would not offer a file Sync or Revise before merge made).</p>
+ </div>
+ <div class="frame phone"><div class="frame-label">390 px</div>
+  <label>Give it<br><select><optgroup label="A file an earlier step makes"><option>📄 looks.md from Say what will be looked at</option></optgroup><optgroup label="A template"><option>design (factory)</option></optgroup><optgroup label="Other"><option>A file in the repo (give its path)</option><option>Text (give it)</option></optgroup></select></label>
+ </div>
+</div>
+</section>
+
+<section>
+<h2>3. <code>factory sdlc check</code>, a normal step taking a side step's file</h2>
+<div class="frame desk"><code>step `build`: inputs.notes: `revise-design` is a side step off this step's path: it may not have run</code>
+<p class="note">No shipped or project flow does this today; the line is new, the check already runs.</p></div>
+</section>
+</main>
+</body>
+</html>

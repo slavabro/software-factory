@@ -4,30 +4,42 @@
 
 ## What This Does
 
-The Desk will read a flow the way the flow picture and the runner already do: side steps are off the normal pass.
+Everything that asks "which steps came before this one" will treat side steps (steps entered only by a route, such as
+Revise the design or Sync) as off the normal pass, the way the flow picture and the runner already do.
 
-- A step's "n of N" in its panel counts only normal-pass steps of its stage, so it matches the picture.
-- A side step (for example `sync`, `revise-design`, `revise-merge` in feature-delivery) shows "on a side path, no number".
-- The earlier-steps picker for a step's inputs no longer offers files from side steps to steps of the normal pass; a side step is offered only to a later step on its own side path.
-
-The issue was checked against today's code: `recheck` is gone, the side steps are now the three above, and the faults are still there, slightly larger than described.
-
-## Promises that change
-
-None: no capability specs in this repo.
+- A step's "n of N" in its panel leaves out side steps, as the picture does. It still counts within the stage (the
+  picture counts the whole flow). In the shipped feature-delivery, Approve the design goes from "6 of 7" to "6 of 6"
+  and Landed from "15 of 15" to "13 of 13".
+- A side step's panel says "side step, runs only when another step sends work here" in place of a number.
+- The inputs picker, the human step's "Files in full" picker and its save no longer offer a side step's file to a step
+  of the normal pass: the side step may never have run. A later side step on the same side path still gets it.
+- `factory sdlc check` refuses a flow whose normal-pass step takes a file from a side step. No shipped or project flow
+  does this today, and no shipped side step makes a file yet, so the picker fault is latent; nothing that passes now
+  is refused.
 
 ## Modified Files
 
-- `plugins/factory/sfactory/sdlc.py`: new `preceding`, the counterpart of `following` (one owner of pass order).
-- `engine/engine/ops.py`: the input picker asks `preceding`.
-- `engine/engine/desk/pages.py`: the place indicator counts the normal pass and labels side steps.
-- `tests/test_sdlc.py`, `engine/tests/test_flow_desk.py`, `engine/tests/test_flows_desk.py`: tests, including one on the shipped `feature-delivery`.
+- `plugins/factory/sfactory/sdlc.py`
+  New `preceding`, the counterpart of `following`: the one rule for which earlier steps' files a step may take. The
+  `check` of inputs and review files uses it.
+- `engine/engine/ops.py`
+  New `earlier_steps`, the Desk's one reader of that rule; the inputs picker and the review-files save use it.
+- `engine/engine/desk/pages.py`
+  The place indicator counts the normal pass and labels side steps; the review-files picker uses `earlier_steps`.
+- `tests/test_sdlc.py`, `engine/tests/test_flow_desk.py`, `engine/tests/test_flows_desk.py`
+  Tests written first and seen to fail on today's code, including one over the shipped feature-delivery.
 
-## Risks
+Totals: 0 new, 6 modified
 
-- Display only; the flow runner (`flow.py`) is untouched, as the issue requires.
-- The numbering stays per stage, as today; the picture numbers the whole flow. Making them identical would be a bigger change not asked for.
+## Key Decisions
 
-## Open Questions
+- Why make `check` stricter too, not only the Desk? Otherwise the Desk would refuse what `check` and the run's start
+  check accept: two rules for one fact. Nothing existing is refused.
+- Why leave the Revise pickers and the "Go back to" picker alone? They already skip side steps or pick a route target
+  (which may be a side step), not a file; and the runner file `flow.py` must not change.
+- Why keep numbering per stage? The panel numbers within its stage today; the ask is only to stop counting side steps.
 
-- Should the "Go back to" picker of a failing script step also skip side steps? Recommended no: it names a route target, not a file source; file a task if it misleads.
+## Approval
+
+- [ ] Approved: proceed to implementation
+- [ ] Changes requested
