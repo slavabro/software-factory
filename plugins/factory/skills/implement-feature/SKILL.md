@@ -49,7 +49,8 @@ will change.
 - Unresolved open questions in a design still `drafting`: list them and ask, or see below.
 
 Leave the task's status alone: a flow moves it, and the flow closes it once its change lands and its rollout is healthy. Never edit the
-task's labels, milestone or state, and add no status line to the design.
+task's labels, milestone or state, and leave the design's status line as it is: in a flow the factory sets it to
+`**Design:** approved` before you start.
 
 ## 4. Build by the checklist
 

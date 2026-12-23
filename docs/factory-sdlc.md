@@ -422,7 +422,9 @@ leaves its decision.
 - **Repo changes:** the factory snapshots the working tree when the step starts and when it ends. It records each
   changed path with its kind (code, tests, docs, config or stored data: `.factory.toml` `[files]` globs first, then
   the factory's defaults) and its added and removed lines. It then commits what the step left uncommitted as one
-  commit named after the step. Only the paths the step touched go in, so a developer's own edits stay out.
+  commit. Its subject names the run's subject and the step (`#12 Build: Export to CSV`), its body the files it
+  changed and the subject's reference as the PR gives it (`Part of #12`): the lane fast-forwards main, so this is
+  what main keeps. Only the paths the step touched go in, so a developer's own edits stay out.
 - **Kept files:** whatever the step saved in its output folder, `$FACTORY_OUT`
   (`<state>/outputs/<run>/<step>-<attempt>/`, beside the run log, never in the repo). An agent is told the folder
   in its prompt; `begin` prints it as `context`. A step's `makes` names files it must keep, and ending ok without

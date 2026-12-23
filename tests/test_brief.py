@@ -162,6 +162,18 @@ class Brief(unittest.TestCase):
                 self.assertIsNone(brief.changed_file(run, "../../etc/passwd"))  # only what the record lists
                 self.assertIsNone(brief.changed_file(run, "src/export.py"))
 
+    def test_a_check_that_failed_then_passed_in_one_attempt_shows_only_its_last_state(self):
+        run = runlog.Run("r", "p", "/r", "f", "task", "7", "cli", "", "session", "plan", "now")
+        run.steps = [runlog.StepRow(seq=1, step="design", attempt=1, model="", begun="now", result="ok"),
+                     runlog.StepRow(seq=2, step="design", attempt=2, model="", begun="now", result="ok")]
+        hooks = [{"seq": 1, "phase": "after", "name": "the design is there", "code": 1},
+                 {"seq": 1, "phase": "after", "name": "the design is there", "code": 0},  # the agent fixed it
+                 {"seq": 2, "phase": "after", "name": "the design is there", "code": 2}]  # another attempt: its own
+        with mock.patch.object(runlog, "hooks", return_value=hooks):
+            text = brief._tests_ci({"files": []}, run, [{"id": "design", "kind": "agent", "name": "Design"}])["text"]
+        self.assertEqual(text.splitlines(), ["- the design is there (after design): passed",
+                                             "- the design is there (after design, attempt 2): failed (exit 2)"])
+
     def test_the_written_pass_reads_the_clients_reply_not_its_envelope(self):
         run = self.waiting_run()
         with flow.at_ref(self.repo, "origin/main") as p:

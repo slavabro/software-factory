@@ -142,6 +142,38 @@ class StepsLeave(unittest.TestCase):
         self.assertIn("changed 1 code · 1 doc", text)
         self.assertIn("PR #3: https://example.com/pr/3", text)
 
+    def test_a_step_commit_on_a_task_names_the_task_and_what_it_changed(self):
+        from sfactory.tasks import settings as task_settings
+        from sfactory.tasks.model import Draft
+        from sfactory.tasks.port import open_tracker
+        from sfactory.tasks.providers import memory
+        from sfactory.tasks.store import TaskStore
+
+        memory.BOARDS.clear()
+        toml = '[tracker]\nkind = "memory"\nboard = "shop"\n'
+        (self.repo / ".factory/tasks.toml").write_text(toml)
+        git("add", "-A", cwd=self.repo)
+        git("commit", "-qm", "tasks", cwd=self.repo)
+        git("push", "-q", "origin", "main", cwd=self.repo)
+        project = config.load(self.repo).project
+        with mock.patch.dict(os.environ, {"FACTORY_TASKS_DB": str(self.base / "tasks.db")}):
+            tracker = open_tracker(task_settings.parse(toml, "tasks.toml"), self.repo)
+            task = tracker.create(Draft(title="Export to CSV"))
+            TaskStore().apply(project, tracker.where(), [task])
+            run = runlog.start(project, str(self.repo), "notes", target="task", subject=task.key)
+            with self.merged() as p:
+                began = flow.begin(p, run.id, "write")
+                (self.repo / "src").mkdir()
+                (self.repo / "src/export.py").write_text("print('csv')\n")
+                (self.repo / "README.md").write_text("# Shop\n")
+                (Path(began["out"]) / "notes.md").write_text("# Notes\n")
+                commit = flow.end(p, run.id, "write", "ok")["outputs"]["commit"]
+        subject, body = git("log", "-1", "--format=%s%n%b", commit, cwd=self.repo).split("\n", 1)
+        self.assertEqual(subject, f"#{task.key} Design: Export to CSV")
+        self.assertIn("Changed 1 code · 1 doc: src/export.py, README.md", body)
+        self.assertIn(f"Part of {task.key}", body)  # the tracker's own reference, as the PR names the task
+        self.assertIn(f"notes run {run.id}, step 1: ok.", body)
+
     def test_a_step_that_doesnt_make_its_file_fails_and_says_which(self):
         run = runlog.start("shop", str(self.repo), "notes")
         with self.merged() as p:

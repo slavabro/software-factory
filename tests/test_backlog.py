@@ -453,6 +453,27 @@ class Steps(unittest.TestCase):
                         + '\n## Looks\n\n```toml\n[[look]]\nid = "home"\npage = "/"\n```\n')
         self.assertEqual(steps.scope(self.env(run), self.repo), "1 files declared")
 
+    def test_approved_puts_the_persons_answer_on_the_designs_status_line(self):
+        key = self.tracker.create(Draft(title="Seven")).key
+        run = runlog.start(self.project, str(self.repo), "feature-delivery", target="task", subject=key)
+        with self.assertRaisesRegex(steps.StepError, "has no design file"):
+            steps.approved({**self.env(run), "FACTORY_IN_DESIGN_DECISION": "approved"}, self.repo)
+        self.design(key, 'files = ["app.py"]')
+        path = next((self.repo / "docs/designs").glob(f"{key}-*/design.md"))
+        path.write_text(path.read_text().replace("\n\n## Scope", "\n\n**Design:** awaiting review\n\n## Scope", 1))
+        with self.assertRaisesRegex(steps.StepError, "not approved"):  # the build's input is the person's answer
+            steps.approved(self.env(run), self.repo)
+        env = {**self.env(run), "FACTORY_IN_DESIGN_DECISION": "approved"}
+        self.assertIn("approved", steps.approved(env, self.repo))
+        text = path.read_text()
+        self.assertTrue(text.startswith(f"# #{key}: x\n\n**Design:** approved\n\n## Scope"), text)
+        self.assertNotIn("awaiting review", text)
+        steps.approved(env, self.repo)
+        self.assertEqual(path.read_text(), text)  # a rerun changes nothing
+        path.write_text(text.replace("**Design:** approved\n\n", "", 1))  # no status line: one is added under the title
+        steps.approved(env, self.repo)
+        self.assertTrue(path.read_text().startswith(f"# #{key}: x\n\n**Design:** approved\n\n## Scope"))
+
     def test_a_project_with_nothing_to_look_at_is_not_asked_for_looks(self):
         key = self.tracker.create(Draft(title="Six")).key
         run = runlog.start(self.project, str(self.repo), "feature-delivery", target="task", subject=key)

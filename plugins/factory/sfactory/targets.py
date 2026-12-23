@@ -73,6 +73,8 @@ class Target:
     values: Callable[[Config], list[str] | None] = lambda cfg: []  # what its filter may name; None: can't be read
     show: Callable[[str], str] = lambda subject: subject  # a subject as a page names it
     refuses: Callable[[Config, str, Subject], str] | None = None  # why an action can't act on the subject as it is
+    mention: Callable[[Config, str], str] | None = None  # how a commit or a PR names a subject without closing it
+    # (the tracker's "Part of #12"); TargetError when it cannot be told
 
     def display(self, subject: str) -> str:
         """A subject as a page names it: "#12" for a numbered task, an environment by its name."""
@@ -175,6 +177,19 @@ def _task_refuses(cfg: Config, action: str, found: Subject) -> str:
     return ""
 
 
+def _task_mention(cfg: Config, key: str) -> str:
+    """The tracker's reference to a task that a change only takes part in: merging it never closes the task."""
+    from .tasks import port, settings
+
+    try:
+        found = settings.load(cfg)
+        if found is None:
+            raise TargetError(f"{cfg.project} keeps no tasks in a tracker ({cfg.sdlc.dir}/{settings.FILE})")
+        return port.open_tracker(found, cfg.root, cfg.project).reference(key, closing=False)
+    except (settings.SettingsError, port.TrackerError) as e:
+        raise TargetError(str(e)) from None
+
+
 def _env_subject(cfg: Config, name: str) -> Subject:
     env = _environment(cfg, name)
     return Subject(id=env.name, title=env.name, value=env.name)
@@ -202,7 +217,7 @@ PROJECT = Target("project", "the project", "", "", "", False, exclusive=False, p
                  page_url="/projects", port=None)
 TASK = Target("task", "a task", "a task id", "task", "kinds", False, exclusive=True, page="/backlog",
               page_url="/backlog?project={project}", port=TRACKER, find=_task, values=_kinds, show=_task_key,
-              refuses=_task_refuses)
+              refuses=_task_refuses, mention=_task_mention)
 ENVIRONMENT = Target("environment", "an environment", "an environment name", "environment", "environments", True,
                      exclusive=False, page="/production", page_url="/production/project?project={project}",
                      port=RECORD, find=_env_subject, values=_environments)

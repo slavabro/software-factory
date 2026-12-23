@@ -7,6 +7,8 @@ FACTORY_TARGET and FACTORY_SUBJECT (the run's task), and what the action was giv
     start        the run's task in progress; refused while a task it is blocked by is not done
     scope        the design step's last check: the run's task's design declares its scope (designscope.py), and the
                  tasks it names in `blocked_by` are added to the task's own; it leaves the step's result alone
+    approved     the build's first action: the design's status line says it was approved (FACTORY_IN_DESIGN_DECISION,
+                 the person's answer at the design gate), so the design lands saying so
     name-in-pr   the tracker's reference to the task added to the run's open PR (never a closing one: merging
                  does not close the task); with the input `left` (the review gate's kept left.md), what the
                  gate left below its bar filed as one task, once, and named there too
@@ -25,6 +27,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 from collections.abc import Mapping
 from pathlib import Path
 
@@ -229,6 +232,37 @@ def file_left(run: runlog.Run, tracker: Tracker, key: str, path: str, env: Mappi
     return task
 
 
+STATUS_LINE = re.compile(r"(?m)^\*\*Design:\*\*.*$")  # a design's status line (design-task writes it under the title)
+APPROVED = "**Design:** approved"
+
+
+def approved(env: Mapping[str, str], cwd: Path) -> str:
+    """The person's approval written on the design's status line, so the design lands saying it was approved: the
+    build's first action, its input `design_decision` (FACTORY_IN_DESIGN_DECISION) being the answer at the design gate,
+    from the run's record. The build's commit holds the change. A design with no status line gets one under its title."""
+    run, root, settings, tracker = context(env, cwd)
+    key = run.on("task")
+    if not key:
+        raise StepError("the run has no task")
+    decision = env.get("FACTORY_IN_DESIGN_DECISION", "")
+    if decision != "approved":
+        raise StepError(f"the design is not approved (its decision: {decision or 'none given'}): give the step the "
+                        "input `design_decision` from the design's approval")
+    path = board.find_design(cwd, settings.designs, tracker.get(key))
+    if not path:
+        raise StepError(f"task {key} has no design file ({settings.designs})")
+    file = cwd / path
+    text = file.read_text()
+    if STATUS_LINE.search(text):
+        made = STATUS_LINE.sub(APPROVED, text, count=1)
+    else:
+        title, _, rest = text.partition("\n")
+        made = f"{title}\n\n{APPROVED}\n\n{rest.lstrip(chr(10))}"
+    if made != text:
+        file.write_text(made)
+    return f"{path}: {APPROVED}"
+
+
 def name_in_pr(env: Mapping[str, str], cwd: Path, gh: str = "gh") -> str:
     """The run's task named in its PR, and the task filed from what its review gate left (`file_left`), when it left
     something, named there too."""
@@ -384,7 +418,7 @@ def intake_create(env: Mapping[str, str], cwd: Path) -> str:
 
 
 MOVE_PACE = 1.0  # seconds between writes: trackers rate-limit creation (GitHub's secondary limits)
-STEPS = {"apply": apply, "start": start, "scope": scope, "name-in-pr": name_in_pr, "close": close, "move-check": move_check,
+STEPS = {"apply": apply, "start": start, "scope": scope, "approved": approved, "name-in-pr": name_in_pr, "close": close, "move-check": move_check,
          "move": move, "intake-context": intake_context, "intake-check": intake_check,
          "intake-create": intake_create}
 

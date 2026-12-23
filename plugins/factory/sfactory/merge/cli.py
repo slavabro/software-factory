@@ -125,7 +125,7 @@ def main(argv: list[str], repo: Path | None = None) -> int:
     if args.action == "checks":
         out = Path(os.environ["FACTORY_OUT"]) if os.environ.get("FACTORY_OUT") else None
         return head_checks.await_checks(forge, args.number, pol, clock, args.wait_minutes * 60, print, ci_log(cfg), hold,
-                                        cfg.landing.reruns, lambda seen: head_checks.keep(out, seen))
+                                        cfg.landing.reruns, lambda seen: head_checks.keep(out, seen, args.number))
     if args.action == "gate":
         if args.wait_minutes:
             code, g = landing.await_merge(forge, args.number, pol, clock, args.wait_minutes * 60, print, args.fixes_base, hold)

@@ -26,7 +26,7 @@ RERUN_SHOWS = 300  # seconds a re-run of red checks may take to show as running;
 
 LOG_LINES = 200  # of each failed run's log: the end of a test run is where it says what broke
 
-KEPT = "checks.md"  # what a step that waited keeps: the commit the checks passed on
+KEPT = "checks.md"  # what a step that waited keeps: CI passed on the pull request, and the commit it passed on
 
 
 class State(StrEnum):
@@ -67,11 +67,12 @@ def judge(checks: tuple[Check, ...], policy: Policy, head: str = "") -> Reading:
     return Reading(State.PASSED, words, head)
 
 
-def keep(out: Path | None, seen: Reading) -> None:
-    """Keep the passed checks in a step's output folder, naming the whole commit they ran on."""
+def keep(out: Path | None, seen: Reading, number: int) -> None:
+    """Keep the passed checks in a step's output folder, saying what they are (CI on the pull request) and naming the
+    whole commit they ran on: whoever reads only this file (a report, the brief's written pass) knows CI passed."""
     if out is not None:
         out.mkdir(parents=True, exist_ok=True)
-        (out / KEPT).write_text(f"Checks passed on {seen.head}: {seen.words}.\n")
+        (out / KEPT).write_text(f"CI on pull request #{number} passed on commit {seen.head}: {seen.words}.\n")
 
 
 def await_checks(forge: Forge, number: int, policy: Policy, clock: Clock, wait_seconds: float, say: Say,
