@@ -1,0 +1,341 @@
+"""The lane (sfactory/merge/lane.py): changes land on the default branch one after another, each on a candidate built by
+plain git and tested on its own commit. Stand-in cases over a real git remote on disk and a stand-in forge."""
+
+import contextlib
+import io
+import json
+import subprocess
+import sys
+import tempfile
+import unittest
+from dataclasses import replace
+from pathlib import Path
+from unittest import mock
+
+import isolation  # noqa: F401,E402 — the user's state is never touched (tests/isolation.py)
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "plugins" / "factory"))
+
+from sfactory import config  # noqa: E402
+from sfactory.merge import cli as merge_cli  # noqa: E402
+from sfactory.merge import lane, queue  # noqa: E402
+from sfactory.merge.decide import Policy  # noqa: E402
+from sfactory.merge.gitrepo import PlainGit  # noqa: E402
+from sfactory.merge.land import Clock  # noqa: E402
+from sfactory.merge.model import TEMPFAIL, BaseCi, Check, PullRequest  # noqa: E402
+
+GREEN = (Check("Tests", True, "success"), Check("CI OK", True, "success"))
+RED = (Check("Tests", True, "failure"), Check("CI OK", True, "failure"))
+RUNNING = (Check("Tests", False), Check("CI OK", False))
+CANCELLED = (Check("Tests", True, "cancelled"), Check("CI OK", True, "failure"))
+POLICY = Policy(gate_check="CI OK")
+
+
+def git(cwd, *args):
+    return subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@t", *args], cwd=cwd, check=True,
+                          capture_output=True, text=True).stdout.strip()
+
+
+class FakeClock(Clock):
+    def __init__(self):
+        self.t = 1_000_000.0
+        super().__init__(now=lambda: self.t, sleep=self._sleep)
+
+    def _sleep(self, seconds):
+        self.t += seconds
+
+
+class Forge:
+    """A forge over the repo on disk: pull requests by number, and each one's checks as a script per candidate (the
+    next reading each time a commit is asked about, the last repeating); a commit no script names is green."""
+
+    def __init__(self, repo, lane_repo):
+        self.repo, self.lane_repo, self.prs, self.scripts, self.base_red = repo, lane_repo, {}, {}, False
+        self.calls, self.comments, self.labels = [], {}, {}
+
+    def add(self, number, branch, **over):
+        head = git(self.repo, "rev-parse", f"origin/{branch}")
+        over.setdefault("title", f"change {number}")
+        self.prs[number] = PullRequest(number=number, head=head, base="main", branch=branch, checks=GREEN, **over)
+        self.labels[number] = set(over.get("labels", ()))
+
+    def owner(self, sha):
+        """The pull request a commit is the candidate of: its head, or the head it merged in."""
+        parents = git(self.lane_repo, "log", "-1", "--format=%P", sha).split()
+        return next((n for n, p in self.prs.items() if p.head in (sha, *parents[1:])), None)
+
+    def pull_request(self, number):
+        p = self.prs[number]
+        return replace(p, labels=tuple(sorted(self.labels[number])))
+
+    def files(self, number):
+        return ("src/x.py",)
+
+    def base_ci(self, base):
+        return BaseCi(self.base_red, "https://ci/main")
+
+    def commit_checks(self, sha):
+        script = self.scripts.get(self.owner(sha))
+        if not script:
+            return GREEN
+        return script.pop(0) if len(script) > 1 else script[0]
+
+    def rerun_failed(self, head):
+        self.calls.append(("rerun", self.owner(head)))
+        return True
+
+    def rerun_world_failures(self, head):
+        self.calls.append(("rerun-world", self.owner(head)))
+        return True
+
+    def labelled(self, label):
+        return tuple(n for n, ls in sorted(self.labels.items()) if label in ls and self.prs[n].state == "OPEN")
+
+    def set_label(self, number, label, on):
+        (self.labels[number].add if on else self.labels[number].discard)(label)
+
+    def comment(self, number, body):
+        self.comments.setdefault(number, []).append(body)
+
+    def delete_branch(self, branch):
+        self.calls.append(("delete", branch))
+        return "branch deleted"
+
+
+class LaneTests(unittest.TestCase):
+    def setUp(self):
+        tmp = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.origin, self.work, self.here = tmp / "origin.git", tmp / "work", tmp / "lane"
+        git(tmp, "init", "-q", "--bare", "-b", "main", str(self.origin))
+        git(tmp, "clone", "-q", str(self.origin), str(self.work))
+        (self.work / "a.txt").write_text("one\ntwo\nthree\n")
+        git(self.work, "add", "-A")
+        git(self.work, "commit", "-qm", "start")
+        git(self.work, "push", "-q", "origin", "HEAD:main")
+        git(tmp, "clone", "-q", str(self.origin), str(self.here))
+        git(self.here, "config", "user.name", "lane")
+        git(self.here, "config", "user.email", "lane@t")
+        self.forge = Forge(self.work, self.here)
+        self.clock, self.said = FakeClock(), []
+        self.project = f"p{id(self)}"
+
+    def branch(self, name, path, text, base="origin/main"):
+        git(self.work, "fetch", "-q")
+        git(self.work, "checkout", "-q", "-B", name, base)
+        (self.work / path).write_text(text)
+        git(self.work, "add", "-A")
+        git(self.work, "commit", "-qm", name)
+        git(self.work, "push", "-q", "-f", "origin", f"{name}:{name}")
+        git(self.work, "fetch", "-q")
+
+    def main(self):
+        return git(self.here, "ls-remote", "origin", "refs/heads/main").split()[0]
+
+    def lane(self, here=None, **landing):
+        return lane.Lane(self.project, "main", self.forge, PlainGit(here or self.here), POLICY, config.Landing(**landing),
+                         lambda sha: "FAILED tests/test_x.py::test_y", self.clock, self.said.append)
+
+    def queued(self, number, branch, path, text, **over):
+        self.branch(branch, path, text)
+        self.forge.add(number, branch, **over)
+        self.assertEqual(self.lane().enter(number, "test"), 0)
+
+    def entry(self, number):
+        return queue.get(self.project, number)
+
+    def landed_files(self):
+        git(self.here, "fetch", "-q")
+        return set(git(self.here, "ls-tree", "--name-only", "origin/main").split())
+
+    def test_two_ready_at_once_land_one_after_the_other(self):
+        self.queued(1, "one", "b.txt", "b\n")
+        self.queued(2, "two", "c.txt", "c\n")
+        self.assertEqual(self.lane().run(3600), 0)
+        self.assertEqual([self.entry(n).state for n in (1, 2)], [queue.LANDED, queue.LANDED])
+        self.assertEqual(self.landed_files(), {"a.txt", "b.txt", "c.txt"})
+        self.assertEqual(self.main(), self.entry(2).landed)  # what was tested is what landed
+        self.assertTrue(git(self.here, "merge-base", "--is-ancestor", self.entry(1).landed, self.entry(2).landed) == "")
+        self.assertNotIn(lane.LABEL, self.forge.labels[1])
+
+    def test_a_change_already_current_and_green_lands_on_its_own_head_without_a_second_run(self):
+        self.queued(1, "one", "b.txt", "b\n")
+        self.assertEqual(self.lane().run(3600), 0)
+        self.assertEqual(self.main(), self.forge.prs[1].head)
+        self.assertEqual(git(self.here, "ls-remote", "origin", "refs/heads/lane/*"), "")  # no candidate branch was made
+
+    def test_a_conflict_is_put_out_and_the_lane_goes_on(self):
+        self.queued(1, "one", "a.txt", "one\nTWO\nthree\n")
+        self.queued(2, "two", "a.txt", "one\nZWEI\nthree\n")
+        self.queued(3, "three", "c.txt", "c\n")
+        self.assertEqual(self.lane().run(3600), 0)
+        self.assertEqual([self.entry(n).state for n in (1, 2, 3)], [queue.LANDED, queue.OUT, queue.LANDED])
+        out = self.entry(2)
+        self.assertEqual(out.outcome, "conflict")
+        self.assertIn("a.txt", out.reason)
+        self.assertIn("Put out of the lane", self.forge.comments[2][0])
+        self.assertNotIn(lane.LABEL, self.forge.labels[2])
+
+    def test_red_checks_are_put_out_with_the_log_after_one_re_run_and_the_lane_goes_on(self):
+        self.queued(1, "one", "b.txt", "b\n")
+        self.queued(2, "two", "c.txt", "c\n")
+        self.forge.scripts[1] = [RED]
+        self.assertEqual(self.lane().run(3600), 0)
+        self.assertEqual((self.entry(1).state, self.entry(1).outcome, self.entry(2).state),
+                         (queue.OUT, "checks", queue.LANDED))
+        self.assertEqual(self.forge.calls.count(("rerun", 1)), 1)
+        self.assertIn("FAILED tests/test_x.py::test_y", self.entry(1).log)
+        self.assertIn("FAILED tests/test_x.py::test_y", self.forge.comments[1][0])
+        self.assertEqual(self.landed_files(), {"a.txt", "c.txt"})
+
+    def test_a_flaky_check_passes_on_its_re_run_and_lands(self):
+        self.queued(1, "one", "b.txt", "b\n")
+        self.forge.scripts[1] = [RED, RUNNING, GREEN]
+        self.assertEqual(self.lane().run(3600), 0)
+        self.assertEqual(self.entry(1).state, queue.LANDED)
+        self.assertEqual(self.forge.calls.count(("rerun", 1)), 1)
+
+    def test_the_worlds_failure_is_run_again_without_using_the_changes_re_run(self):
+        self.queued(1, "one", "b.txt", "b\n")
+        self.forge.scripts[1] = [CANCELLED, RUNNING, RED, GREEN]
+        self.assertEqual(self.lane().run(3600), 0)
+        self.assertEqual(self.entry(1).state, queue.LANDED)
+        self.assertEqual((self.forge.calls.count(("rerun-world", 1)), self.forge.calls.count(("rerun", 1))), (1, 1))
+
+    def moved(self):
+        """Main moves on by another change, so a change queued before it is behind, not in conflict."""
+        self.branch("other", "c.txt", "c\n")
+        git(self.work, "push", "-q", "origin", "other:main")
+
+    def test_the_forge_says_conflicting_and_git_merges_clean_so_it_lands(self):
+        self.queued(1, "one", "b.txt", "b\n", mergeable="CONFLICTING")
+        self.moved()
+        self.assertEqual(self.lane().run(3600), 0)
+        self.assertEqual(self.entry(1).state, queue.LANDED)
+        self.assertEqual(self.landed_files(), {"a.txt", "b.txt", "c.txt"})
+        self.assertNotEqual(self.entry(1).landed, self.forge.prs[1].head)  # a candidate of its own: main plus the change
+
+    def test_a_branch_the_forge_cannot_update_is_a_conflict_because_git_says_so(self):
+        """22 Dec: the forge's stored flag said mergeable while the branch could not be brought current. The lane asks
+        git, so it is a conflict and goes back to its resolve step."""
+        self.queued(1, "one", "a.txt", "one\nTWO\nthree\n", mergeable="MERGEABLE")
+        self.branch("other", "a.txt", "one\nDOS\nthree\n")
+        git(self.work, "push", "-q", "origin", "other:main")
+        self.assertEqual(self.lane().run(3600), 0)
+        self.assertEqual((self.entry(1).state, self.entry(1).outcome), (queue.OUT, "conflict"))
+
+    def test_main_red_holds_the_lane_and_only_a_change_marked_first_passes(self):
+        self.forge.base_red = True
+        self.queued(1, "one", "b.txt", "b\n")
+        self.assertEqual(self.lane().run(3600), 0)
+        self.assertEqual(self.entry(1).state, queue.QUEUED)
+        self.assertIn("main's checks are red", queue.held(self.project)[0])
+        self.branch("fix", "c.txt", "c\n")
+        self.forge.add(2, "fix")
+        self.assertEqual(self.lane().enter(2, "test", first=True), 0)
+        self.assertEqual(self.lane().run(3600), 0)
+        self.assertEqual((self.entry(1).state, self.entry(2).state), (queue.QUEUED, queue.LANDED))
+        self.forge.base_red = False
+        self.assertEqual(self.lane().run(3600), 0)
+        self.assertEqual((self.entry(1).state, queue.held(self.project)[0]), (queue.LANDED, ""))
+
+    def test_main_moved_outside_the_lane_rebuilds_the_candidate(self):
+        self.queued(1, "one", "b.txt", "b\n")
+        self.branch("outside", "c.txt", "c\n")
+        moved = []
+
+        def checks(sha):  # main moves by someone else's hand while the candidate's checks run
+            if not moved:
+                moved.append(sha)
+                git(self.work, "push", "-q", "origin", "outside:main")
+                return RUNNING
+            return GREEN
+
+        self.forge.commit_checks = checks
+        self.assertEqual(self.lane().run(3600), 0)
+        self.assertEqual(self.entry(1).state, queue.LANDED)
+        self.assertNotEqual(self.entry(1).landed, moved[0])  # built again on the moved main
+        self.assertEqual(self.landed_files(), {"a.txt", "b.txt", "c.txt"})
+
+    def test_a_restart_in_the_middle_of_a_landing_goes_on_with_the_same_candidate(self):
+        self.queued(1, "one", "b.txt", "b\n")
+        self.moved()
+        self.forge.scripts[1] = [RUNNING]
+        self.assertEqual(self.lane().run(60), TEMPFAIL)  # the step ran out of time while the checks ran
+        testing = self.entry(1)
+        self.assertEqual(testing.state, queue.TESTING)
+        self.forge.scripts[1] = [GREEN]
+        elsewhere = self.here.parent / "elsewhere"  # a new run of the step: a new checkout, the same record
+        git(self.here.parent, "clone", "-q", str(self.origin), str(elsewhere))
+        self.forge.lane_repo = elsewhere
+        self.assertEqual(self.lane(elsewhere).run(3600), 0)
+        self.assertEqual(self.entry(1).landed, testing.candidate)  # the candidate it had, not one built again
+
+    def test_a_landing_made_just_before_the_lane_stopped_is_recorded_when_it_goes_on(self):
+        self.queued(1, "one", "b.txt", "b\n")
+        self.moved()
+        self.forge.scripts[1] = [RUNNING]
+        self.lane().run(60)
+        git(self.here, "push", "-q", "origin", f"{self.entry(1).candidate}:refs/heads/main")  # it moved main, then stopped
+        self.assertEqual(self.lane().run(3600), 0)
+        self.assertEqual((self.entry(1).state, self.entry(1).landed), (queue.LANDED, self.main()))
+
+    def test_a_push_since_the_yes_is_put_out_and_a_pull_request_labelled_by_hand_enters(self):
+        self.queued(1, "one", "b.txt", "b\n")
+        self.forge.prs[1] = replace(self.forge.prs[1], head="f" * 40)
+        self.branch("hand", "c.txt", "c\n")
+        self.forge.add(2, "hand", labels=(lane.LABEL,))
+        self.assertEqual(self.lane().run(3600), 0)
+        self.assertEqual((self.entry(1).state, self.entry(1).outcome), (queue.OUT, "rules"))
+        self.assertEqual((self.entry(2).state, self.entry(2).by), (queue.LANDED, "label"))
+
+    def test_the_merge_gate_still_owns_may_this_land(self):
+        self.queued(1, "one", "b.txt", "b\n")
+        self.forge.labels[1].add("hold")  # a person held it again after the yes
+        self.assertEqual(self.lane().run(3600), 0)
+        self.assertEqual(self.entry(1).state, queue.OUT)
+        self.assertIn("ASK", self.entry(1).reason)
+
+    def test_a_change_marked_first_and_a_revert_jump_the_line_and_one_put_out_keeps_its_place(self):
+        for n, name in ((1, "one"), (2, "two")):
+            self.branch(name, f"{name}.txt", "x\n")
+            self.forge.add(n, name)
+            self.lane().enter(n, "test")
+        self.branch("rev", "r.txt", "x\n")
+        self.forge.add(3, "rev", title='Revert "change 1"', body="Reverts owner/repo#1\n\nWhy.")
+        self.lane().enter(3, "test")
+        self.assertEqual([e.pr for e in queue.waiting(self.project)], [3, 1, 2])
+        self.assertEqual(self.entry(3).revert_of, 1)
+        queue.put(self.entry(1), state=queue.OUT)
+        self.lane().enter(1, "test")
+        self.assertEqual([e.pr for e in queue.waiting(self.project)], [3, 1, 2])
+
+    def test_two_candidates_at_once_test_the_second_on_main_plus_the_first(self):
+        self.queued(1, "one", "b.txt", "b\n")
+        self.queued(2, "two", "d.txt", "d\n")
+        self.moved()
+        seen = []
+        real = self.forge.commit_checks
+        self.forge.commit_checks = lambda sha: seen.append(sha) or real(sha)
+        self.assertEqual(self.lane(candidates=2).run(3600), 0)
+        self.assertEqual([self.entry(n).state for n in (1, 2)], [queue.LANDED, queue.LANDED])
+        second = self.entry(2).landed
+        self.assertEqual(git(self.here, "log", "-1", "--format=%P", second).split()[0], self.entry(1).landed)
+
+
+class CliTests(unittest.TestCase):
+    def test_queued_says_the_lane_in_order_with_each_reason(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            (Path(tmp) / ".factory.toml").write_text("")
+            cfg = config.load(Path(tmp))
+            queue.queue(cfg.project, 4, "a" * 40, "four")
+            queue.hold(cfg.project, "main's checks are red")
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out), mock.patch.object(merge_cli, "GitHubForge", lambda *a, **k: None):
+                self.assertEqual(merge_cli.main(["queued", "--json", "--repo", tmp]), 0)
+            shown = json.loads(out.getvalue())
+            self.assertEqual((shown["held"], [e["pr"] for e in shown["entries"]]), ("main's checks are red", [4]))
+            self.assertEqual(shown["entries"][0]["reason"], "waiting its turn")
+
+
+if __name__ == "__main__":
+    unittest.main()

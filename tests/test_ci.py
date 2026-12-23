@@ -470,6 +470,24 @@ class RouterTest(unittest.TestCase):
         handed = self.files(**{".github/workflows/r.yml": "    runs-on: ${{ fromJSON(inputs.runs-on) }}\n"})
         self.assertEqual(github.router_problems(settings(), handed), [])
 
+    def test_ci_that_never_runs_on_the_lanes_branches_is_named(self):
+        on = lambda block: {".github/workflows/ci.yml": f"name: CI\non:\n{block}jobs: {{}}\n"}  # noqa: E731
+        runs = ("  push:\n    branches: [main, 'lane/**']  # the lane\n", "  push:\n    branches:\n      - main\n"
+                "      - \"lane/**\"\n", "  pull_request:\n  push:\n")
+        for block in runs:
+            with self.subTest(block=block):
+                self.assertEqual(github.branch_problems(on(block), "lane/7"), [])
+        self.assertEqual(github.branch_problems({"a.yml": "on: [push, pull_request]\n"}, "lane/7"), [])
+        for block in ("  push:\n    branches: [main]\n", "  pull_request:\n", "  push:\n    branches: ['lane/*/x']\n"):
+            with self.subTest(block=block):
+                self.assertIn("'lane/**'", github.branch_problems(on(block), "lane/7")[0])
+
+    def test_this_repos_ci_runs_on_the_lanes_branches(self):
+        root = Path(__file__).resolve().parents[1]
+        files = {p.name: p.read_text() for p in (root / ".github" / "workflows").glob("*.yml")}
+        from sfactory.merge import lane
+        self.assertEqual(github.branch_problems(files, f"{lane.BRANCH}12"), [])
+
     def test_a_pool_only_project_still_sends_forks_to_hosted_runners(self):
         s = parse({"order": ["pool"], "targets": {"pool": {"kind": "pool", "label": "p"}}}, "f", "x")
         text = github.render_router(s)

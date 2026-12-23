@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import Protocol
 
-from .model import BaseCi, Compare, PullRequest
+from .model import BaseCi, Check, Compare, PullRequest
 
 
 class ForgeError(Exception):
@@ -49,3 +49,12 @@ class Forge(Protocol):
 
     def rerun_world_failures(self, head: str) -> bool:
         """Re-run the runs of `head` the world ended (cancelled, timed out); True when the forge took one."""
+
+    def rerun_failed(self, head: str) -> bool:
+        """Re-run the failed jobs of every run of `head` that failed, whatever ended it; True when the forge took one."""
+
+    def commit_checks(self, sha: str) -> tuple[Check, ...]:
+        """The checks of one commit, whatever branch it is on (the lane's candidate has no pull request)."""
+
+    def labelled(self, label: str) -> tuple[int, ...]:
+        """The open pull requests that carry `label`, oldest first."""

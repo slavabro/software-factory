@@ -234,6 +234,14 @@ class Limits:
     rollout_failed_percent: int = 10  # of the landings, the share whose rollout failed
 
 
+@dataclass
+class Landing:
+    """`[landing]`: the lane that lands approved changes on the default branch, one after another (sfactory/merge/lane.py,
+    docs/factory-toml.md#landing)."""
+    candidates: int = 1  # changes tested at once: the second on the default branch plus the first, and so on
+    reruns: int = 1  # times failed checks are run again before a change is put out of the lane (one flaky test)
+
+
 # each limit's number, in words (sfactory/limits.py measures it; its unit is the key's last word: hours or percent)
 LIMIT_WORDS = {"lead_hours": "the median time per task", "open_hours": "the oldest open change",
                "failed_percent": "the runs that failed", "repeated_percent": "the machine time on repeated steps",
@@ -299,6 +307,7 @@ class Config:
     merge: Merge = field(default_factory=Merge)
     dispatch: Dispatch = field(default_factory=Dispatch)  # [dispatch]
     limits: Limits = field(default_factory=Limits)  # [limits]
+    landing: Landing = field(default_factory=Landing)  # [landing]
     specs: Specs = field(default_factory=Specs)
     sdlc: Sdlc = field(default_factory=Sdlc)
     files: Files = field(default_factory=Files)
@@ -333,6 +342,7 @@ SECTIONS = {
     "merge": {f.name for f in fields(Merge)},
     "dispatch": {f.name for f in fields(Dispatch)},
     "limits": {f.name for f in fields(Limits)},
+    "landing": {f.name for f in fields(Landing)},
     "specs": {f.name for f in fields(Specs)},
     "sdlc": {f.name for f in fields(Sdlc)},
     "files": {f.name for f in fields(Files)},
@@ -359,7 +369,7 @@ def _check(raw: dict, path: Path) -> None:
                 raise ConfigError(f"{path}: unknown key {section}.{key} (known: {', '.join(sorted(SECTIONS[section]))})")
     for section, defaults in (("upgrade", Upgrade()), ("merge", Merge()), ("specs", Specs()), ("sdlc", Sdlc()), ("files", Files()),
                               ("review", Review()), ("efficiency", Efficiency()), ("practices", Practices()),
-                              ("dispatch", Dispatch()), ("limits", Limits())):
+                              ("dispatch", Dispatch()), ("limits", Limits()), ("landing", Landing())):
         for key, value in raw.get(section, {}).items():
             want = type(getattr(defaults, key))
             if not isinstance(value, want) or (want is int and isinstance(value, bool)):
@@ -463,7 +473,11 @@ WRITABLE_FACTS = {"verify": WritableFact(("verify",), "commands", "Commands that
                   "ci.gate": WritableFact(("ci",), "gate", "The CI job a merge waits for", "ci"),
                   "limits.window": WritableFact(("limits",), "window", "Tasks the limits are measured over", "limits"),
                   **{f"limits.{key}": WritableFact(("limits",), key, f"Limit on {words} ({key.rpartition('_')[2]})",
-                                                   "limits") for key, words in LIMIT_WORDS.items()}}
+                                                   "limits") for key, words in LIMIT_WORDS.items()},
+                  "landing.candidates": WritableFact(("landing",), "candidates", "Changes the lane tests at once",
+                                                     "landing"),
+                  "landing.reruns": WritableFact(("landing",), "reruns", "Re-runs of failed checks before a change is "
+                                                 "put out of the lane", "landing")}
 
 
 def fact(cfg: "Config", name: str) -> tuple[Any, str] | None:
@@ -832,6 +846,10 @@ def parse(root: Path, text: str | None, path: Path, project: str | None = None) 
     if bad := [f.name for f in fields(Limits) if getattr(cfg.limits, f.name) < 1
                or f.name.endswith("_percent") and getattr(cfg.limits, f.name) > 100]:
         raise ConfigError(f"{path}: limits.{bad[0]} is a whole number of at least 1 (a share: at most 100)")
+    for key, value in raw.get("landing", {}).items():
+        setattr(cfg.landing, key, value)
+    if cfg.landing.candidates < 1 or cfg.landing.reruns < 0:
+        raise ConfigError(f"{path}: landing.candidates is at least 1 and landing.reruns at least 0")
     for key, value in raw.get("specs", {}).items():
         setattr(cfg.specs, key, value)
     for key, value in raw.get("sdlc", {}).items():
