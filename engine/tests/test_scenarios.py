@@ -1,0 +1,467 @@
+"""The week's scenarios, end to end: a task goes through the shipped quick change flow in the engine (a real local
+Temporal server, the real worker and activities) from its start to its landing on main, through the landing flow's
+lane, with a stand-in agent (a script that does what the step asks, as each scenario has it behave), a stand-in forge
+(tests/forge_standin.py: pull requests, labels and CI over the bare origin on disk) and a stand-in tracker. Nothing
+here is a new case of one item: each item's own cases are in test_flow_engine.py, tests/test_lane.py and
+tests/test_script_outcomes.py. What is proved here is the chain: each step hands the next what it needs, and every
+way back the week's failures took leads to a landing."""
+
+from __future__ import annotations
+
+import contextlib
+import json
+import os
+import signal
+import subprocess
+import sys
+import time
+from pathlib import Path
+from unittest import mock
+
+from factory_runtime import host
+
+from engine import ops
+from engine.activities import agent as agent_acts
+from engine.factory import outputs, runlog, tasks_model, tasks_store
+from engine.factory import lane_queue
+from tests.repo_fixture import git
+from tests.test_flow_engine import SESSION_ARGS, EngineCase
+
+ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / "tests"))
+from forge_standin import StandinForge  # noqa: E402
+from tracker_standins import COMMANDS_SCRIPT  # noqa: E402
+
+PROJECT = "local/demo"
+TRACKER_OPS = ("tasks", "get", "create", "update", "changes", "buckets", "setup")
+
+# The stand-in agent: what a step asks, done in the run's worktree, its result on its last line. How it behaves per task
+# is the scenario's ($STANDIN_SCENARIO: {"T-1": ["ask", "red", ...]}), each behaviour once:
+#   ask    the build stops to ask a question first; the answer goes on in the same session
+#   crash  the build's agent crashes once (an API error: the world's)
+#   slow   the build runs past its budget once
+#   red    the build leaves a failing test (`ci-red`); sent back with the log, it fixes it
+#   flaky  the build's change has a flaky test (`ci-flaky`): its first CI run fails, a re-run passes
+#   world  the build's change has a CI job the world ends once (a runner lost): a re-run passes (`ci-world`)
+#   shared the build adds its line to the end of shared.txt, where another change may add its own
+#   wait   the build waits for the file `go-<task>` beside the repo
+# Every build writes work/<task>.txt; the sync resolves a merge by keeping both sides.
+AGENT = r'''
+import json, os, re, sys, time
+from pathlib import Path
+prompt = " ".join(sys.argv[1:])
+base = Path(os.environ["REPO"]).parent
+with open(base / "agent-calls.log", "a") as f:
+    f.write(prompt + "\x1e")
+first = prompt.splitlines()[0].split()
+skill, task = first[0].lstrip("/").split(":")[-1], (first[1] if len(first) > 1 else "")
+does = json.loads(Path(os.environ["STANDIN_SCENARIO"]).read_text()).get(task, [])
+out = Path(re.search(r"for the person who decides\) in (.+?); repo", prompt).group(1))
+
+def once(what):
+    mark = base / f"did-{what}-{task}"
+    if mark.exists():
+        return False
+    mark.touch()
+    return True
+
+def done():
+    print('{"status": "done"}')
+    sys.exit(0)
+
+if skill == "review-code":
+    (out / "review-gate.md").write_text("## Review gate\n\nNothing at the bar: no blocking or major finding.\n")
+    done()
+if "resolve the open merge" in prompt:
+    for path in Path(".").rglob("*.txt"):
+        text = path.read_text()
+        if "<<<<<<<" in text:
+            path.write_text("".join(l for l in text.splitlines(True) if not l.startswith(("<<<<<<<", "=======", ">>>>>>>"))))
+    done()
+if "ask" in does and "The person answered" not in prompt and once("ask"):
+    print('{"status": "blocked", "question": "Which table is the source?"}')
+    sys.exit(0)
+if "crash" in does and once("crash"):
+    sys.exit(1)
+if "slow" in does and once("slow"):
+    time.sleep(10)
+if "wait" in does:
+    for _ in range(600):
+        if (base / f"go-{task}").exists():
+            break
+        time.sleep(0.1)
+Path("work").mkdir(exist_ok=True)
+Path("work", f"{task}.txt").write_text(f"the work of {task}\n")
+if "shared" in does:
+    with open("shared.txt", "a") as f:
+        f.write(f"{task} was here\n")
+if "red" in does and once("red"):
+    Path("ci-red").write_text("a failing test\n")
+elif Path("ci-red").exists():
+    os.remove("ci-red")
+if "flaky" in does:
+    Path("ci-flaky").write_text("a flaky test\n")
+if "world" in does:
+    Path("ci-world").write_text("a runner the world takes away once\n")
+(out / "build.md").write_text(f"Built {task}.\n")
+done()
+'''
+# Every python the scenario starts polls the stand-in world fast: CI's answers are known at once there, so the waits
+# for checks and for the landing need not take the half minute they take against a real forge.
+FAST_POLL = """import os
+if os.environ.get("STANDIN_POLL_SECONDS"):
+    try:
+        from sfactory.merge import land
+    except ImportError:
+        pass
+    else:
+        land.POLL_SECONDS = float(os.environ["STANDIN_POLL_SECONDS"])
+"""
+
+
+def make_scenario_repo(base: Path) -> Path:
+    origin, repo = base / "origin.git", base / "demo"
+    git("init", "-q", "--bare", "-b", "main", str(origin), cwd=base)
+    git("init", "-q", "-b", "main", str(repo), cwd=base)
+    for key, value in (("user.email", "t@example.com"), ("user.name", "t"), ("commit.gpgsign", "false")):
+        git("config", key, value, cwd=repo)
+    agent, tracker, db = base / "agent.py", base / "tracker.py", base / "tracker.json"
+    agent.write_text(AGENT)
+    tracker.write_text(COMMANDS_SCRIPT)
+    db.write_text(json.dumps({"n": 0, "log": [], "tasks": {
+        f"T-{n}": {"key": f"T-{n}", "title": f"Task {n}", "status": "open", "kind": "feature", "closed": "",
+                   "url": f"https://tracker.example/T-{n}", "updated": "2026-12-01T00:00:00Z"} for n in range(1, 5)}}))
+    commands = "\n".join(f'{op} = {json.dumps(f"{sys.executable} {tracker} {op} {db}")}' for op in TRACKER_OPS)
+    (repo / ".factory.toml").write_text(
+        '\n[verify]\ncommands = ["true"]\n\n[ci]\ngate = "CI OK"\n\n[agent]\n'
+        f'command = {json.dumps([sys.executable, str(agent), "{prompt}"])}\n' + SESSION_ARGS)
+    (repo / ".factory").mkdir()
+    (repo / ".factory/tasks.toml").write_text(
+        f'[tracker]\nkind = "commands"\nname = "Stand-in"\n\n[tracker.commands]\n{commands}\n\n'
+        '[[kinds]]\nid = "feature"\ndepartment = "engineering"\n')
+    (repo / "shared.txt").write_text("the shared file\n")
+    (repo / ".gitignore").write_text("")
+    git("add", "-A", cwd=repo)
+    git("commit", "-q", "-m", "init", cwd=repo)
+    git("remote", "add", "origin", str(origin), cwd=repo)
+    git("push", "-q", "origin", "main", cwd=repo)
+    return repo
+
+
+class Scenario(EngineCase):
+    """The shipped quick change flow on a task, the landing flow, and the stand-ins."""
+
+    def make_repo(self) -> Path:
+        return make_scenario_repo(self.base)
+
+    async def asyncSetUp(self):
+        await super().asyncSetUp()
+        self.forge = StandinForge(self.base, self.base / "origin.git")
+        self.scenario = self.base / "scenario.json"
+        self.scenario.write_text("{}")
+        bin_dir, py = self.base / "bin", self.base / "py"
+        bin_dir.mkdir()
+        py.mkdir()
+        (bin_dir / "factory").symlink_to(ROOT / "home" / "bin" / "factory")  # what the script steps run
+        (py / "sitecustomize.py").write_text(FAST_POLL)
+        forge = self.forge.env()
+        env = mock.patch.dict(os.environ, {
+            **forge, "PATH": f"{bin_dir}{os.pathsep}{forge['PATH']}", "STANDIN_SCENARIO": str(self.scenario),
+            "STANDIN_POLL_SECONDS": "0.2", "PYTHONPATH": os.pathsep.join(
+                p for p in (str(py), os.environ.get("PYTHONPATH", "")) if p),
+            "FACTORY_ENGINE_CONFIG": str(self.toml)})
+        env.start()
+        self.addCleanup(env.stop)
+        self.addCleanup(stop_leftovers)
+        tasks_store.TaskStore().apply(PROJECT, "Stand-in", [
+            tasks_model.Task(key=f"T-{n}", title=f"Task {n}", kind="feature", updated="2026-12-01T00:00:00Z")
+            for n in range(1, 5)])
+
+    def behave(self, **tasks: list[str]) -> None:
+        self.scenario.write_text(json.dumps({k.replace("_", "-"): v for k, v in tasks.items()}))
+
+    async def start(self, task: str) -> str:
+        """Start the quick change on a task; its run's id once the engine recorded it."""
+        await ops.run_flow(self.client, self.settings, str(self.repo), "quick-change", "task", task)
+        found: list[str] = []
+
+        def recorded() -> bool:
+            found[:] = [r.id for r in runlog.runs(PROJECT) if r.process == "quick-change" and r.subject == task]
+            return bool(found)
+        await self.until(recorded, f"a run on {task}")
+        return found[0]
+
+    def waits_at(self, run_id: str) -> str:
+        """The step a run waits at for a person, or ""."""
+        item = next((i for i in ops.inbox(self.settings) if i["run"] == run_id), None)
+        return item["step"] if item else ""
+
+    def story(self, run_id: str) -> str:
+        """What a run did, for a failure's message: each step's result and cause, the last steps' logs, the lane, the
+        pull requests and the agent's calls."""
+        run = runlog.get(run_id)
+        lines = [f"{run_id} ({run.result or 'open'}): {runlog.why(run)}",
+                 *(f"{s.step}: {s.result} {s.cause}".strip() for s in run.steps)]
+        for row in run.steps[-2:]:
+            log = outputs.folder(run_id, row.step, row.attempt) / "log.txt"
+            lines.append(f"  {row.step}'s log: {log.read_text()[-2500:] if log.exists() else '(none)'}")
+        lines += [f"the lane: {[(e.pr, e.state, e.reason) for e in lane_queue.entries(PROJECT)]}",
+                  f"pull requests: {[(n, p['branch'], p.get('labels')) for n, p in self.forge.read()['prs'].items()]}",
+                  f"unknown to the forge: {self.forge.unknown()}",
+                  "the agent was called as:", *(c.splitlines()[0][:200] for c in self.prompts())]
+        return "\n".join(lines)
+
+    async def watch(self, true, what: str, *run_ids: str) -> None:  # noqa: ANN001
+        """`until`, and when it never holds, what each run did."""
+        try:
+            await self.until(true, what)
+        except AssertionError:
+            self.fail(f"never: {what}\n" + "\n".join(self.story(r) for r in run_ids))
+
+    async def answer(self, run_id: str, step: str, outcome: str = "approved", note: str = "") -> None:
+        """Wait until the run asks a person at `step`, and answer it (an approval with every box ticked)."""
+        await self.watch(lambda: self.waits_at(run_id) == step or runlog.get(run_id).ended, f"it waits at {step}", run_id)
+        if self.waits_at(run_id) != step:
+            self.fail(self.story(run_id))
+        await ops.answer_flow(self.client, self.settings, run_id, step, outcome, ticked=True, note=note)
+
+    async def land(self, *run_ids: str) -> None:
+        """Once each run's change is in the lane, run the landing flow until none of them waits in it."""
+        await self.watch(lambda: all(self.lane_entry(r) or runlog.get(r).ended for r in run_ids),
+                         "each change is in the lane", *run_ids)
+        for _ in range(10):
+            entries = [self.lane_entry(r) for r in run_ids]
+            if not all(entries):
+                self.fail("\n".join(self.story(r) for r in run_ids))
+            if all(e.state not in lane_queue.WAITING for e in entries):
+                return
+            await self.result(await ops.run_flow(self.client, self.settings, str(self.repo), "landing"))
+        self.fail("the lane never finished:\n" + "\n".join(self.story(r) for r in run_ids))
+
+    def pr_of(self, run_id: str) -> int | None:
+        return next((int(n) for n, p in self.forge.read()["prs"].items() if p["branch"].endswith(f"/{run_id}")), None)
+
+    def lane_entry(self, run_id: str) -> lane_queue.Entry | None:
+        number = self.pr_of(run_id)
+        return lane_queue.get(PROJECT, number) if number else None
+
+    async def ended(self, run_id: str) -> runlog.Run:
+        await self.watch(lambda: runlog.get(run_id).ended, "the run ends", run_id)
+        return runlog.get(run_id)
+
+    def ran(self, run_id: str) -> list[str]:
+        return [s.step for s in runlog.get(run_id).steps]
+
+    def on_main(self) -> str:
+        """The default branch on the origin, as `path: text` lines of the files the scenarios write."""
+        git("fetch", "-q", "origin", cwd=self.repo)
+        names = git_out("ls-tree", "-r", "--name-only", "origin/main", cwd=self.repo).split()
+        return "".join(f"{n}: {git_out('show', f'origin/main:{n}', cwd=self.repo)}" for n in names
+                       if n.startswith(("work/", "shared", "ci-")))
+
+    def task_status(self, key: str) -> str:
+        return json.loads((self.base / "tracker.json").read_text())["tasks"][key]["status"]
+
+    def calls_of(self, task: str, skill: str = "quick-change") -> list[str]:
+        """The agent's calls for one task's build (or another skill), each its whole prompt."""
+        return [c for c in self.prompts() if c.startswith(f"/factory:{skill} {task}")]
+
+    def assert_landed(self, run_id: str, task: str, asked: int = 1) -> runlog.Run:
+        """The run ended ok after its change landed through the lane, its task is done, the person was asked `asked`
+        times, no step failed for a reason outside the change, and the forge was asked nothing it does not know."""
+        run = runlog.get(run_id)
+        self.assertEqual(run.result, "ok", self.story(run_id))
+        self.assertEqual(self.lane_entry(run_id).state, lane_queue.LANDED)
+        self.assertIn(f"work/{task}.txt: the work of {task}\n", self.on_main())
+        self.assertEqual(self.task_status(task), "done")
+        self.assertEqual(sum(s.step == "approve-merge" and not s.auto for s in run.steps), asked, self.ran(run_id))
+        self.assertEqual(self.forge.unknown(), [])
+        return run
+
+    # ---- the scenarios -----------------------------------------------------------------------------------------
+
+    async def test_a_clean_task_lands_through_the_lane(self):
+        async with self.worker:
+            await self.current()
+            run_id = await self.start("T-1")
+            await self.answer(run_id, "approve-merge")
+            await self.land(run_id)
+            await self.ended(run_id)
+        self.assert_landed(run_id, "T-1")
+        self.assertEqual(self.ran(run_id), ["start", "build", "open-pr", "checks", "gate", "push", "name-in-pr",
+                                            "unasked", "approve-merge", "queue", "landed"])  # each step once, in order
+        self.assertNotIn("hold", self.forge.pr(self.pr_of(run_id)).get("labels"))  # the yes released it
+
+    async def test_an_agent_that_is_blocked_is_answered_and_its_task_lands(self):
+        self.behave(T_1=["ask"])
+        async with self.worker:
+            await self.current()
+            run_id = await self.start("T-1")
+            await self.answer(run_id, "build", "answered", note="The orders table")
+            await self.answer(run_id, "approve-merge")
+            await self.land(run_id)
+            await self.ended(run_id)
+        run = self.assert_landed(run_id, "T-1")
+        asked, answered = self.calls_of("T-1")[0], next(c for c in self.prompts() if c.startswith("You stopped to ask"))
+        self.assertEqual(self.session(answered), ("resume", self.session(asked)[1]))  # the same session goes on
+        self.assertIn("The orders table", answered)
+        self.assertEqual(run.failures("build"), 0)  # a question is not a failure
+        self.assertEqual(self.ran(run_id).count("build"), 1)
+
+    async def test_the_worlds_failures_are_tried_again_without_using_a_try(self):
+        self.behave(T_1=["crash", "world"])  # the agent crashes once; a CI job is cancelled once
+        async with self.worker:
+            await self.current()
+            run_id = await self.start("T-1")
+            await self.answer(run_id, "approve-merge")
+            await self.land(run_id)
+            await self.ended(run_id)
+        run = self.assert_landed(run_id, "T-1")
+        crashed, again = self.calls_of("T-1")[:2]
+        self.assertEqual(self.session(again), ("resume", self.session(crashed)[1]))  # its own session, by its ID
+        self.assertGreaterEqual(self.forge.reruns(), 1)  # the job the world ended was run again
+        self.assertEqual([run.failures(s) for s in ("build", "checks")], [0, 0])
+        self.assertEqual(self.ran(run_id).count("build"), 1)  # no lap through the build
+
+    async def test_a_step_over_its_budget_is_parked_and_goes_on_when_continued(self):
+        self.behave(T_1=["slow"])
+        for patch in (mock.patch.object(agent_acts, "CLOCK", lambda: time.monotonic() * 1000),  # a fast agent clock
+                      mock.patch.object(agent_acts, "HEARTBEAT_EVERY", 0.2)):
+            patch.start()
+            self.addCleanup(patch.stop)
+        async with self.worker:
+            await self.current()
+            run_id = await self.start("T-1")
+            await self.watch(lambda: self.waits_at(run_id) == "build", "the build is parked", run_id)
+            [item] = [i for i in ops.inbox(self.settings) if i["run"] == run_id]
+            self.assertEqual(item["outcomes"], ["continue", "stop"])
+            await self.answer(run_id, "build", "continue")
+            await self.answer(run_id, "approve-merge")
+            await self.land(run_id)
+            await self.ended(run_id)
+        run = self.assert_landed(run_id, "T-1")
+        stopped, went_on = self.calls_of("T-1")[0], next(c for c in self.prompts() if c.startswith("You ran past"))
+        self.assertEqual(self.session(went_on), ("resume", self.session(stopped)[1]))
+        self.assertEqual((run.failures("build"), self.ran(run_id).count("build")), (0, 1))
+
+    async def test_red_checks_go_back_to_the_build_with_the_log_and_then_land(self):
+        self.behave(T_1=["red"])
+        async with self.worker:
+            await self.current()
+            run_id = await self.start("T-1")
+            await self.answer(run_id, "approve-merge")
+            await self.land(run_id)
+            await self.ended(run_id)
+        run = self.assert_landed(run_id, "T-1")
+        first, fixed = self.calls_of("T-1")
+        self.assertIn("FAILED tests/test_work.py::test_it - ci-red is in the tree", fixed)  # the failed jobs' log
+        self.assertEqual(self.ran(run_id)[:6], ["start", "build", "open-pr", "checks", "build", "open-pr"])
+        self.assertEqual((run.failures("checks"), self.forge.reruns()), (1, 1))  # re-run once before it counted
+        self.assertNotIn("ci-red", self.on_main())
+
+    async def test_a_flaky_check_passes_on_its_re_run_with_no_lap_through_the_build(self):
+        self.behave(T_1=["flaky"])
+        async with self.worker:
+            await self.current()
+            run_id = await self.start("T-1")
+            await self.answer(run_id, "approve-merge")
+            await self.land(run_id)
+            await self.ended(run_id)
+        run = self.assert_landed(run_id, "T-1")
+        self.assertEqual(self.ran(run_id).count("build"), 1)
+        self.assertEqual(run.failures("checks"), 0)
+        # once, on the pull request's head; the lane lands that head as it is (current with main, and green on its
+        # re-run), so it is not tested again
+        self.assertEqual(self.forge.reruns(), 1)
+
+    async def test_a_conflict_in_the_lane_goes_back_to_the_sync_and_lands(self):
+        self.behave(T_1=["shared"])
+        async with self.worker:
+            await self.current()
+            run_id = await self.start("T-1")
+            await self.answer(run_id, "approve-merge")
+            await self.watch(lambda: self.lane_entry(run_id), "it is in the lane", run_id)
+            self.main_moves("shared.txt", "the shared file\nmain was here\n")  # another change took the same line
+            await self.land(run_id)
+            self.assertEqual(self.lane_entry(run_id).outcome, "conflict")  # put out: git could not merge it
+            await self.watch(lambda: self.lane_entry(run_id).state in lane_queue.WAITING or runlog.get(run_id).ended,
+                             "it is in the lane again", run_id)
+            await self.land(run_id)
+            await self.ended(run_id)
+        run = self.assert_landed(run_id, "T-1")
+        ran = self.ran(run_id)
+        self.assertEqual(ran[ran.index("landed"):][:4], ["landed", "sync", "push", "name-in-pr"])
+        self.assertEqual(ran.count("build"), 1)  # the work before was not done again
+        self.assertEqual(self.on_main().count("was here"), 2)  # both sides kept
+        self.assertTrue([s for s in run.steps if s.step == "approve-merge"][-1].auto)  # the yes still stands
+
+    def main_moves(self, path: str, text: str) -> None:
+        other = self.base / "elsewhere"
+        if not other.exists():
+            git("clone", "-q", str(self.base / "origin.git"), str(other), cwd=self.base)
+        git("pull", "-q", "origin", "main", cwd=other)
+        (other / path).write_text(text)
+        git("-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qam", "main moves", cwd=other)
+        git("push", "-q", "origin", "HEAD:main", cwd=other)
+
+    async def test_two_tasks_ready_at_once_land_one_after_the_other(self):
+        async with self.worker:
+            await self.current()
+            one, two = await self.start("T-1"), await self.start("T-2")
+            await self.answer(one, "approve-merge")
+            await self.answer(two, "approve-merge")
+            await self.land(one, two)
+            await self.ended(one)
+            await self.ended(two)
+        for run_id, task in ((one, "T-1"), (two, "T-2")):
+            self.assert_landed(run_id, task)
+            self.assertEqual([len(self.calls_of(task, s)) for s in ("quick-change", "review-code")], [1, 1], task)
+        first, second = self.lane_entry(one), self.lane_entry(two)
+        git("fetch", "-q", "origin", cwd=self.repo)
+        self.assertEqual(git_out("rev-list", "--first-parent", "-n", "2", "origin/main", cwd=self.repo).split(),
+                         [second.landed, first.landed])  # one after the other, in the order of the yes, on main
+
+    async def test_the_run_limit_makes_a_third_start_wait_for_a_place(self):
+        self.behave(T_1=["wait"], T_2=["wait"], T_3=["wait"])
+        async with self.worker:
+            await self.current()
+            runs = [await self.start(t) for t in ("T-1", "T-2", "T-3")]
+            await self.watch(lambda: len(self.calls_of("T-1") + self.calls_of("T-2")) == 2, "two builds work", *runs)
+            await self.watch(lambda: runlog.get(runs[2]).held == runlog.PLACE, "the third waits for a place", *runs)
+            self.assertEqual(self.calls_of("T-3"), [])  # it has not begun
+            for task in ("T-1", "T-2", "T-3"):
+                (self.base / f"go-{task}").touch()
+            for run_id in runs[:2]:  # answered, each goes on before the third: a resume before a new start
+                await self.answer(run_id, "approve-merge")
+            await self.land(*runs[:2])
+            await self.answer(runs[2], "approve-merge")  # the third began once a place was free
+            await self.land(runs[2])
+            for run_id in runs:
+                await self.ended(run_id)
+        for run_id, task in zip(runs, ("T-1", "T-2", "T-3")):
+            self.assert_landed(run_id, task)
+            self.assertEqual([len(self.calls_of(task, s)) for s in ("quick-change", "review-code")], [1, 1], task)
+        third = runlog.get(runs[2])
+        began = min(runlog.parse_ts(s.begun) for s in third.steps)
+        landed_first = min(runlog.parse_ts(s.begun) for r in runs[:2] for s in runlog.get(r).steps
+                           if s.step == "approve-merge")
+        self.assertGreater(began, landed_first)  # it began once one of the first two waited for a person
+
+
+def stop_leftovers() -> None:
+    """Stop what a failed scenario left running under this test (a step still waiting for the lane or for CI, an agent
+    waiting for its go): it would keep the test process alive for its whole wait."""
+    table = host.process_table()
+    mine, grew = {os.getpid()}, True
+    while grew:
+        kids = {p for p, info in table.items() if info.ppid in mine and not info.zombie} - mine
+        grew = bool(kids)
+        mine |= kids
+    for pid in mine - {os.getpid()}:
+        if "python" in table[pid].name.lower():  # a step's command or the stand-in agent; never the server's watcher
+            with contextlib.suppress(ProcessLookupError, PermissionError):
+                os.kill(pid, signal.SIGTERM)
+
+
+def git_out(*args: str, cwd: Path) -> str:
+    return subprocess.run(["git", *args], cwd=cwd, check=True, capture_output=True, text=True).stdout

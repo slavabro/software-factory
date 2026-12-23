@@ -867,7 +867,12 @@ changed → an agent judges the top tasks and chooses each one's flow, `factory:
 approval, a task done and a run that ended or waits, with a check every 30 minutes behind them; settings:
 [`[dispatch]`](factory-toml.md#dispatch)).
 
-Each passes `factory sdlc check` in a fresh repo; a test runs each through every step with a stand-in agent.
+Each passes `factory sdlc check` in a fresh repo; a test runs each through every step with a stand-in agent. The
+week's scenarios run the quick change end to end in the engine, from its start to its landing through the `landing`
+flow, with a stand-in agent, forge and tracker (`engine/tests/test_scenarios.py`): a clean task; a blocked agent
+answered; the world's failures tried again without a try; a step over budget continued; red checks back to the build
+with the log; a flaky check passed on its re-run; a conflict in the lane resolved by the sync; two tasks landing one
+after the other; and the run limit holding a third start.
 
 ## Support
 
