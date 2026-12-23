@@ -59,7 +59,7 @@ class World:
             if self.agents:
                 return FlowNext(state="done", result="ok", paths=PATHS)
             return FlowNext(state="step", step="plan", kind="agent", how="subagent", prompt="/write-plan T-1",
-                            paths=PATHS)
+                            paths=PATHS, code=True)
 
         @activity.defn(name="flow_hold")
         async def hold(inp: FlowStepInput) -> FlowHold:
@@ -123,8 +123,17 @@ class World:
             self.calls.append("flow_close")
             return FlowStepResult(ok=True)
 
+        @activity.defn(name="flow_away")
+        async def away(inp: FlowStepInput) -> None:
+            self.calls.append(f"away before {inp.step}")
+
+        @activity.defn(name="flow_exec")
+        async def execute(inp: FlowStepInput) -> FlowStepResult:
+            self.calls.append(inp.step)
+            return FlowStepResult(ok=True)
+
         return [start, nxt, hold, place, agent, ok("flow_begin"), check, end, close, prepare, fail,
-                ok("flow_wait"), ok("flow_answer"), step_ok("deliver_report"), step_ok("remove_worktree")]
+                ok("flow_wait"), ok("flow_answer"), step_ok("deliver_report"), step_ok("remove_worktree"), away, execute]
 
 
 class FlowHoldTest(unittest.IsolatedAsyncioTestCase):
@@ -235,10 +244,19 @@ class FlowHoldTest(unittest.IsolatedAsyncioTestCase):
                                         answer="approved")).result()
         self.assertEqual((third.state, world.places), ("ok", ["plan", "build"]))  # the resume takes one again
 
+    async def test_a_step_that_needs_no_code_gives_the_place_back_and_the_next_with_code_takes_one(self):
+        world = World(on=True)
+        world.plan = [*self.steps(("build", "subagent", True))[:-1],
+                      FlowNext(state="step", step="landed", kind="script", how="exec", paths=PATHS),  # the lane's wait
+                      *self.steps(("sync", "subagent", False))]
+        got = await (await self.start(world)).result()
+        self.assertEqual((got.state, world.places), ("ok", ["build", "sync"]))  # taken again before the sync works
+        self.assertEqual(world.calls[:3], ["prepare_worktree", "away before landed", "landed"])
+
     def steps(self, *steps: tuple[str, str, bool]) -> list[FlowNext]:
         """Each (step, how, needs the worktree now), then the run's end."""
         return [*(FlowNext(state="step", step=s, kind="human" if how == "ask" else "agent", how=how, prompt=f"/{s}",
-                           paths=PATHS, checkout=checkout) for s, how, checkout in steps),
+                           paths=PATHS, checkout=checkout, code=how != "ask") for s, how, checkout in steps),
                 FlowNext(state="done", result="ok", paths=PATHS)]
 
     async def test_the_worktree_is_made_once_before_the_step_that_needs_it_also_over_an_answer(self):
