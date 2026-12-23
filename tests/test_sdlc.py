@@ -667,6 +667,24 @@ class Coalesce(Project):
         self.assertProblem("a `coalesce` flow has no human step")
 
 
+class Preceding(unittest.TestCase):
+    """`sdlc.preceding`: the earlier steps of a step, whose files it may take. A side step is entered only by a route,
+    so it is an earlier step only of a later step on its own side path."""
+
+    def test_preceding_skips_side_steps_for_the_normal_pass(self):
+        ids, side = ["a", "b", "s", "c"], {"s"}
+        self.assertEqual(sdlc.preceding(ids, side, "c"), ["a", "b"])
+        self.assertEqual(sdlc.preceding(ids, side, "a"), [])
+        with self.assertRaises(ValueError):
+            sdlc.preceding(ids, side, "gone")
+
+    def test_preceding_gives_a_side_step_its_own_path(self):
+        ids, side = ["a", "s1", "s2", "b"], {"s1", "s2"}
+        self.assertEqual(sdlc.preceding(ids, side, "s2"), ["a", "s1"])
+        self.assertEqual(sdlc.preceding(ids, side, "s1"), ["a"])
+        self.assertEqual(sdlc.preceding(["a", "s1", "b", "s2"], side, "s2"), ["a", "b"])  # two paths
+
+
 class SideSteps(Project):
     """A side step (`"side": true`) is entered only by a route; a pass from a step of the normal pass falls through
     past it. A side step the flow cannot reach, or cannot run, is left out of what runs (callflow.expand)."""
@@ -802,6 +820,20 @@ class SideSteps(Project):
                                            {"id": "ask", "block": "factory:approve", "side": True},
                                            {"id": "land", "block": "factory:verify", "requires": {"ask": "approved"}}]))
         self.assertProblem("step `land`: requires: `ask` is not an earlier step")
+
+    def test_check_refuses_a_side_steps_file_for_a_normal_step(self):
+        self.write(".factory/blocks/gate.toml", self.GATE)
+        given = {"from": "fix", "file": "x.md"}
+        path = [{"id": "g", "block": "repo:gate", "exits": {"conflict": "fix"}},
+                {"id": "fix", "block": "factory:verify", "side": True, "makes": ["x.md"]},
+                {"id": "fix2", "block": "factory:verify", "side": True, "inputs": {"notes": given},
+                 "exits": {"ok": "g"}}]  # on the side step's own path: it ran
+        self.proc("sample", process(steps=path))
+        self.assertEqual(self.errors(), [])
+        self.proc("sample", process(steps=[*path, {"id": "b", "block": "factory:verify", "inputs": {"notes": given}},
+                                           {"id": "ask", "block": "factory:approve", "review": {"files": [given]}}]))
+        self.assertProblem("step `b`: inputs.notes: `fix` is a side step off this step's path")
+        self.assertProblem("step `ask`: review.files: `fix` is a side step off this step's path")
 
     def test_a_side_path_that_routes_into_another_is_left_out_with_a_warning(self):
         self.write(".factory/blocks/gate.toml", self.GATE)

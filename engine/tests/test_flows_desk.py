@@ -1010,6 +1010,33 @@ class BaseFlowPageTest(Fixture, unittest.TestCase):
             self.assertIn('<a class="close" href="#" aria-label="Close" data-close>×</a>', one)
         self.assertEqual(self.page("/flows/one?id=feature-delivery#step-review"), page)  # the anchor stays the client's
 
+    def test_the_place_indicator_numbers_the_normal_pass_only(self):
+        """#379: "n of N" counts the stage's normal pass; a side step has no number and says what it is. The numbers
+        agree with the picture's (ui.flowgraph)."""
+        from engine.factory import flowgraph
+        view = ops.base_flow_view(self.settings, ops.flows_view(self.settings), self.entry("feature-delivery"))
+        side = {x["id"] for x in view.plan if x.get("side")}
+        mixed = [ids for _, ids in view.stages if set(ids) & side and set(ids) - side]
+        self.assertTrue(side and mixed, "the shipped flow has a stage holding a side step and normal steps")
+        drawn = flowgraph.numbers(flowgraph.nodes(view.plan, view.stages, view.title_of))
+        before = 0  # the normal steps of the stages before this one
+        for name, ids in view.stages:
+            normal = [i for i in ids if i not in side]
+            for sid in ids:
+                panel = pages.place_html(view, next(x for x in view.plan if x["id"] == sid), "tok")
+                label = re.search(r'<span class="sub-fact">([^<]*)</span>', panel).group(1)  # the closed fact
+                said = re.findall(r"(\d+) of (\d+)", label)
+                if sid in side:
+                    self.assertEqual(label, f"{name or 'Stage'} · side step, runs only when another step sends "
+                                            "work here")
+                    self.assertEqual(said, [], sid)
+                    continue
+                k = normal.index(sid) + 1
+                self.assertEqual(label, f"{name or 'Stage'} · {k} of {len(normal)}")
+                self.assertTrue(all(int(n) <= len(normal) for _, n in said), (sid, said))
+                self.assertEqual(drawn[sid][0], before + k, sid)  # the picture's number, read stage by stage
+            before += len(normal)
+
     def test_the_base_panel_shows_the_flows_facts_and_none_of_a_projects(self):
         """Test 2: every section about the step, from the library; what depends on a project, pointed to."""
         settings = self.settings

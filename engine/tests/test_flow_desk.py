@@ -396,6 +396,41 @@ class FlowRenderTest(unittest.TestCase):
         self.assertIn("its block takes <code>template</code>", pages.flow_page(
             settings_mod.EngineSettings(time_zone="UTC"), v, None, form="tok"))
 
+    @staticmethod
+    def side_view() -> ops.FlowView:
+        """`view()` with `design` making a file and a side path of two steps after it, the first making one too."""
+        v = view()
+        v.plan[0]["makes"] = ["design.md"]
+        side = {"kind": "agent", "skill": "fix", "runs": "subagent", "block": "repo:build", "does": "Fixes.",
+                "model": "sonnet", "settings": {}, "before": [], "after": [], "face": "agent", "side": True}
+        v.plan[1:1] = [{**side, "id": "fix", "name": "Fix", "makes": ["fix.md"]}, {**side, "id": "fix2", "name": "Fix 2"}]
+        catalog = factory_sdlc.load_catalog()
+        return ops.FlowView(**{**v.__dict__, "templates": (("pr-review", "factory", "A verdict."),),
+                               "views": tuple((vid, x["name"], x["group"], x["does"])
+                                              for vid, x in catalog.views.items()),
+                               "review_sets": tuple((sid, r["name"], tuple(r["views"]), r["detail"])
+                                                    for sid, r in catalog.review_sets.items())})
+
+    def test_a_side_steps_files_are_not_offered_to_the_normal_pass(self):
+        v = self.side_view()
+        plan = {x["id"]: x for x in v.plan}
+        files = [p for p, _, _ in ops.input_choices(v, plan["build"]) if p.startswith("file:")]
+        self.assertEqual(files, ["file:design:design.md"])  # `fix` may not have run
+        files = [p for p, _, _ in ops.input_choices(v, plan["fix2"]) if p.startswith("file:")]
+        self.assertEqual(files, ["file:design:design.md", "file:fix:fix.md"])  # on its own side path
+        self.assertEqual(ops.earlier_steps(v, {"id": "gone"}), [])
+
+    def test_a_side_steps_files_are_not_offered_for_review(self):
+        v = self.side_view()
+        gate = next(x for x in v.plan if x["id"] == "approve")
+        gate["sees"] = {"set": "quick", "set_name": "Quick look", "views": ["summary"], "detail": "short", "files": [],
+                        "form": ""}
+        html = pages.review_html(v, gate, "tok")
+        self.assertIn('name="file-design:design.md"', html)
+        self.assertNotIn('name="file-fix:fix.md"', html)
+        kept = ops.review_change(v, gate, {"set": "code", "file-design:design.md": "on", "file-fix:fix.md": "on"})
+        self.assertEqual(kept["files"], [{"from": "design", "file": "design.md"}])
+
     def test_numbers_read_at_the_precision_a_decision_needs(self):
         self.assertEqual([pages.usd(x) for x in (0, 0.004, 0.97, 432.78, 3428.81)],
                          ["$0", "&lt;$0.01", "$0.97", "$433", "$3,429"])

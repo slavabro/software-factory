@@ -1405,11 +1405,20 @@ def form_changes(view: FlowView, step: str, form: dict[str, str]) -> list[Any]:
     return out
 
 
-def input_choices(view: FlowView, entry: dict[str, Any]) -> list[tuple[str, str, str]]:
-    """What a step can be given, as (form value, words, group): files earlier steps make, templates, sources, a repo
-    path, plain text. Nobody types an address the factory can list."""
+def earlier_steps(view: FlowView, entry: dict[str, Any]) -> list[dict[str, Any]]:
+    """The plan entries before `entry` whose files it may be given (`sdlc.preceding`): a side step's only to a step of
+    its own side path. The Desk's one reader of "earlier" (the inputs picker, the review-files picker and its save)."""
     ids = [x["id"] for x in view.plan]
-    earlier = view.plan[:ids.index(entry["id"])] if entry["id"] in ids else []
+    if entry["id"] not in ids:
+        return []
+    before = set(factory_sdlc.preceding(ids, {x["id"] for x in view.plan if x.get("side")}, entry["id"]))
+    return [x for x in view.plan if x["id"] in before]
+
+
+def input_choices(view: FlowView, entry: dict[str, Any]) -> list[tuple[str, str, str]]:
+    """What a step can be given, as (form value, words, group): files earlier steps make (`earlier_steps`),
+    templates, sources, a repo path, plain text. Nobody types an address the factory can list."""
+    earlier = earlier_steps(view, entry)
     out = [(f"file:{x['id']}:{m}", f"📄 {m} from {x['name']}", "A file an earlier step makes")
            for x in earlier for m in x.get("makes") or []]
     words = {"factory": "factory", "overridden": "overridden here", "project": "this project's"}
@@ -1457,8 +1466,7 @@ def review_change(view: FlowView, entry: dict[str, Any], form: dict[str, str]) -
         out["views"] = views
     if form.get("detail") in ("short", "everything") and form["detail"] != sets[sid][1]:
         out["detail"] = form["detail"]
-    made = {f"{x['id']}:{m}": x["id"] for x in view.plan[:[p["id"] for p in view.plan].index(entry["id"])]
-            for m in x.get("makes") or []}
+    made = {f"{x['id']}:{m}": x["id"] for x in earlier_steps(view, entry) for m in x.get("makes") or []}
     files = [{"from": made[k], "file": k.split(":", 1)[1]} for k in made if form.get(f"file-{k}") == "on"]
     if files:
         out["files"] = files

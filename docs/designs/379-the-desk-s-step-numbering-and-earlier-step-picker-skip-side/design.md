@@ -217,16 +217,16 @@ Existing test at `test_flow_desk.py:290` (`"2 of 3"`, no side steps) must keep p
 
 ## Implementation Checklist
 
-1. Add tests 1 and 2 to `tests/test_sdlc.py` and test 3 to its class `SideSteps`.
-2. Add tests 4 and 5 to `engine/tests/test_flow_desk.py`.
-3. Add test 6 to `engine/tests/test_flows_desk.py`.
-4. Run tests 1 to 6 on the unfixed code and confirm each fails for the cause Testing Approach names.
-5. Add `preceding` to `plugins/factory/sfactory/sdlc.py` after `following`.
-6. Change `input_problems` in `plugins/factory/sfactory/sdlc.py` to refuse a `from` (inputs and review files) not in `preceding`.
-7. Add `earlier_steps` to `engine/engine/ops.py` and use it in `input_choices` and `review_change`.
-8. Change `review_html` in `engine/engine/desk/pages.py` to take its earlier steps from `ops.earlier_steps`.
-9. Change `place_html` in `engine/engine/desk/pages.py` to number the normal pass and label side steps.
-10. Run `factory sdlc check`, the tests named in Testing Approach and `tests/test_backlog.py`, and fix what they report.
+1. [x] Add tests 1 and 2 to `tests/test_sdlc.py` and test 3 to its class `SideSteps`.
+2. [x] Add tests 4 and 5 to `engine/tests/test_flow_desk.py`.
+3. [x] Add test 6 to `engine/tests/test_flows_desk.py`.
+4. [x] Run tests 1 to 6 on the unfixed code and confirm each fails for the cause Testing Approach names.
+5. [x] Add `preceding` to `plugins/factory/sfactory/sdlc.py` after `following`.
+6. [x] Change `input_problems` in `plugins/factory/sfactory/sdlc.py` to refuse a `from` (inputs and review files) not in `preceding`.
+7. [x] Add `earlier_steps` to `engine/engine/ops.py` and use it in `input_choices` and `review_change`.
+8. [x] Change `review_html` in `engine/engine/desk/pages.py` to take its earlier steps from `ops.earlier_steps`.
+9. [x] Change `place_html` in `engine/engine/desk/pages.py` to number the normal pass and label side steps.
+10. [x] Run `factory sdlc check`, the tests named in Testing Approach and `tests/test_backlog.py`, and fix what they report.
 
 ## Open Questions
 

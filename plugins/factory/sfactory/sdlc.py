@@ -1213,11 +1213,14 @@ def input_problems(process: dict[str, Any], project: "Project") -> list[str]:
     decidable: set[str] = set()  # earlier human steps: where a person's decision can be read
     scripts: dict[str, bool] = {}  # earlier steps: whether each is a script
     names = set(templates.available(project.dir))
+    order = [s for s in _all_steps(process) if isinstance(s.get("id"), str)]
+    ids, side = [s["id"] for s in order], {s["id"] for s in order if s.get("side") is True}
     for step in _all_steps(process):
         block = project.blocks.get(step.get("block", ""))
         if block is None or "steps" in step:
             continue
         values = resolve(step, block, project.catalog)
+        before = set(preceding(ids, side, step["id"])) if step.get("id") in ids else set(made)
         given = values.get("inputs", ({}, ""))[0]
         label = f"step `{step.get('id')}`"
         required = step.get("requires")
@@ -1231,6 +1234,9 @@ def input_problems(process: dict[str, Any], project: "Project") -> list[str]:
                 if "from" in item and isinstance(item.get("file"), str):
                     if item["from"] not in made:
                         found.append(f"{label}: inputs.{name}: `{item['from']}` is not an earlier step")
+                    elif item["from"] not in before:
+                        found.append(f"{label}: inputs.{name}: `{item['from']}` is a side step off this step's path: "
+                                     "it may not have run")
                     elif item["file"] not in made[item["from"]]:
                         found.append(f"{label}: inputs.{name}: step `{item['from']}` doesn't make "
                                      f"`{item['file']}` (its `makes`: {', '.join(made[item['from']]) or 'none'})")
@@ -1252,6 +1258,9 @@ def input_problems(process: dict[str, Any], project: "Project") -> list[str]:
                     continue
                 if f.get("from") not in made:
                     found.append(f"{label}: review.files: `{f.get('from')}` is not an earlier step")
+                elif f["from"] not in before:
+                    found.append(f"{label}: review.files: `{f['from']}` is a side step off this step's path: it may "
+                                 "not have run")
                 elif f["file"] not in made[f["from"]]:
                     found.append(f"{label}: review.files: step `{f['from']}` doesn't make `{f['file']}`")
             if isinstance(review.get("form"), str) and review["form"] not in names:
@@ -1466,6 +1475,20 @@ def following(ids: Sequence[Any], side: Container[Any], at: Any) -> Any:
         while i < len(ids) and ids[i] in side:
             i += 1
     return ids[i] if i < len(ids) else None
+
+
+def preceding(ids: Sequence[Any], side: Container[Any], at: Any) -> list[Any]:
+    """The earlier steps of `at`, in list order: the normal steps listed before it. A side step is entered only by a
+    route, so it is never one of them for a step of the normal pass; for a side step `at`, its own side path (the side
+    steps in a row before it) counts, and the normal steps listed before that path. The counterpart of `following`,
+    and the one owner of "which earlier steps' files a step may take" (input_problems, the Desk's file pickers)."""
+    i = ids.index(at)
+    if at not in side:
+        return [x for x in ids[:i] if x not in side]
+    start = i
+    while start and ids[start - 1] in side:
+        start -= 1
+    return [x for x in ids[:start] if x not in side] + list(ids[start:i])
 
 
 def lap_problems(steps: list[Any], project: Project) -> list[str]:

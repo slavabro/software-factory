@@ -1427,11 +1427,18 @@ def place_html(view: ops.FlowView, entry: dict[str, Any], form: str, whole: str 
                       'placeholder="Review">', for_id=f"{sid}-split"), "Start the stage", form)
     remove = draft_button({**where, "op": "remove"}, f"Remove {f'{whole} ' if whole else ''}from the flow", form, danger=True)
     stage_name = view.stages[here][0] if view.stages else ""
+    side = {x["id"] for x in view.plan if x.get("side")}
+    normal = [i for i in ids if i not in side]
     body = (ui.actions(moves, move_to) + split
             + ui_form.danger_zone(f'{remove}<span class="note">Into the draft, like every change here: undo it '
                                   'there.</span>'))
-    return section("Place in the flow", e(f"{stage_name or 'Stage'} · {ids.index(entry['id']) + 1} of {len(ids)}"
-                                         if entry["id"] in ids else ""), body)
+    if entry["id"] not in ids:
+        place = ""
+    elif entry["id"] in side:
+        place = f"{stage_name or 'Stage'} · side step, runs only when another step sends work here"
+    else:
+        place = f"{stage_name or 'Stage'} · {normal.index(entry['id']) + 1} of {len(normal)}"
+    return section("Place in the flow", e(place), body)
 
 
 def step_runs_html(view: ops.FlowView, entry: dict[str, Any], settings: EngineSettings) -> tuple[str, str]:
@@ -1543,8 +1550,7 @@ def review_html(view: ops.FlowView, entry: dict[str, Any], form: str) -> str:
     shown_now = facts(rows)
     if not form:
         return shown_now
-    ids = [x["id"] for x in view.plan]
-    earlier = view.plan[:ids.index(entry["id"])] if entry["id"] in ids else []
+    earlier = ops.earlier_steps(view, entry)
     sets = "".join(f'<option value="{e(sid)}"{" selected" if sid == sees.get("set") else ""}>{e(name)}</option>'
                    for sid, name, _, _ in view.review_sets)
     boxes = ""
