@@ -38,7 +38,7 @@ from . import config as config_mod
 from . import gh as gh_mod
 from . import engine as engine_mod
 from . import lenses
-from . import agentsession, callflow, closed, delivery, flowstats, locks, outputs, runenv, runlog, sdlc, sources, targets, templates
+from . import agentsession, callflow, closed, delivery, flowstats, locks, outputs, runenv, runlog, runner, sdlc, sources, targets, templates
 from .config import Config
 from .merge import queue as lane_queue
 
@@ -330,6 +330,15 @@ def _advance(project: sdlc.Project, run: runlog.Run) -> dict[str, Any]:
         return _view(instructions(entry, run, attempt), attempt, False)
 
 
+def start_ref(project: sdlc.Project, process: str, data: dict[str, str]) -> str | None:
+    """What a run's worktree starts at: the branch its flow's `starts_at` data names, as origin has it; "" for the
+    default branch; None when the flow names one and the run was given none."""
+    named = project.processes[process].get("starts_at")
+    if not named:
+        return ""
+    return f"origin/{data[named]}" if data.get(named) else None
+
+
 def plan_kind(project: sdlc.Project, process: str, step: str) -> str:
     """The kind of a step of the flow as planned ("" when it has none)."""
     return next((str(e["kind"]) for e in plan(project, process) if e["id"] == step), "")
@@ -470,6 +479,36 @@ def used_checkout(project: sdlc.Project, run: runlog.Run) -> bool:
 def needs_checkout(project: sdlc.Project, pid: str) -> bool:
     """Whether a run of the flow ever needs a checkout. A flow that needs none (task blocks and decisions) is light."""
     return any(step_needs_checkout(project, entry) for entry in plan(project, pid))
+
+
+def open_place(project: sdlc.Project, run: runlog.Run) -> runlog.Run:
+    """A session run's worktree on a branch of its own, made and named by the code that makes an engine run's
+    (`runner.run_place`, `runner.prepare_run`), so its steps work and commit there and never on the checkout's branch.
+    The run's root becomes that worktree. A light flow needs none and keeps the checkout; a run whose place cannot be
+    made ends failed, and FlowError says why."""
+    if not needs_checkout(project, run.process):
+        return run
+    repo = Path(run.root)
+    place = runner.run_place(engine_mod.state_dir(), run.project, run.process, run.id)
+    ref = start_ref(project, run.process, run.data)
+    if ref is None:
+        said = (f"{run.process} starts at the branch in `{project.processes[run.process]['starts_at']}`, "
+                "and it was given none")
+        runlog.finish(run.id, "failed", says=said)
+        raise FlowError(said)
+    cfg = config_mod.load_committed(repo, run.id)
+    env = {**runenv.start(cfg, place.worktree, run.id, place.branch), IN_FLOW: run.id}
+    code, said = runner.prepare_run(cfg, place, env, process=run.process, ref=ref)
+    if code:
+        runlog.finish(run.id, "failed", says=said)
+        raise FlowError(f"the run's worktree: {said}")
+    runlog.set_root(run.id, str(place.worktree))
+    return _reload(run.id)
+
+
+def branch_of(run: runlog.Run) -> str:
+    """The branch the run's steps commit on: its own (`open_place`), or the checkout's for a light flow."""
+    return _git(["rev-parse", "--abbrev-ref", "HEAD"], Path(run.root))
 
 
 def has_agents(project: sdlc.Project, pid: str) -> bool:

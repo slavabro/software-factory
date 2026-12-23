@@ -58,7 +58,7 @@ from engine.factory import agentsession, config, identity, install
 from engine.factory import brief as factory_brief
 from engine.factory import flow as factory_flow
 from engine.factory import events as factory_events
-from engine.factory import flowstats, runlog, targets
+from engine.factory import flowstats, runlog, runner, targets
 from engine.factory import starts as factory_starts
 from engine.models import (
     EmitInput,
@@ -79,15 +79,10 @@ PAUSE_AFTER_FAILURES = 3  # failed runs in a row that pause a flow's schedules
 
 
 def flow_paths(settings: EngineSettings, ref: FlowRef, run_id: str) -> RunPaths:
-    """A run's worktree, branch and log, all named by its run log id (an answer continues in the same worktree)."""
-    kind = f"flow-{ref.process}"
-    logs = settings.state / "logs" / identity.slug(ref.project_id) / kind
-    return RunPaths(
-        worktree=str(settings.state / "worktrees" / identity.slug(ref.project_id) / kind / run_id),
-        branch=f"factory/{kind}/{run_id}",
-        log=str(logs / f"{run_id}.log"),
-        report=str(logs / f"{run_id}.report.md"),
-    )
+    """A run's worktree, branch and log, all named by its run log id (an answer continues in the same worktree), as
+    `runner.run_place` names every flow run's, a session's too."""
+    place = runner.run_place(settings.state, ref.project_id, ref.process, run_id)
+    return RunPaths(worktree=str(place.worktree), branch=place.branch, log=str(place.log), report=str(place.report))
 
 
 @contextmanager
@@ -99,15 +94,6 @@ def merged(ref: FlowRef, run_id: str = "") -> Iterator[Any]:
     at = factory_flow.pinned(root, run_id) or f"origin/{config.default_branch(root)}"
     with factory_flow.at_ref(root, at) as project:
         yield project
-
-
-def start_ref_of(project: Any, process: str, data: dict[str, str]) -> str | None:
-    """What a run's worktree starts at: the branch its flow's `starts_at` data names, as origin has it; "" for the
-    default branch; None when the flow names one and the run was given none."""
-    named = project.processes[process].get("starts_at")
-    if not named:
-        return ""
-    return f"origin/{data[named]}" if data.get(named) else None
 
 
 def report_current(ref: FlowRef, run_id: str) -> None:
@@ -187,7 +173,7 @@ class FlowActivities:
                 if said := factory_starts.check(project, ref.process, "engine", inp.target, inp.subject, kinds):
                     return FlowStart(ok=False, reason=said)
                 light = not factory_flow.needs_checkout(project, ref.process)
-                if start_ref_of(project, ref.process, inp.data) is None:
+                if factory_flow.start_ref(project, ref.process, inp.data) is None:
                     named = project.processes[ref.process]["starts_at"]
                     return FlowStart(ok=False, reason=f"{ref.process} starts at the branch in `{named}`, and it was given none")
                 spends = factory_flow.has_agents(project, ref.process)
@@ -242,7 +228,7 @@ class FlowActivities:
                     # `.git` is there before the repo's setup has run: only a step that began on it proves it finished
                     used = factory_flow.used_checkout(project, run)
                     checkout = not (used and (Path(paths.worktree) / ".git").exists())
-                    start_ref = start_ref_of(project, run.process, run.data) or ""
+                    start_ref = factory_flow.start_ref(project, run.process, run.data) or ""
             if nxt["state"] == "done":
                 return FlowNext(state="done", result=str(nxt.get("result") or ""), paths=paths)
             entry = nxt["step"]

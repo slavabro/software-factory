@@ -812,8 +812,10 @@ class ConsumerPatches(Base):
     def starts(self) -> str:
         """A run started through the CLI (`factory sdlc run start`): the run's id."""
         buf = io.StringIO()
-        with contextlib.redirect_stdout(buf), contextlib.redirect_stderr(io.StringIO()) as err:
-            code = sdlc.main(["run", "start", "feature-delivery"], self.cfg)
+        tools = Path(__file__).resolve().parents[1] / "home" / "bin"  # `factory`, as an installed machine has it
+        with contextlib.redirect_stdout(buf), contextlib.redirect_stderr(io.StringIO()) as err, \
+                mock.patch.dict(os.environ, {"PATH": f"{tools}{os.pathsep}{os.environ['PATH']}"}):
+            code = sdlc.main(["run", "start", "feature-delivery"], self.cfg)  # its preflight finds the flow's tools
         self.assertEqual(code, 0, err.getvalue())
         started = json.loads(buf.getvalue())
         self.assertEqual(started["next"]["step"]["id"], "start")
