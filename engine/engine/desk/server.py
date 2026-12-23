@@ -466,7 +466,8 @@ class Desk:
     def inbox(self, settings: EngineSettings, args: dict[str, str], form: str) -> str:
         open_ = args.get("open", "")
         items, boards, failed = self.inboxed(settings, (lambda i: inbox_pages.key_of(i) == open_) if open_ else None)
-        notice = pages.notice("unknown", "Couldn’t read", f"what waits for you: {failed}") if failed else ""
+        # a kept queue whose refresh failed says so; never read, the page's finding says it can't be read
+        notice = pages.notice("unknown", "Couldn’t read", f"what waits for you again: {failed}") if failed and items else ""
         if args.get("done") == "answer":
             still = any(i["run"] == args.get("run") and i["step"] == args.get("step") for i in items)
             notice += pages.answer_notice(args, recorded=not still)
@@ -493,7 +494,7 @@ class Desk:
             if isinstance(read.value, overview.Tasks):
                 titles |= {(name, k): t for k, t in read.value.titles.items()}
         return inbox_pages.inbox_page(settings, items, ops.answered(settings), form, notice, chosen, open_, detail,
-                                      titles, boards)
+                                      titles, boards, "" if items else failed)
 
     def support(self, settings: EngineSettings, waiting: list[dict[str, Any]]) -> list[support_service.Board]:
         """Every project's support; one that cannot be read says so on the page (service.board)."""
@@ -516,23 +517,22 @@ class Desk:
         return items, self.support(settings, items)
 
     def inboxed(self, settings: EngineSettings, want: Callable[[dict[str, Any]], bool] | None = None,
-                ) -> tuple[list[dict[str, Any]], list[support_service.Board], str]:
+                boards: bool = True) -> tuple[list[dict[str, Any]], list[support_service.Board], str]:
         """What waits for a person and every project's support, kept behind the pages (`inbox`): read-only for the
-        callers, who share it; with why the latest read failed ("" when it didn't). Never read: nothing is shown as
-        waiting, and each project's support is read on its own (a board that can't be read says so). `want`: the one
-        item a page opened; missing from what is kept (asked since the last read), it is read again first."""
+        callers, who share it; with why the latest read failed ("" when it didn't). Never read: nothing is kept as
+        waiting, and with `boards` each project's support is read on its own (a board that can't be read says so).
+        `want`: the one item a page opened; missing from what is kept (asked since the last read), it is read again."""
         kept, fetch = self.readings.of("inbox"), partial(self._inbox_read, settings)
         read = kept.get(settings.repos, fetch)
         if want is not None and read.value is not None and not any(want(i) for i in read.value[0]):
             read = kept.reread(settings.repos, fetch)
         if read.value is None:
-            return [], self.support(settings, []), read.error or "not read"
-        items, boards = read.value
-        return items, boards, read.error
+            return [], self.support(settings, []) if boards else [], read.error or "not read"
+        return read.value[0], read.value[1], read.error
 
     def waiting(self, want: Callable[[dict[str, Any]], bool] | None = None) -> list[dict[str, Any]]:
         try:
-            return self.inboxed(self.load_settings(), want)[0]
+            return self.inboxed(self.load_settings(), want, boards=False)[0]
         except Exception:  # noqa: BLE001 — the inbox never fails the overview
             return []
 

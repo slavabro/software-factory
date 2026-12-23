@@ -1014,7 +1014,8 @@ class KeptReadsTest(unittest.TestCase, Isolated, Served):
         self.engine(pages.Live(snapshot(settings=self.settings)))
         live = self.desk.live(self.settings)
         self.assertIsNotNone(live.read)
-        self.assertIn(pages.as_of(live.read), self.look("/engine", times=1)[0])
+        for target in ("/engine", "/projects", "/"):
+            self.assertIn(pages.as_of(live.read), self.look(target, times=1)[0], target)
 
     def test_a_failed_inbox_read_says_so_and_still_shows_support(self):
         self.engine(pages.Live(snapshot(settings=self.settings)))
@@ -1028,8 +1029,10 @@ class KeptReadsTest(unittest.TestCase, Isolated, Served):
             return []
         with mock.patch.object(ops, "inbox", inbox), mock.patch.object(Desk, "support", support):
             body = self.look("/inbox", times=1)[0]
-        self.assertIn("the run log is locked", body)  # unknown, never "nothing waits" alone
-        self.assertEqual(asked, [[]])  # every project's support is still read and shown
+            self.assertEqual(self.desk.waiting(), [])  # the Overview's count: no support read for it
+        self.assertIn("What waits for you couldn’t be read: the run log is locked.", body)  # unknown, never "nothing"
+        self.assertNotIn("Nothing waits for you.", body)
+        self.assertEqual(asked, [[]])  # every project's support is still read and shown, once, for the Inbox
 
     def test_a_decision_asked_since_the_last_read_is_read_again(self):
         item = {"run": "r1", "step": "s1", "project": "p"}

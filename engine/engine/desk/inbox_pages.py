@@ -378,9 +378,9 @@ def support_html(boards: Sequence[service.Board], settings: EngineSettings, chos
 def inbox_page(settings: EngineSettings, items: list[dict[str, Any]], answered: list[dict[str, Any]], form: str = "",
                notice_html: str = "", chosen: dict[str, str] | None = None, open_: str = "",
                detail: dict[str, Any] | None = None, titles: dict[tuple[str, str], str] | None = None,
-               support: Sequence[service.Board] = ()) -> str:
+               support: Sequence[service.Board] = (), unread: str = "") -> str:
     """The finding, the queue (narrowed as asked), the open support cases, the open decision's panel, then what was
-    answered lately."""
+    answered lately. `unread`: why what waits could not be read (no queue was ever read): unknown, never "nothing"."""
     chosen, titles = chosen or {}, titles or {}
     items = [{"machine": settings.machine} | i for i in items]  # where a discussion opens: the engine's machine
     state = ui_list.State.read(inbox_list(items, chosen), chosen)
@@ -389,7 +389,8 @@ def inbox_page(settings: EngineSettings, items: list[dict[str, Any]], answered: 
         chosen, shown = {}, items
         state = ui_list.State.read(inbox_list(items, chosen), chosen)
     oldest = since_words(items[0].get("since")) if items else ""
-    finding = ("Nothing waits for you." if not items else f"1 decision waits for you, asked {e(oldest)}."
+    finding = (f"What waits for you couldn’t be read: {e(unread)}." if unread and not items
+               else "Nothing waits for you." if not items else f"1 decision waits for you, asked {e(oldest)}."
                if len(items) == 1 else f"{len(items)} decisions wait for you; the oldest was asked {e(oldest)}.")
     explain = info("A flow run that reaches a “You decide” step saves its place and waits here. Answer from its row, or "
                    "open it to read first; answered from its panel, the next one opens. Keys: j and k move, Esc closes.")

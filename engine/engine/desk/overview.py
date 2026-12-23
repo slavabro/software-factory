@@ -1010,6 +1010,8 @@ def engine_window(r: Reads, settings: EngineSettings) -> str:
         active = sum(1 for s in snap.schedules if not s.paused)
         lines.append(f'<p class="note">{plural(active, "schedule")} active, '
                      f'{len(snap.schedules) - active} paused · times in {e(settings.time_zone)}</p>')
+    if r.live.read is not None:  # the engine's kept read: how old what this tile and the strip say is
+        lines.append(as_of(r.live.read, now=r.now))
     return tile("Engine", "/engine", "".join(lines), fact=mark(key, word.removeprefix("Engine ").capitalize()))
 
 
