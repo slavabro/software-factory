@@ -177,7 +177,7 @@ One layer, three reads put behind it; no new cache, setting or per-page case. A 
 
 - No page, template or `ops.py` change; no new setting or file besides the one declared reader.
 - `live()` returns a `pages.Live` as today; callers are untouched.
-- Failure cases: a timeout or down engine returns `Live(None, why)` and is forgotten; a failed inbox read shows an empty inbox (as `waiting()` did) and is read again after `retry` (15 s); a failed `production` read is a 500 page with the reason.
+- Failure cases: a timeout or down engine returns `Live(None, why)` and is forgotten; a failed inbox read says “Couldn’t read” with its reason, still reads each project's support on its own, and is read again after `retry` (15 s); a decision opened that the kept list lacks is read again first; a failed `production` read is a 500 page with the reason.
 - The inbox value is shared between requests: pages read it and never change it.
 - Do not add a cache, timeout or special case to any page; do not make `production` `local`.
 - The PR body carries the before and after tables from `timing.py` (main and the branch, in-process stand-in `_read` of 0.15 s), first thing in the body.

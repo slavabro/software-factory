@@ -338,7 +338,8 @@ class Desk:
         live = got.value or pages.Live(None, got.error or "the engine was not read")
         if live.snap is None:
             kept.forget(settings.repos)
-        return live
+            return live
+        return replace(live, read=got)  # the pages say how old it is (pages.as_of)
 
     def repo_reads(self, live: pages.Live) -> tuple[dict[str, repos.RepoGitHub], dict[str, tuple[str, ...] | None]]:
         roots = self.repo_roots(live)
@@ -463,22 +464,22 @@ class Desk:
             machines=ops.fleet(settings), plan=ops.deploy_plan(settings), now=time.time())
 
     def inbox(self, settings: EngineSettings, args: dict[str, str], form: str) -> str:
-        items, boards = self.inboxed(settings)
-        notice = ""
+        open_ = args.get("open", "")
+        items, boards, failed = self.inboxed(settings, (lambda i: inbox_pages.key_of(i) == open_) if open_ else None)
+        notice = pages.notice("unknown", "Couldn’t read", f"what waits for you: {failed}") if failed else ""
         if args.get("done") == "answer":
             still = any(i["run"] == args.get("run") and i["step"] == args.get("step") for i in items)
-            notice = pages.answer_notice(args, recorded=not still)
+            notice += pages.answer_notice(args, recorded=not still)
         elif args.get("done") == "act":  # a support case closed from its row
-            notice = (pages.notice("done", "Done", f"{args.get('what', '')}.") if args.get("finished") else
+            notice += (pages.notice("done", "Done", f"{args.get('what', '')}.") if args.get("finished") else
                       pages.notice("running", "Started", f"{args.get('what', '')}: {args.get('flow_name', '')} runs now."))
         elif args.get("done") == "discuss":
             with self._flows_lock:
                 said = self._discussed.get(args.get("run", ""))
             if said is not None:
-                notice = pages.discuss_notice(bool(said.get("opened")), str(said.get("machine", "")),
+                notice += pages.discuss_notice(bool(said.get("opened")), str(said.get("machine", "")),
                                               str(said.get("command", "")))
         chosen = {f: args[f] for f, _ in inbox_pages.FILTERS if args.get(f)}
-        open_ = args.get("open", "")
         detail: dict[str, Any] = {}
         found = next((i for i in items if inbox_pages.key_of(i) == open_), None)
         if found is not None:
@@ -503,7 +504,9 @@ class Desk:
                typed: dict[str, str] | None = None, refused: str = "") -> str:
         """A decision's page, with whether it still waits and whether a discussion holds it (the inbox's reader)."""
         run_id, step = decision["run"], decision["step"]
-        item = next((i for i in self.waiting() if i["run"] == run_id and i["step"] == step), None)
+        def asked(i: dict[str, Any]) -> bool:
+            return bool(i["run"] == run_id and i["step"] == step)
+        item = next((i for i in self.waiting(asked) if asked(i)), None)
         decision = decision | {"case": ops.decision_case(run_id, decision),
                                "discussion": (item or {}).get("discussion", "")}
         return inbox_pages.decide_page(settings, decision, form, item is not None, typed, refused)
@@ -512,14 +515,24 @@ class Desk:
         items = ops.inbox(settings)
         return items, self.support(settings, items)
 
-    def inboxed(self, settings: EngineSettings) -> tuple[list[dict[str, Any]], list[support_service.Board]]:
+    def inboxed(self, settings: EngineSettings, want: Callable[[dict[str, Any]], bool] | None = None,
+                ) -> tuple[list[dict[str, Any]], list[support_service.Board], str]:
         """What waits for a person and every project's support, kept behind the pages (`inbox`): read-only for the
-        callers, who share it. Not read yet or failed: nothing waits, as a read that failed always said."""
-        return self.readings.get("inbox", settings.repos, partial(self._inbox_read, settings)).value or ([], [])
+        callers, who share it; with why the latest read failed ("" when it didn't). Never read: nothing is shown as
+        waiting, and each project's support is read on its own (a board that can't be read says so). `want`: the one
+        item a page opened; missing from what is kept (asked since the last read), it is read again first."""
+        kept, fetch = self.readings.of("inbox"), partial(self._inbox_read, settings)
+        read = kept.get(settings.repos, fetch)
+        if want is not None and read.value is not None and not any(want(i) for i in read.value[0]):
+            read = kept.reread(settings.repos, fetch)
+        if read.value is None:
+            return [], self.support(settings, []), read.error or "not read"
+        items, boards = read.value
+        return items, boards, read.error
 
-    def waiting(self) -> list[dict[str, Any]]:
+    def waiting(self, want: Callable[[dict[str, Any]], bool] | None = None) -> list[dict[str, Any]]:
         try:
-            return self.inboxed(self.load_settings())[0]
+            return self.inboxed(self.load_settings(), want)[0]
         except Exception:  # noqa: BLE001 — the inbox never fails the overview
             return []
 
@@ -1227,7 +1240,8 @@ class Desk:
 
         parts = urlsplit(req.target)
         if req.method == "GET" and parts.path.rstrip("/") == f"{API_ROOT}/health":  # what a probe reads: no token
-            doc = engine_health.document(engine_health.vitals(self.live(settings)))  # facts about the engine, never data
+            # read now, never the kept page read: a probe (production.down, a rollout's soak) must see a down engine
+            doc = engine_health.document(engine_health.vitals(self._live_read(settings)))  # facts, never data
             return answer(200, json.dumps(doc))
         if req.method == "POST" and parts.path.startswith(f"{API_ROOT}/hooks/"):  # the signature is its proof
             try:

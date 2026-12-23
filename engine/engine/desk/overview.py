@@ -817,7 +817,7 @@ def projects_html(r: Reads, settings: EngineSettings) -> str:
             prs_read.figure, rel.figure, prod.figure, str(sum(len(x.processes) for x in snap.repos)),
             f"{sum(c['open'] for c in counts)} open" if counts else "—"]
     reads = ([x for gh in r.github.values() for x in (gh.ci, gh.prs)] + list(r.backlog.values())
-             + list(r.ci.values()))
+             + list(r.ci.values()) + ([r.live.read] if r.live.read else []))
     tbl = str(ui.table([Col("Project", phone=False), Col("Main CI"), Col("CI now"), Col("Factory PRs"),
                         Col("Release"), Col("Production"), Col("Flows"), Col("Tasks")], rows,
                        empty_text="No repos yet: add one on Projects.", foot=foot if rows else None))

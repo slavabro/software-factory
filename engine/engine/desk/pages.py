@@ -60,6 +60,7 @@ class Live:
     # build → when its worker last polled; None when that read failed (pollers_error says why)
     pollers: dict[str, datetime] | None = field(default_factory=dict)
     pollers_error: str = ""
+    read: Reading[Any] | None = field(default=None, compare=False)  # the kept read it came from: its age on the page
 
 
 # The design system (sfactory/ui) owns escaping, marks, the page parts and how figures read; the desk's pages build
@@ -783,7 +784,7 @@ def projects(settings: EngineSettings, live: Live, github: dict[str, RepoGitHub]
             f"{plural(len(repos), 'project')} on this engine")
     finding = (lead + (f"; {e(', '.join(unreadable))} can't be read" if unreadable else "")
                + (f"; {plural(paused, 'schedule')} paused" if paused else "") + ".")
-    body = notice + (lede(finding) + (f'<p class="note">Schedules are in the engine\'s time zone, '
+    body = notice + (lede(finding) + (as_of(live.read) if live.read else "") + (f'<p class="note">Schedules are in the engine\'s time zone, '
                                       f'{e(settings.time_zone)}; each flow sets its own in <code>.factory/processes</code>.</p>')
                      if repos or not only else empty(f"{e(only)} is not one of the engine's repos."))
 
@@ -1069,7 +1070,7 @@ def engine_page(settings: EngineSettings, live: Live, plan: ops.DeployPlan | Non
         ("Settings file", f"<code>{e(install.home_form(install.SETTINGS))}</code>"),
     ])
     upkeep = facts([("Leftover test servers", sweeps_html(ops.test_server_sweeps(settings), settings))])
-    body = (system_tabs("/engine") + lede(finding) + part("Builds", build_rows(live)) + part("Deploying new code", source_section(plan, deploys, form))
+    body = (system_tabs("/engine") + lede(finding) + (as_of(live.read) if live.read else "") + part("Builds", build_rows(live)) + part("Deploying new code", source_section(plan, deploys, form))
             + (part("Feeds", feeds_html(feeds)) if feeds is not None else "")
             + part("Upkeep", upkeep) + part("Settings", settings_facts + plumbing))
     return layout("System", "/engine", settings, live, body)

@@ -9,7 +9,7 @@ Makes the Desk's pages answer at once by keeping three slow reads behind the pag
 - The engine's state (Overview, Projects, Engine, Flows) is re-read whole on each load, and eight loads queue on the Desk's one Temporal loop (measured: 0.7 to 2.0 s each).
 - The Production page recomposes its view on every load (20 git calls) though a kept reading for it exists; the Inbox opens each waiting run's files and every project's support log on every load (0.18 to 0.30 s). Same class of cause, same layer.
 - Each is now read through the Desk's reading layer: a page takes the last answer at once and a refresh runs behind it. An action makes the next look read again.
-- A down engine is still shown as down at once and is never kept.
+- A down engine is never kept: the pages show it down at the first look after their kept read is older than a minute (they say how old it is), and the health probe (`/api/v1/health`) reads the engine on every call.
 
 ## Modified Files
 

@@ -9,6 +9,7 @@ import contextlib
 import http.client
 import http.server
 import io
+import json
 import os
 import re
 import signal
@@ -989,7 +990,58 @@ class KeptReadsTest(unittest.TestCase, Isolated, Served):
             return production.Production()
         with mock.patch.object(Desk, "production_read", read):
             self.look("/production")
-        self.assertEqual(self.reads, ["production"])
+            self.desk.after("production-pause", {"project": "p"}, {}, self.settings)  # a production action
+            self.look("/production", times=1)
+        self.assertEqual(self.reads, ["production", "production"])  # composed again, from what it changed
+
+    def test_a_production_view_that_cannot_be_composed_says_why(self):
+        def read(desk: Desk, settings: EngineSettings) -> production.Production:
+            raise OSError("the deploy record is gone")
+        with mock.patch.object(Desk, "production_read", read):
+            status, _, body = self.get("/production")
+        self.assertEqual(status, 500)
+        self.assertIn("the deploy record is gone", body)
+
+    def test_the_health_probe_reads_the_engine_now(self):
+        self.engine(pages.Live(snapshot(settings=self.settings)), pages.Live(None, "the engine said no"))
+        self.look("/engine", times=1)  # a good read is kept for the pages
+        status, _, body = self.get("/api/v1/health")
+        self.assertEqual(status, 200)
+        self.assertEqual(json.loads(body)["status"], "degraded")  # the probe sees the engine as it is now
+        self.assertEqual(self.reads, ["engine", "engine"])
+
+    def test_the_engine_pages_say_how_old_the_kept_read_is(self):
+        self.engine(pages.Live(snapshot(settings=self.settings)))
+        live = self.desk.live(self.settings)
+        self.assertIsNotNone(live.read)
+        self.assertIn(pages.as_of(live.read), self.look("/engine", times=1)[0])
+
+    def test_a_failed_inbox_read_says_so_and_still_shows_support(self):
+        self.engine(pages.Live(snapshot(settings=self.settings)))
+        asked: list[list[dict[str, Any]]] = []
+
+        def inbox(settings: EngineSettings) -> list[dict[str, Any]]:
+            raise OSError("the run log is locked")
+
+        def support(desk: Desk, settings: EngineSettings, waiting: list[dict[str, Any]]) -> list[service.Board]:
+            asked.append(waiting)
+            return []
+        with mock.patch.object(ops, "inbox", inbox), mock.patch.object(Desk, "support", support):
+            body = self.look("/inbox", times=1)[0]
+        self.assertIn("the run log is locked", body)  # unknown, never "nothing waits" alone
+        self.assertEqual(asked, [[]])  # every project's support is still read and shown
+
+    def test_a_decision_asked_since_the_last_read_is_read_again(self):
+        item = {"run": "r1", "step": "s1", "project": "p"}
+        said: list[list[dict[str, Any]]] = [[], [item]]
+
+        def inbox(settings: EngineSettings) -> list[dict[str, Any]]:
+            self.reads.append("inbox")
+            return said.pop(0)
+        with mock.patch.object(ops, "inbox", inbox), mock.patch.object(Desk, "support", lambda *a: []):
+            self.assertEqual(self.desk.waiting(), [])  # kept: nothing waits
+            self.assertEqual(self.desk.waiting(lambda i: i["run"] == "r1"), [item])  # opened from a fresh link
+        self.assertEqual(self.reads, ["inbox", "inbox"])
 
 
 class DeskServerTest(unittest.IsolatedAsyncioTestCase, Isolated, Served):
