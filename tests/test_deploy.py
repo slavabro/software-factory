@@ -207,6 +207,21 @@ class ReleasesTest(unittest.TestCase):
         self.assertEqual(v([run("a"), run("b", conclusion="skipped")], ""), "passed")
         self.assertEqual(set(releases.SOURCES), {o.value for o in policy.RELEASE.options})
 
+    def test_a_landed_commit_whose_candidate_passed_is_a_release_while_ci_runs_again_on_main(self):
+        # The lane tests the change as the very commit it lands (lane/<n>, then a fast-forward); the push to main
+        # runs CI on that commit again. The pass stands: it ships now, not the release before it.
+        def run(name, status="completed", conclusion="success", id_=1):
+            return {"name": name, "status": status, "conclusion": conclusion, "id": id_}
+        v = releases.verdict
+        lane = [run("tests"), run("engine")]
+        main = [run("tests", "in_progress", None, 2), run("engine", "queued", None, 2)]
+        self.assertEqual(v(lane + main, ""), "passed")
+        self.assertEqual(v([run("CI OK"), run("CI OK", "in_progress", None, 2)], "CI OK"), "passed")
+        self.assertEqual(v([run("tests", conclusion="failure"), run("tests", id_=2), run("engine")], ""), "passed")
+        self.assertEqual(v([run("tests", conclusion="failure"), run("tests", "in_progress", None, 2)], ""),
+                         "running")  # a re-run of a failed check: CI is still going
+        self.assertEqual(v([run("tests"), run("engine", conclusion="failure")], ""), "failed")
+
 
 class RecordTest(unittest.TestCase):
     DEPLOYMENT = {"id": 1, "sha": "0fbb863247605e2e050c7a930b71d68791fc8200", "created_at": "2026-12-05T11:40:58Z"}
