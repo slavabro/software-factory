@@ -65,6 +65,28 @@ class CauseTests(Cases):
         p, run, nxt = self.failing(75)
         self.assertEqual(nxt["step"]["id"], "verify")  # not `build`, where its on_fail goes back to
         self.assertEqual((runlog.get(run.id).failures("verify"), runlog.get(run.id).transients("verify")), (0, 1))
+        self.assertTrue(flow.world_retry(runlog.get(run.id), "verify"))  # after a pause, in the engine
+
+    def test_every_failure_records_its_class_where_it_happens(self):
+        _, run, _ = self.failing(1)
+        self.assertEqual(runlog.get(run.id).steps[-1].cause, runlog.CHANGE)  # a check of the change, counted
+        self.assertFalse(flow.world_retry(runlog.get(run.id), "verify"))
+        with self.assertRaisesRegex(runlog.RunLogError, "records its class"):
+            runlog.begin(run.id, "build")
+            runlog.end(run.id, "failed")  # no failure without one
+
+    def test_an_agent_step_that_failed_with_no_class_named_is_the_changes_and_a_named_one_is_kept(self):
+        repo = self.project(process(), "true")
+        run = runlog.start(SHOP, str(repo), "feature")
+        with self.merged(repo) as p:
+            flow.begin(p, run.id, "design")
+            flow.end(p, run.id, "design", "failed")
+            self.assertEqual(runlog.get(run.id).steps[-1].cause, runlog.CHANGE)
+        run = runlog.start(SHOP, str(repo), "feature", target="task", subject="2")
+        with self.merged(repo) as p:
+            flow.begin(p, run.id, "design")
+            flow.end(p, run.id, "design", "failed", cause=runlog.WORLD)
+            self.assertEqual(runlog.get(run.id).steps[-1].cause, runlog.WORLD)
 
     def test_it_runs_again_as_often_as_the_catalog_says_then_ends_failed_naming_the_cause(self):
         p, run, _ = self.failing(75)
@@ -73,7 +95,7 @@ class CauseTests(Cases):
         end = flow.advance(p, runlog.get(run.id))
         self.assertEqual((end["state"], end["result"]), ("done", "failed"))
         row = runlog.get(run.id).steps[-1]
-        self.assertEqual((row.result, row.cause), ("failed", runlog.TRANSIENT))
+        self.assertEqual((row.result, row.cause), ("failed", runlog.WORLD))
         self.assertEqual(runlog.get(run.id).transients("verify"), 3)  # the first try and the catalog's two again
 
     def test_a_failure_of_the_work_still_goes_back(self):

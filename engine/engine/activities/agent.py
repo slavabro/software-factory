@@ -8,7 +8,9 @@
 - A heartbeat every 30 s with progress, which is also how a cancel arrives. If the machine slept anyway (lid closed
   on battery), a marker next to the run's log says so, and the run is recorded as interrupted, not failed.
 - The flow's budget is checked in that same loop, on a monotonic clock (a sleep does not spend it): past it the agent is
-  stopped and the step fails `AgentOverBudget`, which is not retried. Whatever the way out (done, budget, cancel,
+  stopped and the step fails `AgentOverBudget`, which is not retried. An agent that exits failed (`AgentFailed`) or
+  is stopped by a signal (`AgentInterrupted`) is the world's failure, not the change's: Temporal tries it again after a
+  pause (workflows/flow.py `agent_options`), in the step's own session. Whatever the way out (done, budget, cancel,
   signal) what the agent printed is settled into the run's digest first, so a stopped step keeps what it was doing.
 - A flow step's session is kept by its ID (sfactory/agentsession.py) before the process starts when the factory names
   it, else as soon as the client's output reports it, so a worker that dies loses nothing. A check sent back resumes
@@ -85,12 +87,14 @@ async def run_agent_session(inp: StepInput) -> StepResult:
     # (its main checkout), never the branch the agent works on
     wcfg = await asyncio.to_thread(config.trusted, worktree, main.default_branch, worktree.name)
     kept = bool(inp.run_id and inp.step)  # a flow step: its session is kept by ID (a bare session has none to keep)
-    wanted = inp.resume or bool(inp.resume_from)
+    attempt = activity.info().attempt
+    own = inp.resume or (kept and attempt > 1)  # tried again after the world failed it: it goes on in its own session
+    wanted = own or bool(inp.resume_from)
 
     def choose(fresh: bool) -> agentsession.Choice:
         if not kept:
             return agentsession.Choice("", False, "")
-        return agentsession.choose(inp.run_id, inp.step, inp.resume_from, inp.resume, wcfg.agent_client,
+        return agentsession.choose(inp.run_id, inp.step, inp.resume_from, own, wcfg.agent_client,
                                    bool(wcfg.agent_resume_args), bool(wcfg.agent_session_args), fresh)
 
     def resolve(chosen: agentsession.Choice) -> tuple[list[str], dict[str, str]] | None:
@@ -118,7 +122,6 @@ async def run_agent_session(inp: StepInput) -> StepResult:
     out_path = runner.agent_raw_path(Path(inp.paths.log))  # what the client printed; settled into the digest below
     log_path = Path(inp.paths.log)
     folder = outputs.root() / log_path.stem
-    attempt = activity.info().attempt
     started = time.time()
     deadline = CLOCK() + inp.budget_minutes * 60 if inp.budget_minutes > 0 else None
     before = await asyncio.to_thread(outputs.snapshot, worktree)  # what "the step produced something" is judged against
@@ -211,23 +214,24 @@ async def run_agent_session(inp: StepInput) -> StepResult:
     assert code is not None  # a stop by the budget was raised above; every other way out has an exit code
     if stop == "signal":  # not the agent's own failure, worth a retry
         raise ApplicationError(f"the agent was stopped by signal {-code}; output {out_path}", type="AgentInterrupted")
-    if code != 0:
+    if code != 0:  # the agent crashed (an API error, a limit): the world's, tried again after a pause
         raise ApplicationError(f"the agent exited with {code}; output {runner.agent_output_path(log_path)}",
-                               type="AgentFailed", non_retryable=True)
+                               type="AgentFailed")
     changed = await asyncio.to_thread(
         lambda: rulesguard.violations(worktree, wcfg, rules_before, inp.edits_rules, rulesguard.remote_tip(worktree, main.default_branch)))
     if changed:  # by any route: a tool, git plumbing, a ref moved: what judges the work is not the step's to change
         said = "the step changed the project's rules, which no step may: " + ", ".join(changed)
         with open(inp.paths.log, "a") as log:
             log.write(f"\nfactory engine: {said}\n")
-        return StepResult(ok=False, message=said)
+        return StepResult(ok=False, message=said, cause=runlog.CHANGE)
     if result.denials:
         said = agentresult.blocked(result.denials, wcfg.agent_allowed_tools)
         worked = await asyncio.to_thread(runner.did_work, worktree, before, [folder], started)
         with open(inp.paths.log, "a") as log:
             log.write(f"\nfactory engine: {said}" + ("; the step produced its work another way, so it goes on" if worked else "") + "\n")
         if wcfg.agent_on_denied == "fail" and not worked:
-            return StepResult(ok=False, message=said)  # nothing produced: failed with the reason; a retry changes nothing
+            # nothing produced: failed with the reason, the box's (the world's), not the change's; a retry changes nothing
+            return StepResult(ok=False, message=said, cause=runlog.WORLD)
     took = f"agent finished in {int(time.time() - started) // 60} min"
     if not kept:
         return StepResult(ok=True, message=took)

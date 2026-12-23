@@ -36,7 +36,7 @@ from typing import Any
 
 from temporalio import workflow
 from temporalio.common import RetryPolicy, VersioningBehavior
-from temporalio.exceptions import ActivityError, ApplicationError, CancelledError, TimeoutError
+from temporalio.exceptions import ActivityError, ApplicationError, CancelledError, TimeoutError, TimeoutType
 
 with workflow.unsafe.imports_passed_through():
     from engine.models import (
@@ -61,25 +61,33 @@ SETTLE_GRACE = timedelta(minutes=2)  # past a step's budget, for the activity to
 INTERRUPT_RETRY = timedelta(minutes=30)  # how long an interrupted agent step (a restart, a signal) may still be retried
 
 
-def agent_options(budget: timedelta) -> dict[str, Any]:
+WORLD, BUDGET = "world", "budget"  # the failure classes the workflow sets (sfactory/causes.py; a test keeps them equal)
+WORLD_TRIES = 3  # an agent session the world failed (it crashed, a signal stopped it, its worker died) is tried this often
+
+
+def agent_options(budget: timedelta, pause: timedelta = timedelta(minutes=1)) -> dict[str, Any]:
     """How an agent step is scheduled, from its budget alone: the one place the numbers meet. The activity stops the agent at
-    `budget`; Temporal's own timeout is one grace later, the backstop for a worker that died; an interrupted step may be retried
-    only inside the retry window after that."""
+    `budget`; Temporal's own timeout is one grace later, the backstop for a worker that died. A session the world failed
+    (the agent crashed or was stopped by a signal, its worker died) is tried again after `pause`, doubling, inside the
+    retry window: in the step's own session, and never counted against the change's tries. Past its budget is the
+    person's to decide, and an agent command that is not there stays so."""
     return {
         "start_to_close_timeout": budget + SETTLE_GRACE,
         "schedule_to_close_timeout": budget + SETTLE_GRACE + INTERRUPT_RETRY,
         "heartbeat_timeout": HEARTBEAT_TIMEOUT,
-        "retry_policy": RetryPolicy(maximum_attempts=2, non_retryable_error_types=["AgentFailed", "AgentMissing",
-                                                                                   "AgentOverBudget"]),
+        "retry_policy": RetryPolicy(maximum_attempts=WORLD_TRIES, initial_interval=pause, backoff_coefficient=2,
+                                    non_retryable_error_types=["AgentMissing", "AgentOverBudget"]),
         "cancellation_type": workflow.ActivityCancellationType.WAIT_CANCELLATION_COMPLETED,
     }
 
 
 def over_budget(e: ActivityError) -> bool:
     """The agent step ran past its budget: stopped by its own activity (`AgentOverBudget`), or, with no worker left to
-    do it, by Temporal's timeout one grace later. One test, so a step has one route to `timed_out`."""
+    do it, by Temporal's own timeout one grace later. One test, so a step has one route to `timed_out`. A heartbeat that
+    stopped (a worker that died) or a retry window spent is the world's."""
     cause = e.cause
-    return isinstance(cause, TimeoutError) or (isinstance(cause, ApplicationError) and cause.type == "AgentOverBudget")
+    return isinstance(cause, TimeoutError) and cause.type == TimeoutType.START_TO_CLOSE or \
+        isinstance(cause, ApplicationError) and cause.type == "AgentOverBudget"
 STATE = timedelta(minutes=2)  # a state activity: git reads and the run log
 WAIT = timedelta(minutes=8)  # a decision opens: its brief, with its one cheap agent pass (5 minutes at most)
 COMMANDS = timedelta(hours=2)  # a script step's commands (each has its own timeout)
@@ -260,6 +268,10 @@ class FlowWorkflow:
                 self.state = f"waiting for {nxt.step}"
                 return FlowResult(state="waiting", run_id=self.run_id, summary=f"waiting for an answer to {nxt.step}")
             failed = ""  # another step runs: the run no longer ends on the failed one
+            if nxt.after_world:  # the world failed its last try: a pause first, then the same step (no try of the change)
+                self.state = f"{nxt.step}: tried again after a failure outside the change"
+                await workflow.sleep(timedelta(seconds=nxt.world_pause))
+                self.state = f"{nxt.step} ({nxt.how})"
             if nxt.how == "exec":
                 await self._state("flow_exec", this, FlowStepResult, COMMANDS)
                 continue
@@ -300,7 +312,7 @@ class FlowWorkflow:
                                       step=nxt.step, resume_from="" if resume else nxt.resume_from,
                                       fallback_prompt=fallback,
                                       budget_minutes=max(1, int(left.total_seconds() // 60)), resume=resume),
-                            result_type=StepResult, **agent_options(left),
+                            result_type=StepResult, **agent_options(left, timedelta(seconds=nxt.world_pause)),
                             summary=f"agent: {prompt.splitlines()[0][:80]}")
                         if not session.ok and session.feedback and not asked_again:  # no result: once more, same session
                             asked_again = True
@@ -309,9 +321,9 @@ class FlowWorkflow:
                         result = "ok" if session.ok else "failed"  # not ok: the agent ran but could not do its work
                         problem, cause = ("", "") if session.ok else (session.message, session.cause)
                         asks = session.question if session.status == "blocked" else ""
-                    except ActivityError as e:
+                    except ActivityError as e:  # every try failed: past its budget, or the world's (not the change's)
                         result, timed_out = "failed", over_budget(e)
-                        problem = str(e.cause or e)[:500]
+                        problem, cause = str(e.cause or e)[:500], BUDGET if timed_out else WORLD
                 done = False
                 if result != "ok" or asks:
                     break

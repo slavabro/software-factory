@@ -70,7 +70,7 @@ BLOCK_KEYS = frozenset({"kind", "name", "does", "skill", "run", "run_from", "run
                         "outcomes", "hands_over", "needs_after", "step_inputs"})
 INPUT = re.compile(r"[a-z][a-z0-9_]*")  # an input's name: $FACTORY_IN_<NAME> for a script
 # Words a script block may not report as an outcome: a step's results and the run log's own causes
-NOT_OUTCOMES = ("ok", "failed", causes.TRANSIENT, causes.ENGINE, causes.RESUMED, causes.CONTRACT)
+NOT_OUTCOMES = ("ok", "failed", *causes.CLASSES, causes.ENGINE, causes.RESUMED)
 INPUT_KINDS = ("from", "template", "source", "path", "data", "decision")  # besides plain text
 INPUT_FORMS = ("text", *INPUT_KINDS)  # every form an input takes: what each layer's table of them must cover
 

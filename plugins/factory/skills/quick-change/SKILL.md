@@ -16,8 +16,8 @@ Follow it and the repo's CLAUDE.md files for every folder you touch.
 
 1. `factory task show KEY --json`: the body is the ask and its acceptance criteria. No key: stop.
 2. **Is it small?** Before you change anything: if the task needs more than a local change (a second area, stored
-   data, an API, a security behaviour, a decision that is the principal's), touch no file, write "needs the full flow:
-   <why>" in `build.md` and fail the step. The principal starts the full flow. If it turns out big only once you are
+   data, an API, a security behaviour, a decision that is the principal's), touch no file and return the step's
+   result as blocked, asking "needs the full flow: <why>". The principal starts the full flow. If it turns out big only once you are
    in it, stop the same way, and say which files you had already changed.
 3. Write the plan at the top of `build.md`: what changes and where, and how each acceptance criterion will be proved.
 4. Build by the plan, with its tests, in the repo's existing patterns. Run only the tests you name (the ones

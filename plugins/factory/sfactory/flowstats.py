@@ -16,7 +16,7 @@ from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field
 from typing import Any, NamedTuple
 
-from . import runlog
+from . import causes, runlog
 
 MIN_RUNS = 3  # fewer runs than this back a figure: it says how few, and the finding does not name a step
 SHOWN_REASONS = 5  # the latest reasons a step shows (the panel and the API)
@@ -299,7 +299,7 @@ def runs_behind(metric: Metric, runs: Iterable[runlog.Run], step: str, times: An
 
 # ---- the ruler: where a task's time goes, what fails and what lands (flow.ruler reads it) ---------------------------
 
-UNCLASSIFIED = "unclassified"  # a failure whose step recorded no cause (`runlog.StepRow.cause` "")
+UNCLASSIFIED = "unclassified"  # a failure whose row has no class (written before every failure had one: causes.class_of)
 ROLLOUT_WATCH = "factory:watch-deploy"  # the block whose failure after a landing is a failed rollout
 
 
@@ -333,7 +333,7 @@ class Rule:
     tasks: tuple[Elapsed, ...] = ()
     ended: int = 0  # runs that ended, refused starts left out
     failed: int = 0  # of those, ended `failed`
-    classes: Mapping[str, int] = field(default_factory=dict)  # failed runs by the cause their failed step recorded
+    classes: Mapping[str, int] = field(default_factory=dict)  # failed runs by class (failure_class)
     landings: int = 0  # deploying steps (the merge) that passed
     rollouts_failed: int = 0  # of those, followed in their run by a failed ROLLOUT_WATCH step
     steps: Mapping[str, StepTimes] = field(default_factory=dict)  # flowstats.measure's, as the flow figures show them
@@ -368,17 +368,19 @@ def _step_rule(t: StepTimes, kind: str) -> dict[str, Any]:
     classes: dict[str, int] = {}
     for w in t.whys:
         if w.result == "failed":
-            classes[w.cause or UNCLASSIFIED] = classes.get(w.cause or UNCLASSIFIED, 0) + 1
+            known = causes.class_of(w.cause) or UNCLASSIFIED
+            classes[known] = classes.get(known, 0) + 1
     return {"kind": kind, "attempts": t.attempts, "failed": t.failed, "failed_share": t.failed_share,
             "classes": classes, "seconds": sum(s.seconds for s in t.took), "median_seconds": t.median_took,
             "waited": sum(s.seconds for s in t.waits)}
 
 
 def failure_class(run: runlog.Run) -> str:
-    """The class of a failed run: the cause its last failed step recorded (item 3 of the plan sets one for every
-    failure), UNCLASSIFIED when it recorded none."""
+    """The class of a failed run (causes.py: world, budget, contract, change): the one its last failed step recorded
+    where it failed; `world` when no step failed (the engine failed the run outside any step: a step owns every failure
+    of the change); UNCLASSIFIED for a row written before every failure had a class."""
     failed = next((s for s in reversed(run.steps) if s.result == "failed"), None)
-    return (failed.cause if failed else "") or UNCLASSIFIED
+    return (causes.class_of(failed.cause) or UNCLASSIFIED) if failed else causes.WORLD
 
 
 def rule(runs: Iterable[runlog.Run], entries: Iterable[Mapping[str, Any]], until: dt.datetime) -> Rule:

@@ -99,7 +99,7 @@ class Retries(Base):
     def test_a_failed_step_runs_again_once_resumed_and_the_steps_before_it_do_not(self):
         self.to_verify()
         runlog.begin(self.run_.id, "verify")
-        runlog.end(self.run_.id, "failed")
+        runlog.end(self.run_.id, "failed", cause=runlog.CHANGE)
         runlog.finish(self.run_.id, "failed")
         failed = runlog.get(self.run_.id)
         self.assertEqual((runlog.resumable(failed), runlog.reruns(failed)), (True, "verify"))

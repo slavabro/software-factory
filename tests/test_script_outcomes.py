@@ -190,7 +190,7 @@ class Routing(Outcomes):
         self.gate("flaky")
         self.step(run_id, "check")
         row = runlog.get(run_id).steps[-1]
-        self.assertEqual((row.result, row.cause), ("failed", ""))
+        self.assertEqual((row.result, row.cause), ("failed", runlog.CHANGE))
         self.assertEqual(self.next(run_id), "work")
         self.assertEqual(runlog.get(run_id).failures("check"), 1)
 
@@ -199,7 +199,7 @@ class Routing(Outcomes):
         self.step(run_id, "work")
         self.gate("conflict")
         self.step(run_id, "check")
-        self.assertEqual(runlog.get(run_id).steps[-1].cause, "")  # not routed, so a plain failure, bounded as before
+        self.assertEqual(runlog.get(run_id).steps[-1].cause, runlog.CHANGE)  # not routed, so a plain failure, bounded as before
         self.assertEqual(self.next(run_id), "work")
         self.step(run_id, "work")
         self.step(run_id, "check")
@@ -291,7 +291,7 @@ class Routing(Outcomes):
         self.assertFalse(done["ok"])
         self.assertIn("did not make gate.md", done["outputs"]["note"])
         row = runlog.get(run_id).steps[-1]
-        self.assertEqual((row.result, row.cause), ("failed", ""))  # the work's failure: on_fail takes it and counts it
+        self.assertEqual((row.result, row.cause), ("failed", runlog.CHANGE))  # the work's failure: on_fail takes it and counts it
         self.assertEqual(self.next(run_id), "work")
         self.assertEqual(runlog.get(run_id).failures("check"), 1)
 
@@ -316,9 +316,9 @@ class Routing(Outcomes):
         entry = {"outcomes": ["conflict"], "exits": {"conflict": "sync"}, "transient_exits": [75]}
         failed = [{"code": 75, "blocking": True}]
         self.assertEqual(flow.cause(entry, failed, "conflict"), "conflict")
-        self.assertEqual(flow.cause(entry, failed, "other"), runlog.TRANSIENT)
-        self.assertEqual(flow.cause({**entry, "exits": {}}, [{"code": 1, "blocking": True}], "conflict"), "")
-        self.assertEqual(flow.cause({**entry, "outcomes": []}, [{"code": 1, "blocking": True}], "conflict"), "")
+        self.assertEqual(flow.cause(entry, failed, "other"), runlog.WORLD)
+        self.assertEqual(flow.cause({**entry, "exits": {}}, [{"code": 1, "blocking": True}], "conflict"), runlog.CHANGE)
+        self.assertEqual(flow.cause({**entry, "outcomes": []}, [{"code": 1, "blocking": True}], "conflict"), runlog.CHANGE)
 
 
 class EngineVerbs(unittest.TestCase):
@@ -372,7 +372,7 @@ class SentBack(Outcomes):
         self.gate("conflict")  # a word its block (no `outcomes`) does not report
         self.step(run_id, "go-on")  # fails, and `continue` goes on to the next step
         run = runlog.get(run_id)
-        self.assertEqual((run.steps[-1].result, run.steps[-1].cause), ("failed", ""))
+        self.assertEqual((run.steps[-1].result, run.steps[-1].cause), ("failed", runlog.CHANGE))
         self.assertEqual(self.next(run_id), "flaky")
         flaky = self.entry(run_id, "flaky")
         self.assertFalse(flow.sent_back(self.p, run, flaky))
@@ -387,7 +387,7 @@ class CatchUp(Outcomes):
         run_id = runlog.start(SHOP, str(self.repo), "round", executor="engine").id
         for step, result, cause in rows:
             runlog.begin(run_id, step)
-            runlog.end(run_id, result, cause=cause)
+            runlog.end(run_id, result, cause=cause or (runlog.CHANGE if result == "failed" else ""))
         return runlog.get(run_id)
 
     FIRST = (("work", "ok", ""), ("check", "ok", ""), ("go-on", "ok", ""), ("flaky", "ok", ""), ("brief", "ok", ""),
@@ -395,7 +395,7 @@ class CatchUp(Outcomes):
 
     def test_a_failure_that_sends_nothing_back_starts_no_round(self):
         brief = {e["id"]: e for e in flow.plan(self.p, "round")}["brief"]
-        for failed, cause in (("go-on", ""), ("flaky", runlog.TRANSIENT)):
+        for failed, cause in (("go-on", ""), ("flaky", runlog.WORLD)):
             with self.subTest(failed):
                 run = self.rows(*self.FIRST, ("work", "ok", ""), ("check", "ok", ""), (failed, "failed", cause))
                 runlog.finish(run.id, "ok")
@@ -448,7 +448,7 @@ class ShippedBehaviour(Outcomes):
         self.assertEqual(self.next(run_id), "flaky")
         self.gate("-", 75)
         self.step(run_id, "flaky")
-        self.assertEqual(runlog.get(run_id).steps[-1].cause, runlog.TRANSIENT)
+        self.assertEqual(runlog.get(run_id).steps[-1].cause, runlog.WORLD)
         self.assertEqual(self.next(run_id), "flaky")  # the world failed: the same step again
         self.step(run_id, "flaky")
         self.assertEqual(self.next(run_id), "done:failed")  # transient_retries 1
@@ -651,7 +651,7 @@ class RealConflict(Base):
         pushed = self.head()
         self.assertEqual(self.next(), "name")  # the world fails `name` once (a runner gone), then it passes
         runlog.begin(self.run_id, "name")
-        runlog.end(self.run_id, "failed", cause=runlog.TRANSIENT)
+        runlog.end(self.run_id, "failed", cause=runlog.WORLD)
         self.script("name")
         (self.seed / "b.txt").write_text("elsewhere\n")  # main moves again, on another file: a merge would be clean
         git("add", "b.txt", cwd=self.seed)
@@ -692,7 +692,7 @@ class RealConflict(Base):
         with mock.patch.dict(os.environ, {"PROBE_FAILS": "1"}):
             self.assertFalse(self.script("check")["ok"])
         row = runlog.get(self.run_id).steps[-1]
-        self.assertEqual((row.result, row.cause), ("failed", ""))
+        self.assertEqual((row.result, row.cause), ("failed", runlog.CHANGE))
         self.assertEqual(self.next(), "work")  # on_fail: back to the work, and it counts
         self.assertEqual(runlog.get(self.run_id).failures("check"), 1)
 
@@ -729,7 +729,8 @@ class ShippedFlows(Base):
         for step in steps:
             self.assertEqual(self.next(run_id), step)
             runlog.begin(run_id, step)
-            runlog.end(run_id, "approved" if kinds[step] == "human" else result)
+            runlog.end(run_id, "approved" if kinds[step] == "human" else result,
+                       cause=runlog.CHANGE if result == "failed" else "")
 
     def next(self, run_id: str) -> str:
         view = flow.advance(self.p, runlog.get(run_id))
@@ -738,7 +739,7 @@ class ShippedFlows(Base):
     def fails(self, run_id: str, step: str, cause: str = "") -> None:
         self.assertEqual(self.next(run_id), step)
         runlog.begin(run_id, step)
-        runlog.end(run_id, "failed", cause=cause)
+        runlog.end(run_id, "failed", cause=cause or runlog.CHANGE)
 
     def test_the_shipped_flows_pass_the_check(self):
         self.assertEqual(sdlc.check(config.load(self.repo)).errors, [])
@@ -764,7 +765,7 @@ class ShippedFlows(Base):
         plan = {e["id"]: e for e in flow.plan(self.p, "design-to-main")}
         self.assertFalse({"sync"} & set(plan))
         self.assertEqual(plan["merge-gate"]["exits"], {})
-        self.assertEqual(flow.cause(plan["merge-gate"], [], "conflict"), "")  # the word is not routed: a plain failure
+        self.assertEqual(flow.cause(plan["merge-gate"], [], "conflict"), runlog.CHANGE)  # the word is not routed: a plain failure
         order = [i for i, e in plan.items() if not e["side"]]  # a side step is entered by a route
         run_id = runlog.start(SHOP, str(self.repo), "design-to-main").id
         self.walk(run_id, order[:order.index("merge-gate")])
@@ -934,7 +935,7 @@ class ReadOutcome(unittest.TestCase):
 class Caused(Base):
     def test_caused_counts_a_steps_failures_with_one_cause_and_transients_is_one_of_them(self):
         run = runlog.start("p", str(self.base), "f")
-        for step, cause in (("g", "conflict"), ("g", runlog.TRANSIENT), ("g", "conflict"), ("g", ""), ("h", "conflict")):
+        for step, cause in (("g", "conflict"), ("g", runlog.WORLD), ("g", "conflict"), ("g", runlog.CHANGE), ("h", "conflict")):
             runlog.begin(run.id, step)
             runlog.end(run.id, "failed", cause=cause)
         got = runlog.get(run.id)

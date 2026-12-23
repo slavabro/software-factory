@@ -28,7 +28,7 @@ exists, say so and stop.
 Read the design's acceptance criteria (the task body when it has no design). Check each one against the code and the
 tests on this branch, and tick it in the design. Read the proof that exists (the Build step's `build.md`, the gate's result in the
 run); do not run the project's suites yourself: the gate step ran them outside the box, and a suite that needs more than your
-box allows cannot finish here. Run one named test only when a criterion names it and no result shows it. If one is not met, say which and stop: the step fails and the run waits for a person.
+box allows cannot finish here. Run one named test only when a criterion names it and no result shows it. If one is not met, say which and stop: the step reports blocked and the run waits for a person.
 A criterion you cannot verify is not met: say why (one exception, for looks that were not taken, is below).
 
 A criterion citing `look:ID` is checked from the look step's `looks.md` (your input `looks`): every line of that ID is
@@ -61,8 +61,8 @@ and commit again; never amend a commit you did not make in this step.
 
 ## When nobody can answer
 
-In an unattended run (`FACTORY_RUN` is set) there is no one to ask. A criterion that is not met is a stop, not a
-question: end with the unmet criterion and the evidence, make no commit and write no `complete.md`. A criterion that was
+In an unattended run (`FACTORY_RUN` is set) there is no one to ask. A criterion that is not met is a stop: make no
+commit, and return the step's result as blocked, with the unmet criterion and its evidence as your question. A criterion that was
 not taken (section 2) is not a stop. If you are unsure whether a changed file
 belongs to the task, record the question under "Open Questions" in the design with your recommendation, leave the file
 out of the commit when the recommendation is "no", and list it in your result. Interactive runs may ask.

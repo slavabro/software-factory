@@ -227,7 +227,7 @@ def _after(run: runlog.Run, by: dict[str, dict[str, Any]], order: list[str],
             return _go(by, order, last.step, routes[last.cause], "ok") \
                 if run.routed(last.step, last.cause) <= max_retries else ("end", "failed")
         return _go(by, order, last.step, routes.get("ok", "next"), "ok")
-    if last.cause == runlog.TRANSIENT:  # the world failed, not the work: the same step again, never back to earlier work
+    if last.cause == runlog.WORLD:  # the world failed, not the change: the same step again, never back to earlier work
         return last.step if run.transients(last.step) <= entry.get("transient_retries", 0) else ("end", "failed")
     if kind == "script" and last.cause and last.cause in routes:  # a word the block reports: the table says where, bounded
         return _go(by, order, last.step, routes[last.cause], "failed") \
@@ -242,6 +242,15 @@ def _after(run: runlog.Run, by: dict[str, dict[str, Any]], order: list[str],
     return ("end", "failed")
 
 
+WORLD_PAUSE = 60  # seconds a failure of the world waits before its step runs again (the engine's; a session goes on)
+
+
+def world_retry(run: runlog.Run, step: str) -> bool:
+    """`step` runs again because the world failed its last try (not the change): what waits `WORLD_PAUSE` first."""
+    last = run.steps[-1] if run.steps else None
+    return last is not None and last.step == step and last.result == "failed" and last.cause == runlog.WORLD
+
+
 def _go(by: dict[str, dict[str, Any]], order: list[str], step: str, target: str,
         ended: str) -> str | tuple[str, str]:
     """An exit's target: `end` (the run ends `ended`), `next`, or a step id."""
@@ -251,13 +260,13 @@ def _go(by: dict[str, dict[str, Any]], order: list[str], step: str, target: str,
 
 
 def cause(entry: dict[str, Any], results: list[dict[str, Any]], word: str = "") -> str:
-    """Why a step failed, when not its work: the word its command reported, when its block declares it and the step's
-    `exits` route it; else `transient` when it ended with one of `transient_exits` (the world failed); else "" (the
-    work: `on_fail` routes it, and it counts against its retries). The one place that names a failed row's cause."""
+    """Why a script step failed: the word its command reported, when its block declares it and the step's `exits` route
+    it; else `world` when it ended with one of `transient_exits` (the world failed); else `change` (`on_fail` routes
+    it, and it counts against its retries). The one place that names a failed script row's cause."""
     if word and word in entry.get("outcomes", ()) and word in (entry.get("exits") or {}):
         return word
     failed = next((r for r in reversed(results) if r["code"] != 0 and r["blocking"]), None)
-    return runlog.TRANSIENT if failed and failed["code"] in entry.get("transient_exits", ()) else ""
+    return runlog.WORLD if failed and failed["code"] in entry.get("transient_exits", ()) else runlog.CHANGE
 
 
 def _view(entry: dict[str, Any], attempt: int, opened: bool) -> dict[str, Any]:
@@ -673,11 +682,11 @@ def _reasons(project: sdlc.Project, run: runlog.Run, entry: dict[str, Any]) -> l
 
 def _sends_back(row: runlog.StepRow, by: dict[str, dict[str, Any]]) -> bool:
     """A row that sends the run back (the one rule `_reasons` and `catches_up` read): a person's changes or revision, a rejection,
-    a failure, but not one that sent nothing back: the world's (`transient`), the engine's (`engine`), a step a person
+    a failure, but not one that sent nothing back: the world's (`world`), the engine's (`engine`), a step a person
     resumed (`resumed`), each of which runs the same step again, or one `on_fail: continue` goes on past."""
     if row.result in ("revise", "changes", "rejected"):
         return True
-    return row.result == "failed" and row.cause not in (runlog.TRANSIENT, runlog.ENGINE, runlog.RESUMED) \
+    return row.result == "failed" and row.cause not in (runlog.WORLD, runlog.ENGINE, runlog.RESUMED) \
         and (by.get(row.step) or {}).get("on_fail") != "continue"
 
 
@@ -972,7 +981,7 @@ def _begin(project: sdlc.Project, run_id: str, step: str, model: str, own_sessio
     if not ok:
         problem = problem or _why(results)
         _, found = _close_outputs(project, run, row, entry, False, problem)
-        runlog.end(run_id, "failed")
+        runlog.end(run_id, "failed", cause=runlog.CHANGE)  # what it needs (a merge, an input, a check) is the change's
     return {"step": step, "ok": ok, "model": used, "attempt": row.attempt, "hooks": results,
             "out": str(outputs.folder(run.id, step, row.attempt)), "context": context(project, entry, run, row.attempt),
             **({"outputs": found} if found else {}), **({"problem": problem} if problem else {})}
@@ -982,8 +991,8 @@ def end(project: sdlc.Project, run_id: str, step: str, result: str, problem: str
         attempt: int = 0, checked: bool = False, cause: str = "") -> dict[str, Any]:
     """An agent step ends. When the agent says ok, its `after` actions run, and a blocking failure makes it failed.
     `problem`: why it failed, when the caller knows (kept as the step's note, where a person reads it). `checked`: the
-    `after` actions already ran (`check`), so they do not run again: the step ends on `result`. `cause`: why it failed
-    when it was not the work (a runlog cause, as `runlog.CONTRACT`: the agent returned no result)."""
+    `after` actions already ran (`check`), so they do not run again: the step ends on `result`. `cause`: the failure's
+    class where it happened (causes.py: `world`, `budget`, `contract`); none is the change's (`change`)."""
     if result not in ("ok", "failed", "interrupted"):
         raise FlowError("an agent step ends ok, failed or interrupted (the machine slept through its time budget)")
     with _one(run_id, step, attempt):
@@ -1010,7 +1019,7 @@ def _end(project: sdlc.Project, run_id: str, step: str, result: str, problem: st
     ok, found = _close_outputs(project, run, open_step, entry, result == "ok", problem)
     if result == "ok" and not ok:
         result = "failed"
-    runlog.end(run_id, result, cause=cause if result == "failed" else "")
+    runlog.end(run_id, result, cause=(cause or runlog.CHANGE) if result == "failed" else "")
     return {"step": step, "ok": result == "ok", "result": result, "hooks": results, "outputs": found}
 
 

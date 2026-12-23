@@ -42,7 +42,8 @@ will change.
 
 - **In a factory flow** the step's inputs include `design_decision` (listed in the prompt; `$FACTORY_IN_DESIGN_DECISION`
   for a script). It is the owner's decision at the design gate, from the run's own record, and the flow starts the build
-  only when it is `approved`. Trust it: do not look for a checkbox, do not ask. If the input is missing, report an error.
+  only when it is `approved`. Trust it: do not look for a checkbox, do not ask. If the input is missing, return the step's result as blocked
+  and say so.
 - **By hand** (no flow): look for the design's review file. If it has an approval box that is not ticked, say so and
   ask whether to go on or approve first.
 - Unresolved open questions in a design still `drafting`: list them and ask, or see below.
