@@ -1096,8 +1096,8 @@ class EventTests(Base):
                     "mergeable": mergeable, "mergeStateStatus": state}
 
         def fired(seen, *prs):
-            fresh, seen = events.new(events.read(self.base, "main", wanted, gh=self.gh({"pr list": list(prs)})), seen,
-                                     wanted)
+            fresh, seen = events.new(events.read(self.base, "main", wanted, gh=self.gh({"pr list": list(prs)}),
+                                                 conflicts=lambda base, head: True), seen, wanted)
             return [e.id for e in fresh], seen
         self.assertEqual(fired([], pr("CONFLICTING"))[0], [])  # what stands when it is first read is history
         _, seen = fired([])
@@ -1109,9 +1109,45 @@ class EventTests(Base):
             got += ids
         self.assertEqual(got, ["pr.conflicted:#4:h1:b1", "pr.clean:#4:h1:b3", "pr.conflicted:#4:h1:b4",
                                "pr.behind:#4:h1:b5", "pr.behind:#4:h2:b5"])
-        data = events.read(self.base, "main", wanted, gh=self.gh({"pr list": [pr("CONFLICTING")]}))[0]
+        data = events.read(self.base, "main", wanted, gh=self.gh({"pr list": [pr("CONFLICTING")]}),
+                           conflicts=lambda base, head: True)[0]
         self.assertEqual(data.data, {"pr": "4", "branch": "factory/fix", "head": "h1", "url": "u"})
         self.assertTrue(data.at.endswith("+00:00"))
+
+    def test_a_conflict_the_forge_says_is_sent_to_repair_only_once_git_says_so_too(self):
+        from sfactory import events
+        wanted = set(events.PR_STATES)
+        stale = {"number": 4, "headRefName": "factory/fix", "headRefOid": "h1", "baseRefOid": "b1", "url": "u",
+                 "mergeable": "CONFLICTING", "mergeStateStatus": "DIRTY"}
+        read = lambda said: [e.name for e in events.read(  # noqa: E731
+            self.base, "main", wanted, gh=self.gh({"pr list": [stale]}), conflicts=lambda base, head: said)]
+        self.assertEqual(read(True), ["pr.conflicted"])
+        self.assertEqual(read(False), ["pr.behind"])  # the forge's flag lagged: git merges it clean
+        self.assertEqual(read(None), [])  # git can't be asked yet: not known, so no repair starts
+
+    def test_git_says_whether_a_head_conflicts_with_its_base(self):
+        from sfactory import events
+        repo = self.base / "conf"
+        run = lambda *a: subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@t", *a], cwd=repo,  # noqa: E731
+                                        check=True, capture_output=True, text=True).stdout.strip()
+        repo.mkdir()
+        run("init", "-q", "-b", "main")
+        (repo / "a").write_text("1\n")
+        run("add", "-A")
+        run("commit", "-qm", "a")
+        run("remote", "add", "origin", str(repo))
+        start = run("rev-parse", "HEAD")
+        for name, text in (("x", "2\n"), ("y", "3\n")):
+            run("checkout", "-q", "-b", name, start)
+            (repo / "a").write_text(text)
+            run("commit", "-qam", name)
+        run("checkout", "-q", "-b", "z", start)
+        (repo / "b").write_text("b\n")
+        run("add", "-A")
+        run("commit", "-qm", "z")
+        ask = events.git_conflicts(repo)
+        x, y, z = (run("rev-parse", b) for b in ("x", "y", "z"))
+        self.assertEqual((ask(x, y), ask(x, z), ask("f" * 40, x)), (True, False, None))
 
     def test_a_newly_wanted_event_takes_stock_and_the_others_go_on(self):
         from sfactory import events
@@ -1241,6 +1277,30 @@ class PreapprovedTests(Base):
         entry = {e["id"]: e for e in flow.plan(self.p, "feature-delivery")}["approve"]
         self.assertFalse(flow.preapproved(self.p, runlog.get(run_id), entry))
 
+    def unasked(self, run_id: str, kept: bool) -> None:
+        row = runlog.begin(run_id, "unasked")
+        runlog.output_begin(run_id, row.seq, "unasked", row.attempt, "")
+        if kept:
+            runlog.output_end(run_id, row.seq, kept=[{"name": "yes.md", "bytes": 60, "sha256": ""}])
+        runlog.end(run_id, "ok", cause="unasked" if kept else "")
+
+    def test_the_merge_approval_passes_after_a_repair_only_on_the_landing_rules_command(self):
+        entry = {e["id"]: e for e in flow.plan(self.p, "feature-delivery")}["approve-merge"]
+        run_id = self.start()
+        self.unasked(run_id, False)
+        self.assertFalse(flow.preapproved(self.p, runlog.get(run_id), entry))  # no file: the person is asked
+        runlog.begin(run_id, "approve-merge")
+        runlog.end(run_id, "approved", person=True, basis="h1")
+        self.unasked(run_id, True)  # after a sync: the command said the yes still stands
+        self.assertTrue(flow.preapproved(self.p, runlog.get(run_id), entry))
+        self.assertEqual(self.next(run_id), "queue")  # the word skips the report, and the approval passes on its own
+        row = runlog.get(run_id).steps[-1]
+        self.assertEqual((row.step, row.result, row.auto), ("approve-merge", "approved", True))
+        runlog.begin(run_id, "approve-merge")
+        runlog.end(run_id, "changes", person=True, basis="h2")
+        self.unasked(run_id, True)
+        self.assertFalse(flow.preapproved(self.p, runlog.get(run_id), entry))  # the last answer sent it back: asked
+
     def test_a_person_who_sent_the_design_back_is_asked_again(self):
         run_id = self.start(design_preapproved="yes")
         self.to_approval(run_id, None)
@@ -1252,8 +1312,9 @@ class PreapprovedTests(Base):
     def test_which_shipped_approvals_carry_the_rule(self):
         def rules(pid: str) -> dict:
             return {e["id"]: e["preapproved"] for e in flow.plan(self.p, pid) if e["kind"] == "human"}
-        self.assertEqual(rules("feature-delivery"), {"approve": self.RULE, "approve-merge": {}})  # never the merge
-        self.assertEqual(rules("design-to-main"), {"approve": {}, "approve-merge": {}})
+        landing = {"if_kept": {"from": "unasked", "file": "yes.md"}}  # only the project's [landing] rules, by a command
+        self.assertEqual(rules("feature-delivery"), {"approve": self.RULE, "approve-merge": landing})
+        self.assertEqual(rules("design-to-main"), {"approve": {}, "approve-merge": landing})
 
     def test_a_quick_fix_has_no_review_so_its_plan_is_always_asked(self):
         run_id = self.start("quality-fix", design_preapproved="yes")
@@ -1447,7 +1508,7 @@ class ReviseTests(Base):
         with self.assertRaisesRegex(flow.FlowError, "this approval takes no note"):
             flow.answer(self.p, run_id, "approve-merge", "approved", who="desk", person=True, note="ship it")
         flow.answer(self.p, run_id, "approve-merge", "revise", who="desk", person=True, note="Rename the flag.")
-        merge = {e["id"]: e for e in flow.plan(self.p, "feature-delivery")}["merge"]
+        merge = {e["id"]: e for e in flow.plan(self.p, "feature-delivery")}["queue"]
         self.assertIn("it was revise", flow.unmet(self.p, runlog.get(run_id), merge))  # the earlier answer is gone
         self.assertEqual(flow.advance(self.p, runlog.get(run_id))["step"]["id"], "revise-merge")
         row = runlog.begin(run_id, "revise-merge")

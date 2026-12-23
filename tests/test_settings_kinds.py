@@ -52,6 +52,8 @@ CASES = {
                 {"max_sessions": "2"}),
     "dispatch": ("", {"max_parallel": "2", "ask_kinds": "product money"}, {"max_parallel": "many"}),
     "limits": ("", {"window": "30", "open_hours": "8"}, {"open_hours": "soon"}),
+    "landing": ("", {"candidates": "2", "reruns": "1", "ask_after_repair": "always", "unasked": "quick-change"},
+                {"reruns": "once"}),
 }
 # a stand-in `gh`: `pr list` shows the PR it opened (none at first); `pr create` fails once when told to
 FAKE_GH = """

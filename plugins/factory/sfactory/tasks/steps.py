@@ -5,7 +5,10 @@ FACTORY_TARGET and FACTORY_SUBJECT (the run's task), and what the action was giv
     apply        the run's action (FACTORY_DATA_ACTION) on the tracker: task.create, task.update, task.drop,
                  task.approve or task.unapprove
     start        the run's task in progress
-    name-in-pr   the tracker's closing reference for the task added to the run's open PR
+    name-in-pr   the tracker's reference to the task added to the run's open PR (never a closing one: merging
+                 does not close the task)
+    close        the run's task done, once the lane has landed the run's change and the rollout that carries it is
+                 healthy (or the project ships nothing): the one step that closes a task
     intake-context, intake-check, intake-create
                  a task from the person's words (FACTORY_DATA_ASK; tasks/intake.py): what the drafting agent reads,
                  the check of its draft, and the task made from the approved one
@@ -27,6 +30,8 @@ from .. import config as config_mod
 from .. import gh as gh_mod
 from .. import runlog, targets
 from ..engine import checkout_of
+from ..merge import queue as lane_queue
+from ..merge import rollouts
 from . import intake
 from .model import CHANGEABLE, MOVES, Change, Draft, Task, move_problems
 from .port import Tracker, TrackerError, open_tracker
@@ -137,7 +142,7 @@ def apply(env: Mapping[str, str], cwd: Path) -> str:
 
 
 def start(env: Mapping[str, str], cwd: Path) -> str:
-    """The task in progress. No step closes a task: the merged PR that names it does."""
+    """The task in progress. Only `close` ends it, once its change landed and its rollout is healthy."""
     run, _, _, tracker = context(env, cwd)
     key = run.on("task")
     if not key:
@@ -154,7 +159,7 @@ def name_in_pr(env: Mapping[str, str], cwd: Path, gh: str = "gh") -> str:
     key = run.on("task")
     if not key:
         raise StepError("the run has no task")
-    line = tracker.reference(key, closing=True)
+    line = tracker.reference(key, closing=False)  # the task closes when its rollout is healthy (`close`), not on merge
     got = gh_mod.call(cwd, "pr", "view", "--json", "number,body", gh=gh, timeout=None)
     if got.returncode:
         raise StepError("no open PR for this run's branch: open it before naming the task in it")
@@ -166,6 +171,27 @@ def name_in_pr(env: Mapping[str, str], cwd: Path, gh: str = "gh") -> str:
     if edited.returncode:
         raise StepError(f"the PR's body could not be changed: {edited.stderr.strip()}")
     return f"PR #{pr['number']}: {line}"
+
+
+def close(env: Mapping[str, str], cwd: Path) -> str:
+    """The run's task done, when the lane's record says the run's change landed and its rollout is healthy (or the
+    project ships nothing). A run with no task has nothing to close."""
+    run = runlog.get(env.get("FACTORY_RUN", ""))
+    if run is not None and not run.on("task"):
+        return "the run has no task: nothing to close"
+    run, _, _, tracker = context(env, cwd)
+    key = run.on("task")
+    ready = (rollouts.HEALTHY, rollouts.NONE)
+    landed = next((e for e in lane_queue.entries(run.project)
+                   if e.by == run.id and e.state == lane_queue.LANDED and e.rollout_state in ready), None)
+    if landed is None:
+        raise StepError(f"the lane has not landed this run's change with a healthy rollout: {key} stays open")
+    task = tracker.get(key)
+    if task.status != "done":  # a rerun of this step finds it closed
+        task = tracker.update(key, Change({"status": "done"}))
+    record(run, tracker, task, env)
+    how = "its rollout healthy" if landed.rollout_state == rollouts.HEALTHY else "the project ships nothing"
+    return f"{task.key} {task.title}: done (#{landed.pr} landed as {landed.landed[:10]}, {how})"
 
 
 def _moving(env: Mapping[str, str], cwd: Path, dry_run: bool) -> str:
@@ -283,7 +309,7 @@ def intake_create(env: Mapping[str, str], cwd: Path) -> str:
 
 
 MOVE_PACE = 1.0  # seconds between writes: trackers rate-limit creation (GitHub's secondary limits)
-STEPS = {"apply": apply, "start": start, "name-in-pr": name_in_pr, "move-check": move_check,
+STEPS = {"apply": apply, "start": start, "name-in-pr": name_in_pr, "close": close, "move-check": move_check,
          "move": move, "intake-context": intake_context, "intake-check": intake_check,
          "intake-create": intake_create}
 

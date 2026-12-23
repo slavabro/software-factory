@@ -16,6 +16,8 @@ branch and applies the fields to that, never to a copy a face read earlier.
                    space-separated)
     dispatch       [dispatch] in .factory.toml: what the dispatch flow may start (numbers; lists space-separated)
     limits         [limits] in .factory.toml: the stop rule's window and its limit on each of the ruler's numbers
+    landing        [landing] in .factory.toml: the lane onto the default branch (numbers; ask_after_repair a word;
+                   unasked flow ids, space-separated)
 """
 
 from __future__ import annotations
@@ -240,30 +242,42 @@ def _dispatch(cfg: Config, name: str, fields: dict[str, str]) -> Change:
     return change
 
 
-def _limits(cfg: Config, name: str, fields: dict[str, str]) -> Change:
-    _no_name("limits", name)
-    known = [f.name for f in dataclasses.fields(config_mod.Limits)]
-    if not fields or set(fields) - set(known):
-        raise KindError(f"a limits change takes {', '.join(known)}")
-    if bad := [key for key, text in fields.items() if not (text.strip().isascii() and text.strip().isdigit())]:
-        raise KindError(f"limits: {bad[0]} is a whole number")
-    values = {key: int(text) for key, text in fields.items()}
+def _section(section: str, cls: type, what: str, reader: str) -> Callable[[Config, str, dict[str, str]], Change]:
+    """A kind that writes one section of .factory.toml whose keys are the fields of `cls`, each as its default's type:
+    a whole number, a word, or a list (space-separated)."""
+    def kind(cfg: Config, name: str, fields: dict[str, str]) -> Change:
+        _no_name(section, name)
+        defaults = cls()
+        known = [f.name for f in dataclasses.fields(cls)]
+        if not fields or set(fields) - set(known):
+            raise KindError(f"a {section} change takes {', '.join(known)}")
+        numbers = [key for key in fields if isinstance(getattr(defaults, key), int)]
+        if bad := [key for key in numbers if not (fields[key].strip().isascii() and fields[key].strip().isdigit())]:
+            raise KindError(f"{section}: {bad[0]} is a whole number")
+        values: dict[str, object] = {key: int(text) if key in numbers else text.split()
+                                     if isinstance(getattr(defaults, key), list) else text.strip()
+                                     for key, text in fields.items()}
 
-    def change(tree: Path) -> tuple[list[str], str, str]:
-        path = tree / CONFIG_NAME
-        before = path.read_text() if path.is_file() else ""
-        text = before
-        for key, value in values.items():
-            text = tomledit.set_key(text, ("limits",), key, value, create=True)
-        config_mod.parse(tree, text, path)  # what is written is what dispatch and support read
-        if text == before:
-            raise KindError("nothing to change: [limits] already says that")
-        path.write_text(text)
-        lines = "\n".join(f"- `{k}` = `{v}`" for k, v in values.items())
-        return [CONFIG_NAME], "limits: the stop rule's limits", (
-            f"Changes `[limits]` in `{CONFIG_NAME}`:\n\n{lines}\n\nDispatch and support read the default branch, so it "
-            "applies once this merges.")
-    return change
+        def change(tree: Path) -> tuple[list[str], str, str]:
+            path = tree / CONFIG_NAME
+            before = path.read_text() if path.is_file() else ""
+            text = before
+            for key, value in values.items():
+                text = tomledit.set_key(text, (section,), key, value, create=True)
+            config_mod.parse(tree, text, path)  # what is written is what its readers read
+            if text == before:
+                raise KindError(f"nothing to change: [{section}] already says that")
+            path.write_text(text)
+            lines = "\n".join(f"- `{k}` = `{v}`" for k, v in values.items())
+            return [CONFIG_NAME], f"{section}: {what}", (
+                f"Changes `[{section}]` in `{CONFIG_NAME}`:\n\n{lines}\n\n{reader} read the default branch, so it "
+                "applies once this merges.")
+        return change
+    return kind
+
+
+_limits = _section("limits", config_mod.Limits, "the stop rule's limits", "Dispatch and support")
+_landing = _section("landing", config_mod.Landing, "the lane onto the default branch", "The lane and the delivery flows")
 
 
 KINDS: dict[str, Kind] = {k.key: k for k in (
@@ -276,6 +290,7 @@ KINDS: dict[str, Kind] = {k.key: k for k in (
     Kind("support", "factory/support-settings", _support),
     Kind("dispatch", "factory/dispatch-settings", _dispatch),
     Kind("limits", "factory/limits-settings", _limits),
+    Kind("landing", "factory/landing-settings", _landing),
 )}
 
 REFUSALS = (KindError, flow_mod.FlowError, tasks_settings.SettingsError, CiSettingsError, DeploySettingsError,

@@ -375,7 +375,7 @@ class Steps(unittest.TestCase):
         self.assertEqual(json.loads(Path(env["FACTORY_RESULT"]).read_text())["events"],
                          [{"event": "task.created", "data": {"task": key}}])
 
-    def test_start_puts_the_task_in_progress_and_no_step_closes_it(self):
+    def test_start_puts_the_task_in_progress_and_no_step_closes_it_before_it_lands(self):
         key = self.tracker.create(Draft(title="Review me", kind="bug")).key
         run = runlog.start(self.project, str(self.repo), "feature-delivery", target="task", subject=key)
         steps.start(self.env(run), self.repo)
@@ -391,6 +391,33 @@ class Steps(unittest.TestCase):
                     step(self.env(run), self.repo)
                 with self.subTest(step=name, decided=decided):
                     self.assertEqual(self.tracker.get(key).status, "in_progress")
+
+    def test_only_a_landed_change_with_a_healthy_rollout_closes_the_task(self):
+        from sfactory.merge import queue, rollouts
+
+        key = self.tracker.create(Draft(title="Ship me", kind="bug")).key
+        run = runlog.start(self.project, str(self.repo), "feature-delivery", target="task", subject=key)
+        steps.start(self.env(run), self.repo)
+        with self.assertRaisesRegex(steps.StepError, "stays open"):
+            steps.close(self.env(run), self.repo)  # not in the lane: nothing landed
+        entry = queue.queue(self.project, 7, "a" * 40, "ship", by=run.id)
+        entry = queue.put(entry, state=queue.LANDED, landed="b" * 40, rollout_state=rollouts.RUNNING)
+        with self.assertRaisesRegex(steps.StepError, "stays open"):
+            steps.close(self.env(run), self.repo)  # merged, its rollout not healthy yet: merging closes nothing
+        self.assertEqual(self.tracker.get(key).status, "in_progress")
+        queue.put(entry, rollout_state=rollouts.HEALTHY)
+        env = self.env(run)
+        self.assertIn("done (#7 landed as bbbbbbbbbb, its rollout healthy)", steps.close(env, self.repo))
+        self.assertEqual((self.tracker.get(key).status, TaskStore().get(self.project, key).status), ("done", "done"))
+        self.assertEqual(json.loads(Path(env["FACTORY_RESULT"]).read_text())["events"],
+                         [{"event": "task.done", "data": {"task": key}}])
+        steps.close(self.env(run), self.repo)  # a rerun finds it closed
+        self.assertEqual(self.tracker.get(key).status, "done")
+
+    def test_a_run_with_no_task_has_nothing_to_close_and_the_pr_only_names_the_task(self):
+        run = runlog.start(self.project, str(self.repo), "feature-delivery")
+        self.assertEqual(steps.close(self.env(run), self.repo), "the run has no task: nothing to close")
+        self.assertNotIn("Closes", self.tracker.reference("1", closing=False))
 
     def test_change_leaves_blank_fields_and_clears_a_dash(self):
         key = self.tracker.create(Draft(title="x", bucket="Now", priority="P2")).key

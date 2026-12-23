@@ -751,11 +751,11 @@ class ShippedFlows(Base):
                 before = order[:order.index("name-in-pr") + 1]
                 run_id = runlog.start(SHOP, str(self.repo), pid).id
                 self.walk(run_id, before)
-                self.assertEqual(self.next(run_id), "report-merge")  # the normal pass falls through past the side steps
-                self.walk(run_id, ["report-merge", "approve-merge", "release"])
-                self.fails(run_id, "merge-gate", "conflict")
-                self.walk(run_id, ["sync", "push", "name-in-pr", "report-merge", "approve-merge",
-                                   "release", "merge-gate", "merge"])
+                self.assertEqual(self.next(run_id), "unasked")  # the normal pass falls through past the side steps
+                self.walk(run_id, ["unasked", "report-merge", "approve-merge", "queue"])
+                self.fails(run_id, "landed", "conflict")  # the lane put it out: git could not merge it
+                self.walk(run_id, ["sync", "push", "name-in-pr", "unasked", "report-merge", "approve-merge",
+                                   "queue", "landed"])
                 ran = [s.step for s in runlog.get(run_id).steps]
                 for done in ("build", "docs", "open-pr", "checks", "complete", "gate"):
                     self.assertLessEqual(ran.count(done), 1, done)  # the work before is not done again
@@ -764,12 +764,12 @@ class ShippedFlows(Base):
     def test_design_to_main_has_no_short_path_and_a_conflict_still_goes_back_to_design(self):
         plan = {e["id"]: e for e in flow.plan(self.p, "design-to-main")}
         self.assertFalse({"sync"} & set(plan))
-        self.assertEqual(plan["merge-gate"]["exits"], {})
-        self.assertEqual(flow.cause(plan["merge-gate"], [], "conflict"), runlog.CHANGE)  # the word is not routed: a plain failure
+        self.assertEqual(plan["landed"]["exits"], {"rollout": "end"})
+        self.assertEqual(flow.cause(plan["landed"], [], "conflict"), runlog.CHANGE)  # the word is not routed: a plain failure
         order = [i for i, e in plan.items() if not e["side"]]  # a side step is entered by a route
         run_id = runlog.start(SHOP, str(self.repo), "design-to-main").id
-        self.walk(run_id, order[:order.index("merge-gate")])
-        self.fails(run_id, "merge-gate")
+        self.walk(run_id, order[:order.index("landed")])
+        self.fails(run_id, "landed")
         self.assertEqual(self.next(run_id), "design")
 
     def test_a_patch_that_puts_the_side_path_on_the_normal_pass_is_refused(self):
@@ -833,7 +833,7 @@ class ConsumerPatches(Base):
 
     def clean(self) -> None:
         """No error, and no factory variant made unfit by the side path (a variant may not fit for its own reasons:
-        design-to-main sets `merge-gate`, so a patch without it was never one design-to-main fits)."""
+        design-to-main sets `landed`, so a patch without it was never one design-to-main fits)."""
         self.assertEqual(self.report.errors, [])
         self.assertFalse([w for w in self.report.warnings if "does not fit" in w and ("sync" in w or "recheck" in w)],
                          self.report.warnings)
@@ -842,8 +842,8 @@ class ConsumerPatches(Base):
         self.project({}, toml="[ci]\n")  # CI proves the merged work: nothing on the path needs `[verify]`
         self.clean()
         self.assertIn("sync", self.order())
-        self.assertEqual({e["id"]: e for e in flow.plan(self.p, "feature-delivery")}["merge-gate"]["exits"],
-                         {"conflict": "sync"})
+        self.assertEqual({e["id"]: e for e in flow.plan(self.p, "feature-delivery")}["landed"]["exits"],
+                         {"conflict": "sync", "checks": "build", "rollout": "end"})
         self.assertEqual(sdlc.unmet_needs(self.p, "feature-delivery"), [])
         self.starts()
 
@@ -858,12 +858,13 @@ class ConsumerPatches(Base):
         self.project({"skip": ["name-in-pr"]})
         self.clean()
         self.assertIn("sync", self.order())
-        self.walk_from(self.starts(), "push", ["report-merge"])
+        self.walk_from(self.starts(), "push", ["unasked", "report-merge"])
 
-    def test_a_replaced_gate_that_reports_no_word_loses_the_side_path_with_a_warning(self):  # (d)
-        self.project({}, toml='[verify]\ncommands = ["true"]\n[sdlc]\nreplace = { "factory:merge-gate" = '
+    def test_a_replaced_wait_that_does_not_report_a_conflict_loses_the_side_path_with_a_warning(self):  # (d)
+        self.project({}, toml='[verify]\ncommands = ["true"]\n[sdlc]\nreplace = { "factory:landed" = '
                               '"repo:mygate" }\n',
                      blocks={"mygate.toml": 'kind = "script"\nname = "G"\ndoes = "g"\nrun = ["true"]\n'
+                                            'outcomes = ["checks", "rollout"]\n'
                                             'runs_in = ["session", "engine"]\n'})
         self.clean()
         self.assertTrue(any("`repo:mygate`" in w and "`conflict`" in w for w in self.report.warnings),
@@ -874,35 +875,36 @@ class ConsumerPatches(Base):
     def test_a_step_inserted_after_the_naming_step_runs_on_the_normal_pass(self):  # (e)
         self.project({"insert": [{"after": "name-in-pr", "step": {"id": "qa", "block": "factory:verify"}}]})
         self.clean()
-        self.walk_from(self.starts(), "name-in-pr", ["qa", "report-merge"])
+        self.walk_from(self.starts(), "name-in-pr", ["qa", "unasked", "report-merge"])
 
     def conflict_goes_back_to_build(self, run_id: str) -> None:
-        """A conflict at the merge gate is a plain failure: on_fail takes it back to build, as before #365."""
-        self.walk_from(run_id, "release", [])
-        runlog.begin(run_id, "merge-gate")
+        """A conflict the lane found is a plain failure: on_fail takes it back to build, as before #365."""
+        self.walk_from(run_id, "queue", [])
+        runlog.begin(run_id, "landed")
         runlog.end(run_id, "failed", cause=flow.cause(
-            {e["id"]: e for e in flow.plan(self.p, "feature-delivery")}["merge-gate"], [], "conflict"))
+            {e["id"]: e for e in flow.plan(self.p, "feature-delivery")}["landed"], [], "conflict"))
         self.assertEqual(flow.advance(self.p, runlog.get(run_id))["step"]["id"], "build")
 
     def test_a_patch_without_the_syncs_way_back_leaves_the_path_out_with_a_warning(self):  # (g)
-        self.project({"set": {"sync": {"exits": None}}})  # sync would pass on to report-merge: a merge never pushed
+        self.project({"set": {"sync": {"exits": None}}})  # sync would pass on to unasked: a merge never pushed
         self.clean()
-        self.assertTrue(any("side step `sync` passes on to `report-merge`, a step of the normal pass" in w
+        self.assertTrue(any("side step `sync` passes on to `unasked`, a step of the normal pass" in w
                             for w in self.report.warnings), self.report.warnings)
         self.assertNotIn("sync", self.order())
-        self.assertEqual({e["id"]: e for e in flow.plan(self.p, "feature-delivery")}["merge-gate"]["exits"], {})
+        self.assertEqual({e["id"]: e for e in flow.plan(self.p, "feature-delivery")}["landed"]["exits"],
+                         {"checks": "build", "rollout": "end"})
         self.conflict_goes_back_to_build(self.starts())
 
     def test_a_normal_step_inserted_after_the_sync_runs_on_the_normal_pass_and_keeps_the_path(self):  # (h)
         self.project({"insert": [{"after": "sync", "step": {"id": "qa", "block": "factory:verify"}}]})
         self.clean()
         self.assertIn("sync", self.order())  # sync says where its pass goes (the push), so a step after it is not on its path
-        self.walk_from(self.starts(), "name-in-pr", ["qa", "report-merge"])
+        self.walk_from(self.starts(), "name-in-pr", ["qa", "unasked", "report-merge"])
 
     def test_a_patch_without_the_sync_drops_the_route_to_it_with_a_warning_and_starts(self):  # (i)
         self.project({"skip": ["sync"]})
         self.clean()
-        self.assertTrue(any("`merge-gate` exits.conflict → `sync`" in w for w in self.report.warnings),
+        self.assertTrue(any("`landed` exits.conflict → `sync`" in w for w in self.report.warnings),
                         self.report.warnings)
         self.assertFalse({"sync"} & set(self.order()))
         self.conflict_goes_back_to_build(self.starts())
@@ -913,8 +915,8 @@ class ConsumerPatches(Base):
         self.assertEqual(len(said), 1, said)
         self.assertIn("quality-fix", said[0])
 
-    def test_a_patch_without_the_merge_gate_leaves_the_side_path_out(self):  # (f)
-        self.project({"skip": ["merge-gate"]})
+    def test_a_patch_without_the_landing_wait_leaves_the_side_path_out(self):  # (f)
+        self.project({"skip": ["landed"]})
         self.clean()
         self.assertFalse({"sync"} & set(self.order()))
         self.starts()

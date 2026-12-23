@@ -395,7 +395,7 @@ class QuickChange(unittest.TestCase):
 
     def test_it_keeps_every_gate_to_the_merge(self):
         self.assertEqual(self.ids, ["start", "build", "open-pr", "checks", "gate", "push", "name-in-pr", "sync",
-                                    "approve-merge", "revise-merge", "release", "merge-gate", "merge", "watch"])
+                                    "unasked", "approve-merge", "revise-merge", "queue", "landed"])
         main = next(s for s in self.project.processes["feature-delivery"]["steps"] if s["id"] == "approve-merge")
         mine = next(s for s in self.flow["steps"] if s["id"] == "approve-merge")
         self.assertEqual((mine["asks"], mine["binds"]), (main["asks"], main["binds"]))
@@ -409,7 +409,8 @@ class QuickChange(unittest.TestCase):
     def test_a_merge_conflict_takes_the_main_flows_short_path_and_asks_again(self):
         by = {s["id"]: s for s in self.flow["steps"]}
         main = {s["id"]: s for s in self.project.processes["feature-delivery"]["steps"]}
-        self.assertEqual(by["merge-gate"]["exits"], main["merge-gate"]["exits"])
+        self.assertEqual(by["landed"]["exits"], main["landed"]["exits"])
+        self.assertEqual(by["landed"]["exits"], {"conflict": "sync", "checks": "build", "rollout": "end"})  # back to its owner
         self.assertEqual(by["sync"]["exits"], main["sync"]["exits"])
         self.assertEqual(by["sync"]["exits"], {"ok": "push"})  # the merged work is pushed, CI runs on it and you are asked again
         self.assertTrue(by["sync"]["side"])
@@ -473,7 +474,7 @@ class VariantsFollowTheProjectsMainFlow(unittest.TestCase):
         self.assertEqual(project.report.errors, [])
         for pid in ("feature-delivery", "quality-fix", "design-to-main"):
             with self.subTest(pid):
-                self.assertEqual((self.stage_of(project, pid, "qa"), self.stage_of(project, pid, "merge")), ("QA", "QA"))
+                self.assertEqual((self.stage_of(project, pid, "qa"), self.stage_of(project, pid, "landed")), ("QA", "QA"))
 
     def test_a_step_referring_to_one_a_variant_leaves_out_makes_it_run_the_main_flow(self):
         project = self.project({"insert": [{"after": "complete", "step": {
@@ -513,9 +514,9 @@ class VariantsFollowTheProjectsMainFlow(unittest.TestCase):
                 self.assertNotEqual(sdlc.flow_hash("variant"), before)
 
     def test_a_step_a_variant_skips_may_be_gone_already(self):
-        project = self.project({"skip": ["watch"]})
+        project = self.project({"skip": ["review"]})
         self.assertEqual(project.report.errors, [])
-        self.assertNotIn("watch", self.ids(project, "quality-fix"))
+        self.assertNotIn("review", self.ids(project, "quality-fix"))
 
     def test_a_variant_that_does_not_fit_runs_the_main_flow_and_says_so(self):
         project = self.project({"skip": ["complete"]})
@@ -1034,8 +1035,8 @@ class TheShippedStageSkills(unittest.TestCase):
 
 class TheShippedFlow(unittest.TestCase):
     IDS = ["start", "design", "review", "look-plan", "report", "approve", "revise-design", "build", "docs", "open-pr",
-           "checks", "complete", "gate", "look", "push", "name-in-pr", "sync", "report-merge", "approve-merge",
-           "revise-merge", "release", "merge-gate", "merge", "watch"]
+           "checks", "complete", "gate", "look", "push", "name-in-pr", "sync", "unasked", "report-merge", "approve-merge",
+           "revise-merge", "queue", "landed"]
     PLAN = IDS  # it calls no other flow: CI on the pull request is the one full test run
 
     def project(self, text='[verify]\ncommands = ["true"]\n[ci]\ngate = "Tests"\n', **kw):
@@ -1065,7 +1066,8 @@ class TheShippedFlow(unittest.TestCase):
         for gate in ("approve", "approve-merge"):
             self.assertEqual(steps[gate]["asks"], "always")
         self.assertEqual(steps["approve-merge"]["binds"], "head")
-        self.assertEqual(steps["merge"]["requires"], {"approve-merge": "approved"})
+        self.assertEqual(steps["queue"]["requires"], {"approve-merge": "approved"})
+        self.assertEqual(steps["landed"]["requires"], {"approve-merge": "approved"})
         self.assertEqual(steps["build"]["requires"], {"approve": "approved"})
 
     def test_the_review_gate_gets_at_least_the_budget_of_the_build(self):
@@ -1081,7 +1083,7 @@ class TheShippedFlow(unittest.TestCase):
         self.assertEqual(steps["checks"]["on_fail"], {"back_to": "build", "retries": 2})
 
     def test_the_merge_ships_to_the_catalogs_production_unless_a_flow_says_another(self):
-        entry = next(e for e in flow.plan(self.project(), "feature-delivery") if e["id"] == "merge")
+        entry = next(e for e in flow.plan(self.project(), "feature-delivery") if e["id"] == "landed")
         self.assertEqual(entry.get("env", "production"), "production")
 
     def test_docs_come_before_the_gate_so_one_gate_judges_the_finished_tree(self):

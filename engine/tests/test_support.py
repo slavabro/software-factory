@@ -1041,6 +1041,34 @@ class Sweeps(Department):
         self.assertEqual([(e.event, e.data) for e in sent], [("support.cleared", {"key": "limits"})])
         self.assertEqual(case.key, "reported:limits")
 
+    async def test_a_held_lane_and_a_change_made_by_hand_put_out_of_it_are_cases(self) -> None:
+        """Plan item 6: the lane held (main red, a rollout failed) asks through the Inbox, once, and clears when it goes
+        on; a change made by hand that the lane put out is a case of its own until it is back or gone."""
+        sent: list[EmitInput] = []
+        lane = {"held": "", "since": "", "queue": [], "recent": []}
+
+        async def keep(client: Any, settings: Any, inp: EmitInput) -> EmitResult:
+            sent.append(inp)
+            return EmitResult()
+        with mock.patch.object(flow_acts, "emit", keep), mock.patch.object(ops, "landing", lambda s, p: lane):
+            await self.sweep()
+            self.assertEqual(sent, [])
+            lane["held"] = "main's checks are red"
+            lane["recent"] = [{"pr": 12, "state": "out", "by": "label", "reason": "conflicts with main"},
+                              {"pr": 14, "state": "landed", "by": "label", "reason": "landed"}]
+            await self.sweep(dt.timedelta(minutes=1))
+            self.assertEqual(sorted((e.event, e.data["key"]) for e in sent),
+                             [("support.reported", "landing"), ("support.reported", "landing:12")])
+            for e in sent:
+                self.took("support.reported", **e.data)
+            sent.clear()
+            await self.sweep(dt.timedelta(minutes=5))
+            self.assertEqual(sent, [])  # open: reported once
+            lane["held"], lane["recent"] = "", []
+            await self.sweep(dt.timedelta(minutes=10))
+        self.assertEqual(sorted((e.event, e.data["key"]) for e in sent),
+                         [("support.cleared", "landing"), ("support.cleared", "landing:12")])
+
     async def test_the_support_feed_sweeps_each_project_with_support_on_or_a_question_open(self) -> None:
         kind = feeds.kinds()["support"]
         self.assertEqual(await kind.subjects(self.settings), [feeds.Subject(PROJECT, str(self.repo))])

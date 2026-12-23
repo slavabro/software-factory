@@ -1,0 +1,7 @@
+kind = "script"
+name = "Land without asking?"
+does = "Says whether the run's change may land without asking the person again (`factory pr unasked`), by the project's `[landing]` rules: the person's last yes still stands when the branch gained only merges of the default branch whose resolution stayed within the conflicting lines (`ask_after_repair`), or the flow is one whose changes land without asking (`unasked`: a clean review, green checks, no protected file). Keeps `yes.md` with the reason when one holds, which the approval's `preapproved` reads, and reports `unasked` so the flow skips the report (its `exits`). Otherwise keeps nothing, and the person is asked."
+outcomes = ["unasked"]
+run = ["factory pr unasked \"$(gh pr view --json number -q .number)\" --step \"${FACTORY_IN_STEP:-approve-merge}\""]
+runs_in = ["session", "engine"]
+reads = ["landing.ask_after_repair", "landing.unasked", "merge.review_block", "merge.review_check", "merge.review_exempt", "merge.light_check", "ci.gate"]

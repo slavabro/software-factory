@@ -1,6 +1,6 @@
 {
   "name": "Design to main",
-  "description": "Feature delivery with nothing built: the design (or the written decision) is what reaches main, through a PR you approve; merging it closes the task.",
+  "description": "Feature delivery with nothing built: the design (or the written decision) is what reaches main, through a PR you approve; the task closes once it lands (and its rollout, if any, is healthy).",
   "extends": "feature-delivery",
   "department": "design",
   "patch": {
@@ -11,7 +11,6 @@
       "docs",
       "look",
       "gate",
-      "watch",
       "sync"
     ],
     "set": {
@@ -32,7 +31,7 @@
           "changes": "design",
           "rejected": "end"
         },
-        "shows": "its report, the change, its checks and its review; approving is for the work as it is now, and lets the merge gate merge it",
+        "shows": "its report, the change, its checks and its review; approving is for the work as it is now, and puts it in the lane onto main",
         "review": {
           "set": "code",
           "files": [
@@ -51,17 +50,19 @@
           "ok": "complete"
         }
       },
-      "merge-gate": {
+      "push": {
+        "description": "Open the PR, held for you: it waits for your yes",
+        "inputs": {
+          "hold": "true"
+        }
+      },
+      "landed": {
         "on_fail": {
           "back_to": "design",
           "retries": 1
         },
-        "exits": null
-      },
-      "push": {
-        "description": "Open the PR, held for you: the merge gate answers ASK until you release it",
-        "inputs": {
-          "hold": "true"
+        "exits": {
+          "rollout": "end"
         }
       }
     }
