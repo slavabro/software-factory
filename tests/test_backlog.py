@@ -628,6 +628,27 @@ class Steps(unittest.TestCase):
             with self.assertRaisesRegex(steps.StepError, "could not be filed .*the tracker is down.*kept in .*tasks.md"):
                 steps.file_tasks(env, self.repo)
 
+    def test_a_failure_after_some_kept_tasks_are_filed_still_records_those(self):
+        run = runlog.start(self.project, str(self.repo), "upgrade")
+        env = self.kept_tasks(run, "## Upgrade db\nx\n\n## Upgrade cache\ny\n")
+        create = memory.MemoryTracker.create
+        calls = []
+
+        def second_fails(tracker, draft):
+            calls.append(draft.title)
+            if len(calls) == 2:
+                raise steps.TrackerError("the tracker is down")
+            return create(tracker, draft)
+
+        with mock.patch.object(memory.MemoryTracker, "create", second_fails):
+            with self.assertRaisesRegex(steps.StepError, "could not be filed .*kept in .*tasks.md"):
+                steps.file_tasks(env, self.repo)
+        [filed] = self.tracker.tasks()
+        self.assertEqual(filed.title, "Upgrade db")
+        self.assertEqual(TaskStore().get(self.project, filed.key).title, "Upgrade db")  # the projection shows it
+        events = json.loads(Path(env["FACTORY_RESULT"]).read_text())["events"]
+        self.assertEqual([e["data"]["task"] for e in events if e["event"] == "task.created"], [filed.key])
+
     def test_every_shipped_flow_whose_agent_step_keeps_tasks_files_them(self):
         # the starters a project copies its flows from (sdlc.starters), and the flows this repo runs
         flows = {f"starter {name}": json.loads(path.read_text()).get("steps", []) for name, path in sdlc.starters().items()}
