@@ -100,6 +100,12 @@ name = "Mockup"
 made = "fact"
 does = "the pages and pictures earlier steps kept, to open"
 
+[views.scope]
+group = "change"
+name = "Scope"
+made = "fact"
+does = "the files the design declares it will change: the project's rules among them, and those a change in flight also changes"
+
 [views.architecture]
 group = "change"
 name = "Architecture"
@@ -161,7 +167,7 @@ detail = "everything"
 
 [review_sets.design]
 name = "Design review"
-views = ["summary", "documents", "mockup", "architecture", "choices", "risks"]
+views = ["summary", "documents", "mockup", "scope", "architecture", "choices", "risks"]
 detail = "short"
 
 [review_sets.code]
@@ -176,7 +182,7 @@ detail = "short"
 
 [review_sets.everything]
 name = "Everything"
-views = ["summary", "documents", "mockup", "architecture", "stored_data", "blast_radius", "code_diff", "tests_ci", "risks", "choices", "cost"]
+views = ["summary", "documents", "mockup", "scope", "architecture", "stored_data", "blast_radius", "code_diff", "tests_ci", "risks", "choices", "cost"]
 detail = "everything"
 
 # The actions every face offers (the Desk, `factory engine act`, `factory task …`, the API), each run as its flow:

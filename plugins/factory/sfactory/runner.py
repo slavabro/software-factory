@@ -535,13 +535,15 @@ def did_work(worktree: Path, before: str, folders: list[Path], since: float) -> 
 def agent_invocation(wcfg: Config, prompt: str, worktree: Path, env: dict, model: str = "",
                      dirs: tuple[str, ...] = (), edits_rules: bool = False,
                      session: str = "", resume: bool = False, interactive: bool = False,
-                     read_only: bool = False, result: bool = False) -> tuple[list[str], dict] | None:
+                     read_only: bool = False, result: bool = False,
+                     allowed: tuple[str, ...] = ()) -> tuple[list[str], dict] | None:
     """The agent's argv and environment for a session in `worktree`, or None when the agent CLI isn't on PATH.
     `session`, `resume`, `interactive`: which session, and for whom (`agent_argv`). `read_only`: the step's block only
     looks and reports (READ_ONLY_TOOLS). `result`: a flow step, which returns its result (agentresult.SCHEMA, kept in
-    the run's folder for a client that reads it from a file)."""
+    the run's folder for a client that reads it from a file). `allowed`: the rules files the run's approved design
+    declares, which the agent may write (designscope.allowed)."""
     run_env = runenv.with_tools(wcfg, worktree, dict(env))
-    settings = agentsandbox.write(wcfg, worktree, list(dirs), worktree / RUN_DIR, edits_rules, interactive)
+    settings = agentsandbox.write(wcfg, worktree, list(dirs), worktree / RUN_DIR, edits_rules, interactive, allowed)
     schema = None
     if result:
         schema = worktree / RUN_DIR / RESULT_SCHEMA_NAME

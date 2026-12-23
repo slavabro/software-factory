@@ -87,7 +87,7 @@ class Brief(unittest.TestCase):
 
     def test_the_catalog_lists_the_views_and_starting_sets(self):
         catalog = self.project().catalog
-        self.assertEqual(list(catalog.views), ["summary", "documents", "mockup", "architecture", "stored_data",
+        self.assertEqual(list(catalog.views), ["summary", "documents", "mockup", "scope", "architecture", "stored_data",
                                                "blast_radius", "code_diff", "tests_ci", "risks", "choices", "cost"])
         self.assertEqual({v["group"] for v in catalog.views.values()}, set(sdlc.VIEW_GROUPS))
         self.assertEqual([s["name"] for s in catalog.review_sets.values()],
@@ -173,7 +173,7 @@ class Brief(unittest.TestCase):
         project = self.project()
         entry = {"review": {"set": "design"}}
         self.assertEqual(sdlc.effective_review(project, entry)["views"],
-                         ["summary", "documents", "mockup", "architecture", "risks", "choices"])
+                         ["summary", "documents", "mockup", "scope", "architecture", "risks", "choices"])
         self.assertEqual(sdlc.effective_review(project, {})["set_name"], "Quick look")  # .factory.toml [review]
         self.assertEqual(sdlc.effective_review(project, {"review": {"views": ["cost", "summary"]}})["views"],
                          ["summary", "cost"])  # in the catalog's order

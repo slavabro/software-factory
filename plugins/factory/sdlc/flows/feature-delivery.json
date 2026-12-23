@@ -39,6 +39,10 @@
         {
           "name": "the looks are declared and cited right",
           "run": "factory look --check \"$(factory task design-path \"$FACTORY_SUBJECT\")\""
+        },
+        {
+          "name": "the scope is declared, and the task's blockers are links on it",
+          "run": "factory task step scope"
         }
       ]
     },

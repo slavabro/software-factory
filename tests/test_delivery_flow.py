@@ -805,6 +805,27 @@ class AStepThatChangedTheRulesIsCaughtByAnyRoute(unittest.TestCase):
         (self.root / ".factory/new-flow.json").write_text("{}")  # a file git does not track yet
         self.assertEqual(self.found(), [".claude/skills/review/SKILL.md", ".factory.toml", ".factory/new-flow.json"])
 
+    def test_the_rules_files_an_approved_design_declares_are_the_steps_to_change_and_no_other(self):
+        (self.root / ".factory.toml").write_text('[verify]\ncommands = ["make test"]\n')
+        (self.root / ".factory").mkdir()
+        (self.root / ".factory/tasks.toml").write_text("")
+        (self.root / ".factory/other.json").write_text("{}")
+        found = rulesguard.violations(self.root, self.cfg, self.before, allowed=(".factory.toml", ".factory/tasks.toml"))
+        self.assertEqual(found, [".factory/other.json"])
+
+    def test_the_fence_opens_exactly_the_allowed_files_and_keeps_the_rest_of_their_folder(self):
+        (self.root / ".factory/flows").mkdir(parents=True)
+        for name in ("tasks.toml", "flows/a.json"):
+            (self.root / ".factory" / name).write_text("")
+        here = self.root
+        fenced = agentsandbox.protected(self.cfg, self.root, allowed=(".factory.toml", ".factory/tasks.toml"))
+        self.assertNotIn(str(here / ".factory.toml"), fenced)
+        self.assertNotIn(str(here / ".factory/tasks.toml"), fenced)
+        self.assertNotIn(str(here / ".factory"), fenced)  # the folder is listed by what is in it
+        self.assertIn(str(here / ".factory/flows"), fenced)
+        self.assertIn(str(here / ".claude/skills"), fenced)
+        self.assertIn(str(here / ".factory"), agentsandbox.protected(self.cfg, self.root))  # nothing allowed: whole
+
     def test_git_plumbing_that_commits_a_rule_without_touching_the_tree_is_found(self):
         blob = subprocess.run([*GIT, "hash-object", "-w", "--stdin"], cwd=self.root, input="[merge]\nhold_label = 'x'\n",
                                capture_output=True, text=True, check=True).stdout.strip()

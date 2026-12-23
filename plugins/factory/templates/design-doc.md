@@ -22,6 +22,15 @@ code that touches a database), providers (the only code that talks to an outside
 code that acts: checks, authorises, logs) and the faces (API, CLI, UI: translate only). What the database holds,
 and what is only a cache of a record kept elsewhere.
 
+## Scope
+
+The files the change will create, change or delete, and the tasks that must be done first, as one block a step reads:
+
+```toml
+files = ["path/from/the/repo/root.py"]
+blocked_by = []  # task keys
+```
+
 ## Alternatives
 
 The other approaches considered, and why this one wins.

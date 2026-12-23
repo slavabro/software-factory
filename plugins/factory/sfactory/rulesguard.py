@@ -5,12 +5,13 @@ not depend on knowing every route to them: the rules are fingerprinted as a step
 and in the branch's own head, and anything that differs and is not what the remote's default branch really has (a merge of main
 brings legitimate changes) is a violation, whatever tool, git plumbing or ref move made it. What a branch had before the step, or
 how far it lags main, is not the step's doing and is never counted. Paths are those of `config.protected_paths`, plus the skills
-that judge the work for a step that may edit the others.
+that judge the work for a step that may edit the others; the rules files a run's approved design declares are its to change.
 """
 
 from __future__ import annotations
 
 import subprocess
+from collections.abc import Collection
 from pathlib import Path
 
 from . import config as config_mod
@@ -49,15 +50,18 @@ def snapshot(root: Path, cfg: config_mod.Config, edits_rules: bool = False) -> d
     return found
 
 
-def violations(root: Path, cfg: config_mod.Config, before: dict[str, str], edits_rules: bool = False, tip: str = "") -> list[str]:
+def violations(root: Path, cfg: config_mod.Config, before: dict[str, str], edits_rules: bool = False, tip: str = "",
+               allowed: Collection[str] = ()) -> list[str]:
     """The protected paths a step changed (its fingerprint now differs from `before`) to something the remote's default branch does
-    not have either."""
+    not have either. `allowed`: the rules files the run's approved design declares (designscope.allowed), exactly those."""
     after = snapshot(root, cfg, edits_rules)
     bad = set()
     for key in before.keys() | after.keys():
         if before.get(key) == after.get(key):
             continue
         path = key[2:]
+        if path in allowed:
+            continue
         theirs = ""
         if tip:
             blob = _git(root, "rev-parse", "-q", "--verify", f"{tip}:{path}")

@@ -3,7 +3,9 @@
 A "You decide" step's `review` (over .factory.toml [review], over the Quick look set) picks views, kept files shown
 in full, how much, and a form. The brief is built from what the run's steps left:
 
-- fact views from the record: Blast radius, Code diff, Tests and CI, Stored data, Mockup, Cost;
+- fact views from the record: Blast radius, Code diff, Tests and CI, Stored data, Mockup, Cost; Scope from the design's
+  own block (designscope.py): the files it will change, the project's rules among them, and those a change in flight
+  also changes;
 - written views (Summary, Architecture, Risks, Choices made) and the form's answers from one cheap agent pass per
   head commit, kept beside the run's outputs, so asking again on the same commit costs nothing;
 - a view that doesn't apply to the run says so and shows nothing.
@@ -28,7 +30,7 @@ import subprocess
 from pathlib import Path
 from typing import Any, Callable
 
-from . import agentresult, keptpage, outputs, runlog, sdlc, templates
+from . import agentresult, designscope, keptpage, outputs, runlog, sdlc, templates
 
 DIFF_LIMIT = {"short": 0, "everything": 150_000}  # a code diff's bytes in the brief (short: the stat only)
 FILE_LIMIT = 200_000  # a kept text file shown in full up to this
@@ -233,9 +235,38 @@ def _cost(run: runlog.Run, records: list[Any] | None, **_: Any) -> dict[str, Any
     return {"text": "\n".join(lines)}
 
 
+def _scope(rec: dict[str, Any], run: runlog.Run, root: Path, project: sdlc.Project, **_: Any) -> dict[str, Any] | None:
+    """What the run's design declares it will change, as the work stands: the files, the project's rules among them
+    (the build may change those once the design is approved, and nothing else of the rules), and each one a change in
+    flight also changes."""
+    key = run.on("task")
+    text = designscope.at(root, designscope.designs_pattern(project.cfg), key, rec["head"]) if key else None
+    if text is None:
+        return None
+    found, problems = designscope.read(text)
+    if found is None:
+        return {"text": "Not known: " + "; ".join(problems) + "."}
+    rules = designscope.rules(project.cfg, found.files)
+    lines = [f"{len(found.files)} files." + (f" Blocked by {', '.join(found.blocked_by)}." if found.blocked_by else "")]
+    if rules:
+        lines += ["", "The project's rules among them: approving lets the build change these, and no other rule:"]
+        lines += [f"- {f}" for f in rules]
+    prs, unread = designscope.open_prs(root)
+    overlap = designscope.in_flight(run, found.files, prs)
+    if overlap:
+        lines += ["", "Also changed by a change in flight:"]
+        lines += [f"- {f}: {'; '.join(where)}" for f, where in overlap]
+    else:
+        lines += ["", "No change in flight changes them."]
+    if unread:
+        lines.append(f"Open pull requests could not be read ({unread}): this covers the open runs only.")
+    return {"text": "\n".join(lines), "items": [{"path": f, "rules": f in rules,
+                                                 "in_flight": dict(overlap).get(f, [])} for f in found.files]}
+
+
 FACTS: dict[str, Callable[..., dict[str, Any] | None]] = {
     "blast_radius": _blast_radius, "code_diff": _code_diff, "stored_data": _stored_data, "tests_ci": _tests_ci,
-    "mockup": _mockup, "documents": _documents, "cost": _cost,
+    "mockup": _mockup, "documents": _documents, "cost": _cost, "scope": _scope,
 }
 
 
@@ -374,7 +405,7 @@ def build(project: sdlc.Project, run: runlog.Run, step: str, *, write: bool = Tr
         v = project.catalog.views[vid]
         if v["made"] == "fact":
             made = FACTS[vid](rec=rec, root=root, detail=review["detail"], run=run, plan=plan, kept=kept,
-                              records=used, listed=listed)
+                              records=used, listed=listed, project=project)
         else:
             text = texts.get(vid)
             made = None if text is None or NOT_APPLICABLE.match(str(text)) else {"text": str(text)}

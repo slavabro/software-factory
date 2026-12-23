@@ -1,6 +1,6 @@
 kind = "script"
 name = "Start the task"
-does = "Puts the run's task in progress in the tracker."
+does = "Puts the run's task in progress in the tracker; refuses a task while one it is blocked by is not done."
 run = ["factory task step start"]
 runs_in = ["session", "engine"]
 checkout = false

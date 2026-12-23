@@ -36,7 +36,7 @@ from temporalio.exceptions import ApplicationError
 
 from engine import process
 from engine.activities.repo import _repo_config, run_env
-from engine.factory import agentresult, agentsession, config, outputs, rulesguard, runlog, runner
+from engine.factory import agentresult, agentsession, config, designscope, outputs, rulesguard, runlog, runner
 from engine.models import StepInput, StepResult
 
 HEARTBEAT_EVERY = 30.0
@@ -87,6 +87,8 @@ async def run_agent_session(inp: StepInput) -> StepResult:
     # (its main checkout), never the branch the agent works on
     wcfg = await asyncio.to_thread(config.trusted, worktree, main.default_branch, worktree.name)
     kept = bool(inp.run_id and inp.step)  # a flow step: its session is kept by ID (a bare session has none to keep)
+    # the rules files the run's approved design declares are its to write (decision 3), and no other rule
+    allowed = await asyncio.to_thread(designscope.allowed, inp.run_id, worktree, main.default_branch)
     attempt = activity.info().attempt
     own = inp.resume or (kept and attempt > 1)  # tried again after the world failed it: it goes on in its own session
     wanted = own or bool(inp.resume_from)
@@ -107,6 +109,7 @@ async def run_agent_session(inp: StepInput) -> StepResult:
             edits_rules=inp.edits_rules,  # the project's rules are not writable; a block that keeps skills true may write those
             session=chosen.session, resume=chosen.resume,  # by the client's own `[agent] session_args` / `resume_args`
             result=kept,  # a flow step returns its result (`[agent] result_args`)
+            allowed=allowed,
         )
         return result
 
@@ -218,7 +221,8 @@ async def run_agent_session(inp: StepInput) -> StepResult:
         raise ApplicationError(f"the agent exited with {code}; output {runner.agent_output_path(log_path)}",
                                type="AgentFailed")
     changed = await asyncio.to_thread(
-        lambda: rulesguard.violations(worktree, wcfg, rules_before, inp.edits_rules, rulesguard.remote_tip(worktree, main.default_branch)))
+        lambda: rulesguard.violations(worktree, wcfg, rules_before, inp.edits_rules, rulesguard.remote_tip(worktree, main.default_branch),
+                                      allowed))
     if changed:  # by any route: a tool, git plumbing, a ref moved: what judges the work is not the step's to change
         said = "the step changed the project's rules, which no step may: " + ", ".join(changed)
         with open(inp.paths.log, "a") as log:

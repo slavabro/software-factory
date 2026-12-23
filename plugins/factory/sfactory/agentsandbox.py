@@ -24,7 +24,7 @@ from __future__ import annotations
 
 import json
 import subprocess
-from collections.abc import Callable
+from collections.abc import Callable, Collection
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -43,24 +43,38 @@ def git_dirs(worktree: Path) -> list[str]:
     return list(dict.fromkeys(found))
 
 
-def protected(cfg: Any, worktree: Path, edits_rules: bool = False) -> list[str]:
-    """The project's rules as absolute paths in this worktree: what an agent step may not write (config.protected_paths)."""
+def _less(root: Path, rel: str, allowed: Collection[str]) -> list[str]:
+    """`rel` (a rule, a file or a folder) without the `allowed` files: a folder that holds one is listed by what is in
+    it, so the rest stays fenced; a folder not there yet fences nothing (the rules guard still sees what lands in it)."""
+    if rel in allowed and not (root / rel).is_dir():
+        return []
+    if not any(a.startswith(rel.rstrip("/") + "/") for a in allowed):
+        return [rel]
+    if not (root / rel).is_dir():
+        return [] if not (root / rel).exists() else [rel]
+    return [kept for child in sorted((root / rel).iterdir()) for kept in _less(root, f"{rel.rstrip('/')}/{child.name}", allowed)]
+
+
+def protected(cfg: Any, worktree: Path, edits_rules: bool = False, allowed: Collection[str] = ()) -> list[str]:
+    """The project's rules as absolute paths in this worktree: what an agent step may not write (config.protected_paths).
+    `allowed`: the rules files the run's approved design declares (designscope.allowed), which the step may write."""
     from . import lenses
     from .config import protected_paths
 
     here = worktree.resolve()  # the rule and the path git and the client see must be the same string (/var is /private/var)
     rules = [*protected_paths(cfg, edits_rules), *(lenses.judging_skills(cfg) if edits_rules else [])]
+    rules = [kept for rel in rules for kept in _less(here, rel, allowed)] if allowed else rules
     # git itself runs outside the box and trusts its hooks and its config: they are the project's rules too
     git = [f"{d}/{name}" for d in git_dirs(worktree) for name in ("hooks", "config")]
     return list(dict.fromkeys([*(str(here / rel) for rel in rules), *git]))
 
 
 def _claude(cfg: Any, worktree: Path, folders: list[str], edits_rules: bool = False,
-            interactive: bool = False) -> dict[str, Any]:
+            interactive: bool = False, allowed: Collection[str] = ()) -> dict[str, Any]:
     """Claude Code's settings: the sandbox (docs: code.claude.com/docs/en/sandboxing) and no prompts (`interactive`: a
     person is there to answer them)."""
     box = cfg.agent_sandbox
-    rules = protected(cfg, worktree, edits_rules)
+    rules = protected(cfg, worktree, edits_rules, allowed)
     return {
         "sandbox": {
             "enabled": True,
@@ -154,7 +168,7 @@ def _weaken_claude(document: dict[str, Any], kind: str) -> dict[str, Any]:
 @dataclass(frozen=True)
 class Format:
     name: str
-    render: Callable[[Any, Path, list[str], bool, bool], dict[str, Any]]  # (config, worktree, the run's folders, edits_rules, interactive) -> the client's document
+    render: Callable[[Any, Path, list[str], bool, bool, Collection[str]], dict[str, Any]]  # (config, worktree, the run's folders, edits_rules, interactive, allowed) -> the client's document
     verify: Callable[[dict[str, Any], Boundary], list[str]]  # (the unattended document, boundary) -> what is wrong; [] when it holds
     weaken: Callable[[dict[str, Any], str], dict[str, Any]]  # (document, a WEAKENINGS name) -> a document wrong that way
 
@@ -163,19 +177,20 @@ FORMATS: dict[str, Format] = {"claude": Format("claude", _claude, _verify_claude
 
 
 def build(cfg: Any, worktree: Path, folders: list[str], edits_rules: bool = False,
-          interactive: bool = False) -> dict[str, Any] | None:
+          interactive: bool = False, allowed: Collection[str] = ()) -> dict[str, Any] | None:
     """The settings document for a run, or None when the config keeps the command list as the only fence. The project's rules
-    are not writable; `edits_rules` (a block that keeps skills true to the code) opens the skills folders and nothing else.
+    are not writable; `edits_rules` (a block that keeps skills true to the code) opens the skills folders and nothing else;
+    `allowed` opens the rules files the run's approved design declares, and nothing else.
     `interactive`: a person is at the session, so what no rule settles is asked, not refused."""
     if cfg.agent_isolation != "sandbox":
         return None
-    return FORMATS[cfg.agent_sandbox.format].render(cfg, worktree, folders, edits_rules, interactive)
+    return FORMATS[cfg.agent_sandbox.format].render(cfg, worktree, folders, edits_rules, interactive, allowed)
 
 
 def write(cfg: Any, worktree: Path, folders: list[str], where: Path, edits_rules: bool = False,
-          interactive: bool = False) -> Path | None:
+          interactive: bool = False, allowed: Collection[str] = ()) -> Path | None:
     """Write the run's settings to `where` / SETTINGS_NAME; the path, or None when there is no sandbox."""
-    document = build(cfg, worktree, folders, edits_rules, interactive)
+    document = build(cfg, worktree, folders, edits_rules, interactive, allowed)
     if document is None:
         return None
     where.mkdir(parents=True, exist_ok=True)

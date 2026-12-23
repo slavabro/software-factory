@@ -1,0 +1,187 @@
+"""What a design says it will change and what must be done before it: the fenced toml block under its `## Scope`
+heading, as its looks are the block under `## Looks` (look/spec.py).
+
+    files = ["sfactory/brief.py", ".factory.toml"]   every file the build creates, changes or deletes
+    blocked_by = ["482"]                              the tasks that must be done first, by key (optional)
+
+One reader, and what reads it:
+- the design step's last check (`factory task step scope`) refuses a design without a valid block, and writes its
+  blockers into the task's `blocked_by` (tasks/steps.py), so the start of a run refuses a task with an open blocker;
+- the brief before a person approves the design (brief.py, the Scope view) lists the declared files that are the
+  project's rules (`rules`) and those a change in flight also changes (`in_flight`);
+- the guard (agentsandbox, rulesguard) lets the build write exactly the rules files the approved design declares
+  (`allowed`), and nothing else of the rules (decision 3 of the delivery plan).
+"""
+
+from __future__ import annotations
+
+import fnmatch
+import glob
+import json
+import re
+import subprocess
+import tomllib
+from collections.abc import Iterable, Sequence
+from dataclasses import dataclass
+from pathlib import Path
+from typing import TYPE_CHECKING, Any
+
+from . import config as config_mod
+from .look.spec import BLOCK, section
+
+if TYPE_CHECKING:
+    from . import runlog, sdlc
+
+HEADING = re.compile(r"^## Scope\s*$", re.M)
+KEYS = {"files", "blocked_by"}
+TASK_KEY = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")  # tasks/model.py KEY
+DESIGN_SET = "design"  # the review set of the decision that approves a design (catalog [review_sets.design])
+APPROVED = "approved"
+PR_LIMIT = 100
+
+
+@dataclass(frozen=True)
+class Scope:
+    files: tuple[str, ...]
+    blocked_by: tuple[str, ...] = ()
+
+
+def _path_problem(path: object) -> str:
+    if not isinstance(path, str) or not path.strip():
+        return "is not a path"
+    if path.startswith("/") or path.endswith("/") or ".." in path.split("/") or any(c in path for c in "*?["):
+        return "is a file's path from the repo's root: no leading or trailing /, no .., no wildcard"
+    return ""
+
+
+def read(text: str) -> tuple[Scope | None, list[str]]:
+    """(the scope, the problems) of a design's text; (None, ["…"]) when it has no `## Scope` section."""
+    if not HEADING.search(text):
+        return None, ["the design has no `## Scope` section: one ```toml block with `files` (every file the build "
+                      "touches) and, when other tasks must be done first, `blocked_by` (their keys)"]
+    blocks = BLOCK.findall(section(text, HEADING))
+    if len(blocks) != 1:
+        return None, ["the `## Scope` section holds exactly one ```toml block"]
+    try:
+        raw = tomllib.loads(blocks[0])
+    except tomllib.TOMLDecodeError as e:
+        return None, [f"the `## Scope` block is not valid toml: {e}"]
+    problems = [f"`## Scope`: unknown key `{k}` (only {', '.join(sorted(KEYS))})" for k in sorted(set(raw) - KEYS)]
+    files, blocked = raw.get("files"), raw.get("blocked_by", [])
+    if not isinstance(files, list) or not files:
+        problems.append("`## Scope`: `files` lists every file the build creates, changes or deletes")
+        files = []
+    problems += [f"`## Scope`: `{f}` {why}" for f in files if (why := _path_problem(f))]
+    if not isinstance(blocked, list):
+        problems.append("`## Scope`: `blocked_by` is a list of task keys")
+        blocked = []
+    keys = [str(b).strip().lstrip("#") for b in blocked]
+    problems += [f"`## Scope`: `{b}` in `blocked_by` is not a task key" for b in keys if not TASK_KEY.fullmatch(b)]
+    if problems:
+        return None, problems
+    return Scope(tuple(dict.fromkeys(files)), tuple(dict.fromkeys(keys))), []
+
+
+def rules(cfg: config_mod.Config, files: Iterable[str]) -> list[str]:
+    """The files among `files` that hold the project's rules (config.protected_paths): what no step may change, unless
+    an approved design names it."""
+    protected = config_mod.protected_paths(cfg)
+    return [f for f in files if any(f == p or f.startswith(p.rstrip("/") + "/") for p in protected)]
+
+
+def _git(root: Path, *args: str) -> str | None:
+    done = subprocess.run(["git", *args], cwd=root, capture_output=True, text=True)
+    return done.stdout if done.returncode == 0 else None
+
+
+def at(root: Path, pattern: str, key: str, commit: str) -> str | None:
+    """The text of the task's design as `commit` has it (`pattern`: tasks.toml's `designs`, board.find_design's
+    rule); None when that commit has none."""
+    if not commit or not root.is_dir():
+        return None
+    wanted = pattern.replace("{key}", glob.escape(key)).replace("{slug}", "*")
+    listed = (_git(root, "ls-tree", "-r", "--name-only", commit) or "").splitlines()
+    found = sorted(p for p in listed if fnmatch.fnmatchcase(p, wanted))
+    return _git(root, "show", f"{commit}:{found[0]}") if found else None
+
+
+def designs_pattern(cfg: config_mod.Config) -> str:
+    from .tasks import settings as task_settings
+
+    found = task_settings.load(cfg)
+    return found.designs if found else task_settings.DEFAULT_DESIGNS
+
+
+def approved(project: "sdlc.Project", run: "runlog.Run", root: Path) -> Scope | None:
+    """The scope of the design a person approved in this run, as the run's work stood when they approved it (a later
+    step's edit of the design is no approval); None when no design approval stands or the design declares none."""
+    from . import flow, runlog, sdlc
+
+    key = run.on("task")
+    if not key:
+        return None
+    for entry in flow.plan(project, run.process):
+        if entry["kind"] != "human" or sdlc.effective_review(project, entry)["set"] != DESIGN_SET:
+            continue
+        given = flow.decision(run, entry["id"], project.catalog.human_outcomes)
+        if given is None or given.result != APPROVED:
+            continue
+        head = next((o["head"] for o in reversed(runlog.outputs(run.id)) if o["seq"] < given.seq and o["head"]), "")
+        text = at(root, designs_pattern(project.cfg), key, head)
+        return read(text)[0] if text is not None else None
+    return None
+
+
+def allowed(run_id: str, root: Path, branch: str = "") -> tuple[str, ...]:
+    """The rules files the run's approved design declares: what the guard lets its steps write. () when there is no
+    such design, or it cannot be read (the guard then holds every rule)."""
+    from . import flow, runlog
+
+    run = runlog.get(run_id) if run_id else None
+    if run is None or not run.on("task"):
+        return ()
+    try:
+        with flow.at_ref(root, config_mod.governing_ref(root, branch, run_id)) as project:
+            scope = approved(project, run, root)
+            return tuple(rules(project.cfg, scope.files)) if scope else ()
+    except (flow.FlowError, config_mod.ConfigError, OSError, ValueError):
+        return ()
+
+
+def open_prs(root: Path, gh: str = "gh") -> tuple[list[dict[str, Any]], str]:
+    """The open pull requests, each with its number, title, branch and files; (rows, "") or ([], why they can't be
+    read)."""
+    from . import gh as gh_mod
+
+    try:
+        got = gh_mod.call(root, "pr", "list", "--state", "open", "--limit", str(PR_LIMIT), "--json",
+                          "number,title,headRefName,files", gh=gh, timeout=60)
+        if got.returncode:
+            return [], got.stderr.strip()[:200] or f"gh exited {got.returncode}"
+        return json.loads(got.stdout), ""
+    except (OSError, ValueError, subprocess.TimeoutExpired) as e:
+        return [], str(e)
+
+
+def in_flight(run: "runlog.Run", files: Sequence[str], prs: list[dict[str, Any]]) -> list[tuple[str, list[str]]]:
+    """Each declared file that a change in flight also changes, with those changes: the project's other open runs (the
+    files their steps changed, by the run log) and the open pull requests (`prs`), less this run's own branch's."""
+    from . import brief, runlog
+
+    wanted = set(files)
+    where: dict[str, list[str]] = {}
+    for other in runlog.open_runs():
+        if other.project != run.project or other.id == run.id:
+            continue
+        name = f"run {other.id} ({other.process}" + (f" on {other.about}" if other.about else "") + ")"
+        for f in brief.record(other)["files"]:
+            if f["path"] in wanted:
+                where.setdefault(f["path"], []).append(name)
+    own = (_git(Path(run.root), "rev-parse", "--abbrev-ref", "HEAD") or "").strip() if Path(run.root).is_dir() else ""
+    for pr in prs:
+        if own and pr.get("headRefName") == own:
+            continue
+        for f in pr.get("files") or []:
+            if f.get("path") in wanted:
+                where.setdefault(f["path"], []).append(f"PR #{pr['number']} ({pr.get('title', '')})")
+    return [(f, where[f]) for f in files if f in where]
