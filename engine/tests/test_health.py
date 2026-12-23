@@ -72,10 +72,10 @@ class HealthEndpointTest(unittest.TestCase, Isolated, Served):
 
     def test_a_probe_with_no_token_reads_the_engines_vitals_the_way_it_reads_any_products(self):
         assert self.probe is not None
-        with mock.patch.object(Desk, "live", lambda desk, settings: live()):
+        with mock.patch.object(Desk, "_live_read", lambda desk, settings: live()):  # the probe reads now, never kept
             got = deploy_health.probe(self.probe)
         self.assertEqual((got.state, got.parts), ("healthy", {"temporal": "healthy", "build": "healthy", "worker": "healthy"}))
-        with mock.patch.object(Desk, "live", lambda desk, settings: live(pollers={})):
+        with mock.patch.object(Desk, "_live_read", lambda desk, settings: live(pollers={})):
             got = deploy_health.probe(self.probe)
         self.assertEqual((got.state, got.parts["worker"]), ("degraded", "down"))  # which fact, in the probe's own words
         self.assertIn("worker: down", got.says)
