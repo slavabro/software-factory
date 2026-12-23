@@ -231,7 +231,7 @@ class Limits:
     open_hours: int = 10  # the hours the oldest open change (a delivery run on a task) has been open
     failed_percent: int = 20  # of the window's delivery runs that ended, the share that failed
     repeated_percent: int = 30  # of the machine's time on the window's tasks, the share on repeated steps
-    rollout_failed_percent: int = 10  # of the landings, the share whose rollout failed
+    rollout_failed_percent: int = 10  # of the landings, the share whose rollout failed or that a revert undid
 
 
 @dataclass
@@ -245,7 +245,7 @@ class Landing:
 # each limit's number, in words (sfactory/limits.py measures it; its unit is the key's last word: hours or percent)
 LIMIT_WORDS = {"lead_hours": "the median time per task", "open_hours": "the oldest open change",
                "failed_percent": "the runs that failed", "repeated_percent": "the machine time on repeated steps",
-               "rollout_failed_percent": "the landings whose rollout failed"}
+               "rollout_failed_percent": "the landings whose rollout failed or that a revert undid"}
 
 
 @dataclass

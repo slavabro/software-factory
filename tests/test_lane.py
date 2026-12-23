@@ -18,7 +18,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "plugins" / "factor
 
 from sfactory import config  # noqa: E402
 from sfactory.merge import cli as merge_cli  # noqa: E402
-from sfactory.merge import lane, queue  # noqa: E402
+from sfactory.deploy.model import Rollout  # noqa: E402
+from sfactory.merge import lane, queue, rollouts  # noqa: E402
 from sfactory.merge.decide import Policy  # noqa: E402
 from sfactory.merge.gitrepo import PlainGit  # noqa: E402
 from sfactory.merge.land import Clock  # noqa: E402
@@ -102,7 +103,9 @@ class Forge:
         return "branch deleted"
 
 
-class LaneTests(unittest.TestCase):
+class LaneCase(unittest.TestCase):
+    """A remote on disk, a person's clone that makes branches, and the lane's own checkout."""
+
     def setUp(self):
         tmp = Path(self.enterContext(tempfile.TemporaryDirectory()))
         self.origin, self.work, self.here = tmp / "origin.git", tmp / "work", tmp / "lane"
@@ -131,9 +134,9 @@ class LaneTests(unittest.TestCase):
     def main(self):
         return git(self.here, "ls-remote", "origin", "refs/heads/main").split()[0]
 
-    def lane(self, here=None, **landing):
+    def lane(self, here=None, ships=None, **landing):
         return lane.Lane(self.project, "main", self.forge, PlainGit(here or self.here), POLICY, config.Landing(**landing),
-                         lambda sha: "FAILED tests/test_x.py::test_y", self.clock, self.said.append)
+                         lambda sha: "FAILED tests/test_x.py::test_y", self.clock, self.said.append, ships)
 
     def queued(self, number, branch, path, text, **over):
         self.branch(branch, path, text)
@@ -147,6 +150,7 @@ class LaneTests(unittest.TestCase):
         git(self.here, "fetch", "-q")
         return set(git(self.here, "ls-tree", "--name-only", "origin/main").split())
 
+class LaneTests(LaneCase):
     def test_two_ready_at_once_land_one_after_the_other(self):
         self.queued(1, "one", "b.txt", "b\n")
         self.queued(2, "two", "c.txt", "c\n")
@@ -320,6 +324,59 @@ class LaneTests(unittest.TestCase):
         self.assertEqual([self.entry(n).state for n in (1, 2)], [queue.LANDED, queue.LANDED])
         second = self.entry(2).landed
         self.assertEqual(git(self.here, "log", "-1", "--format=%P", second).split()[0], self.entry(1).landed)
+
+
+class RolloutTests(LaneCase):
+    """The lane does not wait while a rollout soaks: it records which rollout carries each change, and holds when one
+    failed."""
+
+    def rollout(self, sha, outcome, minute):
+        return Rollout(version=sha, started=f"2026-12-23T10:{minute:02d}:00+00:00", outcome=outcome, id=f"r{minute}")
+
+    def test_the_lane_records_which_rollout_carries_a_change_and_how_it_went(self):
+        seen = []
+        self.queued(1, "one", "b.txt", "b\n")
+        self.assertEqual(self.lane(ships=lambda: seen).run(3600), 0)
+        self.assertEqual((self.entry(1).state, self.entry(1).rollout_state), (queue.LANDED, rollouts.WAITING))
+        seen[:] = [self.rollout(self.main(), "running", 1)]
+        self.lane(ships=lambda: seen).run(3600)
+        self.assertEqual((self.entry(1).rollout, self.entry(1).rollout_state), ("r1", rollouts.RUNNING))
+        seen[:] = [self.rollout(self.main(), "deployed", 1)]
+        self.lane(ships=lambda: seen).run(3600)
+        self.assertEqual(self.entry(1).rollout_state, rollouts.HEALTHY)
+
+    def test_a_project_that_ships_nothing_is_done_once_it_lands(self):
+        self.queued(1, "one", "b.txt", "b\n")
+        self.lane().run(3600)
+        self.assertEqual(self.entry(1).rollout_state, rollouts.NONE)
+
+    def test_a_failed_rollout_holds_the_lane_and_a_revert_or_a_fix_forward_passes_it(self):
+        self.queued(1, "one", "b.txt", "b\n")
+        self.lane().run(3600)
+        failed = [self.rollout(self.main(), "failed", 1)]
+        self.queued(2, "two", "c.txt", "c\n")
+        self.assertEqual(self.lane(ships=lambda: failed).run(3600), 0)
+        self.assertEqual(self.entry(2).state, queue.QUEUED)
+        self.assertIn("the rollout of", queue.held(self.project)[0])
+        self.branch("fix", "d.txt", "d\n")
+        self.forge.add(3, "fix")
+        self.lane().enter(3, "test", first=True)
+        self.assertEqual(self.lane(ships=lambda: failed).run(3600), 0)
+        self.assertEqual((self.entry(2).state, self.entry(3).state), (queue.QUEUED, queue.LANDED))
+        healed = [self.rollout(self.main(), "deployed", 2), *failed]
+        self.assertEqual(self.lane(ships=lambda: healed).run(3600), 0)
+        self.assertEqual((self.entry(2).state, queue.held(self.project)[0]), (queue.LANDED, ""))
+
+    def test_the_watch_waits_for_the_rollout_that_carries_the_commit(self):
+        sha = self.main()
+        git_ = PlainGit(self.here)
+        answers = iter([[], [self.rollout(sha, "running", 1)], [self.rollout(sha, "deployed", 1)]])
+        said = []
+        self.assertEqual(rollouts.watch(lambda: next(answers), git_.contains, sha, FakeClock(), 3600, said.append), 0)
+        self.assertEqual(said, ["DEPLOY: waiting: no rollout carries it yet", f"DEPLOY: running: {sha[:7]} ({sha[:7]})",
+                                f"DEPLOY: healthy: {sha[:7]} ({sha[:7]})"])
+        failed = [self.rollout(sha, "failed", 1)]
+        self.assertEqual(rollouts.watch(lambda: failed, git_.contains, sha, FakeClock(), 3600, said.append), 1)
 
 
 class CliTests(unittest.TestCase):

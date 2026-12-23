@@ -18,6 +18,7 @@ from . import checks as head_checks
 from . import land as landing
 from . import lane as lane_mod
 from . import queue as lane_queue
+from . import rollouts
 from .decide import render
 from .github import GitHubForge
 from .gitrepo import PlainGit
@@ -88,10 +89,13 @@ def main(argv: list[str], repo: Path | None = None) -> int:
     hold = command_hold(cfg.merge.ci_hold, cfg.root) if cfg.merge.ci_hold else (lambda head: None)
 
     def deploy(sha: str, minutes: float) -> int:
-        if not cfg.merge.watch_deploy:
-            print("DEPLOY: nothing to watch ([merge] watch_deploy names no command)")
+        if cfg.merge.watch_deploy:  # the project's own command says when it is live
+            return landing.watch(cfg.merge.watch_deploy, sha, clock, minutes * 60, print, str(cfg.root))
+        read = rollouts.reader(cfg)
+        if read is None:
+            print("DEPLOY: nothing ships ([deploy] declares no environment, [merge] watch_deploy names no command)")
             return 0
-        return landing.watch(cfg.merge.watch_deploy, sha, clock, minutes * 60, print, str(cfg.root))
+        return rollouts.watch(read, PlainGit(cfg.root).contains, sha, clock, minutes * 60, print)
 
     if args.action in ("queue", "lane", "queued"):
         return lane_command(args, cfg, pol, forge, clock)
@@ -154,7 +158,7 @@ def lane_command(args: argparse.Namespace, cfg: config_mod.Config, pol, forge: G
             print(f"   #{e.pr:<6} {e.state:<8} {e.reason}  {e.title}")
         return 0
     lane = lane_mod.Lane(cfg.project, cfg.default_branch, forge, PlainGit(cfg.root), pol, cfg.landing, ci_log(cfg),
-                         clock, print)
+                         clock, print, rollouts.reader(cfg))
     if args.action == "queue":
         return lane.enter(args.number, os.environ.get("FACTORY_RUN") or "cli", args.first)
     return lane.run(args.wait_minutes * 60)
