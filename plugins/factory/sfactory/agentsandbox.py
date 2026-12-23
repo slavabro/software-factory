@@ -71,8 +71,9 @@ def protected(cfg: Any, worktree: Path, edits_rules: bool = False, allowed: Coll
 
 def _claude(cfg: Any, worktree: Path, folders: list[str], edits_rules: bool = False,
             interactive: bool = False, allowed: Collection[str] = ()) -> dict[str, Any]:
-    """Claude Code's settings: the sandbox (docs: code.claude.com/docs/en/sandboxing) and no prompts (`interactive`: a
-    person is there to answer them)."""
+    """Claude Code's settings: the sandbox (docs: code.claude.com/docs/en/sandboxing), no prompts (`interactive`: a
+    person is there to answer them) and, unless `[agent] attribution` allows it, no AI attribution in its commits and
+    pull requests (`attribution`: an empty string hides it)."""
     box = cfg.agent_sandbox
     rules = protected(cfg, worktree, edits_rules, allowed)
     return {
@@ -90,6 +91,7 @@ def _claude(cfg: Any, worktree: Path, folders: list[str], edits_rules: bool = Fa
         },
         "permissions": {**({} if interactive else {"defaultMode": "dontAsk", "denyInsteadOfPrompting": True}),
                         "deny": [rule for path in rules for rule in (f"Edit(/{path})", f"Edit(/{path}/**)")]},  # // = from the root
+        **({} if cfg.agent_attribution else {"attribution": {"commit": "", "pr": ""}}),
     }
 
 
