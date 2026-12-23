@@ -424,7 +424,8 @@ leaves its decision.
   the factory's defaults) and its added and removed lines. It then commits what the step left uncommitted as one
   commit. Its subject names the run's subject and the step (`#12 Build: Export to CSV`), its body the files it
   changed and the subject's reference as the PR gives it (`Part of #12`): the lane fast-forwards main, so this is
-  what main keeps. Only the paths the step touched go in, so a developer's own edits stay out.
+  what main keeps. Only the paths the step touched go in, so a developer's own edits stay out. An agent that commits
+  by itself (the review gate's fixes, the complete step) is told the same subject start and `Part of` line in its prompt.
 - **Kept files:** whatever the step saved in its output folder, `$FACTORY_OUT`
   (`<state>/outputs/<run>/<step>-<attempt>/`, beside the run log, never in the repo). An agent is told the folder
   in its prompt; `begin` prints it as `context`. A step's `makes` names files it must keep, and ending ok without

@@ -173,6 +173,9 @@ class StepsLeave(unittest.TestCase):
         self.assertIn("Changed 1 code · 1 doc: src/export.py, README.md", body)
         self.assertIn(f"Part of {task.key}", body)  # the tracker's own reference, as the PR names the task
         self.assertIn(f"notes run {run.id}, step 1: ok.", body)
+        # an agent that commits by itself (the review gate's fixes) is told the same naming, from the same owner
+        self.assertIn(f"subject starts `#{task.key}` and its body ends with the line `Part of {task.key}`",
+                      began["context"])
 
     def test_a_step_that_doesnt_make_its_file_fails_and_says_which(self):
         run = runlog.start("shop", str(self.repo), "notes")

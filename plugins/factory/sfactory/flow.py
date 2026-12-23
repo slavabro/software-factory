@@ -692,6 +692,10 @@ def context(project: sdlc.Project, entry: dict[str, Any], run: runlog.Run, attem
                      "patch); feedback.md holds this paragraph. A file missing there could not be written.")
     lines.append(f"Save any file worth keeping (for a later step, or for the person who decides) in {out}; repo "
                  "changes stay in the repo, where the factory commits them after this step.")
+    shown, mention = commit_naming(project, run)
+    if shown and mention:
+        lines.append(f"A commit you make yourself names the run's subject as the factory's own do: its subject starts "
+                     f"`{shown}` and its body ends with the line `{mention}`.")
     if entry.get("makes"):
         lines.append("This step must save there: " + ", ".join(entry["makes"]) + ".")
     return "\n".join(lines)
@@ -890,20 +894,30 @@ COMMIT_SUBJECT = 100  # characters of a step commit's subject line, at most
 UNREAD = (targets.TargetError, OSError, ValueError, sqlite3.Error)  # what reading a subject for a commit may raise
 
 
+def commit_naming(project: sdlc.Project, run: runlog.Run) -> tuple[str, str]:
+    """How a commit made in the run names its subject: as shown ("#12") and its reference as a PR names it ("Part of
+    #12"), each "" when it cannot be read. The one owner for the factory's step commits (`commit_message`) and for those
+    an agent makes by itself (`context`)."""
+    target = targets.BY_KEY.get(run.target)
+    if target is None or not run.subject:
+        return "", ""
+    mention = ""
+    with contextlib.suppress(*UNREAD):
+        mention = target.mention(project.cfg, run.subject) if target.mention else ""
+    return target.display(run.subject), mention
+
+
 def commit_message(project: sdlc.Project, run: runlog.Run, row: runlog.StepRow, entry: dict[str, Any], ok: bool,
                    files: list[dict[str, Any]]) -> str:
     """The message of the commit a step's changes land as, on main too (the lane fast-forwards): its subject names the
     run's subject ("#12") and what it is ("Build: Export to CSV"), its body the files it changed and the subject's
     reference as a PR names it ("Part of #12", `targets` `mention`), then the run and step it came from. What cannot be
     read (a task not in the board's copy, a tracker that cannot be opened) is left out: the commit is never refused."""
-    target = targets.BY_KEY.get(run.target)
-    shown = title = mention = ""
-    if target is not None and run.subject:
-        shown = target.display(run.subject)
+    shown, mention = commit_naming(project, run)
+    target, title = targets.BY_KEY.get(run.target), ""
+    if shown and target is not None and target.find:
         with contextlib.suppress(*UNREAD):
-            title = target.find(project.cfg, run.subject).title if target.find else ""
-        with contextlib.suppress(*UNREAD):
-            mention = target.mention(project.cfg, run.subject) if target.mention else ""
+            title = target.find(project.cfg, run.subject).title
     subject = " ".join(p for p in (shown, f"{entry['name']}: {title}" if title else entry["name"]) if p)
     if len(subject) > COMMIT_SUBJECT:
         subject = subject[:COMMIT_SUBJECT - 1].rstrip() + "…"
@@ -1204,6 +1218,12 @@ def _execute(project: sdlc.Project, run_id: str, step: str, act: Act | None) -> 
     else:
         actions = [{"run": c, "name": c, "timeout_seconds": COMMAND_TIMEOUT} for c in step_commands(project, run, entry)]
         ok, results = (False, []) if problem else _actions(run, row.seq, row.attempt, step, "run", actions, given)
+        if (names := named_tiers(entry)) and not problem:
+            from . import gate
+
+            got = lenses.diff(Path(run.root), project.cfg.default_branch)
+            (outputs.folder(run.id, step, row.attempt) / gate.KEPT).write_text(
+                gate.record(project.cfg, got[0] if got else None, names, results))
     # the word is the commands' own account of how they ended: read when they ran, never when a `file` it `makes` is
     # missing (that is the work's failure, which `on_fail` counts)
     word = "" if problem else outputs.read_outcome(outputs.folder(run.id, step, row.attempt))
@@ -1253,6 +1273,15 @@ def branch_changed(project: sdlc.Project, run: runlog.Run) -> bool:
     return bool(got[0])
 
 
+def named_tiers(entry: dict[str, Any]) -> list[str]:
+    """The tiers a step of the project's gate names by its input `tiers` (`tiers: evals`), [] when it names none (or
+    `all`): such a step runs only those (`gate.named`) and keeps a record of them (`gate.record`)."""
+    asked = str(entry.get("inputs", {}).get("tiers") or "")
+    if entry.get("run_from") != "verify" or asked in ("", "all"):
+        return []
+    return asked.replace(",", " ").split()
+
+
 def step_commands(project: sdlc.Project, run: runlog.Run, entry: dict[str, Any]) -> list[str]:
     """What a script step runs: its commands, and for the project's own gate (`run_from = "verify"`) the tiers the run's
     change touches (`[[verify.tier]]`): the slow parts of the gate run when they matter, not for every change (the step's
@@ -1265,8 +1294,8 @@ def step_commands(project: sdlc.Project, run: runlog.Run, entry: dict[str, Any])
 
         # the one owner of the gate's commands; a change git cannot tell about runs every tier
         got = lenses.diff(Path(run.root), project.cfg.default_branch)
-        if asked not in ("", "all"):
-            return gate.named(project.cfg, got[0] if got else None, asked.replace(",", " ").split())
+        if names := named_tiers(entry):
+            return gate.named(project.cfg, got[0] if got else None, names)
         # a step may ask for every tier, change or not (a health check)
         return gate.commands(project.cfg, got[0] if got else None, asked == "all", base=commands)
     return commands

@@ -16,7 +16,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from test_flow import FEATURE, SHOP, Base, make_project  # noqa: E402
 
-from sfactory import config, flow, runlog, sdlc  # noqa: E402
+from sfactory import config, flow, outputs, runlog, sdlc  # noqa: E402
 
 
 def process(**changes) -> dict:
@@ -221,6 +221,7 @@ class TierTests(Cases):
             self.to_verify(p, run, work)
             done = flow.execute(p, run.id, "verify")
         runlog.finish(run.id, "ok")  # one run on the project at a time
+        self.run_id = run.id
         return done
 
     def test_a_step_that_names_a_tier_runs_only_it_when_the_change_touches_its_paths(self):
@@ -235,6 +236,21 @@ class TierTests(Cases):
                 self.assertTrue(done["ok"], done)
                 self.assertEqual(done["hooks"], [])
 
+    def kept(self, done: dict) -> str:
+        """The record a step that names its tiers keeps: which ran and how, or why none did."""
+        self.assertIn("tiers.md", [k["name"] for k in done["outputs"]["kept"]])
+        return (outputs.folder(self.run_id, "verify", 1) / "tiers.md").read_text()
+
+    def test_a_step_that_names_a_tier_keeps_what_ran_and_how_it_ended(self):
+        said = self.kept(self.named("one.sql"))
+        self.assertIn("slow: ran", said)
+        self.assertIn("`exit 9`: failed (exit 9)", said)
+
+    def test_a_step_that_names_a_tier_it_did_not_run_keeps_that_nothing_was_selected(self):
+        said = self.kept(self.named("docs/a.md"))
+        self.assertIn("Nothing ran", said)
+        self.assertIn("slow: not run, the change touches none of its paths (slow/**, *.sql)", said)
+
     def test_a_tier_the_project_does_not_have_is_nothing_to_run(self):
         repo = self.project(process(verify={"inputs": {"tiers": "evals"}}), "exit 7", TIER)
         run = runlog.start(SHOP, str(repo), "feature")
@@ -243,6 +259,8 @@ class TierTests(Cases):
             done = flow.execute(p, run.id, "verify")
         self.assertTrue(done["ok"], done)
         self.assertEqual(done["hooks"], [])
+        self.run_id = run.id
+        self.assertIn("evals: not run, the project has no tier of that name", self.kept(done))
 
     def test_a_change_to_a_path_nobody_declared_runs_every_tier(self):
         done = self.verified("other.txt")

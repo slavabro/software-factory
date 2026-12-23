@@ -75,6 +75,9 @@
       "inputs": {
         "tiers": "evals"
       },
+      "makes": [
+        "tiers.md"
+      ],
       "on_fail": {
         "back_to": "build",
         "retries": 1

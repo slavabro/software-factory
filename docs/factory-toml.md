@@ -23,7 +23,8 @@ commands = ["make ci"]        # proves the code still works: the full test suite
 # name tiers (`tiers: evals`, the block `factory:tiers`): it runs only those, each when the change touches its own `when`,
 # and not the gate. The delivery flows' `evals` step names `evals`: a tier for tests that run on this machine and never in
 # CI (a real agent's evals, paid calls); its command refuses to spend where CI is set. A project with no such tier, or a
-# change that touches none of its paths, passes that step at once.
+# change that touches none of its paths, passes that step at once. Such a step keeps `tiers.md`: which tiers ran, each
+# command's end and last lines, or why none ran; the merge report reads it.
 [[verify.tier]]
 name = "temporal"
 when = ["common/**", "workflows/**", "tests/temporal/**"]

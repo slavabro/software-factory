@@ -151,7 +151,8 @@ requested fixes, then run the tests that cover each fix, by name.
 
 **Round 1.** Note the head the lenses read. For each finding at the bar, in order:
 
-- **Agree**: fix it, commit it with the repo's commit conventions and a subject saying it is a review-gate fix, and
+- **Agree**: fix it, commit it with the repo's commit conventions and a subject saying it is a review-gate fix, named
+  as your prompt says a commit you make names the run's subject (its subject's start, its body's `Part of` line), and
   record `fixed in <short hash>`.
 - **Disagree**: record `rebutted: <reason>`, a concrete reason a reader can judge (what the lens missed, with a file
   and line or a test that shows it). "Out of scope" counts only with a pointer to where the work is tracked.
