@@ -117,7 +117,7 @@ watch_deploy = "make deploy-status"        # after the merge: exit 0 live, 1 fai
 
 [upgrade]                     # what an upgrade run works on; when it runs is a flow (factory sdlc new upgrade --from upgrade)
 ecosystems = ["pip", "npm", "docker"]
-manifests = []                # empty = auto-detect requirements*.txt, pyproject.toml, package.json, compose, Dockerfile
+manifests = []                # empty = auto-detect requirements*.txt, requirements*.lock, pyproject.toml, package.json, compose, Dockerfile
 risky = []                    # package-name globs that become tasks, never PRs (databases, workflow servers…)
 ignore = []                   # package-name globs never touched
 install = []                  # install the changed manifests in the worktree (pip install -r …, npm ci)

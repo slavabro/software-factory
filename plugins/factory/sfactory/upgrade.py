@@ -26,9 +26,10 @@ class Candidate:
     bump: str  # patch | minor | major
     risky: bool
     newer_count: int
-    locations: list[str] = field(default_factory=list)  # every manifest:line that pins it
+    locations: list[str] = field(default_factory=list)  # every manifest:line that pins or bounds it
     notes: list[str] = field(default_factory=list)
     required_by: list[str] = field(default_factory=list)  # other scanned packages that depend on it (move together)
+    floor: bool = False  # `current` is a range's lower bound, not an installed version
 
 
 @dataclass
@@ -48,6 +49,14 @@ def _match(name: str, globs: list[str]) -> bool:
 def scan(cfg: Config, fetch: registries.Fetch = registries.fetch_json, workers: int = 8) -> ScanResult:
     up = cfg.upgrade
     deps = [d for d in manifests.read(cfg.root, up.manifests or None, up.ecosystems) if not _match(d.name, up.ignore)]
+    pinned = {(d.ecosystem, d.name) for d in deps if not d.floor}
+    # The pin is what is installed: a floor beside it is no candidate of its own, but its line stays in the
+    # pin's locations, since a bump may have to move that range too (e.g. `>=1.36,<2` for a 2.x pin).
+    bounds: dict[tuple[str, str], list[str]] = {}
+    for d in deps:
+        if d.floor and (d.ecosystem, d.name) in pinned:
+            bounds.setdefault((d.ecosystem, d.name), []).append(f"{d.manifest}:{d.line}")
+    deps = [d for d in deps if not (d.floor and (d.ecosystem, d.name) in pinned)]
     unique = {(d.ecosystem, d.name) for d in deps}
 
     def look(key):
@@ -84,8 +93,9 @@ def scan(cfg: Config, fetch: registries.Fetch = registries.fetch_json, workers: 
         candidates.append(Candidate(
             eco, name, current, latest, versions.bump(current, latest),
             risky=_match(name, up.risky), newer_count=len(newer),
-            locations=[f"{d.manifest}:{d.line}" for d in group], notes=notes,
+            locations=[f"{d.manifest}:{d.line}" for d in group] + bounds.get((eco, name), []), notes=notes,
             required_by=sorted(set(required_by.get(name, [])) & {n for _, n in unique}) if eco == "pip" else [],
+            floor=any(d.floor for d in group),
         ))
     order = {"major": 0, "minor": 1, "patch": 2}
     candidates.sort(key=lambda c: (c.risky, order.get(c.bump, 3), c.ecosystem, c.name))
@@ -96,7 +106,7 @@ def markdown(result: ScanResult) -> str:
     rows = ["| Package | Ecosystem | Now | Latest | Bump | Risky | Required by | Notes |", "|---|---|---|---|---|---|---|---|"]
     for c in result.candidates:
         rows.append(
-            f"| {c.name} | {c.ecosystem} | {c.current} | {c.latest} | {c.bump} | {'yes — task' if c.risky else 'no'} | "
+            f"| {c.name} | {c.ecosystem} | {'>= ' if c.floor else ''}{c.current} | {c.latest} | {c.bump} | {'yes — task' if c.risky else 'no'} | "
             f"{', '.join(c.required_by) or '—'} | " + (c.notes[0] if c.notes else "—") + " |"
         )
     tail = f"\n{len(result.candidates)} can move · {result.up_to_date} up to date"

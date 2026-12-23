@@ -88,6 +88,25 @@ class ManifestTests(Repo):
         })
 
 
+    def test_reads_a_requirements_lock(self):
+        write(self.root, "engine/requirements.lock", "temporalio==1.40.0\nnexus-rpc==1.1.0 \\\n    --hash=sha256:abc\n")
+        write(self.root, "web/yarn.lock", "react@^18:\n  version \"18.3.1\"\n")
+        write(self.root, "Cargo.lock", "[[package]]\nname = \"serde\"\nversion = \"1.0.0\"\n")
+        self.track()
+        self.assertEqual(manifests.detect(self.root), ["engine/requirements.lock"])
+        got = {(d.name, d.current, d.spec, d.floor) for d in manifests.read(self.root)}
+        self.assertEqual(got, {("temporalio", "1.40.0", "==", False), ("nexus-rpc", "1.1.0", "==", False)})
+
+    def test_listed_lock_is_read(self):
+        write(self.root, "engine/requirements.lock", "protobuf==6.31.1\n")
+        write(self.root, "requirements.txt", "requests==2.31.0\n")
+        write(self.root, ".factory.toml", '[upgrade]\nmanifests = ["engine/requirements.lock"]\n')
+        self.track()
+        cfg = config.load(self.root)
+        got = [(d.name, d.current, d.manifest) for d in manifests.read(self.root, cfg.upgrade.manifests)]
+        self.assertEqual(got, [("protobuf", "6.31.1", "engine/requirements.lock")])
+
+
 class ScanTests(Repo):
     def test_scan_classifies_with_fake_registries(self):
         write(self.root, "requirements.txt", "requests==2.31.0\nflask==3.0.0\nskipme==1.0\n")
@@ -129,6 +148,33 @@ class ScanTests(Repo):
         self.assertEqual([c.name for c in result.candidates], ["b"])
         self.assertTrue(any("boom" in e for e in result.errors))
 
+
+    def test_pin_hides_floor_and_lone_floor_is_marked(self):
+        write(self.root, "pyproject.toml", '[project]\nname="x"\ndependencies=["temporalio>=1.36,<2", "pydantic>=2.10", "attrs~=23.1", "react>=1.0"]\n')
+        write(self.root, "engine/requirements.lock", "temporalio==1.40.0\n")
+        write(self.root, "web/package.json", '{"dependencies":{"react":"18.3.1"}}')  # an npm pin: another ecosystem
+        self.track()
+        pages = {
+            "https://pypi.org/pypi/temporalio/json": {"releases": {"1.36": [{}], "1.40.0": [{}], "1.41.0": [{}]}, "info": {}},
+            "https://pypi.org/pypi/pydantic/json": {"releases": {"2.10": [{}], "2.14.3": [{}]}, "info": {}},
+            "https://pypi.org/pypi/attrs/json": {"releases": {"23.1": [{}], "25.3.0": [{}]}, "info": {}},
+            "https://pypi.org/pypi/react/json": {"releases": {"1.0": [{}], "1.1": [{}]}, "info": {}},
+            "https://registry.npmjs.org/react": {"versions": {"18.3.1": {}, "19.0.0": {}}},
+        }
+        result = upgrade.scan(config.load(self.root), fetch=lambda url: pages[url])
+        by = {(c.ecosystem, c.name): c for c in result.candidates}
+        self.assertEqual(set(by), {("pip", "temporalio"), ("pip", "pydantic"), ("pip", "attrs"), ("pip", "react"), ("npm", "react")})
+        t = by[("pip", "temporalio")]
+        # one candidate at the pin; the capped range's line stays in locations, so a bump moves it too
+        self.assertEqual((t.current, t.floor, t.locations), ("1.40.0", False, ["engine/requirements.lock:1", "pyproject.toml:3"]))
+        self.assertEqual((by[("pip", "pydantic")].current, by[("pip", "pydantic")].floor), ("2.10", True))
+        self.assertTrue(by[("pip", "react")].floor)  # an npm pin does not hide a pip floor
+        self.assertFalse(by[("npm", "react")].floor)
+        table = upgrade.markdown(result)
+        self.assertIn("| pydantic | pip | >= 2.10 | 2.14.3 |", table)
+        self.assertIn("| temporalio | pip | 1.40.0 | 1.41.0 |", table)
+        self.assertIn("| attrs | pip | >= 23.1 | 25.3.0 |", table)  # `~=` is a floor too
+        self.assertTrue(upgrade.ScanResult.as_dict(result)["candidates"][0].keys() >= {"floor"})
 
 class DeprecationTests(Repo):
     def test_only_our_files_count(self):
