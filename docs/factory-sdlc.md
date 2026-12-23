@@ -371,7 +371,9 @@ model = "sonnet"
   of; a side step left out is still checked for what it says (its block, its keys). A route from the normal pass to a
   step the flow does not have stays an error. `factory sdlc plan` numbers the normal pass and marks a side step `↳`
   with how the run reaches it; the Desk's flow picture draws a side path off the step that routes to it, unnumbered
-  (its step panel's "n of N" and the editor's earlier-step picker still count side steps: #379).
+  (its step panel's "n of N" counts the normal pass, and a side step says it runs only when another step sends work
+  there). A step's files may come only from `sdlc.preceding` steps: a normal step takes none of a side step's (it may
+  not have run; `check` refuses it), a side step takes those of its own side path; the Desk's pickers use the same.
 - **Event runs** keep the event, its data (names, numbers, branches, links) and their depth in a chain of flows
   starting each other; an agent step's prompt says what started the run, and a script that announces an event
   starts the next flows one level deeper, up to the catalog's `chain_depth`.
