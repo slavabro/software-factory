@@ -24,6 +24,11 @@ name = "engine"
 when = ["engine/**", "runtime/**", "plugins/factory/**", "home/bin/**"]
 commands = ["cd engine && ../.venv/bin/python -m mypy engine && ../.venv/bin/python -m unittest discover -s tests -t ."]
 
+[[verify.tier]]            # a real agent with the changed skills returns its result and says blocked when it should
+name = "evals"             # (plugins/factory/evals/README.md): paid model calls, so on the engine's machine or by hand only
+when = ["plugins/factory/skills/**", "plugins/factory/sdlc/flows/**", "plugins/factory/sdlc/blocks/**", "plugins/factory/evals/**"]
+commands = ["test -n \"$CI\" || claude plugin eval plugins/factory --trust-plugin --scaffold --ablation none --runs 1 --model sonnet --allow-tools Write Edit --no-publish --max-cost-usd 5"]  # CI set: it spends nothing
+
 [worktree]                 # each run gets its own venv: an upgrade installs into it
 setup = ["python3 -m venv .venv && .venv/bin/python -m pip install -q -r engine/requirements.lock -e runtime -e engine mypy==2.4.1 && .venv/bin/python -m factory_runtime.testing.binaries provision"]
 path = [".venv/bin"]
