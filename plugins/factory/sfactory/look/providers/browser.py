@@ -22,10 +22,20 @@ from ... import runner
 from ..port import DriverError
 
 LISTENING = re.compile(rb"DevTools listening on (ws://\S+)")
+# How long a browser may take to say it listens. A warm start takes 1 to 5 s; the first start on a machine whose disk
+# and font cache are cold takes far longer: CI's first launch of a job measured 6 to 21 s (Dec 2026, ubuntu-latest), and
+# one in about 300 runs passed 20 s, while every later launch of the same job took about 5 s.
+LAUNCH_WAIT = 60
 
 
 class BrowserError(DriverError):
     pass
+
+
+def _last_words(said: bytes) -> str:
+    """The last line a browser printed before it was given up on, where it says what it was doing."""
+    lines = [line.strip() for line in said.decode(errors="replace").splitlines() if line.strip()]
+    return f"its last words: {lines[-1][:300]}" if lines else "it printed nothing"
 
 
 @dataclass
@@ -40,7 +50,7 @@ class Browser:
         shutil.rmtree(self.profile, ignore_errors=True)
 
 
-def launch(executable: str, wait: float = 20, clock: Callable[[], float] = time.monotonic,
+def launch(executable: str, wait: float = LAUNCH_WAIT, clock: Callable[[], float] = time.monotonic,
            sleep: Callable[[float], None] = time.sleep) -> Browser:
     profile = Path(tempfile.mkdtemp(prefix="factory-look-"))
     argv = [executable, "--headless=new", "--remote-debugging-port=0", f"--user-data-dir={profile}", "--no-first-run",
@@ -56,7 +66,7 @@ def launch(executable: str, wait: float = 20, clock: Callable[[], float] = time.
             if process.poll() is not None:
                 raise BrowserError(f"{executable} exited at once ({process.returncode}) without opening its debugging port")
             if clock() > deadline:
-                raise BrowserError(f"{executable} did not open its debugging port in {wait:g} s")
+                raise BrowserError(f"{executable} did not open its debugging port in {wait:g} s ({_last_words(said)})")
             if select.select([process.stderr], [], [], 0.1)[0]:
                 said += os.read(process.stderr.fileno(), 4096)
         browser.port = urllib.parse.urlsplit(found.group(1).decode()).port or 0
