@@ -167,11 +167,13 @@ finding fixed, adding to its prompt: "This is the second round: the diff holds
 only the fixes of your findings <the findings>. Say whether each is resolved and whether the fix broke anything."
 Act on its findings at the bar as in round 1. There is no third round.
 
-**What is left is filed.** The findings below the bar, and those at it still unresolved after round 2, go into one
-task, unless an earlier attempt's block already filed them: `factory task new --title "Left by the review of <task
-title> (#<task key>)" --body-file F`, its body one line per finding (`[lens, severity] place: finding. Fix: ...`) and a
-link to the task and its branch. Rebutted findings are not filed. The block names the task by its title and key; the
-pull request that carries the block links the two. Outside a flow there is no task to link: present them instead.
+**What is left is filed.** The findings below the bar, and those at it still unresolved after round 2, are kept for one
+task: save `left.md` in the folder for kept files, each finding a list item (`- [lens, severity] place: finding. Fix:
+...`), and a link to the task and its branch; with nothing left, the one line `Nothing left.` Rebutted findings are not
+in it. Do not run `factory task new`: your box cannot write the task store. The flow's step after you files `left.md` as
+one task, "Left by the review of <task title> (#<task key>)", kept current if a later round leaves something else, and
+names it in the pull request; if it cannot, that step fails and the run stops there. The block's Left section lists the
+findings and says the flow files them under that title. Outside a flow there is no task to link: present them instead.
 
 Save the block as `review-gate.md` in the folder your prompt names for kept files ("Save any file worth keeping ...
 in <folder>"); the flow puts it in the pull request's body. Print it too. Outside a flow also write it to
@@ -212,7 +214,8 @@ is unresolved.
 
 ### Left, filed
 
-<The task's title and key>, holding:
+<In a flow: filed by the flow after this step as "Left by the review of <task title> (#<task key>)"; outside one:
+not filed>, holding:
 
 - [<lens>, <severity>] `<place>`: <finding>. Fix: <fix>
 
