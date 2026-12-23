@@ -846,6 +846,22 @@ class GitHubTests(unittest.TestCase):
         self.assertTrue(forge.rerun_world_failures(HEAD))
         self.assertEqual([c for c in runner.calls if "rerun" in c], [["gh", "run", "rerun", "1", "--failed"]])
 
+    def test_every_failed_run_is_re_run_when_asked_whatever_ended_it(self):
+        runs = [{"databaseId": 1, "status": "completed", "conclusion": "cancelled"},
+                {"databaseId": 2, "status": "completed", "conclusion": "failure"},
+                {"databaseId": 3, "status": "completed", "conclusion": "success"}]
+        forge, runner = self.forge({("gh", "run", "list"): (0, runs), ("gh", "run", "rerun"): (0, "")})
+        self.assertTrue(forge.rerun_failed(HEAD))
+        self.assertEqual([c[3] for c in runner.calls if "rerun" in c], ["1", "2"])
+
+    def test_a_commits_checks_and_the_labelled_pull_requests_are_read(self):
+        forge, _ = self.forge({
+            ("gh", "api", "-X", "GET", "repos/{owner}/{repo}/commits/c1/check-runs"): (0, {"check_runs": [
+                {"name": "CI OK", "status": "completed", "conclusion": "success"}, {"name": "Tests", "status": "queued"}]}),
+            ("gh", "pr", "list", "--label"): (0, [{"number": 9}, {"number": 4}])})
+        self.assertEqual(forge.commit_checks("c1"), (Check("CI OK", True, "success"), Check("Tests", False, "")))
+        self.assertEqual(forge.labelled("landing"), (4, 9))
+
 
 if __name__ == "__main__":
     unittest.main()

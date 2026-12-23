@@ -49,6 +49,11 @@ class Provider(ABC):
         """The workflow files that run `[ci.suites]` in shards, by path; none for a system that has not got them."""
         return {}
 
+    def branch_problems(self, files: dict[str, str], branch: str) -> list[str]:
+        """Why a push to `branch` would start no CI run (the lane's candidates run their checks on such a branch);
+        none when it would, or the system cannot tell."""
+        return []
+
     def suite_problems(self, files: dict[str, str]) -> list[str]:
         """Why a declared suite would not run in shards; none when it would, or none are declared."""
         return []

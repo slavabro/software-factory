@@ -291,6 +291,9 @@ class GitHubActions(Provider):
     def suite_problems(self, files: dict[str, str]) -> list[str]:
         return suite_problems(self.settings, files)
 
+    def branch_problems(self, files: dict[str, str], branch: str) -> list[str]:
+        return branch_problems(files, branch)
+
     def ci_files(self, ref: str | None) -> dict[str, str]:
         if ref is None:
             folder = self.root / WORKFLOWS
@@ -567,6 +570,52 @@ def suite_problems(settings: CiSettings, files: dict[str, str]) -> list[str]:
         if not re.search(r"uses:\s*\./" + re.escape(SUITE_PATH) + r"[\s\S]*?suite:\s*" + re.escape(name) + r"\b", callers):
             problems.append(f"no job calls {SUITE_PATH} with suite: {name} (the suite is declared in [ci.suites.{name}])")
     return problems
+
+
+def push_branches(text: str) -> list[str] | None:
+    """The branch filters of a workflow's `on: push:` trigger: None when it has no push trigger, [] when a push to any
+    branch starts it. Read by indentation, as GitHub's own short and long forms write it."""
+    lines = [line for line in (re.sub(r"(^|\s)#.*$", "", raw).rstrip() for raw in text.splitlines()) if line.strip()]
+    on = next((i for i, line in enumerate(lines) if re.match(r"^(on|\"on\"|'on'):", line)), None)
+    if on is None:
+        return None
+    short = lines[on].split(":", 1)[1].strip()
+    if short:  # on: push  |  on: [push, pull_request]
+        return [] if "push" in re.findall(r"[\w-]+", short) else None
+    block = []
+    for line in lines[on + 1:]:
+        if not line.startswith((" ", "\t")):
+            break
+        block.append(line)
+    push = next((i for i, line in enumerate(block) if line.strip().split(":", 1)[0] == "push"), None)
+    if push is None:
+        return None
+    depth = len(block[push]) - len(block[push].lstrip())
+    inner = []
+    for line in block[push + 1:]:
+        if len(line) - len(line.lstrip()) <= depth:
+            break
+        inner.append(line)
+    found = next((i for i, line in enumerate(inner) if line.strip().startswith("branches:")), None)
+    if found is None:
+        return []
+    listed = inner[found].split(":", 1)[1].strip()
+    if listed:
+        return [b.strip().strip("'\"") for b in listed.strip("[]").split(",") if b.strip()]
+    return [line.strip()[1:].strip().strip("'\"") for line in inner[found + 1:] if line.strip().startswith("-")]
+
+
+def branch_problems(files: dict[str, str], branch: str) -> list[str]:
+    """No workflow that a push to `branch` starts: the lane's candidates would wait for checks that never come."""
+    from ..merge.decide import glob_regex
+
+    for text in files.values():
+        filters = push_branches(text)
+        if filters is not None and (not filters or any(glob_regex(f).match(branch) for f in filters
+                                                         if not f.startswith("!"))):
+            return []
+    return [f"no workflow runs on a push to {branch.rpartition('/')[0]}/…, where the lane tests a change before it "
+            f"lands: add '{branch.rpartition('/')[0]}/**' to the push branches of the workflow that runs the gate check"]
 
 
 def router_problems(settings: CiSettings, files: dict[str, str]) -> list[str]:

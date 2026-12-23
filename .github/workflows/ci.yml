@@ -2,7 +2,7 @@ name: CI
 on:
   pull_request:
   push:
-    branches: [main]
+    branches: [main, 'lane/**']  # lane/<n>: the lane tests a change on main before it lands (sfactory/merge/lane.py)
 permissions:
   contents: read
   actions: read  # the suites' plan job reads the last run's timings (factory-ci-suite.yml)

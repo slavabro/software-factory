@@ -460,6 +460,20 @@ repeats), measured over every last-20-tasks window of that week:
   worked). 10% is about twice the engine's own rollout failure rate.
 - Every window of the bad week crossed at least one limit; the quick flows on their own crossed none.
 
+## The lane onto the default branch (`[landing]`)
+
+Approved changes land one after another, each tested on its own candidate, the default branch plus the change
+(docs/designs/merge-gate.md, "The lane"). Every key has a default.
+
+```toml
+[landing]
+candidates = 1   # changes tested at once: the second on the default branch plus the first, and so on
+reruns = 1       # times a candidate's failed checks run again before the change is put out of the lane
+```
+
+Changed through the `settings.change` action, kind `landing`; in force once its pull request merges. The project's CI
+must run on a push to the lane's branches (`lane/**`); `factory ci check` says when it does not.
+
 ## Merged branches (`[branches]`)
 
 `factory branches tidy` deletes branches fully merged into the default branch, in this clone and on the remote, and

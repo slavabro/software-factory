@@ -1,0 +1,284 @@
+"""The lane: one way onto the default branch per project, one change after another (docs/designs/merge-gate.md, "The
+lane").
+
+Entry is the yes: `factory pr queue N` writes the change's place in the lane's own record (queue.py) at the head the
+yes was for, and puts the lane's label on the pull request, which shows it. A pull request a person labels by hand
+enters the same way when the lane next looks. A pull request marked to go first (FIRST), or a revert, jumps the line.
+
+The lane builds a candidate, the base plus the change, as a commit of its own on a branch of its own (BRANCH), runs
+the checks on it, and moves the base to that same commit: what was tested is what lands. The change's own branch is
+not touched, so the yes still stands for its head. Each fact is about one exact commit:
+
+- a conflict is what git says when it merges the base and the change, never the forge's stored flag;
+- the checks are the checks of the candidate; not known yet means wait;
+- a change already current with the base lands on its own head's checks, without a second run;
+- failed checks are run again `[landing] reruns` times before the change is put out, so one flaky test does not
+  eject it;
+- the base moved by someone outside the lane: the candidate is built again on it.
+
+A change that conflicts, fails, was pushed since its yes, or no longer passes the merge gate's rules (`decide.permits`,
+the one owner of may-this-land) is put out: the reason, and the failed jobs' log, are written on the pull request and
+in the record, with a word its own run routes on (OUTCOMES), and the lane goes on. While the base's own checks are
+red the lane holds; only a change marked to go first may pass. `[landing] candidates` changes are tested at once: the
+second on the base plus the first, and so on.
+
+`run` loops until nothing is queued or the lane holds. Everything it knows is in the record, so a run that stopped in
+the middle of a landing goes on from where it was: a candidate still on the current base keeps its checks.
+"""
+
+from __future__ import annotations
+
+import re
+from collections.abc import Callable
+from dataclasses import dataclass
+from enum import StrEnum
+
+from .. import config as config_mod
+from . import queue
+from .checks import State, judge
+from .decide import Policy, permits, short
+from .forge import Forge, ForgeError
+from .gitrepo import Git, GitError
+from .land import POLL_SECONDS, Clock, Say
+from .model import TEMPFAIL
+
+LABEL = "landing"  # on a pull request in the lane: it shows the place, and a person labels one made by hand with it
+FIRST = "landing:first"  # marked to go first: it jumps the line, and may pass a held lane (keep it rare)
+BRANCH = "lane/"  # the lane's own branches, lane/<number>: a candidate's checks run there
+OUT_MARKER = "<!-- lane:out -->"
+OUTCOMES = ("conflict", "checks", "rules")  # why a change was put out: its resolve step, its build, a person
+LOG_SHOWN = 120  # lines of the failed jobs' log written on the pull request
+REVERTS = re.compile(r"^Reverts\s+(?:[\w.-]+/[\w.-]+)?#(\d+)\b", re.M)  # the body the forge writes for a revert
+
+
+class Turn(StrEnum):
+    AGAIN = "again"  # something changed: look again now
+    WAIT = "wait"  # a candidate's checks run, or the world could not be read: look again after a pause
+    DONE = "done"  # nothing is queued
+    HELD = "held"  # the lane holds, and nothing queued may pass it
+
+
+def reverts(title: str, body: str) -> int:
+    """The pull request a revert reverts, from the body the forge writes for one; 0 for any other."""
+    found = REVERTS.search(body or "")
+    return int(found.group(1)) if found and title.startswith("Revert ") else 0
+
+
+@dataclass
+class Lane:
+    project: str
+    base: str  # the default branch
+    forge: Forge
+    git: Git
+    policy: Policy
+    landing: config_mod.Landing
+    log: Callable[[str], str]  # the failed jobs' log of a commit
+    clock: Clock
+    say: Say
+
+    # ---- entry -------------------------------------------------------------------------------------------------
+
+    def enter(self, number: int, by: str, first: bool = False) -> int:
+        """The yes: put the pull request in the queue at its head now. The merge gate's hold comes off (this is the
+        person's release), the lane's label goes on. 0 queued; 1 not open, or the forge refused."""
+        try:
+            pr = self.forge.pull_request(number)
+            if pr.state != "OPEN":
+                self.say(f"#{number} is {pr.state.lower()}: nothing to land")
+                return 1
+            revert = reverts(pr.title, pr.body)
+            entry = queue.queue(self.project, number, pr.head, pr.title, by, first or bool(revert), revert)
+            if self.policy.hold_label in pr.labels:
+                self.forge.set_label(number, self.policy.hold_label, False)  # the yes is the person's release
+            for label in (LABEL, *([FIRST] if entry.priority else [])):
+                if label not in pr.labels:
+                    self.forge.set_label(number, label, True)
+        except ForgeError as e:
+            self.say(f"#{number}: {e}")
+            return 1
+        place = [e.pr for e in queue.waiting(self.project)].index(number) + 1
+        self.say(f"QUEUED #{number} at {short(pr.head)}: place {place} in the lane"
+                 + (" (marked to go first)" if entry.priority else ""))
+        return 0
+
+    def adopt(self) -> None:
+        """A pull request labelled by hand enters at its head now; one put out and labelled again takes its place
+        back."""
+        known = {e.pr: e for e in queue.entries(self.project)}
+        for number in self.forge.labelled(LABEL):
+            was = known.get(number)
+            if was and was.state in (*queue.WAITING, queue.LANDED):
+                continue
+            pr = self.forge.pull_request(number)
+            if pr.state == "OPEN":
+                revert = reverts(pr.title, pr.body)
+                queue.queue(self.project, number, pr.head, pr.title, "label", FIRST in pr.labels or bool(revert), revert)
+                self.say(f"QUEUED #{number} at {short(pr.head)}: labelled `{LABEL}` by hand")
+
+    # ---- the loop ----------------------------------------------------------------------------------------------
+
+    def run(self, wait_seconds: float) -> int:
+        """Land what is queued, one after another. Exit 0 when nothing is left or the lane holds (the record says
+        why); 75 when a candidate's checks are still not known at the deadline (the step runs again and goes on)."""
+        deadline, last = self.clock.now() + wait_seconds, ""
+        while True:
+            try:
+                turn, words = self.turn()
+            except (ForgeError, GitError) as e:
+                turn, words = Turn.WAIT, f"the world could not be read: {e}"
+            if words != last:
+                self.say(f"LANE: {words}")
+                last = words
+            if turn in (Turn.DONE, Turn.HELD):
+                return 0
+            if turn is Turn.AGAIN:
+                continue
+            if self.clock.now() >= deadline:
+                self.say(f"LANE: still waiting after {wait_seconds / 60:.0f} min (exit {TEMPFAIL}: run it again, it "
+                         "goes on from here)")
+                return TEMPFAIL
+            self.clock.sleep(POLL_SECONDS)
+
+    def turn(self) -> tuple[Turn, str]:
+        """One look at the lane, and the one thing it does next."""
+        self.adopt()
+        waiting = queue.waiting(self.project)
+        if not waiting:
+            queue.hold(self.project, "")
+            return Turn.DONE, "nothing queued"
+        red = self.forge.base_ci(self.base)
+        if red.red:
+            queue.hold(self.project, f"{self.base}'s checks are red ({red.url}): nothing lands on top of it but a "
+                                     "change marked to go first")
+            waiting = [e for e in waiting if e.priority]
+            if not waiting:
+                return Turn.HELD, queue.held(self.project)[0]
+        else:
+            queue.hold(self.project, "")
+        tip = self.git.tip(self.base)
+        self.git.fetch(tip)
+        train: list[queue.Entry] = []
+        for entry in waiting[:self.landing.candidates]:
+            made = self.prepare(entry, tip, first=not train)
+            if made is Turn.AGAIN:
+                return made, f"#{entry.pr} left the lane"
+            if isinstance(made, Turn):
+                break  # it waits for the ones before it to land
+            train.append(made)
+            tip = made.candidate
+        return self.judge(train)
+
+    def prepare(self, entry: queue.Entry, tip: str, first: bool) -> queue.Entry | Turn:
+        """The entry's candidate on `tip`, built and pushed when it has none there yet. Turn.AGAIN when the entry left
+        the lane; Turn.WAIT when it conflicts with an earlier candidate (it is tested once those landed)."""
+        pr = self.forge.pull_request(entry.pr)
+        if entry.state == queue.TESTING and entry.candidate:
+            try:
+                self.git.fetch(entry.candidate)  # a run that goes on may be in another checkout than the one that built it
+            except GitError:
+                entry = queue.put(entry, state=queue.QUEUED, candidate="", base="", reason="its candidate is gone: "
+                                  "building it again")
+            else:
+                if self.git.contains(tip, entry.candidate):
+                    return self.landed(entry, pr.branch, pr.cross_repo)  # moved before the lane stopped: recorded now
+        if pr.state != "OPEN":
+            queue.put(entry, state=queue.GONE, reason=f"{pr.state.lower()} outside the lane")
+            return Turn.AGAIN
+        if pr.head != entry.head:
+            return self.put_out(entry, "rules", f"pushed since the yes (now {short(pr.head)}, the yes was for "
+                                                f"{short(entry.head)}): its own run queues it again")
+        denied = permits(pr, self.forge.files(entry.pr), self.policy)
+        if denied:
+            return self.put_out(entry, "rules", f"the merge gate says {denied[0]}: {denied[1]}")
+        if entry.state == queue.TESTING and entry.candidate and entry.base == tip:
+            return entry  # built on this base already: its checks go on
+        self.git.fetch(entry.head)
+        if self.git.contains(entry.head, tip):
+            candidate = entry.head  # current with the base: its own checks are the candidate's
+        else:
+            built = self.git.build(tip, entry.head, f"Merge pull request #{entry.pr} from {pr.branch}\n\n{pr.title}")
+            if built.conflicts:
+                if not first:
+                    return Turn.WAIT
+                return self.put_out(entry, "conflict", f"conflicts with {self.base} at {short(tip)} in "
+                                    + ", ".join(built.conflicts[:8]) + (" …" if len(built.conflicts) > 8 else ""))
+            candidate = built.sha
+            refused = self.git.push(candidate, f"{BRANCH}{entry.pr}", force=True)
+            if refused:
+                raise GitError(f"the candidate could not be pushed: {refused}")
+        return queue.put(entry, state=queue.TESTING, candidate=candidate, base=tip, reruns=0, outcome="", log="",
+                         reason=f"testing {short(candidate)}" + ("" if candidate == entry.head else
+                                                                 f" ({self.base} at {short(tip)} with the change)"))
+
+    def judge(self, train: list[queue.Entry]) -> tuple[Turn, str]:
+        """The first candidate's checks: land it, run them again, put it out, or wait."""
+        if not train:
+            return Turn.WAIT, "waiting for the changes before it"
+        entry = train[0]
+        seen = judge(self.forge.commit_checks(entry.candidate), self.policy, entry.candidate)
+        if seen.state is State.WAIT:
+            queue.put(entry, reason=f"testing {short(entry.candidate)}: {seen.words}")
+            return Turn.WAIT, f"#{entry.pr} at {short(entry.candidate)}: {seen.words}"
+        if seen.state is State.WORLD:  # the world ended a job, not the code: run it again, never at the change's cost
+            self.forge.rerun_world_failures(entry.candidate)
+            queue.put(entry, reason=f"checks {seen.words}: the world ended a job, running it again")
+            return Turn.WAIT, f"#{entry.pr}: the world ended a job, running it again"
+        if seen.state is State.RED:
+            if entry.reruns < self.landing.reruns and self.forge.rerun_failed(entry.candidate):
+                queue.put(entry, reruns=entry.reruns + 1, reason=f"checks {seen.words}: running them again "
+                                                                 f"({entry.reruns + 1} of {self.landing.reruns})")
+                return Turn.WAIT, f"#{entry.pr}: checks {seen.words}, running them again"
+            try:
+                text = self.log(entry.candidate).strip()
+            except Exception as e:  # noqa: BLE001 — whatever the CI system's command does: said, never raised
+                text = f"(the log could not be read: {str(e)[:200]})"
+            self.put_out(entry, "checks", f"checks {seen.words} on {short(entry.candidate)}"
+                         + (f" after {entry.reruns} re-run(s)" if entry.reruns else ""), text)
+            self.rebuild(train[1:])  # built on top of it
+            return Turn.AGAIN, f"#{entry.pr} put out: checks {seen.words}"
+        if self.git.tip(self.base) != entry.base:
+            self.rebuild(train)
+            return Turn.AGAIN, f"{self.base} moved outside the lane: building the candidate again"
+        refused = self.git.push(entry.candidate, self.base)
+        if refused:
+            self.rebuild(train)
+            return Turn.AGAIN, f"{self.base} moved while landing #{entry.pr}: building the candidate again"
+        pr = self.forge.pull_request(entry.pr)
+        self.landed(entry, pr.branch, pr.cross_repo)
+        return Turn.AGAIN, f"#{entry.pr} landed as {short(entry.candidate)}"
+
+    # ---- what becomes of a change ------------------------------------------------------------------------------
+
+    def landed(self, entry: queue.Entry, branch: str, fork: bool) -> Turn:
+        queue.put(entry, state=queue.LANDED, landed=entry.candidate, landed_at=queue.now(),
+                  reason=f"landed on {self.base} as {short(entry.candidate)}")
+        self.say(f"LANDED #{entry.pr} as {short(entry.candidate)}  {entry.title}")
+        if entry.candidate != entry.head:
+            self.git.delete(f"{BRANCH}{entry.pr}")
+        try:
+            self.forge.set_label(entry.pr, LABEL, False)
+        except ForgeError:
+            pass  # the forge marks it merged; a label left on a merged pull request is no fact the lane reads
+        if not fork:
+            self.forge.delete_branch(branch)
+        return Turn.AGAIN
+
+    def put_out(self, entry: queue.Entry, outcome: str, reason: str, log: str = "") -> Turn:
+        """Out of the lane, with the reason (and the log) on the pull request and in the record; its run takes it back."""
+        queue.put(entry, state=queue.OUT, outcome=outcome, reason=reason, log=log, candidate="", base="")
+        self.say(f"PUT OUT #{entry.pr}: {reason}")
+        body = f"{OUT_MARKER}\n**Put out of the lane:** {reason}."
+        if log:
+            tail = "\n".join(log.splitlines()[-LOG_SHOWN:])
+            body += f"\n\n<details><summary>The failed jobs' log</summary>\n\n```\n{tail}\n```\n</details>"
+        try:
+            self.forge.comment(entry.pr, body)
+            self.forge.set_label(entry.pr, LABEL, False)
+        except ForgeError as e:
+            self.say(f"#{entry.pr}: the forge was not told ({e}); the lane's record says it")
+        self.git.delete(f"{BRANCH}{entry.pr}")
+        return Turn.AGAIN
+
+    def rebuild(self, entries: list[queue.Entry]) -> None:
+        for e in entries:
+            queue.put(e, state=queue.QUEUED, candidate="", base="", reruns=0, reason="waiting its turn")
