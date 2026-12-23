@@ -9,6 +9,7 @@ import subprocess
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 
 QA_FLOW = {
@@ -23,10 +24,12 @@ def git(*args: str, cwd: Path) -> None:
     subprocess.run(["git", *args], cwd=cwd, check=True, capture_output=True)
 
 
-def make_repo(agent_script: str, extra_toml: str = "",
+def make_repo(case: unittest.TestCase, agent_script: str, extra_toml: str = "",
               agent_toml: str = "") -> tuple[Path, Path, tempfile.TemporaryDirectory]:
     """(repo, state dir, the temp dir to clean). The agent runs `sh -c <agent_script>` in the worktree. `agent_toml`:
-    the whole body of `[agent]` instead (for a command whose text a Python repr cannot carry into TOML)."""
+    the whole body of `[agent]` instead (for a command whose text a Python repr cannot carry into TOML). The state dir is
+    FACTORY_ENGINE_STATE until `case` ends, then the environment is as it was: a test never leaves the next one (or
+    test_isolation, in the same shard) pointed at its deleted folder."""
     tmp = tempfile.TemporaryDirectory()
     base = Path(tmp.name)
     origin, repo, state = base / "origin.git", base / "demo", base / "state"
@@ -44,7 +47,9 @@ def make_repo(agent_script: str, extra_toml: str = "",
     git("commit", "-q", "-m", "init", cwd=repo)
     git("remote", "add", "origin", str(origin), cwd=repo)
     git("push", "-q", "origin", "main", cwd=repo)
-    os.environ["FACTORY_ENGINE_STATE"] = str(state)
+    env = mock.patch.dict(os.environ, {"FACTORY_ENGINE_STATE": str(state)})
+    env.start()
+    case.addCleanup(env.stop)
     return repo, state, tmp
 
 
@@ -52,7 +57,6 @@ def read_only_record(case: unittest.TestCase) -> str:
     """Register a deploy record named `read-only` for this test: it takes no request and has no pause. The engine's own
     record takes requests since D-49, so it is no longer the example of one that does not."""
     from dataclasses import dataclass
-    from unittest import mock
 
     from engine.factory import deploy_records
 

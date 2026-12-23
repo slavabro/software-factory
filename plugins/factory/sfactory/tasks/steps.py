@@ -24,12 +24,12 @@ from __future__ import annotations
 
 import json
 import os
-import subprocess
 from collections.abc import Mapping
 from pathlib import Path
 
 from .. import config as config_mod
 from .. import board, designscope, runlog, targets
+from .. import gh as gh_mod
 from ..engine import checkout_of
 from ..merge import queue as lane_queue
 from ..merge import rollouts
@@ -204,15 +204,14 @@ def name_in_pr(env: Mapping[str, str], cwd: Path, gh: str = "gh") -> str:
     if not key:
         raise StepError("the run has no task")
     line = tracker.reference(key, closing=False)  # the task closes when its rollout is healthy (`close`), not on merge
-    got = subprocess.run([gh, "pr", "view", "--json", "number,body"], cwd=cwd, capture_output=True, text=True)
+    got = gh_mod.call(cwd, "pr", "view", "--json", "number,body", gh=gh, timeout=None)
     if got.returncode:
         raise StepError("no open PR for this run's branch: open it before naming the task in it")
     pr = json.loads(got.stdout)
     if line in (pr.get("body") or ""):
         return f"PR #{pr['number']} already names {key}"
     body = (pr.get("body") or "").rstrip() + f"\n\n{line}\n"
-    edited = subprocess.run([gh, "pr", "edit", str(pr["number"]), "--body", body], cwd=cwd, capture_output=True,
-                            text=True)
+    edited = gh_mod.call(cwd, "pr", "edit", str(pr["number"]), "--body", body, gh=gh, timeout=None)
     if edited.returncode:
         raise StepError(f"the PR's body could not be changed: {edited.stderr.strip()}")
     return f"PR #{pr['number']}: {line}"

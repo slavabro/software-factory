@@ -16,7 +16,10 @@ principal. Arguments: `$ARGUMENTS` = `PROCESS [--task ID]`; without a process, s
 ## 1. Start
 
 `factory sdlc run start PROCESS --task ID` (a flow that takes inputs, such as Move tasks' file, gets each as
-`--data NAME=VALUE`). It prints JSON: `run` (its id), `plan` (the steps in order) and `next`.
+`--data NAME=VALUE`). It prints JSON: `run` (its id), `root` and `branch` (the run's own worktree and branch, made
+from the default branch as an engine run's are), `plan` (the steps in order) and `next`. Every step works in `root`:
+`cd` there before a conversation step, and give it as the repo root to a subagent. Never commit on the checkout you
+started from.
 Tell the principal the plan in one line per step: its id, what it does, and how it runs (`conversation`, `subagent`
 on a model, `exec`, `ask`). The run uses the process as merged on the default branch, not this checkout's edits.
 A flow that may not run in a session is refused with the command that starts it where it may: show the principal
@@ -36,7 +39,7 @@ with `open: true` was already begun: finish it, never begin it again. Act on `ne
   without a person's answer, it is blocked: see below.
 - **`subagent`**: `factory sdlc run begin RUN STEP` (its model comes from the step), then spawn one subagent with the
   Agent tool in the foreground (never in the background: the step ends only after it does), `model` = the step's
-  `model`, and this prompt: "In <repo root>, invoke the skill /<skill> for task
+  `model`, and this prompt: "In <root>, invoke the skill /<skill> for task
   <task> and follow it to its end. <instructions> <context> Reply with what you changed and whether it succeeded;
   if you cannot go on without a person's answer, reply BLOCKED and the one question." Then `end` with `ok` or
   `failed` from its reply, or blocked as below.

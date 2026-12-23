@@ -151,9 +151,11 @@ def allowed(run_id: str, root: Path, branch: str = "") -> tuple[str, ...]:
 def open_prs(root: Path, gh: str = "gh") -> tuple[list[dict[str, Any]], str]:
     """The open pull requests, each with its number, title, branch and files; (rows, "") or ([], why they can't be
     read)."""
+    from . import gh as gh_mod
+
     try:
-        got = subprocess.run([gh, "pr", "list", "--state", "open", "--limit", str(PR_LIMIT), "--json",
-                              "number,title,headRefName,files"], cwd=root, capture_output=True, text=True, timeout=60)
+        got = gh_mod.call(root, "pr", "list", "--state", "open", "--limit", str(PR_LIMIT), "--json",
+                          "number,title,headRefName,files", gh=gh, timeout=60)
         if got.returncode:
             return [], got.stderr.strip()[:200] or f"gh exited {got.returncode}"
         return json.loads(got.stdout), ""

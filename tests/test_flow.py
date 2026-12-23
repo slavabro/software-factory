@@ -21,7 +21,7 @@ import isolation  # noqa: F401,E402 — the user's state is never touched (tests
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "plugins" / "factory"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))  # test_cost's fixtures
 
-from sfactory import config, cost, flow, flowstats, identity, runlog, sdlc, usage  # noqa: E402
+from sfactory import config, cost, flow, flowstats, identity, runlog, runner, sdlc, usage  # noqa: E402
 
 SHOP = "local/shop"  # make_project's id: its origin is a local path, so the checkout's folder names it
 from test_cost import Sandbox, at, turn, typed  # noqa: E402
@@ -456,6 +456,28 @@ class RunTests(Base):
         with flow.at_ref(repo, "origin/main") as p:
             self.assertEqual([b.project for b in p.cfg.cost.budgets], [SHOP])  # not the extracted folder's
             self.assertEqual(p.cfg.ci.targets["pool"].label, "shop-ci")
+
+    def test_a_session_run_works_in_a_worktree_and_branch_of_its_own_as_an_engine_run_does(self):
+        cfg = config.load(self.repo)
+        state, main_before = self.base / "state", git("rev-parse", "main", cwd=self.repo)
+        with mock.patch.dict(os.environ, {"FACTORY_ENGINE_STATE": str(state)}):
+            buf = io.StringIO()
+            with contextlib.redirect_stdout(buf):
+                self.assertEqual(sdlc.main(["run", "start", "feature"], cfg), 0)
+            started = json.loads(buf.getvalue())
+            rid = started["run"]
+            place = runner.run_place(state, SHOP, "feature", rid)  # the engine names its runs' places with it too
+            self.assertEqual((started["root"], started["branch"]), (str(place.worktree), f"factory/flow-feature/{rid}"))
+            self.assertEqual(runlog.get(rid).root, str(place.worktree))
+            self.assertEqual(git("rev-parse", "--abbrev-ref", "HEAD", cwd=place.worktree), place.branch)
+            with flow.at_ref(self.repo, "origin/main") as p:
+                flow.begin(p, rid, "design")
+                (place.worktree / "design.md").write_text("# plan\n")
+                self.assertTrue(flow.end(p, rid, "design", "ok")["ok"])
+        self.assertEqual(git("rev-parse", "--abbrev-ref", "HEAD", cwd=self.repo), "main")  # the checkout is not moved
+        self.assertIn("design.md", git("show", "--name-only", "--format=", place.branch, cwd=self.repo))
+        self.assertEqual(git("rev-parse", "main", cwd=self.repo), main_before)
+        self.assertNotIn("design.md", git("show", "--name-only", "--format=", "main", cwd=self.repo))
 
     def test_the_cli_drives_a_run_with_json_and_exit_codes(self):
         cfg = config.load(self.repo)
@@ -1344,6 +1366,50 @@ REVISING = {
         {"id": "verify", "block": "factory:verify"},
     ],
 }
+
+
+CHECKED = {
+    "name": "Checked", "description": "Build, then CI's checks.", "runs_in": ["session"],
+    "triggers": [{"manual": True}],
+    "steps": [
+        {"id": "build", "block": "repo:build", "stage": "Build"},
+        {"id": "checks", "block": "factory:ci-checks", "on_fail": {"back_to": "build", "retries": 1}},
+    ],
+}
+GH_HINT = ("hint: if you need to wait for this pull request to be reviewed, merged, or closed before continuing, use "
+           "this instead of polling:\n    gh event listen --resource https://github.com/o/r/pull/7 --event x\n"
+           "  - It prints the first event as a JSON line on stdout and exits; run it again to wait for the next one.\n"
+           "  - See `gh event listen --help` for other event types.\n")
+
+
+class RedChecksTests(Base):
+    """CI red on the pull request sends the run back to its build, which is told what broke: the failed job's log,
+    never the hints gh prints for people (`gh.without_hints`)."""
+
+    def test_the_build_is_told_the_failed_jobs_log_tail_and_not_ghs_hints(self):
+        repo = make_project(self.base, {"checked": CHECKED})
+        tools = self.base / "bin"
+        tools.mkdir()
+        log = "\n".join([f"test_{i} ... ok" for i in range(40)] + [
+            "ERROR: test_four_looks (test_look.RealTest.test_four_looks)",
+            "BrowserError: chrome did not open its debugging port", "Ran 1908 tests", "FAILED (errors=1)"])
+        (tools / "gh").write_text(f"#!/bin/sh\nprintf '%s' '{GH_HINT}' >&2\necho 7\n")
+        (tools / "factory").write_text("#!/bin/sh\necho 'CHECKS #7 FAILED: Tests'\necho 'CI (https://x/runs/1):'\n"
+                                       f"cat <<'EOF'\n{log}\nEOF\nexit 1\n")
+        for tool in ("gh", "factory"):
+            (tools / tool).chmod(0o755)
+        p = sdlc.load(config.load(repo))
+        run = runlog.start(SHOP, str(repo), "checked", target="task", subject="T-7")
+        with mock.patch.dict(os.environ, {"PATH": f"{tools}{os.pathsep}{os.environ['PATH']}"}):
+            flow.begin(p, run.id, "build")
+            flow.end(p, run.id, "build", "ok")
+            self.assertFalse(flow.execute(p, run.id, "checks")["ok"])
+            self.assertEqual(flow.advance(p, runlog.get(run.id))["step"]["id"], "build")
+            told = flow.begin(p, run.id, "build")["context"]
+        self.assertIn("FAILED (errors=1)", told)
+        self.assertIn("BrowserError: chrome did not open its debugging port", told)
+        for noise in ("hint:", "gh event listen", "It prints the first event"):
+            self.assertNotIn(noise, told)
 
 
 class InstructionsTests(Base):

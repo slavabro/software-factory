@@ -21,6 +21,7 @@ from factory_runtime import host
 from engine.factory import hostos, runner
 
 KILL_GRACE = 30.0
+KILLED_WAIT = 5.0  # seconds for killed processes to be reaped and leave their group
 STATE_DIR = Path(runner.RUN_DIR)  # inside a worktree; git-excluded by the runner
 PIDFILE = STATE_DIR / "agent.pid"
 LOCKFILE = STATE_DIR / "agent.lock"
@@ -43,8 +44,10 @@ def group_alive(pgid: int) -> bool:
 
 
 def kill_group(pgid: int, grace: float = KILL_GRACE) -> None:
-    """TERM the process group, then KILL what is left after `grace` seconds."""
-    for sig, wait in ((signal.SIGTERM, grace), (signal.SIGKILL, 0.0)):
+    """TERM the process group, then KILL what is left after `grace` seconds, and return once the group is gone (up to
+    KILLED_WAIT more): a killed member stays in its group until it is reaped, and a caller that goes on at once (a retry
+    in the same worktree, a test that checks) must not meet it."""
+    for sig, wait in ((signal.SIGTERM, grace), (signal.SIGKILL, KILLED_WAIT)):
         try:
             os.killpg(pgid, sig)
         except (ProcessLookupError, PermissionError):

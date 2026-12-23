@@ -9,6 +9,7 @@ import itertools
 import json
 import signal
 import subprocess
+import threading
 import time
 import unittest
 from pathlib import Path
@@ -25,7 +26,6 @@ from engine.models import FlowRef, RunPaths, StepInput
 from engine.activities.agent import slept_marker
 from engine.settings import EngineSettings
 from engine.worker import build_id
-from tests import STATE
 from engine.factory import agentresult, agentsession, runlog
 from tests.repo_fixture import make_repo
 
@@ -60,9 +60,8 @@ def alive_group(pid: int) -> bool:
 
 class RepoActivitiesTest(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
-        self.repo, self.state, tmp = make_repo('echo "agent ran: $FACTORY_BRANCH" > .factory-run/report.md')
+        self.repo, self.state, tmp = make_repo(self, 'echo "agent ran: $FACTORY_BRANCH" > .factory-run/report.md')
         self.addCleanup(tmp.cleanup)
-        self.addCleanup(os.environ.__setitem__, "FACTORY_ENGINE_STATE", STATE)  # back to the tests' own
         self.env = ActivityEnvironment()
 
     async def test_a_whole_run_prepare_session_report_clean(self):
@@ -86,9 +85,8 @@ class PrepareTest(unittest.IsolatedAsyncioTestCase):
         self.addCleanup(os.environ.pop, "FACTORY_STOP_GRACE", None)
         marker = Path(tempfile.mkdtemp()) / "setup-pid"
         self.addCleanup(lambda: marker.parent.exists() and __import__("shutil").rmtree(marker.parent))
-        repo, _, tmp = make_repo("true", extra_toml=f'\n[worktree]\nsetup = ["trap \\"\\" TERM; echo $$ > {marker}; sleep 60"]\n')
+        repo, _, tmp = make_repo(self, "true", extra_toml=f'\n[worktree]\nsetup = ["trap \\"\\" TERM; echo $$ > {marker}; sleep 60"]\n')
         self.addCleanup(tmp.cleanup)
-        self.addCleanup(os.environ.__setitem__, "FACTORY_ENGINE_STATE", STATE)  # back to the tests' own
         env = ActivityEnvironment()
         plan = Plan(repo, "cafe1234")
         step = StepInput(repo=str(repo), paths=plan.paths, prompt=plan.prompt)
@@ -106,9 +104,8 @@ class PrepareTest(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(process.started_at(setup_pid), "the setup kept running after the cancel")
 
     async def test_a_failed_fetch_raises_to_be_retried_and_not_opted_in_does_not(self):
-        repo, _, tmp = make_repo("true")
+        repo, _, tmp = make_repo(self, "true")
         self.addCleanup(tmp.cleanup)
-        self.addCleanup(os.environ.__setitem__, "FACTORY_ENGINE_STATE", STATE)  # back to the tests' own
         env = ActivityEnvironment()
         plan = Plan(repo, "beef5678")
         step = StepInput(repo=str(repo), paths=plan.paths, prompt=plan.prompt)
@@ -118,9 +115,8 @@ class PrepareTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((caught.exception.type, caught.exception.non_retryable), ("PrepareFailed", False))
 
     async def test_an_incomplete_worktree_is_replaced_not_reused(self):
-        repo, _, tmp = make_repo("true")
+        repo, _, tmp = make_repo(self, "true")
         self.addCleanup(tmp.cleanup)
-        self.addCleanup(os.environ.__setitem__, "FACTORY_ENGINE_STATE", STATE)  # back to the tests' own
         env = ActivityEnvironment()
         plan = Plan(repo, "f00d9abc")
         Path(plan.paths.worktree).mkdir(parents=True)  # what a worktree add that died half way leaves
@@ -133,9 +129,8 @@ class PrepareTest(unittest.IsolatedAsyncioTestCase):
 
 class AgentSessionTest(unittest.IsolatedAsyncioTestCase):
     async def setup_repo(self, script: str, extra_toml: str = ""):
-        self.repo, self.state, tmp = make_repo(script, extra_toml)
+        self.repo, self.state, tmp = make_repo(self, script, extra_toml)
         self.addCleanup(tmp.cleanup)
-        self.addCleanup(os.environ.__setitem__, "FACTORY_ENGINE_STATE", STATE)  # back to the tests' own
         self.env = ActivityEnvironment()
         plan = Plan(self.repo, "qa-20261113-0123")
         self.step = StepInput(repo=str(self.repo), paths=plan.paths, prompt=plan.prompt)
@@ -195,9 +190,8 @@ result = "claude-stream"
 
     async def streaming(self, ending: str):
         """An agent that prints two stream events, then `ending`; the digest is read back from the run's log."""
-        self.repo, self.state, tmp = make_repo("", agent_toml=self.STREAM.replace("{ending}", ending))
+        self.repo, self.state, tmp = make_repo(self, "", agent_toml=self.STREAM.replace("{ending}", ending))
         self.addCleanup(tmp.cleanup)
-        self.addCleanup(os.environ.__setitem__, "FACTORY_ENGINE_STATE", STATE)
         self.env = ActivityEnvironment()
         plan = Plan(self.repo, "qa-20261113-stream")
         self.step = StepInput(repo=str(self.repo), paths=plan.paths, prompt=plan.prompt, budget_minutes=1)
@@ -257,10 +251,9 @@ result = "claude-stream"
         reply = ('{"result": "I could not read the task.", "is_error": false, "permission_denials": ['
                  '{"tool_name": "Bash", "tool_input": {"command": "scripts/factory task show 221"}}, '
                  '{"tool_name": "Bash", "tool_input": {"command": "kubectl get pods -n prod"}}]}')
-        self.repo, self.state, tmp = make_repo("", agent_toml=f'command = ["sh", "-c", """{work}echo \'{reply}\'"""]\n'
+        self.repo, self.state, tmp = make_repo(self, "", agent_toml=f'command = ["sh", "-c", """{work}echo \'{reply}\'"""]\n'
                                                               f'result = "claude-json"\n{extra}')
         self.addCleanup(tmp.cleanup)
-        self.addCleanup(os.environ.__setitem__, "FACTORY_ENGINE_STATE", STATE)
         self.env = ActivityEnvironment()
         plan = Plan(self.repo, "qa-20261113-feed")
         self.step = StepInput(repo=str(self.repo), paths=plan.paths, prompt=plan.prompt)
@@ -320,9 +313,8 @@ result = "claude-stream"
         self.addCleanup(__import__("shutil").rmtree, aside, True)
         calls, go = aside / "calls.log", aside / "go"
         script = f'printf "%s\\n" "$0 $*" >> {calls}; GO={go}; {body}' + (f"; printf '%s\\n' '{result}'" if result else "")
-        self.repo, self.state, tmp = make_repo("", agent_toml=f"command = [\"sh\", \"-c\", '''{script}''']\n{keys}")
+        self.repo, self.state, tmp = make_repo(self, "", agent_toml=f"command = [\"sh\", \"-c\", '''{script}''']\n{keys}")
         self.addCleanup(tmp.cleanup)
-        self.addCleanup(os.environ.__setitem__, "FACTORY_ENGINE_STATE", STATE)
         self.env = ActivityEnvironment()
         plan = Plan(self.repo, "qa-20261221-0456")
         step = StepInput(repo=str(self.repo), paths=plan.paths, prompt=plan.prompt, run_id="qa-20261221-0456",
@@ -448,6 +440,17 @@ class ProcessTest(unittest.TestCase):
             self.assertEqual(process.kill_stale(worktree, grace=2), leader.pid)
             time.sleep(0.3)
             self.assertIsNone(process.started_at(child), "the leader's child kept running")
+
+    def test_a_killed_group_is_gone_when_kill_group_returns(self):
+        """The agent's cancel test once found the group still there: a killed member stays in its group until it is
+        reaped, so kill_group waits for that before it returns."""
+        leader = subprocess.Popen(["sh", "-c", "trap '' TERM; sleep 60 & sleep 60 & wait"], start_new_session=True)
+        self.addCleanup(lambda: process.group_alive(leader.pid) and os.killpg(leader.pid, signal.SIGKILL))
+        reaper = threading.Thread(target=leader.wait, daemon=True)  # the leader's parent reaps it, as asyncio does
+        reaper.start()
+        time.sleep(0.3)
+        process.kill_group(leader.pid, grace=0.2)
+        self.assertFalse(process.group_alive(leader.pid), "the group outlived kill_group")
 
     def test_a_reused_pid_is_not_killed(self):
         with tempfile.TemporaryDirectory() as tmp:

@@ -13,7 +13,7 @@ from typing import Any
 from engine.factory import config, flow, install, runenv, runner
 from engine.models import RunPaths, StepInput
 
-NOT_OPTED_IN = "not opted in"
+NOT_OPTED_IN = runner.NOT_OPTED_IN
 # Results the run can't fix by retrying; any other non-zero code is worth another attempt.
 FINAL = {runner._NOT_OPTED_IN, runner._INVALID_CONFIG}
 
@@ -28,30 +28,12 @@ def run_env(cfg: Any, paths: RunPaths, run_name: str) -> dict[str, str]:
 
 def prepare(inp: StepInput) -> tuple[int, str]:
     cfg = config.load_committed(Path(inp.repo), Path(inp.paths.worktree).name)
-    Path(inp.paths.worktree).parent.mkdir(parents=True, exist_ok=True)
-    Path(inp.paths.log).parent.mkdir(parents=True, exist_ok=True)
     env = run_env(cfg, inp.paths, Path(inp.paths.worktree).name)
-    with open(inp.paths.log, "a") as log:
-        log.write(f"factory engine: run in {inp.paths.worktree}\n")
-        code, prepared = runner.prepare_worktree(cfg, Path(inp.paths.worktree), inp.paths.branch, env, log, reuse=True,
-                                                 process=inp.process, ref=inp.start_ref)
-        if code == 0 and prepared is not None and inp.process:  # the run's own flow, when it names one
-            # Before any agent runs: can this environment execute what the flow itself runs? A tool the flow's steps call that
-            # the run cannot find is refused here, in one line, not found an hour in by the step that needs it.
-            problems = runenv.preflight(prepared, Path(inp.paths.worktree), env, inp.process)
-            if problems:
-                said = "the flow cannot run in this environment: " + "; ".join(problems[:3]) + (
-                    f" (and {len(problems) - 3} more)" if len(problems) > 3 else "")
-                log.write(f"factory engine: {said}\n")
-                return runner._SETUP_FAILED, said
-    messages = {
-        0: "",
-        runner._NOT_OPTED_IN: f"{NOT_OPTED_IN}: no .factory.toml on {cfg.default_branch}",
-        runner._INVALID_CONFIG: f"the repo's .factory.toml is invalid; log {inp.paths.log}",
-        runner._NOT_CREATED: f"could not create the worktree; log {inp.paths.log}",
-        runner._SETUP_FAILED: f"the repo's worktree setup failed; log {inp.paths.log}",
-    }
-    return code, messages.get(code, f"prepare failed (code {code}); log {inp.paths.log}")
+    place = runner.RunPlace(worktree=Path(inp.paths.worktree), branch=inp.paths.branch, log=Path(inp.paths.log),
+                            report=Path(inp.paths.report))
+    code, said = runner.prepare_run(cfg, place, env, process=inp.process, ref=inp.start_ref, reuse=True,
+                                    who="factory engine")
+    return int(code), str(said)
 
 
 def _exit_on_term(*_: object) -> None:

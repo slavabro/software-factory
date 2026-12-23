@@ -16,6 +16,7 @@ import shutil
 import signal
 import subprocess
 import time
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable
 
@@ -34,6 +35,7 @@ PROMPTS = {
 # The agent writes its digest inside its own worktree (a path outside it is not writable in an unattended run);
 # git ignores it there, and the runner copies it out before cleanup.
 
+NOT_OPTED_IN = "not opted in"  # how a run in a repo with no .factory.toml on its default branch ends
 _NOT_CREATED = -1000
 _NOT_OPTED_IN = -1001
 _INVALID_CONFIG = -1002
@@ -419,6 +421,53 @@ def deliver(cfg: Config, report: Path, worktree: Path, env: dict, log_path: Path
     if wcfg.report_with:
         with open(log_path, "a") as log:
             _sh(wcfg.report_with.replace("{file}", shlex.quote(str(report))), cfg.root, env, log, timeout=120)
+
+
+@dataclass(frozen=True)
+class RunPlace:
+    """Where a flow run works: its worktree on a branch of its own, and its log and report, all named after the run.
+    The one owner of these names: an engine run and a session run get them here (`run_place`)."""
+    worktree: Path
+    branch: str
+    log: Path
+    report: Path
+
+
+def run_place(state: Path, project: str, process: str, run_id: str) -> RunPlace:
+    """The place of run `run_id` of `process` in `project`, under the state directory `state`."""
+    kind = f"flow-{process}"
+    logs = state / "logs" / identity.slug(project) / kind
+    return RunPlace(worktree=state / "worktrees" / identity.slug(project) / kind / run_id,
+                    branch=f"factory/{kind}/{run_id}", log=logs / f"{run_id}.log", report=logs / f"{run_id}.report.md")
+
+
+def prepare_run(cfg: Config, place: RunPlace, env: dict, *, process: str = "", ref: str = "", reuse: bool = False,
+                who: str = "factory") -> tuple[int, str]:
+    """A run's worktree, made and set up (`prepare_worktree`), then the preflight of its flow: a tool the flow's steps
+    call that the run cannot find is refused here, in one line, not found an hour in by the step that needs it.
+    Returns (0, "") or (a code, what went wrong in words, naming the log). The engine's prepare step and a session's
+    `factory sdlc run start` both call it."""
+    place.worktree.parent.mkdir(parents=True, exist_ok=True)
+    place.log.parent.mkdir(parents=True, exist_ok=True)
+    with open(place.log, "a") as log:
+        log.write(f"{who}: run in {place.worktree}\n")
+        code, prepared = prepare_worktree(cfg, place.worktree, place.branch, env, log, reuse=reuse, process=process,
+                                          ref=ref)
+        if code == 0 and prepared is not None and process:
+            problems = runenv.preflight(prepared, place.worktree, env, process)
+            if problems:
+                said = "the flow cannot run in this environment: " + "; ".join(problems[:3]) + (
+                    f" (and {len(problems) - 3} more)" if len(problems) > 3 else "")
+                log.write(f"{who}: {said}\n")
+                return _SETUP_FAILED, said
+    messages = {
+        0: "",
+        _NOT_OPTED_IN: f"{NOT_OPTED_IN}: no .factory.toml on {cfg.default_branch}",
+        _INVALID_CONFIG: f"the repo's .factory.toml is invalid; log {place.log}",
+        _NOT_CREATED: f"could not create the worktree; log {place.log}",
+        _SETUP_FAILED: f"the repo's worktree setup failed; log {place.log}",
+    }
+    return code, messages.get(code, f"prepare failed (code {code}); log {place.log}")
 
 
 def _usable_worktree(worktree: Path, branch: str) -> bool:

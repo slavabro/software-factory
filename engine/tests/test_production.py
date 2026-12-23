@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import asyncio
 import html
-import os
 import re
 import time
 import unittest
@@ -16,7 +15,6 @@ from engine import api, ops, production, registry
 from engine import settings as settings_mod
 from engine.factory import install
 from engine.readings import Reading, Readings
-from tests import STATE
 from tests.repo_fixture import make_repo
 from tests.test_actions import settings_change_here
 from tests.test_desk import Isolated, Served
@@ -45,9 +43,8 @@ order = ["production"]
 class ProductionTest(unittest.TestCase, Isolated, Served):
     def setUp(self):
         self.isolate(self)
-        self.repo, _, tmp = make_repo("true", DEPLOY)
+        self.repo, _, tmp = make_repo(self, "true", DEPLOY)
         self.addCleanup(tmp.cleanup)
-        self.addCleanup(os.environ.__setitem__, "FACTORY_ENGINE_STATE", STATE)  # back to the tests' own
         install.SETTINGS.write_text(f'repos = ["{self.repo}"]\ntime_zone = "UTC"\nserver_port = 1\nmachine = "home-mbp"\n')
         self.settings = settings_mod.load()
         for build, commit in (("b-old", "1111111aaaaa"), ("b-new", "2222222bbbbb")):
@@ -193,9 +190,8 @@ class Record:
 class ProductionActionsTest(unittest.TestCase, Isolated, Served):
     def setUp(self):
         self.isolate(self)
-        self.repo, _, tmp = make_repo("true", ASKED)
+        self.repo, _, tmp = make_repo(self, "true", ASKED)
         self.addCleanup(tmp.cleanup)
-        self.addCleanup(os.environ.__setitem__, "FACTORY_ENGINE_STATE", STATE)  # back to the tests' own
         install.SETTINGS.write_text(f'repos = ["{self.repo}"]\ntime_zone = "UTC"\nserver_port = 1\nmachine = "home-mbp"\n')
         self.settings = settings_mod.load()
         registry.machines(self.settings)
@@ -579,9 +575,8 @@ class ConsoleTest(unittest.TestCase, Isolated):
 
     def setUp(self):
         self.isolate(self)
-        self.repo, _, tmp = make_repo("true", ASKED.replace('waves = [["internal"], ["eu"]]', 'waves = [["internal"]]'))
+        self.repo, _, tmp = make_repo(self, "true", ASKED.replace('waves = [["internal"], ["eu"]]', 'waves = [["internal"]]'))
         self.addCleanup(tmp.cleanup)
-        self.addCleanup(os.environ.__setitem__, "FACTORY_ENGINE_STATE", STATE)  # back to the tests' own
         install.SETTINGS.write_text(f'repos = ["{self.repo}"]\ntime_zone = "UTC"\nmachine = "home-mbp"\n')
         self.settings = settings_mod.load()
         self.record = Record()

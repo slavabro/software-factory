@@ -1,10 +1,16 @@
-"""`gh api` in a checkout: the one way factory code reads and writes GitHub (CI's provider, the deploy record).
-gh fills in {owner}/{repo} from the checkout's remote; its auth is the user's own `gh auth`."""
+"""`gh` in a checkout: the one way factory code reads and writes GitHub (CI's provider, the deploy record, pull
+requests). gh fills in {owner}/{repo} from the checkout's remote; its auth is the user's own `gh auth`.
+
+gh prints hints for people on stderr (`hint: …` and its indented lines, e.g. how to wait with `gh event listen`).
+They are not what GitHub said: `call` drops them from what it captures, and `without_hints` drops them from any
+output that holds gh's, such as a flow step's command, so a reader (an agent told why its step runs again, an error
+message) gets what broke and not advice for a terminal."""
 
 from __future__ import annotations
 
 import json
 import os
+import re
 import subprocess
 from collections.abc import Callable
 from pathlib import Path
@@ -12,6 +18,25 @@ from typing import Any
 
 TIMEOUT = 20  # seconds a call may take
 Run = Callable[..., subprocess.CompletedProcess[str]]
+# gh's hint: a `hint: ` line and the indented lines under it (git's hints differ: every line of theirs says `hint:`)
+HINT = re.compile(r"^hint: [^\n]*(?:\n[ \t]+[^\n]*)+\n?", re.M)
+ENV = {"GH_PROMPT_DISABLED": "1", "NO_COLOR": "1"}  # never a prompt, never a colour code in captured text
+
+
+def without_hints(text: str) -> str:
+    """`text` without gh's hints for people; everything else as it was."""
+    return HINT.sub("", text) if "hint: " in text else text
+
+
+def call(root: Path | None, *args: str, gh: str = "gh", runner: Run | None = None, stdin: str | None = None,
+         timeout: float | None = TIMEOUT) -> subprocess.CompletedProcess[str]:
+    """`gh <args>` in the checkout at `root` (None: the current folder), captured, its hints dropped (`without_hints`). Raises what
+    subprocess.run raises (gh missing, the timeout)."""
+    done = (runner or subprocess.run)([gh, *args], cwd=root, capture_output=True, text=True, timeout=timeout,
+                                      env=dict(os.environ, **ENV),
+                                      **({"input": stdin} if stdin is not None else {"stdin": subprocess.DEVNULL}))
+    return subprocess.CompletedProcess(done.args, done.returncode, without_hints(done.stdout or ""),
+                                       without_hints(done.stderr or ""))
 
 
 class GhError(Exception):
@@ -20,11 +45,8 @@ class GhError(Exception):
 
 def run(root: Path, *args: str, runner: Run | None = None, stdin: str | None = None, timeout: int = TIMEOUT) -> Any:
     """`gh <args>` in the checkout at `root`: the parsed JSON, None for an empty answer; GhError otherwise."""
-    env = dict(os.environ, GH_PROMPT_DISABLED="1", NO_COLOR="1")
     try:
-        out = (runner or subprocess.run)(["gh", *args], cwd=root, capture_output=True, text=True, timeout=timeout,
-                                         env=env, **({"input": stdin} if stdin is not None else
-                                                     {"stdin": subprocess.DEVNULL}))
+        out = call(root, *args, runner=runner, stdin=stdin, timeout=timeout)
     except FileNotFoundError:
         raise GhError("gh is not installed or not on PATH") from None
     except subprocess.TimeoutExpired:
