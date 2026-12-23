@@ -474,7 +474,8 @@ class TheGateIsForCode(Session):
     def told(self, block: str, replace: str = "") -> str:
         toml = f'[verify]\ncommands = ["true"]\n[sdlc]\nreplace = {{ {replace} }}\n' if replace else ""
         flows = {"one": {**ROUND, "steps": [{"id": "design", "block": block, "stage": "Design"}, ROUND["steps"][1],
-                                        {"id": "open-pr", "block": "factory:open-pr"}]}}  # an upgrade needs it after
+                                        {"id": "open-pr", "block": "factory:open-pr"},
+                                        {"id": "file-tasks", "block": "factory:task-file"}]}}  # an upgrade needs both after
         base = self.base / f"p{len(list(self.base.iterdir()))}"
         base.mkdir()
         with flow.at_ref(make_project(base, flows, toml), "origin/main") as p:
