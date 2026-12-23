@@ -150,27 +150,30 @@ class ScanTests(Repo):
 
 
     def test_pin_hides_floor_and_lone_floor_is_marked(self):
-        write(self.root, "pyproject.toml", '[project]\nname="x"\ndependencies=["temporalio>=1.36", "pydantic>=2.10", "react>=1.0"]\n')
+        write(self.root, "pyproject.toml", '[project]\nname="x"\ndependencies=["temporalio>=1.36,<2", "pydantic>=2.10", "attrs~=23.1", "react>=1.0"]\n')
         write(self.root, "engine/requirements.lock", "temporalio==1.40.0\n")
         write(self.root, "web/package.json", '{"dependencies":{"react":"18.3.1"}}')  # an npm pin: another ecosystem
         self.track()
         pages = {
             "https://pypi.org/pypi/temporalio/json": {"releases": {"1.36": [{}], "1.40.0": [{}], "1.41.0": [{}]}, "info": {}},
             "https://pypi.org/pypi/pydantic/json": {"releases": {"2.10": [{}], "2.14.3": [{}]}, "info": {}},
+            "https://pypi.org/pypi/attrs/json": {"releases": {"23.1": [{}], "25.3.0": [{}]}, "info": {}},
             "https://pypi.org/pypi/react/json": {"releases": {"1.0": [{}], "1.1": [{}]}, "info": {}},
             "https://registry.npmjs.org/react": {"versions": {"18.3.1": {}, "19.0.0": {}}},
         }
         result = upgrade.scan(config.load(self.root), fetch=lambda url: pages[url])
         by = {(c.ecosystem, c.name): c for c in result.candidates}
-        self.assertEqual(set(by), {("pip", "temporalio"), ("pip", "pydantic"), ("pip", "react"), ("npm", "react")})
+        self.assertEqual(set(by), {("pip", "temporalio"), ("pip", "pydantic"), ("pip", "attrs"), ("pip", "react"), ("npm", "react")})
         t = by[("pip", "temporalio")]
-        self.assertEqual((t.current, t.floor, t.locations), ("1.40.0", False, ["engine/requirements.lock:1"]))
+        # one candidate at the pin; the capped range's line stays in locations, so a bump moves it too
+        self.assertEqual((t.current, t.floor, t.locations), ("1.40.0", False, ["engine/requirements.lock:1", "pyproject.toml:3"]))
         self.assertEqual((by[("pip", "pydantic")].current, by[("pip", "pydantic")].floor), ("2.10", True))
         self.assertTrue(by[("pip", "react")].floor)  # an npm pin does not hide a pip floor
         self.assertFalse(by[("npm", "react")].floor)
         table = upgrade.markdown(result)
         self.assertIn("| pydantic | pip | >= 2.10 | 2.14.3 |", table)
         self.assertIn("| temporalio | pip | 1.40.0 | 1.41.0 |", table)
+        self.assertIn("| attrs | pip | >= 23.1 | 25.3.0 |", table)  # `~=` is a floor too
         self.assertTrue(upgrade.ScanResult.as_dict(result)["candidates"][0].keys() >= {"floor"})
 
 class DeprecationTests(Repo):
