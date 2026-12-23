@@ -5,8 +5,9 @@ heading, as its looks are the block under `## Looks` (look/spec.py).
     blocked_by = ["482"]                              the tasks that must be done first, by key (optional)
 
 One reader, and what reads it:
-- the design step's last check (`factory task step scope`) refuses a design without a valid block, and writes its
-  blockers into the task's `blocked_by` (tasks/steps.py), so the start of a run refuses a task with an open blocker;
+- the design step's last check (`factory task step scope`) refuses a design without a valid block, and one whose files
+  make a page a person sees (`pages`) while it declares no look; it writes its blockers into the task's `blocked_by`
+  (tasks/steps.py), so the start of a run refuses a task with an open blocker;
 - the brief before a person approves the design (brief.py, the Scope view) lists the declared files that are the
   project's rules (`rules`) and those a change in flight also changes (`in_flight`);
 - the guard (agentsandbox, rulesguard) lets the build write exactly the rules files the approved design declares
@@ -87,6 +88,21 @@ def rules(cfg: config_mod.Config, files: Iterable[str]) -> list[str]:
     an approved design names it."""
     protected = config_mod.protected_paths(cfg)
     return [f for f in files if any(f == p or f.startswith(p.rstrip("/") + "/") for p in protected)]
+
+
+DESIGNER = "designer"  # the lens that reviews what a person sees (sdlc/lenses.toml): its paths are the page code
+
+
+def pages(cfg: config_mod.Config, files: Iterable[str]) -> list[str]:
+    """The files among `files` that make a page a person sees, where the project can look at one: the paths its
+    designer lens covers (the factory's globs and the project's `when_also`), when `[look] serve` serves its app. []
+    when it has nothing to look at."""
+    from . import lenses
+
+    if not cfg.look.serve:
+        return []
+    globs = [g for lens in lenses.effective(cfg) if lens.name == DESIGNER and lens.enabled for g in lens.when]
+    return lenses.matching(globs, list(files))
 
 
 def _git(root: Path, *args: str) -> str | None:

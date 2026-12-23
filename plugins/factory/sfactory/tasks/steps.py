@@ -31,6 +31,7 @@ from .. import config as config_mod
 from .. import board, designscope, runlog, targets
 from .. import gh as gh_mod
 from ..engine import checkout_of
+from ..look import spec as look_spec
 from ..merge import queue as lane_queue
 from ..merge import rollouts
 from . import intake
@@ -175,8 +176,9 @@ def start(env: Mapping[str, str], cwd: Path) -> str:
 
 def scope(env: Mapping[str, str], cwd: Path) -> str:
     """The design's `## Scope` holds (designscope.read), and the tasks it is blocked by are links on the task: added to
-    its `blocked_by` through the tracker, none taken away. Run as the design step's check, so it writes no result."""
-    run, _, settings, tracker = context(env, cwd)
+    its `blocked_by` through the tracker, none taken away. A design whose files make a page (designscope.pages) declares
+    a look. Run as the design step's check, so it writes no result."""
+    run, root, settings, tracker = context(env, cwd)
     key = run.on("task")
     if not key:
         raise StepError("the run has no task")
@@ -184,9 +186,16 @@ def scope(env: Mapping[str, str], cwd: Path) -> str:
     path = board.find_design(cwd, settings.designs, task)
     if not path:
         raise StepError(f"task {key} has no design file ({settings.designs})")
-    found, problems = designscope.read((cwd / path).read_text())
+    text = (cwd / path).read_text()
+    found, problems = designscope.read(text)
     if found is None:
         raise StepError(f"{path}: " + "; ".join(problems))
+    cfg = config_mod.governing(root, run.project, run.id)
+    if (shown := designscope.pages(cfg, found.files)) and not look_spec.read(text, cfg.look)[0]:
+        raise StepError(f"{path}: `## Scope` changes page code ({', '.join(shown)}) and the design declares no look: "
+                        "add a `## Looks` section with a [[look]] for each page it changes (`id`, `page` on the served "
+                        "app), cite each as `look:ID` in an acceptance criterion, and check it with "
+                        "`factory look --check DESIGN`")
     new = [b for b in found.blocked_by if b not in task.blocked_by]
     if key in new:
         raise StepError(f"{path}: `## Scope` names {key} in `blocked_by`, the task itself")

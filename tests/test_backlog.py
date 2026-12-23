@@ -432,6 +432,33 @@ class Steps(unittest.TestCase):
         with self.assertRaisesRegex(steps.StepError, "the task itself"):
             steps.scope(self.env(run), self.repo)
 
+    def test_scope_refuses_a_design_that_changes_page_code_and_declares_no_look(self):
+        # page code is what the project's designer lens covers; looks can be taken only where `[look] serve` is set
+        with (self.repo / ".factory.toml").open("a") as toml:
+            toml.write('\n[look]\nserve = "serve-the-app"\n\n[[lens]]\nname = "designer"\nwhen_also = ["desk/**"]\n')
+        git("commit", "-qam", "looks", cwd=self.repo)
+        git("push", "-q", "origin", "main", cwd=self.repo)
+        key = self.tracker.create(Draft(title="Five")).key
+        run = runlog.start(self.project, str(self.repo), "feature-delivery", target="task", subject=key)
+        self.design(key, 'files = ["desk/pages.py", "app.py"]')
+        with self.assertRaisesRegex(steps.StepError, r"changes page code \(desk/pages\.py\).*add a `## Looks` section"):
+            steps.scope(self.env(run), self.repo)
+        self.design(key, 'files = ["app.py", "styles/site.css"]')  # the factory's own globs for a page
+        with self.assertRaisesRegex(steps.StepError, r"styles/site\.css"):
+            steps.scope(self.env(run), self.repo)
+        self.design(key, 'files = ["app.py"]')
+        self.assertEqual(steps.scope(self.env(run), self.repo), "1 files declared")
+        path = next((self.repo / "docs/designs").glob(f"{key}-*/design.md"))
+        path.write_text(path.read_text().replace('"app.py"', '"desk/pages.py"')
+                        + '\n## Looks\n\n```toml\n[[look]]\nid = "home"\npage = "/"\n```\n')
+        self.assertEqual(steps.scope(self.env(run), self.repo), "1 files declared")
+
+    def test_a_project_with_nothing_to_look_at_is_not_asked_for_looks(self):
+        key = self.tracker.create(Draft(title="Six")).key
+        run = runlog.start(self.project, str(self.repo), "feature-delivery", target="task", subject=key)
+        self.design(key, 'files = ["site/index.html"]')  # no `[look] serve`: no look can be taken
+        self.assertEqual(steps.scope(self.env(run), self.repo), "1 files declared")
+
     def test_only_a_landed_change_with_a_healthy_rollout_closes_the_task(self):
         from sfactory.merge import queue, rollouts
 
