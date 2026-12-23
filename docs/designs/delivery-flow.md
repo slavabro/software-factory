@@ -14,7 +14,7 @@ project makes them its own; a project's own part is configuration and guidance, 
 
 | The factory owns (same everywhere) | The project says | Where |
 |---|---|---|
-| the flow: start, design, review, **you approve the design**, build, docs, PR (opened held), the checks on it (red: back to build with the log), complete, review gate, the reviewed work pushed, name the task, **you approve the merge**, release, merge gate, merge, watch | which of its departments' tasks run it; a change to one step | `[[kinds]] department` in tasks.toml; a patch flow (below) |
+| the flow: start, design, review, **you approve the design**, build, docs, PR (opened held), the checks on it (red: back to build with the log), complete, review gate, the reviewed work pushed and the checks on it again (red: back to build), name the task, **you approve the merge**, release, merge gate, merge, watch | which of its departments' tasks run it; a change to one step | `[[kinds]] department` in tasks.toml; a patch flow (below) |
 | the stage skills: how to design, review, build, sync docs, finish, review | rules only this project has | guidance files (below) |
 | the reviewers and when each runs | its own reviewers; a different scope for a general one | `[[lens]]` |
 | hold and release of a pull request, by the label the merge gate reads | the label | `[merge] hold_label` |

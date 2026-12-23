@@ -1,6 +1,6 @@
 {
   "name": "Design to main",
-  "description": "Feature delivery with nothing built: the design (or the written decision) is what reaches main, through a PR you approve; the task closes once it lands (and its rollout, if any, is healthy).",
+  "description": "Feature delivery with nothing built: the design (or the written decision) is what reaches main, through a PR you approve once its checks pass; the task closes once it lands (and its rollout, if any, is healthy).",
   "extends": "feature-delivery",
   "department": "design",
   "patch": {
@@ -23,8 +23,13 @@
         "inputs": null
       },
       "report-merge": {
-        "inputs": null,
-        "instructions": "Show the principal what they are approving: the merge. The subject is task-$FACTORY_SUBJECT."
+        "inputs": {
+          "checks": {
+            "from": "checks-again",
+            "file": "checks.md"
+          }
+        },
+        "instructions": "Show the principal what they are approving: the merge. The subject is task-$FACTORY_SUBJECT. Say what the checks found on the commit they ran on, naming it (input `checks`): that commit is the one the principal is asked about."
       },
       "approve-merge": {
         "exits": {
@@ -55,6 +60,12 @@
         "description": "Open the PR, held for you: it waits for your yes",
         "inputs": {
           "hold": "true"
+        }
+      },
+      "checks-again": {
+        "on_fail": {
+          "back_to": "design",
+          "retries": 2
         }
       },
       "landed": {

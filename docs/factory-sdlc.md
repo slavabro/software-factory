@@ -235,7 +235,7 @@ factory's.
 fix) that a person picks for that task, on the Desk's Run ▸ or `factory task run KEY --flow quick-change`. It has no
 design step and no report: its one agent build is the `quick-change` skill (a plan of a few lines, the change and its tests, the
 docs the change made false; it reports blocked, "needs the full flow", when the task is not small). Then the PR held for you and CI on it (red
-checks go back to the build with the log, twice at most), a review gate on `sonnet`, the reviewed work pushed, your approval of the merge (shown the change, its checks and its review),
+checks go back to the build with the log, twice at most), a review gate on `sonnet`, the reviewed work pushed and its checks waited for again, your approval of the merge (shown the change, its checks and its review),
 and the main flow's tail: the lane lands it and the run waits for its rollout (with the main flow's conflict path). A
 project binds a kind to it in `.factory/actions.toml`. It runs no looks step.
 
@@ -709,7 +709,7 @@ its result, so its link shows on the run page.
 | Block | What it does | Inputs |
 |---|---|---|
 | `factory:open-pr` (Open the PR) | pushes the run's branch and opens its PR on the default branch, or updates the open one. The body is the run's record: each step's result, its commits and files by kind. It refuses to push the default branch (every run has a branch of its own: Where a run executes) | `title`, `body` (text or a kept file, added below the record), `branch`, `draft` |
-| `factory:ci-checks` (Wait for the checks) | waits for CI on the pull request's exact head (`factory pr checks`): passes when every check passed; fails when one is red, printing the failed jobs' log last so the step it goes back to reads what broke; re-runs a job the world ended once, and exits 75 when it ends again or the checks are not known in time. Red checks run again `[landing] reruns` times (one by default) before they count, so one flaky test does not send the work back. Holds, reviews and conflicts are the merge gate's | input `wait_minutes` (default 40) |
+| `factory:ci-checks` (Wait for the checks) | waits for CI on the pull request's exact head (`factory pr checks`): passes when every check passed; fails when one is red, printing the failed jobs' log last so the step it goes back to reads what broke; re-runs a job the world ended once, and exits 75 when it ends again or the checks are not known in time. Red checks run again `[landing] reruns` times (one by default) before they count, so one flaky test does not send the work back. Passed, it keeps `checks.md` naming the commit they passed on, for a report to cite. Holds, reviews and conflicts are the merge gate's | input `wait_minutes` (default 40) |
 | `factory:unasked` (Land without asking?) | whether the change lands without asking you again, by the project's `[landing]` rules (`factory pr unasked`): your yes stands when the branch gained only merges of the default branch resolved within the conflicting lines (`ask_after_repair`), or the flow is one of `unasked` (a clean review, green checks, no protected file). Keeps `yes.md`, which the merge approval's `preapproved` reads, and reports `unasked` so the report is skipped; else keeps nothing and you are asked | |
 | `factory:queue` (Put it in the lane) | puts the pull request in the lane at its head (`factory pr queue`) and takes the hold label off: the yes it `requires` is its place in line | |
 | `factory:landed` (Wait for the landing) | waits for the lane to land the pull request and for the rollout that carries it (`factory pr landed`), then closes the run's task (`factory task step close`); put out, it reports `conflict`, `checks` (the failed jobs' log last) or `rules`, and `rollout` when its rollout failed; exits 75 while it waits; touches `deploy` | input `wait_minutes` (default 120) |
@@ -862,7 +862,7 @@ then changes like any flow of its own:
 
 Flows the factory ships to every project (no copy needed; patch them as above): `doctor`, `test-suite` and `deprecation-check` (Quality's, called by the others, below), `feature-delivery` (start → design →
 design review → **you approve the design** → build → docs → PR opened held → wait for the checks (red: back to build with the log, twice, then the run fails and support asks you) → complete → review gate → the project's `evals` tier when the change touches its paths (tests that never run in CI; red: back to build with the log, once) → the reviewed work pushed
-→ name the task → **you approve the merge** → put it in the lane → wait for the landing (the `landing` flow lands it, tested on the default branch as it is, then its rollout); put out of the lane, a conflict takes sync → the PR pushed and named again → **you approve the merge again** (unless the `[landing]` rules say your yes stands: the repair stayed within the conflicting lines), and Build and what follows it, the looks included, do not run again; red checks on its candidate go back to the build with the log; its stage skills, reviewers and
+→ wait for the checks on that head (red: back to build with the log, twice) → name the task → **you approve the merge** → put it in the lane → wait for the landing (the `landing` flow lands it, tested on the default branch as it is, then its rollout); put out of the lane, a conflict takes sync → the PR pushed, its checks waited for and named again → **you approve the merge again** (unless the `[landing]` rules say your yes stands: the repair stayed within the conflicting lines), and Build and what follows it, the looks included, do not run again; red checks on its candidate go back to the build with the log; its stage skills, reviewers and
 hold are the factory's, a project adds guidance and `[[lens]]`), `quality-fix`, `design-to-main`, `quick-change`, `incident`, `task-apply`, `move-tasks`, `settings-change`, and
 `dispatch` (off until turned on from the Backlog: read the approved queue, which ends the run when nothing can start or nothing
 changed → an agent judges the top tasks and chooses each one's flow, `factory:triage-tasks` → check that and start; woken by an
@@ -977,8 +977,10 @@ step (on the Desk, or with `patch.skip`).
   (`factory:ci-checks`, `factory pr checks`). Red checks go back to the build with the failed jobs' log at the end of
   the step's output, twice at most (`on_fail`); then the run fails, and a failed run is a support case that asks you. A
   job the world ended is re-run once, then the step exits 75 and runs again, never the work before it; red checks run
-  again `[landing] reruns` times first. The lane later tests the change on the default branch as it is, on the
-  exact commit it lands.
+  again `[landing] reruns` times first. The build's flows wait for the checks again (`checks-again`) once the review
+  gate's fixes or a resolved conflict are pushed, so you are asked to merge only a head whose checks passed; its
+  `checks.md` names that commit for the report. The lane later tests the change on the default branch as it is, on
+  the exact commit it lands.
 - `factory:changed-since` asks whether the run's branch differs from the default branch, which is how an upgrade with
   nothing to land ends; with the input `step`, whether that step changed files since the flow's tests last passed (for
   a flow of a project's own that calls the suite again after a review).
