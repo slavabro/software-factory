@@ -341,8 +341,10 @@ class Rule:
     ended: int = 0  # runs that ended, refused starts left out
     failed: int = 0  # of those, ended `failed`
     classes: Mapping[str, int] = field(default_factory=dict)  # failed runs by class (failure_class)
-    landings: int = 0  # deploying steps (the merge) that passed
-    rollouts_failed: int = 0  # of those, followed in their run by a failed ROLLOUT_WATCH step
+    landings: int = 0  # changes landed: by the lane (its record), else by a deploying step (the merge) that passed
+    rollouts_failed: int = 0  # of those, whose rollout failed (the lane's record, or a failed ROLLOUT_WATCH step after)
+    reverted: int = 0  # of those, undone by a revert that landed later (the lane's record)
+    troubled: int = 0  # of those, whose rollout failed or that a revert undid: each landing once
     steps: Mapping[str, StepTimes] = field(default_factory=dict)  # flowstats.measure's, as the flow figures show them
     kinds: Mapping[str, str] = field(default_factory=dict)
 
@@ -357,7 +359,8 @@ class Rule:
 
     @property
     def rollout_failed_share(self) -> float | None:
-        return self.rollouts_failed / self.landings if self.landings else None
+        """Of the landings, the share that needed a revert or whose rollout failed."""
+        return self.troubled / self.landings if self.landings else None
 
     def as_dict(self) -> dict[str, Any]:
         """Each figure, the tasks behind them, and each step's time and failures (by class)."""
@@ -367,7 +370,8 @@ class Rule:
         return {"tasks": [t.as_dict() for t in self.tasks], "tasks_ended": len(done), "median": medians,
                 "runs_ended": self.ended, "runs_failed": self.failed, "failed_share": self.failed_share,
                 "classes": dict(self.classes), "repeated_share": self.repeated_share, "landings": self.landings,
-                "rollouts_failed": self.rollouts_failed, "rollout_failed_share": self.rollout_failed_share,
+                "rollouts_failed": self.rollouts_failed, "reverted": self.reverted, "troubled": self.troubled,
+                "rollout_failed_share": self.rollout_failed_share,
                 "steps": {k: _step_rule(t, self.kinds.get(k, "")) for k, t in self.steps.items()}}
 
 
@@ -391,11 +395,16 @@ def failure_class(run: runlog.Run) -> str:
 
 
 def rule(runs: Iterable[runlog.Run], entries: Iterable[Mapping[str, Any]], until: dt.datetime,
-         waits: Mapping[tuple[str, int], float] | None = None) -> Rule:
+         waits: Mapping[tuple[str, int], float] | None = None, lane: Iterable[Any] = ()) -> Rule:
     """The ruler's figures of `runs` of one flow. `entries`: the flow's plan (flow.plan: each step's id, kind, block
     and what it touches); `until`: the window's end, where an open step or task is counted to; `waits`: `runlog.waits`,
-    the time agent steps waited for a person's answer, which is the person's."""
+    the time agent steps waited for a person's answer, which is the person's; `lane`: the lane's record
+    (merge/queue.py entries): a change a run of this flow queued that landed is that run's landing, with its rollout
+    and whether a later revert undid it."""
     waits = waits or {}
+    lane = list(lane)
+    landed_by = {e.by: e for e in lane if e.state == "landed"}
+    undone = {e.revert_of for e in lane if e.state == "landed" and e.revert_of}
     plan = {e["id"]: e for e in entries}
     kinds = {k: str(e["kind"]) for k, e in plan.items()}
     live = [r for r in runs if r.result != "skipped"]
@@ -404,13 +413,19 @@ def rule(runs: Iterable[runlog.Run], entries: Iterable[Mapping[str, Any]], until
         units.setdefault(f"task {r.subject}" if r.on("task") else r.id, []).append(r)
     end_ts = until.isoformat(timespec="microseconds")
     tasks: list[Elapsed] = []
-    landings = rollouts_failed = 0
+    landings = rollouts_failed = reverted = troubled = 0
     for unit, rs in units.items():
         machine = person = repeated = 0.0
         landed = False
         seen: set[str] = set()
         for r in rs:
             deployed = False
+            if (e := landed_by.get(r.id)) is not None:  # the lane landed it: its record says how it went
+                failed_rollout, was_reverted = e.rollout_state == "failed", e.pr in undone
+                landings, landed = landings + 1, True
+                rollouts_failed += failed_rollout
+                reverted += was_reverted
+                troubled += failed_rollout or was_reverted
             for s in r.steps:
                 took = seconds(s.begun, s.ended or r.ended or end_ts) or 0.0
                 kind = kinds.get(s.step, "")
@@ -422,10 +437,12 @@ def rule(runs: Iterable[runlog.Run], entries: Iterable[Mapping[str, Any]], until
                     machine += took - asked
                     repeated += took - asked if s.step in seen else 0.0
                 seen.add(s.step)
+                if r.id in landed_by:
+                    continue
                 if s.result == "ok" and deploys(plan.get(s.step, {})):
                     landings, deployed, landed = landings + 1, True, True
                 elif deployed and s.result == "failed" and plan.get(s.step, {}).get("block") == ROLLOUT_WATCH:
-                    rollouts_failed, deployed = rollouts_failed + 1, False
+                    rollouts_failed, troubled, deployed = rollouts_failed + 1, troubled + 1, False
         ended = None if any(not r.ended for r in rs) else max(str(r.ended) for r in rs)
         tasks.append(Elapsed(unit, tuple(r.id for r in rs), rs[0].started, ended,
                              seconds(rs[0].started, ended or end_ts) or 0.0, machine, person, repeated, landed))
@@ -434,5 +451,5 @@ def rule(runs: Iterable[runlog.Run], entries: Iterable[Mapping[str, Any]], until
     classes: dict[str, int] = {}
     for r in failed:
         classes[failure_class(r)] = classes.get(failure_class(r), 0) + 1
-    return Rule(tuple(tasks), len(done), len(failed), classes, landings, rollouts_failed,
+    return Rule(tuple(tasks), len(done), len(failed), classes, landings, rollouts_failed, reverted, troubled,
                 measure(live, kinds, {}, waits).steps, kinds)

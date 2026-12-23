@@ -30,7 +30,7 @@ os.environ["FACTORY_HOME"] = os.path.join(STATE, "cache")  # the usage store and
 _OWN = os.path.join(os.path.dirname(os.path.dirname(os.path.realpath(__file__))), "plugins", "factory")
 if os.path.realpath(os.environ.get("FACTORY_CODE") or os.devnull) != _OWN:
     os.environ.pop("FACTORY_CODE", None)
-for name in ("FACTORY_RUNS_DB", "FACTORY_TASKS_DB", "FACTORY_SUPPORT_DB"):  # an override in the user's shell names the user's files
+for name in ("FACTORY_RUNS_DB", "FACTORY_TASKS_DB", "FACTORY_SUPPORT_DB", "FACTORY_LANE_DB"):  # an override in the user's shell names the user's files
     os.environ.pop(name, None)
 # the engine's settings (engine.toml: the spend switch, the repos), its builds and the user's factory.toml: the
 # tests' own, never the ones the installed engine and the user read

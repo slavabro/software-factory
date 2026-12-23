@@ -1008,12 +1008,12 @@ def _setting_problems(kind: str, key: str, value: Any, catalog: Catalog, step_id
         return review_shape_problems(value, catalog)
     if key == "preapproved":
         need = value.get("if_kept") if isinstance(value, dict) else None
-        ok = (isinstance(value, dict) and set(value) == {"data", "if_kept"}
-              and isinstance(value["data"], str) and INPUT.fullmatch(value["data"])
+        ok = (isinstance(value, dict) and set(value) - {"data"} == {"if_kept"}
+              and (isinstance(value.get("data"), str) and INPUT.fullmatch(value["data"]) or "data" not in value)
               and isinstance(need, dict) and set(need) == {"from", "file"} and isinstance(need["from"], str)
               and isinstance(need["file"], str) and FILE_NAME.fullmatch(need["file"]))
-        return [] if ok else ["preapproved: {\"data\": \"<run data name>\", "
-                              "\"if_kept\": {\"from\": \"<step>\", \"file\": \"<name>\"}}"]
+        return [] if ok else ["preapproved: {\"data\": \"<run data name>\" (optional when `from` is a script "
+                              "step), \"if_kept\": {\"from\": \"<step>\", \"file\": \"<name>\"}}"]
     if key == "makes":
         ok = isinstance(value, list) and all(isinstance(v, str) and FILE_NAME.fullmatch(v) for v in value)
         if not ok or len(set(value)) != len(value):
@@ -1211,6 +1211,7 @@ def input_problems(process: dict[str, Any], project: "Project") -> list[str]:
     found: list[str] = []
     made: dict[str, list[str]] = {}  # earlier steps' files, in run order
     decidable: set[str] = set()  # earlier human steps: where a person's decision can be read
+    scripts: dict[str, bool] = {}  # earlier steps: whether each is a script
     names = set(templates.available(project.dir))
     for step in _all_steps(process):
         block = project.blocks.get(step.get("block", ""))
@@ -1255,7 +1256,14 @@ def input_problems(process: dict[str, Any], project: "Project") -> list[str]:
                     found.append(f"{label}: review.files: step `{f['from']}` doesn't make `{f['file']}`")
             if isinstance(review.get("form"), str) and review["form"] not in names:
                 found.append(f"{label}: review.form: no template `{review['form']}`")
+        rule = values.get("preapproved", (None, ""))[0]
+        if isinstance(rule, dict) and "data" not in rule and isinstance(rule.get("if_kept"), dict):
+            source = rule["if_kept"].get("from")
+            if scripts.get(source) is not True:  # with no run data, only a rule a command applied may pass it
+                found.append(f"{label}: preapproved: with no `data`, `if_kept.from` names an earlier script step "
+                             f"(`{source}` is not one)")
         if isinstance(step.get("id"), str):
+            scripts[step["id"]] = block.kind == "script"
             makes = values.get("makes", ([], ""))[0]
             made[step["id"]] = list(makes) if isinstance(makes, list) else []
             if block.kind == "human":

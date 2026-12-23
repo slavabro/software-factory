@@ -23,6 +23,7 @@ from pathlib import Path
 
 from .. import config as config_mod
 from .. import status as words
+from ..merge import lane
 from ..ui import fmt
 from . import control
 from . import shards as shards_mod
@@ -198,7 +199,8 @@ def main(argv: list[str], repo: Path | None = None) -> int:
             return 0
         if args.cmd == "check":
             files = provider.ci_files(None)
-            problems = provider.router_problems(files) + provider.suite_problems(files)
+            problems = (provider.router_problems(files) + provider.suite_problems(files)
+                        + provider.branch_problems(files, f"{lane.BRANCH}1"))
             for p in problems:
                 print(p)
             if problems:

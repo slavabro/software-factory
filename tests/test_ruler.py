@@ -207,6 +207,32 @@ class RulerTest(unittest.TestCase):
         self.assertIn("Settings changes that landed in the window: 3", printed)
 
 
+class LaneLandings(unittest.TestCase):
+    """The lane's record says which change a run landed, how its rollout went and whether a revert undid it."""
+
+    @staticmethod
+    def run_of(rid: str) -> runlog.Run:
+        run = runlog.Run(rid, SHOP, "/", "ship", "task", rid, "cli", "", "engine", "plan", "2026-12-01T00:00:00+00:00",
+                         "2026-12-01T01:00:00+00:00", "ok")
+        run.steps = [runlog.StepRow(1, "merge", 1, "2026-12-01T00:00:00+00:00", "2026-12-01T00:10:00+00:00", "ok")]
+        return run
+
+    def test_a_revert_and_a_failed_rollout_each_count_once_against_the_landing(self) -> None:
+        from sfactory.merge.queue import Entry
+
+        plan = [{"id": "merge", "kind": "script", "block": "factory:merge", "touches": "deploy"}]
+        lane = [Entry(SHOP, 1, by="r1", state="landed", rollout_state="healthy"),
+                Entry(SHOP, 2, by="r2", state="landed", rollout_state="failed"),
+                Entry(SHOP, 3, by="r3", state="landed", rollout_state="failed"),
+                Entry(SHOP, 4, by="r4", state="landed", rollout_state="healthy"),
+                Entry(SHOP, 5, by="person", state="landed", revert_of=3),  # undoes #3, whose rollout failed too
+                Entry(SHOP, 6, by="r6", state="out")]
+        got = flowstats.rule([self.run_of(f"r{n}") for n in (1, 2, 3, 4)], plan, BASE + dt.timedelta(days=1),
+                             lane=lane)
+        self.assertEqual((got.landings, got.rollouts_failed, got.reverted, got.troubled), (4, 2, 1, 2))
+        self.assertEqual(got.rollout_failed_share, 0.5)  # #3 failed and was reverted: one troubled landing
+
+
 class FailureClass(unittest.TestCase):
     """A failed run's class is the one its failed step recorded where it failed: never read from words."""
 

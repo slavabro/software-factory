@@ -7,7 +7,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from fnmatch import fnmatchcase
 
-from .model import FAILED_CONCLUSIONS, WORLD_CONCLUSIONS, Check, Gate, Snapshot, Verdict
+from .model import FAILED_CONCLUSIONS, WORLD_CONCLUSIONS, Check, Gate, PullRequest, Snapshot, Verdict
 
 DOCS_SETTLE_SECONDS = 300  # a docs-only PR with no checks at all must be this old, so CI isn't simply late to appear
 
@@ -80,6 +80,32 @@ def ci_words(checks: tuple[Check, ...] | list[Check], policy: Policy = Policy())
     return f"passed ({len(checks)}/{len(checks)})", failed, pending
 
 
+def _review(pr: PullRequest, docs_only: bool, policy: Policy) -> tuple[Check | None, bool, str | None]:
+    """(the settings-only check, whether it passed, what the review block lacks: None when nothing is missing)."""
+    light_seen = next((c for c in pr.checks if policy.light_check and c.name == policy.light_check), None)
+    light = bool(light_seen) and light_seen.conclusion == "success"
+    if policy.review is None or docs_only or light or pr.author in policy.review_exempt:
+        return light_seen, light, None
+    ok, message = policy.review(pr.body, pr.author)
+    return light_seen, light, None if ok else message
+
+
+def permits(pr: PullRequest, files: tuple[str, ...], policy: Policy) -> tuple[Verdict, str] | None:
+    """Whether the rules a person or the project set let the pull request land, apart from its checks, its conflicts
+    and its base, which the lane judges on the commit it tests: None when they do, else (the verdict, why). The gate
+    (`decide`) and the lane ask the same rules, so may-this-land has one owner."""
+    if pr.state != "OPEN":
+        return Verdict.WAIT, f"the pull request is {pr.state.lower()}"
+    if pr.draft:
+        return Verdict.WAIT, "the pull request is a draft"
+    if policy.hold_label in pr.labels:
+        return Verdict.ASK, f"labelled '{policy.hold_label}': a person releases it"
+    missing = _review(pr, policy.is_docs_only(files), policy)[2]
+    if missing is not None:
+        return Verdict.FIX, f"no review block in the PR body: {missing}"
+    return None
+
+
 def decide(snap: Snapshot, policy: Policy, now: float, fixes_base: bool = False) -> Gate:
     """The verdict from what the forge says. `fixes_base`: this PR repairs a red default branch, so it may land on it."""
     pr = snap.pr
@@ -117,16 +143,13 @@ def decide(snap: Snapshot, policy: Policy, now: float, fixes_base: bool = False)
         g.outcome = "conflict"
         return fix(f"merge conflict with {base}",
                    f"Merge origin/{base} into the branch, resolve the conflicts, push.")
-    light_seen = next((c for c in checks if policy.light_check and c.name == policy.light_check), None)
-    light = bool(light_seen) and light_seen.conclusion == "success"
+    light_seen, light, missing = _review(pr, g.docs_only, policy)
     if light:
         g.notes.append("settings-only change: no review block needed")
-    if policy.review is not None and not g.docs_only and not light and pr.author not in policy.review_exempt:
-        ok, message = policy.review(pr.body, pr.author)
-        if not ok:
-            if (light_seen is None or not light_seen.completed) and pending and policy.light_check:
-                return wait("CI has not yet said whether this is a settings-only change")
-            return fix("no review block in the PR body", message)
+    if missing is not None:
+        if (light_seen is None or not light_seen.completed) and pending and policy.light_check:
+            return wait("CI has not yet said whether this is a settings-only change")
+        return fix("no review block in the PR body", missing)
     if failed:
         g.world = world_failed(checks, policy)  # only when red CI is why it is FIX: a conflict is never "the world"
         return fix(f"CI {g.ci}", "Read the failing job's log, fix on this branch, push.")

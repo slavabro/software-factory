@@ -48,7 +48,7 @@ will change.
   ask whether to go on or approve first.
 - Unresolved open questions in a design still `drafting`: list them and ask, or see below.
 
-Leave the task's status alone: a flow moves it, and the pull request that finishes it closes it. Never edit the
+Leave the task's status alone: a flow moves it, and the flow closes it once its change lands and its rollout is healthy. Never edit the
 task's labels, milestone or state, and add no status line to the design.
 
 ## 4. Build by the checklist

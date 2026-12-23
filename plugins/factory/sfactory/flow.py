@@ -39,6 +39,7 @@ from . import engine as engine_mod
 from . import lenses
 from . import agentsession, callflow, closed, delivery, flowstats, locks, outputs, runenv, runlog, runner, sdlc, sources, targets, templates
 from .config import Config
+from .merge import queue as lane_queue
 
 HOOK_TIMEOUT = 600  # seconds, unless an action sets timeout_seconds
 COMMAND_TIMEOUT = 3600  # a script step's own commands
@@ -337,6 +338,11 @@ def start_ref(project: sdlc.Project, process: str, data: dict[str, str]) -> str 
     return f"origin/{data[named]}" if data.get(named) else None
 
 
+def plan_kind(project: sdlc.Project, process: str, step: str) -> str:
+    """The kind of a step of the flow as planned ("" when it has none)."""
+    return next((str(e["kind"]) for e in plan(project, process) if e["id"] == step), "")
+
+
 def step_minutes(entry: dict[str, Any], process: dict[str, Any]) -> int:
     """An agent step's time budget: its own, else the process's `limits.budget_minutes` (its author's choice for every
     step), else its block's default, else the catalog's."""
@@ -354,15 +360,22 @@ def passes(entry: dict[str, Any]) -> bool:
 
 
 def preapproved(project: sdlc.Project, run: runlog.Run, entry: dict[str, Any]) -> bool:
-    """A human step this run was started to pass: the run's data holds the step's `preapproved.data`, and the step
-    `preapproved.if_kept.from` kept that non-empty file in its latest attempt. No file, no pass: the person is asked.
-    Once somebody has answered the step in this run, it always asks: who sent a design back sees it again."""
+    """A human step this run may pass: the step `preapproved.if_kept.from` kept that non-empty file in its latest
+    attempt, and either the run's data holds the step's `preapproved.data` (who started the run said it may, and a
+    step that read the work agreed), or there is no `data` and that step is a script (a rule the project set, applied
+    by a command, says it may). No file, no pass: the person is asked. Once somebody has answered the step in this run,
+    it always asks (who sent work back sees it again), unless the rule is a script's and the last answer was a yes:
+    that script then says whether the yes still stands for the work as it is now."""
     rule = entry.get("preapproved") or {}
-    if not rule or not run.data.get(rule["data"]):
-        return False
-    if any(s.step == entry["id"] and not s.auto for s in run.steps):
+    if not rule:
         return False
     need = rule["if_kept"]
+    answers = [s.result for s in run.steps if s.step == entry["id"] and not s.auto]
+    if "data" in rule:
+        if not run.data.get(rule["data"]) or answers:
+            return False
+    elif plan_kind(project, run.process, need["from"]) != "script" or answers[-1:] not in ([], ["approved"]):
+        return False
     last = next((o for o in reversed(produced(project, run)) if o["work"] == need["from"]), None)
     return last is not None and any(k["name"] == need["file"] and k["bytes"] > 0 for k in last["kept"])
 
@@ -1703,7 +1716,8 @@ def ruler(project: sdlc.Project, repo: Path, since: dt.datetime, until: dt.datet
           process: str = "") -> dict[str, Any]:
     """The ruler: per flow of the project (or the one `process`), over the window [since, until), how long each task
     took and where that time went (the machine, a person, a queue), the share of runs that failed and by which class,
-    the share of machine time on repeated steps, the share of landings whose rollout failed, and each step's time and
+    the share of machine time on repeated steps, the share of landings that needed a revert or whose rollout failed (the
+    lane's record), and each step's time and
     failures (flowstats.rule; a step's figures are flowstats.measure's, as the flow figures show them). With the
     settings changes that landed inside the window (`settings_changes`), so a number that moved is read against what
     changed. Reads the run log and `repo`'s git only: the command line (`factory sdlc ruler`) and the engine's read
@@ -1712,6 +1726,7 @@ def ruler(project: sdlc.Project, repo: Path, since: dt.datetime, until: dt.datet
     runs = [r for r in runlog.runs(project.cfg.project, process or None, since)
             if (runlog.parse_ts(r.started) or until) < until]
     waits = person_waits(project.cfg.project, runs, since, until)
+    lane = lane_queue.entries(project.cfg.project)
     flows: dict[str, Any] = {}
     for pid in sorted(project.processes):
         if process and pid != process:
@@ -1723,7 +1738,7 @@ def ruler(project: sdlc.Project, repo: Path, since: dt.datetime, until: dt.datet
             flows[pid] = {"name": str(project.processes[pid].get("name", pid)), "runs": len(mine), "error": str(e)}
             continue
         flows[pid] = {"name": str(project.processes[pid].get("name", pid)), "runs": len(mine),
-                      **flowstats.rule(mine, entries, until, waits).as_dict()}
+                      **flowstats.rule(mine, entries, until, waits, lane).as_dict()}
     return {"project": project.cfg.project, "since": since.isoformat(timespec="seconds"),
             "until": until.isoformat(timespec="seconds"), "flows": flows,
             "settings_changes": settings_changes(project, repo, since, until)}

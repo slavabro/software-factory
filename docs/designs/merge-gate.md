@@ -44,12 +44,58 @@ earlier step), `exits` (the gate reports `conflict`; `docs/factory-sdlc.md` owns
 for how long to wait, `env` for what the merge deploys to. A flow that merges without a gate, or watches a deploy by a
 step of its own, changes steps, not code. A project's constants are `[merge]`; nothing here is a script to edit.
 
+## The lane: one way onto the default branch
+
+Landing is one lane per project, so nothing else moves the default branch between a change's test and its landing
+(`sfactory/merge/lane.py`, its record `queue.py`, plain git in `gitrepo.py`). `factory pr queue N` is the yes: the
+change takes its place in the lane's own record at the head the yes was for, the hold comes off and the `landing`
+label goes on (a person labels a pull request made by hand the same way; `landing:first`, or a revert, jumps the
+line and may pass a held lane). `factory pr lane` lands what is queued, one after another; `factory pr queued` shows
+the lane with each reason.
+
+- **What was tested is what lands.** The lane builds a candidate, the default branch plus the change, as its own
+  commit (`git merge-tree`, no working tree touched), pushes it to `lane/<N>`, waits for the checks of that commit and
+  moves the default branch to it by a fast-forward push. The change's branch is not touched, so the yes still stands
+  for its head. A change already current with the default branch is its own candidate and lands on its own checks.
+- **Facts are about one commit.** A conflict is what git says when it merges the two, never the forge's stored
+  `mergeable`; checks not known yet mean wait.
+- **Put out, and the lane goes on.** A conflict, red checks (after `[landing] reruns` re-runs: one flaky test does not
+  eject a change; a job the world ended is re-run without using one), a push since the yes, or a rule of the gate
+  (`decide.permits`: the gate stays the one owner of may-this-land) puts the change out with its reason, and the
+  failed jobs' log, on the pull request and in the record, with the word its run routes on (`conflict`, `checks`,
+  `rules`). Queued again, it keeps its place.
+- **The lane holds** while the default branch's own gate check is red, or production's newest rollout failed
+  (revert, or fix forward); only a change marked to go first passes. Support raises one case while it holds, and one
+  for each change made by hand that it put out (a change a run queued goes back to that run).
+- **Rollouts.** The lane does not wait while a rollout soaks: it records which production rollout carries each change
+  it landed and how it went (`rollouts.py`, from `[deploy]`'s record; a project that ships nothing is done when it
+  lands). `factory pr watch` waits on the same rollout when the project names no `[merge] watch_deploy` command.
+- **Seen and measured.** `factory engine get /projects/{project}/landing` (and `factory pr queued`) is the lane with
+  each reason. The ruler counts each landing from the lane's record: its rollout, and whether a later revert (a
+  revert's pull request names the one it reverts) undid it.
+- **The landing flow** (`plugins/factory/sdlc/flows/landing.json`, block `factory:lane`) runs `factory pr lane`, one
+  run at a time per project, with no agent and no human step; its schedule is its switch.
+- **The delivery flows' tail** is the lane's: after your yes, `queue` puts the change in the lane (`factory pr queue`;
+  `factory pr land` says the same) and `landed` waits for it to land and for its rollout (`factory pr landed`), reading
+  the lane's record only; then `factory task step close` closes the run's task, from the same record (the task is
+  done when its rollout is healthy, never on merge: the PR only names it). Put out, the word sends it back to its owner: `conflict` to the sync step, `checks` to the
+  build with the log, `rollout` ends the run (the lane holds and asks). Before the merge approval, `unasked`
+  (`factory pr unasked`) applies the `[landing]` rules: after a sync whose resolution stayed within the conflicting
+  lines (`gitrepo.within`) your yes stands (`ask_after_repair`), and a flow named in `unasked` lands without asking
+  on green checks, a clean review and no protected file. The approval then passes as automatic; otherwise you are asked.
+- **A conflict the forge reports is confirmed by git** before a repair starts: `pr.conflicted` fires only when git
+  conflicts merging the head into the base (`events.py`).
+- **The default branch moved outside the lane:** the candidate is built again on it. A run of the lane that stopped
+  goes on from its record, with the candidate it had.
+- `[landing] candidates` tests more than one at once: the second on the default branch plus the first.
+- CI must run on a push to `lane/**`: `factory ci check` says when no workflow does.
+
 ## Shape (modules.md)
 
 A framework-free core (`sfactory/merge/`: the verdict, `decide` as a pure function of a snapshot, the code/world
 classifier), a port for the forge (the pull request, its checks and files, merge, update-branch, re-run), a GitHub
 binding over `gh` beside the CI provider (`sfactory/ci/github.py`), The core's tests run on a fake forge; the conformance suite a second binding must pass arrives with that binding.
-`factory pr gate <n> [--json]` and `factory pr land <n>` are thin; `factory:land-pr` is the block a flow uses. Exit
+`factory pr gate <n> [--json]` is thin; a flow lands through the lane (`factory:queue`, `factory:landed`). Exit
 codes: 0 merged (or MERGE), 1 FIX or ASK (a person has work), 2 WAIT (nothing to do yet, or still waiting at the deadline), 75
 the world failed twice. The policy is read from the default branch: a pull request cannot change its own gate.
 
