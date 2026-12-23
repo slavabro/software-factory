@@ -117,16 +117,8 @@ Reuse: `Served`, the `test_desk.py` snapshot builder and `Desk(background=False)
 
 ```toml
 [[look]]
-id = "overview"
-page = "/"
-
-[[look]]
-id = "projects"
-page = "/projects"
-
-[[look]]
-id = "engine"
-page = "/engine"
+id = "design"
+page = "/design"
 ```
 
 ## Implementation Checklist
@@ -144,7 +136,7 @@ page = "/engine"
 - [ ] An action's `Readings.changed()` makes the next look read again (test 2).
 - [ ] A failed engine read is shown with its reason and not kept (test 3).
 - [ ] Every kind in `READERS` has a caller (test 4).
-- [ ] The Overview, Projects and Engine pages render as before, with the engine's state shown from the kept read (look:overview, look:projects, look:engine).
+- [ ] The Desk's design page (the one page the look server serves: sample data, no engine) still renders after the change (look:design). The Overview, Projects and Engine pages are not served by it; their rendering from the kept read is proved by test 1 and the before/after table in the PR.
 - [ ] The PR shows each page's server and browser time before and after the change.
 
 ## Open Questions
