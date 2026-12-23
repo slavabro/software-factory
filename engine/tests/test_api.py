@@ -342,5 +342,23 @@ class FlowsReadTest(Fixture, unittest.TestCase):
         with self.assertRaises(api.Refused):
             api.run(entry, ctx, {**values, "since": "soon"})
 
+    def test_the_limits_read_says_which_limit_the_line_is_over(self):
+        """Plan item 10: which limit is crossed is one read, the same function dispatch holds by; it needs no engine."""
+        from sfactory import config as factory_config, flow as factory_flow, limits as factory_limits
+
+        ctx = api.Ctx(self.settings, "cli", lambda op: self.fail("a read needs no engine"), readings=Readings())
+        entry, values, _ = api.match("GET", "/projects/local/web/limits")
+        read = api.encode(api.run(entry, ctx, values))
+        self.assertEqual([f["key"] for f in read["figures"]], list(factory_config.LIMIT_WORDS))
+        self.assertEqual((read["window"], read["over"], read["says"]), (20, [], ""))
+        with factory_flow.at_ref(self.web, "origin/main") as project:
+            line = sorted(factory_limits.delivery_flows(project))
+        self.assertTrue(line)
+        write_run([{"id": "o1", "project": "local/web", "process": line[0], "target": "task", "subject": "7",
+                    "started": 11 * 3600, "ended": None, "result": None, "steps": []}], datetime.now(timezone.utc))
+        read = api.encode(api.run(entry, ctx, values))
+        self.assertEqual((read["over"], read["tasks"]), (["open_hours"], ["7"]))  # a change open 11 h: over 10
+        self.assertIn("the oldest open change is 11.0 h, over its limit of 10 h", read["says"])
+
 if __name__ == "__main__":
     unittest.main()

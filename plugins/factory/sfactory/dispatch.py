@@ -11,7 +11,7 @@ from itertools import takewhile
 from typing import Any
 
 from . import board as board_mod
-from . import flow, outputs, runlog, sdlc, starts, targets
+from . import flow, limits, outputs, runlog, sdlc, starts, targets
 from .config import Dispatch
 
 FLOW = "dispatch"  # this flow's id
@@ -60,6 +60,7 @@ class Queue:
     ask_kinds: tuple[str, ...] = ()  # the kinds that always ask, for the page that turns dispatch on
     extra_flows: tuple[str, ...] = ()  # the flows offered to a simple task
     prs: tuple[int, ...] | None = None  # the open pull requests; None: not read
+    stop: str = ""  # the limits the line is over (limits.Reading.says): only a fix to the line starts; "": none
 
 
 def same(queue: Mapping[str, Any], before: Mapping[str, Any]) -> bool:
@@ -72,8 +73,9 @@ def delivery_ends(card: board_mod.Card, delivery: Collection[str]) -> list[Any]:
     return [m for m in card.runs if m.ended and m.flow in delivery and m.result != "skipped"]
 
 
-def held_because(card: board_mod.Card, delivery: Collection[str], cfg: Dispatch) -> str:
-    """Why an approved task is not started now; "" when it may be."""
+def held_because(card: board_mod.Card, delivery: Collection[str], cfg: Dispatch, stop: str = "") -> str:
+    """Why an approved task is not started now; "" when it may be. `stop`: the limits the line is over (the stop
+    rule): a task that is not a fix to the line waits until it is back under them."""
     if card.blocked:
         return "blocked by " + ", ".join(targets.TASK.display(key) for key, _, _ in card.blocked)
     if card.unmapped:
@@ -82,6 +84,8 @@ def held_because(card: board_mod.Card, delivery: Collection[str], cfg: Dispatch)
         return "a run is going"
     if cfg.kinds and card.task.kind not in cfg.kinds:
         return "its kind is not dispatched"
+    if stop and not limits.fixes(card.department):
+        return f"the line is over a limit, and only a fix to it starts: {stop}"
     ends = delivery_ends(card, delivery)
     if not ends:
         return ""
@@ -92,15 +96,16 @@ def held_because(card: board_mod.Card, delivery: Collection[str], cfg: Dispatch)
 
 
 def queue(cards: Iterable[board_mod.Card], flow_of: Callable[[str], str], main: str, kinds: Iterable[str],
-          cfg: Dispatch, can: Callable[[str, str], bool], asks: Callable[[str], bool], free: int, running: int) -> Queue:
+          cfg: Dispatch, can: Callable[[str, str], bool], asks: Callable[[str], bool], free: int, running: int,
+          stop: str = "") -> Queue:
     """`cards`: the approved ones in the board's order. `flow_of(kind)`: the kind's bound flow; `main`: the one
     `task.start` runs by default. `can(flow, key)`: the flow may start on the task in the engine. `asks(flow)`: it shows
-    a person the design."""
+    a person the design. `stop`: the limits the line is over (limits.Reading.says), "" when none."""
     delivery = {flow_of(k) for k in (*kinds, "")} | {main} | set(cfg.flows)
     ready, held = [], []
     for card in cards:
         task = card.task
-        why = held_because(card, delivery, cfg)
+        why = held_because(card, delivery, cfg, stop)
         bound = flow_of(task.kind)
         if not why and not can(bound, task.key):
             why = f"its flow `{bound}` cannot start here"
@@ -116,12 +121,13 @@ def queue(cards: Iterable[board_mod.Card], flow_of: Callable[[str], str], main: 
         ready.append(Candidate(task.key, task.title, task.kind, task.size, task.priority, task.body[:ASK_CHARS],
                                flows, extra, tuple(f for f in flows if asks(f)), may, last))
     return Queue(tuple(ready), tuple(held), free, running, cfg.max_parallel, cfg.auto_approve, tuple(cfg.ask_kinds),
-                 tuple(cfg.flows))
+                 tuple(cfg.flows), stop=stop)
 
 
 def of_project(project: sdlc.Project, open_runs: list[runlog.Run], waiting: Collection[str],
                machine_max: int) -> Queue:
-    """The queue of a project as merged, from its board and the run log. board.BoardError with no task settings."""
+    """The queue of a project as merged, from its board, the run log and the line's limits (the stop rule).
+    board.BoardError with no task settings."""
     built, settings, bindings = board_mod.load(project, board_mod.Filters(days=3650))
     default = str(project.catalog.actions["task.start"]["flow"])
     cards = [c for lane in built.lanes for c in lane.cards.get(board_mod.APPROVED, [])]
@@ -132,7 +138,7 @@ def of_project(project: sdlc.Project, open_runs: list[runlog.Run], waiting: Coll
                  and not starts.check(project, pid, "engine", "task", key),
                  lambda pid: any(e["kind"] == "human" and e["review"].get("set") == "design"
                                  for e in flow.plan(project, pid)),
-                 slots.free(open_runs, name), slots.used(open_runs, name))
+                 slots.free(open_runs, name), slots.used(open_runs, name), limits.read(project).says())
 
 
 def kept(run: runlog.Run, name: str) -> Any:

@@ -499,7 +499,8 @@ the budget is no verdict: the step ends `interrupted` and runs again. In a sessi
 blocked ends with `factory sdlc run end RUN STEP --result blocked --question "…"`; the answer
 (`factory sdlc run answer RUN STEP answered --note "…"`) goes back to the same conversation or subagent. The time a
 step waited for an answer is the person's, not the machine's: it is kept in the run log (a `waited` action of the
-step) and the ruler counts it so.
+step) and the ruler counts it so; a question still waiting is counted to the window's end, and one never answered
+before its step ended (a stop) is kept up to that end.
 
 **A revise step `resume`s the step that wrote the work.** `"resume": "design"` on an agent step (`side: true`, with an
 `exits.ok` saying where the run goes on) makes it that step again: it takes the resumed step's `model`,
@@ -546,7 +547,8 @@ check, a test, a file it had to make). A world failure is tried again after a pa
 change's tries: an agent session that crashed or was stopped by a signal is tried again by the engine (Temporal's
 retry, up to three tries, a minute apart and doubling) in the step's own session; a script step the world failed waits
 a minute and runs again under `transient_retries`. The ruler counts failed runs by class (`factory sdlc ruler`); a run
-that failed outside any step is the world's. A script step that fails ends with an exit code. The codes in
+that failed outside any step is the world's, and a step a person resumed keeps its class beside the mark
+(`resumed:change`). The line's limits on the ruler's numbers, and the stop rule, are `[limits]` (docs/factory-toml.md). A script step that fails ends with an exit code. The codes in
 its `transient_exits` (the catalog's default: `[75]`, sysexits' "temporary failure") mean the world failed, not the work
 (a cancelled runner, a network, a busy service): the run records the class `world` and runs the *same step* again, up
 to `transient_retries` times (default 2), and never goes back to earlier work; when they are used up the run ends failed

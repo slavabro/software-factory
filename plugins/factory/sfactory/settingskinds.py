@@ -15,10 +15,12 @@ branch and applies the fields to that, never to a copy a face read earlier.
     support        [support] in .factory.toml: `enabled` (yes or no), its numbers, and `operations` (id=mode,
                    space-separated)
     dispatch       [dispatch] in .factory.toml: what the dispatch flow may start (numbers; lists space-separated)
+    limits         [limits] in .factory.toml: the stop rule's window and its limit on each of the ruler's numbers
 """
 
 from __future__ import annotations
 
+import dataclasses
 import tomllib
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -238,6 +240,32 @@ def _dispatch(cfg: Config, name: str, fields: dict[str, str]) -> Change:
     return change
 
 
+def _limits(cfg: Config, name: str, fields: dict[str, str]) -> Change:
+    _no_name("limits", name)
+    known = [f.name for f in dataclasses.fields(config_mod.Limits)]
+    if not fields or set(fields) - set(known):
+        raise KindError(f"a limits change takes {', '.join(known)}")
+    if bad := [key for key, text in fields.items() if not (text.strip().isascii() and text.strip().isdigit())]:
+        raise KindError(f"limits: {bad[0]} is a whole number")
+    values = {key: int(text) for key, text in fields.items()}
+
+    def change(tree: Path) -> tuple[list[str], str, str]:
+        path = tree / CONFIG_NAME
+        before = path.read_text() if path.is_file() else ""
+        text = before
+        for key, value in values.items():
+            text = tomledit.set_key(text, ("limits",), key, value, create=True)
+        config_mod.parse(tree, text, path)  # what is written is what dispatch and support read
+        if text == before:
+            raise KindError("nothing to change: [limits] already says that")
+        path.write_text(text)
+        lines = "\n".join(f"- `{k}` = `{v}`" for k, v in values.items())
+        return [CONFIG_NAME], "limits: the stop rule's limits", (
+            f"Changes `[limits]` in `{CONFIG_NAME}`:\n\n{lines}\n\nDispatch and support read the default branch, so it "
+            "applies once this merges.")
+    return change
+
+
 KINDS: dict[str, Kind] = {k.key: k for k in (
     Kind("tasks", "factory/tasks-settings", _tasks),
     Kind("ci", "factory/ci-settings", _ci),
@@ -247,6 +275,7 @@ KINDS: dict[str, Kind] = {k.key: k for k in (
     Kind("executors", "factory/executors-settings", _executors),
     Kind("support", "factory/support-settings", _support),
     Kind("dispatch", "factory/dispatch-settings", _dispatch),
+    Kind("limits", "factory/limits-settings", _limits),
 )}
 
 REFUSALS = (KindError, flow_mod.FlowError, tasks_settings.SettingsError, CiSettingsError, DeploySettingsError,

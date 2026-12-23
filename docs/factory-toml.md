@@ -405,6 +405,61 @@ the Desk, the command line) and when it goes on after a person's answer or a res
 the run takes a place where both have one free; with none it waits its turn (a resume before a new start), and
 `factory engine get /places` names who holds them and who waits.
 
+## The line's limits and the stop rule (`[limits]`)
+
+The **line** is a project's delivery flows: every flow with a step that lands the work (the merge). The ruler
+(`factory sdlc ruler`) measures it; `[limits]` puts a limit on each of its numbers, measured over the last `window` tasks
+the line started. Every key has a default, so a project without the section is complete.
+
+```toml
+[limits]
+window = 20                  # the tasks measured: the last ones a delivery flow started
+lead_hours = 8               # the median time per task, from its first start to its last end
+open_hours = 10              # the oldest open change: a delivery run on a task, open this long, now
+failed_percent = 20          # of the window's delivery runs that ended, the share that failed
+repeated_percent = 30        # of the machine's time on the window's tasks, the share on repeated steps
+rollout_failed_percent = 10  # of the window's landings, the share whose rollout failed
+```
+
+**The stop rule**, written as [Google's error budget policy](https://sre.google/workbook/error-budget-policy/) writes
+its own:
+
+- **Over a limit, no new task starts.** Dispatch holds every approved task, and the Backlog says why: "the line is
+  over a limit, and only a fix to it starts", with the number and its limit.
+- **Fixes to the line itself still pass.** A fix to the line is a task whose kind belongs to the *release* department
+  (`[[kinds]]` in the tasks settings): it lands work, so it is the pull requests, the gate, CI and the deploys. Give
+  such a task that kind and dispatch starts it while the line is stopped.
+- **It ends when the number is back under its limit**, read again at every dispatch look, or **when you say so**: a
+  task you start by hand is never held (the stop holds dispatch, never you), and a limit you change through the
+  `settings.change` action, kind `limits`, is in force once its pull request merges, with a date, a diff and a way
+  back.
+- **You hear of it**: with support on, a crossing opens one case in the Inbox (`support.reported`, key `limits`), and
+  it clears when the line is back under every limit.
+- **Seen**: `factory engine get /projects/{project}/limits` gives each number, its limit, what it rests on and which
+  are crossed. A number resting on fewer than 3 tasks, runs or landings crosses nothing; one change open too long is
+  enough for `open_hours`.
+
+**Why these defaults.** They were read off the run log of the week of 15 to 22 December, when the factory's own line
+went badly (median 10 h 51 min per task in feature delivery, 31% of its runs failed, 53% of its machine time on
+repeats), measured over every last-20-tasks window of that week:
+
+| Limit | Bad week, last 20 tasks (17 to 23 Dec) | Quick flows, 13 tasks (healthy) | Default |
+|---|---|---|---|
+| `lead_hours` | 5.8 to 11.0 h; over 8 on 18, 21, 22 and 23 Dec | 2.0 h | 8 |
+| `open_hours` | 29.7 h on 23 Dec | none open | 10 |
+| `failed_percent` | 36 to 50% to 19 Dec, 5 to 19% after | 12% | 20 |
+| `repeated_percent` | 35 to 59%, every window | 16% | 30 |
+| `rollout_failed_percent` | 0% | 0% | 10 |
+
+- `open_hours` is 10 because every change open longer than ten hours that week hit a conflict with main.
+- `repeated_percent` at 30 sits above the quick flows (14 to 22%, 5 of 5 landed clean) and below every window of the
+  bad week. `failed_percent` at 20 catches the week's first half and leaves the quick flows under it.
+- `lead_hours` at 8 is three of a feature task's machine hours plus a prompt answer at each of your steps: it was
+  crossed on four of the week's seven days, and the quick flows' 2 h is far under.
+- `rollout_failed_percent` crossed nothing that week (no rollout after a landing failed; 53 of 55 engine rollouts
+  worked). 10% is about twice the engine's own rollout failure rate.
+- Every window of the bad week crossed at least one limit; the quick flows on their own crossed none.
+
 ## Merged branches (`[branches]`)
 
 `factory branches tidy` deletes branches fully merged into the default branch, in this clone and on the remote, and

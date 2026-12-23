@@ -199,7 +199,7 @@ def _after(run: runlog.Run, by: dict[str, dict[str, Any]], order: list[str],
     step and word); `on_fail` routes any other failure of a script."""
     last = run.steps[-1]
     entry = by.get(last.step)
-    if entry is None and (last.cause in (runlog.RESUMED, runlog.ENGINE)
+    if entry is None and (runlog.resumed(last.cause) or last.cause == runlog.ENGINE
                           or run.executor == "engine" and last.result in ("ok", "skipped")):
         # a resumed run reads the flow as merged now, which no longer has the step it stopped after: there is nothing
         # to run again, so it goes on from the last step done that the flow still has
@@ -210,7 +210,7 @@ def _after(run: runlog.Run, by: dict[str, dict[str, Any]], order: list[str],
     if entry is None:
         return ("end", "failed")  # the process changed under the run
     result, kind = last.result or "", entry["kind"]
-    if last.cause == runlog.RESUMED:  # a person resumed a run the machine's sleep cut short: that step runs again
+    if runlog.resumed(last.cause):  # a person resumed a run the machine's sleep cut short: that step runs again
         return last.step
     if result == "interrupted":  # the machine slept, not the step: it runs again, then the run ends without a verdict
         return last.step if run.interruptions(last.step) <= sleep_retries else ("end", "interrupted")
@@ -686,7 +686,7 @@ def _sends_back(row: runlog.StepRow, by: dict[str, dict[str, Any]]) -> bool:
     resumed (`resumed`), each of which runs the same step again, or one `on_fail: continue` goes on past."""
     if row.result in ("revise", "changes", "rejected"):
         return True
-    return row.result == "failed" and row.cause not in (runlog.WORLD, runlog.ENGINE, runlog.RESUMED) \
+    return row.result == "failed" and row.cause not in (runlog.WORLD, runlog.ENGINE) and not runlog.resumed(row.cause) \
         and (by.get(row.step) or {}).get("on_fail") != "continue"
 
 
@@ -1014,7 +1014,7 @@ def _end(project: sdlc.Project, run_id: str, step: str, result: str, problem: st
         ok, results = _actions(run, open_step.seq, open_step.attempt, step, "after", entry.get("after", []), given)
         result = "ok" if ok else "failed"
         problem = problem or _why(results)
-    if asked := _asks_note(run_id, step):
+    if asked := _asks_note(run_id, open_step):
         problem = f"{problem}; {asked}" if problem else asked
     ok, found = _close_outputs(project, run, open_step, entry, result == "ok", problem)
     if result == "ok" and not ok:
@@ -1314,10 +1314,10 @@ def answer_prompt(run_id: str, step: str) -> str:
             "Go on with the step from where you stopped.")
 
 
-def _asks_note(run_id: str, step: str) -> str:
+def _asks_note(run_id: str, row: runlog.StepRow) -> str:
     """What the step asked a person and was told, for its record; the asks go with the step."""
     return "; ".join(f"asked “{a['question']}”" + (f", answered “{a['answer']}”" if a["answer"] else ", not answered")
-                     for a in agentsession.settle(run_id, step))
+                     for a in agentsession.settle(run_id, row.step, row.seq))
 
 
 def _keep_words(run_id: str, row: runlog.StepRow, step: str, note: str) -> None:
@@ -1629,6 +1629,20 @@ def settings_changes(project: sdlc.Project, repo: Path, since: dt.datetime,
     return out
 
 
+def person_waits(project_id: str, runs: Iterable[runlog.Run], since: dt.datetime | None,
+                 until: dt.datetime) -> dict[tuple[str, int], float]:
+    """A person's waits inside agent steps, theirs and not the machine's: (run id, step seq) → seconds. Those kept in
+    the run log (`runlog.waits`, an answered question), and the question an open step of `runs` waits on now, counted
+    to `until`, the window's end, as an open step is."""
+    found = runlog.waits(project_id, since)
+    end = until.isoformat(timespec="microseconds")
+    for run in runs:
+        row = run.open_step
+        if row is not None and not run.ended and (asked := agentsession.waiting_since(run.id, row.step)):
+            found[(run.id, row.seq)] = found.get((run.id, row.seq), 0.0) + (flowstats.seconds(asked, end) or 0.0)
+    return found
+
+
 def ruler(project: sdlc.Project, repo: Path, since: dt.datetime, until: dt.datetime | None = None,
           process: str = "") -> dict[str, Any]:
     """The ruler: per flow of the project (or the one `process`), over the window [since, until), how long each task
@@ -1641,7 +1655,7 @@ def ruler(project: sdlc.Project, repo: Path, since: dt.datetime, until: dt.datet
     until = until or dt.datetime.now(dt.timezone.utc)
     runs = [r for r in runlog.runs(project.cfg.project, process or None, since)
             if (runlog.parse_ts(r.started) or until) < until]
-    waits = runlog.waits(project.cfg.project, since)  # a person's waits inside agent steps: theirs, not the machine's
+    waits = person_waits(project.cfg.project, runs, since, until)
     flows: dict[str, Any] = {}
     for pid in sorted(project.processes):
         if process and pid != process:

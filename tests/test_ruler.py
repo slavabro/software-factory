@@ -18,7 +18,7 @@ from unittest import mock
 import isolation  # noqa: F401 — the user's state is never touched (tests/isolation.py)
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "plugins" / "factory"))
 
-from sfactory import config, flow, flowstats, runlog, sdlc  # noqa: E402
+from sfactory import agentsession, config, flow, flowstats, runlog, sdlc  # noqa: E402
 
 from test_flow import SHOP, git, make_project  # noqa: E402
 from test_runlog import write_run  # noqa: E402
@@ -153,6 +153,35 @@ class RulerTest(unittest.TestCase):
         self.assertEqual((one["machine"], one["person"], one["queue"]), (480, 340, 180))  # 40 s moved, the queue kept
         self.assertEqual(ship["steps"]["build"]["seconds"], 610)
 
+    def test_a_failure_a_person_resumed_keeps_its_class(self) -> None:
+        runlog.reopen("c1")  # the run on no task failed on the contract; a person resumes it, its build runs again
+        self.assertEqual(runlog.get("c1").steps[-1].cause, "resumed:contract")
+        ship = flow.ruler(self.project, self.repo, BASE, UNTIL)["flows"]["ship"]
+        self.assertEqual(ship["steps"]["build"]["classes"], {"world": 1, "contract": 1})  # never "unclassified"
+        self.assertEqual(flow._after(runlog.get("c1"), {e["id"]: e for e in flow.plan(self.project, "ship")},
+                                     [e["id"] for e in flow.plan(self.project, "ship")], 0, 2), "build")
+
+    def test_a_question_no_one_has_answered_yet_is_the_persons_time_up_to_the_windows_end(self) -> None:
+        write_run([r("i1", 5000, None, None, [s("build", 5000, None, None)], **task("4"))], UNTIL)
+        with mock.patch.object(runlog, "now", return_value=(BASE + dt.timedelta(seconds=5200)).isoformat()):
+            agentsession.ask("i1", "build", "Which of the two pages?")  # asked 200 s into the step, still waiting
+        ship = flow.ruler(self.project, self.repo, BASE, UNTIL)["flows"]["ship"]
+        four = next(t for t in ship["tasks"] if t["unit"] == "task 4")
+        self.assertEqual((four["seconds"], four["machine"], four["person"]), (1000, 200, 800))
+        later = flow.ruler(self.project, self.repo, BASE, UNTIL - dt.timedelta(seconds=500))["flows"]["ship"]
+        four = next(t for t in later["tasks"] if t["unit"] == "task 4")
+        self.assertEqual((four["machine"], four["person"]), (200, 300))  # an earlier window's end: counted to there
+
+    def test_a_question_still_waiting_when_its_step_ends_is_kept_as_the_persons_wait(self) -> None:
+        write_run([r("i1", 5000, None, None, [s("build", 5000, None, None)], **task("4"))], UNTIL)
+        with mock.patch.object(runlog, "now", return_value=(BASE + dt.timedelta(seconds=5200)).isoformat()):
+            agentsession.ask("i1", "build", "Which of the two pages?")
+        row = runlog.get("i1").open_step
+        with mock.patch.object(runlog, "now", return_value=(BASE + dt.timedelta(seconds=5900)).isoformat()):
+            agentsession.settle("i1", "build", row.seq)  # the step ends (a stop) with the question unanswered
+        self.assertEqual(runlog.waits(SHOP), {("i1", row.seq): 700.0})
+        self.assertEqual(agentsession.asks("i1", "build"), [])
+
     def test_one_flow_and_an_empty_window(self) -> None:
         got = flow.ruler(self.project, self.repo, BASE, UNTIL, "other")
         self.assertEqual(list(got["flows"]), ["other"])
@@ -192,7 +221,8 @@ class FailureClass(unittest.TestCase):
     def test_each_class_is_read_as_recorded_and_a_blocks_word_is_the_changes(self) -> None:
         for cause, want in (("world", "world"), ("budget", "budget"), ("contract", "contract"), ("change", "change"),
                             ("engine", "world"), ("transient", "world"), ("conflict", "change"),
-                            ("", flowstats.UNCLASSIFIED), ("resumed", flowstats.UNCLASSIFIED)):
+                            ("", flowstats.UNCLASSIFIED), ("resumed", flowstats.UNCLASSIFIED),
+                            ("resumed:change", "change"), ("resumed:engine", "world"), ("resumed:conflict", "change")):
             with self.subTest(cause=cause or "none"):
                 run = self.run_of(("build", "failed", "change"), ("build", "ok", ""), ("verify", "failed", cause))
                 self.assertEqual(flowstats.failure_class(run), want)  # the last failed step's
