@@ -919,7 +919,7 @@ class Cli(Project):
         self.assertEqual(code, 0, out)
         written = json.loads((self.root / ".factory/processes/upgrade.json").read_text())
         self.assertEqual([(s["id"], s.get("flow", s["block"])) for s in written["steps"]], [
-            ("upgrade", "factory:upgrade"), ("moved", "factory:changed-since"),
+            ("upgrade", "factory:upgrade"), ("file-tasks", "factory:task-file"), ("moved", "factory:changed-since"),
             ("deprecations", "deprecation-check"), ("open-pr", "factory:open-pr"), ("checks", "factory:ci-checks")])
         self.assertEqual(self.run_cli("check")[0], 0)
         code, out, _ = self.run_cli("show", "upgrade", "--json")

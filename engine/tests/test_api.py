@@ -229,7 +229,7 @@ class BaseFlowReadTest(unittest.TestCase, Isolated, Served):
         self.assertEqual(status, 200, out)
         self.assertEqual((out["data"]["project_id"], out["data"]["home"], out["data"]["editable"]), ("", "", False))
         self.assertEqual([x["id"] for x in out["data"]["plan"]],
-                         ["upgrade", "moved", "deprecations.run", "open-pr", "checks"])
+                         ["upgrade", "file-tasks", "moved", "deprecations.run", "open-pr", "checks"])
         status, out = self.call("/api/v1/flows/mine?home=local/web")
         self.assertEqual(status, 200, out)
         self.assertEqual((out["data"]["project_id"], out["data"]["home"]), ("", "local/web"))

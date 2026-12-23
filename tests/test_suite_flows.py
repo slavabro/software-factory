@@ -303,6 +303,9 @@ class ChatDriven(Suite):
         self.assertIsNone(runlog.driven("chat-1"))
 
 
+NOTHING_KEPT = {"tasks.md": "Nothing to file.\n"}  # the upgrade step's kept tasks: none
+
+
 class Upgrade(Suite):
     TOML = GATE + '[upgrade]\ndeprecation_check = ["test ! -f old"]\n'
 
@@ -312,24 +315,27 @@ class Upgrade(Suite):
         self.start("upgrade")
 
     def test_nothing_to_upgrade_ends_ok_with_no_tests_and_no_pr(self):
-        self.agent("upgrade", keep={"pr.md": "Nothing to upgrade\n"})
-        self.assertTrue(self.script("moved")["ok"])
+        self.agent("upgrade", keep={"pr.md": "Nothing to upgrade\n", **NOTHING_KEPT})
+        for step in ("file-tasks", "moved"):
+            self.assertTrue(self.script(step)["ok"], step)
         self.assertEqual(self.next(), "done:ok")
-        self.assertEqual(self.ran(), ["upgrade", "moved"])
+        self.assertEqual(self.ran(), ["upgrade", "file-tasks", "moved"])
 
     def test_an_attempt_that_changes_nothing_after_a_failed_check_never_ends_ok_without_a_pr(self):
-        self.agent("upgrade", keep={"pr.md": "a 1 → 2\n"}, old="calls the old API\n")
+        self.agent("upgrade", keep={"pr.md": "a 1 → 2\n", **NOTHING_KEPT}, old="calls the old API\n")
+        self.script("file-tasks")
         self.script("moved")
         self.assertFalse(self.script("deprecations.run")["ok"])
-        self.agent("upgrade", keep={"pr.md": "a 1 → 2\n"})  # changes nothing
+        self.agent("upgrade", keep={"pr.md": "a 1 → 2\n", **NOTHING_KEPT})  # changes nothing
+        self.script("file-tasks")
         self.script("moved")
         self.assertFalse(self.script("deprecations.run")["ok"])  # the check runs again
         self.assertEqual(self.next(), "done:failed")
         self.assertEqual(self.ran().count("deprecations.run"), 2)
 
     def test_a_clean_upgrade_goes_on_to_its_pr(self):
-        self.agent("upgrade", keep={"pr.md": "a 1 → 2\n"}, **{"a.txt": "2\n"})
-        for step in ("moved", "deprecations.run"):
+        self.agent("upgrade", keep={"pr.md": "a 1 → 2\n", **NOTHING_KEPT}, **{"a.txt": "2\n"})
+        for step in ("file-tasks", "moved", "deprecations.run"):
             self.assertTrue(self.script(step)["ok"], step)
         self.assertEqual(self.next(), "open-pr")
 
@@ -399,7 +405,7 @@ class Removal(Suite):
     def test_the_upgrades_check_leaves_in_one_pr(self):
         self.make({"upgrade": {"extends": "factory:upgrade"}})
         done, after = self.published("upgrade", ["deprecations"])
-        self.assertEqual([e["id"] for e in flow.plan(after, "upgrade")], ["upgrade", "moved", "open-pr", "checks"])
+        self.assertEqual([e["id"] for e in flow.plan(after, "upgrade")], ["upgrade", "file-tasks", "moved", "open-pr", "checks"])
         self.assertEqual([d.after for d in done], ["removed"])
 
 

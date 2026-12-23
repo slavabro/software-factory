@@ -167,7 +167,7 @@ class Fixture(Isolated, Served):
         return body
 
 
-UPGRADE = ["upgrade", "moved", "deprecations.run", "open-pr", "checks"]  # the shipped flow's plan
+UPGRADE = ["upgrade", "file-tasks", "moved", "deprecations.run", "open-pr", "checks"]  # the shipped flow's plan
 
 
 def text(page: str) -> str:
