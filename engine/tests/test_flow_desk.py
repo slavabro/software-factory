@@ -9,6 +9,7 @@ import importlib.util
 import inspect
 import json
 import os
+import re
 import stat
 import subprocess
 import sys
@@ -430,6 +431,20 @@ class FlowRenderTest(unittest.TestCase):
         self.assertNotIn('name="file-fix:fix.md"', html)
         kept = ops.review_change(v, gate, {"set": "code", "file-design:design.md": "on", "file-fix:fix.md": "on"})
         self.assertEqual(kept["files"], [{"from": "design", "file": "design.md"}])
+
+    def test_the_place_label_numbers_the_normal_pass_and_names_a_side_step(self):
+        """#508: on a flow this test builds, a stage's "n of N" counts its normal steps only and a side step says what it is."""
+        v = replace(self.side_view(), stages=(("Build", ("design", "fix", "fix2", "approve", "build")),))
+        plan = {x["id"]: x for x in v.plan}
+        label = lambda sid: re.search(r'<span class="sub-fact">([^<]*)</span>', pages.place_html(v, plan[sid], "tok")).group(1)
+        self.assertEqual([label(s) for s in ("design", "approve", "build")],
+                         ["Build · 1 of 3", "Build · 2 of 3", "Build · 3 of 3"])
+        side = "Build · side step, runs only when another step sends work here"
+        self.assertEqual([label("fix"), label("fix2")], [side, side])
+        unnamed = replace(v, stages=((("", ("design", "fix", "fix2", "approve", "build"))),))
+        self.assertEqual(re.search(r'<span class="sub-fact">([^<]*)</span>',
+                                   pages.place_html(unnamed, plan["fix"], "tok")).group(1),
+                         "Stage · side step, runs only when another step sends work here")
 
     def test_numbers_read_at_the_precision_a_decision_needs(self):
         self.assertEqual([pages.usd(x) for x in (0, 0.004, 0.97, 432.78, 3428.81)],

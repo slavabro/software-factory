@@ -116,10 +116,10 @@ To prove test 1 is not vacuous, the build runs it once against a `place_html` wi
 
 ## Acceptance Criteria
 
-- [ ] `engine/tests/test_flow_desk.py` has a test that calls `pages.place_html` on `side_view()` with a stage the test sets, and asserts "n of N" for the normal steps and the side-step sentence for `fix` and `fix2`.
-- [ ] `engine/tests/test_flows_desk.py` has no assertion on the side-step sentence and no precondition that the shipped flow has a stage mixing side and normal steps; it still compares the panel's numbers with `flowgraph.numbers`.
-- [ ] Removing the side filter in `place_html` makes the new test fail.
-- [ ] No file outside the two test files changes.
+- [x] `engine/tests/test_flow_desk.py` has a test that calls `pages.place_html` on `side_view()` with a stage the test sets, and asserts "n of N" for the normal steps and the side-step sentence for `fix` and `fix2`.
+- [x] `engine/tests/test_flows_desk.py` has no assertion on the side-step sentence and no precondition that the shipped flow has a stage mixing side and normal steps; it still compares the panel's numbers with `flowgraph.numbers`.
+- [x] Removing the side filter in `place_html` makes the new test fail.
+- [x] No file outside the two test files changes.
 
 ## Open Questions
 
