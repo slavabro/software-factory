@@ -82,8 +82,11 @@ class Conformance:
     def test_a_wait_selector_that_never_appears_fails(self):
         self.assert_failed("selector_missing", "`.panel` never appeared")
 
-    def test_a_scheme_the_browser_did_not_apply_fails(self):
-        self.assertFalse(self.assert_failed("scheme_not_applied", "did not apply the dark setting").scheme_applied)
+    def test_a_scheme_the_browser_did_not_apply_is_a_fact_not_a_failure(self):
+        shot, dest = self.shoot("scheme_not_applied")  # the page drew: how it looks is the principal's to judge
+        self.assertTrue(shot.ok, shot.why)
+        self.assertFalse(shot.scheme_applied)
+        self.assertTrue(dest.is_file())
 
     def test_a_page_that_cannot_be_measured_fails_with_no_made_up_facts(self):
         shot = self.assert_failed("unmeasurable", "could not be measured")

@@ -665,17 +665,18 @@ each page, width and scheme, and keeps in its folder:
 - `looks.md` (the step's `makes`): the verdict line and the commit, then one `look:ID` line per shot linking its image;
 - `serve.log`: the app's output.
 
-Exit 0 when every look is taken or the design declares none ("No looks declared"); 1 when a look failed (the page did
-not load, answered no response or 400 and above, its `wait` selector never appeared, or the browser did not apply the
-scheme), and `on_fail` sends the run back to Build; 75 when it could not look at all (the app never answered, no
+Exit 0 when every look is taken or the design declares none ("No looks declared"); 1 only when a page did not draw (it did
+not load, answered no response or 400 and above, its `wait` selector never appeared, or it could not be measured), and
+`on_fail` sends the run back to Build; 75 when it could not look at all (the app never answered, no
 browser, the browser failed), the catalog's transient code, with no `looks.md`. Declared looks with an empty `[look]
 serve` are exit 0: `looks.md` opens with "Not taken: no [look] serve" and lists each look with the criteria left
-unverified, which Complete leaves unticked without failing; no image is taken, and only `looks.json` names the commit. Sideways overflow and
-console errors are facts shown, not failures; a scheme line proves the setting took, not that the page reads in it,
-which is judged from the image. Feature delivery runs it as `look` after `verify` (Complete reads its `looks.md`) and
-as `look-again` after the review gate, whose `looks.md` the merge report states and the merge approval shows, taken at
-the head the approval binds (except after a merge-gate conflict: the sync path does not look again, so that approval
-shows the looks from before the merge, at the commit `looks.md` names). The design step's `after` runs `factory look --check`, which
+unverified; no image is taken, and only `looks.json` names the commit. How a page looks is evidence for the person, not
+a failure: sideways overflow, console errors and whether the browser applied the colour scheme are facts on each line,
+and whether the page reads is judged from its image. Feature delivery (and the flows that extend it) looks once, as
+`look` after the review gate, so it sees the head the merge approval binds: the merge report states its `looks.md` and
+shows the pictures, and the approval shows the file (except after a merge-gate conflict: the sync path does not look
+again, so that approval shows the looks from before the merge, at the commit `looks.md` names). Complete reads no look:
+it leaves a criterion citing `look:ID` unticked for the principal to judge at the merge approval. The design step's `after` runs `factory look --check`, which
 judges the block and its citations only, nothing about the project or the machine. After the design review `look-plan`
 (`factory look --plan`) takes nothing and writes a `looks.md` saying which looks are planned, or that none can be taken
 and what stays unverified; the design report states it and the design approval shows it. `factory machine setup` installs a browser (the

@@ -389,7 +389,7 @@ class QuickChange(unittest.TestCase):
         self.assertEqual(sdlc.check(config.load(ROOT)).errors, [])
 
     def test_it_has_no_design_review_report_or_approval_of_one(self):
-        for gone in ("design", "review", "look-plan", "report", "report-merge", "approve", "look", "look-again", "docs", "complete"):
+        for gone in ("design", "review", "look-plan", "report", "report-merge", "approve", "look", "docs", "complete"):
             self.assertNotIn(gone, self.ids)
         self.assertEqual(self.ids[:2], ["start", "build"])
 
@@ -1034,7 +1034,7 @@ class TheShippedStageSkills(unittest.TestCase):
 
 class TheShippedFlow(unittest.TestCase):
     IDS = ["start", "design", "review", "look-plan", "report", "approve", "revise-design", "build", "docs", "open-pr",
-           "checks", "look", "complete", "gate", "look-again", "push", "name-in-pr", "sync", "report-merge", "approve-merge",
+           "checks", "complete", "gate", "look", "push", "name-in-pr", "sync", "report-merge", "approve-merge",
            "revise-merge", "release", "merge-gate", "merge", "watch"]
     PLAN = IDS  # it calls no other flow: CI on the pull request is the one full test run
 

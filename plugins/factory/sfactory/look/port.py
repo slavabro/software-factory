@@ -3,12 +3,12 @@ scheme, and keep the image and the facts. The rules every adapter keeps are prov
 (tests/test_look_port.py), run against `providers.memory.MemoryDriver` always and against every real adapter
 (`providers.chrome.ChromeDriver` first):
 
-- `shoot` returns a `Shot`; it never raises for the page's own faults. A load that never finishes, a status of 400 or
-  above, a `wait` selector that never appears, a page that cannot be measured, or the scheme not taking are a Shot with
-  `ok` False, a `why`, and no file at `dest`.
-- `ok` True means the image is at `dest`, `scheme_applied` is True (the browser applied the requested
-  `prefers-color-scheme`; whether the page reads in it is judged from the image) and `status` is below 400. Sideways
-  overflow and console errors are facts on the Shot, never a failure.
+- `shoot` returns a `Shot`; it never raises for the page's own faults. A look fails only when the page does not draw: a
+  load that never finishes, a status of 400 or above, a `wait` selector that never appears, or a page that cannot be
+  measured are a Shot with `ok` False, a `why`, and no file at `dest`.
+- `ok` True means the image is at `dest` and `status` is below 400. How the page looks is evidence for the person, never
+  a failure: `scheme_applied` (whether the browser applied the requested `prefers-color-scheme`), sideways overflow and
+  console errors are facts on the Shot.
 - An image is at most MAX_HEIGHT tall: a taller page is cut there, and `height` and `cut_at` say so.
 - `DriverError` is raised only when the browser itself fails, so the look could not be taken at all (the step's
   "not looked")."""

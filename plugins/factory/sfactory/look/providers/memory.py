@@ -48,9 +48,6 @@ class MemoryDriver:
             shot.why = "the page could not be measured (its width, height and colour-scheme setting)"
             return shot
         shot.scheme_applied = page.emulates
-        if not shot.scheme_applied:
-            shot.why = f"the browser did not apply the {scheme} setting (prefers-color-scheme)"
-            return shot
         shot.overflow_x, shot.errors, shot.height = width < page.min_width, page.errors, page.height
         shot.cut_at = MAX_HEIGHT if page.height > MAX_HEIGHT else None
         dest.write_bytes(PNG)
