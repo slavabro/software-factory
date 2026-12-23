@@ -675,7 +675,7 @@ class RealConflict(Base):
         flow.end(self.p, self.run_id, "brief", "failed")
         self.assertEqual(self.next(), "done:failed")
         runlog.reopen(self.run_id)
-        self.assertEqual(runlog.get(self.run_id).steps[-1].cause, runlog.RESUMED)
+        self.assertEqual(runlog.get(self.run_id).steps[-1].cause, "resumed:change")  # marked, its class kept
         (self.seed / "b.txt").write_text("elsewhere\n")  # main moves again, on another file: a merge would be clean
         git("add", "b.txt", cwd=self.seed)
         git("commit", "-qm", "main moves elsewhere", cwd=self.seed)

@@ -71,6 +71,7 @@ from engine.factory import flowlib as factory_flowlib
 from engine.factory import flowstats as factory_flowstats
 from engine.factory import flowsteps as factory_flowsteps
 from engine.factory import goals as factory_goals
+from engine.factory import limits as factory_limits
 from engine.factory import org as factory_org
 from engine.factory import runlog as factory_runlog
 from engine.factory import closed as factory_closed
@@ -973,6 +974,17 @@ def ruler(settings: EngineSettings, project_id: str, since: datetime, until: dat
                 raise OpError(f"{project_id} has no process {process} on {ref}")
             measured: dict[str, Any] = factory_flow.ruler(project, root, since, until, process)
             return measured
+    except factory_flow.FlowError as e:
+        raise OpError(str(e)) from e
+
+
+def limits(settings: EngineSettings, project_id: str) -> Any:
+    """The line's limits now (sfactory/limits.py `read`, what dispatch holds by and support reports): each of the
+    ruler's numbers over the window against its limit, and which are crossed."""
+    root, cfg = _sdlc_repo(settings, project_id)
+    try:
+        with factory_flow.at_ref(root, f"origin/{cfg.default_branch}") as project:
+            return factory_limits.read(project)
     except factory_flow.FlowError as e:
         raise OpError(str(e)) from e
 
@@ -2295,7 +2307,8 @@ async def stop_run(client: Client, settings: EngineSettings, run_id: str, who: W
         except RPCError as e:
             if e.status != RPCStatusCode.NOT_FOUND:  # a run that waits for a person has no workflow running
                 raise
-    if run.open_step is not None:
+    if (row := run.open_step) is not None:
+        factory_agentsession.settle(run.id, row.step, row.seq)  # a question it still waited on was the person's wait
         factory_runlog.end(run.id, "stopped")
     factory_runlog.hold(run.id, "")
     factory_runlog.finish(run.id, "stopped")

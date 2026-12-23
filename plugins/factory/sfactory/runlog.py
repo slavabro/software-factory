@@ -44,7 +44,7 @@ from typing import Any
 
 from . import stores
 from .causes import (BUDGET as BUDGET, CHANGE as CHANGE, CONTRACT as CONTRACT, ENGINE as ENGINE,  # the run log's causes,
-                     RESUMED as RESUMED, WORLD as WORLD)  # read as runlog.WORLD
+                     RESUMED as RESUMED, WORLD as WORLD, resume, resumed)  # read as runlog.WORLD
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS runs(id TEXT PRIMARY KEY, project TEXT, root TEXT, process TEXT, target TEXT,
@@ -155,7 +155,7 @@ class Run:
         """How many times the machine's sleep cut the step short: no verdict on the work, so not a failure."""
         count = 0
         for s in reversed(self.steps):  # back to the last time a person let the step go on
-            if s.step == step and s.cause == RESUMED:
+            if s.step == step and resumed(s.cause):
                 break
             count += s.step == step and s.result == "interrupted"
         return count
@@ -677,8 +677,10 @@ def reopen(run_id: str) -> Run:
             raise Busy(other)
         con.execute("UPDATE runs SET ended=NULL, result=NULL, says='', held=? WHERE id=?",  # it takes a place again
                     (PLACE if run.data.get(SLOT) else run.held, run_id))
-        if reruns(run):  # it runs again, however often it failed or was cut short: a person says its cause is fixed
-            con.execute("UPDATE steps SET cause=? WHERE run=? AND seq=?", (RESUMED, run_id, run.steps[-1].seq))
+        if reruns(run):  # it runs again, however often it failed or was cut short: a person says its cause is fixed. The
+            # class it failed with stays beside the mark, so the ruler still counts the failure by its class
+            last = run.steps[-1]
+            con.execute("UPDATE steps SET cause=? WHERE run=? AND seq=?", (resume(last.cause), run_id, last.seq))
         con.commit()
     finally:
         con.close()
