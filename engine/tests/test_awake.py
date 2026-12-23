@@ -60,9 +60,36 @@ class TestAwake(unittest.IsolatedAsyncioTestCase):
                 said = await fresh.intercept_activity(Next()).execute_activity(mock.Mock())  # type: ignore[arg-type]
             self.assertEqual((said, len(self.holds)), ("done", 0 if workflow in UPKEEP else 1), workflow.__name__)
 
+    async def test_an_upkeep_pass_that_says_it_is_work_holds_it_like_any_work(self) -> None:
+        class Next:
+            def __init__(self, work: bool) -> None:
+                self.work = work
+
+            async def execute_activity(self, input: object) -> str:
+                if self.work:
+                    awake.work()  # delivery: a release is on its way, waiting only for its CI
+                    awake.work()  # said twice, held once
+                return "read"
+
+        awake.work()  # outside an activity: nothing to hold, and no error
+        fresh = awake.Awake(timedelta(milliseconds=50), self.hold, self.release)
+        upkeep = mock.Mock(workflow_type=UPKEEP[0].__name__)
+        with mock.patch.object(awake.activity, "info", return_value=upkeep):
+            await fresh.intercept_activity(Next(False)).execute_activity(mock.Mock())  # type: ignore[arg-type]
+            self.assertEqual(self.holds, [])
+            await fresh.intercept_activity(Next(True)).execute_activity(mock.Mock())  # type: ignore[arg-type]
+        self.assertEqual([h.released for h in self.holds], [False])  # held past the pass, for the linger
+        self.assertEqual(fresh.busy, 0)
+        await asyncio.sleep(0.1)
+        self.assertEqual([h.released for h in self.holds], [True])
+
     def test_the_linger_holds_through_a_working_wait_and_ends_in_a_wait_for_a_person(self) -> None:
         self.assertLess(rollout.POLL, awake.LINGER)
         self.assertLess(awake.LINGER, flow.HOLD_RECHECK)
+
+    def test_the_linger_holds_from_one_delivery_read_to_the_next(self) -> None:
+        from engine import feeds
+        self.assertLess(feeds.kinds()["delivery"].pull, awake.LINGER.total_seconds())
 
 
 if __name__ == "__main__":

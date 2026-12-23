@@ -78,6 +78,40 @@ class ProductionTest(unittest.TestCase, Isolated, Served):
         self.assertEqual(self.decided(newer[2:]).state, delivery.CURRENT)  # nothing newer passed: up to date
         self.assertEqual(self.decided([r.Release("4444444dddd", r.FAILED)] + newer[2:]).state, delivery.CURRENT)
 
+    def test_a_release_that_waits_only_for_its_ci_to_ship_by_itself_is_on_its_way(self):
+        from dataclasses import replace
+
+        from engine import delivery
+        from engine.factory import deploy_releases as r
+
+        def coming(releases, gate="auto"):
+            with mock.patch.dict(r.SOURCES, {"merges": lambda root, branch, ci_gate: releases}):
+                [p] = production.read(self.settings, Readings(background=False), None, lambda project, d: True,
+                                      False).products
+            envs = tuple(replace(e, gate=gate) for e in p.deploy.environments)
+            p = replace(p, deploy=replace(p.deploy, environments=envs), rollouts={})
+            return delivery.on_its_way(p, delivery.decide(p))
+
+        runs = r.Release("2222222bbbbb", r.PASSED)  # what the engine runs
+        landed = r.Release("4444444dddd", r.RUNNING)  # merged to main, its CI still running
+        self.assertTrue(coming([landed, runs]))  # it ships by itself the minute CI passes
+        self.assertFalse(coming([landed, runs], gate="ask"))  # it waits for a person, not for the machine
+        self.assertFalse(coming([r.Release("4444444dddd", r.FAILED), runs]))
+        self.assertFalse(coming([runs]))  # up to date
+        self.assertTrue(coming([r.Release("3333333cccc", r.PASSED), runs]))  # ships now
+        self.assertFalse(coming([runs, r.Release("1111111aaaaa", r.RUNNING)]))  # older than what runs: never back
+
+    def test_delivery_holds_the_machine_awake_while_a_release_is_on_its_way(self):
+        from engine import awake, delivery
+
+        said = []
+        with mock.patch.object(delivery, "on_its_way", lambda p, nexts: True), \
+                mock.patch.object(delivery, "ships_alone", lambda d: True), \
+                mock.patch.object(awake, "work", lambda: said.append("work")), \
+                mock.patch.object(production, "rollout_run", mock.AsyncMock(return_value=None)):
+            asyncio.run(delivery.deliver(mock.AsyncMock(), self.settings, Readings(background=False)))
+        self.assertEqual(said, ["work"])
+
     def test_a_product_shows_where_it_runs_what_it_runs_and_its_rollouts(self):
         prod = production.read(self.settings, Readings(background=False))
         [p] = prod.products

@@ -273,6 +273,16 @@ class EngineBuilds:
             running_commit = install.build_commit(current) if current else None
         except OSError:
             running_commit = None
+        # The builds are read before the deploys: a deploy writes its log and meta before its upgrade makes the build,
+        # so a build listed here has its deploy read below. The other way round, a deploy starting during the read
+        # showed its build a second time, as one no deploy started.
+        builds: list[tuple[str, str, str]] = []
+        for build in install.installed_builds():
+            try:
+                builds.append((build, install.build_commit(build), datetime.fromtimestamp(
+                    (install.BUILDS / build).stat().st_mtime, timezone.utc).isoformat()))
+            except OSError:
+                continue
         out: list[Rollout] = []
         seen: set[str] = set()
         deployed = False
@@ -292,12 +302,7 @@ class EngineBuilds:
             out.append(Rollout(version=run.commit, started=run.started_at, outcome=outcome,
                                ended=None if outcome == "running" else ended, says=run.says, id=run.deploy_id,
                                pr=pr[0] if pr else None, title=pr[1] if pr else ""))
-        for build in install.installed_builds():  # builds no deploy of ours started: still what runs, or ran
-            try:
-                commit = install.build_commit(build)
-                made = datetime.fromtimestamp((install.BUILDS / build).stat().st_mtime, timezone.utc).isoformat()
-            except OSError:
-                continue
+        for build, commit, made in builds:  # builds no deploy of ours started: still what runs, or ran
             if commit in seen:
                 continue
             outcome = "deployed" if build == current and not deployed else "superseded"
