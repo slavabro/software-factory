@@ -5,7 +5,10 @@ that every test module takes it before it imports the factory."""
 
 from __future__ import annotations
 
+import json
+import os
 import re
+import subprocess
 import sys
 import unittest
 from pathlib import Path
@@ -64,12 +67,17 @@ class Isolation(unittest.TestCase):
                 self.assertLess(taken.start(), first_factory.start(), f"{path.name} imports the factory first")
 
     def test_the_engines_tests_take_it_when_their_package_loads(self):
-        text = (ROOT / "engine" / "tests" / "__init__.py").read_text()
-        self.assertIn('os.environ["FACTORY_ENGINE_STATE"] = STATE', text)
-        self.assertIn("FACTORY_RUNS_DB", text)
-        for name in ("FACTORY_ENGINE_CONFIG", "FACTORY_ENGINE_CONFIG_DIR", "FACTORY_ENGINE_HOME", "FACTORY_USER_CONFIG"):
-            self.assertIn(f'os.environ["{name}"]', text)
-
+        """engine/tests/__init__.py takes this module's state, so the engine's tests and a helper of these share one."""
+        names = ("FACTORY_ENGINE_STATE", "FACTORY_ENGINE_CONFIG", "FACTORY_ENGINE_CONFIG_DIR", "FACTORY_ENGINE_HOME",
+                 "FACTORY_USER_CONFIG", "FACTORY_HOME")
+        code = ("import os, json; from tests import STATE; "
+                f"print(json.dumps([STATE, [os.environ[n] for n in {names!r}], os.environ.get('FACTORY_RUNS_DB')]))")
+        env = {**os.environ, "FACTORY_RUNS_DB": str(Path.home() / ".local/state/solo/runs.db")}
+        out = subprocess.run([sys.executable, "-c", code], cwd=ROOT / "engine", env=env, capture_output=True, text=True)
+        state, paths, runs = json.loads(out.stdout or "null") or self.fail(out.stderr)
+        for path in paths:
+            self.assertTrue(Path(path).is_relative_to(state), path)
+        self.assertIsNone(runs)
 
 if __name__ == "__main__":
     unittest.main()

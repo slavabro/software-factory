@@ -59,12 +59,12 @@ one, stop and say so in the report. One PR per run: what is not in it waits for 
    Run `[upgrade] install`.
 2. Apply every code change the notes require — breaking changes **and** deprecations the new versions announce
    for APIs we call. Prefer the replacement API the notes name.
-3. Run only the tests you name (those that cover the code you changed or that uses a moved package); the full suite is a
-   step of the flow, never yours, here or in a subagent. If a package can't be made to work in reasonable effort, take it
+3. Run only the tests you name (those that cover the code you changed or that uses a moved package); the full suite is
+   CI's, never yours, here or in a subagent. If a package can't be made to work in reasonable effort, take it
    out of the change and file it as *breaking* with what failed.
 
-The flow's next steps prove the change on this branch: the full test suite, then the deprecation check. When one sends
-you back, read the `Full output` file its paragraph names, then fix what it reports or drop the package and file it.
+The flow's next steps prove the change on this branch: the deprecation check, then CI on its pull request. When one
+sends you back, read the `Full output` file its paragraph names (a failed CI job's log is at its end), then fix what it reports or drop the package and file it.
 Fix a deprecation raised **from our code** even when the upgrade didn't introduce it.
 
 ## 6. Leave it for the flow to land

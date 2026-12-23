@@ -716,7 +716,7 @@ def feedback(project: sdlc.Project, run: runlog.Run, entry: dict[str, Any]) -> s
               "Resolve any conflict it leaves (`git status`) and do not merge or commit it yourself: the factory commits."
               if why and catches_up(project, run, entry) else "")
     lines = cut + why or ["- Nothing sent it back: the run came round to it again."]
-    tests = (", and run the tests you name for what you change (the full suite is a step of the flow),"
+    tests = (", and run the tests you name for what you change (the full suite is CI's),"
              if entry.get("changes_code") else "")
     return "This step runs again. What sent it back:\n" + "\n".join(lines) + merged + (
         f"\nThe work may be done on paper (a ticked checklist): check it against this{tests} before you report it done.")

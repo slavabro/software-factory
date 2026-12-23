@@ -1,4 +1,5 @@
-"""`factory pr gate <n>` and `factory pr land <n>`: may it land, and landing it. See docs/designs/merge-gate.md."""
+"""`factory pr checks <n>`, `factory pr gate <n>` and `factory pr land <n>`: the checks on its head, may it land, and
+landing it. See docs/designs/merge-gate.md."""
 
 from __future__ import annotations
 
@@ -7,10 +8,12 @@ import json
 import os
 import subprocess
 import sys
+from collections.abc import Callable
 from dataclasses import asdict
 from pathlib import Path
 
 from .. import config as config_mod
+from . import checks as head_checks
 from . import land as landing
 from .decide import render
 from .github import GitHubForge
@@ -23,9 +26,20 @@ DEFAULT_WAIT_MINUTES = 45  # a full CI run after bringing the branch current, pl
 DEFAULT_WATCH_MINUTES = 30  # the deploy, after the merge
 
 
+def ci_log(cfg: config_mod.Config) -> Callable[[str], str]:
+    """The failed jobs' log of a commit, read from the project's CI system (`[ci]`)."""
+    from ..ci import providers
+
+    return lambda head: providers.for_project(cfg.root, cfg.ci).failed_logs(head, head_checks.LOG_LINES)
+
+
 def main(argv: list[str], repo: Path | None = None) -> int:
     ap = argparse.ArgumentParser(prog="factory pr", description=__doc__)
     sub = ap.add_subparsers(dest="action", required=True)
+    checks = sub.add_parser("checks", help="wait for the checks on the pull request's head: 0 passed, 1 red (the failed "
+                            "jobs' log is printed last), 75 the world ended a job again or they are not known in time")
+    checks.add_argument("number", type=int)
+    checks.add_argument("--wait-minutes", type=float, default=DEFAULT_WAIT_MINUTES)
     gate = sub.add_parser("gate", help="the verdict for a pull request: MERGE, ASK, FIX or WAIT; with --wait-minutes, "
                           "wait for MERGE (bringing the branch current, re-running what the world ended once)")
     gate.add_argument("number", type=int)
@@ -50,7 +64,7 @@ def main(argv: list[str], repo: Path | None = None) -> int:
         p.add_argument("--repo", type=Path, default=repo or Path("."))
     for p in (gate, merge, land):
         p.add_argument("--fixes-base", action="store_true", help="this PR repairs a red default branch")
-    for p in (gate, merge, watch, land):
+    for p in (checks, gate, merge, watch, land):
         p.add_argument("--repo", type=Path, default=repo or Path("."))
     args = ap.parse_args(argv)
     cfg = trusted_config(args.repo.resolve())
@@ -78,6 +92,8 @@ def main(argv: list[str], repo: Path | None = None) -> int:
                 print(f"factory pr: no open pull request for the branch `{branch or '(none)'}`: name one")
                 return 1
         return landing.hold(forge, number, cfg.merge.hold_label, args.action == "hold")
+    if args.action == "checks":
+        return head_checks.await_checks(forge, args.number, pol, clock, args.wait_minutes * 60, print, ci_log(cfg), hold)
     if args.action == "gate":
         if args.wait_minutes:
             code, g = landing.await_merge(forge, args.number, pol, clock, args.wait_minutes * 60, print, args.fixes_base, hold)

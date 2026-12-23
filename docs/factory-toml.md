@@ -12,8 +12,8 @@ schedules, costs and Desk pages (docs/designs/fleet.md). There is no key for it.
 default_branch = "main"
 
 [verify]
-commands = ["make ci"]        # proves the code still works; an upgrade's PR opens only once they pass. State it: a flow whose block needs it
-                              # (the doctor's gate, a delivery flow's verify) refuses to start here until the file says so
+commands = ["make ci"]        # proves the code still works: the full test suite flow and the doctor run it. State it: a flow whose block
+                              # needs it (the doctor's gate, the test-suite flow) refuses to start here until the file says so
 
 # The tests that go with each path: a tier runs when a change touches a path it declares, not for every change. `when` globs
 # match the whole repo-relative path of what the run changed against the default branch (`common/**`, `**/*.sql`); a path
@@ -698,7 +698,7 @@ down) name a model SDK (`usage.MODEL_SDKS`) but sets no `runtime_usage` gets a n
 | `factory efficiency show SESSION [--json]` | one session's tool calls: paths, command names, result sizes, cost, flags E (error) P (approval) S (sleep) |
 | `factory task …` | the task system ([tasks.md](tasks.md)): `init`, `new`, `start`, `subtask`, `complete`, `close`, `set`, `show`, `check`, `check-pr`, `render`, `exists`; with `system = "commands"` only `new` / `exists`, running the repo's commands with every value shell-quoted |
 | `factory sdlc check` · `blocks` · `block REF` · `show P` · `starters` · `new P --from S` · `templates` · `template show\|override NAME` · `sources` | the repo's SDLC ([factory-sdlc.md](factory-sdlc.md)): validate its processes and gates, list blocks and their cards, resolve a process's settings, start a flow from a starter, list and override document templates, list sources |
-| `factory step open-pr` · `publish-release` · `add-to-file` · `production-facts` | the delivery Scripts as a flow step runs them, each option defaulting to the step's input of that name ([factory-sdlc.md](factory-sdlc.md#delivery)); `production-facts` keeps the run's environment's facts, only reading. `factory step settings-change` opens a `settings.change` run's change as a PR; `factory step changed` and `deprecations` are the steps of the flows that call the full test suite ([factory-sdlc.md](factory-sdlc.md#the-full-test-suite-is-a-flow)) |
+| `factory step open-pr` · `publish-release` · `add-to-file` · `production-facts` | the delivery Scripts as a flow step runs them, each option defaulting to the step's input of that name ([factory-sdlc.md](factory-sdlc.md#delivery)); `production-facts` keeps the run's environment's facts, only reading. `factory step settings-change` opens a `settings.change` run's change as a PR; `factory step changed` and `deprecations` are the steps of the upgrade and of a flow that calls the full test suite ([factory-sdlc.md](factory-sdlc.md#the-full-test-suite-is-a-flow)) |
 | `factory brief RUN [--step S] [--json] [--facts-only]` · `factory inbox [--json]` | what a decision shows, as the Desk shows it; every decision that waits, from sessions and the engine, with its answer command ([factory-sdlc.md](factory-sdlc.md#what-you-see-when-you-decide)) |
 | `factory dispatch look` · `start` | the `dispatch` flow's two Script steps, run by the engine inside a flow run ([`[dispatch]`](#dispatch)) |
 | `factory doc check [DOC] [--template T]` | every section of the document's template answered (a step's `document` and `template` inputs by default); exit 1 naming each unanswered section ([factory-sdlc.md](factory-sdlc.md)) |
