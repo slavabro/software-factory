@@ -64,7 +64,8 @@
       "budget_minutes": 30,
       "instructions": "Gate mode: review as `/review-code --gate` does (non-interactive, the branch against the default branch).",
       "makes": [
-        "review-gate.md"
+        "review-gate.md",
+        "left.md"
       ]
     },
     {
@@ -109,7 +110,13 @@
     {
       "id": "name-in-pr",
       "block": "factory:task-name-in-pr",
-      "description": "Name the task in the PR: it closes once its change lands and its rollout is healthy"
+      "description": "Name the task in the PR: it closes once its change lands and its rollout is healthy. What the review gate left below its bar is filed as one task and named there too",
+      "inputs": {
+        "left": {
+          "from": "gate",
+          "file": "left.md"
+        }
+      }
     },
     {
       "id": "sync",

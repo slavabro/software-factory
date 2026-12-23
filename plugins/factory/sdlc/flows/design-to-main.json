@@ -62,6 +62,10 @@
           "hold": "true"
         }
       },
+      "name-in-pr": {
+        "description": "Name the task in the PR: it closes once its change lands and its rollout is healthy",
+        "inputs": null
+      },
       "checks-again": {
         "on_fail": {
           "back_to": "design",

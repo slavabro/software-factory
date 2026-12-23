@@ -486,6 +486,82 @@ class Steps(unittest.TestCase):
         self.assertEqual(steps.close(self.env(run), self.repo), "the run has no task: nothing to close")
         self.assertNotIn("Closes", self.tracker.reference("1", closing=False))
 
+    def pr_gh(self, body: str = "Does the work.") -> str:
+        """A stand-in `gh` for the run's open PR: `pr view` reads its body, `pr edit --body` writes it."""
+        state = self.base / "pr.json"
+        state.write_text(json.dumps({"number": 7, "body": body}))
+        path = self.base / "gh"
+        path.write_text(f"#!{sys.executable}\nimport json, sys\nstate = {str(state)!r}\npr = json.load(open(state))\n"
+                        "args = sys.argv[1:]\n"
+                        "if args[:2] == ['pr', 'view']:\n    print(json.dumps(pr))\n"
+                        "elif args[:2] == ['pr', 'edit']:\n    pr['body'] = args[args.index('--body') + 1]\n"
+                        "    json.dump(pr, open(state, 'w'))\n")
+        path.chmod(0o755)
+        return str(path)
+
+    def pr_body(self) -> str:
+        return json.loads((self.base / "pr.json").read_text())["body"]
+
+    def gate_left(self, run: runlog.Run, text: str, attempt: int = 1) -> dict[str, str]:
+        """The review gate's kept left.md, as the name-in-pr step is given it (its input `left`)."""
+        out = outputs.folder(run.id, "gate", attempt)
+        out.mkdir(parents=True, exist_ok=True)
+        (out / "left.md").write_text(text)
+        return {**self.env(run), "FACTORY_IN_LEFT": str(out / "left.md")}
+
+    def test_what_the_review_gate_left_is_filed_once_by_the_step_after_it_and_named_in_the_pr(self):
+        # the gate is an agent step: its box cannot write the task store, so `factory task new` failed there (#484) and the
+        # findings were left in left.md with no one to file them. The task step after it runs outside the box and files them.
+        key = self.tracker.create(Draft(title="Tidy the scan", kind="bug")).key
+        run = runlog.start(self.project, str(self.repo), "quality-fix", target="task", subject=key)
+        found = "- [code, minor] `manifests.py:36`: `*` matches `/`. Fix: match one segment at a time.\n"
+        env, gh = self.gate_left(run, found), self.pr_gh()
+        steps.name_in_pr(env, self.repo, gh=gh)
+        made = json.loads(Path(env["FACTORY_RESULT"]).read_text())["events"]
+        steps.name_in_pr(env, self.repo, gh=gh)  # run again (a retry, the sync path), it files nothing twice
+        left = [t for t in self.tracker.tasks() if t.key != key]
+        self.assertEqual(made, [{"event": "task.created", "data": {"task": left[0].key}}])
+        self.assertEqual([(t.title, t.body) for t in left], [(f"Left by the review of Tidy the scan (#{key})", found)])
+        self.assertEqual(TaskStore().get(self.project, left[0].key).title, left[0].title)
+        body = self.pr_body()
+        self.assertEqual(body.count(self.tracker.reference(key, closing=False)), 1)
+        self.assertEqual(body.count(f"Left by the review: {left[0].url}"), 1)
+        # a later round of the gate left something else: the same task holds what is left now
+        steps.name_in_pr(self.gate_left(run, found + "- [architect, minor] one more\n", attempt=2), self.repo, gh=gh)
+        self.assertEqual([t.body for t in self.tracker.tasks() if t.key != key], [found + "- [architect, minor] one more\n"])
+
+    def test_a_gate_that_left_nothing_files_nothing(self):
+        key = self.tracker.create(Draft(title="Tidy the scan")).key
+        run = runlog.start(self.project, str(self.repo), "quality-fix", target="task", subject=key)
+        steps.name_in_pr(self.gate_left(run, "Nothing left.\n"), self.repo, gh=self.pr_gh())
+        self.assertEqual([t.key for t in self.tracker.tasks()], [key])
+        self.assertNotIn("Left by the review", self.pr_body())
+
+    def test_findings_that_cannot_be_filed_fail_the_step_and_say_where_they_are_kept(self):
+        key = self.tracker.create(Draft(title="Tidy the scan")).key
+        run = runlog.start(self.project, str(self.repo), "quality-fix", target="task", subject=key)
+        env, gh = self.gate_left(run, "- [code, minor] x\n"), self.pr_gh()
+        with mock.patch.object(memory.MemoryTracker, "create", side_effect=steps.TrackerError("the tracker is down")):
+            with self.assertRaisesRegex(steps.StepError, "could not be filed .*the tracker is down.*kept in .*left.md"):
+                steps.name_in_pr(env, self.repo, gh=gh)
+        self.assertEqual(self.pr_body(), "Does the work.")  # nothing claims they were filed
+
+    def test_every_shipped_review_gate_keeps_what_it_left_for_the_step_that_files_it(self):
+        project = sdlc.load(config.load(ROOT))
+        gated = 0
+        for name in project.processes:
+            plan = flow.plan(project, name)
+            gates = [e for e in plan if e["block"] == "factory:review-code"]
+            if not gates:
+                continue
+            gated += 1
+            with self.subTest(flow=name):
+                self.assertIn("left.md", gates[0]["makes"])  # always kept, saying so when nothing is left
+                namer = next(e for e in plan if e["block"] == "factory:task-name-in-pr")
+                self.assertGreater(plan.index(namer), plan.index(gates[0]))
+                self.assertEqual(namer["inputs"]["left"], {"from": gates[0]["id"], "file": "left.md"})
+        self.assertGreaterEqual(gated, 3)  # feature delivery, quick fix, quick change
+
     def test_change_leaves_blank_fields_and_clears_a_dash(self):
         key = self.tracker.create(Draft(title="x", bucket="Now", priority="P2")).key
         run = runlog.start(self.project, str(self.repo), "task-apply", target="task", subject=key)

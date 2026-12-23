@@ -8,7 +8,8 @@ FACTORY_TARGET and FACTORY_SUBJECT (the run's task), and what the action was giv
     scope        the design step's last check: the run's task's design declares its scope (designscope.py), and the
                  tasks it names in `blocked_by` are added to the task's own; it leaves the step's result alone
     name-in-pr   the tracker's reference to the task added to the run's open PR (never a closing one: merging
-                 does not close the task)
+                 does not close the task); with the input `left` (the review gate's kept left.md), what the
+                 gate left below its bar filed as one task, once, and named there too
     close        the run's task done, once the lane has landed the run's change and the rollout that carries it is
                  healthy (or the project ships nothing): the one step that closes a task
     intake-context, intake-check, intake-create
@@ -207,23 +208,49 @@ def scope(env: Mapping[str, str], cwd: Path) -> str:
     return said
 
 
+def file_left(run: runlog.Run, tracker: Tracker, key: str, path: str, env: Mapping[str, str]) -> Task | None:
+    """What the review gate left below its bar (its kept `left.md`, the step's input `left`), filed as one task the
+    first time and kept current after: the gate is an agent step, whose box cannot write the task store, so it keeps the
+    findings and this step, outside the box, files them. None when it left nothing (no list item: the gate keeps the
+    file even then, saying so, since a step's kept file is never empty). Filing that fails fails the step,
+    which says where the findings are kept: they are never dropped in silence."""
+    found = Path(path).read_text() if path and Path(path).is_file() else ""
+    if not any(line.lstrip().startswith(("- ", "* ")) for line in found.splitlines()):  # a finding is a list item
+        return None
+    try:
+        draft = Draft(title=f"Left by the review of {tracker.get(key).title} (#{key})", body=found,
+                      marker=f"review-left:{run.id}")
+        task = create_once(run, tracker, draft, env)
+        if task.body.strip() != found.strip():  # a later round of the gate: the task holds what is left now
+            task = tracker.update(task.key, Change({"body": found}))
+            TaskStore().apply(run.project, tracker.where(), [task])
+    except TrackerError as e:
+        raise StepError(f"what the review gate left could not be filed ({e}); it is kept in {path}") from None
+    return task
+
+
 def name_in_pr(env: Mapping[str, str], cwd: Path, gh: str = "gh") -> str:
+    """The run's task named in its PR, and the task filed from what its review gate left (`file_left`), when it left
+    something, named there too."""
     run, _, _, tracker = context(env, cwd)
     key = run.on("task")
     if not key:
         raise StepError("the run has no task")
-    line = tracker.reference(key, closing=False)  # the task closes when its rollout is healthy (`close`), not on merge
+    left = file_left(run, tracker, key, env.get("FACTORY_IN_LEFT", ""), env)
+    # the task closes when its rollout is healthy (`close`), not on merge
+    lines = [tracker.reference(key, closing=False), *([f"Left by the review: {left.url or left.key}"] if left else [])]
     got = gh_mod.call(cwd, "pr", "view", "--json", "number,body", gh=gh, timeout=None)
     if got.returncode:
         raise StepError("no open PR for this run's branch: open it before naming the task in it")
     pr = json.loads(got.stdout)
-    if line in (pr.get("body") or ""):
-        return f"PR #{pr['number']} already names {key}"
-    body = (pr.get("body") or "").rstrip() + f"\n\n{line}\n"
+    new = [line for line in lines if line not in (pr.get("body") or "")]
+    if not new:
+        return f"PR #{pr['number']} already names {key}" + (f" and {left.key}" if left else "")
+    body = (pr.get("body") or "").rstrip() + "\n\n" + "\n".join(new) + "\n"
     edited = gh_mod.call(cwd, "pr", "edit", str(pr["number"]), "--body", body, gh=gh, timeout=None)
     if edited.returncode:
         raise StepError(f"the PR's body could not be changed: {edited.stderr.strip()}")
-    return f"PR #{pr['number']}: {line}"
+    return f"PR #{pr['number']}: " + "; ".join(lines)
 
 
 def close(env: Mapping[str, str], cwd: Path) -> str:
