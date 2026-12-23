@@ -107,7 +107,7 @@ class WorkThatNothingLands(Project):
             self.assertEqual(flow.advance(library, runlog.get(run.id))["step"]["id"], "approve-merge")
             runlog.begin(run.id, "approve-merge")
             runlog.end(run.id, "approved", person=True)
-            self.assertEqual(flow.advance(library, runlog.get(run.id))["step"]["id"], "release")
+            self.assertEqual(flow.advance(library, runlog.get(run.id))["step"]["id"], "queue")
 
 
 class FactoryLayer(unittest.TestCase):
@@ -506,11 +506,21 @@ class Preapproved(Project):
 
     def test_a_rule_with_no_file_or_an_extra_key_is_refused(self):
         kept = {"from": "check", "file": "auto-ok.md"}
-        for bad in ({"data": "x"}, {"data": "x", "if_kept": kept, "always": True}, {"if_kept": kept}, "yes",
+        for bad in ({"data": "x"}, {"data": "x", "if_kept": kept, "always": True}, {"kept": kept}, "yes",
                     {"data": "X y", "if_kept": kept}, {"data": "x", "if_kept": {"from": "check"}},
                     {"data": "x", "if_kept": {**kept, "file": "../a"}}):
             self.ask(bad)
             self.assertProblem('preapproved: {"data"')
+
+
+    def test_with_no_data_only_a_script_steps_file_may_pass_it(self):
+        self.ask({"if_kept": {"from": "check", "file": "yes.md"}})  # a command applied the project's rule
+        self.assertEqual(self.errors(), [])
+        self.proc("sample", process(steps=[{"id": "think", "block": "factory:quick-change", "model": "sonnet",
+                                            "budget_minutes": 5},
+                                           {"id": "ask", "block": "factory:approve",
+                                            "preapproved": {"if_kept": {"from": "think", "file": "yes.md"}}}]))
+        self.assertProblem("with no `data`, `if_kept.from` names an earlier script step (`think` is not one)")
 
 
 class Revisions(Project):

@@ -1,8 +1,9 @@
 kind = "script"
 name = "Land the PR"
-does = "Waits for the run's pull request to pass the merge gate (`factory pr gate`), brings it current, re-runs a CI job the world ended once, merges it pinned to the head the decisions were given for, and watches the deploy when `[merge] watch_deploy` names one. Exits 75 when the world, not the code, ended a CI job twice: the flow runs this step again and never the build before it. What a project requires of a pull request is its `[merge]` section. The step's `env` names the environment the merge deploys to."
-run = ["factory pr land \"$(gh pr view --json number -q .number)\" --wait-minutes 40 --watch-minutes 15"]
+does = "Puts the run's pull request in the lane onto the default branch (`factory pr queue`) and waits until the lane has landed it, tested on the default branch as it is, and the rollout that carries it is healthy (`factory pr landed`). Reports `conflict`, `checks` or `rules` when the lane put it out, and `rollout` when its rollout failed; exits 75 while it waits. What a project requires of a pull request is its `[merge]` section. The step's `env` names the environment the landing deploys to."
+outcomes = ["conflict", "checks", "rules", "rollout"]
+run = ["factory pr queue \"$(gh pr view --json number -q .number)\"", "factory pr landed \"$(gh pr view --json number -q .number)\""]
 runs_in = ["session", "engine"]
 needs = ["ci.gate"]
-reads = ["merge.review_block", "merge.review_check", "merge.review_exempt", "merge.light_check", "merge.docs_only", "merge.risky", "merge.hold_label", "ci.plumbing", "merge.method", "merge.watch_deploy"]
+reads = ["merge.review_block", "merge.review_check", "merge.review_exempt", "merge.light_check", "merge.docs_only", "merge.hold_label", "ci.plumbing", "landing.candidates", "landing.reruns"]
 touches = "deploy"

@@ -19,6 +19,8 @@ from .forge import Forge, ForgeError
 from .land import POLL_SECONDS, Clock, Say
 from .model import TEMPFAIL, Check, PullRequest
 
+RERUN_SHOWS = 300  # seconds a re-run of red checks may take to show as running; red after that is red again
+
 LOG_LINES = 200  # of each failed run's log: the end of a test run is where it says what broke
 
 
@@ -62,13 +64,16 @@ def judge(checks: tuple[Check, ...], policy: Policy, head: str = "") -> Reading:
 
 def await_checks(forge: Forge, number: int, policy: Policy, clock: Clock, wait_seconds: float, say: Say,
                  log: Callable[[str], str],
-                 hold: Callable[[str], tuple[bool, str] | None] = lambda head: None) -> int:
+                 hold: Callable[[str], tuple[bool, str] | None] = lambda head: None, reruns: int = 0) -> int:
     """Wait until the head's checks are known. Exit 0 passed; 1 red, with `log(head)` said last (where a step's tail
     shows it), or the pull request is not open; 75 the world ended a job again after one re-run, or the checks are
     still not known at the deadline. `hold(head)`: whether red checks are the CI system's own doing and it re-runs them
-    ((wait?, words) or None), as the merge gate reads it."""
+    ((wait?, words) or None), as the merge gate reads it. `reruns` (`[landing] reruns`): times red checks run again
+    before they count, so one flaky test does not send the work back; a re-run counts once it shows as running."""
     deadline, last, held = clock.now() + wait_seconds, "", ""
     reran: set[str] = set()
+    red_reruns: dict[str, int] = {}
+    rerunning: dict[str, float] = {}  # heads whose re-run was asked for and has not shown as running yet: when
     while True:
         try:
             pr = forge.pull_request(number)
@@ -85,8 +90,24 @@ def await_checks(forge: Forge, number: int, policy: Policy, clock: Clock, wait_s
         if seen.state is State.GONE:
             return 1
         waiting = seen.state is State.WAIT
-        if seen.state is State.RED:
-            answer = hold(seen.head)
+        if waiting:
+            rerunning.pop(seen.head, None)
+        showing = clock.now() - rerunning.get(seen.head, -RERUN_SHOWS) >= RERUN_SHOWS
+        answer = hold(seen.head) if seen.state is State.RED and showing else None
+        if seen.state is State.RED and not showing:
+            waiting = True  # the re-run was asked for; what shows is still the run before it
+        elif seen.state is State.RED and answer is None and red_reruns.get(seen.head, 0) < reruns:
+            red_reruns[seen.head] = red_reruns.get(seen.head, 0) + 1
+            try:
+                taken = forge.rerun_failed(seen.head)
+            except ForgeError:
+                taken = False
+            if taken:
+                say(f"CI: {seen.words}: running the failed jobs again ({red_reruns[seen.head]} of {reruns}) before "
+                    "it counts")
+                rerunning[seen.head] = clock.now()
+                waiting = True
+        if seen.state is State.RED and not waiting:
             if answer and answer[1] != held:
                 say(f"CI SYSTEM: {answer[1]}")
                 held = answer[1]

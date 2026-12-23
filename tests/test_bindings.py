@@ -89,13 +89,13 @@ class Flows(unittest.TestCase):
         for pid, process in start_flows().items():
             with self.subTest(pid):
                 steps = {s["id"]: s for s in process["steps"]}
-                merge = next(s for s in process["steps"] if s["block"] == "factory:merge")
+                merge = next(s for s in process["steps"] if s["block"] == "factory:queue")
                 approvals = [steps[i] for i, out in merge["requires"].items() if out == "approved"]
                 self.assertTrue(any(s["block"] == "factory:approve" and s["binds"] == "head" for s in approvals))
                 # and the merge can close the task only if the pull request names it
                 blocks = [s["block"] for s in process["steps"]]
                 self.assertLess(blocks.index("factory:open-pr"), blocks.index("factory:task-name-in-pr"))
-                self.assertLess(blocks.index("factory:task-name-in-pr"), blocks.index("factory:merge"))
+                self.assertLess(blocks.index("factory:task-name-in-pr"), blocks.index("factory:queue"))
 
     def test_this_repos_bindings_hold_and_a_decision_is_written_up(self):
         from sfactory import config
