@@ -29,7 +29,6 @@ from engine.readings import Reading
 from engine.factory import flow as factory_flow
 from engine.factory import flowstats, goals, install, runlog, tasks_model, tasks_store
 from engine.factory import sdlc as factory_sdlc
-from tests import STATE
 from tests.repo_fixture import git, make_repo
 from tests.test_actions import settings_change_here
 from tests.test_desk import Isolated, Served
@@ -1275,9 +1274,8 @@ class ProjectsListTest(unittest.TestCase):
 class FlowDeskTest(unittest.TestCase, Isolated, Served):
     def setUp(self):
         self.base = self.isolate(self)
-        self.repo, self.state, tmp = make_repo("true")
+        self.repo, self.state, tmp = make_repo(self, "true")
         self.addCleanup(tmp.cleanup)
-        self.addCleanup(os.environ.__setitem__, "FACTORY_ENGINE_STATE", STATE)  # back to the tests' own
         add_sdlc(self.repo)
         bin_dir = self.base / "bin"
         bin_dir.mkdir()

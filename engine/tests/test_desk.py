@@ -46,7 +46,6 @@ from engine.factory import install, runlog
 from engine.settings import NAMESPACE, EngineSettings
 from engine.support import service
 from engine.worker import make_worker
-from tests import STATE
 from tests import test_support as support_tests
 from tests.repo_fixture import PROJECT, QA_SCHEDULE, git, make_repo
 
@@ -534,9 +533,8 @@ class SafetyTest(unittest.TestCase, Isolated, Served):
 
     def setUp(self):
         self.base = self.isolate(self)
-        self.repo, self.state, tmp = make_repo("true")
+        self.repo, self.state, tmp = make_repo(self, "true")
         self.addCleanup(tmp.cleanup)
-        self.addCleanup(os.environ.__setitem__, "FACTORY_ENGINE_STATE", STATE)  # back to the tests' own
         install.SETTINGS.write_text(f'repos = ["{self.repo}"]\ntime_zone = "UTC"\nserver_port = 1\n')  # nothing listens
         self.settings = settings_mod.load()
         self.serve(self)
@@ -918,9 +916,8 @@ class DeskServerTest(unittest.IsolatedAsyncioTestCase, Isolated, Served):
         self.addAsyncCleanup(self.env.shutdown)
         self.client: Client = self.env.client
         self.isolate(self)
-        self.repo, self.state, tmp = make_repo("true")
+        self.repo, self.state, tmp = make_repo(self, "true")
         self.addCleanup(tmp.cleanup)
-        self.addCleanup(os.environ.__setitem__, "FACTORY_ENGINE_STATE", STATE)  # back to the tests' own
         host, port = self.client.service_client.config.target_host.rsplit(":", 1)
         install.SETTINGS.write_text(f'repos = ["{self.repo}"]\ntime_zone = "UTC"\nserver_host = "{host}"\n'
                                     f"server_port = {port}\n")
@@ -1017,7 +1014,7 @@ class DeskServerTest(unittest.IsolatedAsyncioTestCase, Isolated, Served):
 
     async def test_add_a_repo_needs_its_factory_toml_and_remove_lists_what_goes(self):
         await ops.reconcile(self.client, self.settings)
-        other, _, tmp = make_repo("true")
+        other, _, tmp = make_repo(self, "true")
         self.addCleanup(tmp.cleanup)
         os.environ["FACTORY_ENGINE_STATE"] = str(self.state)  # make_repo pointed it at its own
         (other / ".factory.toml").unlink()

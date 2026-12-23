@@ -4,7 +4,6 @@ shape, no inline style (the CSP), names escaped, and the order changed only thro
 from __future__ import annotations
 
 import asyncio
-import os
 import unittest
 from unittest import mock
 
@@ -13,7 +12,6 @@ from engine.desk import ci_pages
 from engine.readings import Reading
 from engine.factory import ci_model, ci_settings, ci_view, ci_write
 from engine.settings import EngineSettings
-from tests import STATE
 from tests.repo_fixture import make_repo
 from tests.test_desk import Isolated, Served
 
@@ -155,9 +153,8 @@ class CiRenderTest(unittest.TestCase):
 class CiServedTest(unittest.TestCase, Isolated, Served):
     def setUp(self):
         self.base = self.isolate(self)
-        self.repo, _, tmp = make_repo("true")
+        self.repo, _, tmp = make_repo(self, "true")
         self.addCleanup(tmp.cleanup)
-        self.addCleanup(os.environ.__setitem__, "FACTORY_ENGINE_STATE", STATE)  # back to the tests' own
         self.settings = EngineSettings(repos=(str(self.repo),), time_zone="UTC", server_port=1)
         self.serve(self, self.settings)
         self.sign_in()
