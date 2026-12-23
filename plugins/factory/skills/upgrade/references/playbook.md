@@ -61,5 +61,7 @@ there would change every other worktree. The repo's `[worktree] setup` creates p
 
 - Task: Do not run `factory task new` or `factory task exists`: your box cannot write the task store. Keep each task as a `## <title>` section in `tasks.md` in the folder for kept files (or the line `Nothing to file.`); the flow's `file-tasks` step files them, skipping any already open under that title. The format is the `file_tasks` step's (`plugins/factory/sfactory/tasks/steps.py`): the body under
   the heading, an optional first line `Priority: <value>`.
-  Title: `Upgrade <name> <from> → <to>` (risky) or `Adopt <feature> from <name> <version>` (opportunity).
+  Title: `Upgrade <name>` (risky) or `Adopt <feature> from <name>` (opportunity), with no version: an open task is
+  skipped only under the same title, so a version in it would file the package again at each new release. The
+  versions (from → to, or the one that brings the feature) go in the body.
 - PR: one per run, opened by the flow from the run's branch; its body is your `pr.md`, which names every package moved.
