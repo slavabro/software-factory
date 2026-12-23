@@ -1039,7 +1039,9 @@ def feeds_html(views: list[Any]) -> str:
 
 
 def engine_page(settings: EngineSettings, live: Live, plan: ops.DeployPlan | None, deploys: list[ops.DeployRun],
-                form: str = "", feeds: list[Any] | None = None) -> str:
+                form: str = "", feeds: list[Any] | None = None, feeds_read: Reading[list[Any]] | None = None) -> str:
+    """`feeds`: every running feed, or None when there is no table; `feeds_read`: the kept read they came from (its age
+    joins the page's "as of"), or the failed one, whose reason the Feeds part says in their place."""
     reachable = (mark("running", "Reachable") if live.reachable
                  else mark("stopped", "Not answering") + f' <span class="note">{e(live.error)}</span>')
     key, word, why = health(live)
@@ -1070,8 +1072,15 @@ def engine_page(settings: EngineSettings, live: Live, plan: ops.DeployPlan | Non
         ("Settings file", f"<code>{e(install.home_form(install.SETTINGS))}</code>"),
     ])
     upkeep = facts([("Leftover test servers", sweeps_html(ops.test_server_sweeps(settings), settings))])
-    body = (system_tabs("/engine") + lede(finding) + (as_of(live.read) if live.read else "") + part("Builds", build_rows(live)) + part("Deploying new code", source_section(plan, deploys, form))
-            + (part("Feeds", feeds_html(feeds)) if feeds is not None else "")
+    kept = [r for r in (live.read, feeds_read if feeds is not None else None) if r is not None]
+    if feeds is not None:
+        feeds_part = part("Feeds", feeds_html(feeds))
+    elif feeds_read is not None:  # the read failed: why, where the table would be (never an empty list)
+        feeds_part = part("Feeds", f"<p>{unread(feeds_read.error or 'the engine did not answer')}</p>")
+    else:
+        feeds_part = ""
+    body = (system_tabs("/engine") + lede(finding) + (as_of(*kept) if kept else "") + part("Builds", build_rows(live)) + part("Deploying new code", source_section(plan, deploys, form))
+            + feeds_part
             + part("Upkeep", upkeep) + part("Settings", settings_facts + plumbing))
     return layout("System", "/engine", settings, live, body)
 

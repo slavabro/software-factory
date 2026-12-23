@@ -1015,6 +1015,24 @@ class KeptReadsTest(unittest.TestCase, Isolated, Served):
             self.look("/flows", times=1)
         self.assertEqual(self.reads, ["flows", "flows"])
 
+    def test_a_flows_catalogue_that_cannot_be_read_says_why_and_is_not_kept(self):
+        real = ops.flows_view
+        said: list[Any] = [ops.OpError("the org file is gone")]
+
+        def catalogue(settings: EngineSettings) -> ops.FlowsView:
+            self.reads.append("flows")
+            if said:
+                raise said.pop(0)
+            return real(settings)
+        with mock.patch.object(ops, "flows_view", catalogue):
+            status, _, body = self.get("/flows")
+            self.assertEqual(status, 500)
+            self.assertIn("the org file is gone", body)
+            self.assertIsNone(self.desk.readings.of("flows.catalogue").peek(self.settings.repos).value)  # not kept
+            page = self.look("/flows", times=1)[0]  # asked again at once: the flows show, with how old the read is
+        self.assertIn('<p class="as-of note">Read from the repos', page)  # the kept catalogue says how old it is
+        self.assertEqual(self.reads, ["flows", "flows"])
+
     def test_the_engine_feeds_are_read_once_for_its_page(self):
         self.engine(pages.Live(snapshot(settings=self.settings)))
 
@@ -1041,6 +1059,7 @@ class KeptReadsTest(unittest.TestCase, Isolated, Served):
         with mock.patch.object(Desk, "_feeds_read", feeds):
             first = self.look("/engine", times=1)[0]
             self.assertNotIn("No feed is running yet", first)  # no feed table: the engine did not answer
+            self.assertIn("could not be read: the engine said no", first)  # said where the feeds would be, with why
             self.assertIsNone(self.desk.readings.of("engine.feeds").peek(self.settings.repos).value)  # not kept
             second = self.look("/engine", times=1)[0]
         self.assertIn("No feed is running yet", second)  # asked again at once: the recovered engine's feeds show

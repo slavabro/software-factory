@@ -8,7 +8,7 @@ from typing import Any
 from urllib.parse import urlencode
 
 from engine import ops, readings
-from engine.desk.pages import (PROJECT_HOW, base_flow_url, cron_words, e, empty, facts, flow_body, flow_url, layout, lede, link,
+from engine.desk.pages import (PROJECT_HOW, as_of, base_flow_url, cron_words, e, empty, facts, flow_body, flow_url, layout, lede, link,
                                live_region, mark, part, plural, project_label, project_links, read_note)
 from engine.desk import figures as fig_words
 from engine.desk.repos import RepoGitHub
@@ -263,7 +263,9 @@ def notices(args: dict[str, str], changes: str) -> str:
 
 
 def flows_page(settings: EngineSettings, view: ops.FlowsView, github: dict[str, RepoGitHub],
-               args: dict[str, str], form: str, figures: Reading[ops.FlowsFigures] | None = None) -> str:
+               args: dict[str, str], form: str, figures: Reading[ops.FlowsFigures] | None = None,
+               kept: Reading[ops.FlowsView] | None = None) -> str:
+    """`kept`: the kept catalogue's reading, whose age (and a failed refresh's reason) the page says."""
     window = ops.FIGURES_DAYS
     read = figures.value if figures is not None else None
     failed = read is None and figures is not None and bool(figures.error)
@@ -299,7 +301,7 @@ def flows_page(settings: EngineSettings, view: ops.FlowsView, github: dict[str, 
     fresh = read_note(figures, "Spend " + (f"on {project_label(project)} " if project else "")
                       + f"at list rates over {window} days")
     every = readings.every(*([figures] if figures is not None else []))
-    body = notices(args, open_changes(view, github))
+    body = notices(args, open_changes(view, github)) + (as_of(kept) if kept is not None else "")
     body += str(ui.summary(e(finding), "".join(f"<p>{e(line)}</p>" for line in method) if view.entries else "",
                            live_region("flows-as-of", every, fresh) if view.entries else ""))
     if view.unreadable:
@@ -416,11 +418,12 @@ def project_picks(view: ops.FlowsView, entry: flowlib.Entry, github: dict[str, R
 
 def flow_entry_page(settings: EngineSettings, view: ops.FlowsView, entry: flowlib.Entry, flow: ops.FlowView | None,
                     problem: str, schedules: list[ops.FlowSchedule], github: dict[str, RepoGitHub],
-                    args: dict[str, str], form: str) -> str:
+                    args: dict[str, str], form: str, kept: Reading[ops.FlowsView] | None = None) -> str:
+    """`kept`: the kept catalogue's reading, whose age (and a failed refresh's reason) the page says."""
     here = entry_url(entry)
     names = dict(view.departments)
     paused = {(s.project_id, s.process) for s in schedules if s.schedule.paused}
-    body = notices(args, open_changes(view, github, entry.id))
+    body = notices(args, open_changes(view, github, entry.id)) + (as_of(kept) if kept is not None else "")
     body += lede(e(f"{entry.description} " if entry.description else "")
                  + e(f"Used by {len(entry.uses)} of {plural(len(view.projects), 'project')}."))
     body += facts([*([("Projects", flow_projects(entry, len(view.projects), "head"))] if entry.uses else []),
