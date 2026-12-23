@@ -215,11 +215,11 @@ page = "/design"
 
 ## Acceptance Criteria
 
-- [ ] `Desk.live` in `engine/engine/desk/server.py` reads through `readings.of("engine.state")` (test 1: three requests to each of three pages cause one snapshot read).
-- [ ] An action's `Readings.changed()` makes the next look read again (test 2).
-- [ ] A failed engine read is shown with its reason and not kept (test 3).
-- [ ] `/inbox` and `waiting()` read through the `inbox` reader declared in `engine/engine/readings.py`: repeated requests make one read, an action makes the next look read again (test 4).
-- [ ] `/production` reads through the `production` reader: repeated requests make one read (test 5).
+- [x] `Desk.live` in `engine/engine/desk/server.py` reads through `readings.of("engine.state")` (test 1: three requests to each of three pages cause one snapshot read).
+- [x] An action's `Readings.changed()` makes the next look read again (test 2).
+- [x] A failed engine read is shown with its reason and not kept (test 3).
+- [x] `/inbox` and `waiting()` read through the `inbox` reader declared in `engine/engine/readings.py`: repeated requests make one read, an action makes the next look read again (test 4).
+- [x] `/production` reads through the `production` reader: repeated requests make one read (test 5).
 - [ ] The Desk's design page (the one page the look server serves: sample data, no engine) still renders after the change (look:design). The other pages are not served by it; their rendering from the kept reads is proved by tests 1, 4 and 5 and the before/after tables in the PR.
 - [ ] The PR shows `timing.py`'s table on main and on the branch (once and 8 at once, all seven pages).
 
