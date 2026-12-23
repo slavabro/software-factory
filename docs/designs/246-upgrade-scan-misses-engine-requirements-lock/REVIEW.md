@@ -7,7 +7,7 @@
 Makes the upgrade scan see the engine's real pins and stop passing off range floors as installed versions.
 
 - The scan reads `requirements*.lock` files, found automatically or listed in `[upgrade] manifests`
-- When a package is both pinned and given a floor, only the pin is reported
+- When a package is both pinned and given a floor, only the pin is reported; the floor's line stays among its locations
 - A package with only a floor is shown as `>= x`, not as installed
 
 ## Modified Files
@@ -29,9 +29,9 @@ Totals: 0 new, 4 modified
 
 ## Open Questions
 
-- Pins written inline in `ci.yml` and `.factory.toml` remain unseen. Recommended: a separate task.
+None. Pins written inline in `ci.yml` and `.factory.toml` remain unseen: a separate task, "Upgrade scan misses tool pins inline in ci.yml and .factory.toml" (see the design's Follow-up).
 
 ## Approval
 
-- [ ] Approved: proceed to implementation
+- [x] Approved: proceed to implementation
 - [ ] Changes requested

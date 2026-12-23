@@ -1,6 +1,6 @@
 # #246: Upgrade scan misses engine/requirements.lock
 
-**Design:** awaiting review
+**Design:** approved
 
 ## Description
 
@@ -23,9 +23,9 @@ Root cause: the reader's notion of "a pip requirements file" is a filename glob 
 |---|---|---|
 | Which lock files | `requirements*.lock` only | `*.lock` also names yarn, poetry and Cargo files in other formats the parser cannot read |
 | Configurable | Existing `[upgrade] manifests` already feeds `read`; it now dispatches a listed `engine/requirements.lock` correctly | No new setting (principles.a-setting, reuse) |
-| Floor and pin both present | Drop the floor dep; the pin is what is installed | Floors in `pyproject.toml` stay as written; reporting them beside the pin duplicates the candidate |
+| Floor and pin both present | No candidate for the floor; the pin is what is installed. The floor's line joins the pin's `locations` | Reporting it beside the pin duplicates the candidate; keeping its line lets a bump move a capped range (`>=1.36,<2`) with the pin |
 | Floor alone | Candidate keeps `current` = floor, adds `floor: true`; markdown shows `>= 1.36` | Honest: the installed version is unknown |
-| Inline pins in `ci.yml` / `.factory.toml` | Not done | Needs a new parser per file shape; filed as an open question |
+| Inline pins in `ci.yml` / `.factory.toml` | Not done | Needs a new parser per file shape; a separate task (see Follow-up) |
 
 ```python
 # plugins/factory/sfactory/manifests.py  (changes; rest of file unchanged)
@@ -76,7 +76,9 @@ def detect(root: Path) -> list[str]:
 # scan(): replace the `deps = [...]` line
     deps = [d for d in manifests.read(cfg.root, up.manifests or None, up.ecosystems) if not _match(d.name, up.ignore)]
     pinned = {(d.ecosystem, d.name) for d in deps if not d.floor}
-    deps = [d for d in deps if not (d.floor and (d.ecosystem, d.name) in pinned)]  # the pin is what is installed
+    bounds = {}  # (ecosystem, name) -> the shadowed floors' manifest:line
+    ...          # collect them, then drop the shadowed floor deps
+# scan(): the Candidate's locations add bounds.get((eco, name), [])
 
 # scan(): in the Candidate(...) call add
             floor=any(d.floor for d in group),
@@ -103,7 +105,7 @@ def detect(root: Path) -> list[str]:
 ## Constraints & Verification
 
 - Only `requirements*.lock` is added; other `*.lock` files are never parsed.
-- A package pinned (`==`) anywhere in the scanned set hides its floors in the same ecosystem.
+- A package pinned (`==`) anywhere in the scanned set hides its floors in the same ecosystem; their lines stay in the pin's `locations`.
 - npm and docker behaviour unchanged. The JSON gains `floor`; no field removed.
 - Do not add parsers for `ci.yml` or `.factory.toml`.
 
@@ -113,7 +115,7 @@ def detect(root: Path) -> list[str]:
 |---|------|------|------|-------------|
 | 1 | `test_reads_a_requirements_lock` | `tests/test_sfactory.py` | unit | `engine/requirements.lock` is auto-detected and its `==` pins read; `package-lock`-style or `yarn.lock` is not |
 | 2 | `test_listed_lock_is_read` | `tests/test_sfactory.py` | unit | `[upgrade] manifests = ["engine/requirements.lock"]` reads it |
-| 3 | `test_pin_hides_floor_and_lone_floor_is_marked` | `tests/test_sfactory.py` | unit | fake registries: floor+pin gives one candidate at the pin, `floor` false; a lone `>=` gives `floor` true and markdown `>= x` |
+| 3 | `test_pin_hides_floor_and_lone_floor_is_marked` | `tests/test_sfactory.py` | unit | fake registries: floor+pin gives one candidate at the pin, `floor` false, both lines in `locations`; a lone `>=` or `~=` gives `floor` true and markdown `>= x`; an npm pin does not hide a pip floor |
 
 Reuse `Repo`, `write`, `track` and the fake `fetch` pattern of `ScanTests`. Write test 1 and 3 first and see them fail.
 
@@ -134,4 +136,8 @@ Reuse `Repo`, `write`, `track` and the fake `fetch` pattern of `ScanTests`. Writ
 
 ## Open Questions
 
-- Inline pins in `.github/workflows/ci.yml` and `.factory.toml` (mypy, types-PyYAML) stay unseen: decided as a separate task, "Upgrade scan misses tool pins inline in ci.yml and .factory.toml". Not yet filed: `factory task new` needs the engine, which was not answering during the build; file it with the body kept in the run's build-1/inline-pins-task.md and put its link here.
+None.
+
+## Follow-up
+
+- Inline pins in `.github/workflows/ci.yml` and `.factory.toml` (mypy, types-PyYAML) stay unseen. Decided as a separate task, "Upgrade scan misses tool pins inline in ci.yml and .factory.toml": the person approved this scope. The task is not filed yet because the factory engine was stopped when this was reviewed. Link: to be added when it is filed.
