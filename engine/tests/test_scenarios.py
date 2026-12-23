@@ -442,10 +442,52 @@ class Scenario(EngineCase):
             self.assert_landed(run_id, task)
             self.assertEqual([len(self.calls_of(task, s)) for s in ("quick-change", "review-code")], [1, 1], task)
         third = runlog.get(runs[2])
-        began = min(runlog.parse_ts(s.begun) for s in third.steps)
-        landed_first = min(runlog.parse_ts(s.begun) for r in runs[:2] for s in runlog.get(r).steps
-                           if s.step == "approve-merge")
-        self.assertGreater(began, landed_first)  # it began once one of the first two waited for a person
+        built = min(runlog.parse_ts(s.begun) for s in third.steps if s.step == "build")  # its first step with code
+        asked = min(runlog.parse_ts(s.begun) for r in runs[:2] for s in runlog.get(r).steps if s.step == "approve-merge")
+        self.assertGreater(built, asked)  # it worked once one of the first two waited for a person
+
+
+    async def test_two_changes_waiting_to_land_do_not_stop_a_third_task_from_working(self):
+        async with self.worker:
+            await self.current()
+            waiting = [await self.start(t) for t in ("T-1", "T-2")]
+            for run_id in waiting:
+                await self.answer(run_id, "approve-merge")
+            await self.watch(lambda: all(self.lane_entry(r) for r in waiting), "both wait for their landing", *waiting)
+            await self.watch(lambda: all(runlog.get(r).open_step and runlog.get(r).open_step.step == "landed"
+                                         for r in waiting), "both wait in the landing step", *waiting)
+            third = await self.start("T-3")
+            await self.answer(third, "approve-merge")  # it worked to its approval while the two waited, holding none
+            self.assertEqual([self.lane_entry(r).state for r in waiting], [lane_queue.QUEUED] * 2)  # still waiting
+            await self.land(*waiting, third)
+            for run_id in (*waiting, third):
+                await self.ended(run_id)
+        for run_id, task in zip((*waiting, third), ("T-1", "T-2", "T-3")):
+            self.assert_landed(run_id, task)
+
+    async def test_a_change_put_out_of_the_lane_takes_a_place_again_before_its_sync_works(self):
+        self.behave(T_1=["shared"], T_2=["wait"], T_3=["wait"])
+        async with self.worker:
+            await self.current()
+            one = await self.start("T-1")
+            await self.answer(one, "approve-merge")
+            await self.watch(lambda: self.lane_entry(one), "it is in the lane", one)
+            others = [await self.start(t) for t in ("T-2", "T-3")]  # they take both places while T-1 waits to land
+            await self.watch(lambda: len(self.calls_of("T-2") + self.calls_of("T-3")) == 2, "two builds work", one, *others)
+            self.main_moves("shared.txt", "the shared file\nmain was here\n")
+            await self.land(one)  # put out: a conflict, back to its sync, which needs a place
+            await self.watch(lambda: runlog.get(one).held == runlog.PLACE, "the sync waits for a place", one, *others)
+            self.assertNotIn("sync", self.ran(one))
+            for task in ("T-2", "T-3"):
+                (self.base / f"go-{task}").touch()
+            for run_id in others:
+                await self.answer(run_id, "approve-merge")
+            await self.watch(lambda: self.lane_entry(one).state in lane_queue.WAITING, "it is in the lane again", one)
+            await self.land(one, *others)
+            for run_id in (one, *others):
+                await self.ended(run_id)
+        for run_id, task in zip((one, *others), ("T-1", "T-2", "T-3")):
+            self.assert_landed(run_id, task)
 
 
 def stop_leftovers() -> None:

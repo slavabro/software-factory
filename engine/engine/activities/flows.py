@@ -196,7 +196,7 @@ class FlowActivities:
                     run = factory_starts.begin(
                         project, ref.process, "engine", target=inp.target, subject=inp.subject, kinds=kinds, root="",
                         who=inp.who, session="", billing="plan", event=inp.event,
-                        data={**inp.data, **({runlog.SLOT: "yes"} if holds else {})}, depth=inp.depth,
+                        data={**inp.data, **({runlog.SLOT: runlog.TAKES} if holds else {})}, depth=inp.depth,
                         workflow=activity.info().workflow_id,
                         trigger="manual" if inp.trigger == "answer" else inp.trigger, person=inp.person,
                         execution=activity.info().workflow_run_id)
@@ -224,7 +224,8 @@ class FlowActivities:
                 light = not factory_flow.needs_checkout(project, inp.ref.process)
                 paths = None if light else flow_paths(self.settings, inp.ref, run.id)
                 checkout, start_ref = False, ""
-                if nxt["state"] == "step" and paths and factory_flow.step_needs_checkout(project, nxt["step"]):
+                code = nxt["state"] == "step" and factory_flow.step_needs_checkout(project, nxt["step"])
+                if code and paths:
                     # `.git` is there before the repo's setup has run: only a step that began on it proves it finished
                     used = factory_flow.used_checkout(project, run)
                     checkout = not (used and (Path(paths.worktree) / ".git").exists())
@@ -254,7 +255,7 @@ class FlowActivities:
                             attempt=int(nxt["attempt"]), resume_from=resume_from,
                             model=model, edits_rules=bool(entry.get("edits_rules")),
                             read_only=bool(entry.get("read_only")), budget_minutes=minutes, paths=paths,
-                            checkout=checkout, start_ref=start_ref)
+                            checkout=checkout, code=code, start_ref=start_ref)
 
         return await asyncio.to_thread(go)
 
@@ -282,6 +283,9 @@ class FlowActivities:
             from engine import ops  # it imports this module
 
             run = runlog.get(inp.run_id)
+            if run is not None and run.data.get(runlog.SLOT) == runlog.AWAY:  # back from a step that needs no code
+                runlog.wait_for_place(run.id)
+                run = runlog.get(inp.run_id)
             if run is None or run.held != runlog.PLACE:  # it takes no place, or holds its own: no count to read
                 return FlowHold(go=True)
             with merged(inp.ref, inp.run_id) as project:
@@ -293,6 +297,13 @@ class FlowActivities:
             return FlowHold(go=place.go, held="" if place.go else runlog.PLACE, says=place.says)
 
         return await asyncio.to_thread(go)
+
+    @activity.defn(name="flow_away")
+    async def flow_away(self, inp: FlowStepInput) -> None:
+        """Before a step that needs no code (the wait for the landing): the run gives its run place back, and the runs
+        waiting for one are told (runlog.step_away). It takes one again before a step that needs the code (flow_place)."""
+        if await asyncio.to_thread(runlog.step_away, inp.run_id):
+            await place_free(self.client)
 
     @activity.defn(name="flow_begin")
     async def flow_begin(self, inp: FlowStepInput) -> FlowStepResult:

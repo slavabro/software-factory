@@ -3,9 +3,10 @@
 flow_next activity), so what runs next (retries, a person's answer, the end) has one owner:
 
     flow_start (budgets, one run per subject, a run in the run log) → loop:
-        before the first step that works (in every workflow: a start, an answer, a resume): flow_place, the run
-                     limit; with no free place the run waits its turn, held in the run log, until the `place_free`
-                     signal or a recheck finds one
+        before a step that needs the code (in every workflow: a start, an answer, a resume, a step that needs no
+                     code before it): flow_place, the run limit; with no free place the run waits its turn, held in
+                     the run log, until the `place_free` signal or a recheck finds one. Before a script step that
+                     needs no code (the wait for the landing) it gives its place back: flow_away
         before the first step that needs the code: prepare_worktree (a run that never reaches one has no worktree; one
                      that can't be made ends the run failed, and a resume makes it again)
         agent step:  flow_hold (the spend switch: while it is off the run waits here, held in the run log, until the
@@ -242,7 +243,14 @@ class FlowWorkflow:
                 await self._state("flow_close", step_in, FlowStepResult)
                 self.state = nxt.result
                 return FlowResult(state=nxt.result, run_id=self.run_id, summary=failed if nxt.result == "failed" else "")
-            if nxt.how != "ask" and not placed:
+            if workflow.patched("places-follow-the-code"):  # a run holds a place only at a step that needs the code
+                if nxt.how != "ask" and nxt.code and not placed:
+                    placed = True
+                    await self._place(this)
+                elif nxt.how == "exec" and not nxt.code and placed:  # it only waits (for the lane): the place goes back
+                    placed = False
+                    await self._state("flow_away", this, type(None))
+            elif nxt.how != "ask" and not placed:
                 placed = True
                 if workflow.patched("run-places"):  # a run begun before the run limit goes on without it
                     await self._place(this)

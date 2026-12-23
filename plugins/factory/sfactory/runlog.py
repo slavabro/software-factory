@@ -178,20 +178,24 @@ class Run:
 
 
 SLOT = "slot"  # the run data of a run that takes a slot, recorded at its start: counting needs no flow of any project
+TAKES = "yes"  # SLOT's value: the run takes a place before a step that needs the code
+AWAY = "away"  # SLOT's value while the run is at a step that needs no code (it waits for the lane): it holds no place
 
 
 @dataclass(frozen=True)
 class Slots:
     """How many runs may work at once: the run places. A run recorded with `SLOT` holds one while it works, until it
-    ends, except while it waits for a person (`waiting`: those runs' ids) or for a place itself (held `PLACE`). It is
-    recorded waiting for one (`start`), and again when it goes on after a person's answer (`wait_for_place`) or is
-    resumed (`reopen`): before its first step that works it takes one (`take`), or waits its turn."""
+    ends, except while it waits for a person (`waiting`: those runs' ids), for a place itself (held `PLACE`), or at a
+    step that needs no code (`step_away`: it only waits, for the lane). It is recorded waiting for one (`start`), and
+    again when it goes on after a person's answer or to a step that needs the code (`wait_for_place`) or is resumed
+    (`reopen`): before its first step that works it takes one (`take`), or waits its turn."""
     project: int
     machine: int
     waiting: frozenset[str] = frozenset()
 
     def holds(self, run: Run) -> bool:
-        return bool(run.data.get(SLOT)) and not run.ended and run.id not in self.waiting and run.held != PLACE
+        return (bool(run.data.get(SLOT)) and run.data.get(SLOT) != AWAY and not run.ended
+                and run.id not in self.waiting and run.held != PLACE)
 
     def holders(self, runs: Iterable[Run], project: str = "") -> list[Run]:
         return [r for r in runs if self.holds(r) and (not project or r.project == project)]
@@ -217,10 +221,21 @@ def turn(run: Run) -> tuple[bool, str, str]:
 
 
 def wait_for_place(run_id: str) -> None:
-    """A run that takes a place goes on after a person's answer: it waits for one again until it takes it (`take`)."""
+    """A run that takes a place goes on after a person's answer, or from a step that needs no code to one that does:
+    it waits for one again until it takes it (`take`)."""
     run = _need(run_id)
-    if run.data.get(SLOT) and not run.ended and run.held != PLACE:
-        _set(run_id, held=PLACE)
+    if run.data.get(SLOT) and not run.ended and (run.held != PLACE or run.data[SLOT] == AWAY):
+        _set(run_id, held=PLACE, data=json.dumps({**run.data, SLOT: TAKES}))
+
+
+def step_away(run_id: str) -> bool:
+    """A run that holds a place goes to a step that needs no code (it waits for the lane): it gives the place back,
+    and waits for none until a step needs the code again (`wait_for_place`). Whether it gave one back."""
+    run = _need(run_id)
+    if not run.data.get(SLOT) or run.data[SLOT] == AWAY or run.ended or run.held == PLACE:
+        return False
+    _set(run_id, data=json.dumps({**run.data, SLOT: AWAY}))
+    return True
 
 
 @dataclass(frozen=True)
@@ -675,8 +690,9 @@ def reopen(run_id: str) -> Run:
         con.execute("BEGIN IMMEDIATE")  # the check and the write as one, as in `start`
         if other := _busy(con, run.project, run.process, run.target, run.subject):
             raise Busy(other)
-        con.execute("UPDATE runs SET ended=NULL, result=NULL, says='', held=? WHERE id=?",  # it takes a place again
-                    (PLACE if run.data.get(SLOT) else run.held, run_id))
+        con.execute("UPDATE runs SET ended=NULL, result=NULL, says='', held=?, data=? WHERE id=?",  # it takes a place again
+                    (PLACE if run.data.get(SLOT) else run.held,
+                     json.dumps({**run.data, SLOT: TAKES} if run.data.get(SLOT) else run.data), run_id))
         if reruns(run):  # it runs again, however often it failed or was cut short: a person says its cause is fixed. The
             # class it failed with stays beside the mark, so the ruler still counts the failure by its class
             last = run.steps[-1]

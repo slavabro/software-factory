@@ -405,9 +405,11 @@ through a pull request with the `settings.change` action, kind `dispatch` (numbe
 
 A machine has a limit of its own over every project on it: `max_parallel` in `engine.toml` (default 2). These are the
 **run places**, and they hold for every run on a task that needs the code, however it started (dispatch, a hand-over,
-the Desk, the command line) and when it goes on after a person's answer or a resume. Before its first step that works
+the Desk, the command line) and when it goes on after a person's answer or a resume. Before a step that needs the code
 the run takes a place where both have one free; with none it waits its turn (a resume before a new start), and
-`factory engine get /places` names who holds them and who waits.
+`factory engine get /places` names who holds them and who waits. A run holds none while it waits for a person, or at a
+script step that needs no code (`checkout = false`: the wait for its landing); put out of the lane, it takes one again
+before its sync or build works.
 
 ## The line's limits and the stop rule (`[limits]`)
 
