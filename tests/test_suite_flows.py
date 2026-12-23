@@ -1,6 +1,7 @@
-"""The full test suite as a flow other flows call (`test-suite`, `deprecation-check`): where a call's failure and pass
-go, the condition after the review gate and before an upgrade's PR, the deprecation step, removing a call, and the log
-of a failed command. Every repo and `gh` here is local and synthetic. Run: python3 -m unittest discover -s tests"""
+"""The full test suite as a flow other flows may call (`test-suite`, `deprecation-check`): no shipped delivery flow
+runs it (CI is the one full run), and a flow of a project's own that calls it gets where a call's failure and pass go,
+the condition after a review gate, the deprecation step, removing a call, and the log of a failed command. Every repo
+and `gh` here is local and synthetic. Run: python3 -m unittest discover -s tests"""
 
 import contextlib
 import dataclasses
@@ -24,13 +25,7 @@ from test_flow import SHOP, Base, git, make_project  # noqa: E402
 MANUAL = [{"manual": True}]
 OK = 'kind = "script"\nname = "Ok"\ndoes = "Passes."\nrun = ["true"]\nruns_in = ["session", "engine"]\n'
 GATE = '[verify]\ncommands = ["test ! -f broken"]\n'
-CALLERS = ("feature-delivery", "quick-change", "upgrade")
-# feature delivery cut down to what the condition is about: every step kept is the shipped one
-SHORT = {"extends": "factory:feature-delivery", "triggers": MANUAL, "patch": {
-    "skip": ["start", "design", "review", "look-plan", "report", "approve", "docs", "look", "complete", "look-again",
-             "name-in-pr", "sync", "recheck", "report-merge", "approve-merge", "release", "merge-gate", "merge", "watch"],
-    "set": {"build": {"requires": None, "inputs": None, "makes": None}, "gate": {"makes": None},
-            "open-pr": {"inputs": None}}}}
+CALLERS = ("feature-delivery", "quick-change", "upgrade")  # the delivery flows: CI's checks prove their change
 
 
 def flow_of(*steps, **over):
@@ -39,6 +34,18 @@ def flow_of(*steps, **over):
 
 def call(sid, target, **over):
     return {"id": sid, "block": "factory:flow", "flow": target, **over}
+
+
+# a project's own flow that proves its change with the full suite, and again after a review gate that changed files
+PROVED = flow_of(
+    {"id": "build", "block": "factory:implement-feature", "description": "Build"},
+    call("verify", "test-suite", description="Tests on the finished work", on_fail={"back_to": "build", "retries": 2}),
+    {"id": "gate", "block": "factory:review-code", "description": "Review gate"},
+    {"id": "gate-changed", "block": "factory:changed-since", "description": "Did the gate change files?",
+     "inputs": {"step": "gate"}, "exits": {"changed": "tests-after-gate"}},
+    call("tests-after-gate", "test-suite", description="Tests after the review gate", side=True,
+         exits={"ok": "open-pr"}, on_fail={"back_to": "build", "retries": 2}),
+    {"id": "open-pr", "block": "factory:open-pr", "description": "Open the PR"})
 
 
 class Suite(Base):
@@ -89,16 +96,27 @@ class Suite(Base):
         return [s.step for s in runlog.get(self.run_id).steps]
 
 
+class WholeGate(Suite):
+    def test_the_quality_flow_runs_every_tier_whatever_the_change_touches(self):
+        tier = '[[verify.tier]]\nname = "slow"\nwhen = ["slow/**"]\ncommands = ["exit 7"]\n'
+        self.make({}, toml=GATE + tier)
+        self.start("test-suite")
+        done = self.script("run")
+        self.assertFalse(done["ok"])
+        self.assertEqual([h["name"] for h in done["hooks"]], ["test ! -f broken", "exit 7"])
+
+
 class CallRoutes(Suite):
-    def test_every_full_run_of_the_shipped_flows_is_a_call_of_the_quality_flow(self):
+    def test_no_delivery_flow_runs_the_full_suite_and_ci_sends_red_back_to_the_work(self):
         with flow.at_library() as library:
             for fid in ("test-suite", "deprecation-check"):
                 self.assertEqual(library.processes[fid]["department"], "quality")
             for pid in CALLERS:
                 entries = flow.plan(library, pid)
-                runs = [e for e in entries if e.get("run_from") == "verify"]
-                self.assertTrue(runs, pid)
-                self.assertEqual({e["calls"][-1][1] for e in runs}, {"test-suite"}, pid)
+                self.assertEqual([e["id"] for e in entries if e.get("run_from") == "verify"], [], pid)
+                checks = [e for e in entries if e["block"] == "factory:ci-checks"]
+                work = "upgrade" if pid == "upgrade" else "build"
+                self.assertEqual([c["on_fail"] for c in checks], [{"back_to": work, "retries": 2}], pid)
                 self.assertEqual({e["calls"][-1][1] for e in entries if e["block"] == "factory:deprecations"},
                                  {"deprecation-check"} if pid == "upgrade" else set())
                 nodes = list(flowgraph.nodes(entries, sdlc.stages(callflow.expand(library, pid).steps), str))
@@ -127,14 +145,14 @@ class CallRoutes(Suite):
         self.assertEqual(sdlc.check(config.load(self.repo)).errors, [])
 
     def test_a_failure_in_the_called_flow_goes_back_to_the_callers_step(self):
-        self.make({"feature-delivery": SHORT})
-        self.start("feature-delivery")
+        self.make({"proved": PROVED})
+        self.start("proved")
         self.agent("build", broken="x\n")
         self.assertFalse(self.script("verify.run")["ok"])
         self.assertEqual(self.next(), "build")
 
     def test_inside_a_flow_that_is_itself_called_the_routes_keep_their_prefix(self):
-        self.make({"feature-delivery": SHORT, "outer": flow_of(call("ship", "feature-delivery"))})
+        self.make({"proved": PROVED, "outer": flow_of(call("ship", "proved"))})
         by = {s["id"]: s for s in callflow.expand(self.project(), "outer").steps}
         self.assertEqual(by["ship.verify.run"]["on_fail"]["back_to"], "ship.build")
         self.assertEqual(by["ship.tests-after-gate.run"]["exits"], {"ok": "ship.open-pr"})
@@ -165,8 +183,8 @@ class Condition(Suite):
         self.agent("gate", **gate)
 
     def test_an_unchanged_gate_runs_no_tests_and_says_so(self):
-        self.make({"feature-delivery": SHORT})
-        self.start("feature-delivery")
+        self.make({"proved": PROVED})
+        self.start("proved")
         self.to_the_gate()
         self.assertTrue(self.script("gate-changed")["ok"])
         self.assertEqual(self.next(), "open-pr")
@@ -174,8 +192,8 @@ class Condition(Suite):
         self.assertEqual(self.summary("gate-changed"), "Review gate changed no files since the tests last passed")
 
     def test_a_changed_gate_runs_them_and_a_loop_back_that_proves_the_tree_skips_them(self):
-        self.make({"feature-delivery": SHORT})
-        self.start("feature-delivery")
+        self.make({"proved": PROVED})
+        self.start("proved")
         self.to_the_gate(broken="the gate's fix breaks the tests\n")
         self.script("gate-changed")
         self.assertEqual(self.summary("gate-changed"), "Review gate changed files since the tests last passed")
@@ -191,15 +209,15 @@ class Condition(Suite):
         self.assertEqual(self.ran().count("tests-after-gate.run"), 1)
 
     def test_a_changed_gate_whose_tests_pass_goes_on_to_the_pr(self):
-        self.make({"feature-delivery": SHORT})
-        self.start("feature-delivery")
+        self.make({"proved": PROVED})
+        self.start("proved")
         self.to_the_gate(**{"b.txt": "a fix\n"})
         self.script("gate-changed")
         self.assertTrue(self.script("tests-after-gate.run")["ok"])
         self.assertEqual(self.next(), "open-pr")
 
     def test_inside_a_calling_flow_the_prefixed_gate_is_read(self):
-        self.make({"feature-delivery": SHORT, "outer": flow_of(call("ship", "feature-delivery"))})
+        self.make({"proved": PROVED, "outer": flow_of(call("ship", "proved"))})
         self.start("outer")
         self.agent("ship.build", **{"a.txt": "work\n"})
         self.script("ship.verify.run")
@@ -208,8 +226,8 @@ class Condition(Suite):
         self.assertEqual(self.next(), "ship.tests-after-gate.run")
 
     def test_a_gate_whose_tree_could_not_be_read_counts_as_a_change(self):
-        self.make({"feature-delivery": SHORT})
-        self.start("feature-delivery")
+        self.make({"proved": PROVED})
+        self.start("proved")
         self.agent("build", **{"a.txt": "work\n"})
         self.script("verify.run")
         with mock.patch.object(outputs, "snapshot", side_effect=OSError("no git")):
@@ -219,55 +237,55 @@ class Condition(Suite):
         self.assertEqual(flow.changed_since_tests(self.p, run, "gate", "gate-changed"), (True, "Review gate"))
 
     def test_a_step_that_is_not_an_earlier_one_is_refused_by_check_and_fails_when_it_runs(self):
-        self.make({"feature-delivery": SHORT})
+        self.make({"proved": PROVED})
         for step in ("nothing", "open-pr"):
-            bad = json.loads(json.dumps(SHORT))
-            bad["patch"]["set"]["gate-changed"] = {"inputs": {"step": step}}
-            (self.repo / ".factory/processes/feature-delivery.json").write_text(json.dumps(bad))
+            bad = json.loads(json.dumps(PROVED))
+            next(x for x in bad["steps"] if x["id"] == "gate-changed")["inputs"] = {"step": step}
+            (self.repo / ".factory/processes/proved.json").write_text(json.dumps(bad))
             errors = sdlc.check(config.load(self.repo)).errors
             self.assertTrue(any(f"step `gate-changed`: inputs.step: `{step}` is not an earlier step" in e
                                 for e in errors), errors)
-        gone = json.loads(json.dumps(SHORT))
-        gone["patch"]["skip"].append("gate")  # a removed step is found the same way
-        (self.repo / ".factory/processes/feature-delivery.json").write_text(json.dumps(gone))
+        gone = json.loads(json.dumps(PROVED))
+        gone["steps"] = [x for x in gone["steps"] if x["id"] != "gate"]  # a removed step is found the same way
+        (self.repo / ".factory/processes/proved.json").write_text(json.dumps(gone))
         self.assertTrue(any("`gate` is not an earlier step" in e for e in sdlc.check(config.load(self.repo)).errors))
-        run = runlog.start(SHOP, str(self.repo), "feature-delivery")
+        run = runlog.start(SHOP, str(self.repo), "proved")
         with self.assertRaisesRegex(flow.FlowError, "no step `nothing` in this flow"):
             flow.changed_since_tests(self.project(), run, "nothing", "gate-changed")
 
     def test_the_command_fails_on_a_step_the_flow_does_not_have(self):
-        self.make({"feature-delivery": SHORT})
-        self.start("feature-delivery")
+        self.make({"proved": PROVED})
+        self.start("proved")
         self.to_the_gate()
-        entry = next(e for e in flow.plan(self.p, "feature-delivery") if e["id"] == "gate-changed")
+        entry = next(e for e in flow.plan(self.p, "proved") if e["id"] == "gate-changed")
         result = flow.run_action(self.repo, {"run": "factory step changed"}, flow.step_env(
             runlog.get(self.run_id), entry["id"], "run", 1, {"step": "gone"}))
         self.assertEqual(result["code"], 1)
         self.assertIn("no step `gone` in this flow", "\n".join(result["tail"]))
 
     def test_the_pinned_flow_is_read_not_the_one_merged_since(self):
-        self.make({"feature-delivery": SHORT})
-        self.start("feature-delivery")
+        self.make({"proved": PROVED})
+        self.start("proved")
         flow.pin_run(self.repo, self.run_id, "origin/main")
         self.to_the_gate(**{"b.txt": "a fix\n"})
-        gone = json.loads(json.dumps(SHORT))
-        gone["patch"]["skip"] += ["gate", "gate-changed", "tests-after-gate"]
-        (self.repo / ".factory/processes/feature-delivery.json").write_text(json.dumps(gone))
+        gone = json.loads(json.dumps(PROVED))
+        gone["steps"] = [x for x in gone["steps"] if x["id"] not in ("gate", "gate-changed", "tests-after-gate")]
+        (self.repo / ".factory/processes/proved.json").write_text(json.dumps(gone))
         self.push(self.repo, "the flow without the gate")
         self.assertTrue(self.script("gate-changed")["ok"])
         self.assertEqual(self.next(), "tests-after-gate.run")
 
     def test_git_that_cannot_tell_is_an_error(self):
-        self.make({"feature-delivery": SHORT})
-        run = runlog.start(SHOP, str(self.base), "feature-delivery")  # no repository there
+        self.make({"proved": PROVED})
+        run = runlog.start(SHOP, str(self.base), "proved")  # no repository there
         with self.assertRaisesRegex(flow.FlowError, "git cannot tell what changed against main"):
             flow.branch_changed(self.project(), run)
 
 
 class ChatDriven(Suite):
     def test_beginning_and_ending_an_agent_step_from_a_chat_holds_and_frees_that_chat(self):
-        self.make({"feature-delivery": SHORT})
-        self.start("feature-delivery")
+        self.make({"proved": PROVED})
+        self.start("proved")
         self.assertEqual(self.next(), "build")
 
         def sdlc_run(*argv: str) -> None:
@@ -298,18 +316,16 @@ class Upgrade(Suite):
     def test_an_attempt_that_changes_nothing_after_a_failed_check_never_ends_ok_without_a_pr(self):
         self.agent("upgrade", keep={"pr.md": "a 1 → 2\n"}, old="calls the old API\n")
         self.script("moved")
-        self.assertTrue(self.script("verify.run")["ok"])
         self.assertFalse(self.script("deprecations.run")["ok"])
         self.agent("upgrade", keep={"pr.md": "a 1 → 2\n"})  # changes nothing
         self.script("moved")
-        self.assertTrue(self.script("verify.run")["ok"])  # the tests run again
-        self.assertFalse(self.script("deprecations.run")["ok"])
+        self.assertFalse(self.script("deprecations.run")["ok"])  # the check runs again
         self.assertEqual(self.next(), "done:failed")
-        self.assertEqual(self.ran().count("verify.run"), 2)
+        self.assertEqual(self.ran().count("deprecations.run"), 2)
 
     def test_a_clean_upgrade_goes_on_to_its_pr(self):
         self.agent("upgrade", keep={"pr.md": "a 1 → 2\n"}, **{"a.txt": "2\n"})
-        for step in ("moved", "verify.run", "deprecations.run"):
+        for step in ("moved", "deprecations.run"):
             self.assertTrue(self.script(step)["ok"], step)
         self.assertEqual(self.next(), "open-pr")
 
@@ -366,36 +382,33 @@ class Removal(Suite):
         git("checkout", "-q", "FETCH_HEAD", cwd=self.repo)
         return done, self.project()
 
-    def test_every_test_run_of_feature_delivery_leaves_in_one_pr(self):
-        self.make({"feature-delivery": {"extends": "factory:feature-delivery"}})
-        # The merge's Revise goes on from the tests; it must go on from elsewhere before they can leave.
-        done, after = self.published("feature-delivery", ["verify", "recheck", "tests-after-gate"],
-                                     (flow.SetRevise("approve-merge", "build", "look"),))
-        self.assertFalse([e["id"] for e in flow.plan(after, "feature-delivery") if e.get("run_from") == "verify"])
+    def test_every_test_run_of_a_flow_leaves_in_one_pr(self):
+        self.make({"proved": PROVED})
+        done, after = self.published("proved", ["verify", "tests-after-gate"])
+        self.assertFalse([e["id"] for e in flow.plan(after, "proved") if e.get("run_from") == "verify"])
         self.assertEqual(sdlc.check(config.load(self.repo)).errors, [])
         rows = {d.op.step: d.after for d in done}
         self.assertEqual(rows["verify"], "removed")
-        self.assertIn("Merge main and resolve the conflict no longer runs either", rows["recheck"])
         self.assertIn('"changed" from Did the gate change files? no longer changes where the run goes',
                       rows["tests-after-gate"])
 
-    def test_the_upgrades_runs_leave_in_one_pr(self):
+    def test_the_upgrades_check_leaves_in_one_pr(self):
         self.make({"upgrade": {"extends": "factory:upgrade"}})
-        done, after = self.published("upgrade", ["verify", "deprecations"])
-        self.assertEqual([e["id"] for e in flow.plan(after, "upgrade")], ["upgrade", "moved", "open-pr"])
-        self.assertEqual([d.after for d in done], ["removed", "removed"])
+        done, after = self.published("upgrade", ["deprecations"])
+        self.assertEqual([e["id"] for e in flow.plan(after, "upgrade")], ["upgrade", "moved", "open-pr", "checks"])
+        self.assertEqual([d.after for d in done], ["removed"])
 
 
 class FailedLog(Suite):
     def test_a_failed_commands_whole_output_is_kept_and_the_step_sent_back_is_told_where(self):
-        self.make({"feature-delivery": SHORT}, toml='[verify]\ncommands = ["seq 1 3000; echo the last line; exit 1"]\n')
-        self.start("feature-delivery")
+        self.make({"proved": PROVED}, toml='[verify]\ncommands = ["seq 1 3000; echo the last line; exit 1"]\n')
+        self.start("proved")
         self.agent("build", **{"a.txt": "x\n"})
         self.assertFalse(self.script("verify.run")["ok"])
         log = outputs.folder(self.run_id, "verify.run", 1) / "log.txt"
         self.assertEqual(log.read_text().splitlines()[1:3], ["1", "2"])
         self.assertTrue(log.read_text().endswith("the last line\n"))
-        entry = next(e for e in flow.plan(self.p, "feature-delivery") if e["id"] == "build")
+        entry = next(e for e in flow.plan(self.p, "proved") if e["id"] == "build")
         told = flow.feedback(self.p, runlog.get(self.run_id), entry)
         self.assertIn(f"Full output: {log}", told)
         self.assertIn("the last line", told)

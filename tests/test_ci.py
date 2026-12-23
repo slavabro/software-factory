@@ -531,6 +531,20 @@ class FakeProvider(Provider):
         return {}
 
 
+class FailedLogsTest(unittest.TestCase):
+    def test_a_commits_failed_pipelines_hand_back_their_logs_under_their_names(self):
+        class Logged(FakeProvider):
+            def failed_log(self, pipeline_id, lines):
+                return f"log of {pipeline_id}, {lines} lines"
+
+        p = Logged(settings(), {}, pipelines=[
+            pipe("1", State.FAILED, workflow="Tests", url="https://ci/1"), pipe("2", State.PASSED, workflow="Lint"),
+            pipe("3", State.FAILED, workflow="Engine"), replace(pipe("4", State.FAILED), commit="other")])
+        self.assertEqual(p.failed_logs("abc", 50),
+                         "Tests (https://ci/1):\nlog of 1, 50 lines\n\nEngine (3):\nlog of 3, 50 lines")
+        self.assertEqual(p.failed_logs("nothing-failed", 50), "")
+
+
 class ControlTest(unittest.TestCase):
     def test_ci_does_not_flap_back_to_a_target_the_ci_system_refused_until_the_hold_is_over(self):
         p = FakeProvider(settings(order=["hosted", "pool"]), {"pool": True, "hosted": True})

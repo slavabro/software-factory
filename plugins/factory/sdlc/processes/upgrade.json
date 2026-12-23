@@ -35,16 +35,6 @@
       }
     },
     {
-      "id": "verify",
-      "block": "factory:flow",
-      "flow": "test-suite",
-      "description": "Tests on the upgrade",
-      "on_fail": {
-        "back_to": "upgrade",
-        "retries": 2
-      }
-    },
-    {
       "id": "deprecations",
       "block": "factory:flow",
       "flow": "deprecation-check",
@@ -65,6 +55,18 @@
           "from": "upgrade",
           "file": "pr.md"
         }
+      }
+    },
+    {
+      "id": "checks",
+      "block": "factory:ci-checks",
+      "description": "Wait for the checks on the upgrade: red goes back to the upgrade with the log",
+      "inputs": {
+        "wait_minutes": "40"
+      },
+      "on_fail": {
+        "back_to": "upgrade",
+        "retries": 2
       }
     }
   ]

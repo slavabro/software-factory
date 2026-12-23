@@ -159,11 +159,15 @@ class BoundDecisionTests(Cases):
 TIER = '[[verify.tier]]\nname = "slow"\nwhen = ["slow/**", "*.sql"]\ncommands = ["exit 9"]\n'
 
 
-class TierTests(Cases):
-    """The slow part of a project's gate runs when a change touches what it covers, not for every change."""
+DOCS = '[[verify.tier]]\nname = "docs"\nwhen = ["docs/**"]\ncommands = []\n'
 
-    def verified(self, work: str):
-        repo = self.project(process(), "true", TIER)
+
+class TierTests(Cases):
+    """A project declares which of its tests go with which paths: a change runs the tiers of the paths it touches, and a
+    path nobody declared runs every tier."""
+
+    def verified(self, work: str, tiers: str = TIER):
+        repo = self.project(process(), "true", tiers)
         run = runlog.start(SHOP, str(repo), "feature")
         with self.merged(repo) as p:
             self.to_verify(p, run, work)
@@ -175,33 +179,54 @@ class TierTests(Cases):
         self.assertEqual([h["name"] for h in done["hooks"]], ["true", "exit 9"])
 
     def test_a_step_can_ask_for_every_tier_whatever_changed(self):
-        repo = self.project(process(verify={"inputs": {"tiers": "all"}}), "true", TIER)
+        repo = self.project(process(verify={"inputs": {"tiers": "all"}}), "true", TIER + DOCS)
         run = runlog.start(SHOP, str(repo), "feature")
         with self.merged(repo) as p:
-            self.to_verify(p, run, "other.txt")  # touches nothing a tier covers
+            (Path(run.root) / "docs").mkdir()
+            self.to_verify(p, run, "docs/a.md")  # touches nothing a tier with commands covers
             done = flow.execute(p, run.id, "verify")
         self.assertFalse(done["ok"])
         self.assertEqual([h["name"] for h in done["hooks"]], ["true", "exit 9"])
 
-    def test_a_change_to_anything_else_runs_only_the_gate(self):
+    def test_a_change_to_a_path_nobody_declared_runs_every_tier(self):
         done = self.verified("other.txt")
+        self.assertFalse(done["ok"])
+        self.assertEqual([h["name"] for h in done["hooks"]], ["true", "exit 9"])
+
+    def test_a_tier_with_no_commands_declares_paths_that_need_only_the_gate(self):
+        repo = self.project(process(), "true", TIER + DOCS)
+        run = runlog.start(SHOP, str(repo), "feature")
+        with self.merged(repo) as p:
+            (Path(run.root) / "docs").mkdir()
+            self.to_verify(p, run, "docs/a.md")
+            done = flow.execute(p, run.id, "verify")
         self.assertTrue(done["ok"])
         self.assertEqual([h["name"] for h in done["hooks"]], ["true"])
 
     def test_the_tiers_are_checked_when_the_config_loads(self):
         root = Path(self.tmp.name)
         for text, needle in (('[[verify.tier]]\nname = "a"\nwhen = []\ncommands = ["x"]\n', "when must be a non-empty list"),
+                             ('[[verify.tier]]\nname = "a"\nwhen = ["a"]\ncommands = [""]\n', "commands must be a list of text"),
+                             ('[[verify.tier]]\nname = "a"\nwhen = ["a"]\n', "commands must be a list of text"),
                              ('[[verify.tier]]\nname = "a"\nwhen = ["a"]\ncommands = ["x"]\nextra = 1\n', "unknown key extra"),
                              (TIER + TIER, "must be distinct")):
             with self.assertRaisesRegex(config.ConfigError, needle):
                 config.parse(root, text, root / ".factory.toml", "p")
 
     def test_a_glob_matches_the_whole_path(self):
-        cfg = config.parse(Path(self.tmp.name), TIER, Path("x"), "p")
+        cfg = config.parse(Path(self.tmp.name), TIER + DOCS, Path("x"), "p")
         names = lambda *paths: [t.name for t in config.tiers_for(cfg, list(paths))]  # noqa: E731
         self.assertEqual(names("slow/a/b.py"), ["slow"])
         self.assertEqual(names("one.sql"), ["slow"])
-        self.assertEqual(names("deep/one.sql", "slower/a.py"), [])  # `*.sql` is the top folder's: `**/*.sql` is any
+        self.assertEqual(names("docs/a.md"), ["docs"])
+        self.assertEqual(names("docs/a.md", "slow/b.py"), ["slow", "docs"])
+        self.assertEqual(names("deep/one.sql"), ["slow", "docs"])  # `*.sql` is the top folder's: undeclared, so every tier
+        self.assertEqual(names(), [])  # nothing changed: no tier
+
+    def test_with_no_tiers_declared_a_change_runs_the_gate(self):
+        done = self.verified("other.txt", tiers="")
+        self.assertTrue(done["ok"])
+        self.assertEqual([h["name"] for h in done["hooks"]], ["true"])
 
 
 class GateRuleTests(unittest.TestCase):

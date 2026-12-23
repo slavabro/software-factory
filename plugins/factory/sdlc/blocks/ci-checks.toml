@@ -1,0 +1,6 @@
+kind = "script"
+name = "Wait for the checks"
+does = "Waits for CI on the run's pull request, on the exact head the forge has (`factory pr checks`). Passes when every check passed. Fails when a check is red and prints the failed jobs' log last, so the step it goes back to reads what broke. Re-runs a CI job the world ended once, and exits 75 when the world ends one again or the checks are not known within the wait, so the flow runs this step again and never the work before it. Holds, reviews and conflicts are the merge gate's, not this step's."
+run = ["factory pr checks \"$(gh pr view --json number -q .number)\" --wait-minutes \"${FACTORY_IN_WAIT_MINUTES:-40}\""]
+runs_in = ["session", "engine"]
+reads = ["ci.gate", "merge.docs_only", "ci.plumbing"]

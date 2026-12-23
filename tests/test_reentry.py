@@ -72,7 +72,7 @@ REVIEW_DESIGN = ROOT / "plugins" / "factory" / "skills" / "review-design" / "SKI
 REVIEW_CODE = ROOT / "plugins" / "factory" / "skills" / "review-code" / "SKILL.md"
 DONE_ON_PAPER = "\nThe work may be done on paper (a ticked checklist): check it against this before you report it done."
 GATED = ("\nThe work may be done on paper (a ticked checklist): check it against this, and run the tests you name "
-         "for what you change (the full suite is a step of the flow), before you report it done.")
+         "for what you change (the full suite is CI's), before you report it done.")
 MERGED = ("\nThe factory merges origin/main into the branch before this step. Resolve any conflict it leaves "
           "(`git status`) and do not merge or commit it yourself: the factory commits.")
 

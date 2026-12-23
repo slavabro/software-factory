@@ -1263,8 +1263,8 @@ class PreapprovedTests(Base):
     def test_a_step_needs_the_checkout_when_it_is_an_agents_or_its_block_says_so(self):
         needs = {e["id"]: flow.step_needs_checkout(self.p, e) for pid in ("feature-delivery", "dispatch")
                  for e in flow.plan(self.p, pid)}
-        self.assertEqual({k: needs[k] for k in ("design", "approve", "verify.run", "look", "triage")},
-                         {"design": True, "approve": False, "verify.run": True, "look": False, "triage": True})
+        self.assertEqual({k: needs[k] for k in ("design", "approve", "open-pr", "checks", "look", "triage")},
+                         {"design": True, "approve": False, "open-pr": True, "checks": True, "look": False, "triage": True})
         self.assertTrue(flow.needs_checkout(self.p, "dispatch"))
 
 
@@ -1391,7 +1391,7 @@ class ReviseTests(Base):
         runlog.output_end(run_id, row.seq, head="c0ffee2")
         runlog.end(run_id, "ok")
         again = walk_to("approve-merge")
-        self.assertEqual(again[:5], ["verify.run", "look", "complete", "gate", "look-again"])  # proved again, from verify
+        self.assertEqual(again[:5], ["open-pr", "checks", "look", "complete", "gate"])  # pushed and proved again by CI
         self.assertEqual(again[-1], "report-merge")
         self.assertFalse({"design", "review", "build", "docs"} & set(again))
         flow.answer(self.p, run_id, "approve-merge", "approved", who="desk", person=True)

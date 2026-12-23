@@ -3,6 +3,7 @@ what is a leftover, a test run killed with SIGKILL, a sweep from outside, and th
 
 from __future__ import annotations
 
+import asyncio
 import os
 import signal
 import subprocess
@@ -11,6 +12,7 @@ import tempfile
 import textwrap
 import time
 import unittest
+from datetime import timedelta
 from pathlib import Path
 from unittest import mock
 
@@ -151,6 +153,34 @@ def _kill(pid: int) -> None:
         os.kill(pid, signal.SIGKILL)
     except (ProcessLookupError, PermissionError):
         pass
+
+
+class StartWaitTest(unittest.TestCase):
+    """A busy machine starts a server in more than the SDK's 5 seconds: the kit gives every server START_WAIT."""
+
+    def started_with(self, name: str, start: str, **given) -> dict:
+        seen: dict = {}
+
+        async def fake(**kwargs):
+            seen.update(kwargs)
+            return mock.Mock()
+
+        async def passthrough(start_it):
+            return await start_it()
+
+        with mock.patch.object(servers.WorkflowEnvironment, start, side_effect=fake), \
+                mock.patch.object(servers, "guarded", passthrough):
+            asyncio.run(getattr(servers, name)(**given))
+        return seen
+
+    def test_both_kinds_wait_start_wait_and_a_caller_may_choose_another(self):
+        self.assertGreaterEqual(servers.START_WAIT, timedelta(seconds=30))
+        for name, start, key in (("local_env", "start_local", "dev_server_startup_timeout"),
+                                 ("time_skipping_env", "start_time_skipping", "test_server_startup_timeout")):
+            with self.subTest(env=name):
+                self.assertEqual(self.started_with(name, start)[key], servers.START_WAIT)
+                self.assertEqual(self.started_with(name, start, **{key: timedelta(seconds=7)})[key],
+                                 timedelta(seconds=7))
 
 
 class RealServersTest(unittest.IsolatedAsyncioTestCase):
