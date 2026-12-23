@@ -800,6 +800,14 @@ def _limits(ctx: Ctx, p: dict[str, str]) -> Any:
         raise Refused(str(e)) from None
 
 
+def _landing(ctx: Ctx, p: dict[str, str]) -> Any:
+    project = _project(ctx, p)
+    try:
+        return ops.landing(ctx.settings, project)
+    except ops.OpError as e:
+        raise Refused(str(e)) from None
+
+
 def _flows(ctx: Ctx, p: dict[str, str]) -> Any:
     """The catalogue, each flow with its runs and spend over the window from the kept reading (the Desk's own, never
     waited for; the CLI's waits, readings.background False): None while it has never been read, never zeros."""
@@ -870,6 +878,9 @@ READS: dict[str, Read] = {r.name: r for r in (
          "last [limits] window tasks of the delivery flows, against its limit, with what it rests on; `over` names the "
          "crossed ones (dispatch then starts only a fix to the line)",
          _limits),
+    Read("landing", "/projects/{project}/landing", "the lane onto the default branch: whether it holds and why, the "
+         "changes in it in their order and the ones that left it last, each with its state and why (landed, put out "
+         "with the reason and the failed log, the rollout that carries it)", _landing),
     Read("ci", "/projects/{project}/ci", "a project's CI: where it runs, targets, runs, what is stuck",
          lambda ctx, p: ops.ci_snapshot(ctx.settings, _project(ctx, p))),
     Read("pipeline", "/projects/{project}/ci/pipelines/{id}", "one CI run, as its stages", _pipeline),

@@ -86,9 +86,10 @@ def _merged(units: Sequence[flowstats.Elapsed], end: str) -> flowstats.Elapsed:
 
 
 def judge(runs: Mapping[str, Sequence[runlog.Run]], plans: Mapping[str, Sequence[Mapping[str, Any]]],
-          limits: config_mod.Limits, until: dt.datetime, waits: Mapping[tuple[str, int], float] | None = None) -> Reading:
+          limits: config_mod.Limits, until: dt.datetime, waits: Mapping[tuple[str, int], float] | None = None,
+          lane: Sequence[Any] = ()) -> Reading:
     """The reading of the line. `runs`: each delivery flow's runs; `plans`: each one's plan (flow.plan); `waits`: a
-    person's waits inside agent steps (flow.person_waits). The window is the last `limits.window` tasks the line
+    person's waits inside agent steps (flow.person_waits); `lane`: the lane's record (merge/queue.py). The window is the last `limits.window` tasks the line
     started before `until`; a run on no task is not the line's."""
     end = until.isoformat(timespec="microseconds")
     live = {pid: [r for r in rs if r.on("task") and r.result != "skipped" and (runlog.parse_ts(r.started) or until) < until]
@@ -98,7 +99,7 @@ def judge(runs: Mapping[str, Sequence[runlog.Run]], plans: Mapping[str, Sequence
         first[r.subject] = min(first.get(r.subject, r.started), r.started)
     window = sorted(first, key=lambda k: (first[k], k))[-limits.window:]
     chosen = set(window)
-    rules = [flowstats.rule([r for r in rs if r.subject in chosen], plans[pid], until, waits)
+    rules = [flowstats.rule([r for r in rs if r.subject in chosen], plans[pid], until, waits, lane)
              for pid, rs in live.items()]
     units: dict[str, list[flowstats.Elapsed]] = {}
     for rule in rules:
@@ -108,7 +109,7 @@ def judge(runs: Mapping[str, Sequence[runlog.Run]], plans: Mapping[str, Sequence
     done = [t.seconds for t in tasks if t.ended]
     ended, failed = sum(r.ended for r in rules), sum(r.failed for r in rules)
     machine, repeated = sum(t.machine for t in tasks), sum(t.repeated for t in tasks)
-    landings, rollouts = sum(r.landings for r in rules), sum(r.rollouts_failed for r in rules)
+    landings, rollouts = sum(r.landings for r in rules), sum(r.troubled for r in rules)
     ages = [flowstats.seconds(r.started, end) or 0.0 for rs in live.values() for r in rs if not r.ended]
     least = flowstats.MIN_RUNS
     values: dict[str, tuple[float | None, int, int]] = {  # key → (value, backing, least)
@@ -147,4 +148,7 @@ def read(project: sdlc.Project, until: dt.datetime | None = None) -> Reading:
     plans = delivery_flows(project)
     runs = {pid: runlog.runs(project.cfg.project, pid) for pid in plans}
     every: Iterable[runlog.Run] = [r for rs in runs.values() for r in rs]
-    return judge(runs, plans, project.cfg.limits, until, flow.person_waits(project.cfg.project, every, None, until))
+    from .merge import queue as lane_queue
+
+    return judge(runs, plans, project.cfg.limits, until, flow.person_waits(project.cfg.project, every, None, until),
+                 lane_queue.entries(project.cfg.project))

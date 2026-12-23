@@ -38,6 +38,7 @@ from . import engine as engine_mod
 from . import lenses
 from . import agentsession, callflow, closed, delivery, flowstats, locks, outputs, runenv, runlog, sdlc, sources, targets, templates
 from .config import Config
+from .merge import queue as lane_queue
 
 HOOK_TIMEOUT = 600  # seconds, unless an action sets timeout_seconds
 COMMAND_TIMEOUT = 3600  # a script step's own commands
@@ -1647,7 +1648,8 @@ def ruler(project: sdlc.Project, repo: Path, since: dt.datetime, until: dt.datet
           process: str = "") -> dict[str, Any]:
     """The ruler: per flow of the project (or the one `process`), over the window [since, until), how long each task
     took and where that time went (the machine, a person, a queue), the share of runs that failed and by which class,
-    the share of machine time on repeated steps, the share of landings whose rollout failed, and each step's time and
+    the share of machine time on repeated steps, the share of landings that needed a revert or whose rollout failed (the
+    lane's record), and each step's time and
     failures (flowstats.rule; a step's figures are flowstats.measure's, as the flow figures show them). With the
     settings changes that landed inside the window (`settings_changes`), so a number that moved is read against what
     changed. Reads the run log and `repo`'s git only: the command line (`factory sdlc ruler`) and the engine's read
@@ -1656,6 +1658,7 @@ def ruler(project: sdlc.Project, repo: Path, since: dt.datetime, until: dt.datet
     runs = [r for r in runlog.runs(project.cfg.project, process or None, since)
             if (runlog.parse_ts(r.started) or until) < until]
     waits = person_waits(project.cfg.project, runs, since, until)
+    lane = lane_queue.entries(project.cfg.project)
     flows: dict[str, Any] = {}
     for pid in sorted(project.processes):
         if process and pid != process:
@@ -1667,7 +1670,7 @@ def ruler(project: sdlc.Project, repo: Path, since: dt.datetime, until: dt.datet
             flows[pid] = {"name": str(project.processes[pid].get("name", pid)), "runs": len(mine), "error": str(e)}
             continue
         flows[pid] = {"name": str(project.processes[pid].get("name", pid)), "runs": len(mine),
-                      **flowstats.rule(mine, entries, until, waits).as_dict()}
+                      **flowstats.rule(mine, entries, until, waits, lane).as_dict()}
     return {"project": project.cfg.project, "since": since.isoformat(timespec="seconds"),
             "until": until.isoformat(timespec="seconds"), "flows": flows,
             "settings_changes": settings_changes(project, repo, since, until)}

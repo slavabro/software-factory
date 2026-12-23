@@ -19,7 +19,9 @@ not touched, so the yes still stands for its head. Each fact is about one exact 
 A change that conflicts, fails, was pushed since its yes, or no longer passes the merge gate's rules (`decide.permits`,
 the one owner of may-this-land) is put out: the reason, and the failed jobs' log, are written on the pull request and
 in the record, with a word its own run routes on (OUTCOMES), and the lane goes on. While the base's own checks are
-red the lane holds; only a change marked to go first may pass. `[landing] candidates` changes are tested at once: the
+red, or while production's newest rollout failed, the lane holds; only a change marked to go first (a revert, a fix
+forward) may pass. The lane does not wait while a rollout soaks: it records which rollout carries each change it
+landed (rollouts.py) and takes the next. `[landing] candidates` changes are tested at once: the
 second on the base plus the first, and so on.
 
 `run` loops until nothing is queued or the lane holds. Everything it knows is in the record, so a run that stopped in
@@ -35,6 +37,7 @@ from enum import StrEnum
 
 from .. import config as config_mod
 from . import queue
+from . import rollouts as rollouts_mod
 from .checks import State, judge
 from .decide import Policy, permits, short
 from .forge import Forge, ForgeError
@@ -75,6 +78,7 @@ class Lane:
     log: Callable[[str], str]  # the failed jobs' log of a commit
     clock: Clock
     say: Say
+    rollouts: rollouts_mod.Read | None = None  # production's rollouts; None: the project ships nothing
 
     # ---- entry -------------------------------------------------------------------------------------------------
 
@@ -141,20 +145,21 @@ class Lane:
 
     def turn(self) -> tuple[Turn, str]:
         """One look at the lane, and the one thing it does next."""
+        failed = self.follow()
         self.adopt()
         waiting = queue.waiting(self.project)
+        holds = [f"the rollout of {failed.release} failed: revert it, or fix forward (a change marked to go first)"
+                 ] if failed else []
+        if waiting and (red := self.forge.base_ci(self.base)).red:
+            holds.append(f"{self.base}'s checks are red ({red.url}): nothing lands on top of it but a change marked to "
+                         "go first")
+        queue.hold(self.project, "; ".join(holds))
         if not waiting:
-            queue.hold(self.project, "")
-            return Turn.DONE, "nothing queued"
-        red = self.forge.base_ci(self.base)
-        if red.red:
-            queue.hold(self.project, f"{self.base}'s checks are red ({red.url}): nothing lands on top of it but a "
-                                     "change marked to go first")
+            return Turn.DONE, "nothing queued" + (f"; held: {holds[0]}" if holds else "")
+        if holds:
             waiting = [e for e in waiting if e.priority]
             if not waiting:
-                return Turn.HELD, queue.held(self.project)[0]
-        else:
-            queue.hold(self.project, "")
+                return Turn.HELD, "; ".join(holds)
         tip = self.git.tip(self.base)
         self.git.fetch(tip)
         train: list[queue.Entry] = []
@@ -247,10 +252,32 @@ class Lane:
         self.landed(entry, pr.branch, pr.cross_repo)
         return Turn.AGAIN, f"#{entry.pr} landed as {short(entry.candidate)}"
 
+    def follow(self) -> rollouts_mod.Rollout | None:
+        """Record which rollout carries each landed change and how it went; the newest finished rollout when it
+        failed (the lane then holds). A record that cannot be read changes nothing and is said."""
+        if self.rollouts is None:
+            return None
+        try:
+            found = self.rollouts()
+        except Exception as e:  # noqa: BLE001 — the deploy record is the world's: said, and landing goes on
+            self.say(f"LANE: the rollouts could not be read ({str(e)[:200]})")
+            return None
+        for entry in queue.entries(self.project, (queue.LANDED,)):
+            if entry.rollout_state in rollouts_mod.FINAL:
+                continue
+            carrier = rollouts_mod.carrying(found, entry.landed, self.git.contains)
+            seen, key = rollouts_mod.state(carrier), (carrier.id or carrier.version) if carrier else ""
+            if (seen, key) != (entry.rollout_state, entry.rollout):
+                queue.put(entry, rollout=key, rollout_state=seen)
+                if carrier:
+                    self.say(f"ROLLOUT #{entry.pr}: {seen} ({carrier.release}, {carrier.version[:7]})")
+        return rollouts_mod.newest_failed(found)
+
     # ---- what becomes of a change ------------------------------------------------------------------------------
 
     def landed(self, entry: queue.Entry, branch: str, fork: bool) -> Turn:
         queue.put(entry, state=queue.LANDED, landed=entry.candidate, landed_at=queue.now(),
+                  rollout_state=rollouts_mod.WAITING if self.rollouts else rollouts_mod.NONE,
                   reason=f"landed on {self.base} as {short(entry.candidate)}")
         self.say(f"LANDED #{entry.pr} as {short(entry.candidate)}  {entry.title}")
         if entry.candidate != entry.head:

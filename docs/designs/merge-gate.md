@@ -64,7 +64,17 @@ the lane with each reason.
   (`decide.permits`: the gate stays the one owner of may-this-land) puts the change out with its reason, and the
   failed jobs' log, on the pull request and in the record, with the word its run routes on (`conflict`, `checks`,
   `rules`). Queued again, it keeps its place.
-- **The lane holds** while the default branch's own gate check is red; only a change marked to go first passes.
+- **The lane holds** while the default branch's own gate check is red, or production's newest rollout failed
+  (revert, or fix forward); only a change marked to go first passes. Support raises one case while it holds, and one
+  for each change made by hand that it put out (a change a run queued goes back to that run).
+- **Rollouts.** The lane does not wait while a rollout soaks: it records which production rollout carries each change
+  it landed and how it went (`rollouts.py`, from `[deploy]`'s record; a project that ships nothing is done when it
+  lands). `factory pr watch` waits on the same rollout when the project names no `[merge] watch_deploy` command.
+- **Seen and measured.** `factory engine get /projects/{project}/landing` (and `factory pr queued`) is the lane with
+  each reason. The ruler counts each landing from the lane's record: its rollout, and whether a later revert (a
+  revert's pull request names the one it reverts) undid it.
+- **The landing flow** (`plugins/factory/sdlc/flows/landing.json`, block `factory:lane`) runs `factory pr lane`, one
+  run at a time per project, with no agent and no human step; its schedule is its switch.
 - **The default branch moved outside the lane:** the candidate is built again on it. A run of the lane that stopped
   goes on from its record, with the candidate it had.
 - `[landing] candidates` tests more than one at once: the second on the default branch plus the first.

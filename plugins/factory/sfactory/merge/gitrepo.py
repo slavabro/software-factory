@@ -41,7 +41,7 @@ class Git(Protocol):
         """Bring these commits here from the remote."""
 
     def contains(self, sha: str, ancestor: str) -> bool:
-        """Whether `ancestor` is `sha` or in its history."""
+        """Whether `ancestor` is `sha` or in its history (either is fetched when it is not here yet)."""
 
     def build(self, base: str, head: str, message: str) -> Built:
         """`head` merged into `base`, as a new commit whose parents are the two."""
@@ -78,6 +78,9 @@ class PlainGit:
 
     def contains(self, sha: str, ancestor: str) -> bool:
         done = self._git("merge-base", "--is-ancestor", ancestor, sha, check=False)
+        if done.returncode not in (0, 1):  # a commit not here yet: bring both, and ask once more
+            self.fetch(sha, ancestor)
+            done = self._git("merge-base", "--is-ancestor", ancestor, sha, check=False)
         if done.returncode not in (0, 1):
             raise GitError(f"git merge-base: {done.stderr.strip()[:300]}")
         return done.returncode == 0

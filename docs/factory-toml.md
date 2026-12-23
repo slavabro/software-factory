@@ -418,7 +418,7 @@ lead_hours = 8               # the median time per task, from its first start to
 open_hours = 10              # the oldest open change: a delivery run on a task, open this long, now
 failed_percent = 20          # of the window's delivery runs that ended, the share that failed
 repeated_percent = 30        # of the machine's time on the window's tasks, the share on repeated steps
-rollout_failed_percent = 10  # of the window's landings, the share whose rollout failed
+rollout_failed_percent = 10  # of the window's landings, the share whose rollout failed or that a revert undid
 ```
 
 **The stop rule**, written as [Google's error budget policy](https://sre.google/workbook/error-budget-policy/) writes

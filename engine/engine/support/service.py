@@ -31,6 +31,7 @@ from engine import ops
 from engine import settings as settings_mod
 from engine.activities import flows as flow_acts
 from engine.factory import ci_providers, config, flow as factory_flow, identity, runlog, stores, tasks_store
+from engine.factory import lane_queue
 from engine.factory import limits as factory_limits
 from engine.models import EmitInput, FlowInput, FlowRef, SignalInput
 from engine.settings import TASK_QUEUE, EngineSettings
@@ -356,20 +357,37 @@ def _stuck(settings: EngineSettings, project: str, minutes: int, now: dt.datetim
     return out
 
 
+def _standing(project: str, log: Any, now: dt.datetime, wanted: dict[str, str], ours: Callable[[str], bool],
+              tag: str) -> list[EmitInput]:
+    """Cases the factory's own state raises: each key of `wanted` (its title) is reported while it has no open case,
+    and an open case of a key `ours` claims clears once it is no longer wanted. A case a person closed while it is
+    still wanted stays as the module's reopening rules say (one dismissed is not raised again within its reopen
+    window)."""
+    open_ = {c.key.removeprefix("reported:") for c in log.cases(project) if c.key.startswith("reported:")}
+    out = [EmitInput(event=REPORTED, repo="", id=f"{tag}:{project}:{key}:{stamp(now)}", at=stamp(now),
+                     data={"key": key, "title": title}) for key, title in wanted.items() if key not in open_]
+    out += [EmitInput(event=CLEARED, repo="", id=f"{tag}:{project}:{key}:{stamp(now)}:gone", at=stamp(now),
+                      data={"key": key}) for key in sorted(open_) if ours(key) and key not in wanted]
+    return out
+
+
 def _limits(settings: EngineSettings, project: str, log: Any, now: dt.datetime) -> list[EmitInput]:
-    """The stop rule's case (sfactory/limits.py): the line over a limit is reported while it has no open case, and
-    its open case clears once the line is back under every limit. A case a person closed while the line is still over
-    stays as the module's reopening rules say (one dismissed is not raised again within its reopen window)."""
+    """The stop rule's case (sfactory/limits.py): the line over a limit, until it is back under every limit."""
     reading = ops.limits(settings, project)
-    key = f"reported:{factory_limits.CASE_KEY}"
-    open_ = any(c.key == key for c in log.cases(project))
-    if reading.over and not open_:
-        return [EmitInput(event=REPORTED, repo="", id=f"limits:{project}:{stamp(now)}", at=stamp(now),
-                          data={"key": factory_limits.CASE_KEY, "title": f"The line is over a limit: {reading.says()}"})]
-    if open_ and not reading.over:
-        return [EmitInput(event=CLEARED, repo="", id=f"limits:{project}:{stamp(now)}:under", at=stamp(now),
-                          data={"key": factory_limits.CASE_KEY})]
-    return []
+    wanted = {factory_limits.CASE_KEY: f"The line is over a limit: {reading.says()}"} if reading.over else {}
+    return _standing(project, log, now, wanted, lambda key: key == factory_limits.CASE_KEY, "limits")
+
+
+def _landing(settings: EngineSettings, project: str, log: Any, now: dt.datetime) -> list[EmitInput]:
+    """The lane's cases (sfactory/merge/lane.py): the lane held (the default branch red, or a rollout failed: revert
+    or fix forward), until it goes on; and a change made by hand that the lane put out, until it is back in the lane
+    or gone (a change a run queued goes back to its run, never to a case)."""
+    read = ops.landing(settings, project)
+    wanted = {lane_queue.CASE_KEY: f"The lane onto the default branch holds: {read['held']}"} if read["held"] else {}
+    for e in read["recent"]:
+        if e["state"] == lane_queue.OUT and not runlog.get(e["by"]):
+            wanted[f"{lane_queue.CASE_KEY}:{e['pr']}"] = f"#{e['pr']} was put out of the lane: {e['reason']}"
+    return _standing(project, log, now, wanted, lambda key: key == lane_queue.CASE_KEY or key.startswith(f"{lane_queue.CASE_KEY}:"), "lane")
 
 
 async def _start(client: Client, settings: EngineSettings, repo: Path, cfg: Any, support: Support, wake: Wake,
@@ -409,12 +427,13 @@ async def sweep(client: Client, settings: EngineSettings, repo: Path, now: dt.da
     for stuck in await asyncio.to_thread(_stuck, settings, cfg.project, cfg.support.stuck_minutes, now):
         await flow_acts.emit(client, settings, stuck.model_copy(update={"repo": str(repo)}))
     support = compose(client, settings, repo, cfg)
-    try:
-        crossed = await asyncio.to_thread(_limits, settings, cfg.project, support.log, now)
-    except ops.OpError as e:  # the line can't be measured: said, and the rest of the sweep goes on
-        said, crossed = [*said, f"the limits could not be read: {e}"], []
-    for limit in crossed:
-        await flow_acts.emit(client, settings, limit.model_copy(update={"repo": str(repo)}))
+    for owner, read in (("the limits", _limits), ("the lane", _landing)):
+        try:
+            cases = await asyncio.to_thread(read, settings, cfg.project, support.log, now)
+        except ops.OpError as e:  # it can't be read: said, and the rest of the sweep goes on
+            said, cases = [*said, f"{owner} could not be read: {e}"], []
+        for case in cases:
+            await flow_acts.emit(client, settings, case.model_copy(update={"repo": str(repo)}))
     known = await facts(client, settings, support, repo, now)
     on = settings_mod.load().unattended
     wakes = await asyncio.to_thread(support.sweep, cfg.project, known, now, on)

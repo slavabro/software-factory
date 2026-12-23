@@ -360,5 +360,23 @@ class FlowsReadTest(Fixture, unittest.TestCase):
         self.assertEqual((read["over"], read["tasks"]), (["open_hours"], ["7"]))  # a change open 11 h: over 10
         self.assertIn("the oldest open change is 11.0 h, over its limit of 10 h", read["says"])
 
+    def test_the_landing_read_says_the_lane_with_each_reason(self):
+        """Plan item 6: the landing queue is one read, from the lane's own record; it needs no engine."""
+        from sfactory.merge import queue as lane_queue
+
+        ctx = api.Ctx(self.settings, "cli", lambda op: self.fail("a read needs no engine"), readings=Readings())
+        entry, values, _ = api.match("GET", "/projects/local/web/landing")
+        self.assertEqual(api.encode(api.run(entry, ctx, values))["queue"], [])
+        lane_queue.queue("local/web", 4, "a" * 40, "four")
+        out = lane_queue.queue("local/web", 5, "b" * 40, "five")
+        lane_queue.put(out, state=lane_queue.OUT, outcome="checks", reason="checks failed", log="x\n" * 100)
+        lane_queue.hold("local/web", "main's checks are red")
+        read = api.encode(api.run(entry, ctx, values))
+        self.assertEqual((read["held"], [e["pr"] for e in read["queue"]], [e["pr"] for e in read["recent"]]),
+                         ("main's checks are red", [4], [5]))
+        self.assertEqual((read["queue"][0]["reason"], read["recent"][0]["reason"]), ("waiting its turn", "checks failed"))
+        self.assertEqual(len(read["recent"][0]["log"].splitlines()), 40)
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -1,0 +1,15 @@
+{
+  "name": "Landing",
+  "description": "The one lane onto the default branch: lands the approved changes in the order of their yes, each tested on its own candidate (the default branch plus the change) and landed as that commit. One run at a time; a change put out goes back to its own run. Resume its schedule to turn it on.",
+  "department": "release",
+  "runs_in": ["engine", "session"],
+  "coalesce": true,
+  "triggers": [
+    {"manual": true},
+    {"schedule": "*/5 * * * *"}
+  ],
+  "steps": [
+    {"id": "land", "block": "factory:lane", "stage": "Land", "description": "Land what is queued, one after another",
+     "inputs": {"wait_minutes": "40"}}
+  ]
+}

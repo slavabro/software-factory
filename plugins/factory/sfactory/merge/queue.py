@@ -36,6 +36,7 @@ CREATE TABLE IF NOT EXISTS holds(project TEXT PRIMARY KEY, reason TEXT, since TE
 """
 QUEUED, TESTING, LANDED, OUT, GONE = "queued", "testing", "landed", "out", "gone"
 WAITING = (QUEUED, TESTING)
+CASE_KEY = "landing"  # support's case while the lane holds; `landing:<pr>` for a change made by hand it put out
 
 
 @dataclass(frozen=True)
