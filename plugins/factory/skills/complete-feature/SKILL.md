@@ -48,7 +48,8 @@ Follow the repo's commit conventions: read its CLAUDE.md files and `git log` for
 language, then write:
 
 - a subject in that format that names the task key and what changed;
-- a body of one to three lines on what the person who owns the task, or the product, can do now.
+- a body of one to three lines on what the person who owns the task, or the product, can do now, ending with the line
+  your prompt names when it says how a commit you make names the run's subject (`Part of #12`).
 
 Add no AI attribution line unless the repo's own rules ask for one. Do not skip hooks. If a hook fails, fix the cause
 and commit again; never amend a commit you did not make in this step.

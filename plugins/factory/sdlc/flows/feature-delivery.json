@@ -224,6 +224,9 @@
       "inputs": {
         "tiers": "evals"
       },
+      "makes": [
+        "tiers.md"
+      ],
       "on_fail": {
         "back_to": "build",
         "retries": 1
@@ -298,7 +301,7 @@
       "description": "Write the report",
       "model": "sonnet",
       "budget_minutes": 15,
-      "instructions": "Show the principal what they are approving: the merge. The subject is task-$FACTORY_SUBJECT. Say what the looks found (input `looks`) and show the pictures they judge by: one for each acceptance criterion citing `look:ID`, and any page wider than the screen or in a colour scheme the browser did not apply. When they were not taken, say why and what stays unverified, in plain words. Say what the checks found on the commit they ran on, naming it (input `checks`): that commit is the one the principal is asked about.",
+      "instructions": "Show the principal what they are approving: the merge. The subject is task-$FACTORY_SUBJECT. Say what the looks found (input `looks`) and show the pictures they judge by: one for each acceptance criterion citing `look:ID`, and any page wider than the screen or in a colour scheme the browser did not apply. When they were not taken, say why and what stays unverified, in plain words. Say what the checks found on the commit they ran on, naming it (input `checks`): that commit is the one the principal is asked about. Say whether the evals ran and how they ended, or that this change selected none (input `evals`).",
       "inputs": {
         "looks": {
           "from": "look",
@@ -307,6 +310,10 @@
         "checks": {
           "from": "checks-again",
           "file": "checks.md"
+        },
+        "evals": {
+          "from": "evals",
+          "file": "tiers.md"
         }
       }
     },

@@ -37,10 +37,46 @@ def named(cfg: config_mod.Config, changed: list[str] | None, names: list[str]) -
     (a step that runs a tier no other step runs, such as one the CI never runs). `changed` None means unknown: each of
     them runs. A name the project has no tier for names nothing."""
     found: list[str] = []
-    for tier in (t for t in cfg.verify_tiers if t.name in names):
-        if changed is None or any(config_mod.glob_match(c, g) for c in changed for g in tier.when):
-            found += [c for c in tier.commands if c not in found]
+    for tier in _touched(cfg, changed, names):
+        found += [c for c in tier.commands if c not in found]
     return found
+
+
+def _touched(cfg: config_mod.Config, changed: list[str] | None, names: list[str]) -> list[config_mod.Tier]:
+    return [t for t in cfg.verify_tiers if t.name in names
+            and (changed is None or any(config_mod.glob_match(c, g) for c in changed for g in t.when))]
+
+
+KEPT = "tiers.md"  # what a step that names its tiers keeps: which ran and how they ended, or why none did
+TAIL = 5  # lines of a command's output the record keeps: where a test or eval run says how many passed
+
+
+def record(cfg: config_mod.Config, changed: list[str] | None, names: list[str], results: list[dict]) -> str:
+    """The record of a step that ran the tiers `names` (`named`), for a later step and the person: per tier whether it
+    ran, each command's end (`results`: `flow.run_action`'s, by command) and the last lines it printed; a tier that did
+    not run, why. Results stop at the first failure: a command after it is "not reached"."""
+    ran = {t.name for t in _touched(cfg, changed, names)}
+    by = {r["name"]: r for r in results}
+    lines = [f"Tiers asked for: {', '.join(names)}."]
+    if not results:
+        lines.append("Nothing ran: this change selects no command of the tiers asked for.")
+    for name in names:
+        tier = next((t for t in cfg.verify_tiers if t.name == name), None)
+        if tier is None:
+            lines.append(f"- {name}: not run, the project has no tier of that name")
+        elif name not in ran:
+            lines.append(f"- {name}: not run, the change touches none of its paths ({', '.join(tier.when)})")
+        else:
+            lines.append(f"- {name}: ran" + ("" if changed is not None else " (git could not tell what changed)"))
+            for command in tier.commands:
+                got = by.get(command)
+                if got is None:
+                    lines.append(f"  - `{command}`: not reached, an earlier command failed")
+                    continue
+                end = "passed" if got["code"] == 0 else f"failed (exit {got['code']})"
+                lines.append(f"  - `{command}`: {end} in {got['seconds']:.0f} s")
+                lines += [f"    {line}" for line in got["tail"][-TAIL:] if line.strip()]
+    return "\n".join(lines) + "\n"
 
 
 def changed(cfg: config_mod.Config, branch: str) -> list[str] | None:

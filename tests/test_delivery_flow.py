@@ -1130,6 +1130,17 @@ class TheShippedFlow(unittest.TestCase):
                     self.assertEqual(report["inputs"]["checks"], {"from": "checks-again", "file": "checks.md"})
                     self.assertIn("input `checks`", report["instructions"])
 
+    def test_the_evals_step_keeps_its_record_and_the_merge_brief_reads_it(self):
+        """The local-only tiers keep a record of what ran, or that nothing did, and the brief says so."""
+        project = self.project()
+        for pid in ("feature-delivery", "quality-fix", "quick-change"):
+            with self.subTest(flow=pid):
+                entries = {e["id"]: e for e in flow.plan(project, pid)}
+                self.assertEqual(entries["evals"]["makes"], ["tiers.md"])
+                if report := entries.get("report-merge"):
+                    self.assertEqual(report["inputs"]["evals"], {"from": "evals", "file": "tiers.md"})
+                    self.assertIn("input `evals`", report["instructions"])
+
     def test_the_approved_design_lands_saying_so(self):
         """The person's answer at the design gate reaches the committed design's status line: the first step after
         it that commits (the build, or the complete step where there is no build) writes it first, from its input."""
