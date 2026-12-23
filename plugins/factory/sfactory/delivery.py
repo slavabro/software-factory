@@ -20,6 +20,7 @@ import time
 from pathlib import Path
 from typing import Any
 
+from . import gh as gh_mod
 from . import outputs, runlog
 from .config import Config
 
@@ -33,7 +34,10 @@ class DeliveryError(RuntimeError):
 
 
 def _run(args: list[str], root: Path) -> subprocess.CompletedProcess[str]:
-    return subprocess.run(args, cwd=root, capture_output=True, text=True, timeout=300)
+    """git or gh, captured; gh's hints for people dropped (`gh.without_hints`)."""
+    done = subprocess.run(args, cwd=root, capture_output=True, text=True, timeout=300)
+    return subprocess.CompletedProcess(done.args, done.returncode, gh_mod.without_hints(done.stdout or ""),
+                                       gh_mod.without_hints(done.stderr or ""))
 
 
 def _must(args: list[str], root: Path) -> str:

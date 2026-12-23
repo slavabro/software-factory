@@ -24,6 +24,7 @@ from collections.abc import Callable, Mapping
 from pathlib import Path
 from typing import Any
 
+from ... import gh as gh_mod
 from ... import identity
 from ..model import Change, Draft, Task, change_problems, draft_problems
 from ..port import Adapter, Bucket, NotFound, Option, Refused, TrackerError, register
@@ -65,9 +66,8 @@ def gh_transport(gh: str = "gh") -> tuple[Rest, Graphql]:
     """REST and GraphQL through the `gh` CLI."""
     def call(args: list[str], body: Mapping[str, Any] | None) -> Any:
         try:
-            done = subprocess.run([gh, "api", *args, *(["--input", "-"] if body is not None else [])],
-                                  input=json.dumps(body) if body is not None else None, capture_output=True,
-                                  text=True, timeout=60)
+            done = gh_mod.call(None, "api", *args, *(["--input", "-"] if body is not None else []), gh=gh,
+                               stdin=json.dumps(body) if body is not None else None, timeout=60)
         except (OSError, subprocess.TimeoutExpired) as e:
             raise TrackerError(f"GitHub could not be reached: {e}") from None
         if done.returncode:
