@@ -122,7 +122,7 @@ Reuse `Repo`, `write`, `track` and the fake `fetch` pattern of `ScanTests`. Writ
 ## Implementation Checklist
 
 1. Modify `plugins/factory/sfactory/manifests.py`: add `REQUIREMENTS`, `is_requirements`, `Dep.floor`; use them in `detect` and `read`.
-2. Modify `plugins/factory/sfactory/upgrade.py`: drop shadowed floors, add `Candidate.floor`, mark it in `markdown`.
+2. Modify `plugins/factory/sfactory/upgrade.py`: drop shadowed floor candidates and keep their lines in the pin's `locations`, add `Candidate.floor`, mark it in `markdown`.
 3. Modify `tests/test_sfactory.py`: add the three tests.
 4. Modify `docs/factory-toml.md`: line 120 says auto-detect covers `requirements*.txt` and `requirements*.lock`.
 5. Run `python3 -m unittest tests.test_sfactory` and fix what it reports.
@@ -131,7 +131,7 @@ Reuse `Repo`, `write`, `track` and the fake `fetch` pattern of `ScanTests`. Writ
 
 - [x] `manifests.detect` returns a tracked `engine/requirements.lock` (test 1).
 - [x] `[upgrade] manifests` naming a lock file reads its pins (test 2).
-- [x] A package with a pin and a floor yields one candidate at the pin version; a floor alone yields `floor: true` and `>= x` in the table (test 3).
+- [x] A package with a pin and a floor yields one candidate at the pin version, with both lines in `locations`; a floor alone yields `floor: true` and `>= x` in the table (test 3).
 - [x] `docs/factory-toml.md` names the lock pattern.
 
 ## Open Questions
@@ -140,4 +140,6 @@ None.
 
 ## Follow-up
 
-- Inline pins in `.github/workflows/ci.yml` and `.factory.toml` (mypy, types-PyYAML) stay unseen. Decided as a separate task, "Upgrade scan misses tool pins inline in ci.yml and .factory.toml": the person approved this scope. The task is not filed yet because the factory engine was stopped when this was reviewed. Link: to be added when it is filed.
+- Inline pins in `.github/workflows/ci.yml` and `.factory.toml` (mypy, types-PyYAML) stay unseen. Decided as a separate task, "Upgrade scan misses tool pins inline in ci.yml and .factory.toml": the person approved this scope. The task is not filed yet because the factory engine was stopped when this was reviewed. Link: to be added when it is filed. Its body:
+
+  > `factory upgrade scan` does not see version pins written inline outside manifest files: `.github/workflows/ci.yml` and `.factory.toml` pin mypy and types-PyYAML (and similar tools) in command lines, so these never show up as upgrade candidates. Split out of #246. Each file shape needs its own parser, or a convention that moves such pins into a requirements file the scan already reads; the choice between those is this task's design. Done when: pins used by CI and factory commands are reported by the scan, with a test.
