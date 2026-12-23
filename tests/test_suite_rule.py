@@ -106,7 +106,7 @@ class NobodyAsksForIt(unittest.TestCase):
     def test_the_build_skills_say_whose_the_suite_is(self):
         for skill in ("implement-feature", "quick-change", "review-code", "upgrade"):
             said = " ".join((FACTORY / "skills" / skill / "SKILL.md").read_text().split())
-            self.assertIn("the full suite is a step of the flow, never yours, here or in a subagent", said.lower(), skill)
+            self.assertIn("the full suite is ci's, never yours, here or in a subagent", said.lower(), skill)
 
     def test_the_merge_gates_fix_texts_ask_for_no_checks(self):
         for name in ("decide", "land"):

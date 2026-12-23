@@ -38,8 +38,8 @@ there would change every other worktree. The repo's `[worktree] setup` creates p
 
 ## Verifying
 
-- The flow's steps prove the change, on the run's branch, before its PR opens: the full test suite, then the deprecation
-  check. You run only the tests you name.
+- The flow's steps prove the change on the run's branch: the deprecation check before its PR opens, then CI on the
+  PR. You run only the tests you name.
 - When a test fails, read whether the failure is ours (fix the code) or the dependency's regression (pin to the
   last good version in range and say why in the PR, or drop the package to a task).
 - Frontend: a dependency change also needs the repo's build to pass: name it in `pr.md` when no step of the flow builds it.

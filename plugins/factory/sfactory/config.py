@@ -470,11 +470,11 @@ def plain(value: Any) -> Any:
 
 @dataclass(frozen=True)
 class Tier:
-    """A part of the project's own gate that is too slow to run for every change: it runs when the change touches
-    the paths it covers (`[[verify.tier]]`). What CI runs and a run's gate would otherwise miss until the pull request."""
+    """The tests that go with some paths (`[[verify.tier]]`): they run when the change touches those paths, not for every
+    change. A path no tier declares runs every tier."""
     name: str
     when: list[str]  # path globs (`common/**`, `*.sql`) a change must touch for it to run
-    commands: list[str]
+    commands: list[str]  # empty: the paths it declares need only the gate
 
 
 def _tiers(raw: object, path: Path) -> list[Tier]:
@@ -491,10 +491,11 @@ def _tiers(raw: object, path: Path) -> list[Tier]:
         name = body.get("name")
         if not isinstance(name, str) or not name.strip():
             raise ConfigError(f"{where}.name must be text")
-        for key in ("when", "commands"):
-            value = body.get(key)
-            if not isinstance(value, list) or not value or not all(isinstance(v, str) and v.strip() for v in value):
-                raise ConfigError(f"{where} ({name}).{key} must be a non-empty list of text")
+        when, commands = body.get("when"), body.get("commands")
+        if not isinstance(when, list) or not when or not all(isinstance(v, str) and v.strip() for v in when):
+            raise ConfigError(f"{where} ({name}).when must be a non-empty list of text")
+        if not isinstance(commands, list) or not all(isinstance(v, str) and v.strip() for v in commands):
+            raise ConfigError(f"{where} ({name}).commands must be a list of text (empty: its paths need only the gate)")
         out.append(Tier(name, list(body["when"]), list(body["commands"])))
     if len({t.name for t in out}) != len(out):
         raise ConfigError(f"{path}: verify.tier names must be distinct")
@@ -581,8 +582,12 @@ def glob_match(path: str, glob: str) -> bool:
 
 
 def tiers_for(cfg: "Config", changed: list[str]) -> list[Tier]:
-    """The tiers a change to `changed` (repo-relative paths) must also pass: those with a glob some path matches."""
-    return [t for t in cfg.verify_tiers if any(glob_match(c, g) for c in changed for g in t.when)]
+    """The tiers a change to `changed` (repo-relative paths) must also pass: those with a glob some path matches, or every
+    tier when some path matches none (a path nobody declared is never left untested)."""
+    covers = lambda tier, path: any(glob_match(path, g) for g in tier.when)  # noqa: E731
+    if any(not any(covers(t, c) for t in cfg.verify_tiers) for c in changed):
+        return list(cfg.verify_tiers)
+    return [t for t in cfg.verify_tiers if any(covers(t, c) for c in changed)]
 
 
 def _envs(raw: object, path: Path) -> list[envcache.Env]:

@@ -34,6 +34,15 @@ class IsolationTest(unittest.TestCase):
         for path in (install.SETTINGS, install.CONFIG_DIR, install.SHARE):
             self.assertTrue(Path(path).resolve().is_relative_to(Path(STATE).resolve()), path)
 
+    def test_a_helper_from_the_plain_tests_keeps_the_engine_tests_state(self):
+        """A test module that imports a helper of the plain tests (`tests/`) imports their isolation with it; the state
+        every engine test sees afterwards is still this package's, whichever module the runner loaded first."""
+        code = ("import os, sys; from tests import STATE; sys.path.insert(0, sys.argv[1]); import test_runlog; "
+                "print(os.environ['FACTORY_ENGINE_STATE'] == STATE)")
+        out = subprocess.run([sys.executable, "-c", code, str(Path(__file__).resolve().parents[2] / "tests")],
+                             cwd=Path(__file__).resolve().parents[1], capture_output=True, text=True)
+        self.assertEqual(out.stdout.strip(), "True", out.stderr)
+
 
 if __name__ == "__main__":
     unittest.main()

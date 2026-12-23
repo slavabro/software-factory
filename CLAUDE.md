@@ -27,15 +27,18 @@ never name a project's domain, paths or people (docs may cite a consumer as an e
 
 ## Check before you push
 
-For work by hand. Inside a flow's agent step run only the tests you name; the flow's test steps run these.
+The same for work by hand and inside a flow's agent step: the tests that cover what you changed, by name, and the
+quick self-checks. CI (`.github/workflows/ci.yml`) is the one full test run: never run a whole suite on the machine.
 
 ```sh
-python3 -m unittest discover -s tests
+python3 -m unittest tests.test_x tests.test_y     # the tests you name; `factory verify --list` says which suites your paths select
 PYTHONPATH=plugins/factory python3 -m skillcheck . --strict
 PYTHONPATH=plugins/factory python3 -m sfactory os check
+PYTHONPATH=plugins/factory python3 -m sfactory sdlc check   # a flow or a block changed
 claude plugin validate --strict . && claude plugin validate --strict plugins/factory
-# runtime/ (in a virtualenv): pip install ./runtime && (cd runtime && python -m unittest discover -s tests -t .)
-# engine/ (in a virtualenv): pip install -r engine/requirements.lock -e runtime -e engine && (cd engine && python -m mypy engine && python -m unittest discover -s tests -t .)
+# runtime/ or engine/ (a virtualenv with: pip install -r engine/requirements.lock -e runtime -e engine mypy):
+#   (cd runtime && python -m unittest tests.test_x)    (cd engine && python -m unittest tests.test_x)
+#   engine code changed: (cd engine && python -m mypy engine)
 ```
 
 ## Adding

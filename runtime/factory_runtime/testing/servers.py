@@ -30,6 +30,7 @@ import signal
 import subprocess
 import time
 from dataclasses import asdict, dataclass
+from datetime import timedelta
 from pathlib import Path
 from typing import Any, Awaitable, Callable, Iterable
 
@@ -41,6 +42,7 @@ from factory_runtime.temporal.converter import data_converter
 
 SERVER_NAME = re.compile(r"temporal-(?:test-server-)?sdk-[a-z]+-[0-9][0-9A-Za-z.\-]*(?:\.exe)?")
 REAPERS = {"launchd", "systemd", "init"}  # where an orphan is re-parented: its test run is gone
+START_WAIT = timedelta(seconds=60)  # how long a server may take to start: the SDK's 5 s fails on a busy machine
 STOP_WAIT = 5.0  # seconds a server has to exit on SIGTERM before SIGKILL
 WATCH = """
 owner=$1 server=$2
@@ -241,14 +243,18 @@ def _binaries() -> str:
 
 
 async def local_env(**kwargs: Any) -> WorkflowEnvironment:
-    """`WorkflowEnvironment.start_local(**kwargs)`, guarded; the shared data converter unless one is passed."""
+    """`WorkflowEnvironment.start_local(**kwargs)`, guarded; the shared data converter and START_WAIT unless others
+    are passed."""
     kwargs.setdefault("data_converter", data_converter())
     kwargs.setdefault("download_dest_dir", _binaries())  # one folder per user: the SDK downloads only what is missing
+    kwargs.setdefault("dev_server_startup_timeout", START_WAIT)
     return await guarded(lambda: WorkflowEnvironment.start_local(**kwargs))
 
 
 async def time_skipping_env(**kwargs: Any) -> WorkflowEnvironment:
-    """`WorkflowEnvironment.start_time_skipping(**kwargs)`, guarded; the shared data converter unless one is passed."""
+    """`WorkflowEnvironment.start_time_skipping(**kwargs)`, guarded; the shared data converter and START_WAIT unless
+    others are passed."""
     kwargs.setdefault("data_converter", data_converter())
     kwargs.setdefault("download_dest_dir", _binaries())
+    kwargs.setdefault("test_server_startup_timeout", START_WAIT)
     return await guarded(lambda: WorkflowEnvironment.start_time_skipping(**kwargs))

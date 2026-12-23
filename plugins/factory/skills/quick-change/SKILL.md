@@ -21,7 +21,7 @@ Follow it and the repo's CLAUDE.md files for every folder you touch.
    in it, stop the same way, and say which files you had already changed.
 3. Write the plan at the top of `build.md`: what changes and where, and how each acceptance criterion will be proved.
 4. Build by the plan, with its tests, in the repo's existing patterns. Run only the tests you name (the ones
-   the plan names, and any you add or touch); the full suite is a step of the flow, never yours, here or in a subagent.
+   the plan names, and any you add or touch); the full suite is CI's, never yours, here or in a subagent.
 5. Fix the docs and CLAUDE.md lines the change made false, with minimal edits, and nothing else.
 6. List in `build.md` the acceptance criteria you proved and any you could not. The factory commits what you leave.
 
@@ -32,6 +32,6 @@ closes it. Never edit the project's rules (its skills folders, `.factory.toml`, 
 
 If your prompt has the paragraph "This step runs again. What sent it back: ...", read what failed or what the person
 asked for: the paragraph, the task's comments (`factory task show KEY`) and the pull request's comments
-(`gh pr view --comments`). When a test step of the flow failed, read the `Full output` file the paragraph names. Fix
-only that, and run the tests it names again, by name; the full suite is a step of the flow, never yours, here or in a
+(`gh pr view --comments`). When the checks on the pull request failed, read the `Full output` file the paragraph names (the failed jobs' log is
+at its end). Fix only that, and run the tests it names again, by name; the full suite is CI's, never yours, here or in a
 subagent. When the paragraph says a merge is open and your step asks only to resolve it, resolve the conflicts `git status` shows and change nothing else.
