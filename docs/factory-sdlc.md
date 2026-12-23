@@ -568,8 +568,8 @@ its summary: `{"summary": "…", "starts": [{"action": "task.start", "subject": 
 "note": "why"}]}` (`subject` for an action on a target, `given` its inputs, `data` more run data, `note` what the new run's page
 shows as why it started). Only the engine starts them, once the step is ok, through the same action service as a person's Start
 (`engine/engine/handover.py`), as `factory` and never as a person, one level deeper in the chain. A start on a task that needs the
-code takes a **place**: it is refused when the project's `[dispatch] max_parallel` or the machine's `max_parallel` is used up (a run
-that waits for a person holds none). One refused start leaves the others started and the step ok; its note says what happened to each.
+code takes a **run place**, as every start does: with the project's `[dispatch] max_parallel` or the machine's `max_parallel` used up
+it waits its turn (a run that waits for a person holds none). One refused start leaves the others started and the step ok; its note says what happened to each.
 A step run twice starts nothing twice. Nothing is handed over once the flow's schedule is paused, unless a person started the run.
 
 **One run at a time (`"coalesce": true`).** A flow that reads the state and acts on it, whatever started it, has one open run in a

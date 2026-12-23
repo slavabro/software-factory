@@ -874,6 +874,9 @@ READS: dict[str, Read] = {r.name: r for r in (
          "every delivery setting: where it may be set, its options and what each means", lambda ctx, p: _policy()),
     Read("product-production", "/projects/{project}/production", "one product's production",
          lambda ctx, p: production.product(ctx.settings, ctx.readings, _project(ctx, p), _runs(ctx))),
+    Read("places", "/places", "the run places: each project's limit, the runs that hold its places and those "
+         "waiting for one in their turn (a resume before a new start), and the machine's limit",
+         lambda ctx, p: ops.places(ctx.settings)),
     Read("decisions", "/decisions", "every decision a run waits for", lambda ctx, p: ops.inbox(ctx.settings)),
     Read("costs", "/costs", "agent spend over the last days (days, up to 366)",
          lambda ctx, p: ops.costs_view(ctx.settings, _bounded(p, "days", 30, 366))),

@@ -1,6 +1,8 @@
 """The spend switch holds a flow run's agent steps, not the run (engine/workflows/flow.py, `flow_hold`): with it off a
 run waits at its agent step, says so in its state, and goes on when the `spend_on` signal comes or, missing it, when
-its recheck reads the switch on. The worktree is made before the first step that needs it, once, and a run whose
+its recheck reads the switch on. The run limit (`flow_place`) holds a run before its first step that works, in every
+workflow that goes on with it, the same durable way: it waits saying who holds the places, and goes on when the
+`place_free` signal comes or its recheck finds one. The worktree is made before the first step that needs it, once, and a run whose
 worktree can't be made ends failed. A time-skipping server and stand-in activities: only the workflow's own logic."""
 
 from __future__ import annotations
@@ -16,7 +18,7 @@ from temporalio.worker import Worker
 from factory_runtime.testing import time_skipping_env
 from engine.models import (FlowCheck, FlowHold, FlowInput, FlowNext, FlowRef, FlowStart, FlowStepInput, FlowStepResult,
                            RunPaths, StepInput, StepResult)
-from engine.workflows.flow import BEHIND_LIMIT, BEHIND_RECHECK, HOLD_RECHECK, FlowWorkflow
+from engine.workflows.flow import BEHIND_LIMIT, BEHIND_RECHECK, HOLD_RECHECK, PLACE_RECHECK, FlowWorkflow
 
 PATHS = RunPaths(worktree="/w", branch="factory/b", log="/l", report="/r")
 
@@ -38,6 +40,8 @@ class World:
         self.prepare: StepResult | None = StepResult(ok=True)  # what making the worktree answers; None: it fails
         self.calls: list[str] = []  # the worktree's and the run's end's activities, in order
         self.problem = ""  # why the run failed, as flow_fail was told
+        self.free = True  # a run place is free
+        self.places: list[str] = []  # the step before which each read of the run places came
 
     def activities(self) -> list:
         @activity.defn(name="flow_start")
@@ -67,6 +71,12 @@ class World:
                 return FlowHold(go=False, held="spend", says="waits for the spend switch")
             return FlowHold(go=self.on, held="" if self.on else "spend",
                             says="" if self.on else "waits for the spend switch")
+
+        @activity.defn(name="flow_place")
+        async def place(inp: FlowStepInput) -> FlowHold:
+            self.places.append(inp.step)
+            return FlowHold(go=self.free, held="" if self.free else "place",
+                            says="" if self.free else "waits for a run place: this project's 2 held by a, b")
 
         @activity.defn(name="run_agent_session")
         async def agent(inp: StepInput) -> StepResult:
@@ -113,7 +123,7 @@ class World:
             self.calls.append("flow_close")
             return FlowStepResult(ok=True)
 
-        return [start, nxt, hold, agent, ok("flow_begin"), check, end, close, prepare, fail,
+        return [start, nxt, hold, place, agent, ok("flow_begin"), check, end, close, prepare, fail,
                 ok("flow_wait"), ok("flow_answer"), step_ok("deliver_report"), step_ok("remove_worktree")]
 
 
@@ -179,6 +189,51 @@ class FlowHoldTest(unittest.IsolatedAsyncioTestCase):
         world = World(on=True)
         got = await (await self.start(world)).result()
         self.assertEqual((got.state, world.holds, world.agents), ("ok", 1, ["/write-plan T-1"]))
+
+    async def placing(self, handle, world: World) -> None:  # noqa: ANN001
+        for _ in range(100):
+            if world.places and "run place" in (await handle.query(FlowWorkflow.status))["state"]:
+                return
+            await self.env.sleep(1)
+        self.fail("the run never waited for a run place")
+
+    async def test_a_start_with_no_free_place_waits_saying_who_holds_them_and_the_signal_lets_it_go_on(self):
+        world = World(on=True)
+        world.free = False
+        handle = await self.start(world)
+        await self.placing(handle, world)
+        self.assertEqual((await handle.query(FlowWorkflow.status))["state"],
+                         "waits for a run place: this project's 2 held by a, b")
+        self.assertEqual((world.agents, world.holds), ([], 0))  # nothing works while it waits
+        world.free = True
+        await handle.signal(FlowWorkflow.a_place_is_free)
+        got = await handle.result()
+        self.assertEqual((got.state, world.agents, world.places), ("ok", ["/write-plan T-1"], ["plan", "plan"]))
+
+    async def test_a_missed_place_free_is_made_up_by_the_recheck(self):
+        world = World(on=True)
+        world.free = False
+        handle = await self.start(world)
+        await self.placing(handle, world)
+        world.free = True  # a place came free and no signal said so
+        await self.env.sleep(PLACE_RECHECK.total_seconds() + 60)
+        got = await handle.result()
+        self.assertEqual((got.state, world.agents), ("ok", ["/write-plan T-1"]))
+
+    async def test_a_run_takes_its_place_before_the_worktree_and_again_when_an_answer_takes_it_on(self):
+        world = World(on=True)
+        world.plan = self.steps(("approve", "ask", False), ("plan", "subagent", True), ("ok", "ask", False),
+                                ("build", "subagent", False))
+        first = await (await self.start(world)).result()
+        self.assertEqual((first.state, world.places), ("waiting", []))  # it asked before it worked: no place taken
+        world.nexts = 1
+        second = await (await self.start(world, run_id="run-1", trigger="answer", answer_step="approve",
+                                         answer="approved")).result()
+        self.assertEqual((second.state, world.places, world.calls), ("waiting", ["plan"], ["prepare_worktree"]))
+        world.nexts = 3
+        third = await (await self.start(world, run_id="run-1", trigger="answer", answer_step="ok",
+                                        answer="approved")).result()
+        self.assertEqual((third.state, world.places), ("ok", ["plan", "build"]))  # the resume takes one again
 
     def steps(self, *steps: tuple[str, str, bool]) -> list[FlowNext]:
         """Each (step, how, needs the worktree now), then the run's end."""
