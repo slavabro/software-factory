@@ -207,13 +207,13 @@ Existing test at `test_flow_desk.py:290` (`"2 of 3"`, no side steps) must keep p
 
 ## Acceptance Criteria
 
-- [ ] `sdlc.preceding` exists in `plugins/factory/sfactory/sdlc.py` and passes tests 1 and 2.
-- [ ] `sdlc check` refuses a normal step's `inputs.from` or `review.files` naming a side step (each under its own label), and accepts it on that side step's own path (test 3).
-- [ ] `ops.input_choices` offers no side step's file to a step of the normal pass, and offers it to a later step on the same side path (test 4).
-- [ ] The review "Files in full" picker and its save offer and keep no side step's file for a normal step (test 5).
-- [ ] `pages.place_html` numbers non-side steps of the stage over the normal count and shows a side step as "side step, runs only when another step sends work here", on the shipped `feature-delivery` (test 6).
-- [ ] `factory sdlc check` passes on this repo's flows after the change (the existing `tests/test_backlog.py` repo-wide check test).
-- [ ] `plugins/factory/sfactory/flow.py` has no diff.
+- [x] `sdlc.preceding` exists in `plugins/factory/sfactory/sdlc.py` and passes tests 1 and 2.
+- [x] `sdlc check` refuses a normal step's `inputs.from` or `review.files` naming a side step (each under its own label), and accepts it on that side step's own path (test 3).
+- [x] `ops.input_choices` offers no side step's file to a step of the normal pass, and offers it to a later step on the same side path (test 4).
+- [x] The review "Files in full" picker and its save offer and keep no side step's file for a normal step (test 5).
+- [x] `pages.place_html` numbers non-side steps of the stage over the normal count and shows a side step as "side step, runs only when another step sends work here", on the shipped `feature-delivery` (test 6).
+- [x] `factory sdlc check` passes on this repo's flows after the change (the existing `tests/test_backlog.py` repo-wide check test).
+- [x] `plugins/factory/sfactory/flow.py` has no diff.
 
 ## Implementation Checklist
 
