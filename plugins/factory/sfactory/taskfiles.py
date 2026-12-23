@@ -34,7 +34,7 @@ from dataclasses import dataclass, field
 from enum import StrEnum
 from pathlib import Path
 
-from . import frontmatter
+from . import frontmatter, gh
 
 # ---- repo invariants (not tunables) ------------------------------------------
 DOCS = Path("docs")
@@ -706,10 +706,8 @@ def exists(query: str, root: Path) -> bool:
         for path in sorted((root / folder).rglob("*.md")) if (root / folder).is_dir() else []:
             if needle in path.read_text(errors="replace").lower():
                 return True
-    found = subprocess.run(
-        ["gh", "pr", "list", "--state", "open", "--search", query, "--json", "number", "--jq", "length > 0"],
-        cwd=root, capture_output=True, text=True,
-    )
+    found = gh.call(root, "pr", "list", "--state", "open", "--search", query, "--json", "number", "--jq", "length > 0",
+                    timeout=60)
     return found.returncode == 0 and found.stdout.strip() == "true"
 
 

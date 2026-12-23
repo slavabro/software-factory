@@ -15,7 +15,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 
-from . import runlog
+from . import gh, runlog
 
 MAX_BYTES = 400_000  # a source file is cut here, with a line saying so
 MAX_COMMITS = 500
@@ -82,9 +82,8 @@ def _merged_prs(root: Path, run: runlog.Run) -> str:
     if tag:
         date = _git(root, "log", "-1", "--format=%cs", tag).strip()
         search += f" merged:>={date}"
-    done = subprocess.run(["gh", "pr", "list", "--state", "merged", "--search", search, "--limit", str(MAX_PRS),
-                           "--json", "number,title,url,author,mergedAt,labels,body"], cwd=root, capture_output=True,
-                          text=True, timeout=120)
+    done = gh.call(root, "pr", "list", "--state", "merged", "--search", search, "--limit", str(MAX_PRS),
+                   "--json", "number,title,url,author,mergedAt,labels,body", timeout=120)
     if done.returncode:
         raise SourceError(f"gh pr list: {done.stderr.strip() or done.returncode}")
     try:

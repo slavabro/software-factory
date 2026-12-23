@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import calendar
 import json
-import os
 import subprocess
 import time
 from pathlib import Path
@@ -50,12 +49,10 @@ class GitHubForge:
         except gh.GhError as e:
             raise ForgeError(str(e)) from None
 
-    def _text(self, *args: str, cwd: Path | None = None) -> tuple[bool, str]:
-        """A command whose answer is not JSON: (it worked, what it said)."""
-        env = dict(os.environ, GH_PROMPT_DISABLED="1", NO_COLOR="1")
+    def _text(self, *args: str) -> tuple[bool, str]:
+        """`gh <args>` whose answer is not JSON: (it worked, what it said)."""
         try:
-            done = (self.runner or subprocess.run)(list(args), cwd=cwd or self.root, capture_output=True, text=True,
-                                                   timeout=120, env=env, stdin=subprocess.DEVNULL)
+            done = gh.call(self.root, *args, runner=self.runner, timeout=WRITE)
         except (OSError, subprocess.TimeoutExpired) as e:
             return False, str(e)
         return done.returncode == 0, (done.stderr or done.stdout or "").strip()
@@ -104,7 +101,7 @@ class GitHubForge:
         return (ref or {}).get("object", {}).get("sha") if isinstance(ref, dict) else None
 
     def update_branch(self, number: int) -> str:
-        ok, said = self._text("gh", "pr", "update-branch", str(number))
+        ok, said = self._text("pr", "update-branch", str(number))
         return "" if ok else said[:200]
 
     def noted(self, number: int, marker: str) -> bool:
@@ -112,7 +109,7 @@ class GitHubForge:
         return any(marker in (c.get("body") or "") for c in raw.get("comments", []))
 
     def comment(self, number: int, body: str) -> None:
-        self._text("gh", "pr", "comment", str(number), "--body", body)
+        self._text("pr", "comment", str(number), "--body", body)
 
     def number_for(self, branch: str) -> int | None:
         raw = self._run("pr", "list", "--head", branch, "--state", "open", "--json", "number", "--limit", "1")
@@ -120,8 +117,8 @@ class GitHubForge:
 
     def set_label(self, number: int, label: str, on: bool) -> None:
         if on:  # a repository with no such label gets it; one that has it refuses, which is the answer wanted
-            self._text("gh", "label", "create", label, "--description", "set by the factory", "--color", "BFD4F2")
-        ok, said = self._text("gh", "pr", "edit", str(number), "--add-label" if on else "--remove-label", label)
+            self._text("label", "create", label, "--description", "set by the factory", "--color", "BFD4F2")
+        ok, said = self._text("pr", "edit", str(number), "--add-label" if on else "--remove-label", label)
         if not ok:
             raise ForgeError(f"could not {'put' if on else 'take'} the `{label}` label {'on' if on else 'off'} #{number}: {said[:200]}")
 
@@ -138,7 +135,11 @@ class GitHubForge:
             self._api(f"{REPO}/git/refs/heads/{quote(branch, safe='/')}", timeout=WRITE, method="DELETE")
         except ForgeError as e:
             return f"the remote branch stays ({e})"
-        ok, _ = self._text("git", "branch", "-d", branch)  # -d, not -D: commits that never reached the PR stay
+        try:  # -d, not -D: commits that never reached the PR stay
+            ok = (self.runner or subprocess.run)(["git", "branch", "-d", branch], cwd=self.root, capture_output=True,
+                                                 text=True, timeout=READ, stdin=subprocess.DEVNULL).returncode == 0
+        except (OSError, subprocess.TimeoutExpired):
+            ok = False
         return "branch deleted" if ok else "remote branch deleted; local branch kept (held by a worktree or unmerged)"
 
     def _rerun(self, head: str, conclusions: frozenset[str]) -> bool:
@@ -146,7 +147,7 @@ class GitHubForge:
         asked = False
         for r in runs or []:
             if r.get("status") == "completed" and r.get("conclusion") in conclusions:
-                asked |= self._text("gh", "run", "rerun", str(r["databaseId"]), "--failed")[0]
+                asked |= self._text("run", "rerun", str(r["databaseId"]), "--failed")[0]
         return asked
 
     def rerun_world_failures(self, head: str) -> bool:
