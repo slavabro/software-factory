@@ -468,7 +468,10 @@ Approved changes land one after another, each tested on its own candidate, the d
 ```toml
 [landing]
 candidates = 1   # changes tested at once: the second on the default branch plus the first, and so on
-reruns = 1       # times a candidate's failed checks run again before the change is put out of the lane
+reruns = 1       # times failed checks run again before they count (a candidate's, and a run's `factory pr checks`)
+ask_after_repair = "beyond"   # after a conflict is resolved, ask again only when the resolution went beyond the
+                              # conflicting lines; "always": ask again after every repair
+unasked = []     # flows whose changes land without asking (a clean review, green checks, no protected file): off
 ```
 
 Changed through the `settings.change` action, kind `landing`; in force once its pull request merges. The project's CI

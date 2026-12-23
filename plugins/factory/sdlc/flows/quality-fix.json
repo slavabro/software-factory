@@ -1,12 +1,11 @@
 {
   "name": "Quick fix",
-  "description": "Feature delivery with a short plan in place of the full design: no design review or deploy watch. You approve the plan, then the merge; only the merged PR closes the task.",
+  "description": "Feature delivery with a short plan in place of the full design: no design review. You approve the plan, then the merge; only the merged PR closes the task.",
   "extends": "feature-delivery",
   "department": "quality",
   "patch": {
     "skip": [
-      "review",
-      "watch"
+      "review"
     ],
     "set": {
       "design": {

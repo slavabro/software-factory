@@ -4,6 +4,7 @@ plain git and tested on its own commit. Stand-in cases over a real git remote on
 import contextlib
 import io
 import json
+import re
 import subprocess
 import sys
 import tempfile
@@ -19,7 +20,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "plugins" / "factor
 from sfactory import config  # noqa: E402
 from sfactory.merge import cli as merge_cli  # noqa: E402
 from sfactory.deploy.model import Rollout  # noqa: E402
-from sfactory.merge import lane, queue, rollouts  # noqa: E402
+from sfactory.merge import gitrepo, lane, queue, rollouts, unasked  # noqa: E402
 from sfactory.merge.decide import Policy  # noqa: E402
 from sfactory.merge.gitrepo import PlainGit  # noqa: E402
 from sfactory.merge.land import Clock  # noqa: E402
@@ -182,7 +183,7 @@ class LaneTests(LaneCase):
     def test_red_checks_are_put_out_with_the_log_after_one_re_run_and_the_lane_goes_on(self):
         self.queued(1, "one", "b.txt", "b\n")
         self.queued(2, "two", "c.txt", "c\n")
-        self.forge.scripts[1] = [RED]
+        self.forge.scripts[1] = [RED, RUNNING, RED]
         self.assertEqual(self.lane().run(3600), 0)
         self.assertEqual((self.entry(1).state, self.entry(1).outcome, self.entry(2).state),
                          (queue.OUT, "checks", queue.LANDED))
@@ -377,6 +378,133 @@ class RolloutTests(LaneCase):
                                 f"DEPLOY: healthy: {sha[:7]} ({sha[:7]})"])
         failed = [self.rollout(sha, "failed", 1)]
         self.assertEqual(rollouts.watch(lambda: failed, git_.contains, sha, FakeClock(), 3600, said.append), 1)
+
+
+class WaitForTheLanding(LaneCase):
+    """`factory pr landed`: a delivery run's wait reads the lane's record only, and says where a change put out goes."""
+
+    def wait(self, number, seconds=3600, between=None):
+        words, said = [], []
+        clock = FakeClock()
+        if between:
+            clock.sleep = lambda s: (between(), FakeClock._sleep(clock, s))
+        code = lane.await_landing(self.project, number, clock, seconds, said.append,
+                                  lambda word, why: words.append(word))
+        return code, words, said
+
+    def test_it_waits_for_the_lane_and_ends_when_it_landed(self):
+        self.queued(1, "one", "b.txt", "b\n")
+        code, words, said = self.wait(1, between=lambda: self.lane().run(3600))
+        self.assertEqual((code, words), (0, []))
+        self.assertIn("LANDING #1: queued: waiting its turn", said)
+        self.assertTrue(said[-1].startswith("LANDING #1: landed as"), said)
+
+    def test_put_out_it_says_the_word_its_flow_routes_and_the_log_last(self):
+        self.queued(1, "one", "a.txt", "one\nTWO\nthree\n")
+        self.queued(2, "two", "a.txt", "one\nZWEI\nthree\n")
+        self.queued(3, "three", "c.txt", "c\n")
+        self.forge.scripts[3] = [RED]
+        self.lane().run(3600)
+        self.assertEqual(self.wait(2)[:2], (1, ["conflict"]))
+        code, words, said = self.wait(3)
+        self.assertEqual((code, words), (1, ["checks"]))
+        self.assertIn("FAILED tests/test_x.py::test_y", said[-1])  # the build it goes back to reads what broke
+
+    def test_it_waits_for_the_rollout_and_a_failed_one_is_its_own_word(self):
+        seen = []
+        self.queued(1, "one", "b.txt", "b\n")
+        self.lane(ships=lambda: seen).run(3600)
+        self.assertEqual(self.wait(1, seconds=600)[0], TEMPFAIL)  # landed, its rollout not yet seen: the step runs again
+        seen[:] = [Rollout(version=self.main(), started="2026-12-23T10:01:00+00:00", outcome="failed", id="r1")]
+        self.lane(ships=lambda: seen).run(3600)
+        self.assertEqual(self.wait(1)[:2], (1, ["rollout"]))
+
+    def test_a_change_never_queued_is_said_and_fails(self):
+        code, _, said = self.wait(9)
+        self.assertEqual(code, 1)
+        self.assertIn("NOT QUEUED #9", said[0])
+
+
+class TheYesAfterARepair(LaneCase):
+    """`factory pr unasked`: the person's yes stands after a sync only when its resolution stayed within the lines the
+    two sides conflicted on; a flow the project names lands without asking."""
+
+    def sync(self, resolution):
+        """The branch `one` (a yes at its head) gets main merged in with a conflict, resolved as `resolution` says."""
+        self.branch("one", "a.txt", "one\nTWO\nthree\n")
+        yes = git(self.work, "rev-parse", "HEAD")
+        self.branch("other", "a.txt", "one\nZWEI\nthree\n")
+        git(self.work, "push", "-q", "origin", "other:main")
+        git(self.work, "checkout", "-q", "one")
+        merged = subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@t", "merge", "-q", "origin/other"],
+                                cwd=self.work, capture_output=True, text=True)
+        self.assertIn("CONFLICT", merged.stdout + merged.stderr)  # a merge left open with its conflict
+        for path, text in resolution.items():
+            (self.work / path).write_text(text)
+        git(self.work, "add", "-A")
+        git(self.work, "commit", "-qm", "merge main")
+        git(self.work, "push", "-q", "origin", "one:one")
+        return yes, git(self.work, "rev-parse", "HEAD")
+
+    def run_with_yes(self, basis):
+        from sfactory import runlog
+        run = runlog.start(self.project, str(self.work), "feature-delivery")
+        runlog.begin(run.id, "approve-merge")
+        runlog.end(run.id, "approved", person=True, basis=basis)
+        runlog.finish(run.id, "ok")  # what is read is its record
+        return run.id
+
+    def decide(self, run_id, head, **landing):
+        cfg = config.Config(root=self.here, landing=config.Landing(**landing))
+        self.forge.prs[1] = PullRequest(number=1, head=head, base="main", branch="one", checks=GREEN, title="one")
+        self.forge.labels[1] = set()
+        return unasked.decide(cfg, POLICY, self.forge, PlainGit(self.here), 1, "approve-merge", run_id, head)
+
+    def test_a_resolution_within_the_conflicting_lines_keeps_the_yes(self):
+        yes, head = self.sync({"a.txt": "one\nTWO ZWEI\nthree\n"})
+        self.assertIn("your yes for", self.decide(self.run_with_yes(yes), head))
+        self.assertEqual(self.decide(self.run_with_yes(yes), head, ask_after_repair="always"), "")
+
+    def test_a_resolution_beyond_them_asks_again(self):
+        yes, head = self.sync({"a.txt": "one\nTWO ZWEI\nthree\nand more\n"})
+        self.assertEqual(self.decide(self.run_with_yes(yes), head), "")
+
+    def test_a_resolution_that_changes_a_file_git_merged_clean_asks_again(self):
+        yes, head = self.sync({"a.txt": "one\nTWO\nthree\n", "elsewhere.txt": "new\n"})
+        self.assertEqual(self.decide(self.run_with_yes(yes), head), "")
+
+    def test_work_of_its_own_since_the_yes_asks_again(self):
+        self.branch("one", "a.txt", "one\nTWO\nthree\n")
+        yes = git(self.work, "rev-parse", "HEAD")
+        self.branch("one", "b.txt", "b\n", base="one")
+        self.assertEqual(self.decide(self.run_with_yes(yes), git(self.work, "rev-parse", "HEAD")), "")
+
+    def test_a_flow_the_project_names_lands_without_asking_on_green_checks_and_no_protected_file(self):
+        self.branch("one", "b.txt", "b\n")
+        head = git(self.work, "rev-parse", "HEAD")
+        from sfactory import runlog
+        run_id = runlog.start(self.project, str(self.work), "quick-change").id
+        runlog.finish(run_id, "ok")
+        self.assertEqual(self.decide(run_id, head), "")  # none by default: every change asks
+        self.assertIn("lands without asking", self.decide(run_id, head, unasked=["quick-change"]))
+        cfg = config.Config(root=self.here, landing=config.Landing(unasked=["quick-change"]))
+        self.forge.prs[1] = replace(self.forge.prs[1], checks=RED)
+        self.assertEqual(unasked.unasked(cfg, POLICY, self.forge, 1, "quick-change"), "")
+        self.forge.prs[1] = replace(self.forge.prs[1], checks=GREEN)
+        guarded = replace(POLICY, protected=(re.compile(r"b\.txt"),))
+        self.forge.files = lambda number: ("b.txt",)
+        self.assertEqual(unasked.unasked(cfg, guarded, self.forge, 1, "quick-change"), "")
+
+
+class Within(unittest.TestCase):
+    def test_a_resolution_is_within_the_conflict_blocks_only_when_every_clean_line_stays(self):
+        marked = "a\n<<<<<<< ours\nb\n=======\nc\n>>>>>>> theirs\nd\n"
+        self.assertTrue(gitrepo.within(marked, "a\nb c\nmore\nd\n"))
+        self.assertTrue(gitrepo.within(marked, "a\nd\n"))
+        self.assertFalse(gitrepo.within(marked, "a\nb\nd\ne\n"))
+        self.assertFalse(gitrepo.within(marked, "A\nb\nd\n"))
+        self.assertTrue(gitrepo.within("x\n", "x\n"))
+        self.assertFalse(gitrepo.within("x\n", "y\n"))
 
 
 class CliTests(unittest.TestCase):

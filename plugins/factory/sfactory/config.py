@@ -240,6 +240,12 @@ class Landing:
     docs/factory-toml.md#landing)."""
     candidates: int = 1  # changes tested at once: the second on the default branch plus the first, and so on
     reruns: int = 1  # times failed checks are run again before a change is put out of the lane (one flaky test)
+    ask_after_repair: str = "beyond"  # after a conflict is resolved, ask again: "beyond" the conflicting lines, or "always"
+    unasked: list[str] = field(default_factory=list)  # flows whose changes land without asking (a clean review, green
+    # checks, no protected file); none: every change asks
+
+
+ASK_AFTER_REPAIR = ("beyond", "always")  # beyond: only when the resolution changed more than the conflicting lines
 
 
 # each limit's number, in words (sfactory/limits.py measures it; its unit is the key's last word: hours or percent)
@@ -477,7 +483,12 @@ WRITABLE_FACTS = {"verify": WritableFact(("verify",), "commands", "Commands that
                   "landing.candidates": WritableFact(("landing",), "candidates", "Changes the lane tests at once",
                                                      "landing"),
                   "landing.reruns": WritableFact(("landing",), "reruns", "Re-runs of failed checks before a change is "
-                                                 "put out of the lane", "landing")}
+                                                 "put out of the lane", "landing"),
+                  "landing.ask_after_repair": WritableFact(("landing",), "ask_after_repair", "After a conflict is "
+                                                           "resolved, ask again: beyond the conflicting lines, or always",
+                                                           "landing"),
+                  "landing.unasked": WritableFact(("landing",), "unasked", "Flows whose changes land without asking",
+                                                  "landing", many=True)}
 
 
 def fact(cfg: "Config", name: str) -> tuple[Any, str] | None:
@@ -850,6 +861,10 @@ def parse(root: Path, text: str | None, path: Path, project: str | None = None) 
         setattr(cfg.landing, key, value)
     if cfg.landing.candidates < 1 or cfg.landing.reruns < 0:
         raise ConfigError(f"{path}: landing.candidates is at least 1 and landing.reruns at least 0")
+    if cfg.landing.ask_after_repair not in ASK_AFTER_REPAIR:
+        raise ConfigError(f"{path}: landing.ask_after_repair is {' or '.join(ASK_AFTER_REPAIR)}")
+    if not all(isinstance(v, str) and v.strip() for v in cfg.landing.unasked):
+        raise ConfigError(f"{path}: landing.unasked must be a list of flow ids")
     for key, value in raw.get("specs", {}).items():
         setattr(cfg.specs, key, value)
     for key, value in raw.get("sdlc", {}).items():

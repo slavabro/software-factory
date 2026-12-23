@@ -1,4 +1,5 @@
-"""Landing: gate, bring current, wait, re-run what the world ended, merge pinned to the head, watch the deploy."""
+"""The gate's waiting and merging: gate, bring current, wait, re-run what the world ended, merge pinned to the head, watch
+the deploy. A delivery flow lands through the lane (lane.py), which asks the gate's rules (decide.permits)."""
 
 from __future__ import annotations
 
@@ -153,19 +154,6 @@ def merge_now(forge: Forge, g: Gate, method: str = "merge", say: Say = print) ->
     left = "a fork's branch is left alone" if g.fork else forge.delete_branch(g.branch)  # a fork's name is not ours
     say(f"MERGED #{g.pr} as {short(sha)} ({left})  {g.title}")
     return 0, sha
-
-
-def land(forge: Forge, number: int, policy: Policy, clock: Clock, wait_seconds: float, say: Say = print,
-         method: str = "merge", fixes_base: bool = False, deploy: Callable[[str], int] | None = None,
-         hold: Callable[[str], tuple[bool, str] | None] = lambda head: None) -> int:
-    """`await_merge`, `merge_now` and the deploy watch in a row: what a flow does as separate steps, in one call."""
-    code, g = await_merge(forge, number, policy, clock, wait_seconds, say, fixes_base, hold)
-    if code:
-        return code
-    code, sha = merge_now(forge, g, method, say)
-    if code or deploy is None or (g.docs_only and not g.risky):
-        return code
-    return deploy(sha)
 
 
 def hold(forge: Forge, number: int, label: str, on: bool, say: Say = print) -> int:

@@ -32,13 +32,13 @@ from __future__ import annotations
 
 import re
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from enum import StrEnum
 
 from .. import config as config_mod
 from . import queue
 from . import rollouts as rollouts_mod
-from .checks import State, judge
+from .checks import RERUN_SHOWS, State, judge
 from .decide import Policy, permits, short
 from .forge import Forge, ForgeError
 from .gitrepo import Git, GitError
@@ -79,6 +79,7 @@ class Lane:
     clock: Clock
     say: Say
     rollouts: rollouts_mod.Read | None = None  # production's rollouts; None: the project ships nothing
+    rerunning: dict[str, float] = field(default_factory=dict)  # candidates whose re-run was asked for: when
 
     # ---- entry -------------------------------------------------------------------------------------------------
 
@@ -221,6 +222,9 @@ class Lane:
             return Turn.WAIT, "waiting for the changes before it"
         entry = train[0]
         seen = judge(self.forge.commit_checks(entry.candidate), self.policy, entry.candidate)
+        if seen.state is State.RED and self.clock.now() - self.rerunning.get(entry.candidate, -RERUN_SHOWS) < RERUN_SHOWS:
+            return Turn.WAIT, f"#{entry.pr}: waiting for the re-run to start"  # what shows is the run before it
+        self.rerunning.pop(entry.candidate, None)
         if seen.state is State.WAIT:
             queue.put(entry, reason=f"testing {short(entry.candidate)}: {seen.words}")
             return Turn.WAIT, f"#{entry.pr} at {short(entry.candidate)}: {seen.words}"
@@ -230,6 +234,7 @@ class Lane:
             return Turn.WAIT, f"#{entry.pr}: the world ended a job, running it again"
         if seen.state is State.RED:
             if entry.reruns < self.landing.reruns and self.forge.rerun_failed(entry.candidate):
+                self.rerunning[entry.candidate] = self.clock.now()
                 queue.put(entry, reruns=entry.reruns + 1, reason=f"checks {seen.words}: running them again "
                                                                  f"({entry.reruns + 1} of {self.landing.reruns})")
                 return Turn.WAIT, f"#{entry.pr}: checks {seen.words}, running them again"
@@ -309,3 +314,43 @@ class Lane:
     def rebuild(self, entries: list[queue.Entry]) -> None:
         for e in entries:
             queue.put(e, state=queue.QUEUED, candidate="", base="", reruns=0, reason="waiting its turn")
+
+
+def await_landing(project: str, number: int, clock: Clock, wait_seconds: float, say: Say,
+                  outcome: Callable[[str, str], None] = lambda word, summary: None) -> int:
+    """Wait for the lane to land the pull request, and for the rollout that carries it: the delivery run's "wait for
+    the landing". Reads the lane's record only (the landing flow writes it). Exit 0 landed and its rollout healthy
+    (or the project ships nothing); 1 put out (`outcome(word, why)`: conflict, checks or rules, the failed jobs' log
+    said last, so the step it goes back to reads it), its rollout failed (`rollout`), or not in the lane; 75 still
+    waiting at the deadline (the step runs again)."""
+    deadline, last = clock.now() + wait_seconds, ""
+    while True:
+        entry = queue.get(project, number)
+        held = queue.held(project)[0]
+        if entry is None:
+            say(f"NOT QUEUED #{number}: the lane has no record of it (factory pr queue {number})")
+            return 1
+        words = f"{entry.state}: {entry.reason}" + (f" (the lane holds: {held})" if held and entry.state in
+                                                     queue.WAITING else "")
+        if entry.state == queue.LANDED:
+            words = f"landed as {short(entry.landed)}; its rollout: {entry.rollout_state or rollouts_mod.WAITING}"
+        if words != last:
+            say(f"LANDING #{number}: {words}")
+            last = words
+        if entry.state == queue.OUT:
+            outcome(entry.outcome, entry.reason)
+            if entry.log:
+                say("The failed jobs' log:")
+                say(entry.log)
+            return 1
+        if entry.state == queue.GONE:
+            return 1
+        if entry.state == queue.LANDED and entry.rollout_state in rollouts_mod.FINAL:
+            if entry.rollout_state == rollouts_mod.FAILED:
+                outcome("rollout", f"the rollout that carries it failed ({entry.rollout}): revert it, or fix forward")
+                return 1
+            return 0
+        if clock.now() >= deadline:
+            say(f"LANDING #{number}: still waiting after {wait_seconds / 60:.0f} min (exit {TEMPFAIL}: run it again)")
+            return TEMPFAIL
+        clock.sleep(POLL_SECONDS)

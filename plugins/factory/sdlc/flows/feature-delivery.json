@@ -155,7 +155,7 @@
     {
       "id": "open-pr",
       "block": "factory:open-pr",
-      "description": "Open the PR, held for you: CI runs on it, and the merge gate answers ASK until you release it",
+      "description": "Open the PR, held for you: CI runs on it, and it waits for your yes",
       "inputs": {
         "hold": "true"
       }
@@ -235,9 +235,17 @@
           "decision": "approve"
         }
       },
-      "instructions": "The merge gate found the branch in conflict with main. This step does one thing: resolve the open merge. Resolve the conflicts `git status` shows, keeping both sides' intent, and change nothing else: fix no other finding, tick nothing, and run no full test suite, by the factory's command or the suite's own: at most the tests of the files you resolved (CI runs on the merged work once it is pushed, and the merge gate waits for it). This overrides the skill's section on a step that runs again. If no merge is open (a session run), merge origin/main first. Do not commit: the factory commits.",
+      "instructions": "The lane found the branch in conflict with main (git could not merge it). This step does one thing: resolve the open merge. Resolve the conflicts `git status` shows, keeping both sides' intent, and change nothing else: fix no other finding, tick nothing, and run no full test suite, by the factory's command or the suite's own: at most the tests of the files you resolved (CI runs on the merged work once it is pushed, and the lane tests the merged work again). This overrides the skill's section on a step that runs again. If no merge is open (a session run), merge origin/main first. Do not commit: the factory commits.",
       "exits": {
         "ok": "push"
+      }
+    },
+    {
+      "id": "unasked",
+      "block": "factory:unasked",
+      "description": "Land without asking you? Only by the project's [landing] rules: your yes still stands after a repair within the conflicting lines, or this flow lands without asking",
+      "exits": {
+        "unasked": "approve-merge"
       }
     },
     {
@@ -259,7 +267,7 @@
       "block": "factory:approve",
       "description": "Approve the merge",
       "asks": "always",
-      "shows": "its report, the change, its checks, its review and the looks at its pages; approving is for the work as it is now, and lets the merge gate merge it",
+      "shows": "its report, the change, its checks, its review and the looks at its pages; approving is for the work as it is now, and puts it in the lane onto main",
       "review": {
         "set": "code",
         "files": [
@@ -278,7 +286,13 @@
         "changes": "build",
         "rejected": "end"
       },
-      "binds": "head"
+      "binds": "head",
+      "preapproved": {
+        "if_kept": {
+          "from": "unasked",
+          "file": "yes.md"
+        }
+      }
     },
     {
       "id": "revise-merge",
@@ -292,44 +306,33 @@
       }
     },
     {
-      "id": "release",
-      "block": "factory:release-pr",
-      "description": "Release the hold: you said yes",
+      "id": "queue",
+      "block": "factory:queue",
+      "description": "Put it in the lane: you said yes, and the yes is its place in line",
       "requires": {
         "approve-merge": "approved"
       }
     },
     {
-      "id": "merge-gate",
-      "block": "factory:merge-gate",
-      "description": "Wait for the merge gate: CI green on the exact head",
+      "id": "landed",
+      "block": "factory:landed",
+      "description": "Wait for the landing: the lane tests it on main as it is and lands that, then its rollout. Put out, it goes back: a conflict to the sync, red checks to the build with the log",
       "inputs": {
-        "wait_minutes": "40"
+        "wait_minutes": "120"
+      },
+      "transient_retries": 5,
+      "exits": {
+        "conflict": "sync",
+        "checks": "build",
+        "rollout": "end"
+      },
+      "requires": {
+        "approve-merge": "approved"
       },
       "on_fail": {
         "back_to": "build",
         "retries": 1
-      },
-      "exits": {
-        "conflict": "sync"
       }
-    },
-    {
-      "id": "merge",
-      "block": "factory:merge",
-      "description": "Merge it, pinned to the approved head",
-      "requires": {
-        "approve-merge": "approved"
-      }
-    },
-    {
-      "id": "watch",
-      "block": "factory:watch-deploy",
-      "description": "Watch the deploy",
-      "inputs": {
-        "watch_minutes": "15"
-      },
-      "on_fail": "continue"
     }
   ]
 }

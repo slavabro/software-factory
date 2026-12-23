@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import json
 import subprocess
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
@@ -88,8 +89,27 @@ def _pr_state(pr: dict[str, Any]) -> str:
     return "pr.clean" if pr.get("mergeable") == "MERGEABLE" else ""
 
 
-def read(root: Path, default_branch: str, wanted: set[str], gh: str = "gh") -> list[Event]:
-    """The GitHub events `wanted` names, as GitHub shows them now (the latest of each kind)."""
+Conflicts = Callable[[str, str], bool | None]  # (the base's commit, the head) -> do they conflict; None: not known yet
+
+
+def git_conflicts(root: Path) -> Conflicts:
+    """Whether git conflicts merging the head into the base, asked in the checkout at `root`: the fact a repair is
+    sent on, never the forge's stored flag, which can lag after a push. None when git cannot be asked."""
+    from .merge.gitrepo import GitError, PlainGit
+
+    def ask(base: str, head: str) -> bool | None:
+        try:
+            return bool(PlainGit(root).conflicts(base, head))
+        except GitError:
+            return None
+    return ask
+
+
+def read(root: Path, default_branch: str, wanted: set[str], gh: str = "gh",
+         conflicts: Conflicts | None = None) -> list[Event]:
+    """The GitHub events `wanted` names, as GitHub shows them now (the latest of each kind). A pull request the forge
+    says conflicts is `pr.conflicted` only once git says so too (`conflicts`, default: git in `root`): one git merges
+    clean is behind, and one git cannot be asked about yet fires nothing."""
     out: list[Event] = []
     read_at = datetime.now(timezone.utc).isoformat(timespec="seconds")
     if wanted & {"pr.opened", "pr.merged"}:
@@ -112,6 +132,9 @@ def read(root: Path, default_branch: str, wanted: set[str], gh: str = "gh") -> l
         for pr in _gh(root, gh, "pr", "list", "--state", "open", "--json",
                       "number,url,headRefName,headRefOid,baseRefOid,mergeable,mergeStateStatus"):
             name, branch, head = _pr_state(pr), str(pr.get("headRefName", "")), str(pr.get("headRefOid", ""))
+            if name == "pr.conflicted" and branch.startswith(FACTORY_HEADS):
+                said = (conflicts or git_conflicts(root))(str(pr.get("baseRefOid", "")), head)
+                name = "" if said is None else name if said else "pr.behind"
             if name in wanted and branch.startswith(FACTORY_HEADS):
                 out.append(Event(name, f"{name}:#{pr['number']}:{head}:{pr.get('baseRefOid', '')}", {
                     "pr": str(pr["number"]), "branch": branch, "head": head, "url": str(pr.get("url", ""))}, read_at))

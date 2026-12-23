@@ -232,6 +232,10 @@ class FakeForge:
         self.calls.append("rerun")
         return self.rerun
 
+    def rerun_failed(self, head):
+        self.calls.append("rerun-failed")
+        return self.rerun
+
 
 def pr(**over):
     return snap(**over).pr
@@ -246,9 +250,15 @@ class Clock(land.Clock):
         self.t += seconds
 
 
-def run_land(forge, wait=3600, **kw):
+def run_land(forge, wait=3600, policy=POLICY, method="merge", deploy=None, **kw):
+    """Wait for the gate, merge, watch: the merge gate's own steps in a row."""
     said = []
-    code = land.land(forge, 7, kw.pop("policy", POLICY), Clock(), wait, said.append, **kw)
+    code, g = land.await_merge(forge, 7, policy, Clock(), wait, said.append, **kw)
+    if code:
+        return code, said
+    code, sha = land.merge_now(forge, g, method, said.append)
+    if not code and deploy is not None and not (g.docs_only and not g.risky):
+        code = deploy(sha)
     return code, said
 
 
@@ -359,7 +369,7 @@ class LandTests(unittest.TestCase):
 
 
 class ComposeTests(unittest.TestCase):
-    """What a flow does as separate steps (wait for the gate, merge, watch) is the same as `land` in one call."""
+    """What a flow does as separate steps: wait for the gate, then merge."""
 
     def test_waiting_then_merging_is_landing(self):
         forge = FakeForge(pr(checks=(ok("Tests"), Check("CI OK", False))), pr())
@@ -424,8 +434,11 @@ class CliTests(unittest.TestCase):
         with mock.patch.object(land, "Clock", Clock), \
                 mock.patch.object(merge_cli, "ci_log", lambda cfg: lambda head: f"the log of {head[:7]}"):
             self.assertEqual(self.run_cli(FakeForge(pr()), "checks", "7", "--wait-minutes", "5")[0], 0)
-            code, text = self.run_cli(FakeForge(red), "checks", "7", "--wait-minutes", "5")
+            running = pr(checks=(ok("Tests"), Check("CI OK", False)))
+            forge = FakeForge(red, running, red)  # red, its re-run runs, red again: the project's one re-run is used
+            code, text = self.run_cli(forge, "checks", "7", "--wait-minutes", "5")
             self.assertEqual((code, text.rstrip().endswith("the log of aaaaaaa")), (1, True))
+            self.assertEqual(forge.calls.count("rerun-failed"), 1)
             self.assertEqual(self.run_cli(FakeForge(cancelled), "checks", "7", "--wait-minutes", "5")[0], TEMPFAIL)
 
     def test_merge_refuses_a_head_the_decision_was_not_for(self):
@@ -491,6 +504,17 @@ class ChecksTests(unittest.TestCase):
         for over in ({"labels": ("hold",)}, {"body": ""}, {"mergeable": "CONFLICTING"}):
             with self.subTest(over=over):
                 self.assertEqual(run_checks(FakeForge(pr(**over)))[0], 0)
+
+    def test_red_checks_run_again_before_they_count_so_a_flaky_test_does_not_send_the_work_back(self):
+        red = pr(checks=(Check("Tests", True, "failure"), Check("CI OK", True, "failure")))
+        running = pr(checks=(Check("Tests", False), Check("CI OK", False)))
+        forge = FakeForge(red, red, running, pr())  # the re-run shows a moment later, then goes green
+        self.assertEqual(run_checks(forge, reruns=1)[0], 0)
+        self.assertEqual(forge.calls.count("rerun-failed"), 1)
+        forge = FakeForge(red, running, red)
+        code, said = run_checks(forge, reruns=1)
+        self.assertEqual((code, forge.calls.count("rerun-failed")), (1, 1))  # red again: it counts, with the log
+        self.assertIn("running the failed jobs again (1 of 1)", said)
 
     def test_red_checks_hand_back_the_failed_jobs_log_and_exit_1(self):
         red = pr(checks=(Check("Tests", True, "failure"), Check("CI OK", True, "failure")))
