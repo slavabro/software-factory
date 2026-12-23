@@ -491,6 +491,8 @@ class RunTests(Base):
         code, started = call("run", "start", "feature", "--session", "s1")
         self.assertEqual((code, started["next"]["step"]["id"]), (0, "design"))
         rid = started["run"]
+        code, refused = call("run", "start", "feature")  # one at a time: refused, and says so by its exit code
+        self.assertEqual((code, refused), (1, ""))
         code, began = call("run", "begin", rid, "design", "--model", "opus")
         self.assertEqual((code, began["ok"], began["next"]["open"]), (0, True, True))
         code, ended = call("run", "end", rid, "design", "--result", "ok")
