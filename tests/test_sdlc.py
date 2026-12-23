@@ -139,21 +139,22 @@ class FactoryLayer(unittest.TestCase):
                 # what a starter needs of a project (its `[verify]`) is asked when a run starts, not of a plain repo
                 self.assertEqual([x for x in found if sdlc.NEEDS_UNSET not in x], [], tid)
 
-    def test_feature_delivery_looks_after_the_checks_and_again_after_gate(self):
-        """The look step runs outside the agent's box (a script block); Complete reads the first look, the merge report
-        and its approval the second, taken at the head the approval binds."""
+    def test_every_shipped_flow_looks_once_after_the_review_gate(self):
+        """The look step runs outside the agent's box (a script block), once, after the review gate, so it sees the head
+        the merge approval binds; the merge report and its approval show it. Complete reads no look."""
         self.assertEqual(sdlc.factory_blocks()["factory:look"].kind, "script")
+        for name in sdlc.starters():
+            looks = [s for s in sdlc.shipped(name).get("steps", []) if s.get("block") == "factory:look"]
+            self.assertLessEqual(len(looks), 1, name)
         flow = sdlc.shipped("feature-delivery")
         steps = {s["id"]: s for s in flow["steps"]}
         order = [s["id"] for s in flow["steps"]]
-        self.assertEqual(order[order.index("checks") + 1], "look")
-        self.assertEqual(order[order.index("gate") + 1], "look-again")
-        for sid in ("look", "look-again"):
-            self.assertEqual((steps[sid]["block"], steps[sid]["makes"]), ("factory:look", ["looks.md"]))
-            self.assertEqual(steps[sid]["on_fail"]["back_to"], "build")
-        self.assertEqual(steps["complete"]["inputs"]["looks"], {"from": "look", "file": "looks.md"})
-        self.assertEqual(steps["report-merge"]["inputs"]["looks"], {"from": "look-again", "file": "looks.md"})
-        self.assertIn({"from": "look-again", "file": "looks.md"}, steps["approve-merge"]["review"]["files"])
+        self.assertEqual(order[order.index("gate") + 1], "look")
+        self.assertEqual((steps["look"]["block"], steps["look"]["makes"]), ("factory:look", ["looks.md"]))
+        self.assertEqual(steps["look"]["on_fail"]["back_to"], "build")
+        self.assertNotIn("inputs", steps["complete"])
+        self.assertEqual(steps["report-merge"]["inputs"]["looks"], {"from": "look", "file": "looks.md"})
+        self.assertIn({"from": "look", "file": "looks.md"}, steps["approve-merge"]["review"]["files"])
         self.assertTrue(any("factory look --check" in h["run"] for h in steps["design"]["after"]))
 
     def test_feature_delivery_says_before_the_design_approval_what_will_be_looked_at(self):

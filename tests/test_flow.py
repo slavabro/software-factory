@@ -1329,6 +1329,26 @@ class RedChecksTests(Base):
             self.assertNotIn(noise, told)
 
 
+class InstructionsTests(Base):
+    """A step's instructions name the run's facts as the step's commands do ($FACTORY_SUBJECT, ${FACTORY_DATA_X});
+    `advance` gives them filled in, so a session and the engine show the agent the same words."""
+
+    def test_the_runs_facts_in_instructions_are_filled_in_and_others_are_left(self):
+        named = {"name": "Named", "description": "One agent step.", "runs_in": ["session"],
+                 "triggers": [{"manual": True}],
+                 "steps": [{"id": "design", "block": "repo:design",
+                            "instructions": "The subject is task-$FACTORY_SUBJECT in ${FACTORY_PROCESS}, "
+                                            "run $FACTORY_RUN; for $FACTORY_DATA_SIZE; $HOME and $NOT_OURS stay."}]}
+        repo = make_project(self.base, {"named": named})
+        p = sdlc.load(config.load(repo))
+        run = runlog.start(SHOP, str(repo), "named", target="task", subject="246", data={"size": "S"})
+        said = flow.advance(p, run)["step"]["instructions"]
+        self.assertEqual(said, f"The subject is task-246 in named, run {run.id}; for S; $HOME and $NOT_OURS stay.")
+        self.assertIn("$FACTORY_SUBJECT", flow.plan(p, "named")[0]["instructions"])  # the plan itself is not changed
+        flow.begin(p, run.id, "design")
+        self.assertIn("task-246", flow.advance(p, runlog.get(run.id))["step"]["instructions"])  # the open step too
+
+
 class ReviseTests(Base):
     """Approve with a note, Revise and the Revise setting (#456), through a real run log on a project's flow and the
     shipped feature delivery; nothing runs an agent."""
@@ -1435,7 +1455,7 @@ class ReviseTests(Base):
         runlog.output_end(run_id, row.seq, head="c0ffee2")
         runlog.end(run_id, "ok")
         again = walk_to("approve-merge")
-        self.assertEqual(again[:5], ["open-pr", "checks", "look", "complete", "gate"])  # pushed and proved again by CI
+        self.assertEqual(again[:5], ["open-pr", "checks", "complete", "gate", "look"])  # pushed and proved again by CI
         self.assertEqual(again[-1], "report-merge")
         self.assertFalse({"design", "review", "build", "docs"} & set(again))
         flow.answer(self.p, run_id, "approve-merge", "approved", who="desk", person=True)
