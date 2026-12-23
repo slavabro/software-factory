@@ -36,6 +36,8 @@ PYTHONPATH=plugins/factory python3 -m skillcheck . --strict
 PYTHONPATH=plugins/factory python3 -m sfactory os check
 PYTHONPATH=plugins/factory python3 -m sfactory sdlc check   # a flow or a block changed
 claude plugin validate --strict . && claude plugin validate --strict plugins/factory
+# a skill, flow or block changed: its eval cases with a real agent (paid, never in CI; the `evals` tier's command,
+#   plugins/factory/evals/README.md), on the engine's machine or here
 # runtime/ or engine/ (a virtualenv with: pip install -r engine/requirements.lock -e runtime -e engine mypy):
 #   (cd runtime && python -m unittest tests.test_x)    (cd engine && python -m unittest tests.test_x)
 #   engine code changed: (cd engine && python -m mypy engine)
