@@ -9,6 +9,7 @@ import itertools
 import json
 import signal
 import subprocess
+import threading
 import time
 import unittest
 from pathlib import Path
@@ -448,6 +449,17 @@ class ProcessTest(unittest.TestCase):
             self.assertEqual(process.kill_stale(worktree, grace=2), leader.pid)
             time.sleep(0.3)
             self.assertIsNone(process.started_at(child), "the leader's child kept running")
+
+    def test_a_killed_group_is_gone_when_kill_group_returns(self):
+        """The agent's cancel test once found the group still there: a killed member stays in its group until it is
+        reaped, so kill_group waits for that before it returns."""
+        leader = subprocess.Popen(["sh", "-c", "trap '' TERM; sleep 60 & sleep 60 & wait"], start_new_session=True)
+        self.addCleanup(lambda: process.group_alive(leader.pid) and os.killpg(leader.pid, signal.SIGKILL))
+        reaper = threading.Thread(target=leader.wait, daemon=True)  # the leader's parent reaps it, as asyncio does
+        reaper.start()
+        time.sleep(0.3)
+        process.kill_group(leader.pid, grace=0.2)
+        self.assertFalse(process.group_alive(leader.pid), "the group outlived kill_group")
 
     def test_a_reused_pid_is_not_killed(self):
         with tempfile.TemporaryDirectory() as tmp:
