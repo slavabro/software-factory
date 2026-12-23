@@ -22,6 +22,7 @@ import io
 import json
 import os
 import re
+import string
 import subprocess
 import sys
 import tarfile
@@ -305,7 +306,7 @@ def _advance(project: sdlc.Project, run: runlog.Run) -> dict[str, Any]:
         if run.ended:
             return {"state": "done", "result": run.result, "run": run.id}
         if (open_step := run.open_step) is not None:
-            return _view(by[open_step.step], open_step.attempt, True)
+            return _view(instructions(by[open_step.step], run, open_step.attempt), open_step.attempt, True)
         target = _first(by, order) if not run.steps else _after(run, by, order, project.catalog.sleep_retries,
                                                                 project.catalog.max_retries)
         if isinstance(target, tuple):
@@ -323,7 +324,8 @@ def _advance(project: sdlc.Project, run: runlog.Run) -> dict[str, Any]:
             runlog.end(run.id, "approved", auto=True, basis=version(run) if entry.get("binds") == "head" else "")
             run = _reload(run.id)
             continue
-        return _view(entry, run.attempts(target) + 1, False)
+        attempt = run.attempts(target) + 1
+        return _view(instructions(entry, run, attempt), attempt, False)
 
 
 def step_minutes(entry: dict[str, Any], process: dict[str, Any]) -> int:
@@ -395,17 +397,32 @@ def _expect(project: sdlc.Project, run: runlog.Run, step: str, kinds: Iterable[s
 
 # ---- the deterministic parts ---------------------------------------------------------------------------------------
 
+def run_facts(run: runlog.Run, step: str, attempt: int) -> dict[str, str]:
+    """The run's own facts as a step reads them: its commands as environment variables, its instructions as
+    `$NAME` (`instructions`). One list, so an agent's words and a command's environment cannot disagree."""
+    subject_data = targets.BY_KEY[run.target].data if run.target in targets.BY_KEY else ""
+    data = {**run.data, **({subject_data: run.subject} if subject_data and run.subject else {})}
+    return {"FACTORY_RUN": run.id, "FACTORY_PROCESS": run.process, "FACTORY_STEP": step,
+            "FACTORY_TARGET": run.target, "FACTORY_SUBJECT": run.subject, "FACTORY_ATTEMPT": str(attempt),
+            "FACTORY_PROJECT": run.project,
+            **{f"FACTORY_DATA_{k.upper()}": str(v) for k, v in data.items() if INPUT_NAME.fullmatch(k)}}
+
+
+def instructions(entry: dict[str, Any], run: runlog.Run, attempt: int) -> dict[str, Any]:
+    """`entry` with the run's facts filled into its instructions (`$FACTORY_SUBJECT`, `${FACTORY_DATA_X}`); any other
+    `$` is left as written. What `advance` gives a session and the engine alike; the plan itself is not changed."""
+    said = entry.get("instructions")
+    if not said or "$" not in said:
+        return entry
+    return {**entry, "instructions": string.Template(said).safe_substitute(run_facts(run, entry["id"], attempt))}
+
+
 def _env(run: runlog.Run, step: str, phase: str, attempt: int,
          given: dict[str, str] | None = None) -> dict[str, str]:
     out = outputs.folder(run.id, step, attempt)
-    subject_data = targets.BY_KEY[run.target].data if run.target in targets.BY_KEY else ""
-    data = {**run.data, **({subject_data: run.subject} if subject_data and run.subject else {})}
-    env = dict(os.environ, FACTORY_RUN=run.id, FACTORY_PROCESS=run.process, FACTORY_STEP=step, **{IN_FLOW: run.id},
-                FACTORY_PHASE=phase, FACTORY_TARGET=run.target, FACTORY_SUBJECT=run.subject,
-                FACTORY_ATTEMPT=str(attempt),
+    env = dict(os.environ, **run_facts(run, step, attempt), **{IN_FLOW: run.id}, FACTORY_PHASE=phase,
                 **({engine_mod.RUN_PYTHON: sys.executable} if run.executor == "engine" else {}),  # its own build's CLI
-                FACTORY_OUT=str(out), FACTORY_RESULT=str(outputs.result_path(out)), FACTORY_PROJECT=run.project,
-                **{f"FACTORY_DATA_{k.upper()}": str(v) for k, v in data.items() if INPUT_NAME.fullmatch(k)},
+                FACTORY_OUT=str(out), FACTORY_RESULT=str(outputs.result_path(out)),
                 **{f"FACTORY_IN_{k.upper()}": v for k, v in (given or {}).items()})
     # The run's environment, for a step's command and its before/after actions as for its agent: the repo's own tools
     # (`[worktree] path`, e.g. its virtualenv's bin) come first on PATH.
