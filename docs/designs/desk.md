@@ -165,7 +165,7 @@ Windows: Engine › │ Machines › │ Not built yet: Incidents (#135) │ Ide
   runs are a reading too. The run log's 14 days and the action log are local files. A read that fails says "Couldn't
   read" with its reason where its figure would be, never a zero; a part read from only some projects says "N of M
   read". A run log that can't be read is said in the finding, the vitals, Running and the run trends; the rest of
-  the page stands. The engine's state (`engine.state`), the inbox with every project's support (`inbox`) and the Production page's view (`production`) are readings too: a page takes the last answer at once and a read that failed is not kept, so the next look asks again.
+  the page stands. The engine's state (`engine.state`), its running feeds (`engine.feeds`), every flow at its merge (`flows.catalogue`), the inbox with every project's support (`inbox`) and the Production page's view (`production`) are readings too: a page takes the last answer at once and a read that failed is not kept, so the next look asks again.
 - **Live**: the finding, the vitals and the windows' read-only parts are live regions; forms never move under a
   click.
 
