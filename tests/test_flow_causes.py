@@ -110,6 +110,30 @@ class CauseTests(Cases):
         _, _, nxt = self.failing(3, verify={"on_fail": {"back_to": "build", "retries": 1}, "transient_exits": [3]})
         self.assertEqual(nxt["step"]["id"], "verify")
 
+    def test_a_step_a_signal_stopped_failed_by_the_world_and_runs_again_not_the_work_before_it(self):
+        # a shutdown, a restart or a stop ends the command, not the change: whatever exit codes the step names
+        for n, command in enumerate(("kill -TERM $$", "sh -c 'kill -TERM $$'")):  # killed (-15), or a shell's child (143)
+            with self.subTest(command=command):
+                repo = self.project(process(verify={"on_fail": {"back_to": "build", "retries": 1},
+                                                    "transient_exits": [], "transient_retries": 2}), command)
+                run = runlog.start(SHOP, str(repo), "feature", target="task", subject=str(n))
+                with self.merged(repo) as p:
+                    self.to_verify(p, run)
+                    flow.execute(p, run.id, "verify")
+                    nxt = flow.advance(p, runlog.get(run.id))
+                self.assertEqual(runlog.get(run.id).steps[-1].cause, runlog.WORLD)
+                self.assertEqual(nxt["step"]["id"], "verify")  # not `build`, where its on_fail goes back to
+                self.assertEqual(runlog.get(run.id).failures("verify"), 0)
+
+    def test_a_command_that_crashed_on_a_signal_of_its_own_is_the_changes(self):
+        repo = self.project(process(verify={"on_fail": {"back_to": "build", "retries": 1}}), "kill -SEGV $$")
+        run = runlog.start(SHOP, str(repo), "feature")
+        with self.merged(repo) as p:
+            self.to_verify(p, run)
+            flow.execute(p, run.id, "verify")
+            nxt = flow.advance(p, runlog.get(run.id))
+        self.assertEqual((runlog.get(run.id).steps[-1].cause, nxt["step"]["id"]), (runlog.CHANGE, "build"))
+
     def test_a_step_says_how_often(self):
         p, run, _ = self.failing(75, verify={"transient_retries": 0})
         self.assertEqual(flow.advance(p, runlog.get(run.id))["result"], "failed")
