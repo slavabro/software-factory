@@ -22,7 +22,7 @@ from dataclasses import dataclass, replace
 from datetime import datetime
 from typing import Any
 
-from engine import production, schedules
+from engine import awake, production, schedules
 from engine.factory import deploy_policy, deploy_releases
 from engine.readings import Reading, Readings
 from engine.settings import EngineSettings
@@ -166,6 +166,27 @@ def _one(p: production.ProductView, env: Any, before: Any, now: float) -> Next:
     return Next(name, WAITS, f"{label} waits for your yes", version, label, title)
 
 
+def on_its_way(p: production.ProductView, nexts: list[Next]) -> bool:
+    """Whether a release is on its way into an environment whose gate ships by itself: it ships or rolls now, or, into
+    the first environment, a release newer than what runs waits only for its CI. Delivery has work then, and holds the
+    machine awake for it (awake.work): asleep, it would ship nothing until someone woke the machine."""
+    first = p.deploy.environments[0].name if p.deploy.environments else ""
+    releases = (p.releases.value if p.releases else None) or []
+    order = [r.version for r in releases]
+    for env, n in zip(p.deploy.environments, nexts):
+        if not deploy_policy.alone(env.gate):
+            continue
+        if n.state in (SHIPS, ROLLING):
+            return True
+        running = [v.running.version for v in p.environment(env.name) if v.running]
+        if env.name != first or not running:
+            continue
+        newest = min(order.index(r) if r in order else len(order) for r in running)  # never back: newer than all
+        if any(r.ci == deploy_releases.RUNNING for r in releases[:newest]):
+            return True
+    return False
+
+
 def ships_alone(deploy: Any) -> bool:
     """Whether any environment's gate lets a release through with no one asked: only then is there work here."""
     return any(deploy_policy.alone(e.gate) for e in deploy.environments)
@@ -203,7 +224,11 @@ async def deliver(client: Any, settings: EngineSettings, readings: Readings) -> 
         if p.problem:
             continue
         try:
-            due = [n for n in decide(replace(p, rollouts=await _runs(client, p))) if n.state == SHIPS]
+            p = replace(p, rollouts=await _runs(client, p))
+            nexts = decide(p)
+            if on_its_way(p, nexts):
+                awake.work()
+            due = [n for n in nexts if n.state == SHIPS]
             if due:  # decided again on fresh reads before anything starts: this product's kept reads are redone
                 for kind in ("deploy.record", "deploy.paused", "deploy.releases", "instance.health"):
                     kept = readings.of(kind)

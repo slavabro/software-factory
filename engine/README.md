@@ -32,7 +32,7 @@ obeys. For development, a virtualenv with
 | `engine/activities/` | the flow steps (`flows.py`), and prepare, agent session, report and clean (`repo.py`, `agent.py`) |
 | `engine/handover.py` | starts the actions a flow step hands over (`hands_over`), once each, through `actions.py` |
 | `engine/process.py` | process groups, pidfile with start time, the worktree lock, keep-awake, sleep detection |
-| `engine/awake.py` | the worker holds the machine awake while any work (not upkeep) executes |
+| `engine/awake.py` | the worker holds the machine awake while any work executes (upkeep only when it says it is work: delivery waiting on CI) |
 | `engine/support/` | [support](../docs/factory-sdlc.md#support) composed from `factory_runtime.support`: the signal kinds and operations (`catalog.py`), adapters, sweep, the flows' script steps and `factory engine support`; `workflows/support.py` takes each signal in |
 | `engine/steps.py` | prepare in a child process, so a cancel can stop the repo's setup |
 | `engine/infra/` | the Docker Compose project: Temporal server, Postgres, UI, one-shot setup |

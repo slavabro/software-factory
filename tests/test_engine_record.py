@@ -120,6 +120,22 @@ class EngineRecordTest(unittest.TestCase):
         self.build("b1", "aaa", current=True)  # a person ran `factory engine upgrade` themselves
         self.assertEqual(self.outcomes(), [("aaa", "deployed")])
 
+    def test_a_deploy_that_starts_during_a_read_is_never_also_a_build_no_deploy_started(self):
+        self.build("b1", "aaa", current=True)
+        self.deploy("aaa", "0")
+        read = enginedeploy.recent
+
+        def starts_meanwhile(state, limit=5):  # the deploys are read, then a deploy starts and makes its build
+            runs = read(state, limit)
+            self.deploy("bbb", None, age=-995)
+            self.build("b2", "bbb")
+            return runs
+
+        with mock.patch.object(enginedeploy, "recent", starts_meanwhile):
+            got = RECORD.rollouts(ROOT, "production/engine", 20)
+        self.assertEqual([(r.version, r.outcome) for r in got], [("aaa", "deployed")])  # the new one: next read
+        self.assertEqual(self.outcomes(), [("bbb", "running"), ("aaa", "deployed")])
+
     def test_a_deploy_says_which_build_it_made_not_how_it_tidied_up_after(self):
         text = ("factory engine: worker for build b9: launchd x\nfactory engine: current build: b9 (was b8)\n"
                 "factory engine: retired build b8 (drained)\nfactory engine: deleted 2 old build version(s) from the server: x\n"

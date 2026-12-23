@@ -99,7 +99,9 @@ appends the time), `<event>-<8 hex>` from an event, `<run id>/<step>-<attempt>` 
 `systemd-inhibit` on Linux): Temporal's timeouts are server wall-clock timers, so a laptop that sleeps mid-run would
 come back to timeouts that already fired. Every activity of every workflow that is not upkeep holds it, so agent
 sessions, script steps and whatever comes next are covered alike, and the hold outlives the last activity by 90 s so
-no gap between steps lets the machine sleep. A run waiting for a person has no activity and holds nothing.
+no gap between steps lets the machine sleep. A run waiting for a person has no activity and holds nothing. An upkeep
+pass holds it only when it says it is work (`awake.work`): delivery's read, while a release waits only for its CI to
+ship by itself (`delivery.on_its_way`). Its reads come every minute, inside the 90 s, so the hold lasts until it ships.
 
 **The agent session is a supervised process,** not model calls inside workflow code. The activity:
 - starts the agent CLI through the existing runner (`sfactory/runner.py`) on the step's model, in **its own process
