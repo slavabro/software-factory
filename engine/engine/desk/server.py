@@ -324,11 +324,21 @@ class Desk:
             pollers, pollers_error = None, _short(e)
         return pages.Live(snap, pollers=pollers, pollers_error=pollers_error)
 
-    def live(self, settings: EngineSettings) -> pages.Live:
+    def _live_read(self, settings: EngineSettings) -> pages.Live:
         try:
             return self._on_loop(self._read(settings))
         except TimeoutError as e:
             return pages.Live(None, _short(e))
+
+    def live(self, settings: EngineSettings) -> pages.Live:
+        """What the engine is now, kept behind the pages (`engine.state`): a look takes the last answer at once and a
+        refresh runs behind it. A read that failed is shown as it is and not kept, so the next look asks again."""
+        kept = self.readings.of("engine.state")
+        got = kept.get(settings.repos, partial(self._live_read, settings))
+        live = got.value or pages.Live(None, got.error or "the engine was not read")
+        if live.snap is None:
+            kept.forget(settings.repos)
+        return live
 
     def repo_reads(self, live: pages.Live) -> tuple[dict[str, repos.RepoGitHub], dict[str, tuple[str, ...] | None]]:
         roots = self.repo_roots(live)
@@ -406,6 +416,8 @@ class Desk:
             self.readings.of("backlog.counts").refresh(name, partial(counted, settings, name))
             self.readings.of("flow.steps").refresh(name, partial(ops.flow_step_names, settings, name))
         self.readings.of("production").refresh("all", partial(self.production_read, settings))
+        self.readings.of("engine.state").refresh(settings.repos, partial(self._live_read, settings))
+        self.readings.of("inbox").refresh(settings.repos, partial(self._inbox_read, settings))
         self.readings.ask("flows.figures", "all",  # the catalogue read behind the pages too: the start never waits
                           lambda: ops.flows_figures(settings, ops.flows_view(settings)))
         for entry in settings.repos:
@@ -451,7 +463,7 @@ class Desk:
             machines=ops.fleet(settings), plan=ops.deploy_plan(settings), now=time.time())
 
     def inbox(self, settings: EngineSettings, args: dict[str, str], form: str) -> str:
-        items = self.waiting()
+        items, boards = self.inboxed(settings)
         notice = ""
         if args.get("done") == "answer":
             still = any(i["run"] == args.get("run") and i["step"] == args.get("step") for i in items)
@@ -480,7 +492,7 @@ class Desk:
             if isinstance(read.value, overview.Tasks):
                 titles |= {(name, k): t for k, t in read.value.titles.items()}
         return inbox_pages.inbox_page(settings, items, ops.answered(settings), form, notice, chosen, open_, detail,
-                                      titles, self.support(settings, items))
+                                      titles, boards)
 
     def support(self, settings: EngineSettings, waiting: list[dict[str, Any]]) -> list[support_service.Board]:
         """Every project's support; one that cannot be read says so on the page (service.board)."""
@@ -496,9 +508,18 @@ class Desk:
                                "discussion": (item or {}).get("discussion", "")}
         return inbox_pages.decide_page(settings, decision, form, item is not None, typed, refused)
 
+    def _inbox_read(self, settings: EngineSettings) -> tuple[list[dict[str, Any]], list[support_service.Board]]:
+        items = ops.inbox(settings)
+        return items, self.support(settings, items)
+
+    def inboxed(self, settings: EngineSettings) -> tuple[list[dict[str, Any]], list[support_service.Board]]:
+        """What waits for a person and every project's support, kept behind the pages (`inbox`): read-only for the
+        callers, who share it. Not read yet or failed: nothing waits, as a read that failed always said."""
+        return self.readings.get("inbox", settings.repos, partial(self._inbox_read, settings)).value or ([], [])
+
     def waiting(self) -> list[dict[str, Any]]:
         try:
-            return ops.inbox(self.load_settings())
+            return self.inboxed(self.load_settings())[0]
         except Exception:  # noqa: BLE001 — the inbox never fails the overview
             return []
 
@@ -697,7 +718,10 @@ class Desk:
                                                  (args.get("step", ""), refused) if refused else None, read,
                                                  ops.flow_goals(settings, view)))
         if path in ("/production", "/production/project"):
-            prod = self.production_read(settings)
+            read = self.readings.get("production", "all", partial(self.production_read, settings))
+            if read.value is None:
+                return Response(500, pages.error_page(settings, "Production", read.error or "not read"))
+            prod = read.value
             fleet = ops.fleet(settings)
             machines = {m.id: m.label for m in fleet}
             if path == "/production":
@@ -1186,6 +1210,7 @@ class Desk:
             for kind in ("deploy.record", "deploy.paused", "rollout.run"):
                 for key in [k for k in self.readings.of(kind).keys() if isinstance(k, tuple) and k[0] == project]:
                     self.readings.of(kind).forget(key)  # read again: the next page shows what it did
+            self.readings.of("production").forget("all")  # the next page composes the view again, from what it changed
             pr = {"pr": result["url"]} if action == "production-settings" and isinstance(result, dict) else {}
             return pages.production_url(project) + "&" + urlencode({"done": action, **pr})
         if action in ("fleet-set", "fleet-remove"):

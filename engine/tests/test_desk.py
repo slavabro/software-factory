@@ -36,7 +36,7 @@ from factory_runtime.support.core.operations import Operation
 from factory_runtime.support.core.signals import stamp
 from factory_runtime.temporal import data_converter
 from factory_runtime.testing import local_env
-from engine import ops, schedules, settings as settings_mod
+from engine import ops, production, schedules, settings as settings_mod
 from engine.desk import inbox_pages, overview, pages, repos
 from engine import cli
 from engine.desk import server as desk_server
@@ -905,6 +905,91 @@ class SafetyTest(unittest.TestCase, Isolated, Served):
             status, _, body = self.get(target.replace(" ", "%20"))
             self.assertEqual(status, 404, target)
             self.assertNotIn("not for the desk", body)
+
+
+class KeptReadsTest(unittest.TestCase, Isolated, Served):
+    """The engine's state, the inbox and production are read behind the pages (readings.py): many looks make one
+    read, a change makes the next look read again, and a failed engine read is shown and never kept."""
+
+    def setUp(self):
+        self.base = self.isolate(self)
+        self.repo, self.state, tmp = make_repo(self, "true")
+        self.addCleanup(tmp.cleanup)
+        install.SETTINGS.write_text(f'repos = ["{self.repo}"]\ntime_zone = "UTC"\nserver_port = 1\n')  # nothing listens
+        self.settings = settings_mod.load()
+        offline = mock.patch.object(repos, "run_gh", side_effect=repos.GhError("offline"))
+        offline.start()
+        self.addCleanup(offline.stop)
+        self.reads: list[str] = []
+        self.serve(self)
+        self.sign_in()
+
+    def engine(self, *answers: pages.Live) -> None:
+        """`Desk._read` answers these in turn (the last one from then on), counting its reads."""
+        said = list(answers)
+
+        async def read(desk: Desk, settings: EngineSettings) -> pages.Live:
+            self.reads.append("engine")
+            return said.pop(0) if len(said) > 1 else said[0]
+        patch = mock.patch.object(Desk, "_read", read)
+        patch.start()
+        self.addCleanup(patch.stop)
+
+    def look(self, *targets: str, times: int = 3) -> list[str]:
+        got = []
+        for _ in range(times):
+            for target in targets:
+                status, _, body = self.get(target)
+                self.assertEqual(status, 200, (target, body[:300]))
+                got.append(body)
+        return got
+
+    def test_many_looks_make_one_engine_read(self):
+        self.engine(pages.Live(snapshot(settings=self.settings)))
+        self.look("/", "/projects", "/engine")
+        self.assertEqual(self.reads, ["engine"])
+
+    def test_a_change_makes_the_next_look_read_the_engine_again(self):
+        self.engine(pages.Live(snapshot(settings=self.settings)))
+        self.look("/engine")
+        self.desk.readings.changed()  # what every action does
+        self.look("/engine")
+        self.assertEqual(self.reads, ["engine", "engine"])
+
+    def test_a_failed_engine_read_is_shown_and_not_kept(self):
+        self.engine(pages.Live(None, "the engine said no"), pages.Live(snapshot(settings=self.settings)))
+        first = self.desk.live(self.settings)
+        self.assertEqual((first.snap, first.error), (None, "the engine said no"))  # shown with its reason
+        self.assertIsNone(self.desk.readings.of("engine.state").peek(self.settings.repos).value)  # and not kept
+        second = self.desk.live(self.settings)
+        self.assertIsNotNone(second.snap)  # asked again at once: the recovered engine shows
+        self.assertEqual(self.reads, ["engine", "engine"])
+        self.assertIsNotNone(self.desk.readings.of("engine.state").peek(self.settings.repos).value)
+
+    def test_the_inbox_and_support_are_read_once_for_every_page(self):
+        self.engine(pages.Live(snapshot(settings=self.settings)))
+
+        def inbox(settings: EngineSettings) -> list[dict[str, Any]]:
+            self.reads.append("inbox")
+            return []
+
+        def support(desk: Desk, settings: EngineSettings, waiting: list[dict[str, Any]]) -> list[service.Board]:
+            self.reads.append("support")
+            return []
+        with mock.patch.object(ops, "inbox", inbox), mock.patch.object(Desk, "support", support):
+            self.look("/inbox", "/")
+            self.assertEqual([r for r in self.reads if r != "engine"], ["inbox", "support"])
+            self.desk.readings.changed()  # answering a decision: it leaves the page at once
+            self.look("/inbox", times=1)
+        self.assertEqual([r for r in self.reads if r != "engine"], ["inbox", "support", "inbox", "support"])
+
+    def test_production_is_composed_once_for_its_pages(self):
+        def read(desk: Desk, settings: EngineSettings) -> production.Production:
+            self.reads.append("production")
+            return production.Production()
+        with mock.patch.object(Desk, "production_read", read):
+            self.look("/production")
+        self.assertEqual(self.reads, ["production"])
 
 
 class DeskServerTest(unittest.IsolatedAsyncioTestCase, Isolated, Served):

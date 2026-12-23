@@ -204,14 +204,14 @@ page = "/design"
 
 ## Implementation Checklist
 
-1. Modify `engine/engine/readings.py`: declare the `inbox` reader.
-2. Modify `engine/engine/desk/server.py`: replace `live` by `_live_read` and the kept `live`.
-3. Modify `engine/engine/desk/server.py`: add `_inbox_read` and `inboxed`; make `waiting()` and `inbox()` read through them.
-4. Modify `engine/engine/desk/server.py`: make `/production` read through the `production` reader and forget its key on a `production-` action.
-5. Modify `engine/engine/desk/server.py`: prime `engine.state` and `inbox` in `warm`.
-6. Modify `engine/tests/test_desk.py`: add tests 1 to 5.
-7. Run `timing.py` (this design's folder) on main and on the branch, and put both tables in the PR.
-8. Run the tests named in Testing Approach and fix what they report.
+1. [x] Modify `engine/engine/readings.py`: declare the `inbox` reader.
+2. [x] Modify `engine/engine/desk/server.py`: replace `live` by `_live_read` and the kept `live`.
+3. [x] Modify `engine/engine/desk/server.py`: add `_inbox_read` and `inboxed`; make `waiting()` and `inbox()` read through them.
+4. [x] Modify `engine/engine/desk/server.py`: make `/production` read through the `production` reader and forget its key on a `production-` action.
+5. [x] Modify `engine/engine/desk/server.py`: prime `engine.state` and `inbox` in `warm`.
+6. [x] Modify `engine/tests/test_desk.py`: add tests 1 to 5.
+7. [x] Run `timing.py` (this design's folder) on main and on the branch, and put both tables in the PR.
+8. [x] Run the tests named in Testing Approach and fix what they report.
 
 ## Acceptance Criteria
 
@@ -229,3 +229,5 @@ page = "/design"
 - [ ] `ops.inbox`'s time could not be split further here (the run log cannot be opened in the sandbox). Recommended: after rollout, the person answering takes `/inbox` on the engine's machine; if it is still slow with the read kept, the refresh itself is slow and `ops.inbox` is the next thing to look at, with those numbers.
 - [ ] `ops.snapshot` makes its describes and builds serially and runs git inside the coroutine. Recommended: leave it, because the read is now off the request path; change it only if the refresh itself proves slower than `fresh`.
 - [x] Looks: `look:design` only, as committed (the person's decision).
+- [ ] (build) Two more reads sit on the request path outside the layer, found by timing the branch: `/engine` calls `ops.feed_views` through `on_engine` on every request (a Temporal call on the Desk's one loop: 0.01 s once, up to 1.2 s with 8 at once here, while no snapshot read is made), and `/flows` calls `ops.flows_view` on every request (0.17 s of git, 8 subprocess calls). Neither is in this design's files or readers, so neither is built here. Recommended: a follow-up task puts both behind declared readers in the same way (same cause, same layer); `/flows` and `/engine` with 8 at once stay as on main until then.
+- [ ] (build) Step 7 says "put both tables in the PR": the PR is opened by a later step from the run's record, so the build puts both tables first in `build.md` and in `timing-tables.md` beside it, for the PR's body. Recommended: the step that opens the PR puts `timing-tables.md` at the top of the body, as the person asked.
