@@ -163,14 +163,13 @@ class GitHubActions(Provider):
 
     def failed_log(self, pipeline_id: str, lines: int) -> str:
         try:
-            done = self._run(["gh", "run", "view", pipeline_id, "--log-failed"], cwd=self.root,
-                             capture_output=True, text=True, timeout=120)
+            done = gh_mod.call(self.root, "run", "view", pipeline_id, "--log-failed", runner=self._run, timeout=120)
         except (OSError, subprocess.TimeoutExpired) as e:
             raise ProviderError(f"gh run view failed: {e}") from None
         if done.returncode:
-            said = gh_mod.without_hints(done.stderr or done.stdout or "").strip()
+            said = (done.stderr or done.stdout or "").strip()
             raise ProviderError(f"gh run view failed: {said[-200:]}")
-        return "\n".join(gh_mod.without_hints(done.stdout or "").splitlines()[-lines:])
+        return "\n".join((done.stdout or "").splitlines()[-lines:])
 
     def _job(self, j: dict[str, Any]) -> Job:
         state = state_of(j.get("status"), j.get("conclusion"))

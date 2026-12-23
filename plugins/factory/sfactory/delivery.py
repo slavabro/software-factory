@@ -34,17 +34,27 @@ class DeliveryError(RuntimeError):
 
 
 def _run(args: list[str], root: Path) -> subprocess.CompletedProcess[str]:
-    """git or gh, captured; gh's hints for people dropped (`gh.without_hints`)."""
-    done = subprocess.run(args, cwd=root, capture_output=True, text=True, timeout=300)
-    return subprocess.CompletedProcess(done.args, done.returncode, gh_mod.without_hints(done.stdout or ""),
-                                       gh_mod.without_hints(done.stderr or ""))
+    """git, captured."""
+    return subprocess.run(args, cwd=root, capture_output=True, text=True, timeout=300)
+
+
+def _gh(gh: str, root: Path, *args: str) -> subprocess.CompletedProcess[str]:
+    """`gh <args>` through `gh.call`: never a prompt, its hints for people dropped."""
+    return gh_mod.call(root, *args, gh=gh, timeout=300)
+
+
+def _said(done: subprocess.CompletedProcess[str], what: str) -> str:
+    if done.returncode:
+        raise DeliveryError(f"{what}: {(done.stderr or done.stdout).strip()[-400:] or done.returncode}")
+    return done.stdout
 
 
 def _must(args: list[str], root: Path) -> str:
-    done = _run(args, root)
-    if done.returncode:
-        raise DeliveryError(f"{' '.join(args[:3])}: {(done.stderr or done.stdout).strip()[-400:] or done.returncode}")
-    return done.stdout
+    return _said(_run(args, root), " ".join(args[:3]))
+
+
+def _gh_must(gh: str, root: Path, *args: str) -> str:
+    return _said(_gh(gh, root, *args), " ".join(("gh", *args[:2])))
 
 
 def current_branch(root: Path) -> str:
@@ -116,15 +126,15 @@ def record_body(run: runlog.Run) -> str:
 
 def pr_for(root: Path, branch: str, gh: str, state: str = "open") -> dict[str, Any] | None:
     """The PR of a branch (open, or in any `state`), or None: the one lookup of a branch's PR."""
-    found = json.loads(_must([gh, "pr", "list", "--head", branch, "--state", state, "--limit", "5",
-                              "--json", "number,url,state,mergedAt,title"], root) or "[]")
+    found = json.loads(_gh_must(gh, root, "pr", "list", "--head", branch, "--state", state, "--limit", "5",
+                              "--json", "number,url,state,mergedAt,title") or "[]")
     return found[0] if found else None
 
 
 def open_heads(root: Path, gh: str) -> tuple[tuple[str, int], ...]:
     """(head branch, number) of every open PR of the repo."""
-    found = json.loads(_must([gh, "pr", "list", "--state", "open", "--limit", "200",
-                              "--json", "headRefName,number"], root) or "[]")
+    found = json.loads(_gh_must(gh, root, "pr", "list", "--state", "open", "--limit", "200",
+                              "--json", "headRefName,number") or "[]")
     return tuple((str(p["headRefName"]), int(p["number"])) for p in found)
 
 
@@ -140,24 +150,24 @@ def open_pr(cfg: Config, run: runlog.Run | None, *, title: str = "", body: str =
     text = fit_body(body or record_body(run), extra)
     found = pr_for(root, branch, gh)
     if hold and found:  # a PR already open is held before anything new reaches it
-        _run([gh, "label", "create", hold, "--description", "held until the principal decides", "--color", "BFD4F2"], root)
-        _must([gh, "pr", "edit", str(found["number"]), "--add-label", hold], root)
+        _gh(gh, root, "label", "create", hold, "--description", "held until the principal decides", "--color", "BFD4F2")
+        _gh_must(gh, root, "pr", "edit", str(found["number"]), "--add-label", hold)
     _must(["git", "push", "--quiet", "-u", "origin", f"{branch}:{branch}"], root)
     body_file = outputs.root() / f"pr-body-{branch.replace('/', '-')}.md"
     body_file.parent.mkdir(parents=True, exist_ok=True)
     body_file.write_text(text)
     if hold:  # a repository with no such label gets it; one that has it refuses, which is the answer wanted
-        _run([gh, "label", "create", hold, "--description", "held until the principal decides", "--color", "BFD4F2"], root)
+        _gh(gh, root, "label", "create", hold, "--description", "held until the principal decides", "--color", "BFD4F2")
     try:
         if found:
-            _must([gh, "pr", "edit", str(found["number"]), "--body-file", str(body_file),
-                   *(["--title", title] if title else [])], root)
+            _gh_must(gh, root, "pr", "edit", str(found["number"]), "--body-file", str(body_file),
+                   *(["--title", title] if title else []))
             return {"number": found["number"], "url": found["url"], "branch": branch, "updated": True}
         if not title:
             title = (f"{run.process}: {run.subject}" if run and run.subject
                      else _must(["git", "log", "-1", "--format=%s", branch], root).strip())
-        made = _must([gh, "pr", "create", "--base", cfg.default_branch, "--head", branch, "--title", title,
-                      "--body-file", str(body_file), *(["--draft"] if draft else []), *(["--label", hold] if hold else [])], root)
+        made = _gh_must(gh, root, "pr", "create", "--base", cfg.default_branch, "--head", branch, "--title", title,
+                      "--body-file", str(body_file), *(["--draft"] if draft else []), *(["--label", hold] if hold else []))
     finally:
         body_file.unlink(missing_ok=True)
     url = made.strip().splitlines()[-1]
@@ -199,13 +209,13 @@ def publish_release(cfg: Config, run: runlog.Run | None, tag: str, notes: Path, 
     root = cfg.root
     current = branch or current_branch(root)
     pr = None if current == cfg.default_branch else wait_for_merge(cfg, current, wait_minutes, gh, poll, clock)
-    exists = _run([gh, "release", "view", tag, "--json", "url"], root)
+    exists = _gh(gh, root, "release", "view", tag, "--json", "url")
     if exists.returncode == 0:
-        _must([gh, "release", "edit", tag, "--notes-file", str(notes)], root)
+        _gh_must(gh, root, "release", "edit", tag, "--notes-file", str(notes))
         url = json.loads(exists.stdout or "{}").get("url", "")
         return {"tag": tag, "url": url, "updated": True, "pr": pr}
-    made = _must([gh, "release", "create", tag, "--target", cfg.default_branch, "--title", tag,
-                  "--notes-file", str(notes)], root)
+    made = _gh_must(gh, root, "release", "create", tag, "--target", cfg.default_branch, "--title", tag,
+                  "--notes-file", str(notes))
     return {"tag": tag, "url": made.strip().splitlines()[-1] if made.strip() else "", "updated": False, "pr": pr}
 
 

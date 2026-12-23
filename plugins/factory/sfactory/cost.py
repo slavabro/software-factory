@@ -34,6 +34,7 @@ from typing import Callable, Iterable
 from .ui import fmt as ui_fmt
 from . import config as config_mod
 from . import costconfig, hostos, usage
+from . import gh as gh_mod
 from . import org as org_mod
 from .costconfig import Budget, CostConfig
 from .usage import NO_TASK, UsageRecord, Where
@@ -507,8 +508,8 @@ def merged_branches(root: str, refresh_hours: float = LANDED_REFRESH_HOURS, now:
 
 def _gh_merged(root: str) -> list[dict] | None:
     try:
-        out = subprocess.run(["gh", "pr", "list", "--state", "merged", "--limit", "1000", "--json",
-                              "number,headRefName,mergedAt"], cwd=root, capture_output=True, text=True, timeout=60)
+        out = gh_mod.call(Path(root), "pr", "list", "--state", "merged", "--limit", "1000", "--json",
+                      "number,headRefName,mergedAt", timeout=60)
     except (OSError, subprocess.TimeoutExpired):
         return None
     if out.returncode != 0:
