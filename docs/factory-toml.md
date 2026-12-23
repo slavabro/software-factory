@@ -87,6 +87,10 @@ on_denied = "fail"            # "fail": a step whose agent was refused commands 
                               # allow them; one that found another way and produced its work goes on, the refusals kept
                               # in its log. "note": only recorded. An agent refused a command does not fail by
                               # itself: it says so politely and exits 0, so a step would "succeed" having done nothing
+attribution = false           # whether the agent's commits and pull requests may carry the client's AI attribution (a
+                              # Co-Authored-By trailer, a "Generated with" line). false: the run's settings hide it
+                              # (Claude Code's `attribution`, with isolation = "sandbox"); true: the client's own default.
+                              # The factory's own step commits never carry one
 
 [agent.sandbox]                # with isolation = "sandbox"
 # domains = [...]             # reachable from inside the box (default: GitHub, PyPI, the npm registry)

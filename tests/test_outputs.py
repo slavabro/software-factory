@@ -122,6 +122,7 @@ class StepsLeave(unittest.TestCase):
             commit = ended["outputs"]["commit"]
             self.assertTrue(commit)
             self.assertEqual(git("log", "-1", "--format=%s", commit, cwd=self.repo), "Design")
+            self.assertEqual(git("log", "-1", "--format=%(trailers)", commit, cwd=self.repo).strip(), "")  # no attribution
             self.assertEqual(sorted(git("show", "--name-only", "--format=", commit, cwd=self.repo).split()),
                              ["README.md", "src/app.py"])
             self.assertIn("scratch.txt", git("status", "--porcelain", cwd=self.repo))

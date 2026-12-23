@@ -46,6 +46,17 @@ class IsolationTest(unittest.TestCase):
         self.assertTrue(all(p.startswith("/") for p in box["filesystem"]["denyRead"]))  # `~` expanded
         self.assertEqual(doc["permissions"]["defaultMode"], "dontAsk")
 
+    def test_an_agents_commits_and_pull_requests_carry_no_ai_attribution_unless_the_project_says(self):
+        hidden = {"commit": "", "pr": ""}  # Claude Code's `attribution`: an empty string hides it
+        self.assertFalse(self.load().agent_attribution)
+        self.assertEqual(agentsandbox.build(self.load(), self.root, [])["attribution"], hidden)
+        self.assertEqual(agentsandbox.build(self.load(), self.root, [], interactive=True)["attribution"], hidden)
+        cfg = self.load("[agent]\nattribution = true\n")
+        self.assertTrue(cfg.agent_attribution)
+        self.assertNotIn("attribution", agentsandbox.build(cfg, self.root, []))  # the client's own default
+        with self.assertRaisesRegex(config.ConfigError, "agent.attribution"):
+            self.load('[agent]\nattribution = "no"\n')
+
     def test_no_sandbox_no_settings(self):
         cfg = self.load('[agent]\nisolation = "allowlist"\n')
         self.assertIsNone(agentsandbox.build(cfg, self.root, []))

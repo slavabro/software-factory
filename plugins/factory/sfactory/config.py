@@ -281,6 +281,9 @@ class Config:
     agent_result: str = _CLAUDE.result
     # What a refusal means: "fail" ends the step failed, naming the commands to allow; "note" records them only.
     agent_on_denied: str = "fail"
+    # Whether the agent's commits and pull requests may carry the client's AI attribution (a Co-Authored-By trailer, a
+    # "Generated with" line). False: the run's settings hide it.
+    agent_attribution: bool = False
     agent_allowed_tools: list[str] = field(default_factory=lambda: list(DEFAULT_ALLOWED_TOOLS))
     agent_disallowed_tools: list[str] = field(default_factory=lambda: list(DEFAULT_DISALLOWED_TOOLS))
     agent_timeout_minutes: int = 180
@@ -342,7 +345,7 @@ SECTIONS = {
     "worktree": {"setup", "path", "env"},
     "agent": {"client", "session_args", "interactive_command", "interactive_isolation_args",
               "command", "allowed_tools", "extra_allowed_tools", "disallowed_tools", "extra_disallowed_tools", "timeout_minutes",
-              "model_args", "resume_args", "result_args", "dir_args", "plugin_args", "result", "on_denied", "isolation", "isolation_args", "sandbox"},
+              "model_args", "resume_args", "result_args", "dir_args", "plugin_args", "result", "on_denied", "attribution", "isolation", "isolation_args", "sandbox"},
     "report": {"with"},
     "upgrade": {f.name for f in fields(Upgrade)},
     "merge": {f.name for f in fields(Merge)},
@@ -831,6 +834,9 @@ def parse(root: Path, text: str | None, path: Path, project: str | None = None) 
     cfg.agent_timeout_minutes = int(agent.get("timeout_minutes", cfg.agent_timeout_minutes))
     cfg.agent_sandbox = _sandbox(agent.get("sandbox", {}), path)
     cfg.agent_on_denied = str(agent.get("on_denied", cfg.agent_on_denied))
+    cfg.agent_attribution = agent.get("attribution", cfg.agent_attribution)
+    if not isinstance(cfg.agent_attribution, bool):
+        raise ConfigError(f"{path}: agent.attribution must be true or false")
     cfg.report_with = str(raw.get("report", {}).get("with", cfg.report_with))
     for key, value in raw.get("upgrade", {}).items():
         setattr(cfg.upgrade, key, value)
