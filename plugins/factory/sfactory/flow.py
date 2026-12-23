@@ -22,6 +22,7 @@ import io
 import json
 import os
 import re
+import sqlite3
 import string
 import subprocess
 import sys
@@ -884,9 +885,39 @@ def _open_outputs(run: runlog.Run, row: runlog.StepRow, base: str = "") -> None:
     runlog.output_begin(run.id, row.seq, row.step, row.attempt, base)
 
 
+COMMIT_FILES = 8  # paths a step's commit message names; the rest are counted
+COMMIT_SUBJECT = 100  # characters of a step commit's subject line, at most
+UNREAD = (targets.TargetError, OSError, ValueError, sqlite3.Error)  # what reading a subject for a commit may raise
+
+
+def commit_message(project: sdlc.Project, run: runlog.Run, row: runlog.StepRow, entry: dict[str, Any], ok: bool,
+                   files: list[dict[str, Any]]) -> str:
+    """The message of the commit a step's changes land as, on main too (the lane fast-forwards): its subject names the
+    run's subject ("#12") and what it is ("Build: Export to CSV"), its body the files it changed and the subject's
+    reference as a PR names it ("Part of #12", `targets` `mention`), then the run and step it came from. What cannot be
+    read (a task not in the board's copy, a tracker that cannot be opened) is left out: the commit is never refused."""
+    target = targets.BY_KEY.get(run.target)
+    shown = title = mention = ""
+    if target is not None and run.subject:
+        shown = target.display(run.subject)
+        with contextlib.suppress(*UNREAD):
+            title = target.find(project.cfg, run.subject).title if target.find else ""
+        with contextlib.suppress(*UNREAD):
+            mention = target.mention(project.cfg, run.subject) if target.mention else ""
+    subject = " ".join(p for p in (shown, f"{entry['name']}: {title}" if title else entry["name"]) if p)
+    if len(subject) > COMMIT_SUBJECT:
+        subject = subject[:COMMIT_SUBJECT - 1].rstrip() + "…"
+    paths = [f["path"] for f in files]
+    changed = (f"Changed {outputs.tally_words(files)}: " + ", ".join(paths[:COMMIT_FILES])
+               + (f" and {len(paths) - COMMIT_FILES} more" if len(paths) > COMMIT_FILES else "") + ".") if paths else ""
+    origin = (f"{run.process} run {run.id}, step {row.seq}" + (f" (attempt {row.attempt})" if row.attempt > 1 else "")
+              + f": {'ok' if ok else 'failed'}.")
+    return "\n\n".join(p for p in (subject, changed, mention, origin) if p)
+
+
 def _close_outputs(project: sdlc.Project, run: runlog.Run, row: runlog.StepRow, entry: dict[str, Any],
                    ok: bool, problem: str = "") -> tuple[bool, dict[str, Any]]:
-    """A step attempt ends: what changed (sorted by kind) committed as one commit named after the step, its kept
+    """A step attempt ends: what changed (sorted by kind) committed as one commit (`commit_message`), its kept
     files and result recorded. A step that ends ok without a file it `makes` fails. A revision's note says which
     session it ran in (`agentsession.how`). (ok, the outputs)"""
     root, out = Path(run.root), outputs.folder(run.id, row.step, row.attempt)
@@ -900,9 +931,8 @@ def _close_outputs(project: sdlc.Project, run: runlog.Run, row: runlog.StepRow, 
     try:
         after = outputs.snapshot(root)
         files = outputs.changes(root, record["base"], after, outputs.sort_rules(project.cfg))
-        message = (f"{entry['name']}\n\n{run.process} run {run.id}, step {row.seq}"
-                   + (f" (attempt {row.attempt})" if row.attempt > 1 else "") + f": {'ok' if ok else 'failed'}.")
-        made = outputs.commit(root, outputs.touched(root, record["base"], after), message)
+        made = outputs.commit(root, outputs.touched(root, record["base"], after),
+                              commit_message(project, run, row, entry, ok, files))
     except OSError as e:
         ok = ok and not outputs.merging(root)  # a step that left the merge open has not done its work
         notes.append(f"repo changes not committed: {e}")

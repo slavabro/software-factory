@@ -482,7 +482,8 @@ class CliTests(unittest.TestCase):
         out = self.repo / "out"
         with mock.patch.dict("os.environ", {"FACTORY_OUT": str(out)}), mock.patch.object(land, "Clock", Clock):
             self.assertEqual(self.run_cli(FakeForge(pr()), "checks", "7")[0], 0)
-            self.assertEqual((out / "checks.md").read_text(), f"Checks passed on {HEAD}: passed (3/3).\n")
+            self.assertEqual((out / "checks.md").read_text(),  # what CI said, on which pull request and commit
+                             f"CI on pull request #7 passed on commit {HEAD}: passed (3/3).\n")
             red = pr(checks=(Check("Tests", True, "failure"),))
             (out / "checks.md").unlink()
             self.assertEqual(self.run_cli(FakeForge(red), "checks", "7")[0], 1)

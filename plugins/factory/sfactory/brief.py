@@ -141,11 +141,17 @@ def _tests_ci(rec: dict[str, Any], run: runlog.Run, plan: list[dict[str, Any]], 
         if e and e["kind"] == "script" and s.result:
             attempt = f" (attempt {s.attempt})" if s.attempt > 1 else ""
             lines.append(f"- {e['name']}{attempt}: {s.result}")
-    names = {s.seq: s.step for s in run.steps}
+    rows = {s.seq: s for s in run.steps}
+    # a check run again within one attempt (the agent fixed what it named) shows its final state, in its first place
+    last: dict[tuple[Any, str, str], dict[str, Any]] = {}
     for h in runlog.hooks(run.id):
+        last[(h["seq"], h["phase"], h["name"])] = h
+    for h in last.values():
         verdict = "passed" if h["code"] == 0 else f"failed (exit {h['code']})"
-        step = names.get(h["seq"], h["seq"])
-        where = f"a command of {step}" if h["phase"] == "run" else f"{h['phase']} {step}"
+        row = rows.get(h["seq"])
+        step = row.step if row else h["seq"]
+        attempt = f", attempt {row.attempt}" if row and row.attempt > 1 else ""
+        where = f"a command of {step}{attempt}" if h["phase"] == "run" else f"{h['phase']} {step}{attempt}"
         lines.append(f"- {h['name']} ({where}): {verdict}")
     return {"text": "\n".join(lines)} if lines else None
 

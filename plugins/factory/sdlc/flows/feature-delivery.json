@@ -133,6 +133,12 @@
       "requires": {
         "approve": "approved"
       },
+      "before": [
+        {
+          "name": "the design says it was approved",
+          "run": "factory task step approved"
+        }
+      ],
       "inputs": {
         "design_decision": {
           "decision": "approve"

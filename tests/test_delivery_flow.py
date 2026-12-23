@@ -1130,6 +1130,17 @@ class TheShippedFlow(unittest.TestCase):
                     self.assertEqual(report["inputs"]["checks"], {"from": "checks-again", "file": "checks.md"})
                     self.assertIn("input `checks`", report["instructions"])
 
+    def test_the_approved_design_lands_saying_so(self):
+        """The person's answer at the design gate reaches the committed design's status line: the first step after
+        it that commits (the build, or the complete step where there is no build) writes it first, from its input."""
+        project = self.project()
+        first = {"feature-delivery": "build", "quality-fix": "build", "design-to-main": "complete"}
+        for pid, step in first.items():
+            with self.subTest(flow=pid):
+                entry = next(e for e in flow.plan(project, pid) if e["id"] == step)
+                self.assertEqual(entry["inputs"]["design_decision"], {"decision": "approve"})
+                self.assertIn("factory task step approved", [a["run"] for a in entry["before"]])
+
     def test_the_merge_ships_to_the_catalogs_production_unless_a_flow_says_another(self):
         entry = next(e for e in flow.plan(self.project(), "feature-delivery") if e["id"] == "landed")
         self.assertEqual(entry.get("env", "production"), "production")

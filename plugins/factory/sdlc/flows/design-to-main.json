@@ -20,7 +20,17 @@
       },
       "complete": {
         "instructions": "Commit the design and its files: this flow has no build, and its next steps open the PR and land it.",
-        "inputs": null
+        "inputs": {
+          "design_decision": {
+            "decision": "approve"
+          }
+        },
+        "before": [
+          {
+            "name": "the design says it was approved",
+            "run": "factory task step approved"
+          }
+        ]
       },
       "report-merge": {
         "inputs": {
