@@ -874,7 +874,8 @@ class Operations(Department):
         async with self.worker:
             await self.current()
             wid = await ops.run_flow(self.client, self.settings, str(self.repo), "demo", "task", "T-1")
-            run = await self.until(lambda: next((r for r in runlog.open_runs() if r.held), None), "a held run")
+            run = await self.until(lambda: next((r for r in runlog.open_runs() if r.held == "spend"), None),
+                                   "a run held for the switch")  # it took its run place first
             self.switch(True)
             done = await self.operate("release-hold", "run", "run.stuck", run=run.id, held="spend")
             self.assertEqual((done.done, done.watch), (True, f"run/{run.id}"))

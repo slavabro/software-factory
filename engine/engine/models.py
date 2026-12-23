@@ -75,7 +75,6 @@ class FlowInput(BaseModel):
     data: dict[str, str] = Field(default_factory=dict)
     depth: int = 0  # flows started by events from flows: stops at the catalog's chain_depth
     coalesce: bool = False  # one run of the flow at a time: a start while it is open makes it run once more
-    capped: bool = False  # held to max_parallel when it takes a slot (a hand-over's start)
     # trigger "resume": a run the engine failed between steps goes on (runlog.resumable)
     answer_step: str = ""  # with trigger "answer": the human step answered, and how
     answer: str = ""
@@ -144,7 +143,8 @@ class FlowCheck(BaseModel):
 
 
 class FlowHold(BaseModel):
-    """Whether a run may go on to its agent step now; else what holds it (a run-log HOLDS key) and its words."""
+    """Whether a run may go on now (to its agent step: the spend switch; to its first step that works: a run place);
+    else what holds it (a run-log HOLDS key) and its words."""
     go: bool
     held: str = ""
     says: str = ""

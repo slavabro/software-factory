@@ -4,8 +4,11 @@ a run always follows what is merged (D-14). Worktrees and agent sessions are the
 agent.py), under `flow-<process>` in the state's worktrees and logs.
 
     flow_start   the subject and the flow's take on it (targets.check), the spend switch for a trigger's run with
-                 agents (refused, recorded why), budgets, then a run in the run log, one per subject (runlog.busy) and
-                 within the slots when it is handed over (runlog.Slots)
+                 agents (refused, recorded why), budgets, then a run in the run log, one per subject (runlog.busy); a
+                 run that takes a run place is recorded waiting for one
+    flow_place   before the first step that works, in every workflow that goes on with a run (a start, an answer, a
+                 resume): the run limit (runlog.take); with no free place the run waits its turn, a resume before a
+                 new start, and the run log says who holds the places
     flow_next    what the run does next (flow.advance), with the prompt and model of an agent step, and whether the
                  step needs a worktree that is not there yet
     flow_hold    before an agent step: the spend switch; while it is off the run is held (the run log says so) and
@@ -21,7 +24,7 @@ agent.py), under `flow-<process>` in the state's worktrees and logs.
                  hands over (engine/handover.py); a production block's act instead, through the deploy record, once
                  the safety rule lets it
     flow_wait    a human step opens: the run waits for an answer from the inbox, and the workflow ends
-    flow_answer  the answer, when a new workflow continues the run
+    flow_answer  the answer, when a new workflow continues the run; a run that takes a place waits for one again
     flow_close   the run has ended: a run of failures pauses the flow's schedules, and its end is told as events; its
                  agent session records go, unless it failed (a failed run can be resumed)
     flow_resume  a run the engine failed between steps opens again and goes on
@@ -203,14 +206,9 @@ class FlowActivities:
                 over = factory.cost.run_blockers(Path(ref.repo), f"flow-{ref.process}")
                 if over:
                     return FlowStart(ok=False, reason="budget " + "; ".join(over))
-                # work on a task that needs the code takes a slot; a light run (an approval, an edit) does not
+                # work on a task that needs the code takes a run place, however it started (flow_place); a light run
+                # (an approval, an edit) does not
                 holds = inp.target == targets.TASK.key and not light
-                slots = None
-                if inp.capped and holds:
-                    from engine import ops  # it imports this module
-
-                    slots = runlog.Slots(project.cfg.dispatch.max_parallel, settings_mod.load().max_parallel,
-                                         ops.waiting_ids(self.settings))
                 try:  # one open run per subject (runlog.busy, checked with the insert): a person's or a schedule's
                     run = factory_starts.begin(
                         project, ref.process, "engine", target=inp.target, subject=inp.subject, kinds=kinds, root="",
@@ -218,8 +216,8 @@ class FlowActivities:
                         data={**inp.data, **({runlog.SLOT: "yes"} if holds else {})}, depth=inp.depth,
                         workflow=activity.info().workflow_id,
                         trigger="manual" if inp.trigger == "answer" else inp.trigger, person=inp.person,
-                        execution=activity.info().workflow_run_id, within=slots)
-                except (runlog.Busy, runlog.Full, factory_starts.StartRefused) as e:
+                        execution=activity.info().workflow_run_id)
+                except (runlog.Busy, factory_starts.StartRefused) as e:
                     return FlowStart(ok=False, reason=str(e))
             paths = flow_paths(self.settings, ref, run.id)  # the worktree is named after the run
             Path(paths.log).parent.mkdir(parents=True, exist_ok=True)
@@ -288,6 +286,27 @@ class FlowActivities:
             if run.held != want:
                 runlog.hold(run.id, want)
             return FlowHold(go=on, held=want, says="" if on else runlog.HOLDS["spend"])
+
+        return await asyncio.to_thread(go)
+
+    @activity.defn(name="flow_place")
+    async def flow_place(self, inp: FlowStepInput) -> FlowHold:
+        """Before a run's first step that works, in every workflow that goes on with it (a start, an answer, a resume):
+        the one check of the run limit (runlog.take). With no free place the run log says it waits for one, and the
+        workflow waits until a run gives one back (`place_free`) or a recheck finds one; the words name who holds them."""
+        def go() -> FlowHold:
+            from engine import ops  # it imports this module
+
+            run = runlog.get(inp.run_id)
+            if run is None or run.held != runlog.PLACE:  # it takes no place, or holds its own: no count to read
+                return FlowHold(go=True)
+            with merged(inp.ref, inp.run_id) as project:
+                limit = project.cfg.dispatch.max_parallel
+            place = runlog.take(inp.run_id, runlog.Slots(limit, settings_mod.load().max_parallel,
+                                                         ops.waiting_ids(self.settings)))
+            if not place.go:
+                report_current(inp.ref, inp.run_id)
+            return FlowHold(go=place.go, held="" if place.go else runlog.PLACE, says=place.says)
 
         return await asyncio.to_thread(go)
 
@@ -440,12 +459,14 @@ class FlowActivities:
         await start_flow(self.client, inp, ONE)
 
     async def _freed(self, ref: FlowRef, run_id: str, event: str) -> None:
-        """Tell the listening flows that a run on a task ended or began to wait. The id makes a retry start nothing
-        twice; a run that is resumed and ends again has more steps, so another id. Best effort: news that can't be
-        sent never fails the run it is about (a schedule behind the listener covers it)."""
+        """Tell the runs waiting for a run place, and the listening flows, that a run on a task ended or began to wait.
+        The id makes a retry start nothing twice; a run that is resumed and ends again has more steps, so another id.
+        Best effort: news that can't be sent never fails the run it is about (a waiting run reads its place again on
+        its own; a schedule behind the listener covers it)."""
         run = runlog.get(run_id)
         if run is None or run.target != targets.TASK.key:
             return
+        await place_free(self.client)
         try:
             await emit(self.client, self.settings, EmitInput(
                 event=event, repo=ref.repo, id=f"{run.id}/{event}/{len(run.steps)}", depth=run.depth + 1,
@@ -568,6 +589,8 @@ class FlowActivities:
         def go() -> FlowStepResult:
             run = runlog.get(inp.run_id)
             assert run is not None
+            if run.held == runlog.PLACE:  # answered and asking again before it worked: it waits for the person only
+                runlog.hold(run.id, "")
             with contextlib.ExitStack() as stack:
                 try:  # only opening the merged flow falls back; any other error reaches Temporal and is retried
                     project = stack.enter_context(merged(inp.ref, inp.run_id))
@@ -595,6 +618,7 @@ class FlowActivities:
                                         again=activity.info().attempt > 1)
                 except factory_flow.FlowError as e:
                     raise _flow_error(e) from None
+            runlog.wait_for_place(inp.run_id)  # it goes on: it takes a run place again before it works (flow_place)
             report_current(inp.ref, inp.run_id)
             return FlowStepResult(ok=True, message=inp.outcome)
 
@@ -709,6 +733,18 @@ async def start_flow(client: Client, inp: FlowInput, key: str, once: bool = Fals
                                 id_reuse_policy=WorkflowIDReusePolicy.REJECT_DUPLICATE if once
                                 else WorkflowIDReusePolicy.ALLOW_DUPLICATE)
     return workflow_id
+
+
+async def place_free(client: Client) -> None:
+    """Tell every run waiting for a run place that one may be free: each takes it in its turn (runlog.take) or waits
+    on. Best effort: a run that missed it reads again within PLACE_RECHECK."""
+    for run in await asyncio.to_thread(runlog.open_runs):
+        if run.held != runlog.PLACE or not run.workflow:
+            continue
+        try:
+            await client.get_workflow_handle(run.workflow).signal("place_free")
+        except Exception as e:  # noqa: BLE001 — a cancellation is no Exception and still ends the activity
+            activity.logger.warning("run %s was not told a place may be free: %s", run.id, str(e)[:200])
 
 
 async def started(client: Client, workflow_id: str) -> str:

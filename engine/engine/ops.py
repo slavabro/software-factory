@@ -2028,6 +2028,54 @@ def waiting_ids(settings: EngineSettings) -> frozenset[str]:
 
 
 @dataclass(frozen=True)
+class PlaceRun:
+    """A run that holds a run place or waits for one."""
+    run: str
+    flow: str  # the process id
+    target: str
+    subject: str
+    since: str  # when it started
+    resume: bool = False  # it has worked before (a person's answer or a resume takes it on): its turn comes first
+
+
+@dataclass(frozen=True)
+class ProjectPlaces:
+    project: str
+    limit: int  # [dispatch] max_parallel, as merged; 0 when the project's config can't be read
+    holders: tuple[PlaceRun, ...]
+    waiting: tuple[PlaceRun, ...]  # in their turn
+    problem: str = ""  # why its limit could not be read
+
+
+@dataclass(frozen=True)
+class RunPlaces:
+    """Who holds the run places and who waits for one (runlog.Slots): each project's and the machine's."""
+    machine: int  # engine.toml max_parallel
+    used: int  # places held over every project
+    projects: tuple[ProjectPlaces, ...]
+
+
+def places(settings: EngineSettings) -> RunPlaces:
+    """The run places now, from the run log and the same limits the runs take them by (flow_place)."""
+    runs = factory_runlog.open_runs()
+    slots = factory_runlog.Slots(0, settings.max_parallel, waiting_ids(settings))
+
+    def one(run: factory_runlog.Run) -> PlaceRun:
+        return PlaceRun(run.id, run.process, run.target, run.subject, run.started, resume=bool(run.steps))
+
+    out = []
+    for root, project in flow_acts.repo_refs(settings):
+        limit, problem = 0, ""
+        try:
+            limit = config.load_committed(root).dispatch.max_parallel
+        except config.ConfigError as e:
+            problem = str(e)[:300]
+        out.append(ProjectPlaces(project, limit, tuple(one(r) for r in slots.holders(runs, project)),
+                                 tuple(one(r) for r in slots.queue(runs, project)), problem))
+    return RunPlaces(settings.max_parallel, slots.used(runs), tuple(out))
+
+
+@dataclass(frozen=True)
 class FrameState:
     """What every page's frame shows: the engine's projects and how many decisions wait, by project."""
     projects: tuple[str, ...] = ()
