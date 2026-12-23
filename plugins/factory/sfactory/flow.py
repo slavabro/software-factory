@@ -38,7 +38,7 @@ from . import config as config_mod
 from . import gh as gh_mod
 from . import engine as engine_mod
 from . import lenses
-from . import agentsession, callflow, closed, delivery, flowstats, locks, outputs, runenv, runlog, runner, sdlc, sources, targets, templates
+from . import agentsession, callflow, causes, closed, delivery, flowstats, locks, outputs, runenv, runlog, runner, sdlc, sources, targets, templates
 from .config import Config
 from .merge import queue as lane_queue
 
@@ -264,12 +264,14 @@ def _go(by: dict[str, dict[str, Any]], order: list[str], step: str, target: str,
 
 def cause(entry: dict[str, Any], results: list[dict[str, Any]], word: str = "") -> str:
     """Why a script step failed: the word its command reported, when its block declares it and the step's `exits` route
-    it; else `world` when it ended with one of `transient_exits` (the world failed); else `change` (`on_fail` routes
-    it, and it counts against its retries). The one place that names a failed script row's cause."""
+    it; else `world` when it ended with one of `transient_exits` or a signal from outside stopped it (the world failed:
+    a shutdown, a restart, a stop); else `change` (`on_fail` routes it, and it counts against its retries). The one
+    place that names a failed script row's cause."""
     if word and word in entry.get("outcomes", ()) and word in (entry.get("exits") or {}):
         return word
     failed = next((r for r in reversed(results) if r["code"] != 0 and r["blocking"]), None)
-    return runlog.WORLD if failed and failed["code"] in entry.get("transient_exits", ()) else runlog.CHANGE
+    world = failed and (failed["code"] in entry.get("transient_exits", ()) or causes.stopped(failed["code"]))
+    return runlog.WORLD if world else runlog.CHANGE
 
 
 def _view(entry: dict[str, Any], attempt: int, opened: bool) -> dict[str, Any]:

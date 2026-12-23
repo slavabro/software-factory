@@ -568,7 +568,9 @@ that failed outside any step is the world's, and a step a person resumed keeps i
 its `transient_exits` (the catalog's default: `[75]`, sysexits' "temporary failure") mean the world failed, not the work
 (a cancelled runner, a network, a busy service): the run records the class `world` and runs the *same step* again, up
 to `transient_retries` times (default 2), and never goes back to earlier work; when they are used up the run ends failed
-and its row says why. Any other code is the work's failure, and `on_fail` decides as before (`stop`, `continue`, or back
+and its row says why. A command a signal from outside stopped (hang-up, interrupt, kill or terminate: a shutdown, a
+restart, a stop) is the world's too, whatever the step lists (`causes.stopped`: a negative code, or 128 plus the signal
+from a shell); a command that crashed on a signal of its own (a segfault) is the work's. Any other code is the work's failure, and `on_fail` decides as before (`stop`, `continue`, or back
 to an earlier step). Both are settings of the step, its block or the catalog's `[defaults.script]`, so a project with a
 flaky dependency lists its code and a flow with an expensive step sets `transient_retries: 0`. A script says which it is
 by how it exits (`exit 75`), in any language; the factory reads no output for it.

@@ -5,7 +5,10 @@ Every failed step records its class where it fails, never read from its words af
 network, an agent that crashed, a test server: not the change), `budget` (it ran past its time budget and a person said
 stop), `contract` (the agent returned no result) or `change` (the change itself: a check, a test, a missing file). A
 script step may record instead a word its block reports (its `outcomes`, routed by its `exits`): that is the change's.
-`class_of` is the one reading of a cause as a class."""
+`class_of` is the one reading of a cause as a class; `stopped` reads an exit code that says a signal from outside ended
+the command (a shutdown, a restart, a stop), which is the world's."""
+
+import signal
 
 WORLD = "world"  # a failure class: the world failed (a sandbox, a network, an agent crash, a test server), not the change
 BUDGET = "budget"  # a failure class: the step ran past its time budget, and a person said stop
@@ -18,6 +21,18 @@ RESUMED = "resumed"  # a step cause's mark: it ended interrupted or failed and a
 # The class it failed with stays after the mark ("resumed:change", `resume`), so the ruler still reads it.
 
 _WORLD_ROWS = (ENGINE, "transient")  # "transient": the world's class in rows written before it had its name
+
+
+# how the world stops a command from outside: a closed terminal, an interrupt, a kill, a shutdown or a restart. A
+# signal the command raises itself (a crash: SIGSEGV, SIGABRT) is the change's.
+STOPPING = frozenset({signal.SIGHUP, signal.SIGINT, signal.SIGKILL, signal.SIGTERM})
+
+
+def stopped(code: int) -> bool:
+    """An exit code that says a signal from outside ended the command: negative, as Python reports a process a signal
+    ended, or 128 plus the signal's number, as a shell reports its child's. Not the change's failure: the world's."""
+    number = -code if code < 0 else code - 128 if code > 128 else 0
+    return number in STOPPING
 
 
 def resume(cause: str) -> str:

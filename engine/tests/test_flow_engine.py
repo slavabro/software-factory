@@ -812,6 +812,24 @@ class FailureClassTest(EngineCase):
         waited = (runlog.parse_ts(run.steps[1].begun) - runlog.parse_ts(run.steps[0].ended)).total_seconds()
         self.assertGreaterEqual(waited, 1)  # the pause
 
+    async def test_a_script_step_a_signal_stopped_runs_again_and_never_goes_back_to_earlier_work(self):
+        # a waiting step (`landed`) stopped by a shutdown or a restart: the world's, whatever exit codes it names
+        killed = f"test -e {self.base}/killed || {{ touch {self.base}/killed; kill -TERM $$; }}"
+        self.commit({".factory/blocks/before.toml": light("true"), ".factory/blocks/waits.toml": light(killed),
+                     ".factory/processes/waits.json": json.dumps({
+                         "name": "Waits", "runs_in": ["engine"], "triggers": [{"manual": True}],
+                         "steps": [{"id": "build", "block": "repo:before"},
+                                   {"id": "landed", "block": "repo:waits", "transient_exits": [],
+                                    "on_fail": {"back_to": "build", "retries": 1}}]})})
+        async with self.worker:
+            await self.current()
+            res = await self.result(await ops.run_flow(self.client, self.settings, str(self.repo), "waits"))
+        self.assertEqual(res["state"], "ok")
+        run = runlog.get(res["run_id"])
+        self.assertEqual([(s.step, s.result, s.cause) for s in run.steps],
+                         [("build", "ok", ""), ("landed", "failed", runlog.WORLD), ("landed", "ok", "")])
+        self.assertEqual(run.failures("landed"), 0)
+
     async def test_a_failure_of_the_change_counts_against_its_tries(self):
         self.commit({".factory/blocks/broken.toml": light("exit 1"),
                      ".factory/processes/broken.json": json.dumps({
