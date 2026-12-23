@@ -335,6 +335,20 @@ class SpendSwitchCliTest(unittest.TestCase, Isolated):
                          [("cli", "spend", True, False), ("cli", "spend", False, True)])  # the no-op is not logged
 
 
+class EngineOffCliTest(unittest.TestCase, Isolated):
+    def test_a_command_that_needs_the_server_says_the_engine_is_off_in_one_sentence(self):
+        self.isolate(self)
+        refused = RuntimeError("Failed client connect: Server connection error: tcp connect error, Connection refused")
+        with mock.patch.object(cli, "get_client", side_effect=refused):
+            with self.assertRaises(SystemExit) as caught:
+                asyncio_run(cli.run(["status"]))
+        message = str(caught.exception.code)
+        self.assertEqual(message.count("\n"), 0)
+        self.assertIn("the engine is off", message)
+        self.assertIn("factory engine start", message)
+        self.assertNotIn("Traceback", message)
+
+
 def asyncio_run(coro):  # type: ignore[no-untyped-def]
     return asyncio.run(coro)
 
