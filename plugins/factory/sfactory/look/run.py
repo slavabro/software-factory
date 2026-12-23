@@ -147,7 +147,8 @@ def line(r: dict[str, Any]) -> str:
         return f"{what}: FAILED: {r['why']}; no image"
     cut = f"; image cut at {r['cut_at']} of {r['height']} px" if r["cut_at"] else ""
     return (f"{what}: taken; status {r['status']}; page wider than the screen: {'yes' if r['overflow_x'] else 'no'}; "
-            f"console errors: {r['errors']}{cut}; [image](looks/{r['file']})")
+            f"colour scheme applied: {'yes' if r['scheme_applied'] else 'no'}; console errors: {r['errors']}{cut}; "
+            f"[image](looks/{r['file']})")
 
 
 def write(records: list[dict[str, Any]], out: Path, commit: str) -> str:
@@ -156,9 +157,9 @@ def write(records: list[dict[str, Any]], out: Path, commit: str) -> str:
     (out / "looks.json").write_text(json.dumps({"commit": commit, "looks": records}, indent=2) + "\n")
     said = summary(records)
     lines = ["# Looks", "", f"{said}, at commit `{commit[:12] or 'unknown'}`.", "",
-             "Taken by the factory from this branch's own app. A criterion citing `look:ID` is met when every line of "
-             "that ID is taken and its images show the criterion holds. A colour scheme line says the browser applied "
-             "the setting; whether the page reads in it is judged from its image.", ""]
+             "Taken by the factory from this branch's own app. A look fails only when its page does not draw. How a "
+             "page looks is for the person approving the merge to judge from its images: a criterion citing `look:ID` "
+             "holds when every line of that ID is taken and its images show it.", ""]
     if not records:
         lines.append("The design has no `## Looks` section.")
     lines += [line(r) for r in records]

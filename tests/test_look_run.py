@@ -171,11 +171,19 @@ class CliTest(Base):
         self.assertEqual(code, 0, said)
         self.assertIn("2 of 2 looks taken", said)
 
-    def test_a_failed_look_is_exit_1_with_looks_md(self):
-        code, said, _ = self.main([self.design(self.BLOCK)], driver=memory.MemoryDriver({"/": memory.Page(emulates=False)}))
+    def test_a_page_that_draws_passes_whatever_it_looks_like(self):
+        page = memory.Page(emulates=False, min_width=2000, errors=3)
+        code, said, _ = self.main([self.design(self.BLOCK)], driver=memory.MemoryDriver({"/": page}))
+        self.assertEqual(code, 0, said)
+        text = (self.out / "looks.md").read_text()
+        self.assertIn("colour scheme applied: no", text)
+        self.assertIn("page wider than the screen: yes", text)
+
+    def test_a_page_that_does_not_draw_is_exit_1_with_looks_md(self):
+        code, said, _ = self.main([self.design(self.BLOCK)], driver=memory.MemoryDriver({"/": memory.Page(status=500)}))
         self.assertEqual(code, 1)
         self.assertIn("failed: home", said)
-        self.assertIn("FAILED: the browser did not apply the light setting", (self.out / "looks.md").read_text())
+        self.assertIn("FAILED: the page answered 500", (self.out / "looks.md").read_text())
         self.assertFalse(list((self.out / "looks").iterdir()))
         self.assertIn("failed: home", self.result["summary"])
 

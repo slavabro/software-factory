@@ -1391,7 +1391,7 @@ class ReviseTests(Base):
         runlog.output_end(run_id, row.seq, head="c0ffee2")
         runlog.end(run_id, "ok")
         again = walk_to("approve-merge")
-        self.assertEqual(again[:5], ["open-pr", "checks", "look", "complete", "gate"])  # pushed and proved again by CI
+        self.assertEqual(again[:5], ["open-pr", "checks", "complete", "gate", "look"])  # pushed and proved again by CI
         self.assertEqual(again[-1], "report-merge")
         self.assertFalse({"design", "review", "build", "docs"} & set(again))
         flow.answer(self.p, run_id, "approve-merge", "approved", who="desk", person=True)

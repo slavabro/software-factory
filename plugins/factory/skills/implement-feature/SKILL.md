@@ -93,8 +93,8 @@ does not, do nothing about specs and do not mention them in your output.
 
 Go through each one and verify it by a test or by reading the code. Note any you cannot verify, and why.
 
-A criterion citing `look:ID` is met by the flow's look step, which runs after you. Build the page so the look can pass
-(the design's `## Looks` block names the pages, widths and schemes), and leave the criterion unticked; do not record it as
+A criterion citing `look:ID` is shown to the principal by the flow's look step, which runs after the review. Build the
+page so it draws (the design's `## Looks` block names the pages, widths and schemes), and leave the criterion unticked; do not record it as
 "blocked by the box".
 
 ## 7. Quality pass
