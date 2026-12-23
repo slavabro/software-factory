@@ -82,6 +82,12 @@ RUN` writes on request). The open human step is the wait: `factory inbox`, the D
 `factory engine status` all read it through one reader (`brief.waiting`), so a session run that waits is listed after
 its conversation has ended, and is answered with its printed command (`factory sdlc run answer RUN STEP OUTCOME --repo
 ROOT`) from any shell. A wait has no deadline in either executor; the inbox shows how long it has waited.
+**Every run works on a branch of its own.** A run of a flow that needs the code (below) gets a fresh worktree of the
+default branch (or of its `starts_at` branch) on the branch `factory/flow-<process>/<run>`, made, set up and checked
+by one piece of code in either executor (`runner.run_place`, `runner.prepare_run`): the engine before the first step
+that needs it, a session at `run start` (`flow.open_place`), which prints it as `root` and `branch` and records it as
+the run's root. Its steps work and commit there; the checkout it was started from is never moved or committed to. A
+place that cannot be made ends the run failed, with why.
 
 **In the engine** (`runs_in` has `engine`, or the project's default does), a flow runs unattended as `FlowWorkflow` (engine/workflows/flow.py): the same
 plan, state machine, actions and run log, in a fresh worktree of the default branch (made before the first step that
@@ -689,7 +695,7 @@ its result, so its link shows on the run page.
 
 | Block | What it does | Inputs |
 |---|---|---|
-| `factory:open-pr` (Open the PR) | pushes the run's branch and opens its PR on the default branch, or updates the open one. The body is the run's record: each step's result, its commits and files by kind. It refuses to push the default branch: start a session run on a branch of its own | `title`, `body` (text or a kept file, added below the record), `branch`, `draft` |
+| `factory:open-pr` (Open the PR) | pushes the run's branch and opens its PR on the default branch, or updates the open one. The body is the run's record: each step's result, its commits and files by kind. It refuses to push the default branch (every run has a branch of its own: Where a run executes) | `title`, `body` (text or a kept file, added below the record), `branch`, `draft` |
 | `factory:ci-checks` (Wait for the checks) | waits for CI on the pull request's exact head (`factory pr checks`): passes when every check passed; fails when one is red, printing the failed jobs' log last so the step it goes back to reads what broke; re-runs a job the world ended once, and exits 75 when it ends again or the checks are not known in time. Holds, reviews and conflicts are the merge gate's | input `wait_minutes` (default 40) |
 | `factory:merge-gate` (Wait for the merge gate) | waits until the pull request passes the merge gate (`factory pr gate`): CI on its exact head, no conflict, the project's review block, not on hold. Brings a behind branch current and re-runs a job the world ended once; exits 75 when it ended again; reports the outcome `conflict` when the branch conflicts with the base | input `wait_minutes` (default 40) |
 | `factory:merge` (Merge the PR) | merges the pull request when the gate says MERGE, pinned to the head it said it for; touches `deploy`, so the step names its `env` and `requires` the decision to merge | |

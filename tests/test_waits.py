@@ -74,7 +74,7 @@ class SessionWaitIsListed(WaitBase):
         found = [i for i in brief.waiting() if i["run"] == rid]
         self.assertEqual([(i["step"], i["executor"]) for i in found], [("approve", "session")])
         answer = found[0]["answer"].replace("OUTCOME", "changes")
-        self.assertIn(f"--repo {self.repo}", answer)
+        self.assertIn(f"--repo {runlog.get(rid).root}", answer)  # the run's own worktree, a checkout of the repo
         done = subprocess.run(shlex.split(answer), cwd=self.base, capture_output=True, text=True)
         self.assertEqual(done.returncode, 0, done.stderr)
         run = runlog.get(rid)

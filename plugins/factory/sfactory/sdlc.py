@@ -2524,7 +2524,9 @@ def _flow_main(args: argparse.Namespace, cfg: Config, project: Project) -> int:
                     raise flow.FlowError(str(e)) from None
                 except runlog.Busy as e:
                     raise flow.FlowError(f"{e} (`{e.stop_command}` ends it)") from None
-                out({"run": run.id, "plan": entries, "next": flow.session_next(merged, run)})
+                run = flow.open_place(merged, run)  # its own worktree and branch, as an engine run has
+                out({"run": run.id, "root": run.root, "branch": flow.branch_of(run), "plan": entries,
+                     "next": flow.session_next(merged, run)})
             return 0
         run = runlog.get(args.run)
         if run is None:
