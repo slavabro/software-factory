@@ -176,6 +176,18 @@ class ScanTests(Repo):
         self.assertIn("| attrs | pip | >= 23.1 | 25.3.0 |", table)  # `~=` is a floor too
         self.assertTrue(upgrade.ScanResult.as_dict(result)["candidates"][0].keys() >= {"floor"})
 
+    def test_a_floor_joins_every_pin_group_of_its_package(self):
+        write(self.root, "pyproject.toml", '[project]\nname="x"\ndependencies=["temporalio>=1.36,<2"]\n')
+        write(self.root, "engine/requirements.lock", "temporalio==1.40.0\n")
+        write(self.root, "worker/requirements.lock", "temporalio==1.39.0\n")
+        self.track()
+        pages = {"https://pypi.org/pypi/temporalio/json": {"releases": {"1.39.0": [{}], "1.40.0": [{}], "1.41.0": [{}]}, "info": {}}}
+        result = upgrade.scan(config.load(self.root), fetch=lambda url: pages[url])
+        by = {c.current: c.locations for c in result.candidates}
+        # which group the range serves is unknowable: its line is listed in both, and moves only when a bump leaves it
+        self.assertEqual(by, {"1.40.0": ["engine/requirements.lock:1", "pyproject.toml:3"],
+                              "1.39.0": ["worker/requirements.lock:1", "pyproject.toml:3"]})
+
 class DeprecationTests(Repo):
     def test_only_our_files_count(self):
         write(self.root, "app/core.py", "")

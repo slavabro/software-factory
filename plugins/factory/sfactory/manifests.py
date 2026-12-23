@@ -26,6 +26,16 @@ def is_requirements(name: str) -> bool:
     return any(fnmatch(name, g) for g in REQUIREMENTS)
 
 
+REQUIREMENT_DECLARATIONS = ("requirements*.in", "requirements/*.txt", "requirements/*.in")  # read for names, never bumped
+
+
+def is_requirements_file(path: str) -> bool:
+    """A repo path that lists pip requirements: a pinned file (the scan reads it) or a declaration (only names are read)."""
+    if is_requirements(path.rsplit("/", 1)[-1]):
+        return True
+    return any(fnmatch(path, g) or fnmatch(path, "*/" + g) for g in REQUIREMENT_DECLARATIONS)
+
+
 @dataclass
 class Dep:
     ecosystem: str  # pip | npm | docker

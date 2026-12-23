@@ -52,6 +52,8 @@ def scan(cfg: Config, fetch: registries.Fetch = registries.fetch_json, workers: 
     pinned = {(d.ecosystem, d.name) for d in deps if not d.floor}
     # The pin is what is installed: a floor beside it is no candidate of its own, but its line stays in the
     # pin's locations, since a bump may have to move that range too (e.g. `>=1.36,<2` for a 2.x pin).
+    # It joins every pin group of the package: which one a range serves is unknowable, and the playbook's rule
+    # (a range moves only when the new version falls outside it) makes the extra location harmless.
     bounds: dict[tuple[str, str], list[str]] = {}
     for d in deps:
         if d.floor and (d.ecosystem, d.name) in pinned:

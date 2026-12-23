@@ -54,8 +54,9 @@ one, stop and say so in the report. One PR per run: what is not in it waits for 
 
 ## 5. Change it, on the branch you began on
 
-1. Bump the manifests at every `locations` entry (keep the repo's pin style). Packages linked by `required_by`
-   move together: bump the parent, let the installer resolve, then re-pin what changed (playbook → Bumping).
+1. Bump the manifests at every `locations` entry (keep the repo's pin style; a floor or range moves only when the new
+   version falls outside it: playbook → Bumping). Packages linked by `required_by` move together: bump the parent,
+   let the installer resolve, then re-pin what changed (playbook → Bumping).
    Run `[upgrade] install`.
 2. Apply every code change the notes require — breaking changes **and** deprecations the new versions announce
    for APIs we call. Prefer the replacement API the notes name.

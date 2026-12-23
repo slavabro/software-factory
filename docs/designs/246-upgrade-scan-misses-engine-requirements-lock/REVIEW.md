@@ -29,7 +29,7 @@ Totals: 0 new, 4 modified
 
 ## Open Questions
 
-None. Pins written inline in `ci.yml` and `.factory.toml` remain unseen: a separate task, "Upgrade scan misses tool pins inline in ci.yml and .factory.toml" (see the design's Follow-up).
+None. Pins written inline in `ci.yml` and `.factory.toml` remain unseen: a separate task, "Upgrade scan misses tool pins inline in ci.yml and .factory.toml", filed as #483 (https://github.com/slavabro/solo/issues/483) (see the design's Follow-up).
 
 ## Approval
 

@@ -28,6 +28,7 @@ from pathlib import Path
 from typing import Any, Callable
 
 from . import config as config_mod
+from . import manifests
 from .config import glob_match
 
 SKILLS_DIR = Path(__file__).resolve().parents[1] / "skills"
@@ -414,7 +415,7 @@ def _gemfile(text: str) -> set[str]:
 # ecosystem -> (the manifests it reads, how a name is read from one): one place, data
 # (ecosystem, is this path one of its manifests, how its names are read). setup.py and setup.cfg are code, not data: not read.
 MANIFESTS: list[tuple[str, Callable[[str], bool], Callable[[str], set[str]]]] = [
-    ("pip", lambda p: bool(re.fullmatch(r"(.*/)?requirements[\w.-]*\.(txt|in)", p) or re.fullmatch(r"(.*/)?requirements/[\w.-]+\.(txt|in)", p)), _requirements),
+    ("pip", manifests.is_requirements_file, _requirements),
     ("pip", lambda p: p.rsplit("/", 1)[-1] == "pyproject.toml", _pyproject),
     ("pip", lambda p: p.rsplit("/", 1)[-1] == "Pipfile", _pipfile),
     ("npm", lambda p: p.rsplit("/", 1)[-1] == "package.json", _package_json),

@@ -94,6 +94,8 @@ class Markers(unittest.TestCase):
         cases = [
             ({"requirements.txt": "WidgetLib[extra]>=1 ; python_version>'3'\n# c\n-r other.txt\n"}, "dep:pip:widgetlib"),
             ({"sub/requirements-dev.txt": "widget_lib==2\n"}, "dep:pip:widget-lib"),
+            ({"engine/requirements.lock": "widgetlib==1\n"}, "dep:pip:widgetlib"),
+            ({"requirements/dev.in": "widgetlib\n"}, "dep:pip:widgetlib"),
             ({"pyproject.toml": '[project]\ndependencies = ["widgetlib>=1"]\n'}, "dep:pip:widgetlib"),
             ({"pyproject.toml": '[project.optional-dependencies]\nx = ["widgetlib"]\n'}, "dep:pip:widgetlib"),
             ({"pyproject.toml": '[dependency-groups]\ndev = ["widgetlib"]\n'}, "dep:pip:widgetlib"),

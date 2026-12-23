@@ -140,6 +140,6 @@ None.
 
 ## Follow-up
 
-- Inline pins in `.github/workflows/ci.yml` and `.factory.toml` (mypy, types-PyYAML) stay unseen. Decided as a separate task, "Upgrade scan misses tool pins inline in ci.yml and .factory.toml": the person approved this scope. The task is not filed yet because the factory engine was stopped when this was reviewed. Link: to be added when it is filed. Its body:
+- Inline pins in `.github/workflows/ci.yml` and `.factory.toml` (mypy, types-PyYAML) stay unseen. Decided as a separate task, "Upgrade scan misses tool pins inline in ci.yml and .factory.toml": the person approved this scope. Filed as #483 (https://github.com/slavabro/solo/issues/483). Its body:
 
   > `factory upgrade scan` does not see version pins written inline outside manifest files: `.github/workflows/ci.yml` and `.factory.toml` pin mypy and types-PyYAML (and similar tools) in command lines, so these never show up as upgrade candidates. Split out of #246. Each file shape needs its own parser, or a convention that moves such pins into a requirements file the scan already reads; the choice between those is this task's design. Done when: pins used by CI and factory commands are reported by the scan, with a test.

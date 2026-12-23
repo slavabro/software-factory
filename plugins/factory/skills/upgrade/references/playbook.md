@@ -15,9 +15,12 @@ Commands per ecosystem for `/factory:upgrade`. The repo's `.factory.toml` wins w
 | Ecosystem | Manifest change | Install |
 |-----------|-----------------|---------|
 | pip, `requirements*.txt` or `requirements*.lock` | edit `name==old` → `name==new` (keep extras and markers) | `[upgrade] install`, else `python3 -m pip install -r <file>` in the worktree's own venv |
-| pip, `pyproject.toml` | edit the specifier in `[project] dependencies` the same way; a range listed beside a pin (`>=1.36,<2`) moves too when the new version falls outside it | as above, or the repo's lock tool if it has one |
+| pip, `pyproject.toml` | edit the specifier in `[project] dependencies` the same way | as above, or the repo's lock tool if it has one |
 | npm | `npm install <name>@<version>` from the manifest's directory (updates the lockfile) | `npm ci` |
 | docker | edit the tag in every listed `image:` / `FROM` line, same suffix (`-alpine`, `-slim`) | rebuild if the repo has a build check |
+
+**Floors and ranges** (`>=`, `~=`, `<` beside a pin, in any pip manifest): a `locations` entry that is one moves only
+when the new version falls outside it; otherwise leave the line as it is.
 
 **Fully pinned files** (every transitive dependency pinned, as `pip freeze` writes them): never bump a package
 whose `required_by` names another candidate on its own — the parent pins its exact version and `pip install -r`
