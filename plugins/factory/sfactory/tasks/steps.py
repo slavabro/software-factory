@@ -12,6 +12,7 @@ FACTORY_TARGET and FACTORY_SUBJECT (the run's task), and what the action was giv
     name-in-pr   the tracker's reference to the task added to the run's open PR (never a closing one: merging
                  does not close the task); with the input `left` (the review gate's kept left.md), what the
                  gate left below its bar filed as one task, once, and named there too
+    file-tasks   the tasks an agent step kept in its `tasks.md` (the input `tasks`), each filed once, outside the box
     close        the run's task done, once the lane has landed the run's change and the rollout that carries it is
                  healthy (or the project ships nothing): the one step that closes a task
     intake-context, intake-check, intake-create
@@ -94,24 +95,32 @@ def change_from(given: Mapping[str, str]) -> Change:
     return Change(values)
 
 
-def record(run: runlog.Run, tracker: Tracker, task: Task, env: Mapping[str, str]) -> list[str]:
-    """The task as the tracker returned it, into the projection now; its event left for the runner to deliver."""
-    moved = TaskStore().apply(run.project, tracker.where(), [task])
+def record(run: runlog.Run, tracker: Tracker, task: Task | list[Task], env: Mapping[str, str]) -> list[str]:
+    """The task (or tasks) as the tracker returned it, into the projection now; their events left for the runner to
+    deliver, all in the step's one result file."""
+    tasks = task if isinstance(task, list) else [task]
+    moved = TaskStore().apply(run.project, tracker.where(), tasks)
     events = [{"event": m.event, "data": {"task": m.task.key}} for m in moved if m.event]
     result = env.get("FACTORY_RESULT")
     if result:
-        Path(result).write_text(json.dumps({"summary": f"{task.key} {task.title}: {task.status.replace('_', ' ')}",
-                                            "links": [{"label": f"Task {task.key}", "url": task.url}]
-                                            if task.url.startswith(("https://", "http://")) else [],
+        Path(result).write_text(json.dumps({"summary": "; ".join(f"{t.key} {t.title}: {t.status.replace('_', ' ')}"
+                                                                 for t in tasks),
+                                            "links": [{"label": f"Task {t.key}", "url": t.url} for t in tasks
+                                                      if t.url.startswith(("https://", "http://"))],
                                             "events": events}))
     return [e["event"] for e in events]
+
+
+def _found_or_made(tracker: Tracker, draft: Draft) -> Task:
+    """The tracker's task that carries the draft's marker, or a new one."""
+    made = next((t for t in tracker.tasks() if t.marker == draft.marker), None) if draft.marker else None
+    return made or tracker.create(draft)
 
 
 def create_once(run: runlog.Run, tracker: Tracker, draft: Draft, env: Mapping[str, str]) -> Task:
     """The tracker's task that carries the draft's marker, or a new one; recorded as `apply` records what it makes, so
     a step run again finds the task it made."""
-    made = next((t for t in tracker.tasks() if t.marker == draft.marker), None) if draft.marker else None
-    task = made or tracker.create(draft)
+    task = _found_or_made(tracker, draft)
     record(run, tracker, task, env)
     return task
 
@@ -230,6 +239,43 @@ def file_left(run: runlog.Run, tracker: Tracker, key: str, path: str, env: Mappi
     except TrackerError as e:
         raise StepError(f"what the review gate left could not be filed ({e}); it is kept in {path}") from None
     return task
+
+
+def file_tasks(env: Mapping[str, str], cwd: Path) -> str:
+    """The tasks an agent step kept in its `tasks.md` (the step's input `tasks`), each filed once. The agent's box cannot
+    write the task store, so it keeps them and this step, outside the box, files them. The file holds one `## <title>`
+    section per task (the body under it; a first body line `Priority: <value>` sets the priority), or the line `Nothing
+    to file.`. A task whose title an open task already has is skipped, and a run again files nothing twice (the marker).
+    Filing that fails fails the step, which says where the file is kept."""
+    path = env.get("FACTORY_IN_TASKS", "")
+    found = Path(path).read_text() if path and Path(path).is_file() else ""
+    sections = [s for s in re.split(r"^## +", found, flags=re.M)[1:] if s.strip()]
+    if not sections:
+        return "nothing to file"
+    run, _, _, tracker = context(env, cwd)
+    made: list[Task] = []
+    try:
+        known = list(tracker.tasks())
+        open_titles = {t.title.strip().lower() for t in known if not t.is_closed}
+        markers = {t.marker for t in known if t.marker}
+        for section in sections:
+            title, _, body = section.partition("\n")
+            title, body = title.strip(), body.strip()
+            priority = ""
+            if m := re.match(r"Priority:\s*(\S+)\s*\n?", body, flags=re.I):
+                priority, body = m.group(1), body[m.end():].strip()
+            slug = re.sub(r"[^a-z0-9]+", "-", title.lower()).strip("-")
+            draft = Draft(title=title, body=body, priority=priority, marker=f"filed:{run.id}:{slug}")
+            if title.lower() in open_titles and draft.marker not in markers:
+                continue  # an earlier run filed it, and it is still open
+            made.append(_found_or_made(tracker, draft))
+    except TrackerError as e:
+        if made:  # what was filed before the failure is in the tracker: the projection shows it too
+            record(run, tracker, made, env)
+        raise StepError(f"the tasks could not be filed ({e}); they are kept in {path}") from None
+    if made:
+        record(run, tracker, made, env)
+    return "; ".join(f"{t.key} {t.title}" for t in made) or "nothing new to file"
 
 
 STATUS_LINE = re.compile(r"(?m)^\*\*Design:\*\*.*$")  # a design's status line (design-task writes it under the title)
@@ -418,7 +464,8 @@ def intake_create(env: Mapping[str, str], cwd: Path) -> str:
 
 
 MOVE_PACE = 1.0  # seconds between writes: trackers rate-limit creation (GitHub's secondary limits)
-STEPS = {"apply": apply, "start": start, "scope": scope, "approved": approved, "name-in-pr": name_in_pr, "close": close, "move-check": move_check,
+STEPS = {"apply": apply, "start": start, "scope": scope, "approved": approved, "name-in-pr": name_in_pr,
+         "file-tasks": file_tasks, "close": close, "move-check": move_check,
          "move": move, "intake-context": intake_context, "intake-check": intake_check,
          "intake-create": intake_create}
 

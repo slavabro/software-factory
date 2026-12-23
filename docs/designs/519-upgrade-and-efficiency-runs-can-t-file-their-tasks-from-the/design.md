@@ -1,6 +1,6 @@
 # #519: Upgrade and efficiency runs can't file their tasks from the agent sandbox
 
-**Design:** awaiting review
+**Design:** approved
 
 ## Description
 
@@ -181,12 +181,22 @@ Reuse the `Steps` fixtures (`self.tracker`, `runlog.start`, `gate_left`-style he
 
 ## Acceptance Criteria
 
-- [ ] `steps.STEPS["file-tasks"]` files each `## ` section of the kept `tasks.md` once (test 1).
-- [ ] Both `upgrade` and `efficiency` flows have a `file-tasks` step fed from their agent step's `tasks.md` (test 5).
-- [ ] A filing failure fails the step and names the file (test 4).
-- [ ] No skill run by an agent step tells the agent to run `factory task new` or `factory task exists`.
+- [x] `steps.STEPS["file-tasks"]` files each `## ` section of the kept `tasks.md` once (test 1).
+- [x] Both `upgrade` and `efficiency` flows have a `file-tasks` step fed from their agent step's `tasks.md` (test 5).
+- [x] A filing failure fails the step and names the file (test 4).
+- [x] No skill run by an agent step tells the agent to run `factory task new` or `factory task exists`.
 
 ## Open Questions
 
 - [x] `record` overwrites the result file per task. Decided: one result with every event (see Technical Design).
 - [ ] Should a task kept by upgrade be allowed a `Kind:` line too? Recommended: no, until a case needs it; the tracker's default kind applies.
+- [ ] (build) This repo's own `.factory/processes/upgrade.json` shadows the shipped starter, and has no `file-tasks`
+  step (nor an `open-pr`: `factory sdlc check` already warns about it). The build may not edit `.factory/`. Recommended:
+  re-copy the starter into it in a follow-up (`factory sdlc new upgrade --from upgrade`), so this repo's own upgrade runs
+  file their tasks too; until then they keep `tasks.md` with nobody to file it.
+- [x] (build) The shipped `sdlc/processes/*.json` are starters (`sdlc.starters`), not loaded flows, so test 5 reads the
+  starters' steps and also checks every flow this repo runs. Decided: both.
+- [x] (build) The tracker's priorities are `P0`..`P3`, so the efficiency skill asks for `Priority: P2` (it filed at
+  priority 2 before). Decided.
+- [x] (build) `file_tasks` opens the tracker only when the file has a section, so a flow with nothing kept needs no
+  tracker. Decided.

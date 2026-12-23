@@ -59,7 +59,7 @@ there would change every other worktree. The repo's `[worktree] setup` creates p
 
 ## Tasks and PRs
 
-- Task: `factory task new --title "<title>" --body-file <file> [--priority N]` (it runs the repo's `[tasks] new`
-  with every value shell-quoted). Duplicate check first: `factory task exists "<title start>"`.
+- Task: Do not run `factory task new` or `factory task exists`: your box cannot write the task store. Keep each task as a `## <title>` section in `tasks.md` in the folder for kept files (or the line `Nothing to file.`); the flow's `file-tasks` step files them, skipping any already open under that title. The format is the `file_tasks` step's (`plugins/factory/sfactory/tasks/steps.py`): the body under
+  the heading, an optional first line `Priority: <value>`.
   Title: `Upgrade <name> <from> → <to>` (risky) or `Adopt <feature> from <name> <version>` (opportunity).
 - PR: one per run, opened by the flow from the run's branch; its body is your `pr.md`, which names every package moved.

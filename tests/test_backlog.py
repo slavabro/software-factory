@@ -583,6 +583,66 @@ class Steps(unittest.TestCase):
                 self.assertEqual(namer["inputs"]["left"], {"from": gates[0]["id"], "file": "left.md"})
         self.assertGreaterEqual(gated, 3)  # feature delivery, quick fix, quick change
 
+    def kept_tasks(self, run: runlog.Run, text: str, step: str = "upgrade") -> dict[str, str]:
+        """An agent step's kept tasks.md, as the file-tasks step is given it (its input `tasks`)."""
+        out = outputs.folder(run.id, step, 1)
+        out.mkdir(parents=True, exist_ok=True)
+        (out / "tasks.md").write_text(text)
+        return {**self.env(run), "FACTORY_IN_TASKS": str(out / "tasks.md")}
+
+    def test_each_kept_task_is_filed_once_with_its_priority(self):
+        # the upgrade and efficiency skills ran `factory task new` in the agent's box, which cannot open the task store (#519)
+        run = runlog.start(self.project, str(self.repo), "upgrade")
+        env = self.kept_tasks(run, "## Upgrade db 15 → 17\nPriority: P1\nNeeds a migration.\n\n"
+                                   "## Adopt streams from http 3.2\nReplaces our poller.\n")
+        said = steps.file_tasks(env, self.repo)
+        made = json.loads(Path(env["FACTORY_RESULT"]).read_text())["events"]
+        steps.file_tasks(env, self.repo)  # run again (a retry), it files nothing twice
+        tasks = sorted(self.tracker.tasks(), key=lambda t: t.title)
+        self.assertEqual([(t.title, t.body, t.priority) for t in tasks],
+                         [("Adopt streams from http 3.2", "Replaces our poller.", ""),
+                          ("Upgrade db 15 → 17", "Needs a migration.", "P1")])
+        self.assertEqual(sorted(e["data"]["task"] for e in made if e["event"] == "task.created"),
+                         sorted(t.key for t in tasks))  # one event per task, in the step's one result
+        self.assertTrue(all(t.title in said for t in tasks))
+        self.assertEqual({TaskStore().get(self.project, t.key).title for t in tasks}, {t.title for t in tasks})
+
+    def test_a_kept_task_already_open_under_its_title_is_skipped(self):
+        self.tracker.create(Draft(title="Upgrade db 15 → 17"))
+        run = runlog.start(self.project, str(self.repo), "upgrade")
+        self.assertEqual(steps.file_tasks(self.kept_tasks(run, "## upgrade DB 15 → 17\nAgain.\n"), self.repo),
+                         "nothing new to file")
+        self.assertEqual(len(self.tracker.tasks()), 1)
+
+    def test_nothing_to_file_files_nothing(self):
+        run = runlog.start(self.project, str(self.repo), "efficiency")
+        self.assertEqual(steps.file_tasks(self.kept_tasks(run, "Nothing to file.\n", "efficiency"), self.repo),
+                         "nothing to file")
+        self.assertEqual(steps.file_tasks(self.env(run), self.repo), "nothing to file")  # no kept file
+        self.assertEqual(self.tracker.tasks(), [])
+
+    def test_kept_tasks_that_cannot_be_filed_fail_the_step_and_say_where_they_are_kept(self):
+        run = runlog.start(self.project, str(self.repo), "upgrade")
+        env = self.kept_tasks(run, "## Upgrade db\nx\n")
+        with mock.patch.object(memory.MemoryTracker, "create", side_effect=steps.TrackerError("the tracker is down")):
+            with self.assertRaisesRegex(steps.StepError, "could not be filed .*the tracker is down.*kept in .*tasks.md"):
+                steps.file_tasks(env, self.repo)
+
+    def test_every_shipped_flow_whose_agent_step_keeps_tasks_files_them(self):
+        # the starters a project copies its flows from (sdlc.starters), and the flows this repo runs
+        flows = {f"starter {name}": json.loads(path.read_text()).get("steps", []) for name, path in sdlc.starters().items()}
+        project = sdlc.load(config.load(ROOT))
+        flows.update({name: flow.plan(project, name) for name in project.processes})
+        keeping = set()
+        for name, plan in flows.items():
+            for step in (e for e in plan if "tasks.md" in (e.get("makes") or [])):
+                keeping.add(name)
+                with self.subTest(flow=name, step=step["id"]):
+                    filer = plan[plan.index(step) + 1]
+                    self.assertEqual(filer["block"], "factory:task-file")
+                    self.assertEqual(filer["inputs"]["tasks"], {"from": step["id"], "file": "tasks.md"})
+        self.assertLessEqual({"starter upgrade", "starter efficiency"}, keeping)
+
     def test_change_leaves_blank_fields_and_clears_a_dash(self):
         key = self.tracker.create(Draft(title="x", bucket="Now", priority="P2")).key
         run = runlog.start(self.project, str(self.repo), "task-apply", target="task", subject=key)

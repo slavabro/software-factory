@@ -18,8 +18,8 @@ The full playbook with commands per ecosystem: [references/playbook.md](referenc
 ## 1. Scan
 
 `factory upgrade scan --json` → candidates (`current`, `latest`, `bump`, `risky`, `locations`, `notes`,
-`required_by`). Skip a package that already has an open PR (`gh pr list --state open --search "<name> in:title,body"`)
-or task (`factory task exists "Upgrade <name>"`).
+`required_by`). Skip a package that already has an open PR (`gh pr list --state open --search "<name> in:title,body"`);
+a task already open under the same title is skipped when the tasks are filed (section 4).
 
 ## 2. Read the notes — every version in between
 
@@ -46,8 +46,10 @@ we wrote ourselves.
 | security | any advisory fixed | in this run's change, whatever the bump |
 | safe | patch/minor library bump, no breaking change touching our usage | in this run's change, together with the security ones |
 | breaking | major, a breaking change we use, or any runtime image / language version (they change what every test runs on) | only when there is no security or safe upgrade, and alone: one package (with those that move with it) and its code changes; else it waits for a later run |
-| risky | name matches `[upgrade] risky`, or data/infra whose upgrade needs a migration or downtime | a task (`[tasks] new`) with the notes and a migration plan — never a PR |
-| opportunity | a new feature worth adopting | a task/idea with the release-note link and the code it would change |
+| risky | name matches `[upgrade] risky`, or data/infra whose upgrade needs a migration or downtime | a task in `tasks.md` with the notes and a migration plan — never a PR |
+| opportunity | a new feature worth adopting | a task in `tasks.md` with the release-note link and the code it would change |
+
+Do not run `factory task new` or `factory task exists`: your box cannot write the task store. Keep each task as a `## <title>` section in `tasks.md` in the folder for kept files (or the line `Nothing to file.`); the flow's `file-tasks` step files them, skipping any already open under that title. Format and titles: playbook → Tasks and PRs.
 
 Never `git push` the default branch and never merge — the tools for both are denied; if a step seems to need
 one, stop and say so in the report. One PR per run: what is not in it waits for the next run (say so in the report).
@@ -71,7 +73,7 @@ Fix a deprecation raised **from our code** even when the upgrade didn't introduc
 ## 6. Leave it for the flow to land
 
 Commit nothing to another branch, push nothing and open no PR: the flow commits what you leave and opens one PR from this
-branch once the checks pass. Tasks you filed that are files in the repo stay in the same change.
+branch once the checks pass.
 
 Write the PR's body as `pr.md` in the folder your prompt names for kept files: every package moved, by name (from → to), why it is safe (notes read, usage
 checked, tests run by name), the code changes, links to every release note read. Name every package: the next run finds an

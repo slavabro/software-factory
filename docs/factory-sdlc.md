@@ -244,7 +244,7 @@ landing wait's `factory task step close`; the PR only names the task, it never c
 to the next step, and Drop is the explicit way out. What the review gate leaves below its bar is filed the same way, by a task step:
 the gate is an agent step whose box cannot write the task store, so it keeps the findings as `left.md` (a list item each;
 `Nothing left.` when none are) and the PR's `name-in-pr` step, outside the box, files them as one task, kept current across rounds, and names it in
-the PR; filing that fails fails that step, so the run stops there, saying where the findings are kept. A variant is a patch (`extends` + `patch`) of the project's main flow, so a step or stage a project adds there
+the PR; filing that fails fails that step, so the run stops there, saying where the findings are kept. Any other agent step that wants tasks made (the upgrade's, the efficiency review's) keeps them as `## <title>` sections in `tasks.md`, and the `file-tasks` step after it (`factory:task-file`) files each once, skipping a title already open, and fails naming the file when it cannot. A variant is a patch (`extends` + `patch`) of the project's main flow, so a step or stage a project adds there
 is in every variant; a step a variant skips may be gone already, and a variant that no longer fits (the project's main
 flow lacks a step it changes, or a step refers to one it leaves out) runs the main flow, with a warning from
 `factory sdlc check`. Skipping the step that starts a stage keeps the stage, and a stage a patch adds takes the rest of

@@ -23,8 +23,20 @@
       "block": "factory:upgrade",
       "stage": "Upgrade",
       "makes": [
-        "pr.md"
+        "pr.md",
+        "tasks.md"
       ]
+    },
+    {
+      "id": "file-tasks",
+      "block": "factory:task-file",
+      "description": "File the tasks the upgrade kept: risky moves and opportunities",
+      "inputs": {
+        "tasks": {
+          "from": "upgrade",
+          "file": "tasks.md"
+        }
+      }
     },
     {
       "id": "moved",

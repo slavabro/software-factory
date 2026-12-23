@@ -1,0 +1,6 @@
+kind = "script"
+name = "File the tasks"
+does = "Files the tasks an agent step kept in its tasks.md, outside the agent's box that cannot write the task store; each once, a task already open under its title is skipped. A filing that fails fails the step and names the file."
+run = ["factory task step file-tasks"]
+runs_in = ["session", "engine"]
+checkout = false
