@@ -394,8 +394,8 @@ class QuickChange(unittest.TestCase):
         self.assertEqual(self.ids[:2], ["start", "build"])
 
     def test_it_keeps_every_gate_to_the_merge(self):
-        self.assertEqual(self.ids, ["start", "build", "open-pr", "checks", "gate", "evals", "push", "name-in-pr", "sync",
-                                    "unasked", "approve-merge", "revise-merge", "queue", "landed"])
+        self.assertEqual(self.ids, ["start", "build", "open-pr", "checks", "gate", "evals", "push", "checks-again", "name-in-pr",
+                                    "sync", "unasked", "approve-merge", "revise-merge", "queue", "landed"])
         main = next(s for s in self.project.processes["feature-delivery"]["steps"] if s["id"] == "approve-merge")
         mine = next(s for s in self.flow["steps"] if s["id"] == "approve-merge")
         self.assertEqual((mine["asks"], mine["binds"]), (main["asks"], main["binds"]))
@@ -1056,7 +1056,8 @@ class TheShippedStageSkills(unittest.TestCase):
 
 class TheShippedFlow(unittest.TestCase):
     IDS = ["start", "design", "review", "look-plan", "report", "approve", "revise-design", "build", "docs", "open-pr",
-           "checks", "complete", "gate", "look", "evals", "push", "name-in-pr", "sync", "unasked", "report-merge", "approve-merge",
+           "checks", "complete", "gate", "look", "evals", "push", "checks-again", "name-in-pr", "sync", "unasked", "report-merge",
+           "approve-merge",
            "revise-merge", "queue", "landed"]
     PLAN = IDS  # it calls no other flow: CI on the pull request is the one full test run
 
@@ -1102,6 +1103,32 @@ class TheShippedFlow(unittest.TestCase):
         self.assertNotIn("hold", steps)  # no window between opening and holding
         self.assertEqual(self.IDS[self.IDS.index("build") + 1:][:3], ["docs", "open-pr", "checks"])  # once it is built
         self.assertEqual(steps["checks"]["on_fail"], {"back_to": "build", "retries": 2})
+
+    def test_the_person_is_asked_to_merge_only_a_head_whose_checks_passed(self):
+        """The review gate pushes its own fixes after the first checks, and a sync pushes a merge of main: the checks
+        run again on the head the person is asked about, and red goes back to the build as the first checks' red does."""
+        project = self.project()
+        work = {"feature-delivery": "build", "quick-change": "build", "quality-fix": "build", "design-to-main": "design"}
+        for pid in work:
+            with self.subTest(flow=pid):
+                entries = flow.plan(project, pid)
+                ids = [e["id"] for e in entries]
+                ask = ids.index("approve-merge")
+                pushes = [i for i, e in enumerate(entries[:ask]) if e["block"] == "factory:open-pr"]
+                checks = [i for i, e in enumerate(entries[:ask]) if e["block"] == "factory:ci-checks"]
+                self.assertGreater(checks[-1], pushes[-1], ids)  # the last push is checked before the ask
+                for e in entries[checks[-1]:ask]:  # and nothing after the checks makes new work
+                    self.assertTrue(e["kind"] != "agent" or e["side"] or e["block"] == "factory:report", e["id"])
+                for e in entries:  # a side step's way back rejoins before that last push
+                    for to in e.get("exits", {}).values():
+                        if e["side"] and to in ids and ids.index(to) < ask:
+                            self.assertLessEqual(ids.index(to), pushes[-1], (e["id"], to))
+                self.assertEqual(entries[checks[-1]]["on_fail"], {"back_to": work[pid], "retries": 2})
+                self.assertEqual(entries[checks[-1]]["makes"], ["checks.md"])
+                report = next((e for e in entries if e["id"] == "report-merge"), None)
+                if report:  # the brief names the commit the checks passed on
+                    self.assertEqual(report["inputs"]["checks"], {"from": "checks-again", "file": "checks.md"})
+                    self.assertIn("input `checks`", report["instructions"])
 
     def test_the_merge_ships_to_the_catalogs_production_unless_a_flow_says_another(self):
         entry = next(e for e in flow.plan(self.project(), "feature-delivery") if e["id"] == "landed")

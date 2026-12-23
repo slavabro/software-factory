@@ -89,7 +89,8 @@ def make_backlog_repo(base: Path) -> Path:
     (repo / ".factory/processes/triage.json").write_text(json.dumps({
         "name": "Triage", "extends": "feature-delivery", "patch": {
             "skip": ["design", "review", "look-plan", "build", "docs", "open-pr", "checks", "complete", "gate", "look",
-                     "evals", "push", "name-in-pr", "unasked", "report", "report-merge", "approve-merge", "queue", "landed"],
+                     "evals", "push", "checks-again", "name-in-pr", "unasked", "report", "report-merge", "approve-merge",
+                     "queue", "landed"],
             "set": {"approve": {"stage": "Triage", "description": "You decide", "exits": {"rejected": "end"}}}}}))
     # a flow that follows approval: what a project's own dispatch would be
     (repo / ".factory/blocks").mkdir()

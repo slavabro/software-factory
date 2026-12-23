@@ -6,6 +6,8 @@ per head). Holds, reviews, conflicts and a behind branch are the merge gate's. N
 known at the deadline is the world's, never the code's.
 
     factory pr checks <n> [--wait-minutes M]    exit 0 passed, 1 red or not open, 75 the world (run the step again)
+
+Passed, it keeps `checks.md` in the step's output folder: the commit they passed on, which a report cites.
 """
 
 from __future__ import annotations
@@ -13,6 +15,7 @@ from __future__ import annotations
 from collections.abc import Callable
 from dataclasses import dataclass
 from enum import StrEnum
+from pathlib import Path
 
 from .decide import DOCS_SETTLE_SECONDS, Policy, ci_words, short, world_failed
 from .forge import Forge, ForgeError
@@ -22,6 +25,8 @@ from .model import TEMPFAIL, Check, PullRequest
 RERUN_SHOWS = 300  # seconds a re-run of red checks may take to show as running; red after that is red again
 
 LOG_LINES = 200  # of each failed run's log: the end of a test run is where it says what broke
+
+KEPT = "checks.md"  # what a step that waited keeps: the commit the checks passed on
 
 
 class State(StrEnum):
@@ -62,14 +67,23 @@ def judge(checks: tuple[Check, ...], policy: Policy, head: str = "") -> Reading:
     return Reading(State.PASSED, words, head)
 
 
+def keep(out: Path | None, seen: Reading) -> None:
+    """Keep the passed checks in a step's output folder, naming the whole commit they ran on."""
+    if out is not None:
+        out.mkdir(parents=True, exist_ok=True)
+        (out / KEPT).write_text(f"Checks passed on {seen.head}: {seen.words}.\n")
+
+
 def await_checks(forge: Forge, number: int, policy: Policy, clock: Clock, wait_seconds: float, say: Say,
                  log: Callable[[str], str],
-                 hold: Callable[[str], tuple[bool, str] | None] = lambda head: None, reruns: int = 0) -> int:
+                 hold: Callable[[str], tuple[bool, str] | None] = lambda head: None, reruns: int = 0,
+                 passed: Callable[[Reading], None] = lambda seen: None) -> int:
     """Wait until the head's checks are known. Exit 0 passed; 1 red, with `log(head)` said last (where a step's tail
     shows it), or the pull request is not open; 75 the world ended a job again after one re-run, or the checks are
     still not known at the deadline. `hold(head)`: whether red checks are the CI system's own doing and it re-runs them
     ((wait?, words) or None), as the merge gate reads it. `reruns` (`[landing] reruns`): times red checks run again
-    before they count, so one flaky test does not send the work back; a re-run counts once it shows as running."""
+    before they count, so one flaky test does not send the work back; a re-run counts once it shows as running.
+    `passed(reading)` is told the head they passed on."""
     deadline, last, held = clock.now() + wait_seconds, "", ""
     reran: set[str] = set()
     red_reruns: dict[str, int] = {}
@@ -86,6 +100,7 @@ def await_checks(forge: Forge, number: int, policy: Policy, clock: Clock, wait_s
             say(shown)
             last = shown
         if seen.state is State.PASSED:
+            passed(seen)
             return 0
         if seen.state is State.GONE:
             return 1

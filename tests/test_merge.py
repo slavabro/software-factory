@@ -478,6 +478,16 @@ class CliTests(unittest.TestCase):
         code, text = self.run_cli(FakeForge(merged, files=DOCS), "watch", "7")
         self.assertEqual((code, "DEPLOY: up" in text, "docs-only" in text), (0, True, False))  # watched whatever else changed
 
+    def test_passed_checks_are_kept_for_the_step_naming_the_commit_they_ran_on(self):
+        out = self.repo / "out"
+        with mock.patch.dict("os.environ", {"FACTORY_OUT": str(out)}), mock.patch.object(land, "Clock", Clock):
+            self.assertEqual(self.run_cli(FakeForge(pr()), "checks", "7")[0], 0)
+            self.assertEqual((out / "checks.md").read_text(), f"Checks passed on {HEAD}: passed (3/3).\n")
+            red = pr(checks=(Check("Tests", True, "failure"),))
+            (out / "checks.md").unlink()
+            self.assertEqual(self.run_cli(FakeForge(red), "checks", "7")[0], 1)
+            self.assertFalse((out / "checks.md").exists())  # only a pass is kept: red goes back to the build
+
     def test_watch_polls_the_projects_command_for_the_merge_commit(self):
         self.assertEqual(self.run_cli(FakeForge(pr(merge_commit=SHA)), "watch", "7")[0], 0)  # CODE files
         code, text = self.run_cli(FakeForge(pr()), "watch", "7")

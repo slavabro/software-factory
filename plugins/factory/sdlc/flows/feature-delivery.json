@@ -1,6 +1,6 @@
 {
   "name": "Feature delivery",
-  "description": "A task from design to main: in progress, design, review, your approval of the design, build, docs, the PR (opened held, naming the task) and CI on it, complete, the review gate, the reviewed work pushed, your yes to the merge and landing it. CI is the one full test run: red checks go back to the build with the failed jobs' log.",
+  "description": "A task from design to main: in progress, design, review, your approval of the design, build, docs, the PR (opened held, naming the task) and CI on it, complete, the review gate, the reviewed work pushed and CI on it again, your yes to the merge and landing it. CI is the one full test run: red checks go back to the build with the failed jobs' log.",
   "department": "engineering",
   "runs_in": [
     "engine",
@@ -235,6 +235,21 @@
       }
     },
     {
+      "id": "checks-again",
+      "block": "factory:ci-checks",
+      "description": "Wait for the checks on the head you are asked about: the review's fixes and a merge of main were pushed after the first checks. Red goes back to the build with the failed jobs' log",
+      "inputs": {
+        "wait_minutes": "40"
+      },
+      "makes": [
+        "checks.md"
+      ],
+      "on_fail": {
+        "back_to": "build",
+        "retries": 2
+      }
+    },
+    {
       "id": "name-in-pr",
       "block": "factory:task-name-in-pr",
       "description": "Name the task in the PR: it closes once its change lands and its rollout is healthy"
@@ -270,11 +285,15 @@
       "description": "Write the report",
       "model": "sonnet",
       "budget_minutes": 15,
-      "instructions": "Show the principal what they are approving: the merge. The subject is task-$FACTORY_SUBJECT. Say what the looks found (input `looks`) and show the pictures they judge by: one for each acceptance criterion citing `look:ID`, and any page wider than the screen or in a colour scheme the browser did not apply. When they were not taken, say why and what stays unverified, in plain words.",
+      "instructions": "Show the principal what they are approving: the merge. The subject is task-$FACTORY_SUBJECT. Say what the looks found (input `looks`) and show the pictures they judge by: one for each acceptance criterion citing `look:ID`, and any page wider than the screen or in a colour scheme the browser did not apply. When they were not taken, say why and what stays unverified, in plain words. Say what the checks found on the commit they ran on, naming it (input `checks`): that commit is the one the principal is asked about.",
       "inputs": {
         "looks": {
           "from": "look",
           "file": "looks.md"
+        },
+        "checks": {
+          "from": "checks-again",
+          "file": "checks.md"
         }
       }
     },
