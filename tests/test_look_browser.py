@@ -109,8 +109,17 @@ class LaunchTest(unittest.TestCase):
         with self.assertRaises(browser_mod.BrowserError) as caught:
             browser_mod.launch(self.fake("exec sleep 30"), wait=20, clock=self.jumping(), sleep=lambda s: None)
         self.assertIn("did not open its debugging port in 20 s", str(caught.exception))
+        self.assertIn("it printed nothing", str(caught.exception))
         self.assertLess(time.monotonic() - started, 15)  # the browser was stopped, not waited for
         self.assertFalse(self.profile.exists())
+
+    def test_one_past_the_wait_says_the_last_thing_it_printed(self):
+        exe = self.fake("echo 'Fontconfig: building the cache' >&2\necho '[12:ERROR:bus.cc] Failed to connect to the bus' >&2\n"
+                        "exec sleep 30")
+        clock = iter([0] + [0] * 20 + [100] * 1000)  # it has time to print, then the wait is over
+        with self.assertRaises(browser_mod.BrowserError) as caught:
+            browser_mod.launch(exe, wait=20, clock=lambda: next(clock), sleep=lambda s: None)
+        self.assertIn("its last words: [12:ERROR:bus.cc] Failed to connect to the bus", str(caught.exception))
 
     def test_one_that_lists_no_page_says_so(self):
         port = self.serve([])
