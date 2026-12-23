@@ -41,7 +41,7 @@ from engine import ops, production, schedules, settings as settings_mod
 from engine.desk import inbox_pages, overview, pages, repos
 from engine import cli
 from engine.desk import server as desk_server
-from engine.desk.server import Desk, make_server
+from engine.desk.server import Desk, EngineDown, make_server
 from engine.readings import Kept, Reader, Readings
 from engine.factory import install, runlog
 from engine.settings import NAMESPACE, EngineSettings
@@ -1001,6 +1001,50 @@ class KeptReadsTest(unittest.TestCase, Isolated, Served):
             status, _, body = self.get("/production")
         self.assertEqual(status, 500)
         self.assertIn("the deploy record is gone", body)
+
+    def test_the_flows_catalogue_is_read_once_for_its_pages(self):
+        real = ops.flows_view
+
+        def catalogue(settings: EngineSettings) -> ops.FlowsView:
+            self.reads.append("flows")
+            return real(settings)
+        with mock.patch.object(ops, "flows_view", catalogue):
+            self.look("/flows")
+            self.assertEqual(self.reads, ["flows"])
+            self.desk.readings.changed()  # a flow edited or published: the next look shows it
+            self.look("/flows", times=1)
+        self.assertEqual(self.reads, ["flows", "flows"])
+
+    def test_the_engine_feeds_are_read_once_for_its_page(self):
+        self.engine(pages.Live(snapshot(settings=self.settings)))
+
+        def feeds(desk: Desk, settings: EngineSettings) -> list[Any]:
+            self.reads.append("feeds")
+            return []
+        with mock.patch.object(Desk, "_feeds_read", feeds):
+            self.look("/engine")
+            self.assertEqual(self.reads, ["engine", "feeds"])
+            self.desk.readings.changed()  # what every action does
+            self.look("/engine", times=1)
+        self.assertEqual(self.reads, ["engine", "feeds", "engine", "feeds"])
+
+    def test_a_failed_feeds_read_is_shown_and_not_kept(self):
+        self.engine(pages.Live(snapshot(settings=self.settings)))
+        said: list[Any] = [EngineDown("the engine said no"), []]
+
+        def feeds(desk: Desk, settings: EngineSettings) -> list[Any]:
+            self.reads.append("feeds")
+            got = said.pop(0)
+            if isinstance(got, Exception):
+                raise got
+            return got
+        with mock.patch.object(Desk, "_feeds_read", feeds):
+            first = self.look("/engine", times=1)[0]
+            self.assertNotIn("No feed is running yet", first)  # no feed table: the engine did not answer
+            self.assertIsNone(self.desk.readings.of("engine.feeds").peek(self.settings.repos).value)  # not kept
+            second = self.look("/engine", times=1)[0]
+        self.assertIn("No feed is running yet", second)  # asked again at once: the recovered engine's feeds show
+        self.assertEqual([r for r in self.reads if r == "feeds"], ["feeds", "feeds"])
 
     def test_the_health_probe_reads_the_engine_now(self):
         self.engine(pages.Live(snapshot(settings=self.settings)), pages.Live(None, "the engine said no"))

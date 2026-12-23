@@ -341,6 +341,28 @@ class Desk:
             return live
         return replace(live, read=got)  # the pages say how old it is (pages.as_of)
 
+    def catalogue(self, settings: EngineSettings) -> ops.FlowsView:
+        """Every flow, read from each repo at its merged commit, kept behind the pages (`flows.catalogue`): local, so an
+        action (a flow edited or published) makes the next look read it again. Read-only for the callers, who share it."""
+        got = self.readings.get("flows.catalogue", settings.repos, partial(ops.flows_view, settings))
+        if got.value is None:
+            raise ops.OpError(got.error or "the flows were not read")
+        return got.value
+
+    def _feeds_read(self, settings: EngineSettings) -> list[Any]:
+        return self.on_engine(settings, lambda c: ops.feed_views(c, settings), READ_TIMEOUT, "read")
+
+    def feeds(self, settings: EngineSettings) -> list[Any] | None:
+        """Every running feed, kept behind the pages (`engine.feeds`), as `live` keeps the engine's state. A read that
+        failed is not kept: None, and the page says the engine is down; the next look asks again."""
+        kept = self.readings.of("engine.feeds")
+        got = kept.get(settings.repos, partial(self._feeds_read, settings))
+        if got.error or got.value is None:
+            kept.forget(settings.repos)
+            return None
+        views: list[Any] = got.value
+        return views
+
     def repo_reads(self, live: pages.Live) -> tuple[dict[str, repos.RepoGitHub], dict[str, tuple[str, ...] | None]]:
         roots = self.repo_roots(live)
         return self.github.repos(roots), {str(r): repos.factory_pins(r) for r in roots}
@@ -420,7 +442,7 @@ class Desk:
         self.readings.of("engine.state").refresh(settings.repos, partial(self._live_read, settings))
         self.readings.of("inbox").refresh(settings.repos, partial(self._inbox_read, settings))
         self.readings.ask("flows.figures", "all",  # the catalogue read behind the pages too: the start never waits
-                          lambda: ops.flows_figures(settings, ops.flows_view(settings)))
+                          lambda: ops.flows_figures(settings, self.catalogue(settings)))
         for entry in settings.repos:
             repo = schedules.read_committed(Path(entry))  # a repo that can't be read: its card says why
             for process in repo.processes:
@@ -624,7 +646,10 @@ class Desk:
             return Response(200, pages.projects(settings, live, *self.repo_reads(live), form, notice,
                                                 only=args.get("project", ""), args=args))
         if path in ("/flows", "/flows/one"):
-            catalogue = ops.flows_view(settings)
+            try:
+                catalogue = self.catalogue(settings)
+            except ops.OpError as e:
+                return Response(500, pages.error_page(settings, "Flows", str(e), "/"))
             github = self.github.repos([Path(r) for r in catalogue.roots.values()])
             if path == "/flows":
                 # never waits: the first read starts behind the page, an old one refreshes (as the Overview's costs)
@@ -786,10 +811,7 @@ class Desk:
             return Response(200, pages.runs_page(settings, runlog.recent(pages.RECENT_RUNS, project), project, args))
         if path == "/engine":
             live = self.live(settings)
-            try:
-                running = self.on_engine(settings, lambda c: ops.feed_views(c, settings), READ_TIMEOUT, "read")
-            except (EngineDown, TimeoutError):
-                running = None  # the page says the engine is down; no feed table to show
+            running = self.feeds(settings)  # None: the page says the engine is down; no feed table to show
             return Response(200, pages.engine_page(settings, live, ops.deploy_plan(settings),
                                                    ops.recent_deploys(settings), form, running))
         if path == "/deploy":

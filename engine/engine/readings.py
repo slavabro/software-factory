@@ -40,7 +40,9 @@ READERS: dict[str, Reader] = {r.kind: r for r in (
     Reader("flow.usage", "the session transcripts", fresh=120, stale=900),  # a flow's spend and runs
     Reader("costs", "the session transcripts", fresh=120, stale=900),  # the costs page
     Reader("flows.figures", "the session transcripts and the run log", fresh=120, stale=900),  # every flow's runs and spend
+    Reader("flows.catalogue", "the repos' flows", fresh=30, stale=300, retry=30, local=True),  # every flow, at its merge
     Reader("engine.state", "the engine", fresh=60, stale=300, local=True),  # its builds, schedules and what waits for you
+    Reader("engine.feeds", "the engine", fresh=60, stale=300, local=True),  # every running feed and what it last read
     Reader("deploy.record", "the deploy record", fresh=120, stale=900, retry=60, local=True),  # an instance's rollouts
     Reader("rollout.run", "the engine", fresh=15, stale=120, retry=15, local=True),  # an environment's rollout, as it goes
     Reader("deploy.releases", "GitHub", fresh=60, stale=600, retry=60),  # what can ship, with CI's verdict on each

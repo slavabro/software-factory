@@ -208,6 +208,7 @@ class FlowsPageTest(Fixture, unittest.TestCase):
         self.assertIn('href="/flows">Show all</a>', self.page("/flows?project=local/web&department=nobody"))
         # an own flow whose department the org lacks shows once, under No department
         commit(self.web, {flow_file("odd"): own("Odd", {"id": "a", "block": "repo:make"}, department="nowhere")})
+        self.desk.readings.of("flows.catalogue").expire()  # kept: a merge made elsewhere shows once it is read again
         odd = self.page("/flows")
         self.assertEqual(odd.count(">Odd<"), 1)
         self.assertLess(odd.index('id="department-none"'), odd.index(">Odd<"))
