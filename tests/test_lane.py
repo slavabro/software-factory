@@ -436,7 +436,9 @@ class TheYesAfterARepair(LaneCase):
         self.branch("other", "a.txt", "one\nZWEI\nthree\n")
         git(self.work, "push", "-q", "origin", "other:main")
         git(self.work, "checkout", "-q", "one")
-        subprocess.run(["git", "merge", "-q", "origin/other"], cwd=self.work, capture_output=True)
+        merged = subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@t", "merge", "-q", "origin/other"],
+                                cwd=self.work, capture_output=True, text=True)
+        self.assertIn("CONFLICT", merged.stdout + merged.stderr)  # a merge left open with its conflict
         for path, text in resolution.items():
             (self.work / path).write_text(text)
         git(self.work, "add", "-A")
