@@ -129,12 +129,12 @@ Reuse `repo_with` (test_practices) and the scan fixtures `write`/`self.track` (t
 
 ## Acceptance Criteria
 
-- [ ] `practices.MANIFESTS` has no requirements regex of its own; `engine/requirements.lock` counts for `dep:pip:` markers (test 1).
-- [ ] The floor/range rule appears once, in playbook.md, and SKILL.md step 5.1 points to it.
-- [ ] upgrade.py says that bounds join every pin group; test 2 pins it.
-- [ ] Both #246 documents link #483.
+- [x] `practices.MANIFESTS` has no requirements regex of its own; `engine/requirements.lock` counts for `dep:pip:` markers (test 1).
+- [x] The floor/range rule appears once, in playbook.md, and SKILL.md step 5.1 points to it.
+- [x] upgrade.py says that bounds join every pin group; test 2 pins it.
+- [x] Both #246 documents link #483.
 
 ## Open Questions
 
 - [x] Is the inline-pins task filed? Yes, #483.
-- [ ] Attach a floor to one group only? Recommended: no, because the owner of a range is unknowable and the rule makes extras harmless.
+- [x] Attach a floor to one group only? Recommended: no, because the owner of a range is unknowable and the rule makes extras harmless.
