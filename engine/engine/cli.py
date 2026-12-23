@@ -644,7 +644,11 @@ async def run(argv: list[str]) -> int:
             return cmd_fleet(settings, a)
         if a.command == "token":
             return cmd_token(settings, a)
-        client = await get_client(settings.temporal)
+        try:
+            client = await get_client(settings.temporal)
+        except Exception:  # noqa: BLE001 — refused, unreachable or not up yet: one sentence, never a traceback
+            raise SystemExit(f"factory engine: the engine is off (nothing answers at {settings.temporal.server_url}); "
+                             "start it with `factory engine start`") from None
         return await COMMANDS[a.command](client, settings, a)
     except ops.OpError as e:
         raise SystemExit(f"factory engine: {e}") from None

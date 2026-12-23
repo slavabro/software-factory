@@ -70,9 +70,6 @@ class ChromeDriver:
             shot.why = "the page could not be measured (its width, height and colour-scheme setting)"
             return shot
         shot.scheme_applied = measured["dark"] == (scheme == "dark")
-        if not shot.scheme_applied:
-            shot.why = f"the browser did not apply the {scheme} setting (prefers-color-scheme)"
-            return shot
         shot.overflow_x = measured["w"] > measured["c"]
         shot.errors = len(cdp.seen("Runtime.exceptionThrown")) + len(
             [e for e in cdp.seen("Log.entryAdded") if e.get("entry", {}).get("level") == "error"])

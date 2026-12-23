@@ -11,6 +11,7 @@ import contextlib
 import dataclasses
 import io
 import re
+import inspect
 import json
 import os
 import subprocess
@@ -239,8 +240,12 @@ class EngineCase(unittest.IsolatedAsyncioTestCase):
         git("push", "-q", "origin", "main", cwd=self.repo)
 
     async def until(self, true, what: str) -> None:  # noqa: ANN001
+        """Wait for `true()` (a check, or a coroutine function: a workflow's query) to hold, up to a minute."""
         for _ in range(600):
-            if true():
+            said = true()
+            if inspect.isawaitable(said):
+                said = await said
+            if said:
                 return
             await asyncio.sleep(0.1)
         self.fail(f"never: {what}")
@@ -431,14 +436,16 @@ class FlowEngineTest(EngineCase):
         async with self.worker:
             await self.current()
             wid = await ops.run_flow(self.client, self.settings, str(self.repo), "demo", "task", "T-4")
-            for _ in range(300):  # it starts, and waits at its first agent step, held in the run log
-                held = [r for r in runlog.runs("local/demo", "demo") if r.held == "spend"]
-                if held:
-                    break
-                await asyncio.sleep(0.2)
-            [run] = held
+            def held() -> list[runlog.Run]:
+                return [r for r in runlog.runs("local/demo", "demo") if r.held == "spend"]
+
+            async def says_it_waits() -> bool:  # the workflow's own state follows the run log a moment later
+                return (await handle.query("status"))["state"] == "plan: waits for the spend switch"
+
             handle = self.client.get_workflow_handle(wid)
-            self.assertEqual((await handle.query("status"))["state"], "plan: waits for the spend switch")
+            await self.until(held, "it starts, and waits at its first agent step, held in the run log")
+            await self.until(says_it_waits, "the workflow says it waits for the spend switch")
+            [run] = held()
             self.assertEqual((run.open_step, self.calls()), (None, []))  # no agent session started
             self.toml.write_text(f'repos = ["{self.repo}"]\ntime_zone = "UTC"\nunattended = true\n')
             self.assertEqual(await ops.release_held(self.client), [run.id])
