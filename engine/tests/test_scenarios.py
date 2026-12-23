@@ -45,6 +45,7 @@ TRACKER_OPS = ("tasks", "get", "create", "update", "changes", "buckets", "setup"
 #   world  the build's change has a CI job the world ends once (a runner lost): a re-run passes (`ci-world`)
 #   shared the build adds its line to the end of shared.txt, where another change may add its own
 #   wait   the build waits for the file `go-<task>` beside the repo
+#   skill  the build changes a skill (skills/<task>.md), a path the project's `evals` tier covers
 # Every build writes work/<task>.txt; the sync resolves a merge by keeping both sides.
 AGENT = r'''
 import json, os, re, sys, time
@@ -103,6 +104,9 @@ if "flaky" in does:
     Path("ci-flaky").write_text("a flaky test\n")
 if "world" in does:
     Path("ci-world").write_text("a runner the world takes away once\n")
+if "skill" in does:
+    Path("skills").mkdir(exist_ok=True)
+    Path("skills", f"{task}.md").write_text(f"the skill {task} changes\n")
 (out / "build.md").write_text(f"Built {task}.\n")
 done()
 '''
@@ -288,9 +292,48 @@ class Scenario(EngineCase):
             await self.land(run_id)
             await self.ended(run_id)
         self.assert_landed(run_id, "T-1")
-        self.assertEqual(self.ran(run_id), ["start", "build", "open-pr", "checks", "gate", "push", "name-in-pr",
+        self.assertEqual(self.ran(run_id), ["start", "build", "open-pr", "checks", "gate", "evals", "push", "name-in-pr",
                                             "unasked", "approve-merge", "queue", "landed"])  # each step once, in order
         self.assertNotIn("hold", self.forge.pr(self.pr_of(run_id)).get("labels"))  # the yes released it
+
+    def local_tier(self) -> Path:
+        """Give the project an `evals` tier on skills/**: a stand-in for tests that never run in CI. Its first run fails
+        (an eval the change broke), and each run is counted in the file returned."""
+        ran = self.base / "evals-ran"
+        command = (f"echo run >> {ran}; test $(wc -l < {ran}) -gt 1 || "
+                   "{ echo 'eval blocked-when-unclear: no result returned'; exit 1; }")
+        toml = (self.repo / ".factory.toml").read_text()
+        self.commit({".factory.toml": toml.replace("[ci]", "[[verify.tier]]\nname = \"evals\"\nwhen = [\"skills/**\"]\n"
+                                                   f"commands = [{json.dumps(command)}]\n\n[ci]")})
+        return ran
+
+    async def test_a_change_to_what_the_local_tier_covers_runs_it_and_a_failure_goes_back_to_the_build(self):
+        ran = self.local_tier()
+        self.behave(T_1=["skill"])
+        async with self.worker:
+            await self.current()
+            run_id = await self.start("T-1")
+            await self.answer(run_id, "approve-merge")
+            await self.land(run_id)
+            await self.ended(run_id)
+        run = self.assert_landed(run_id, "T-1")
+        self.assertEqual(ran.read_text(), "run\nrun\n")  # failed once, then passed: the tier alone, not the gate
+        self.assertEqual(self.ran(run_id)[:9], ["start", "build", "open-pr", "checks", "gate", "evals", "build",
+                                                "open-pr", "checks"])
+        self.assertIn("eval blocked-when-unclear: no result returned", self.calls_of("T-1")[1])  # the log, to the build
+        self.assertEqual(run.failures("evals"), 1)
+
+    async def test_a_change_the_local_tier_does_not_cover_passes_it_at_once(self):
+        ran = self.local_tier()
+        async with self.worker:
+            await self.current()
+            run_id = await self.start("T-1")
+            await self.answer(run_id, "approve-merge")
+            await self.land(run_id)
+            await self.ended(run_id)
+        self.assert_landed(run_id, "T-1")
+        self.assertFalse(ran.exists())  # nothing ran
+        self.assertEqual(self.ran(run_id).count("build"), 1)
 
     async def test_an_agent_that_is_blocked_is_answered_and_its_task_lands(self):
         self.behave(T_1=["ask"])

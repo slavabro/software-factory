@@ -11,7 +11,8 @@
       "docs",
       "look",
       "gate",
-      "sync"
+      "sync",
+      "evals"
     ],
     "set": {
       "approve": {

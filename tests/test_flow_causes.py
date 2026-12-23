@@ -188,6 +188,38 @@ class TierTests(Cases):
         self.assertFalse(done["ok"])
         self.assertEqual([h["name"] for h in done["hooks"]], ["true", "exit 9"])
 
+    def named(self, work: str) -> dict:
+        """The verify step asked for the tier `slow` by name, on a change to `work`."""
+        repo = self.project(process(verify={"inputs": {"tiers": "slow"}}), "exit 7", TIER + DOCS)
+        run = runlog.start(SHOP, str(repo), "feature")
+        with self.merged(repo) as p:
+            (Path(run.root) / "docs").mkdir(exist_ok=True)
+            self.to_verify(p, run, work)
+            done = flow.execute(p, run.id, "verify")
+        runlog.finish(run.id, "ok")  # one run on the project at a time
+        return done
+
+    def test_a_step_that_names_a_tier_runs_only_it_when_the_change_touches_its_paths(self):
+        done = self.named("one.sql")
+        self.assertFalse(done["ok"])
+        self.assertEqual([h["name"] for h in done["hooks"]], ["exit 9"])  # not the gate's own commands
+
+    def test_a_step_that_names_a_tier_passes_at_once_when_the_change_does_not_touch_it(self):
+        for work in ("docs/a.md", "other.txt"):  # a path nobody declared selects no named tier either
+            with self.subTest(work):
+                done = self.named(work)
+                self.assertTrue(done["ok"], done)
+                self.assertEqual(done["hooks"], [])
+
+    def test_a_tier_the_project_does_not_have_is_nothing_to_run(self):
+        repo = self.project(process(verify={"inputs": {"tiers": "evals"}}), "exit 7", TIER)
+        run = runlog.start(SHOP, str(repo), "feature")
+        with self.merged(repo) as p:
+            self.to_verify(p, run, "one.sql")
+            done = flow.execute(p, run.id, "verify")
+        self.assertTrue(done["ok"], done)
+        self.assertEqual(done["hooks"], [])
+
     def test_a_change_to_a_path_nobody_declared_runs_every_tier(self):
         done = self.verified("other.txt")
         self.assertFalse(done["ok"])
