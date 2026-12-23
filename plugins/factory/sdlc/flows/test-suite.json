@@ -5,6 +5,6 @@
   "runs_in": ["engine", "session"],
   "triggers": [{"manual": true, "on": "project"}],
   "steps": [
-    {"id": "run", "block": "factory:verify", "description": "The full test suite"}
+    {"id": "run", "block": "factory:verify", "description": "The full test suite", "inputs": {"tiers": "all"}}
   ]
 }

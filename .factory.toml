@@ -3,14 +3,26 @@
 [repo]
 default_branch = "main"
 
-[verify]
+[verify]                   # the quick self-checks run for every change; the tiers below are the tests that go with each path
 commands = [
-  "python3 -m unittest discover -s tests",
   "PYTHONPATH=plugins/factory python3 -m skillcheck . --strict",
   "PYTHONPATH=plugins/factory python3 -m sfactory os check",
-  "cd runtime && ../.venv/bin/python -m unittest discover -s tests -t .",
-  "cd engine && ../.venv/bin/python -m mypy engine && ../.venv/bin/python -m unittest discover -s tests -t .",
 ]
+
+[[verify.tier]]            # the tools, skills, hooks and docs: their tests read the whole repo
+name = "tools"
+when = ["**"]
+commands = ["python3 -m unittest discover -s tests"]
+
+[[verify.tier]]            # the shared runtime ships apart and depends on nothing else here
+name = "runtime"
+when = ["runtime/**"]
+commands = ["cd runtime && ../.venv/bin/python -m unittest discover -s tests -t ."]
+
+[[verify.tier]]            # the engine runs on the runtime and the factory plugin, and its tests run home/bin/factory
+name = "engine"
+when = ["engine/**", "runtime/**", "plugins/factory/**", "home/bin/**"]
+commands = ["cd engine && ../.venv/bin/python -m mypy engine && ../.venv/bin/python -m unittest discover -s tests -t ."]
 
 [worktree]                 # each run gets its own venv: an upgrade installs into it
 setup = ["python3 -m venv .venv && .venv/bin/python -m pip install -q -r engine/requirements.lock -e runtime -e engine mypy==2.4.1 && .venv/bin/python -m factory_runtime.testing.binaries provision"]

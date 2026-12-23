@@ -19,7 +19,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "plugins" / "factor
 from sfactory import config, sdlc  # noqa: E402
 from sfactory.merge import cli as merge_cli  # noqa: E402
 from sfactory.merge import decide as d  # noqa: E402
-from sfactory.merge import github, land, settings  # noqa: E402
+from sfactory.merge import checks, github, land, settings  # noqa: E402
 from sfactory.merge.forge import ForgeError  # noqa: E402
 from sfactory.merge.model import (  # noqa: E402
     TEMPFAIL, BaseCi, Check, Compare, PullRequest, Snapshot, Verdict)
@@ -418,6 +418,16 @@ class CliTests(unittest.TestCase):
             self.assertEqual(self.run_cli(FakeForge(pr()), "gate", "7")[0], 0)
             self.assertFalse(result.exists())  # a pass writes no word either: it goes to the next step
 
+    def test_checks_exits_0_green_1_red_with_the_log_and_75_for_the_world(self):
+        red = pr(checks=(ok("Tests"), Check("CI OK", True, "failure")))
+        cancelled = pr(checks=(Check("Lint", True, "cancelled"), Check("CI OK", True, "failure")))
+        with mock.patch.object(land, "Clock", Clock), \
+                mock.patch.object(merge_cli, "ci_log", lambda cfg: lambda head: f"the log of {head[:7]}"):
+            self.assertEqual(self.run_cli(FakeForge(pr()), "checks", "7", "--wait-minutes", "5")[0], 0)
+            code, text = self.run_cli(FakeForge(red), "checks", "7", "--wait-minutes", "5")
+            self.assertEqual((code, text.rstrip().endswith("the log of aaaaaaa")), (1, True))
+            self.assertEqual(self.run_cli(FakeForge(cancelled), "checks", "7", "--wait-minutes", "5")[0], TEMPFAIL)
+
     def test_merge_refuses_a_head_the_decision_was_not_for(self):
         forge = FakeForge(pr())
         code, text = self.run_cli(forge, "merge", "7", "--head", "b" * 40)
@@ -459,6 +469,95 @@ class CliTests(unittest.TestCase):
         self.assertEqual(self.run_cli(FakeForge(pr(merge_commit=SHA)), "watch", "7")[0], 0)  # CODE files
         code, text = self.run_cli(FakeForge(pr()), "watch", "7")
         self.assertEqual((code, "is not merged" in text), (1, True))
+
+
+def run_checks(forge, wait=3600, log=lambda head: "FAILED tests/test_x.py::test_y - assert 1 == 2", **kw):
+    said = []
+    code = checks.await_checks(forge, 7, kw.pop("policy", POLICY), Clock(), wait, said.append, log, **kw)
+    return code, "\n".join(said)
+
+
+class ChecksTests(unittest.TestCase):
+    """Waiting for the checks on the head is its own part, apart from whether it may merge: it says passed, red with
+    the failed jobs' log, or that the world ended a job; nothing about holds, reviews or conflicts."""
+
+    def test_it_waits_for_the_checks_then_passes(self):
+        running = pr(checks=(ok("Tests"), Check("CI OK", False)))
+        code, said = run_checks(FakeForge(running, pr()))
+        self.assertEqual(code, 0)
+        self.assertIn("passed (3/3)", said)
+
+    def test_holds_reviews_and_conflicts_are_not_its_business(self):
+        for over in ({"labels": ("hold",)}, {"body": ""}, {"mergeable": "CONFLICTING"}):
+            with self.subTest(over=over):
+                self.assertEqual(run_checks(FakeForge(pr(**over)))[0], 0)
+
+    def test_red_checks_hand_back_the_failed_jobs_log_and_exit_1(self):
+        red = pr(checks=(Check("Tests", True, "failure"), Check("CI OK", True, "failure")))
+        asked = []
+        code, said = run_checks(FakeForge(red), log=lambda head: asked.append(head) or "FAILED test_y - assert 1 == 2")
+        self.assertEqual((code, asked), (1, [HEAD]))
+        self.assertIn("failed: CI OK, Tests", said)
+        self.assertTrue(said.rstrip().endswith("FAILED test_y - assert 1 == 2"), said)  # the log last: a step's tail shows it
+
+    def test_a_log_that_cannot_be_read_is_said_and_the_checks_are_still_red(self):
+        red = pr(checks=(Check("Tests", True, "failure"),))
+
+        def broken(head):
+            raise RuntimeError("gh: not logged in")
+
+        code, said = run_checks(FakeForge(red), log=broken)
+        self.assertEqual(code, 1)
+        self.assertIn("the log could not be read: gh: not logged in", said)
+
+    def test_it_judges_only_once_nothing_runs(self):
+        mid = pr(checks=(Check("Tests", True, "failure"), Check("Lint", False)))
+        red = pr(checks=(Check("Tests", True, "failure"), ok("Lint")))
+        forge = FakeForge(mid, red)
+        self.assertEqual(run_checks(forge)[0], 1)
+        self.assertEqual(forge.states, [red])  # read twice: it waited for Lint
+
+    def test_what_the_world_ended_is_re_run_once_then_it_says_run_it_again(self):
+        cancelled = pr(checks=(Check("Lint", True, "cancelled"), ok("Tests"), Check("CI OK", True, "failure")))
+        forge = FakeForge(cancelled)
+        self.assertEqual(run_checks(forge)[0], TEMPFAIL)
+        self.assertEqual(forge.calls.count("rerun"), 1)
+        forge = FakeForge(cancelled, pr())
+        self.assertEqual(run_checks(forge)[0], 0)  # the re-run went green
+        self.assertEqual(run_checks(FakeForge(cancelled, rerun=False))[0], TEMPFAIL)
+
+    def test_not_known_by_the_deadline_is_the_worlds_never_the_codes(self):
+        code, said = run_checks(FakeForge(pr(checks=(Check("CI OK", False),))), wait=120)
+        self.assertEqual(code, TEMPFAIL)
+        self.assertIn("still running after 2 min", said)
+
+    def test_a_head_with_no_checks_waits_unless_it_is_docs_only_and_settled(self):
+        self.assertEqual(run_checks(FakeForge(pr(checks=())), wait=60)[0], TEMPFAIL)
+        docs = FakeForge(pr(checks=(), updated=NOW - 10), files=DOCS)
+        self.assertEqual(run_checks(docs)[0], 0)  # its checks are given a moment to appear, then none is a pass
+
+    def test_a_push_the_forge_has_not_filed_waits_and_a_closed_pr_fails(self):
+        class Pushed(FakeForge):
+            def __init__(self, *states, at):
+                super().__init__(*states)
+                self.at = at
+
+            def pushed(self, branch):
+                return self.at.pop(0) if len(self.at) > 1 else self.at[0]
+
+        forge = Pushed(pr(), at=["b" * 40, HEAD])
+        self.assertEqual(run_checks(forge)[0], 0)
+        self.assertEqual(run_checks(FakeForge(pr(state="MERGED")))[0], 1)
+
+    def test_a_forge_that_cannot_be_read_waits(self):
+        self.assertEqual(run_checks(FakeForge(ForgeError("offline"), pr()))[0], 0)
+
+    def test_the_ci_system_re_running_it_is_waited_on(self):
+        red = pr(checks=(Check("Tests", True, "failure"),))
+        answers = iter([(True, "billing: re-running elsewhere")] * 2)
+        code, said = run_checks(FakeForge(red, red, pr()), hold=lambda head: next(answers, None))
+        self.assertEqual(code, 0)
+        self.assertIn("CI SYSTEM: billing: re-running elsewhere", said)
 
 
 class FlowTests(unittest.TestCase):

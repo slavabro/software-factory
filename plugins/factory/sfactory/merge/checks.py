@@ -1,0 +1,114 @@
+"""Wait for the checks on a pull request's head: its own part, apart from whether it may merge (decide.py).
+
+It answers one question, the checks of the exact head the forge has: passed, red (with the failed jobs' log handed
+back, so the build that made the head can fix it), or ended by the world (a cancelled or timed-out job, re-run once
+per head). Holds, reviews, conflicts and a behind branch are the merge gate's. Not known yet means wait; still not
+known at the deadline is the world's, never the code's.
+
+    factory pr checks <n> [--wait-minutes M]    exit 0 passed, 1 red or not open, 75 the world (run the step again)
+"""
+
+from __future__ import annotations
+
+from collections.abc import Callable
+from dataclasses import dataclass
+from enum import StrEnum
+
+from .decide import DOCS_SETTLE_SECONDS, Policy, ci_words, short, world_failed
+from .forge import Forge, ForgeError
+from .land import POLL_SECONDS, Clock, Say
+from .model import TEMPFAIL, PullRequest
+
+LOG_LINES = 200  # of each failed run's log: the end of a test run is where it says what broke
+
+
+class State(StrEnum):
+    PASSED = "passed"
+    RED = "red"  # the code's: a check failed
+    WORLD = "world"  # every red check was ended by the world (cancelled, timed out, never started)
+    WAIT = "wait"  # not known yet
+    GONE = "gone"  # the pull request is not open
+
+
+@dataclass(frozen=True)
+class Reading:
+    state: State
+    words: str
+    head: str = ""
+
+
+def read(pr: PullRequest, pushed: str | None, files: tuple[str, ...], policy: Policy, now: float) -> Reading:
+    """The checks of the pull request's head, judged once none of them runs. Pure."""
+    if pr.state != "OPEN":
+        return Reading(State.GONE, f"the pull request is {pr.state.lower()}", pr.head)
+    if pushed and pushed != pr.head:
+        return Reading(State.WAIT, f"the forge has not yet put the push ({short(pushed)}) on the pull request", pr.head)
+    checks = [c for c in pr.checks if c.name]
+    words, failed, pending = ci_words(checks, policy)
+    if words == "no checks yet":
+        if policy.is_docs_only(files) and now - pr.updated >= DOCS_SETTLE_SECONDS:
+            return Reading(State.PASSED, "docs-only, no checks", pr.head)
+        return Reading(State.WAIT, words, pr.head)
+    if pending:
+        return Reading(State.WAIT, words, pr.head)
+    if failed:
+        return Reading(State.WORLD if world_failed(checks, policy) else State.RED, words, pr.head)
+    return Reading(State.PASSED, words, pr.head)
+
+
+def await_checks(forge: Forge, number: int, policy: Policy, clock: Clock, wait_seconds: float, say: Say,
+                 log: Callable[[str], str],
+                 hold: Callable[[str], tuple[bool, str] | None] = lambda head: None) -> int:
+    """Wait until the head's checks are known. Exit 0 passed; 1 red, with `log(head)` said last (where a step's tail
+    shows it), or the pull request is not open; 75 the world ended a job again after one re-run, or the checks are
+    still not known at the deadline. `hold(head)`: whether red checks are the CI system's own doing and it re-runs them
+    ((wait?, words) or None), as the merge gate reads it."""
+    deadline, last, held = clock.now() + wait_seconds, "", ""
+    reran: set[str] = set()
+    while True:
+        try:
+            pr = forge.pull_request(number)
+            seen = read(pr, None if pr.cross_repo else forge.pushed(pr.branch),
+                        forge.files(number) if not pr.checks else (), policy, clock.now())
+        except ForgeError as e:
+            seen = Reading(State.WAIT, f"the forge could not be read: {e}")
+        shown = f"CHECKS #{number}" + (f" at {short(seen.head)}" if seen.head else "") + f": {seen.words}"
+        if shown != last:
+            say(shown)
+            last = shown
+        if seen.state is State.PASSED:
+            return 0
+        if seen.state is State.GONE:
+            return 1
+        waiting = seen.state is State.WAIT
+        if seen.state is State.RED:
+            answer = hold(seen.head)
+            if answer and answer[1] != held:
+                say(f"CI SYSTEM: {answer[1]}")
+                held = answer[1]
+            if not (answer and answer[0]):
+                try:
+                    text = log(seen.head).strip()
+                except Exception as e:  # noqa: BLE001 — whatever the CI system's command does: said, never raised
+                    text = f"(the log could not be read: {str(e)[:200]})"
+                say(f"RED #{number} at {short(seen.head)}: fix it on this branch. The failed jobs' log:")
+                say(text or "(the CI system kept no log of the failed jobs)")
+                return 1
+            waiting = True
+        if seen.state is State.WORLD:
+            if seen.head in reran:
+                say(f"NOT KNOWN #{number}: the world, not the code, ended a CI job again (exit {TEMPFAIL}: run it again)")
+                return TEMPFAIL
+            reran.add(seen.head)
+            say(f"CI: the world ended a job, not the code: re-running {short(seen.head)}")
+            try:
+                waiting = forge.rerun_world_failures(seen.head)
+            except ForgeError:
+                waiting = False
+            if not waiting:
+                say(f"NOT KNOWN #{number}: the re-run was not taken (exit {TEMPFAIL}: run it again)")
+                return TEMPFAIL
+        if waiting and clock.now() >= deadline:
+            say(f"NOT KNOWN #{number}: still running after {wait_seconds / 60:.0f} min (exit {TEMPFAIL}: run it again)")
+            return TEMPFAIL
+        clock.sleep(POLL_SECONDS)

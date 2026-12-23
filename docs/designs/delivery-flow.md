@@ -14,7 +14,7 @@ project makes them its own; a project's own part is configuration and guidance, 
 
 | The factory owns (same everywhere) | The project says | Where |
 |---|---|---|
-| the flow: start, design, review, **you approve the design**, build, docs, the full test suite, complete, review gate (and the tests again when it changed files), PR (opened held), name the task, **you approve the merge**, release, merge gate, merge, watch | which of its departments' tasks run it; a change to one step | `[[kinds]] department` in tasks.toml; a patch flow (below) |
+| the flow: start, design, review, **you approve the design**, build, docs, PR (opened held), the checks on it (red: back to build with the log), complete, review gate, the reviewed work pushed, name the task, **you approve the merge**, release, merge gate, merge, watch | which of its departments' tasks run it; a change to one step | `[[kinds]] department` in tasks.toml; a patch flow (below) |
 | the stage skills: how to design, review, build, sync docs, finish, review | rules only this project has | guidance files (below) |
 | the reviewers and when each runs | its own reviewers; a different scope for a general one | `[[lens]]` |
 | hold and release of a pull request, by the label the merge gate reads | the label | `[merge] hold_label` |
@@ -149,7 +149,8 @@ capabilities above; the lens fan-out becomes separate engine steps when the engi
   a folder per task, its REVIEW.md and mockup beside it); `--exists` for a step that must leave one. `[delivery] designs` of the
   first draft is gone: one owner.
 - **What proves a change**: `factory verify` runs `[verify]` and the `[[verify.tier]]` the change touches (every tier when git cannot
-  tell). Only the flow's test steps run it (calls of the `test-suite` flow); the agent that builds runs the tests it names
+  tell, or when the change touches a path no tier declares). The delivery flows do not run it: CI on the pull request is the one
+  full run (`factory:ci-checks`); the `test-suite` flow runs it by hand, and the agent that builds runs the tests it names
   ([factory-sdlc.md](../factory-sdlc.md#the-full-test-suite-is-a-flow)).
 - **Why a step runs again**: the engine adds to a re-run step what sent it back (a failed step's note, or that the person asked
   for changes and where to read what) and reminds that a ticked checklist is not a proof; the stage skills have a re-entry section.

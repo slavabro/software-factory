@@ -158,8 +158,8 @@ requested fixes, then run the tests that cover each fix, by name.
 - **Cannot fix** (needs a decision, or a larger change than a fix): record `unresolved: <why>`. State it plainly in the
   block; never hide it.
 
-If you committed any fix, run the tests that cover it, by name; a failure is fixed before you go on. The full suite is a
-step of the flow, never yours, here or in a subagent.
+If you committed any fix, run the tests that cover it, by name; a failure is fixed before you go on. The full suite is
+CI's, never yours, here or in a subagent.
 
 **Round 2**, only when round 1 committed a fix: save the fixes alone (`git diff <the head round 1 read>..HEAD >
 <OUT>/fixes.patch`) and run again, as in section 5 with `fixes.patch` in place of `diff.patch`, each lens that had a

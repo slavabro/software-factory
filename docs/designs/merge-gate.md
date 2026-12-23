@@ -35,7 +35,10 @@ Everything else has the default above. Nothing here is a flow setting: *whether*
 Landing is not one thing a flow calls: it is a gate, a merge and a deploy watch, and a flow decides which it has, in
 what order, and what each does when it fails. So each is a command and a block (`factory pr gate --wait-minutes`,
 `merge`, `watch`; `factory:merge-gate`, `factory:merge`, `factory:watch-deploy`), and `factory:land-pr` is only the
-three in a row. Each step is then an ordinary step with the settings every step has: `requires` the decision to merge
+three in a row. Waiting for the checks on the head is a part of its own, apart from may-this-land (`factory pr
+checks`, `factory:ci-checks`, `sfactory/merge/checks.py`): passed, red with the failed jobs' log (read by the CI
+provider, `failed_logs`), or the world's; holds, reviews and conflicts are not its business, so a flow waits for CI
+right after the build, long before it asks may-this-land. Each step is then an ordinary step with the settings every step has: `requires` the decision to merge
 (and a decision `binds: head`, so a retry that changed the work asks again), `on_fail` (stop, continue, back to an
 earlier step), `exits` (the gate reports `conflict`; `docs/factory-sdlc.md` owns what a flow does with it), `transient_exits` and `transient_retries` for the world's failures (the gate exits 75 itself), `inputs`
 for how long to wait, `env` for what the merge deploys to. A flow that merges without a gate, or watches a deploy by a
