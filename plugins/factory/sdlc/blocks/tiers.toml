@@ -1,0 +1,6 @@
+kind = "script"
+name = "Run the named test tiers"
+does = "Runs the project's `[[verify.tier]]` tiers the step's input `tiers` names (e.g. `evals`), each only when the run's change touches its own paths, and nothing else: not the gate, not another tier. With none touched, or none of that name, it passes at once. For tests that run on this machine and never in CI, such as the evals of a real agent (paid calls): CI runs the rest."
+run_from = "verify"
+runs_in = ["session", "engine"]
+reads = ["verify_tiers"]

@@ -211,6 +211,18 @@
       }
     },
     {
+      "id": "evals",
+      "block": "factory:tiers",
+      "description": "Run the tests that run on this machine and never in CI (the project's `evals` tier: a real agent's evals), when the change touches their paths; else it passes at once",
+      "inputs": {
+        "tiers": "evals"
+      },
+      "on_fail": {
+        "back_to": "build",
+        "retries": 1
+      }
+    },
+    {
       "id": "push",
       "block": "factory:open-pr",
       "description": "Push the reviewed work and put the review in the PR, still held",

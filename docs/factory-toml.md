@@ -19,7 +19,11 @@ commands = ["make ci"]        # proves the code still works: the full test suite
 # match the whole repo-relative path of what the run changed against the default branch (`common/**`, `**/*.sql`); a path
 # no tier declares runs every tier, so nothing goes untested for want of a declaration (`commands = []` declares paths
 # that need only the gate above). The tier's commands run after the gate's, in the same step. A step may ask for every
-# tier whatever changed (the input `tiers: all`: the full test suite and the health check's gate do).
+# tier whatever changed (the input `tiers: all`: the full test suite and the health check's gate do). A step may instead
+# name tiers (`tiers: evals`, the block `factory:tiers`): it runs only those, each when the change touches its own `when`,
+# and not the gate. The delivery flows' `evals` step names `evals`: a tier for tests that run on this machine and never in
+# CI (a real agent's evals, paid calls); its command refuses to spend where CI is set. A project with no such tier, or a
+# change that touches none of its paths, passes that step at once.
 [[verify.tier]]
 name = "temporal"
 when = ["common/**", "workflows/**", "tests/temporal/**"]

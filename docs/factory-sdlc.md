@@ -861,7 +861,7 @@ then changes like any flow of its own:
 | `efficiency` · `skills-review` | the factory's own capabilities, as flows |
 
 Flows the factory ships to every project (no copy needed; patch them as above): `doctor`, `test-suite` and `deprecation-check` (Quality's, called by the others, below), `feature-delivery` (start → design →
-design review → **you approve the design** → build → docs → PR opened held → wait for the checks (red: back to build with the log, twice, then the run fails and support asks you) → complete → review gate → the reviewed work pushed
+design review → **you approve the design** → build → docs → PR opened held → wait for the checks (red: back to build with the log, twice, then the run fails and support asks you) → complete → review gate → the project's `evals` tier when the change touches its paths (tests that never run in CI; red: back to build with the log, once) → the reviewed work pushed
 → name the task → **you approve the merge** → put it in the lane → wait for the landing (the `landing` flow lands it, tested on the default branch as it is, then its rollout); put out of the lane, a conflict takes sync → the PR pushed and named again → **you approve the merge again** (unless the `[landing]` rules say your yes stands: the repair stayed within the conflicting lines), and Build and what follows it, the looks included, do not run again; red checks on its candidate go back to the build with the log; its stage skills, reviewers and
 hold are the factory's, a project adds guidance and `[[lens]]`), `quality-fix`, `design-to-main`, `quick-change`, `incident`, `task-apply`, `move-tasks`, `settings-change`, and
 `dispatch` (off until turned on from the Backlog: read the approved queue, which ends the run when nothing can start or nothing

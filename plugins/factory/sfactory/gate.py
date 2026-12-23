@@ -32,6 +32,17 @@ def commands(cfg: config_mod.Config, changed: list[str] | None, every: bool = Fa
     return found
 
 
+def named(cfg: config_mod.Config, changed: list[str] | None, names: list[str]) -> list[str]:
+    """The commands of the tiers `names` the change touches by their own paths, and nothing else: no gate, no other tier
+    (a step that runs a tier no other step runs, such as one the CI never runs). `changed` None means unknown: each of
+    them runs. A name the project has no tier for names nothing."""
+    found: list[str] = []
+    for tier in (t for t in cfg.verify_tiers if t.name in names):
+        if changed is None or any(config_mod.glob_match(c, g) for c in changed for g in tier.when):
+            found += [c for c in tier.commands if c not in found]
+    return found
+
+
 def changed(cfg: config_mod.Config, branch: str) -> list[str] | None:
     """What the checkout's branch changed against `branch`, or None when git cannot tell."""
     got = lenses.diff(cfg.root, branch)

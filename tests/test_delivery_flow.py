@@ -394,7 +394,7 @@ class QuickChange(unittest.TestCase):
         self.assertEqual(self.ids[:2], ["start", "build"])
 
     def test_it_keeps_every_gate_to_the_merge(self):
-        self.assertEqual(self.ids, ["start", "build", "open-pr", "checks", "gate", "push", "name-in-pr", "sync",
+        self.assertEqual(self.ids, ["start", "build", "open-pr", "checks", "gate", "evals", "push", "name-in-pr", "sync",
                                     "unasked", "approve-merge", "revise-merge", "queue", "landed"])
         main = next(s for s in self.project.processes["feature-delivery"]["steps"] if s["id"] == "approve-merge")
         mine = next(s for s in self.flow["steps"] if s["id"] == "approve-merge")
@@ -1056,7 +1056,7 @@ class TheShippedStageSkills(unittest.TestCase):
 
 class TheShippedFlow(unittest.TestCase):
     IDS = ["start", "design", "review", "look-plan", "report", "approve", "revise-design", "build", "docs", "open-pr",
-           "checks", "complete", "gate", "look", "push", "name-in-pr", "sync", "unasked", "report-merge", "approve-merge",
+           "checks", "complete", "gate", "look", "evals", "push", "name-in-pr", "sync", "unasked", "report-merge", "approve-merge",
            "revise-merge", "queue", "landed"]
     PLAN = IDS  # it calls no other flow: CI on the pull request is the one full test run
 

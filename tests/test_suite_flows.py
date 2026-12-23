@@ -113,7 +113,9 @@ class CallRoutes(Suite):
                 self.assertEqual(library.processes[fid]["department"], "quality")
             for pid in CALLERS:
                 entries = flow.plan(library, pid)
-                self.assertEqual([e["id"] for e in entries if e.get("run_from") == "verify"], [], pid)
+                # no full test run: only the tiers that never run in CI, when the change touches them (gate.named)
+                local = [e for e in entries if e.get("run_from") == "verify"]
+                self.assertEqual([e["inputs"].get("tiers") for e in local], ["evals"] if pid != "upgrade" else [], pid)
                 checks = [e for e in entries if e["block"] == "factory:ci-checks"]
                 work = "upgrade" if pid == "upgrade" else "build"
                 self.assertEqual([c["on_fail"] for c in checks], [{"back_to": work, "retries": 2}], pid)

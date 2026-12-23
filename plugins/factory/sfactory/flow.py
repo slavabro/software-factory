@@ -1226,15 +1226,19 @@ def branch_changed(project: sdlc.Project, run: runlog.Run) -> bool:
 def step_commands(project: sdlc.Project, run: runlog.Run, entry: dict[str, Any]) -> list[str]:
     """What a script step runs: its commands, and for the project's own gate (`run_from = "verify"`) the tiers the run's
     change touches (`[[verify.tier]]`): the slow parts of the gate run when they matter, not for every change (the step's
-    input `tiers: all` runs them all)."""
+    input `tiers: all` runs them all). An input that names tiers (`tiers: evals`) runs only those, when the change touches
+    their own paths, and no gate: with none touched the step has nothing to run and passes."""
     commands = list(entry["commands"])
-    if entry.get("run_from") == "verify" and project.cfg.verify_tiers:
+    asked = str(entry.get("inputs", {}).get("tiers") or "")
+    if entry.get("run_from") == "verify" and (project.cfg.verify_tiers or asked not in ("", "all")):
         from . import gate
 
-        every = entry.get("inputs", {}).get("tiers") == "all"  # a step may ask for every tier, change or not (a health check)
         # the one owner of the gate's commands; a change git cannot tell about runs every tier
         got = lenses.diff(Path(run.root), project.cfg.default_branch)
-        return gate.commands(project.cfg, got[0] if got else None, every, base=commands)
+        if asked not in ("", "all"):
+            return gate.named(project.cfg, got[0] if got else None, asked.replace(",", " ").split())
+        # a step may ask for every tier, change or not (a health check)
+        return gate.commands(project.cfg, got[0] if got else None, asked == "all", base=commands)
     return commands
 
 
