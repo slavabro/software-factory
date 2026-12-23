@@ -96,6 +96,16 @@ class Suite(Base):
         return [s.step for s in runlog.get(self.run_id).steps]
 
 
+class WholeGate(Suite):
+    def test_the_quality_flow_runs_every_tier_whatever_the_change_touches(self):
+        tier = '[[verify.tier]]\nname = "slow"\nwhen = ["slow/**"]\ncommands = ["exit 7"]\n'
+        self.make({}, toml=GATE + tier)
+        self.start("test-suite")
+        done = self.script("run")
+        self.assertFalse(done["ok"])
+        self.assertEqual([h["name"] for h in done["hooks"]], ["test ! -f broken", "exit 7"])
+
+
 class CallRoutes(Suite):
     def test_no_delivery_flow_runs_the_full_suite_and_ci_sends_red_back_to_the_work(self):
         with flow.at_library() as library:

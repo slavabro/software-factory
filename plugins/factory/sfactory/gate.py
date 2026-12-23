@@ -1,7 +1,7 @@
 """The project's own gate: one owner of which commands prove a change here. Standard library only.
 
-`[verify] commands` are the gate; `[[verify.tier]]` are the slow parts of it, which run when the change touches what they
-cover (a tier CI runs that the quick gate skips is otherwise found only after the pull request). The flow's verify step and the
+`[verify] commands` are the gate; `[[verify.tier]]` are the tests that go with each path, which run when the change touches
+a path they declare (a path no tier declares runs every tier). The flow's verify step and the
 agent that builds a change ask the same function, so what an agent proved while building is what the flow then proves:
 
     factory verify [--base BRANCH] [--list]   run the gate for this branch's change (--list: say what it would run)

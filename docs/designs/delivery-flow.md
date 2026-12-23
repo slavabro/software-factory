@@ -149,8 +149,8 @@ capabilities above; the lens fan-out becomes separate engine steps when the engi
   a folder per task, its REVIEW.md and mockup beside it); `--exists` for a step that must leave one. `[delivery] designs` of the
   first draft is gone: one owner.
 - **What proves a change**: `factory verify` runs `[verify]` and the `[[verify.tier]]` the change touches (every tier when git cannot
-  tell). The delivery flows do not run it: CI on the pull request is the one full run (`factory:ci-checks`); the `test-suite`
-  flow runs it by hand, and the agent that builds runs the tests it names
+  tell, or when the change touches a path no tier declares). The delivery flows do not run it: CI on the pull request is the one
+  full run (`factory:ci-checks`); the `test-suite` flow runs it by hand, and the agent that builds runs the tests it names
   ([factory-sdlc.md](../factory-sdlc.md#the-full-test-suite-is-a-flow)).
 - **Why a step runs again**: the engine adds to a re-run step what sent it back (a failed step's note, or that the person asked
   for changes and where to read what) and reminds that a ticked checklist is not a proof; the stage skills have a re-entry section.

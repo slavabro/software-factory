@@ -15,11 +15,11 @@ default_branch = "main"
 commands = ["make ci"]        # proves the code still works: the full test suite flow and the doctor run it. State it: a flow whose block
                               # needs it (the doctor's gate, the test-suite flow) refuses to start here until the file says so
 
-# The slow parts of the gate run when a change touches what they cover, not for every change (a tier CI runs that the
-# gate above skips is otherwise found only after the pull request is approved). `when` globs match the whole repo-relative
-# path of what the run changed against the default branch (`common/**`, `**/*.sql`); the tier's commands run after the
-# gate's, in the same step. A step may ask for every tier whatever changed (the input `tiers: all`: the health
-# check's gate does).
+# The tests that go with each path: a tier runs when a change touches a path it declares, not for every change. `when` globs
+# match the whole repo-relative path of what the run changed against the default branch (`common/**`, `**/*.sql`); a path
+# no tier declares runs every tier, so nothing goes untested for want of a declaration (`commands = []` declares paths
+# that need only the gate above). The tier's commands run after the gate's, in the same step. A step may ask for every
+# tier whatever changed (the input `tiers: all`: the full test suite and the health check's gate do).
 [[verify.tier]]
 name = "temporal"
 when = ["common/**", "workflows/**", "tests/temporal/**"]
