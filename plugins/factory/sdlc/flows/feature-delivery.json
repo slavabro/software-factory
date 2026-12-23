@@ -1,6 +1,6 @@
 {
   "name": "Feature delivery",
-  "description": "A task from design to main: in progress, design, review, your approval of the design, build, docs, the PR (opened held, it closes the task) and CI on it, complete, the review gate, the reviewed work pushed, your yes to the merge and landing it. CI is the one full test run: red checks go back to the build with the failed jobs' log.",
+  "description": "A task from design to main: in progress, design, review, your approval of the design, build, docs, the PR (opened held, naming the task) and CI on it, complete, the review gate, the reviewed work pushed, your yes to the merge and landing it. CI is the one full test run: red checks go back to the build with the failed jobs' log.",
   "department": "engineering",
   "runs_in": [
     "engine",
@@ -221,7 +221,7 @@
     {
       "id": "name-in-pr",
       "block": "factory:task-name-in-pr",
-      "description": "Name the task in the PR: merging closes it"
+      "description": "Name the task in the PR: it closes once its change lands and its rollout is healthy"
     },
     {
       "id": "sync",
@@ -316,7 +316,7 @@
     {
       "id": "landed",
       "block": "factory:landed",
-      "description": "Wait for the landing: the lane tests it on main as it is and lands that, then its rollout. Put out, it goes back: a conflict to the sync, red checks to the build with the log",
+      "description": "Wait for the landing: the lane tests it on main as it is and lands that, then its rollout; healthy, the task closes. Put out, it goes back: a conflict to the sync, red checks to the build with the log",
       "inputs": {
         "wait_minutes": "120"
       },

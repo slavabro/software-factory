@@ -231,8 +231,9 @@ checks go back to the build with the log, twice at most), a review gate on `sonn
 and the main flow's tail: the lane lands it and the run waits for its rollout (with the main flow's conflict path). A
 project binds a kind to it in `.factory/actions.toml`. It runs no looks step.
 
-One flow, and only a merge you approve closes a task: an approval moves it to the next step, and Drop is the explicit
-way out. A variant is a patch (`extends` + `patch`) of the project's main flow, so a step or stage a project adds there
+One flow, and only a change you approved that landed closes a task, once the rollout that carries it is healthy (the
+landing wait's `factory task step close`; the PR only names the task, it never closes it on merge): an approval moves it
+to the next step, and Drop is the explicit way out. A variant is a patch (`extends` + `patch`) of the project's main flow, so a step or stage a project adds there
 is in every variant; a step a variant skips may be gone already, and a variant that no longer fits (the project's main
 flow lacks a step it changes, or a step refers to one it leaves out) runs the main flow, with a warning from
 `factory sdlc check`. Skipping the step that starts a stage keeps the stage, and a stage a patch adds takes the rest of
@@ -699,7 +700,7 @@ its result, so its link shows on the run page.
 | `factory:ci-checks` (Wait for the checks) | waits for CI on the pull request's exact head (`factory pr checks`): passes when every check passed; fails when one is red, printing the failed jobs' log last so the step it goes back to reads what broke; re-runs a job the world ended once, and exits 75 when it ends again or the checks are not known in time. Red checks run again `[landing] reruns` times (one by default) before they count, so one flaky test does not send the work back. Holds, reviews and conflicts are the merge gate's | input `wait_minutes` (default 40) |
 | `factory:unasked` (Land without asking?) | whether the change lands without asking you again, by the project's `[landing]` rules (`factory pr unasked`): your yes stands when the branch gained only merges of the default branch resolved within the conflicting lines (`ask_after_repair`), or the flow is one of `unasked` (a clean review, green checks, no protected file). Keeps `yes.md`, which the merge approval's `preapproved` reads, and reports `unasked` so the report is skipped; else keeps nothing and you are asked | |
 | `factory:queue` (Put it in the lane) | puts the pull request in the lane at its head (`factory pr queue`) and takes the hold label off: the yes it `requires` is its place in line | |
-| `factory:landed` (Wait for the landing) | waits for the lane to land the pull request and for the rollout that carries it (`factory pr landed`); put out, it reports `conflict`, `checks` (the failed jobs' log last) or `rules`, and `rollout` when its rollout failed; exits 75 while it waits; touches `deploy` | input `wait_minutes` (default 120) |
+| `factory:landed` (Wait for the landing) | waits for the lane to land the pull request and for the rollout that carries it (`factory pr landed`), then closes the run's task (`factory task step close`); put out, it reports `conflict`, `checks` (the failed jobs' log last) or `rules`, and `rollout` when its rollout failed; exits 75 while it waits; touches `deploy` | input `wait_minutes` (default 120) |
 | `factory:lane` (Land what is queued) | the landing flow's one step (`factory pr lane`): docs/designs/merge-gate.md | input `wait_minutes` (default 40) |
 | `factory:merge-gate` (Wait for the merge gate) | waits until the pull request passes the merge gate (`factory pr gate`): CI on its exact head, no conflict, the project's review block, not on hold. Brings a behind branch current and re-runs a job the world ended once; exits 75 when it ended again; reports the outcome `conflict` when the branch conflicts with the base | input `wait_minutes` (default 40) |
 | `factory:merge` (Merge the PR) | merges the pull request when the gate says MERGE, pinned to the head it said it for; touches `deploy`, so the step names its `env` and `requires` the decision to merge | |

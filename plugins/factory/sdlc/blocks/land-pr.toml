@@ -1,8 +1,8 @@
 kind = "script"
 name = "Land the PR"
-does = "Puts the run's pull request in the lane onto the default branch (`factory pr queue`) and waits until the lane has landed it, tested on the default branch as it is, and the rollout that carries it is healthy (`factory pr landed`). Reports `conflict`, `checks` or `rules` when the lane put it out, and `rollout` when its rollout failed; exits 75 while it waits. What a project requires of a pull request is its `[merge]` section. The step's `env` names the environment the landing deploys to."
+does = "Puts the run's pull request in the lane onto the default branch (`factory pr queue`) and waits until the lane has landed it, tested on the default branch as it is, and the rollout that carries it is healthy (`factory pr landed`), then closes the run's task (`factory task step close`). Reports `conflict`, `checks` or `rules` when the lane put it out, and `rollout` when its rollout failed; exits 75 while it waits. What a project requires of a pull request is its `[merge]` section. The step's `env` names the environment the landing deploys to."
 outcomes = ["conflict", "checks", "rules", "rollout"]
-run = ["factory pr queue \"$(gh pr view --json number -q .number)\"", "factory pr landed \"$(gh pr view --json number -q .number)\""]
+run = ["factory pr queue \"$(gh pr view --json number -q .number)\"", "factory pr landed \"$(gh pr view --json number -q .number)\"", "factory task step close"]
 runs_in = ["session", "engine"]
 needs = ["ci.gate"]
 reads = ["merge.review_block", "merge.review_check", "merge.review_exempt", "merge.light_check", "merge.docs_only", "merge.hold_label", "ci.plumbing", "landing.candidates", "landing.reruns"]
