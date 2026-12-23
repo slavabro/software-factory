@@ -4,7 +4,9 @@ FACTORY_TARGET and FACTORY_SUBJECT (the run's task), and what the action was giv
 
     apply        the run's action (FACTORY_DATA_ACTION) on the tracker: task.create, task.update, task.drop,
                  task.approve or task.unapprove
-    start        the run's task in progress
+    start        the run's task in progress; refused while a task it is blocked by is not done
+    scope        the design step's last check: the run's task's design declares its scope (designscope.py), and the
+                 tasks it names in `blocked_by` are added to the task's own; it leaves the step's result alone
     name-in-pr   the tracker's reference to the task added to the run's open PR (never a closing one: merging
                  does not close the task)
     close        the run's task done, once the lane has landed the run's change and the rollout that carries it is
@@ -27,13 +29,13 @@ from collections.abc import Mapping
 from pathlib import Path
 
 from .. import config as config_mod
-from .. import runlog, targets
+from .. import board, designscope, runlog, targets
 from ..engine import checkout_of
 from ..merge import queue as lane_queue
 from ..merge import rollouts
 from . import intake
-from .model import CHANGEABLE, MOVES, Change, Draft, Task, move_problems
-from .port import Tracker, TrackerError, open_tracker
+from .model import CHANGEABLE, MOVES, STATUS_WORDS, Change, Draft, Task, move_problems
+from .port import NotFound, Tracker, TrackerError, open_tracker
 from .settings import SettingsError, TaskSettings, load
 from .store import TaskStore
 
@@ -140,17 +142,60 @@ def apply(env: Mapping[str, str], cwd: Path) -> str:
     return f"{task.key} {task.title}: {task.status.replace('_', ' ')}"
 
 
+def _open_blockers(tracker: Tracker, task: Task) -> list[str]:
+    """The tasks `task` is blocked by that are not done or dropped, each in words."""
+    found = []
+    for key in task.blocked_by:
+        try:
+            other = tracker.get(key)
+        except NotFound:
+            found.append(f"{key} (not in the tracker)")
+            continue
+        if not other.is_closed:
+            found.append(f"{key} ({other.title}, {STATUS_WORDS[other.status].lower()})")
+    return found
+
+
 def start(env: Mapping[str, str], cwd: Path) -> str:
-    """The task in progress. Only `close` ends it, once its change landed and its rollout is healthy."""
+    """The task in progress, unless a task it is blocked by is still open: then the run is refused here, before any
+    work. Only `close` ends it, once its change landed and its rollout is healthy."""
     run, _, _, tracker = context(env, cwd)
     key = run.on("task")
     if not key:
         raise StepError("the run has no task")
     task = tracker.get(key)
+    if blockers := _open_blockers(tracker, task):
+        raise StepError(f"{key} is blocked by {' and '.join(blockers)}: it starts once "
+                        f"{'that is' if len(blockers) == 1 else 'they are'} done")
     if task.status != "in_progress":
         task = tracker.update(key, Change({"status": "in_progress"}))
     record(run, tracker, task, env)
     return f"{task.key} {task.title}: in progress"
+
+
+def scope(env: Mapping[str, str], cwd: Path) -> str:
+    """The design's `## Scope` holds (designscope.read), and the tasks it is blocked by are links on the task: added to
+    its `blocked_by` through the tracker, none taken away. Run as the design step's check, so it writes no result."""
+    run, _, settings, tracker = context(env, cwd)
+    key = run.on("task")
+    if not key:
+        raise StepError("the run has no task")
+    task = tracker.get(key)
+    path = board.find_design(cwd, settings.designs, task)
+    if not path:
+        raise StepError(f"task {key} has no design file ({settings.designs})")
+    found, problems = designscope.read((cwd / path).read_text())
+    if found is None:
+        raise StepError(f"{path}: " + "; ".join(problems))
+    new = [b for b in found.blocked_by if b not in task.blocked_by]
+    if key in new:
+        raise StepError(f"{path}: `## Scope` names {key} in `blocked_by`, the task itself")
+    said = f"{len(found.files)} files declared"
+    if new:
+        task = tracker.update(key, Change({"blocked_by": (*task.blocked_by, *new)}))
+        TaskStore().apply(run.project, tracker.where(), [task])
+        said += f"; {key} is now blocked by " + ", ".join(task.blocked_by)
+    return said
 
 
 def name_in_pr(env: Mapping[str, str], cwd: Path, gh: str = "gh") -> str:
@@ -258,14 +303,9 @@ def _keep(env: Mapping[str, str], files: Mapping[str, str], summary: str) -> str
 def _open_prs(cwd: Path, gh: str) -> str:
     """The open pull requests and the files each changes; why they are missing, when they can't be read (a draft
     that says so is better than none)."""
-    try:
-        got = subprocess.run([gh, "pr", "list", "--state", "open", "--limit", "30", "--json", "number,title,files"],
-                             cwd=cwd, capture_output=True, text=True, timeout=60)
-        if got.returncode:
-            return f"(could not be read: {got.stderr.strip()[:200]})"
-        rows = json.loads(got.stdout)
-    except (OSError, ValueError, subprocess.TimeoutExpired) as e:
-        return f"(could not be read: {e})"
+    rows, unread = designscope.open_prs(cwd, gh)
+    if unread:
+        return f"(could not be read: {unread})"
     return "\n".join(f"- PR {r['number']}: {r['title']}\n  changes: "
                      + ", ".join(f["path"] for f in r.get("files", [])[:25]) for r in rows)
 
@@ -309,7 +349,7 @@ def intake_create(env: Mapping[str, str], cwd: Path) -> str:
 
 
 MOVE_PACE = 1.0  # seconds between writes: trackers rate-limit creation (GitHub's secondary limits)
-STEPS = {"apply": apply, "start": start, "name-in-pr": name_in_pr, "close": close, "move-check": move_check,
+STEPS = {"apply": apply, "start": start, "scope": scope, "name-in-pr": name_in_pr, "close": close, "move-check": move_check,
          "move": move, "intake-context": intake_context, "intake-check": intake_check,
          "intake-create": intake_create}
 

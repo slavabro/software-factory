@@ -97,8 +97,8 @@ create each sub-task, in dependency order, with `factory task new --parent KEY -
 (run `factory task new --help` for the other fields; give it the parent's kind and priority and its own size).
 Each prints its key; its design goes where `factory task design-path SUBKEY` says. A design links to its parent's or a
 sibling's by a relative link. Write the parent design first: the description, a sub-task table (`Key | Design | What
-it delivers | Depends on`), the context shared by all, and the build order, with no Files table or checklist of its
-own. Each sub-task design is complete on its own: a build agent reads only that file.
+it delivers | Depends on`), the context shared by all, and the build order, with no Files table, Scope or checklist of
+its own. Each sub-task design is complete on its own: a build agent reads only that file.
 
 ## 6. Write the design
 
@@ -109,35 +109,40 @@ let the person choose (unattended: take the recommendation and record it).
 
 Write everything into the design file; use no separate plan file. Start from the title line `# #KEY: Task name` and a
 `**Design:** drafting` line, and keep both. A design has no front matter and never repeats the task's fields (status,
-priority, dates, dependencies): the task is their record. A long design may split by layer into
-`design-backend.md` and `design-frontend.md` beside the overview.
+priority, dates): the task is their record. Tasks that must be done first are links, never prose: their keys go in
+the `## Scope` block's `blocked_by`, and the check after the design step adds them to the task's own. A long design
+may split by layer into `design-backend.md` and `design-frontend.md` beside the overview.
 
 Mandatory sections, in this order:
 
 1. **Description.** Two or three sentences: the problem, why it matters, what changes.
 2. **Files to Create/Modify.** A table: `#`, `File`, `Action` (Create, Modify, Delete), `Description`. Every file the
    build touches is here, and each maps to at least one checklist item.
-3. **Technical Design.** Architecture, data flow, components; a diagram for a complex flow; decisions as a table
+3. **Scope.** One fenced `toml` block: `files`, the same paths as the table, from the repo's root; and, when other
+   tasks must be done first, `blocked_by`, their keys (`blocked_by = ["482"]`). The person approving sees which of
+   the files hold the project's rules and which a change in flight also changes; the build may change exactly the
+   rules files listed here, and no other.
+4. **Technical Design.** Architecture, data flow, components; a diagram for a complex flow; decisions as a table
    `Decision | Choice | Rationale`; for a refactor, before and after with exact import paths.
-4. **Code Examples**, inside Technical Design. These are specifications the build agent uses as written: each block
+5. **Code Examples**, inside Technical Design. These are specifications the build agent uses as written: each block
    starts with its target file path in a comment; code is complete (no `...`, no pseudocode, no "similar to above"),
    with imports; a new file is shown in full; a change shows the whole function or class with enough around it to
    locate it.
-5. **Principles.** One line per rule of the `principles` practice, `- <rule id>: <answer>`: how this design meets it,
+6. **Principles.** One line per rule of the `principles` practice, `- <rule id>: <answer>`: how this design meets it,
    naming what a reviewer can check (the existing mechanism it reuses and those weighed, the setting, the systems
    read, the root cause). A rule the task does not touch gets a few words that say why ("no page"). Never
    "not applicable" alone.
-6. **Constraints & Verification.** The rules that prevent drift: names for new files and functions, import
+7. **Constraints & Verification.** The rules that prevent drift: names for new files and functions, import
    patterns, each error case and what happens, and what not to do. Name no gate run: the flow's own test step
    proves the finished work, and the build runs only the tests the design names.
-7. **Testing Approach.** A table: `#`, `Test`, `File`, `Kind or tier` (use the repo's own tiers if its rules name
+8. **Testing Approach.** A table: `#`, `Test`, `File`, `Kind or tier` (use the repo's own tiers if its rules name
    them), `Description`; and the existing fixtures to reuse.
-8. **Implementation Checklist.** Flat and numbered, no phases. Each item starts with a verb, names a file of the
+9. **Implementation Checklist.** Flat and numbered, no phases. Each item starts with a verb, names a file of the
    Files table, and the order follows dependencies (stored data and its migration, then logic, then API, then UI,
    then tests). The last item is: run the tests named in Testing Approach and fix what they report.
-9. **Acceptance Criteria.** Checkboxes; each names the artifact (file, class, endpoint, table), states the
+10. **Acceptance Criteria.** Checkboxes; each names the artifact (file, class, endpoint, table), states the
    constraint and can be verified by a test, a command or reading the code.
-10. **Open Questions.** `- [ ]` unresolved, `- [x]` resolved with the decision noted.
+11. **Open Questions.** `- [ ]` unresolved, `- [x]` resolved with the decision noted.
 
 **A design that changes what a person sees** asks to be looked at, so its visual criteria are met by a step and not by
 hand. Add a `## Looks` section after Testing Approach holding one fenced `toml` block of `[[look]]` tables (`id`, `page`

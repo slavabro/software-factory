@@ -392,6 +392,46 @@ class Steps(unittest.TestCase):
                 with self.subTest(step=name, decided=decided):
                     self.assertEqual(self.tracker.get(key).status, "in_progress")
 
+    def test_start_refuses_a_task_while_one_it_is_blocked_by_is_open(self):
+        first = self.tracker.create(Draft(title="Lay the base")).key
+        key = self.tracker.create(Draft(title="Build on it", blocked_by=(first,))).key
+        run = runlog.start(self.project, str(self.repo), "feature-delivery", target="task", subject=key)
+        with self.assertRaisesRegex(steps.StepError, rf"{key} is blocked by {first} \(Lay the base, open\): it starts "
+                                                     "once that is done"):
+            steps.start(self.env(run), self.repo)
+        self.assertEqual(self.tracker.get(key).status, "open")
+        self.tracker.update(first, Change({"status": "done"}))
+        self.assertIn("in progress", steps.start(self.env(run), self.repo))
+
+    def design(self, key: str, scope: str) -> None:
+        path = self.repo / f"docs/designs/{key}-x/design.md"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(f"# #{key}: x\n\n## Scope\n\n```toml\n{scope}\n```\n\n## Technical Design\n")
+
+    def test_scope_adds_the_designs_blockers_to_the_task_and_writes_no_result(self):
+        first, second = (self.tracker.create(Draft(title=t)).key for t in ("One", "Two"))
+        key = self.tracker.create(Draft(title="Three", blocked_by=(first,))).key
+        run = runlog.start(self.project, str(self.repo), "feature-delivery", target="task", subject=key)
+        self.design(key, f'files = ["app.py"]\nblocked_by = ["#{second}"]')
+        env = self.env(run)
+        self.assertIn(f"now blocked by {first}, {second}", steps.scope(env, self.repo))
+        self.assertEqual(self.tracker.get(key).blocked_by, (first, second))  # added; none taken away
+        self.assertEqual(TaskStore().get(self.project, key).blocked_by, (first, second))
+        self.assertFalse(Path(env["FACTORY_RESULT"]).exists())  # the design step's result is its agent's
+        self.assertEqual(steps.scope(env, self.repo), "1 files declared")  # a rerun changes nothing
+
+    def test_scope_refuses_a_design_without_a_valid_block(self):
+        key = self.tracker.create(Draft(title="Four")).key
+        run = runlog.start(self.project, str(self.repo), "feature-delivery", target="task", subject=key)
+        with self.assertRaisesRegex(steps.StepError, "has no design file"):
+            steps.scope(self.env(run), self.repo)
+        self.design(key, 'blocked_by = ["prose, not a key"]')
+        with self.assertRaisesRegex(steps.StepError, "`files` lists every file.*not a task key"):
+            steps.scope(self.env(run), self.repo)
+        self.design(key, f'files = ["a.py"]\nblocked_by = ["{key}"]')
+        with self.assertRaisesRegex(steps.StepError, "the task itself"):
+            steps.scope(self.env(run), self.repo)
+
     def test_only_a_landed_change_with_a_healthy_rollout_closes_the_task(self):
         from sfactory.merge import queue, rollouts
 

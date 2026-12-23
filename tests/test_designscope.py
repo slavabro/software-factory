@@ -1,0 +1,149 @@
+"""What a design declares it will change (sfactory/designscope.py): its `## Scope` block read, the rules files among
+its files, the design as a person approved it (what the guard opens), and the changes in flight that touch the same
+files, as the brief shows them before the approval. Every repo here is local and synthetic.
+Run: python3 -m unittest discover -s tests -p 'test_designscope.py'"""
+
+import os
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from unittest import mock
+
+import isolation  # noqa: F401,E402 — the user's state is never touched (tests/isolation.py)
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "plugins" / "factory"))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+from sfactory import brief, config, designscope, flow, runlog  # noqa: E402
+from test_flow import git, make_project  # noqa: E402
+
+DESIGN = "docs/designs/{key}-x/design.md"
+
+
+def design(files: str, blocked: str = "") -> str:
+    return (f"# #7: x\n\n**Design:** drafting\n\n## Scope\n\n```toml\nfiles = [{files}]\n{blocked}\n```\n\n"
+            "## Technical Design\n\nWords.\n")
+
+
+APPROVED_DESIGN = {
+    "name": "Feature delivery", "description": "Design, approve, build.", "runs_in": ["session"],
+    "triggers": [{"manual": True}],
+    "steps": [
+        {"id": "design", "block": "repo:design", "stage": "Design"},
+        {"id": "approve", "block": "factory:approve", "exits": {"changes": "design", "rejected": "end"},
+         "review": {"set": "design"}},
+        {"id": "build", "block": "repo:build", "stage": "Build"},
+        {"id": "approve-merge", "block": "factory:approve", "exits": {"changes": "build", "rejected": "end"},
+         "review": {"set": "code"}},
+    ],
+}
+
+
+class Reading(unittest.TestCase):
+    def test_a_valid_block_gives_its_files_and_blockers_as_keys(self):
+        found, problems = designscope.read(design('"a.py", ".factory.toml", "a.py"', 'blocked_by = ["#12", "OPS-3"]'))
+        self.assertEqual(problems, [])
+        self.assertEqual(found, designscope.Scope(("a.py", ".factory.toml"), ("12", "OPS-3")))
+
+    def test_each_wrong_block_says_what_to_fix(self):
+        cases = {
+            "# x\n## Technical Design\n": "no `## Scope` section",
+            "## Scope\n\nfiles: a.py\n": "exactly one ```toml block",
+            design('"a.py"').replace("files", "file"): "unknown key `file`",
+            design('"/etc/x"'): "`/etc/x` is a file's path from the repo's root",
+            design('"../x"'): "`../x` is a file's path",
+            design('"src/*.py"'): "no wildcard",
+            design('"a.py"', 'blocked_by = ["the auth work"]'): "`the auth work` in `blocked_by` is not a task key",
+            design(""): "`files` lists every file",
+        }
+        for text, said in cases.items():
+            with self.subTest(said=said):
+                found, problems = designscope.read(text)
+                self.assertIsNone(found)
+                self.assertIn(said, "; ".join(problems))
+
+
+class Repo(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.base = Path(tmp.name).resolve()
+        patch = mock.patch.dict(os.environ, {"FACTORY_RUNS_DB": str(self.base / "runs.db")})
+        patch.start()
+        self.addCleanup(patch.stop)
+        self.repo = make_project(self.base, {"feature": APPROVED_DESIGN})
+        self.cfg = config.load(self.repo)
+
+    def commit(self, files: str) -> str:
+        path = self.repo / DESIGN.format(key="7")
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(design(files))
+        git("add", "-A", cwd=self.repo)
+        git("commit", "-qm", "design", cwd=self.repo)
+        return git("rev-parse", "HEAD", cwd=self.repo)
+
+    def step(self, run: runlog.Run, step: str, result: str, head: str = "") -> None:
+        row = runlog.begin(run.id, step)
+        runlog.output_begin(run.id, row.seq, step, row.attempt, "")
+        runlog.output_end(run.id, row.seq, head=head)
+        runlog.end(run.id, result)
+
+    def test_the_rules_among_the_files_are_the_protected_paths(self):
+        files = ["app.py", ".factory.toml", ".factory/tasks.toml", ".claude/skills/x/SKILL.md", ".factoryish"]
+        self.assertEqual(designscope.rules(self.cfg, files),
+                         [".factory.toml", ".factory/tasks.toml", ".claude/skills/x/SKILL.md"])
+
+    def test_the_design_is_read_as_a_commit_has_it(self):
+        first = self.commit('"a.py"')
+        self.commit('"a.py", "b.py"')
+        self.assertIn('files = ["a.py"]', designscope.at(self.repo, DESIGN, "7", first))
+        self.assertIsNone(designscope.at(self.repo, DESIGN, "8", first))
+        self.assertIsNone(designscope.at(self.repo, DESIGN, "7", ""))
+
+    def test_the_guard_opens_the_rules_the_design_declared_when_it_was_approved_and_nothing_before(self):
+        run = runlog.start(self.cfg.project, str(self.repo), "feature", target="task", subject="7")
+        approved = self.commit('"app.py", ".factory.toml"')
+        self.step(run, "design", "ok", approved)
+        self.assertEqual(designscope.allowed(run.id, self.repo), ())  # not approved yet
+        self.step(run, "approve", "approved")
+        later = self.commit('"app.py", ".factory.toml", ".factory/processes/feature.json"')  # the build widened it
+        self.step(run, "build", "ok", later)
+        self.assertEqual(designscope.allowed(run.id, self.repo), (".factory.toml",))
+        self.step(run, "approve-merge", "changes")  # a merge sent back leaves the design's approval standing
+        self.assertEqual(designscope.allowed(run.id, self.repo), (".factory.toml",))
+        self.step(run, "approve", "changes")  # the design sent back: nothing is open any more
+        self.assertEqual(designscope.allowed(run.id, self.repo), ())
+
+    def test_a_run_with_no_task_opens_nothing(self):
+        run = runlog.start(self.cfg.project, str(self.repo), "feature")
+        self.assertEqual(designscope.allowed(run.id, self.repo), ())
+        self.assertEqual(designscope.allowed("", self.repo), ())
+
+    def test_the_brief_lists_the_rules_and_the_changes_in_flight_that_touch_the_same_files(self):
+        run = runlog.start(self.cfg.project, str(self.repo), "feature", target="task", subject="7")
+        head = self.commit('"app.py", ".factory.toml", "lib.py"')
+        self.step(run, "design", "ok", head)
+        other = runlog.start(self.cfg.project, str(self.repo), "feature", target="task", subject="9")
+        row = runlog.begin(other.id, "build")
+        runlog.output_begin(other.id, row.seq, "build", 1, "")
+        runlog.output_end(other.id, row.seq, files=[{"path": "lib.py", "kind": "code", "added": 1, "removed": 0}])
+        prs = [{"number": 41, "title": "Tune the gate", "headRefName": "x", "files": [{"path": ".factory.toml"}]}]
+        with mock.patch.object(designscope, "open_prs", return_value=(prs, "")), \
+                flow.at_ref(self.repo, "HEAD") as project:
+            view = brief._scope(rec=brief.record(runlog.get(run.id)), run=runlog.get(run.id), root=self.repo,
+                                project=project)
+        text = view["text"]
+        self.assertIn("3 files.", text)
+        self.assertIn("approving lets the build change these, and no other rule:\n- .factory.toml", text)
+        self.assertIn("- .factory.toml: PR #41 (Tune the gate)", text)
+        self.assertIn(f"- lib.py: run {other.id} (feature on task 9)", text)
+        self.assertNotIn("- app.py:", text)
+        with mock.patch.object(designscope, "open_prs", return_value=([], "gh: not logged in")), \
+                flow.at_ref(self.repo, "HEAD") as project:
+            text = brief._scope(rec=brief.record(runlog.get(run.id)), run=runlog.get(run.id), root=self.repo,
+                                project=project)["text"]
+        self.assertIn("Open pull requests could not be read (gh: not logged in): this covers the open runs only.", text)
+
+
+if __name__ == "__main__":
+    unittest.main()
