@@ -37,9 +37,12 @@ class Release:
 
 
 def verdict(runs: list[dict[str, Any]], gate: str) -> str:
-    """CI's verdict on a commit from its check runs. With a gate ([ci] gate): its newest run decides, and only a
+    """CI's verdict on a commit from its check runs. A check that passed on the commit stays passed (as `_PASSED`
+    keeps it): a commit is tested more than once (the lane's candidate is the very commit it lands, and the push to
+    the default branch runs CI on it again; a re-run), and a later run doesn't undo the pass. A check with no pass
+    is its newest run (a re-run gets a new, higher id). With a gate ([ci] gate): only the gate decides, and only a
     success passes; while it is missing, any other run means CI is still going (a failed one: failed); no run at all
-    is no CI (a commit CI skipped, e.g. docs only). Without one: every run, each a success, neutral or skipped."""
+    is no CI (a commit CI skipped, e.g. docs only). Without one: every check, each a success, neutral or skipped."""
     if not runs:
         return NONE
     if gate:
@@ -47,13 +50,21 @@ def verdict(runs: list[dict[str, Any]], gate: str) -> str:
         if not mine:
             failed = any(r.get("conclusion") in ("failure", "timed_out", "cancelled") for r in runs)
             return FAILED if failed else RUNNING
-        latest = max(mine, key=lambda r: int(r.get("id") or 0))  # a re-run gets a new, higher id
-        if latest.get("status") != "completed":
-            return RUNNING
-        return PASSED if latest.get("conclusion") == "success" else FAILED
-    if any(r.get("status") != "completed" for r in runs):
+        return _check(mine, {"success"})
+    said = [_check([r for r in runs if r.get("name") == name], GOOD) for name in {r.get("name") for r in runs}]
+    if RUNNING in said:
         return RUNNING
-    return PASSED if all(r.get("conclusion") in GOOD for r in runs) else FAILED
+    return PASSED if all(s == PASSED for s in said) else FAILED
+
+
+def _check(runs: list[dict[str, Any]], good: set[str]) -> str:
+    """One check's verdict from its runs on a commit: passed once any run passed, else its newest run's."""
+    if any(r.get("status") == "completed" and r.get("conclusion") in good for r in runs):
+        return PASSED
+    latest = max(runs, key=lambda r: int(r.get("id") or 0))
+    if latest.get("status") != "completed":
+        return RUNNING
+    return FAILED
 
 
 _PASSED: set[tuple[str, str, str]] = set()  # (checkout, commit, gate) that passed: a pass is kept, a fail may be re-run

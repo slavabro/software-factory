@@ -111,10 +111,11 @@ there, and every face shows it; an option with new behaviour adds that behaviour
 | `replay_check` | an environment, or a group of its instances (by label) | `report` · `enforce` | what the deployer does with a failing replay check |
 
 Where a release comes from is not a setting: the first environment in `order` takes the newest merge that passed CI
-([ci] `gate`, the job merge and deploy wait for: its newest run, a success; a commit CI skipped is not a release);
-each later one takes the release the environment before it runs on every instance, healthy, past its bake time,
-read from its record (build once, promote the same release). Delivery never goes back to an older release: a person
-rolls back.
+([ci] `gate`, the job merge and deploy wait for: a success on the commit, which a later run of it doesn't undo, as
+the lane's candidate is the very commit it lands and the push to main runs CI on it again; a commit CI skipped is not
+a release); each later one takes the release the environment before it runs on every instance, healthy, past
+its bake time, read from its record (build once, promote the same release). Delivery never goes back to an older
+release: a person rolls back.
 
 **Delivery control** (`engine/delivery.py`; the machine's `delivery` feed, `machine/delivery`: it reads on a merge, a
 finished CI run or a deployment's status when a webhook can say so, and every minute otherwise) decides each
