@@ -10,6 +10,7 @@ import json
 from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 from unittest import mock
 
@@ -334,6 +335,10 @@ class SentOnceTest(Base):
                     raise WorkflowAlreadyStartedError(id, "FlowWorkflow")
                 self.policy = kw.get("id_reuse_policy")
                 self.started.append((id, inp))
+
+            def get_schedule_handle(self, sid: str) -> Any:  # a coalesced flow's schedule: off, as a new one starts
+                paused = SimpleNamespace(schedule=SimpleNamespace(state=SimpleNamespace(paused=True)))
+                return SimpleNamespace(describe=lambda: asyncio.sleep(0, paused))
 
         engine = Once()
         ev = EmitInput(event="rollout.failed", repo=settings.repos[0], data={"environment": "production"}, id="x:1")
