@@ -1226,9 +1226,11 @@ def check(project: sdlc.Project, run_id: str, step: str, attempt: int = 0,
             if missing := [m for m in entry.get("makes", []) if m not in there]:
                 ok, why = False, "did not make " + ", ".join(missing)
                 own = [m for m in missing if m not in from_repo]
-                said = " ".join([*([f"Save {', '.join(own)} in {out}."] if own else []),
-                                 *([f"Write {', '.join(from_repo[m] for m in missing if m in from_repo)} in the repo."]
-                                   if len(own) < len(missing) else []), "Change nothing else."])
+                repo = [from_repo[m] for m in missing if m in from_repo]
+                parts = ([f"save {', '.join(own)} in {out}"] if own else []) + \
+                    ([f"write {', '.join(repo)} in the repo"] if repo else []) + ["change nothing else."]
+                said = "; ".join(parts)
+                said = said[0].upper() + said[1:]
         limits = project.processes[run.process].get("limits", {})
         return {"ok": ok, "hooks": results, "why": why, "feedback": said,
                 "retries": int(limits.get("check_retries", CHECK_RETRIES))}
