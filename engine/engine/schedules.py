@@ -1,19 +1,21 @@
 """Temporal Schedules from each repo's flows (docs/designs/engine.md, section 4; docs/factory-sdlc.md).
 
 One Schedule per `schedule:` trigger of a flow that runs in the engine, ID `schedule/<repo>/flow-<process>-<n>`
-(FlowRef.schedule_id, n counted among the flow's `schedule:` triggers alone), starting a FlowWorkflow: cron in the engine's time zone (engine.toml `time_zone`, default the
-home machine's; Temporal handles daylight saving), overlap SKIP (one run of a flow at a time), catchup window one
-day (a laptop that slept through the time runs once on waking), jitter 5 minutes. Paused and its note are the flow's
-on/off switch, a person's: reconcile creates, updates and deletes schedules to match the config and never changes it.
-An update keeps the schedule's own; a schedule made for a flow that already has some takes the flow's (`carried`); only
-a flow with none yet starts paused, until it has run once by hand. A repo
-that can't be read this time (no network, a broken config) keeps its schedules untouched and is reported.
+(FlowRef.schedule_id, n counted among the flow's `schedule:` triggers alone), starting a FlowWorkflow: cron in the
+engine's time zone (engine.toml `time_zone`, default the home machine's; Temporal handles daylight saving), overlap
+SKIP (one run of a flow at a time), catchup window one day (a laptop that slept through the time runs once on waking),
+and no jitter: a tick starts on its cron's minute, the same on every reconcile. Load needs no random spread: run
+places (runlog) already cap how many runs work at once, so ticks that share a minute queue for a place. Paused and its
+note are the flow's on/off switch, a person's: reconcile creates, updates and deletes schedules to match the config
+and never changes it. An update keeps the schedule's own; a schedule made for a flow that already has some takes the
+flow's (`carried`); only a flow with none yet starts paused, until it has run once by hand. A repo that can't be read
+this time (no network, a broken config) keeps its schedules untouched and is reported.
 
 An unchanged schedule is left alone and not reported. The server keeps a cron as calendars, so the cron as described
 can't be compared with the one built here. Instead each schedule carries a digest of what reconcile built
 (`spec_digest`, in its action's memo, which an update can change and a describe returns as given; being the action's
 memo, it is also on each tick run's memo), and a schedule is updated when its digest differs, or when a field whose
-server shape is stable has drifted (`drifted`: time zone, jitter, overlap, catchup window, the action's workflow, ID,
+server shape is stable has drifted (`drifted`: time zone, jitter (none), overlap, catchup window, the action's workflow, ID,
 task queue and input), e.g. after an edit in Temporal's UI. A cron edited there is put back only when the config or
 `build` next changes, since the cron itself can't be compared. A change to `build` changes every digest, so each
 schedule is updated once."""
@@ -51,7 +53,6 @@ from engine.support import catalog
 
 PREFIX = "schedule/"
 CATCHUP = timedelta(days=1)
-JITTER = timedelta(minutes=5)
 NEW_FLOW_NOTE = "new: run the flow once by hand (factory engine flow run), then resume"
 DIGEST = "factory_schedule"  # the action memo key holding `spec_digest`
 
@@ -227,7 +228,7 @@ def build(want: Desired, paused: bool, note: str, time_zone: str = "UTC") -> Sch
         id=f"{want.flow.workflow_prefix}/schedule-{want.index}", task_queue=TASK_QUEUE)
     schedule = Schedule(
         action=action,
-        spec=ScheduleSpec(cron_expressions=[want.cron], jitter=JITTER, time_zone_name=time_zone),
+        spec=ScheduleSpec(cron_expressions=[want.cron], time_zone_name=time_zone),
         policy=SchedulePolicy(overlap=ScheduleOverlapPolicy.SKIP, catchup_window=CATCHUP),
         state=ScheduleState(paused=paused, note=note),
     )
