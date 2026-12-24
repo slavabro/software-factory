@@ -1,12 +1,16 @@
-"""A run's id is unique by construction: the store names it under the write lock that records it (`<flow>-<UTC
-second>-<n>`, n the next number of that flow in that second), so runs of one flow started in the same second, at once,
-from many threads or processes, never share an id. No clock or randomness is patched: the store alone decides."""
+"""A run's id is unique by construction: `<flow>-<UTC second>-<machine>-<n>`. The machine is its fleet id (unique in
+the fleet), so two machines' runs never share one though their branches meet in one origin; n is the next number of
+that flow in that second, named by the machine's run log under the write lock that records the run, so runs started
+at once never share one either. And a run log is made whole before anyone opens it, so many first opens of a new file
+at once all succeed. No clock or randomness is patched."""
 
 import collections
 import os
 import re
+import subprocess
 import sys
 import tempfile
+import threading
 import unittest
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
@@ -16,7 +20,9 @@ import isolation  # noqa: F401 — the user's state is never touched (tests/isol
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "plugins" / "factory"))
 
-from sfactory import runlog  # noqa: E402
+from sfactory import engine, runlog  # noqa: E402
+
+FACTORY = Path(__file__).resolve().parents[1] / "plugins" / "factory"
 
 RUNS = 1200  # from 8 threads at once: many share a second (the test checks that they did); by chance, some collide
 
@@ -34,7 +40,7 @@ class RunIds(unittest.TestCase):
         env = mock.patch.dict(os.environ, {"FACTORY_RUNS_DB": str(Path(self.tmp.name) / "runs.db")})
         env.start()
         self.addCleanup(env.stop)
-        runlog.connect().close()  # the store exists, as on any machine that has run something: the ids are the subject
+        self.machine = engine.machine_id()
 
     def test_runs_of_one_flow_started_at_once_in_the_same_second_never_share_an_id(self):
         with ThreadPoolExecutor(8) as pool:
@@ -42,8 +48,8 @@ class RunIds(unittest.TestCase):
         self.assertEqual(len(set(ids)), RUNS)
         seconds = collections.Counter(i.rsplit("-", 1)[0] for i in ids)
         self.assertGreater(max(seconds.values()), 1)  # some did share a second: the case the test is about
-        for i in ids:
-            self.assertRegex(i, r"^ship-\d{8}-\d{6}-[0-9a-f]{4,}$")  # the readable shape a person and a branch see
+        for i in ids:  # the readable shape a person and a branch see
+            self.assertRegex(i, rf"^ship-\d{{8}}-\d{{6}}-{re.escape(self.machine)}-[0-9a-f]{{4,}}$")
 
     def test_the_number_is_the_next_one_of_that_flow_in_that_second(self):
         ids = [started(2 * k) for k in range(5)]
@@ -55,7 +61,59 @@ class RunIds(unittest.TestCase):
             self.assertEqual(numbers, list(range(numbers[0], numbers[0] + len(numbers))))
             self.assertEqual(numbers[0], 0)
         other = runlog.start("p", "/", "land", target="task", subject="x", who="t", parallel=True).id
-        self.assertTrue(re.fullmatch(r"land-\d{8}-\d{6}-0000", other), other)  # another flow counts on its own
+        self.assertTrue(re.fullmatch(rf"land-\d{{8}}-\d{{6}}-{re.escape(self.machine)}-0000", other), other)  # its own count
+
+    def test_many_first_opens_of_a_new_run_log_at_once_all_succeed(self):
+        for k in range(20):  # each round a new file, opened by 16 threads released together
+            with mock.patch.dict(os.environ, {"FACTORY_RUNS_DB": str(Path(self.tmp.name) / f"new-{k}.db")}):
+                gate, failed = threading.Barrier(16), []
+
+                def opens():
+                    gate.wait()
+                    try:
+                        runlog.connect().close()
+                    except Exception as e:  # noqa: BLE001 — any failure is the finding
+                        failed.append(repr(e))
+                threads = [threading.Thread(target=opens) for _ in range(16)]
+                for th in threads:
+                    th.start()
+                for th in threads:
+                    th.join()
+                self.assertEqual(failed, [])
+                self.assertEqual(runlog.connect().execute("PRAGMA journal_mode").fetchone()[0], "wal")
+
+
+CHILD = """
+import sys
+from sfactory import runlog
+sys.stdin.readline()  # go: both machines start together
+for n in range(400):
+    print(runlog.start("p", "/", "ship", target="task", subject=str(n), who="t", parallel=True).id)
+"""
+
+
+class TwoMachines(unittest.TestCase):
+    def test_two_machines_starting_one_flow_in_the_same_second_never_share_an_id(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            children = []
+            for machine in ("mac-a", "mac-b"):  # each its own engine.toml and run log, as two machines are
+                home = Path(tmp) / machine
+                home.mkdir()
+                (home / "engine.toml").write_text(f'machine = "{machine}"\n')
+                env = {**os.environ, "PYTHONPATH": str(FACTORY), "FACTORY_ENGINE_CONFIG": str(home / "engine.toml"),
+                       "FACTORY_ENGINE_STATE": str(home), "FACTORY_RUNS_DB": str(home / "runs.db")}
+                children.append(subprocess.Popen([sys.executable, "-c", CHILD], env=env, text=True,
+                                                 stdin=subprocess.PIPE, stdout=subprocess.PIPE))
+            for child in children:
+                child.stdin.write("go\n")
+                child.stdin.flush()
+            made = [child.communicate()[0].split() for child in children]
+            self.assertEqual([child.returncode for child in children], [0, 0])
+        a, b = made
+        self.assertEqual(len(set(a) | set(b)), len(a) + len(b))
+        stamps = [{i.split("-mac-")[0] for i in ids} for ids in made]
+        self.assertTrue(stamps[0] & stamps[1])  # they did start runs in the same second: the case the test is about
+        self.assertTrue(all("-mac-a-" in i for i in a) and all("-mac-b-" in i for i in b))
 
 
 if __name__ == "__main__":
