@@ -220,7 +220,7 @@ class ConfigAndTaskTests(Repo):
         write(self.root, ".factory.toml", '[upgrade]\nriksy = ["postgres"]\n')
         with self.assertRaises(config.ConfigError):
             config.load(self.root)
-        write(self.root, ".factory.toml", '[upgrade]\nmax_prs = "3"\n')
+        write(self.root, ".factory.toml", '[dispatch]\nmax_parallel = "3"\n')
         with self.assertRaises(config.ConfigError):
             config.load(self.root)
 

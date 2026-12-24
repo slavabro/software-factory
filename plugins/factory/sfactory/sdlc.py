@@ -1951,6 +1951,8 @@ def check(cfg: Config) -> Report:
             said.setdefault(note, []).append(pid)
     report.warnings += [f"{project.paths[pids[0]]}: {note}" + (f" (also in {', '.join(pids[1:])})" if pids[1:] else "")
                         for note, pids in said.items()]
+    report.warnings += [f"{cfg.root / CONFIG_NAME}: {key} is no longer read ({config_mod.RETIRED_KEYS[key]}): delete it"
+                        for key in sorted(cfg.explicit & config_mod.RETIRED_KEYS.keys())]
     own = {k: v for k, v in vars(cfg.review).items() if v}
     report.errors += [f"{cfg.root / CONFIG_NAME}: {p}" for p in review_shape_problems(own, project.catalog, "[review]")]
     report.errors += [f"{cfg.root / CONFIG_NAME}: [sdlc] runs_in: unknown executor `{x}` (one of "

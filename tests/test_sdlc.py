@@ -479,14 +479,14 @@ class ScriptOutcomes(Project):
         self.assertProblem("steps `v` → `c.x` → `w` → `v` go round")
 
     def test_a_replaced_blocks_missing_word_names_the_block_that_runs(self):
-        self.write(".factory.toml", "[verify]\ncommands = ['true']\n[sdlc]\nreplace = { \"factory:merge-gate\" = "
+        self.write(".factory.toml", "[verify]\ncommands = ['true']\n[sdlc]\nreplace = { \"factory:landed\" = "
                                     "\"repo:mygate\" }\n")
         self.write(".factory/blocks/mygate.toml", 'kind = "script"\nname = "G"\ndoes = "g"\nrun = ["true"]\n'
                                                   'runs_in = ["engine", "session"]\n')
         self.proc("sample", process(steps=[{"id": "fix", "block": "factory:verify"},
-                                           {"id": "g", "block": "factory:merge-gate", "exits": {"conflict": "fix"}}]))
+                                           {"id": "g", "block": "factory:landed", "exits": {"conflict": "fix"}}]))
         self.assertProblem("exits: `conflict` is not `ok` or a word block `repo:mygate` (in place of "
-                           "`factory:merge-gate`) reports (none)")
+                           "`factory:landed`) reports (none)")
 
 
 class HandsOver(Project):
