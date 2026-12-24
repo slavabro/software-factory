@@ -266,6 +266,8 @@ result = "claude-stream"
         self.assertFalse(result.ok)
         self.assertIn("refused 2 commands", result.message)
         self.assertIn("Bash(scripts/factory task show *), Bash(kubectl get pods *)", result.message)
+        # the step's setup refused it, not the world: running it again changes nothing, so a person is asked at once
+        self.assertEqual(result.cause, runlog.CONTRACT)
         self.assertIn("I could not read the task.", Path(plan.paths.log).with_suffix(".agent.md").read_text())  # the digest
 
     async def test_a_refusal_the_agent_worked_around_does_not_fail_a_step_that_produced_its_work(self):

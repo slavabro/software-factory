@@ -3,7 +3,7 @@ them as a block's outcome words without loading it. Standard library only, no I/
 
 Every failed step records its class where it fails, never read from its words afterwards: `world` (the sandbox, a
 network, an agent that crashed, a test server: not the change), `budget` (it ran past its time budget and a person said
-stop), `contract` (the agent returned no result) or `change` (the change itself: a check, a test, a missing file). A
+stop), `contract` (the agent returned no result, or was refused commands it needed) or `change` (the change itself: a check, a test, a missing file). A
 script step may record instead a word its block reports (its `outcomes`, routed by its `exits`): that is the change's.
 `class_of` is the one reading of a cause as a class; `stopped` reads an exit code that says a signal from outside ended
 the command (a shutdown, a restart, a stop), which is the world's."""
@@ -12,7 +12,8 @@ import signal
 
 WORLD = "world"  # a failure class: the world failed (a sandbox, a network, an agent crash, a test server), not the change
 BUDGET = "budget"  # a failure class: the step ran past its time budget, and a person said stop
-CONTRACT = "contract"  # a failure class: the agent returned no result (agentresult.Answer), asked once more
+CONTRACT = "contract"  # a failure class: the agent returned no result (agentresult.Answer), asked once more; or it was
+# refused commands it needed (`[agent] on_denied = "fail"`): the step's setup, which a person changes
 CHANGE = "change"  # a failure class: the change itself failed (a check, a test, its own work)
 CLASSES = (WORLD, BUDGET, CONTRACT, CHANGE)
 

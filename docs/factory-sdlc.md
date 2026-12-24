@@ -564,7 +564,7 @@ the only thing between a retry and the step.
 
 **A failure has a class, set where it happens, and the class picks the remedy** (`sfactory/causes.py`; nothing is
 read from a failure's words). `world`: the sandbox, a network, an agent that crashed, a test server: not the change.
-`budget`: the step ran past its time budget. `contract`: the agent returned no result. `change`: the change itself (a
+`budget`: the step ran past its time budget. `contract`: the agent returned no result, or it was refused commands it needed (`[agent] on_denied = "fail"`, naming them: running it again changes nothing, so a person is asked at once). `change`: the change itself (a
 check, a test, a file it had to make). A world failure is tried again after a pause and never counts against the
 change's tries: an agent session that crashed or was stopped by a signal is tried again by the engine (Temporal's
 retry, up to three tries, a minute apart and doubling) in the step's own session. Once those are spent (a heartbeat
