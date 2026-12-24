@@ -16,7 +16,8 @@ import isolation  # noqa: F401,E402 — the user's state is never touched (tests
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "plugins" / "factory"))
 
-from sfactory import config, sdlc  # noqa: E402
+from sfactory import config, gh, sdlc  # noqa: E402
+from sfactory.deploy import releases  # noqa: E402
 from sfactory.merge import cli as merge_cli  # noqa: E402
 from sfactory.merge import decide as d  # noqa: E402
 from sfactory.merge import checks, github, land, settings  # noqa: E402
@@ -695,16 +696,10 @@ class ReviewFindingsTests(unittest.TestCase):
         def runner(argv, **kw):
             seen[tuple(argv[:4])] = kw["timeout"]
             return subprocess.CompletedProcess(argv, 0, json.dumps({"sha": SHA}), "")
-        forge = github.GitHubForge(Path("."), runner, gate_check="CI OK")
+        forge = github.GitHubForge(Path("."), runner, d.Policy(gate_check="CI OK"))
         forge.merge(7, HEAD, "merge")
         self.assertEqual(seen[("gh", "api", "-X", "PUT")], github.WRITE)
         self.assertGreater(github.WRITE, github.READ)
-
-    def test_the_bases_gate_runs_are_asked_for_by_name(self):
-        runner = Runner({("gh", "api", "-X", "GET", "repos/{owner}/{repo}/commits?sha=main"): (0, [{"sha": "c1"}]),
-                         ("gh", "api", "-X", "GET", "repos/{owner}/{repo}/commits/c1/check-runs"): (0, {"check_runs": []})})
-        github.GitHubForge(Path("."), runner, gate_check="CI OK").base_ci("main")
-        self.assertIn("check_name=CI%20OK", " ".join(runner.calls[-1]))
 
     def test_the_review_block_and_the_review_command_are_two_ways_set_one(self):
         with self.assertRaisesRegex(config.ConfigError, "set one"):
@@ -822,6 +817,63 @@ class Runner:
         return subprocess.CompletedProcess(argv, 1, "", f"unexpected: {argv}")
 
 
+def check_run(id_, name, conclusion=None, started="2026-12-24T18:05:00Z"):
+    """A check run as GitHub's commit check-runs list gives it; no conclusion: still going."""
+    return {"id": id_, "name": name, "status": "completed" if conclusion else "in_progress", "conclusion": conclusion,
+            "started_at": started, "html_url": f"https://ci/{id_}"}
+
+
+class OneVerdictTests(unittest.TestCase):
+    """Every reader of a commit's CI result gives the same answer for the same check runs: the lane judging its
+    candidate, the lane and the merge gate reading the default branch, and a release's verdict."""
+
+    POL = d.Policy(gate_check="CI OK", non_gating=("runner / *",))
+    LANE, MAIN, LATER = "2026-12-24T18:05:00Z", "2026-12-24T18:13:00Z", "2026-12-24T18:20:00Z"
+    WORDS = {checks.State.PASSED: "passed", checks.State.RED: "failed", checks.State.WORLD: "failed",
+             checks.State.WAIT: "running", checks.State.NONE: "none"}
+
+    def cases(self):
+        lane = [check_run(1, "tests", "success", self.LANE), check_run(2, "CI OK", "success", self.LANE)]
+        return {
+            "landed, tested again on main, still going": (lane + [check_run(3, "tests", None, self.MAIN)], "passed"),
+            "passed as the candidate, failed on main (f396ecf)": (
+                lane + [check_run(3, "tests", "failure", self.MAIN), check_run(4, "CI OK", "success", self.MAIN)],
+                "failed"),
+            "failed, and its re-run goes": ([check_run(1, "tests", "failure"), check_run(2, "CI OK", "failure"),
+                                            check_run(3, "tests", None, self.MAIN)], "running"),
+            "failed, then passed on a re-run": ([check_run(1, "tests", "failure"), check_run(2, "tests", "success",
+                                                                                              self.MAIN),
+                                                check_run(3, "CI OK", "success", self.MAIN)], "passed"),
+            "a check besides the gate failed": ([check_run(1, "tests", "failure"), check_run(2, "CI OK", "success")],
+                                                "failed"),
+            "only CI's plumbing failed": (lane + [check_run(3, "runner / Pick runner", "failure")], "passed"),
+            "every check passed, the gate has not run yet": ([check_run(1, "tests", "success")], "running"),
+            "the world ended a job": ([check_run(1, "tests", "cancelled"), check_run(2, "CI OK", "failure")], "failed"),
+            "CI skipped the commit": ([], "none"),
+        }
+
+    def readers(self, runs):
+        def api(root, *args, **kw):
+            return [{"sha": "c1"}] if "/commits?sha=" in args[-1] else {"check_runs": runs}
+        with mock.patch.object(gh, "api", api):
+            forge = github.GitHubForge(Path("."), policy=self.POL)
+            candidate = self.WORDS[checks.judge(forge.commit_checks("c1"), self.POL, "c1").state]
+            red = forge.base_ci("main").red
+            release = releases.ci(Path("."), "c1", self.POL)
+        return candidate, red, release
+
+    def test_every_reader_gives_the_same_answer_for_the_same_check_runs(self):
+        for what, (runs, said) in self.cases().items():
+            with self.subTest(what):
+                self.assertEqual(self.readers(runs), (said, said == "failed", said))
+
+    def test_a_red_base_names_the_failed_run(self):
+        runs = self.cases()["passed as the candidate, failed on main (f396ecf)"][0]
+        with mock.patch.object(gh, "api", lambda root, *a, **k: [{"sha": "c1"}] if "/commits?sha=" in a[-1]
+                               else {"check_runs": runs}):
+            self.assertEqual(github.GitHubForge(Path("."), policy=self.POL).base_ci("main"), BaseCi(True, "https://ci/3"))
+
+
 RAW_PR = {"number": 7, "title": "t", "url": "u", "state": "OPEN", "isDraft": False, "isCrossRepository": False,
           "mergeable": "MERGEABLE", "headRefName": "topic", "headRefOid": HEAD, "baseRefName": "main", "body": "b",
           "author": {"login": "dev"}, "labels": [{"name": "hold"}], "updatedAt": "2033-05-18T03:33:20Z",
@@ -832,7 +884,7 @@ RAW_PR = {"number": 7, "title": "t", "url": "u", "state": "OPEN", "isDraft": Fal
 class GitHubTests(unittest.TestCase):
     def forge(self, answers):
         runner = Runner(answers)
-        return github.GitHubForge(Path("."), runner, gate_check="CI OK"), runner
+        return github.GitHubForge(Path("."), runner, d.Policy(gate_check="CI OK")), runner
 
     def test_a_pull_request_is_read_into_the_model(self):
         forge, _ = self.forge({("gh", "pr", "view", "7"): (0, RAW_PR)})
@@ -857,7 +909,7 @@ class GitHubTests(unittest.TestCase):
             {"filename": "docs/x.md", "previous_filename": ".claude/skills/x/SKILL.md", "status": "renamed"}, {"filename": "b"}]])})
         self.assertEqual(forge.files(7), ("docs/x.md", ".claude/skills/x/SKILL.md", "b"))
 
-    def test_the_bases_state_is_its_latest_finished_run_of_the_gate_check(self):
+    def test_the_bases_state_is_its_newest_commit_ci_has_a_verdict_on(self):
         forge, _ = self.forge({
             ("gh", "api", "-X", "GET", "repos/{owner}/{repo}/commits?sha=main"): (0, [{"sha": "c1"}, {"sha": "c2"}]),
             ("gh", "api", "-X", "GET", "repos/{owner}/{repo}/commits/c1/check-runs"): (0, {"check_runs": [{"name": "CI OK", "status": "in_progress"}]}),

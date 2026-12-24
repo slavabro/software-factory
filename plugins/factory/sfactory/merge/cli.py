@@ -100,7 +100,7 @@ def main(argv: list[str], repo: Path | None = None) -> int:
             pass  # none is known: the folder given is read, and says why it is no checkout
     cfg = trusted_config(repo.resolve())
     pol = policy(cfg)
-    forge = GitHubForge(cfg.root, gate_check=cfg.ci.gate)
+    forge = GitHubForge(cfg.root, policy=pol)
     clock = landing.Clock()
     hold = command_hold(cfg.merge.ci_hold, cfg.root) if cfg.merge.ci_hold else (lambda head: None)
 
@@ -195,7 +195,7 @@ def lane_command(args: argparse.Namespace, cfg: config_mod.Config, pol, forge: G
             print(f"   #{e.pr:<6} {e.state:<8} {e.reason}  {e.title}")
         if result := os.environ.get("FACTORY_RESULT"):  # a flow step routes on the word (its `exits`)
             try:
-                work = lane_mod.pending(cfg.project, forge)
+                work = lane_mod.pending(cfg.project, cfg.default_branch, forge)
             except landing.ForgeError as e:  # the lane's own run says what it cannot read
                 work = f"the forge could not be read ({e})"
             Path(result).write_text(json.dumps({"summary": work or "nothing to do", "outcome": "" if work else IDLE}))

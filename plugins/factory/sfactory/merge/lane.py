@@ -147,7 +147,7 @@ class Lane:
         waiting = queue.waiting(self.project)
         holds = [f"the rollout of {failed.release} failed: revert it, or fix forward (a change marked to go first)"
                  ] if failed else []
-        if waiting and (red := self.forge.base_ci(self.base)).red:
+        if (red := self.forge.base_ci(self.base)).red:  # whether or not a change waits: a red base is the lane's fact
             holds.append(f"{self.base}'s checks are red ({red.url}): nothing lands on top of it but a change marked to "
                          "go first")
         queue.hold(self.project, "; ".join(holds))
@@ -221,7 +221,7 @@ class Lane:
         if seen.state is State.RED and self.clock.now() - self.rerunning.get(entry.candidate, -RERUN_SHOWS) < RERUN_SHOWS:
             return Turn.WAIT, f"#{entry.pr}: waiting for the re-run to start"  # what shows is the run before it
         self.rerunning.pop(entry.candidate, None)
-        if seen.state is State.WAIT:
+        if seen.state in (State.WAIT, State.NONE):
             queue.put(entry, reason=f"testing {short(entry.candidate)}: {seen.words}")
             return Turn.WAIT, f"#{entry.pr} at {short(entry.candidate)}: {seen.words}"
         if seen.state is State.WORLD:  # the world ended a job, not the code: run it again, never at the change's cost
@@ -319,16 +319,19 @@ def unknown_labelled(project: str, forge: Forge) -> list[int]:
     return [n for n in forge.labelled(LABEL) if known.get(n) not in (*queue.WAITING, queue.LANDED)]
 
 
-def pending(project: str, forge: Forge) -> str:
+def pending(project: str, base: str, forge: Forge) -> str:
     """What the lane has to do, in words; "" when it has nothing: no change waits, every landed change's rollout is
-    recorded, it holds nothing, and no pull request is labelled for it by hand. Read from the lane's record and one
-    forge list, with no checkout: a landing run that has nothing to do ends before its worktree is made."""
+    recorded, it holds nothing, the base's checks are not red, and no pull request is labelled for it by hand. Read
+    from the lane's record and the forge, with no checkout: a landing run that has nothing to do ends before its
+    worktree is made. A red base is work: the lane's run records the hold, which shows where a person looks."""
     if waiting := queue.waiting(project):
         return "waiting: " + ", ".join(f"#{e.pr}" for e in waiting)
     if unrecorded := [e for e in queue.entries(project, (queue.LANDED,)) if e.rollout_state not in rollouts_mod.FINAL]:
         return "the rollout of " + ", ".join(f"#{e.pr}" for e in unrecorded) + " is not recorded yet"
     if held := queue.held(project)[0]:
         return f"it holds ({held}): the next look may lift it"
+    if (red := forge.base_ci(base)).red:
+        return f"{base}'s checks are red ({red.url}): the lane records the hold"
     if labelled := unknown_labelled(project, forge):
         return "labelled by hand: " + ", ".join(f"#{n}" for n in labelled)
     return ""

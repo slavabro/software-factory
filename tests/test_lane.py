@@ -243,6 +243,18 @@ class LaneTests(LaneCase):
         self.assertEqual(self.lane().run(3600), 0)
         self.assertEqual((self.entry(1).state, queue.held(self.project)[0]), (queue.LANDED, ""))
 
+    def test_a_red_default_branch_holds_landing_and_is_shown_where_a_person_sees_it(self):
+        """A red main is a fact the lane owns whether or not a change waits: its look says it has work, its run records
+        the hold and why (the record the landing page and the lane's support case read), and a green main lifts it."""
+        self.forge.base_red = True
+        self.assertIn("main's checks are red", lane.pending(self.project, "main", self.forge))
+        self.assertEqual(self.lane().run(3600), 0)
+        self.assertIn("main's checks are red (https://ci/main)", queue.held(self.project)[0])
+        self.forge.base_red = False
+        self.assertIn("holds", lane.pending(self.project, "main", self.forge))  # the next look may lift it
+        self.assertEqual(self.lane().run(3600), 0)
+        self.assertEqual((queue.held(self.project)[0], lane.pending(self.project, "main", self.forge)), ("", ""))
+
     def test_main_moved_outside_the_lane_rebuilds_the_candidate(self):
         self.queued(1, "one", "b.txt", "b\n")
         self.branch("outside", "c.txt", "c\n")
@@ -369,23 +381,23 @@ class RolloutTests(LaneCase):
         self.assertEqual((self.entry(2).state, queue.held(self.project)[0]), (queue.LANDED, ""))
 
     def test_the_lane_has_work_only_while_a_change_waits_a_rollout_is_unrecorded_it_holds_or_one_is_labelled(self):
-        self.assertEqual(lane.pending(self.project, self.forge), "")
+        self.assertEqual(lane.pending(self.project, "main", self.forge), "")
         self.queued(1, "one", "b.txt", "b\n")
-        self.assertIn("#1", lane.pending(self.project, self.forge))
+        self.assertIn("#1", lane.pending(self.project, "main", self.forge))
         seen = []
         self.lane(ships=lambda: seen).run(3600)
-        self.assertIn("rollout", lane.pending(self.project, self.forge))  # landed, its rollout not recorded yet
+        self.assertIn("rollout", lane.pending(self.project, "main", self.forge))  # landed, its rollout not recorded yet
         seen[:] = [self.rollout(self.main(), "deployed", 1)]
         self.lane(ships=lambda: seen).run(3600)
-        self.assertEqual(lane.pending(self.project, self.forge), "")
+        self.assertEqual(lane.pending(self.project, "main", self.forge), "")
         queue.hold(self.project, "the rollout of r2 failed")
-        self.assertIn("holds", lane.pending(self.project, self.forge))  # a hold the next look may lift
+        self.assertIn("holds", lane.pending(self.project, "main", self.forge))  # a hold the next look may lift
         queue.hold(self.project, "")
         self.branch("two", "c.txt", "c\n")
         self.forge.add(2, "two", labels=(lane.LABEL,))
-        self.assertIn("#2", lane.pending(self.project, self.forge))  # labelled by hand: the lane adopts it
+        self.assertIn("#2", lane.pending(self.project, "main", self.forge))  # labelled by hand: the lane adopts it
         self.forge.prs[2] = replace(self.forge.prs[2], state="CLOSED")
-        self.assertEqual(lane.pending(self.project, self.forge), "")
+        self.assertEqual(lane.pending(self.project, "main", self.forge), "")
 
     def test_the_watch_waits_for_the_rollout_that_carries_the_commit(self):
         sha = self.main()

@@ -26,6 +26,8 @@ class Check:
     name: str
     completed: bool
     conclusion: str = ""  # lower case: success, failure, cancelled, ...; "" while it runs
+    started: str = ""  # when this run of it started (ISO, UTC): which of a check's runs is the newest
+    url: str = ""
 
 
 @dataclass(frozen=True)

@@ -58,17 +58,43 @@ def short(sha: str) -> str:
     return sha[:7]
 
 
+def standing(checks: tuple[Check, ...] | list[Check]) -> list[Check]:
+    """Each check once, as it stands over all its runs on one commit: the one rule every reader of CI judges by (the
+    lane's candidate, the default branch's state, a release). A commit is tested more than once (as the lane's
+    candidate, again once the default branch moves to it, on a re-run), so a check is its newest finished run when that
+    passed; else a run of it that still goes; else its newest finished run, failed. A pass stands while the same commit
+    is tested again, a later failure is never hidden by an earlier pass, and a failure being run again is going."""
+    runs: dict[str, list[Check]] = {}
+    for c in checks:
+        runs.setdefault(c.name, []).append(c)
+    out = []
+    for mine in runs.values():
+        newest = max((c for c in mine if c.completed), key=lambda c: c.started, default=None)
+        going = next((c for c in mine if not c.completed), None)
+        passed = newest is not None and newest.conclusion not in FAILED_CONCLUSIONS
+        out.append(newest if passed or going is None else going)  # type: ignore[arg-type]
+    return out
+
+
+def gate_green(checks: tuple[Check, ...] | list[Check], policy: Policy) -> bool:
+    """The gate check stands passed with a success; with no gate named, there is at least one check (a push CI has not
+    seen yet has none)."""
+    if not policy.gate_check:
+        return bool(checks)
+    return any(c.name == policy.gate_check and c.conclusion == "success" for c in standing(checks))
+
+
 def world_failed(checks: tuple[Check, ...] | list[Check], policy: Policy = Policy()) -> bool:
     """Some gating check is red, and every red one ended the way the world ends a job, never `failure`. The gate over
     the rest is their consequence, not a cause, so it is not counted."""
-    red = [c.conclusion for c in checks if policy.gating(c.name) and c.name != policy.gate_check
+    red = [c.conclusion for c in standing(checks) if policy.gating(c.name) and c.name != policy.gate_check
            and c.conclusion in FAILED_CONCLUSIONS]
     return bool(red) and all(r in WORLD_CONCLUSIONS for r in red)
 
 
 def ci_words(checks: tuple[Check, ...] | list[Check], policy: Policy = Policy()) -> tuple[str, list[str], list[str]]:
-    """(summary, failed names, pending names) over every gating check on the head."""
-    checks = [c for c in checks if policy.gating(c.name)]
+    """(summary, failed names, pending names) over every gating check on the head, each as it stands (`standing`)."""
+    checks = [c for c in standing(checks) if policy.gating(c.name)]
     failed = sorted({c.name for c in checks if c.conclusion in FAILED_CONCLUSIONS})
     pending = sorted({c.name for c in checks if not c.completed})
     if not checks:
@@ -160,9 +186,7 @@ def decide(snap: Snapshot, policy: Policy, now: float, fixes_base: bool = False)
         return wait("the forge is still computing mergeability")
     if pending:
         return wait(f"CI {g.ci}")
-    gate_green = any(c.name == policy.gate_check and c.conclusion == "success" for c in checks) \
-        if policy.gate_check else bool(checks)  # no gate named: at least one check, all passed (a push CI has not seen)
-    if not g.docs_only and not gate_green:
+    if not g.docs_only and not gate_green(checks, policy):
         return wait(f"no green '{policy.gate_check}' on {short(pr.head)} yet")
     if g.docs_only and not checks:
         if now - pr.updated < DOCS_SETTLE_SECONDS:

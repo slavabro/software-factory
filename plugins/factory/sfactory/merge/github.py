@@ -10,13 +10,15 @@ from pathlib import Path
 from urllib.parse import quote
 
 from .. import gh
+from .checks import State, judge
+from .decide import Policy, standing
 from .forge import ForgeError
 from .model import FAILED_CONCLUSIONS, WORLD_CONCLUSIONS, BaseCi, Check, Compare, PullRequest
 
 PR_FIELDS = ("number,title,url,state,isDraft,isCrossRepository,mergeable,headRefName,headRefOid,baseRefName,body,"
              "author,labels,statusCheckRollup,updatedAt,mergeCommit")
 READ, WRITE = 60, 120  # seconds a read, and a merge or a branch update, may take (gh.run's default is for small reads)
-BASE_COMMITS_LOOKED_AT = 5  # the base's newest commits searched for a finished run of the gate check
+BASE_COMMITS_LOOKED_AT = 5  # the base's newest commits searched for one CI has a verdict on
 REPO = "repos/{owner}/{repo}"  # gh fills it in from the checkout's remote
 
 
@@ -28,13 +30,15 @@ def _epoch(stamp: str) -> float:
 
 
 def _check(raw: dict) -> Check:
+    """A check run, as a pull request's rollup (camelCase) or a commit's check-runs list (snake_case) gives it."""
     return Check(name=raw["name"], completed=(raw.get("status") or "").upper() == "COMPLETED",
-                 conclusion=(raw.get("conclusion") or "").lower())
+                 conclusion=(raw.get("conclusion") or "").lower(), started=raw.get("startedAt") or raw.get("started_at") or "",
+                 url=raw.get("detailsUrl") or raw.get("html_url") or "")
 
 
 class GitHubForge:
-    def __init__(self, root: Path, runner: gh.Run | None = None, gate_check: str = "") -> None:
-        self.root, self.runner, self.gate_check = root, runner, gate_check
+    def __init__(self, root: Path, runner: gh.Run | None = None, policy: Policy = Policy()) -> None:
+        self.root, self.runner, self.policy = root, runner, policy
 
     def _run(self, *args: str):
         """`gh <args>` whose answer is JSON."""
@@ -82,15 +86,17 @@ class GitHubForge:
         return Compare(count=raw.get("ahead_by", 0), paths=tuple(dict.fromkeys(n for f in files for n in (f["filename"], f.get("previous_filename")) if n)), capped=len(files) >= 300)
 
     def base_ci(self, base: str) -> BaseCi:
-        if not self.gate_check:
-            return BaseCi(red=False)
+        """The newest of the base's commits CI has a verdict on (one it still runs on, or skipped, says nothing yet),
+        judged by the one verdict (checks.judge): red names its first failed check."""
         commits = self._api(f"{REPO}/commits?sha={quote(base, safe='')}&per_page={BASE_COMMITS_LOOKED_AT}") or []
         for commit in commits:
-            found = self._api(f"{REPO}/commits/{commit['sha']}/check-runs?check_name={quote(self.gate_check)}&per_page=10")
-            runs = (found or {}).get("check_runs", [])  # only the gate check's own runs: never past a page of others
-            done = next((r for r in runs if r.get("name") == self.gate_check and r.get("status") == "completed"), None)
-            if done:
-                return BaseCi(red=(done.get("conclusion") or "") in FAILED_CONCLUSIONS, url=done.get("html_url", ""))
+            found = self.commit_checks(commit["sha"])
+            seen = judge(found, self.policy)
+            if seen.state in (State.RED, State.WORLD):
+                return BaseCi(red=True, url=next((c.url for c in standing(found) if self.policy.gating(c.name)
+                                                  and c.conclusion in FAILED_CONCLUSIONS), ""))
+            if seen.state is State.PASSED:
+                return BaseCi(red=False)
         return BaseCi(red=False)
 
     def pushed(self, branch: str) -> str | None:
@@ -157,9 +163,8 @@ class GitHubForge:
         return self._rerun(head, FAILED_CONCLUSIONS)
 
     def commit_checks(self, sha: str) -> tuple[Check, ...]:
-        found = self._api(f"{REPO}/commits/{sha}/check-runs?per_page=100") or {}  # the latest run of each check
-        return tuple(_check({"name": r.get("name"), "status": r.get("status"), "conclusion": r.get("conclusion")})
-                     for r in found.get("check_runs", []) if r.get("name"))
+        found = self._api(f"{REPO}/commits/{sha}/check-runs?per_page=100") or {}  # each run's latest attempt
+        return tuple(_check(r) for r in found.get("check_runs", []) if r.get("name"))
 
     def labelled(self, label: str) -> tuple[int, ...]:
         raw = self._run("pr", "list", "--label", label, "--state", "open", "--json", "number", "--limit", "100")

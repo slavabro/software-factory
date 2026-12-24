@@ -64,7 +64,12 @@ the lane with each reason.
   (`decide.permits`: the gate stays the one owner of may-this-land) puts the change out with its reason, and the
   failed jobs' log, on the pull request and in the record, with the word its run routes on (`conflict`, `checks`,
   `rules`). Queued again, it keeps its place.
-- **The lane holds** while the default branch's own gate check is red, or production's newest rollout failed
+- **One CI verdict.** Every reader of a commit's CI (the lane's candidate, the default branch's state, a release)
+  judges its check runs by one rule (`checks.judge` over `decide.standing`): a check is its newest finished run when
+  that passed, else a run of it still going, else failed; every gating check decides, and `[ci] gate` must pass too
+  when named. A pass stands while the same commit is tested again; a later failure is never hidden by it.
+- **The lane holds** while the default branch is red by that verdict (whether or not a change waits: the lane's
+  look counts a red base as work, so the hold is recorded and shown), or production's newest rollout failed
   (revert, or fix forward); only a change marked to go first passes. Support raises one case while it holds, and one
   for each change made by hand that it put out (a change a run queued goes back to that run).
 - **Rollouts.** The lane does not wait while a rollout soaks: it records which production rollout carries each change

@@ -22,7 +22,7 @@ class Forge(Protocol):
         """The base branch's commits the head lacks."""
 
     def base_ci(self, base: str) -> BaseCi:
-        """Whether the base branch's latest finished run of the gate check is red."""
+        """Whether the base branch's newest commit CI has a verdict on is red, by the one verdict (checks.judge)."""
 
     def pushed(self, branch: str) -> str | None:
         """The commit the branch points at on the forge now (its ref moves before the pull request's view can lag)."""
