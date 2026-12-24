@@ -1,9 +1,8 @@
-"""The merge gate's forge on GitHub, over `gh` in a checkout (sfactory/gh.py, the one way factory code reaches GitHub)."""
+"""The lane's forge on GitHub, over `gh` in a checkout (sfactory/gh.py, the one way factory code reaches GitHub)."""
 
 from __future__ import annotations
 
 import calendar
-import json
 import subprocess
 import time
 from pathlib import Path
@@ -13,11 +12,11 @@ from .. import gh
 from .checks import State, judge
 from .decide import Policy, standing
 from .forge import ForgeError
-from .model import FAILED_CONCLUSIONS, WORLD_CONCLUSIONS, BaseCi, Check, Compare, PullRequest
+from .model import FAILED_CONCLUSIONS, WORLD_CONCLUSIONS, BaseCi, Check, PullRequest
 
-PR_FIELDS = ("number,title,url,state,isDraft,isCrossRepository,mergeable,headRefName,headRefOid,baseRefName,body,"
-             "author,labels,statusCheckRollup,updatedAt,mergeCommit")
-READ, WRITE = 60, 120  # seconds a read, and a merge or a branch update, may take (gh.run's default is for small reads)
+PR_FIELDS = ("number,title,url,state,isDraft,isCrossRepository,headRefName,headRefOid,baseRefName,body,author,labels,"
+             "statusCheckRollup,updatedAt")
+READ, WRITE = 60, 120  # seconds a read, and a write (a label, a comment, a branch deleted), may take (gh.run's default is for small reads)
 BASE_COMMITS_LOOKED_AT = 5  # the base's newest commits searched for one CI has a verdict on
 REPO = "repos/{owner}/{repo}"  # gh fills it in from the checkout's remote
 
@@ -67,11 +66,11 @@ class GitHubForge:
             raise ForgeError(f"no pull request #{number}")
         return PullRequest(
             number=raw["number"], title=raw.get("title", ""), url=raw.get("url", ""), state=raw.get("state", "OPEN"),
-            draft=bool(raw.get("isDraft")), mergeable=(raw.get("mergeable") or "UNKNOWN").upper(),
+            draft=bool(raw.get("isDraft")),
             head=raw.get("headRefOid", ""), base=raw.get("baseRefName", ""), branch=raw.get("headRefName", ""),
             body=raw.get("body") or "", author=(raw.get("author") or {}).get("login", ""),
             labels=tuple(label.get("name", "") for label in raw.get("labels") or []),
-            cross_repo=bool(raw.get("isCrossRepository")), merge_commit=(raw.get("mergeCommit") or {}).get("oid", ""), updated=_epoch(raw.get("updatedAt", "")),
+            cross_repo=bool(raw.get("isCrossRepository")), updated=_epoch(raw.get("updatedAt", "")),
             checks=tuple(_check(c) for c in raw.get("statusCheckRollup") or [] if c.get("name")))
 
     def files(self, number: int) -> tuple[str, ...]:
@@ -79,11 +78,6 @@ class GitHubForge:
         # a file moved out of a folder is a change to that folder too: the old name counts beside the new
         return tuple(dict.fromkeys(n for page in pages or [] for f in page
                                    for n in (f["filename"], f.get("previous_filename")) if n))
-
-    def compare(self, head: str, base: str) -> Compare:
-        raw = self._api(f"{REPO}/compare/{head}...{base}") or {}
-        files = raw.get("files") or []
-        return Compare(count=raw.get("ahead_by", 0), paths=tuple(dict.fromkeys(n for f in files for n in (f["filename"], f.get("previous_filename")) if n)), capped=len(files) >= 300)
 
     def base_ci(self, base: str) -> BaseCi:
         """The newest of the base's commits CI has a verdict on (one it still runs on, or skipped, says nothing yet),
@@ -106,20 +100,8 @@ class GitHubForge:
             return None  # a fork's branch, or gone: nothing to compare with
         return (ref or {}).get("object", {}).get("sha") if isinstance(ref, dict) else None
 
-    def update_branch(self, number: int) -> str:
-        ok, said = self._text("pr", "update-branch", str(number))
-        return "" if ok else said[:200]
-
-    def noted(self, number: int, marker: str) -> bool:
-        raw = self._run("pr", "view", str(number), "--json", "comments") or {}
-        return any(marker in (c.get("body") or "") for c in raw.get("comments", []))
-
     def comment(self, number: int, body: str) -> None:
         self._text("pr", "comment", str(number), "--body", body)
-
-    def number_for(self, branch: str) -> int | None:
-        raw = self._run("pr", "list", "--head", branch, "--state", "open", "--json", "number", "--limit", "1")
-        return int(raw[0]["number"]) if isinstance(raw, list) and raw else None
 
     def set_label(self, number: int, label: str, on: bool) -> None:
         if on:  # a repository with no such label gets it; one that has it refuses, which is the answer wanted
@@ -127,14 +109,6 @@ class GitHubForge:
         ok, said = self._text("pr", "edit", str(number), "--add-label" if on else "--remove-label", label)
         if not ok:
             raise ForgeError(f"could not {'put' if on else 'take'} the `{label}` label {'on' if on else 'off'} #{number}: {said[:200]}")
-
-    def merge(self, number: int, head: str, method: str) -> str:
-        done = self._api(f"{REPO}/pulls/{number}/merge", timeout=WRITE, method="PUT",
-                         fields={"merge_method": method, "sha": head})
-        sha = (done or {}).get("sha") if isinstance(done, dict) else None
-        if not sha:
-            raise ForgeError("the forge did not say which commit it made")
-        return sha
 
     def delete_branch(self, branch: str) -> str:
         try:

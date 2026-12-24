@@ -115,6 +115,8 @@ BEHIND_RECHECK = timedelta(minutes=2)  # a start the engine's age refused asks a
 BEHIND_LIMIT = timedelta(hours=2)  # and gives up (skipped, saying why) after this long: the deploy did not come
 HOLD_RECHECK = timedelta(minutes=30)  # a run held for the spend switch reads it again this often, signal or not
 PLACE_RECHECK = timedelta(minutes=10)  # a run waiting for a run place reads again this often, signal or not
+# after these the run waits on a person or is done: the machine is no longer held for it (engine/awake.py)
+TURN_ENDS = ("flow_wait", "flow_close", "flow_fail")
 
 
 @workflow.defn(name="FlowWorkflow", versioning_behavior=VersioningBehavior.PINNED)

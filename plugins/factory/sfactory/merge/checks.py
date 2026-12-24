@@ -1,8 +1,8 @@
-"""Wait for the checks on a pull request's head: its own part, apart from whether it may merge (decide.py).
+"""Wait for the checks on a pull request's head: its own part, apart from whether it may land (decide.permits).
 
 It answers one question, the checks of the exact head the forge has: passed, red (with the failed jobs' log handed
 back, so the build that made the head can fix it), or ended by the world (a cancelled or timed-out job, re-run once
-per head). Holds, reviews, conflicts and a behind branch are the merge gate's. Not known yet means wait; still not
+per head). Holds, reviews, conflicts and a behind branch are the lane's. Not known yet means wait; still not
 known at the deadline is the world's, never the code's.
 
     factory pr checks <n> [--wait-minutes M]    exit 0 passed, 1 red or not open, 75 the world (run the step again)
@@ -12,6 +12,7 @@ Passed, it keeps `checks.md` in the step's output folder: the commit they passed
 
 from __future__ import annotations
 
+import time
 from collections.abc import Callable
 from dataclasses import dataclass
 from enum import StrEnum
@@ -19,14 +20,22 @@ from pathlib import Path
 
 from .decide import DOCS_SETTLE_SECONDS, Policy, ci_words, gate_green, short, world_failed
 from .forge import Forge, ForgeError
-from .land import POLL_SECONDS, Clock, Say
 from .model import TEMPFAIL, Check, PullRequest
+
+POLL_SECONDS = 30
+Say = Callable[[str], None]
 
 RERUN_SHOWS = 300  # seconds a re-run of red checks may take to show as running; red after that is red again
 
 LOG_LINES = 200  # of each failed run's log: the end of a test run is where it says what broke
 
 KEPT = "checks.md"  # what a step that waited keeps: CI passed on the pull request, and the commit it passed on
+
+
+@dataclass
+class Clock:
+    now: Callable[[], float] = time.time
+    sleep: Callable[[float], None] = time.sleep
 
 
 class State(StrEnum):
@@ -61,7 +70,7 @@ def read(pr: PullRequest, pushed: str | None, files: tuple[str, ...], policy: Po
 
 def judge(checks: tuple[Check, ...], policy: Policy, head: str = "") -> Reading:
     """CI's one verdict on a commit from all its check runs, which every reader uses: the lane on its candidate and on
-    the default branch (the forge's `base_ci`), the merge gate, and a release (deploy/releases.py). Each check as it
+    the default branch (the forge's `base_ci`), and a release (deploy/releases.py). Each check as it
     stands (`decide.standing`); judged once none of them goes; with a gate named (`[ci] gate`), passed only once it
     passed too. Pure."""
     checks = tuple(c for c in checks if c.name)

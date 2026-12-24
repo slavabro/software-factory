@@ -66,6 +66,6 @@ def policy(cfg: Config) -> Policy:
     review = command_review(m.review_check, cfg.root) if m.review_check else heading_review(m.review_block) if m.review_block else None
     return Policy(gate_check=cfg.ci.gate, hold_label=m.hold_label,
                   docs_only=tuple(glob_regex(g) for g in m.docs_only),
-                  protected=tuple(glob_regex(g) for p in config_mod.protected_paths(cfg) for g in (p, f"{p}/**")), risky=tuple(glob_regex(g) for g in m.risky),
+                  protected=tuple(glob_regex(g) for p in config_mod.protected_paths(cfg) for g in (p, f"{p}/**")),
                   light_check=m.light_check, review=review, review_exempt=tuple(m.review_exempt),
                   non_gating=tuple(cfg.ci.plumbing))

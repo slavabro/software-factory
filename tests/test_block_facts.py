@@ -53,7 +53,7 @@ class Project(unittest.TestCase):
             (self.repo / ".factory" / "blocks" / f"{name}.toml").write_text(text)
         (self.repo / ".factory" / "processes" / "p.json").write_text(json.dumps(
             {"name": "P", "description": "d", "runs_in": ["engine"], "triggers": [{"manual": True, "on": "project"}],
-             "steps": steps or [{"id": "gate", "block": "factory:merge-gate"}]}))
+             "steps": steps or [{"id": "gate", "block": "factory:lane"}]}))
         return config.load(self.repo)
 
 
@@ -74,12 +74,12 @@ class CheckTests(Project):
         self.assertIn("`merge.docs_onl` is not a .factory.toml setting", errors)
 
     def test_reads_are_never_required(self):
-        block = ('kind = "script"\nname = "X"\ndoes = "d"\nrun = ["true"]\nruns_in = ["engine"]\nreads = ["merge.risky"]\n')
+        block = ('kind = "script"\nname = "X"\ndoes = "d"\nrun = ["true"]\nruns_in = ["engine"]\nreads = ["merge.light_check"]\n')
         self.assertEqual(sdlc.check(self.write("", {"x": block}, [{"id": "x", "block": "repo:x"}])).errors, [])
 
     def test_it_is_the_same_for_a_block_of_any_kind(self):
         agent = ('kind = "agent"\nname = "A"\ndoes = "d"\nskill = "s"\nruns_in = ["engine"]\n'
-                 'needs = ["ci.gate"]\nreads = ["merge.risky"]\n')
+                 'needs = ["ci.gate"]\nreads = ["merge.light_check"]\n')
         human = 'kind = "human"\nname = "H"\ndoes = "d"\nruns_in = ["engine"]\nneeds = ["ci.gate"]\n'
         (self.repo / ".claude" / "skills" / "s").mkdir(parents=True)
         (self.repo / ".claude" / "skills" / "s" / "SKILL.md").write_text("---\nname: s\ndescription: x\n---\n")
@@ -92,14 +92,14 @@ class ShowTests(Project):
     def show(self, *flags):
         out = io.StringIO()
         with contextlib.redirect_stdout(out):
-            code = sdlc.main(["show", "p", *flags], self.write('[ci]\ngate = "CI OK"\n[merge]\nrisky = ["infra/**"]\n'))
+            code = sdlc.main(["show", "p", *flags], self.write('[ci]\ngate = "CI OK"\n[merge]\nlight_check = "Settings only"\n'))
         self.assertEqual(code, 0)
         return out.getvalue()
 
     def test_a_step_shows_what_it_reads_and_where_it_is_written(self):
         text = self.show()
         self.assertIn("reads ci.gate = CI OK  ([ci] gate)", text)
-        self.assertIn("reads merge.risky = ['infra/**']  ([merge] risky)", text)
+        self.assertIn("reads merge.light_check = Settings only  ([merge] light_check)", text)
 
     def test_a_setting_not_set_says_so_and_that_the_default_applies(self):
         self.assertIn("reads merge.docs_only = not set, the default applies  ([merge] docs_only)", self.show())
@@ -111,7 +111,7 @@ class ShowTests(Project):
         self.assertFalse(got["merge.docs_only"]["set"])
 
     def test_the_blocks_card_lists_them_too(self):
-        card = sdlc.card(sdlc.load(self.write("")), "factory:merge-gate")
+        card = sdlc.card(sdlc.load(self.write("")), "factory:lane")
         self.assertIn("ci.gate", card["reads"])
         self.assertIn("merge.docs_only", card["reads"])
 

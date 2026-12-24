@@ -18,6 +18,8 @@ TRY = timedelta(minutes=5)
 KEEP_TRYING = timedelta(hours=6)  # the poll and the watch send a signal once: it is not given up on a busy log
 WAIT_FOR_BUILD = timedelta(minutes=10)  # between looks for a build that reads the repo's config
 BUILD_DEADLINE = timedelta(days=2)  # a repo still ahead of the engine by then: the signal fails, and says why
+TAKE_RETRY = RetryPolicy(maximum_interval=timedelta(minutes=5))
+TURN_ENDS = ("support_sweep",)  # the signal is in and looked at: the machine is no longer held for it (engine/awake.py)
 
 
 @workflow.defn(name="SupportSignal", versioning_behavior=VersioningBehavior.PINNED)
@@ -27,7 +29,7 @@ class SupportSignal:
         until = inp.until or (workflow.now() + BUILD_DEADLINE).isoformat()
         said: str = await workflow.execute_activity(
             "support_take", inp, result_type=str, start_to_close_timeout=TRY, schedule_to_close_timeout=KEEP_TRYING,
-            retry_policy=RetryPolicy(maximum_interval=timedelta(minutes=5)), summary="write the signal into the case log")
+            retry_policy=TAKE_RETRY, summary="write the signal into the case log")
         if said == BEHIND:
             if workflow.now() >= dt.datetime.fromisoformat(until):
                 raise ApplicationError(f"the repo stayed ahead of this engine build until {until}", non_retryable=True)

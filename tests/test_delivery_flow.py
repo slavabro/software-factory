@@ -21,8 +21,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from unittest import mock  # noqa: E402
 
 from sfactory import agentprobe, agentsandbox, config, flow, lenses, practices, rulesguard, sdlc  # noqa: E402
-from sfactory.merge import decide, land, settings as merge_settings  # noqa: E402
-from test_merge import FakeForge, pr  # noqa: E402
+from sfactory.merge import decide, settings as merge_settings  # noqa: E402
 
 GIT = ["git", "-c", "user.email=t@t", "-c", "user.name=t", "-c", "commit.gpgsign=false"]
 
@@ -954,37 +953,6 @@ class BlockDescriptionsAreTheSkills(unittest.TestCase):
     def test_only_a_block_that_keeps_the_rules_true_may_edit_them(self):
         editors = sorted(ref for ref, b in sdlc.factory_blocks().items() if b.edits_rules)
         self.assertEqual(editors, ["factory:skills-review", "factory:sync-docs"])
-
-
-class HoldingAPullRequest(unittest.TestCase):
-    def say(self, forge, on, number=7, label="hold"):
-        out = []
-        code = land.hold(forge, number, label, on, out.append)
-        return code, out[0]
-
-    def test_a_pull_request_is_held_and_released_by_the_configured_label(self):
-        forge = FakeForge(pr())
-        self.assertEqual(self.say(forge, True, label="wait-for-me"), (0, "#7 held: `wait-for-me` is on"))
-        self.assertEqual(forge.labelled, [(7, "wait-for-me", True)])
-
-    def test_holding_what_is_held_and_releasing_what_is_free_change_nothing(self):
-        forge = FakeForge(pr(labels=("hold",)))
-        self.assertEqual(self.say(forge, True)[0], 0)
-        self.assertEqual(self.say(FakeForge(pr()), False)[0], 0)
-        self.assertEqual(forge.labelled, [])
-        released = FakeForge(pr(labels=("hold",)))
-        self.assertEqual(self.say(released, False), (0, "#7 released: `hold` is off"))
-        self.assertEqual(released.labelled, [(7, "hold", False)])
-
-    def test_a_closed_pull_request_and_a_refusing_forge_are_said_in_words(self):
-        self.assertEqual(self.say(FakeForge(pr(state="MERGED")), True), (1, "#7 is merged: nothing to hold"))
-        code, said = self.say(FakeForge(pr(), label_error="the forge said no"), True)
-        self.assertEqual((code, said), (1, "#7: the forge said no"))
-
-    def test_the_blocks_use_the_gates_label_and_declare_what_they_read(self):
-        blocks = sdlc.factory_blocks()
-        for ref, verb in (("factory:hold-pr", "hold"), ("factory:release-pr", "release")):
-            self.assertEqual(blocks[ref].run, [f"factory pr {verb}"])
 
 
 STAGE_SKILLS = ("design-task", "review-design", "implement-feature", "sync-docs", "complete-feature", "review-code")

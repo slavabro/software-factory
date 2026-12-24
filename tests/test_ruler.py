@@ -32,8 +32,8 @@ SHIP = {
         {"id": "build", "block": "repo:build"},
         {"id": "verify", "block": "factory:verify"},
         {"id": "approve", "block": "factory:approve"},
-        {"id": "merge", "block": "factory:merge"},
-        {"id": "watch", "block": "factory:watch-deploy", "on_fail": "continue"},
+        {"id": "merge", "block": "factory:landed"},
+        {"id": "watch", "block": "factory:verify", "on_fail": "continue"},
     ],
 }
 
@@ -55,7 +55,8 @@ def task(subject: str) -> dict[str, str]:
 
 STORE = [
     # task 1, one run: a failed verify sends it back through build (both repeats: 100 + 60 s), a person approves
-    # (300 s), it lands, and the deploy watch fails. Machine 520, person 300, queue 1000 - 820 = 180, repeated 160.
+    # (300 s), it lands, and a check after it fails (a failed step after a landing is no failed rollout: only the
+    # lane's record says how a rollout went, LaneLandings). Machine 520, person 300, queue 1000 - 820 = 180, repeated 160.
     r("a1", 0, 1000, "ok", [s("build", 0, 100, "ok"), s("verify", 100, 160, "failed", cause="change"), s("build", 160, 260, "ok"),
                             s("verify", 260, 320, "ok"), s("approve", 400, 700, "approved", person=True),
                             s("merge", 700, 710, "ok"), s("watch", 710, 900, "failed")], **task("1")),
@@ -130,7 +131,7 @@ class RulerTest(unittest.TestCase):
         self.assertEqual((ship["runs_ended"], ship["runs_failed"], ship["failed_share"]), (4, 2, 0.5))
         self.assertEqual(ship["classes"], {"world": 1, "contract": 1})
         self.assertAlmostEqual(ship["repeated_share"], 260 / 1070)
-        self.assertEqual((ship["landings"], ship["rollouts_failed"], ship["rollout_failed_share"]), (2, 1, 0.5))
+        self.assertEqual((ship["landings"], ship["rollouts_failed"], ship["rollout_failed_share"]), (2, 0, 0.0))
         steps = {k: (v["kind"], v["attempts"], v["failed"], v["classes"], v["seconds"], v["waited"])
                  for k, v in ship["steps"].items()}
         self.assertEqual(steps, {
@@ -203,7 +204,7 @@ class RulerTest(unittest.TestCase):
             sdlc.main(["ruler", "--since", BASE.isoformat(), "--until", UNTIL.isoformat()], cfg)
         printed = text.getvalue()
         self.assertIn("runs failed 2 of 4 (50%) · by class: contract 1, world 1", printed)
-        self.assertIn("landings 2, rollout failed 1 (50%)", printed)
+        self.assertIn("landings 2, rollout failed 0 (0%)", printed)
         self.assertIn("Settings changes that landed in the window: 3", printed)
 
 
@@ -220,7 +221,7 @@ class LaneLandings(unittest.TestCase):
     def test_a_revert_and_a_failed_rollout_each_count_once_against_the_landing(self) -> None:
         from sfactory.merge.queue import Entry
 
-        plan = [{"id": "merge", "kind": "script", "block": "factory:merge", "touches": "deploy"}]
+        plan = [{"id": "merge", "kind": "script", "block": "factory:landed", "touches": "deploy"}]
         lane = [Entry(SHOP, 1, by="r1", state="landed", rollout_state="healthy"),
                 Entry(SHOP, 2, by="r2", state="landed", rollout_state="failed"),
                 Entry(SHOP, 3, by="r3", state="landed", rollout_state="failed"),

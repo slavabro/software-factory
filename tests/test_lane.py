@@ -23,7 +23,7 @@ from sfactory.deploy.model import Rollout  # noqa: E402
 from sfactory.merge import gitrepo, lane, queue, rollouts, unasked  # noqa: E402
 from sfactory.merge.decide import Policy  # noqa: E402
 from sfactory.merge.gitrepo import PlainGit  # noqa: E402
-from sfactory.merge.land import Clock  # noqa: E402
+from sfactory.merge.checks import Clock  # noqa: E402
 from sfactory.merge.model import TEMPFAIL, BaseCi, Check, PullRequest  # noqa: E402
 
 GREEN = (Check("Tests", True, "success"), Check("CI OK", True, "success"))
@@ -211,8 +211,9 @@ class LaneTests(LaneCase):
         self.branch("other", "c.txt", "c\n")
         git(self.work, "push", "-q", "origin", "other:main")
 
-    def test_the_forge_says_conflicting_and_git_merges_clean_so_it_lands(self):
-        self.queued(1, "one", "b.txt", "b\n", mergeable="CONFLICTING")
+    def test_a_change_behind_main_that_git_merges_clean_lands(self):
+        """The lane asks git whether a change merges, never the forge's stored flag (the model carries none)."""
+        self.queued(1, "one", "b.txt", "b\n")
         self.moved()
         self.assertEqual(self.lane().run(3600), 0)
         self.assertEqual(self.entry(1).state, queue.LANDED)
@@ -222,7 +223,7 @@ class LaneTests(LaneCase):
     def test_a_branch_the_forge_cannot_update_is_a_conflict_because_git_says_so(self):
         """22 Dec: the forge's stored flag said mergeable while the branch could not be brought current. The lane asks
         git, so it is a conflict and goes back to its resolve step."""
-        self.queued(1, "one", "a.txt", "one\nTWO\nthree\n", mergeable="MERGEABLE")
+        self.queued(1, "one", "a.txt", "one\nTWO\nthree\n")
         self.branch("other", "a.txt", "one\nDOS\nthree\n")
         git(self.work, "push", "-q", "origin", "other:main")
         self.assertEqual(self.lane().run(3600), 0)
@@ -398,17 +399,6 @@ class RolloutTests(LaneCase):
         self.assertIn("#2", lane.pending(self.project, "main", self.forge))  # labelled by hand: the lane adopts it
         self.forge.prs[2] = replace(self.forge.prs[2], state="CLOSED")
         self.assertEqual(lane.pending(self.project, "main", self.forge), "")
-
-    def test_the_watch_waits_for_the_rollout_that_carries_the_commit(self):
-        sha = self.main()
-        git_ = PlainGit(self.here)
-        answers = iter([[], [self.rollout(sha, "running", 1)], [self.rollout(sha, "deployed", 1)]])
-        said = []
-        self.assertEqual(rollouts.watch(lambda: next(answers), git_.contains, sha, FakeClock(), 3600, said.append), 0)
-        self.assertEqual(said, ["DEPLOY: waiting: no rollout carries it yet", f"DEPLOY: running: {sha[:7]} ({sha[:7]})",
-                                f"DEPLOY: healthy: {sha[:7]} ({sha[:7]})"])
-        failed = [self.rollout(sha, "failed", 1)]
-        self.assertEqual(rollouts.watch(lambda: failed, git_.contains, sha, FakeClock(), 3600, said.append), 1)
 
 
 class WaitForTheLanding(LaneCase):

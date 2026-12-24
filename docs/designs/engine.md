@@ -95,14 +95,17 @@ appends the time), `<event>-<8 hex>` from an event, `<run id>/<step>-<attempt>` 
 `~/.local/state/solo/worktrees/<repo>/flow-<process>/<run id>`, log and report under
 `logs/<repo>/flow-<process>/`. An answer continues in the same worktree.
 
-**The worker keeps the machine awake while it does work** (`engine/awake.py`; `caffeinate -s -i -w <pid>` on macOS,
+**The machine is held while some run has work in flight** (`engine/awake.py`; `caffeinate -s -i -w <pid>` on macOS,
 `systemd-inhibit` on Linux, both from `sfactory/hostos.py`): Temporal's timeouts are server wall-clock timers, so a
-laptop that sleeps mid-run would come back to timeouts that already fired. Every activity of every workflow that is
-not upkeep holds it, so agent sessions, script steps and whatever comes next are covered alike, and the hold outlives
-the last activity by 90 s so no gap between steps lets the machine sleep. A run waiting for a person has no activity
-and holds nothing. An upkeep pass holds it only when it says it is work (`awake.work`): delivery's read, while a
-release waits only for its CI to ship by itself (`delivery.on_its_way`). Its reads come every minute, inside the 90 s,
-so the hold lasts until it ships.
+laptop that sleeps mid-run would come back to timeouts that already fired. The worker keeps one hold for the runs it
+has in flight: every activity of a workflow that is not upkeep puts its run in flight, so agent sessions, script
+steps and whatever comes next are covered alike. An activity that ends a run's turn (each workflow module's
+`TURN_ENDS`: it waits on a person, or it is done) takes the run out at once, and the hold goes when no run is left.
+Between two activities a run stays in flight for `awake.LINGER`, derived from the longest wait the engine itself sets
+there (a retry's backoff, a world pause, a rollout's look) and pinned by a test; a wait for a person, a run place or
+the engine's build is not the run's work. An upkeep pass holds only while it says it is work (`awake.work`), for as
+long as it says: delivery, while a release is on its way to ship by itself (`delivery.on_its_way`), until its next
+pull's read, whatever the feed's interval.
 
 - **No gap after a person's answer.** While a run waits for a person the machine's idle timer runs out, so the face
   that takes the answer or a resume (`ops.answer_flow`, `ops.resume_run`) holds the machine itself (`awake.handing`)
