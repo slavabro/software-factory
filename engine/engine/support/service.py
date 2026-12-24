@@ -336,7 +336,7 @@ async def _end_old_questions(client: Client, settings: EngineSettings, project: 
 
 def _stuck(settings: EngineSettings, project: str, minutes: int, now: dt.datetime) -> list[EmitInput]:
     """The project's open engine runs that stand still: a step no person is asked for that began too long ago, or one
-    held for a spend switch that is on."""
+    held for a spend switch that is on. A step that waits for an event is not standing still: the event moves it."""
     open_ = [r for r in runlog.open_runs() if r.project == project and r.executor == "engine"
              and r.process not in catalog.OWN_FLOWS]
     waiting, on = ops.waiting_ids(settings) if open_ else frozenset(), settings_mod.load().unattended
@@ -349,7 +349,7 @@ def _stuck(settings: EngineSettings, project: str, minutes: int, now: dt.datetim
             if since is not None and now - since >= HELD_TOO_LONG:
                 out.append(EmitInput(event="run.stuck", repo="", data={**data, "held": "spend"},
                                      id=f"stuck:{run.id}:held:{len(run.steps)}", at=stamp(now)))
-        elif step is not None and run.id not in waiting:
+        elif step is not None and run.id not in waiting and run.held != runlog.EVENT:  # waiting on an event is no stall
             began = runlog.parse_ts(step.begun)
             if began is not None and now - began >= dt.timedelta(minutes=minutes):
                 out.append(EmitInput(event="run.stuck", repo="", data={**data, "step": step.step},

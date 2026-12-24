@@ -7,6 +7,5 @@ name = "Script steps' kill time and the CI and landing waits"
 mechanism = "A script step has no kill time: it ends when its command ends, in its own process group, and a stop takes the whole group (values-bounds). What is left is one owner per wait, `factory pr`'s, and the landed step's poll: each becomes a wait on the event it stands for (the step-events work)."
 entries = [
   "plugins/factory/sfactory/merge/checks.py | const POLL_SECONDS",
-  "plugins/factory/sfactory/merge/cli.py | const DEFAULT_LANDING_MINUTES",
   "plugins/factory/sfactory/merge/cli.py | const DEFAULT_WAIT_MINUTES",
 ]
