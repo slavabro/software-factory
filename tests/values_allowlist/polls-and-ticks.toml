@@ -73,7 +73,6 @@ entries = [
   "engine/engine/schedules.py | const CATCHUP",
   "engine/engine/schedules.py | const CI_EVERY",
   "engine/engine/schedules.py | const EVENTS_EVERY",
-  "engine/engine/schedules.py | const JITTER",
   "engine/engine/schedules.py | const SWEEP_EVERY",
   "engine/engine/schedules.py | const _COMMITTED_KEPT",
   "engine/engine/watch.py | const AGREE",

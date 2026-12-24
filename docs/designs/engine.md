@@ -155,9 +155,14 @@ itself, is trust (D-7, D-8: [factory-sdlc.md](../factory-sdlc.md)).
 ## 4. Schedules and pausing
 
 - **Declared by the flow** (a `schedule:` trigger) as merged on each repo's default branch. `engine.schedules`
-  reconciles one Temporal Schedule per trigger, ID `schedule/<repo>/flow-<process>-<index>`, starting
+  reconciles one Temporal Schedule per trigger, ID `schedule/<repo>/flow-<process>-<n>`, starting
   `FlowWorkflow` directly: created, updated through `handle.update()`, or deleted to match, whenever `factory
-  engine upgrade` or `reconcile` runs. A repo that can't be read (its checkout or default branch gone, not opted
+  engine upgrade` or `reconcile` runs. `n` counts the flow's `schedule:` triggers alone (`flow.schedule_triggers`),
+  so adding, removing or moving an event or manual trigger renames no schedule. Paused and its note are the flow's
+  on/off switch and reconcile never changes it: an update keeps the schedule's own, a schedule made for a flow that
+  already has some takes the flow's (off when all are paused, `schedules.carried`), and only a flow with none yet
+  starts paused until it has run once by hand. That is also how ids numbered among all triggers (before 24 Dec 2026)
+  moved: the first reconcile made the new id with the old one's state and deleted the old one. A repo that can't be read (its checkout or default branch gone, not opted
   in, its `.factory.toml` or flows refused by this build) keeps its schedules untouched and needs a person: the one
   read of a repo as merged (`schedules.read_committed`) says what is wrong and what to do, and reconcile, `factory
   engine status` and the Desk's Needs you all say it in those words. A key a newer factory removed is the usual
