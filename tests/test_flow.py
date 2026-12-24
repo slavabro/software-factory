@@ -521,7 +521,7 @@ class RunTests(Base):
 class SpendTests(Sandbox):
     def setUp(self):
         super().setUp()
-        env = mock.patch.dict(os.environ, {"FACTORY_RUNS_DB": str(self.base / "runs.db")})
+        env = mock.patch.dict(os.environ, {"FACTORY_ENGINE_STATE": str(self.base / "state")})
         env.start()
         self.addCleanup(env.stop)
         self.repo = make_project(self.base / "proj")
@@ -640,7 +640,7 @@ class FiguresTests(unittest.TestCase):
 class FlowFiguresTests(Sandbox):
     def setUp(self):
         super().setUp()
-        env = mock.patch.dict(os.environ, {"FACTORY_RUNS_DB": str(self.base / "runs.db")})
+        env = mock.patch.dict(os.environ, {"FACTORY_ENGINE_STATE": str(self.base / "state")})
         env.start()
         self.addCleanup(env.stop)
         self.repo = make_project(self.base / "proj", {"feature": FEATURE, "review": REVIEW})

@@ -29,7 +29,7 @@ class DoctorTest(unittest.TestCase):
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
         self.base = Path(self.tmp.name)
-        env = unittest.mock.patch.dict(os.environ, {"FACTORY_RUNS_DB": str(self.base / "runs.db")})
+        env = unittest.mock.patch.dict(os.environ, {"FACTORY_ENGINE_STATE": str(self.base / "state")})
         env.start()
         self.addCleanup(env.stop)
 

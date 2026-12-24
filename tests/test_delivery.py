@@ -113,7 +113,7 @@ class Delivery(unittest.TestCase):
         (bin_dir / "gh").chmod(0o755)
         self.log, self.prs = self.base / "gh.log", self.base / "prs.json"
         self.answer_prs([[]])
-        env = mock.patch.dict(os.environ, {"FACTORY_RUNS_DB": str(self.base / "state" / "runs.db"),
+        env = mock.patch.dict(os.environ, {"FACTORY_ENGINE_STATE": str(self.base / "state"),
                                            "GH_LOG": str(self.log), "GH_PRS": str(self.prs),
                                            "GH_RELEASE": str(self.base / "release-exists"),
                                            "PATH": f"{bin_dir}:{ROOT / 'home/bin'}:{os.environ['PATH']}"})

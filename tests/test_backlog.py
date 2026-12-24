@@ -159,7 +159,7 @@ class Store(unittest.TestCase):
 
 @contextlib.contextmanager
 def runs_db():
-    with tempfile.TemporaryDirectory() as tmp, mock.patch.dict(os.environ, {"FACTORY_RUNS_DB": f"{tmp}/runs.db"}):
+    with tempfile.TemporaryDirectory() as tmp, mock.patch.dict(os.environ, {"FACTORY_ENGINE_STATE": f"{tmp}/state"}):
         yield
 
 
@@ -345,7 +345,7 @@ class Steps(unittest.TestCase):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.base = Path(tmp.name).resolve()
-        patch = mock.patch.dict(os.environ, {"FACTORY_RUNS_DB": str(self.base / "runs.db"),
+        patch = mock.patch.dict(os.environ, {"FACTORY_ENGINE_STATE": str(self.base / "state"),
                                              "FACTORY_TASKS_DB": str(self.base / "tasks.db")})
         patch.start()
         self.addCleanup(patch.stop)
