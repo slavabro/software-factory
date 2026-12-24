@@ -84,6 +84,14 @@ class ProductionActivities:
                                 paused=record.paused(root, inst.record_name) or "")
         return await asyncio.to_thread(read)
 
+    @activity.defn(name="production_waits")
+    async def waits(self, project: str, environment: str, progress: RolloutProgress) -> None:
+        """A wave waits for a person's yes, in the action log beside the yes that will come."""
+        def log() -> None:
+            ops.log_action(self.load(), progress.by, "production-rollout", f"{project}/{environment}",
+                           progress.version, f"waiting: {progress.says}")
+        await asyncio.to_thread(log)
+
     @activity.defn(name="production_done")
     async def done(self, project: str, environment: str, progress: RolloutProgress) -> None:
         """How a rollout ended, in the action log beside the yes that started it."""

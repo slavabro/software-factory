@@ -523,24 +523,29 @@ class Steps(unittest.TestCase):
     def pr_body(self) -> str:
         return json.loads((self.base / "pr.json").read_text())["body"]
 
-    def gate_left(self, run: runlog.Run, text: str, attempt: int = 1) -> dict[str, str]:
-        """The review gate's kept left.md, as the name-in-pr step is given it (its input `left`)."""
+    def gate_left(self, run: runlog.Run, findings: list[dict], attempt: int = 1) -> dict[str, str]:
+        """The review gate's kept report, as the name-in-pr step is given it (its input `review`)."""
         out = outputs.folder(run.id, "gate", attempt)
         out.mkdir(parents=True, exist_ok=True)
-        (out / "left.md").write_text(text)
-        return {**self.env(run), "FACTORY_IN_LEFT": str(out / "left.md")}
+        (out / "review.json").write_text(json.dumps({"lenses": [{"name": "code", "reported": True}], "findings": findings}))
+        return {**self.env(run), "FACTORY_IN_REVIEW": str(out / "review.json")}
+
+    MINOR = {"lenses": ["code"], "severity": "minor", "place": "manifests.py:36", "finding": "`*` matches `/`",
+             "fix": "match one segment at a time"}
 
     def test_what_the_review_gate_left_is_filed_once_by_the_step_after_it_and_named_in_the_pr(self):
         # the gate is an agent step: its box cannot write the task store, so `factory task new` failed there (#484) and the
-        # findings were left in left.md with no one to file them. The task step after it runs outside the box and files them.
+        # findings were left with no one to file them. The task step after it runs outside the box and files them.
         key = self.tracker.create(Draft(title="Tidy the scan", kind="bug")).key
         run = runlog.start(self.project, str(self.repo), "quality-fix", target="task", subject=key)
-        found = "- [code, minor] `manifests.py:36`: `*` matches `/`. Fix: match one segment at a time.\n"
-        env, gh = self.gate_left(run, found), self.pr_gh()
+        fixed = {**self.MINOR, "severity": "major", "outcome": "fixed", "note": "fixed in abc", "reread": "resolved"}
+        env, gh = self.gate_left(run, [self.MINOR, fixed, {**fixed, "outcome": "rebutted"}]), self.pr_gh()
         steps.name_in_pr(env, self.repo, gh=gh)
         made = json.loads(Path(env["FACTORY_RESULT"]).read_text())["events"]
         steps.name_in_pr(env, self.repo, gh=gh)  # run again (a retry, the sync path), it files nothing twice
         left = [t for t in self.tracker.tasks() if t.key != key]
+        found = ("- [code, minor] `manifests.py:36`: `*` matches `/`. Fix: match one segment at a time.\n\n"
+                 f"Left by the review gate of run `{run.id}`.\n")
         self.assertEqual(made, [{"event": "task.created", "data": {"task": left[0].key}}])
         self.assertEqual([(t.title, t.body) for t in left], [(f"Left by the review of Tidy the scan (#{key})", found)])
         self.assertEqual(TaskStore().get(self.project, left[0].key).title, left[0].title)
@@ -548,26 +553,28 @@ class Steps(unittest.TestCase):
         self.assertEqual(body.count(self.tracker.reference(key, closing=False)), 1)
         self.assertEqual(body.count(f"Left by the review: {left[0].url}"), 1)
         # a later round of the gate left something else: the same task holds what is left now
-        steps.name_in_pr(self.gate_left(run, found + "- [architect, minor] one more\n", attempt=2), self.repo, gh=gh)
-        self.assertEqual([t.body for t in self.tracker.tasks() if t.key != key], [found + "- [architect, minor] one more\n"])
+        more = {**self.MINOR, "place": "x.py", "finding": "one more", "fix": ""}
+        steps.name_in_pr(self.gate_left(run, [self.MINOR, more], attempt=2), self.repo, gh=gh)
+        self.assertEqual([t.body.splitlines()[1] for t in self.tracker.tasks() if t.key != key],
+                         ["- [code, minor] `x.py`: one more."])
 
     def test_a_gate_that_left_nothing_files_nothing(self):
         key = self.tracker.create(Draft(title="Tidy the scan")).key
         run = runlog.start(self.project, str(self.repo), "quality-fix", target="task", subject=key)
-        steps.name_in_pr(self.gate_left(run, "Nothing left.\n"), self.repo, gh=self.pr_gh())
+        steps.name_in_pr(self.gate_left(run, []), self.repo, gh=self.pr_gh())
         self.assertEqual([t.key for t in self.tracker.tasks()], [key])
         self.assertNotIn("Left by the review", self.pr_body())
 
     def test_findings_that_cannot_be_filed_fail_the_step_and_say_where_they_are_kept(self):
         key = self.tracker.create(Draft(title="Tidy the scan")).key
         run = runlog.start(self.project, str(self.repo), "quality-fix", target="task", subject=key)
-        env, gh = self.gate_left(run, "- [code, minor] x\n"), self.pr_gh()
+        env, gh = self.gate_left(run, [self.MINOR]), self.pr_gh()
         with mock.patch.object(memory.MemoryTracker, "create", side_effect=steps.TrackerError("the tracker is down")):
-            with self.assertRaisesRegex(steps.StepError, "could not be filed .*the tracker is down.*kept in .*left.md"):
+            with self.assertRaisesRegex(steps.StepError, "could not be filed .*the tracker is down.*kept in .*review.json"):
                 steps.name_in_pr(env, self.repo, gh=gh)
         self.assertEqual(self.pr_body(), "Does the work.")  # nothing claims they were filed
 
-    def test_every_shipped_review_gate_keeps_what_it_left_for_the_step_that_files_it(self):
+    def test_every_shipped_review_gate_keeps_its_report_for_the_step_that_files_what_it_left(self):
         project = sdlc.load(config.load(ROOT))
         gated = 0
         for name in project.processes:
@@ -577,10 +584,10 @@ class Steps(unittest.TestCase):
                 continue
             gated += 1
             with self.subTest(flow=name):
-                self.assertIn("left.md", gates[0]["makes"])  # always kept, saying so when nothing is left
+                self.assertIn("review.json", gates[0]["makes"])
                 namer = next(e for e in plan if e["block"] == "factory:task-name-in-pr")
                 self.assertGreater(plan.index(namer), plan.index(gates[0]))
-                self.assertEqual(namer["inputs"]["left"], {"from": gates[0]["id"], "file": "left.md"})
+                self.assertEqual(namer["inputs"]["review"], {"from": gates[0]["id"], "file": "review.json"})
         self.assertGreaterEqual(gated, 3)  # feature delivery, quick fix, quick change
 
     def kept_tasks(self, run: runlog.Run, text: str, step: str = "upgrade") -> dict[str, str]:

@@ -1170,8 +1170,6 @@ def _end(project: sdlc.Project, run_id: str, step: str, result: str, problem: st
         ok, results = _actions(run, open_step.seq, open_step.attempt, step, "after", entry.get("after", []), given)
         result = "ok" if ok else "failed"
         problem = problem or _why(results)
-    if result == "ok" and (broken := gate_contract(project.cfg, run, open_step)):
-        result, problem, cause = "failed", broken, causes.CONTRACT  # a gate that ran no lens is not done, by any executor
     if asked := _asks_note(run_id, open_step):
         problem = f"{problem}; {asked}" if problem else asked
     ok, found = _close_outputs(project, run, open_step, entry, result == "ok", problem)
@@ -1179,32 +1177,6 @@ def _end(project: sdlc.Project, run_id: str, step: str, result: str, problem: st
         result = "failed"
     runlog.end(run_id, result, cause=(cause or runlog.CHANGE) if result == "failed" else "")
     return {"step": step, "ok": result == "ok", "result": result, "hooks": results, "outputs": found}
-
-
-def gate_contract(cfg: config_mod.Config, run: runlog.Run, row: runlog.StepRow) -> str:
-    """Why a step that kept the review gate's block (lenses.GATE_BLOCK) has not kept the gate's contract: a lens it
-    chose, or one the factory chooses for the branch (`factory lenses --changed`), has no verdict in it, or a fix of a
-    finding at the bar was not read again by the lens that raised it. "" when it has, or when the step kept no such
-    block. The class is the contract's (causes.CONTRACT), as for a step that
-    returned no result: the engine asks the same session once more (`gate_again`), then the step fails."""
-    block = outputs.folder(run.id, row.step, row.attempt) / lenses.GATE_BLOCK
-    try:
-        text = block.read_text(errors="replace")
-    except OSError:
-        return ""
-    problem = lenses.gate_problem(text, lenses.chosen(cfg, Path(run.root)))
-    return f"the review gate's {lenses.GATE_BLOCK}: {problem}" if problem else ""
-
-
-def gate_again(problem: str) -> str:
-    """The prompt that asks the gate's own session once more when its block did not keep the contract."""
-    return (f"You ended the step, but {problem}. A gate whose lenses did not report has not reviewed, and a fix no "
-            "lens read again is unreviewed. Run each lens you chose that has no report, in the foreground (never end "
-            "your turn while a lens runs), wait for its report and act on its findings at the bar. For each fix at "
-            "the bar no lens read again, run the check (section 7b): the lens that raised it re-reads only that "
-            "fix's diff and says resolved or not; a fix it finds wrong is unresolved, as a finding still open after "
-            f"the last round is. Then save {lenses.GATE_BLOCK} again with every lens's verdict on its line under "
-            "**Lenses:** and each fixed finding's `re-read: resolved`, and return the step's result.")
 
 
 def check(project: sdlc.Project, run_id: str, step: str, attempt: int = 0,

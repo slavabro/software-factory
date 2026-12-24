@@ -29,6 +29,7 @@ class World:
         self.replaced, self.blip, self.unknown = replaced, blip, unknown
         self.reads: dict[str, int] = {}
         self.ended: list[RolloutProgress] = []
+        self.waited: list[int] = []  # the waves that said they wait for a yes (production_waits)
         self.bad, self.sick, self.paused, self.undone, self.unaskable = bad, sick, paused, undone, unaskable
         self.asks, self.soak, self.first_asks = asks, soak, first_asks
 
@@ -65,11 +66,15 @@ class World:
             return RolloutCheck(outcome=outcome, health="down" if key == self.sick else "healthy",
                                 paused="a migration is being checked" if key == self.paused else "")
 
+        @activity.defn(name="production_waits")
+        async def waits(project: str, environment: str, progress: RolloutProgress) -> None:
+            self.waited.append(progress.wave)
+
         @activity.defn(name="production_done")
         async def done(project: str, environment: str, progress: RolloutProgress) -> None:
             self.ended.append(progress)
 
-        return [plan, request, check, done]
+        return [plan, request, check, waits, done]
 
 
 class RolloutTest(unittest.IsolatedAsyncioTestCase):
@@ -196,6 +201,7 @@ class RolloutTest(unittest.IsolatedAsyncioTestCase):
         await handle.signal(RolloutWorkflow.approve, 2)
         got = await handle.result()
         self.assertEqual(got.outcome, "done")
+        self.assertEqual(world.waited, [2])  # said once, where it began to wait: the machine is not held for it
 
 
 class RecordRequestTest(unittest.TestCase):

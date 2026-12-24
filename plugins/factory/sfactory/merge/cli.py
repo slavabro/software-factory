@@ -39,7 +39,8 @@ def ci_log(cfg: config_mod.Config) -> Callable[[str], str]:
     return lambda head: providers.for_project(cfg.root, cfg.ci).failed_logs(head, head_checks.LOG_LINES)
 
 
-def main(argv: list[str], repo: Path | None = None) -> int:
+def parser(repo: Path | None = None) -> argparse.ArgumentParser:
+    """`factory pr`'s commands: the flow's script steps run them, never an agent (guard.py refuses the whole family)."""
     ap = argparse.ArgumentParser(prog="factory pr", description=__doc__)
     sub = ap.add_subparsers(dest="action", required=True)
     checks = sub.add_parser("checks", help="wait for the checks on the pull request's head: 0 passed, 1 red (the failed "
@@ -69,7 +70,11 @@ def main(argv: list[str], repo: Path | None = None) -> int:
     queued.add_argument("--json", action="store_true")
     for p in (checks, queue, lane, landed, unasked, queued):
         p.add_argument("--repo", type=Path, default=repo or Path("."))
-    args = ap.parse_args(argv)
+    return ap
+
+
+def main(argv: list[str], repo: Path | None = None) -> int:
+    args = parser(repo).parse_args(argv)
     repo = args.repo
     if project := os.environ.get("FACTORY_PROJECT"):  # a flow step with no checkout of its own reads the project's
         try:

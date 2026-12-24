@@ -102,9 +102,10 @@ FLOW_DENIED = (
     "Bash(factory engine flow discuss*)", "Bash(factory engine do discuss*)",  # a person's session, never an agent's
     "Bash(factory engine do production-*)", "Bash(factory engine do flow-*)", "Bash(env *)", "Bash(env)",
     "Bash(printenv*)", "Bash(unset *)", "Bash(export *)", "Bash(*FACTORY_FLOW_RUN*)",
-    # a held pull request is the person's to release, and the refs and objects are the factory's to move: git plumbing that
-    # rewrites either would let a step change what judges it without touching a file
-    "Bash(gh pr edit*remove-label*)", "Bash(git update-ref*)", "Bash(git commit-tree*)",
+    # the refs and objects are the factory's to move: git plumbing that rewrites them would let a step change what judges
+    # it without touching a file. What lands (the lane's CLI, a pull request's labels and state) is the guard's
+    # (sfactory/guard.py LANDS), which reads a command's global options a pattern here would miss
+    "Bash(git update-ref*)", "Bash(git commit-tree*)",
     "Bash(git symbolic-ref*)", "Bash(git update-index*)",
     # what support does is the factory's: an agent proposes, and a script step acts. Every route that names it: the
     # `support` command, the `support-*` actions (`do support-close`) and the `support.*` catalog actions (`act`, `do act`)
