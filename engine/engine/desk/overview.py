@@ -94,6 +94,7 @@ class Reads:
     # hold is unknown (being read, or couldn't be read and why), never none
     record: Reading[Any] | None = None  # runs, runs_error, machines and plan (overview.record)
     answered: Reading[Any] | None = None  # answered_today (answered)
+    inbox: Reading[Any] | None = None  # waiting (inbox)
 
     @property
     def day(self) -> list[Any]:
@@ -169,6 +170,20 @@ def runs_unknown(r: Reads) -> tuple[str, str] | None:
     if r.runs_error:
         return mark("unknown", COULDNT), f"the run log: {e(r.runs_error)}"
     return None
+
+
+def waits_unknown(r: Reads) -> tuple[str, str] | None:
+    """What waits for the principal before its first read comes back, as a figure and a note (being read, or why it
+    couldn't be); None once it is known, so an empty queue is "nothing" only when it was read."""
+    if r.waiting or r.inbox is None or (got := unread([r.inbox])) is None:
+        return None
+    return got[0], f"the queue: {got[1] or 'its first read is under way'}"
+
+
+def broken_reading(r: Reads) -> bool:
+    """What is broken is still being read: the engine's state or the run log has not come back for the first time, so
+    an empty list of problems is not yet "nothing broken"."""
+    return r.live.reading or runs_reading(r)
 
 
 def joined(*parts: str) -> str:
@@ -354,12 +369,16 @@ def spend_usual(costs: Any) -> float | None:
 
 def finding(r: Reads, settings: EngineSettings, broken: list[Problem]) -> str:
     """The first sentence: what waits for the principal, what is broken, the runs, the spend, the switch."""
+    asked = None if r.waiting or r.inbox is None else unread([r.inbox])  # the queue not read yet: never "nothing"
     said = [f"{plural(len(r.waiting), 'decision')} {'waits' if len(r.waiting) == 1 else 'wait'} for you."
-            if r.waiting else "Nothing waits for you."]
+            if r.waiting else "Nothing waits for you." if asked is None
+            else "What waits for you couldn’t be read." if asked[1] else "What waits for you is being read."]
     failing = [p for p in broken if p.key != "paused"]
     paused = len(broken) - len(failing)
     if failing:
         said.append(f"{plural(len(failing), 'thing')} {'is' if len(failing) == 1 else 'are'} broken (below).")
+    elif broken_reading(r):
+        said.append("What is broken is being read.")
     else:
         said.append("Nothing is broken.")
     if paused:
@@ -389,12 +408,16 @@ def finding(r: Reads, settings: EngineSettings, broken: list[Problem]) -> str:
 def vitals(r: Reads, settings: EngineSettings, broken: list[Problem], form: str = "") -> str:
     """The headline figures, each against what it is compared to, each label opening its page."""
     oldest = pages.since_words(r.waiting[0].get("since")) if r.waiting else ""
-    waiting = (str(len(r.waiting)), f"asked {e(oldest)}" if r.waiting
-               else f"{plural(r.answered_today, 'answer')} today" if r.answered_today else answers_unknown(r)
-               or "nothing to answer")
+    waiting = waits_unknown(r) or (
+        str(len(r.waiting)), f"asked {e(oldest)}" if r.waiting
+        else f"{plural(r.answered_today, 'answer')} today" if r.answered_today else answers_unknown(r)
+        or "nothing to answer")
     failing = [p for p in broken if p.key != "paused"]
-    needs = (str(len(broken)), e(ui_fmt.clip(", ".join(p.word.lower() for p in failing or broken), 40))
-             if broken else "nothing broken")
+    if not broken and broken_reading(r):  # never "0, nothing broken" before the engine and the run log are read
+        needs = (mark("queued", "Reading…"), "what is broken: its first read is under way")
+    else:
+        needs = (str(len(broken)), e(ui_fmt.clip(", ".join(p.word.lower() for p in failing or broken), 40))
+                 if broken else "nothing broken")
     if (unknown := runs_unknown(r)) is not None:
         runs = unknown
     else:
@@ -1099,7 +1122,7 @@ def planned_windows(r: Reads) -> list[str]:
 def page(settings: EngineSettings, r: Reads, form: str = "", notice: str = "") -> str:
     broken = problems(r, settings, form)
     slow = [x for x in (r.costs, r.production, *r.ci.values(), *r.backlog.values(), *r.running.values(),
-                                *r.steps.values(), r.record, r.answered, r.live.read) if x]
+                                *r.steps.values(), r.record, r.answered, r.inbox, r.live.read) if x]
     every = readings.every(*slow)
     head = live_region("now", every, lede(e(finding(r, settings, broken))) + vitals(r, settings, broken, form))
     flow = live_region("flow", every, flow_html(r))

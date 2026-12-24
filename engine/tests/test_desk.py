@@ -1016,6 +1016,56 @@ class KeptReadsTest(unittest.TestCase, Isolated, Served):
         self.settled("frame.health", "engine")
         self.assertNotIn("Engine being read", self.look("/inbox", times=1)[0])
 
+    def slow_engine(self, go: threading.Event) -> None:
+        """The engine's first read waits for `go`, as after a start or a rollout."""
+        async def read(desk: Desk, settings: EngineSettings) -> pages.Live:
+            go.wait(10)
+            return pages.Live(snapshot(settings=self.settings))
+        patch = mock.patch.object(Desk, "_read", read)
+        patch.start()
+        self.addCleanup(patch.stop)
+
+    def test_the_engine_page_never_calls_an_engine_being_read_reachable(self):
+        go = self.background()
+        self.slow_engine(go)
+        body = self.look("/engine", times=1)[0]
+        self.assertIn("its first read is under way", body)
+        for wrong in ("Reachable", "No build is installed", "build <code>"):
+            self.assertNotIn(wrong, body)  # nothing known yet: neither reachable nor without a build
+        go.set()
+        self.settled("engine.state", self.settings.repos)
+        self.assertIn("Reachable", self.look("/engine", times=1)[0])  # once read, it says so
+
+    def test_the_overview_never_says_nothing_is_broken_before_its_first_reads(self):
+        go = self.background()
+        self.slow_engine(go)
+        body = self.look("/", times=1)[0]
+        self.assertIn("What is broken is being read.", body)
+        self.assertIn("what is broken: its first read is under way", body)  # the Needs you figure
+        for wrong in ("Nothing is broken.", "nothing broken"):
+            self.assertNotIn(wrong, body)
+        go.set()
+        self.settled("engine.state", self.settings.repos)
+        self.settled("overview.record", self.settings.repos)
+        self.assertIn("Nothing is broken.", self.look("/", times=1)[0])  # once read and nothing is
+
+    def test_the_overview_never_says_nothing_waits_before_the_queue_is_read(self):
+        self.engine(pages.Live(snapshot(settings=self.settings)))
+        go = self.background()
+        real = Desk._inbox_read
+
+        def slow(desk: Desk, settings: EngineSettings) -> Any:
+            go.wait(10)
+            return real(desk, settings)
+        with mock.patch.object(Desk, "_inbox_read", slow):
+            body = self.look("/", times=1)[0]
+            self.assertIn("What waits for you is being read.", body)
+            self.assertIn("the queue: its first read is under way", body)  # the Waiting for you figure
+            self.assertNotIn("Nothing waits for you.", body)
+            go.set()
+            self.settled("inbox", self.settings.repos)
+            self.assertIn("Nothing waits for you.", self.look("/", times=1)[0])  # read, and nothing waits
+
     def test_the_overview_and_inbox_say_what_is_still_being_read(self):
         self.engine(pages.Live(snapshot(settings=self.settings)))
         go = self.background()

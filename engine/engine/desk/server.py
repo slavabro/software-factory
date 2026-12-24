@@ -489,8 +489,10 @@ class Desk:
         record = self.readings.ask("overview.record", settings.repos, partial(self._record_read, settings))
         runs, runs_error, machines, plan = record.value or ([], "", [], None)  # none yet: `record` says why (overview)
         answered = self.answered(settings, 1)
-        return overview.Reads(
-            live=live, github=github, waiting=self.waiting(), record=record, answered=answered,
+        inbox = self.readings.of("inbox").get(settings.repos, partial(self._inbox_read, settings))
+        return overview.Reads(  # the queue not read yet is `inbox`'s to say (overview.waits_unknown), never none
+            live=live, github=github, waiting=list(inbox.value[0]) if inbox.value is not None else [], inbox=inbox,
+            record=record, answered=answered,
             answered_today=overview.answered_today(answered.value or [], settings),
             runs=runs, runs_error=runs_error,
             running={name: self.readings.ask("flow.runs", name, partial(ops.open_flow_runs, settings, name))
