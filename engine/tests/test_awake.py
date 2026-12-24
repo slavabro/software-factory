@@ -83,6 +83,17 @@ class TestAwake(unittest.IsolatedAsyncioTestCase):
         await asyncio.sleep(0.1)
         self.assertEqual([h.released for h in self.holds], [True])
 
+    def test_a_face_handing_over_a_persons_answer_holds_until_it_is_done_and_lets_go_after(self) -> None:
+        from engine import process
+        held = Held()
+        with mock.patch.object(process, "keep_awake", return_value=held) as hold, \
+                mock.patch.object(process, "stop") as stop:
+            with self.assertRaises(RuntimeError), awake.handing():
+                hold.assert_called_once()  # taken before the hand-over begins
+                stop.assert_not_called()
+                raise RuntimeError("the answer was refused")
+            stop.assert_called_once_with(held)  # however the hand-over ended
+
     def test_the_linger_holds_through_a_working_wait_and_ends_in_a_wait_for_a_person(self) -> None:
         self.assertLess(rollout.POLL, awake.LINGER)
         self.assertLess(awake.LINGER, flow.HOLD_RECHECK)

@@ -307,6 +307,15 @@ class FlowRenderTest(unittest.TestCase):
         self.assertIn("Runs <code>make deploy</code>; a failure stops the flow. It touches production.",
                       pages.step_sentence(v, prod, {}))
 
+    def test_a_run_sleep_held_up_says_so_beside_how_long_it_took(self):
+        settings = settings_mod.EngineSettings(time_zone="UTC")
+        v = view()
+        run = v.spend["runs"][0]
+        self.assertNotIn("Machine slept", pages.run_page(settings, v, run, []))
+        page = pages.run_page(settings, v, run, [], slept=ops.Slept(step="build", slept=5976, awake=90))
+        self.assertIn("<dt>Machine slept</dt><dd>1 h 39 min during Build", page)
+        self.assertIn("awake 1 min 30 s of that attempt", page)
+
     def test_what_each_step_left_on_the_run_page_its_block_and_its_panel(self):
         settings = settings_mod.EngineSettings(time_zone="UTC")
         v = view()

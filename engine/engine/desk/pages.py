@@ -1905,7 +1905,7 @@ def run_picture(plan: ops.EntryPlan, steps: list[dict[str, Any]]) -> str:
 
 
 def run_page(settings: EngineSettings, view: ops.FlowView, run: dict[str, Any], actions_done: list[dict[str, Any]],
-             plan: ops.EntryPlan | None = None) -> str:
+             plan: ops.EntryPlan | None = None, slept: ops.Slept | None = None) -> str:
     by_id = {x["id"]: x for x in view.plan}
     acts: dict[int, list[dict[str, Any]]] = {}
     for a in actions_done:
@@ -1939,6 +1939,11 @@ def run_page(settings: EngineSettings, view: ops.FlowView, run: dict[str, Any], 
     facts_ = [("Flow", e(view.name)), ("On", f"<strong>{e(on)}</strong>"), ("Started by", e(run.get("who") or "—")),
               ("Took", length), ("Cost", f'{usd(run["cost"])} <span class="note">({e(run["billing"])})</span>'),
               ("Tokens", count(run["tokens"]))]
+    if slept is not None:  # sleep held it up: said beside how long it took, which it explains
+        during = next((x["name"] for x in view.plan if x["id"] == slept.step), slept.step)
+        facts_.append(("Machine slept", f'{took(slept.slept)}{f" during {e(during)}" if during else ""} '
+                                        f'<span class="note">(its work waited; awake {took(slept.awake)} of that '
+                                        f'attempt)</span>'))
     why = ui_detail.callout("failed", e(run["why"]), "Why it ended") if run.get("why") else ""
     because = f'<p class="note">Why it started: {e(run["started_because"])}</p>' if run.get("started_because") else ""
     steps = table([Col("#", num=True, phone=False), Col("Step", phone=False), Col("Kind"), Col("Started"),

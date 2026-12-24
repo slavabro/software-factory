@@ -46,7 +46,8 @@ SLEPT_SUFFIX = ".slept"
 
 
 def slept_marker(log: str) -> Path:
-    """Next to the run's log: {"slept": seconds, "awake": seconds} of the latest attempt that noticed a sleep."""
+    """Next to the run's log: {"slept": seconds, "awake": seconds, "step": its id} of the latest attempt that noticed a
+    sleep (the Desk's run page says it)."""
     return Path(log + SLEPT_SUFFIX)
 
 
@@ -60,10 +61,21 @@ def slept_in_budget(marker: Path, budget_minutes: int) -> bool:
         return False
 
 
-def _note_sleep(watch: process.SleepWatch, log: str) -> None:
-    watch.tick()
+def _note_sleep(watch: process.SleepWatch, log: str, step: str = "") -> None:
+    """A sleep noticed: said in the run's log as it is seen, kept in the marker, and the machine, which may be only in
+    a dark wake (woken for a moment, about to sleep again), brought to a full wake, where its hold holds."""
+    gap = watch.tick()
+    if gap:
+        process.wake_up()
+        with open(log, "a") as out:
+            out.write(f"\nfactory engine: the machine slept {_minutes(gap)} during this step (its work waited; "
+                      f"{_minutes(watch.slept)} asleep in this attempt so far)\n")
     if watch.slept:
-        slept_marker(log).write_text(json.dumps({"slept": int(watch.slept), "awake": int(watch.awake)}))
+        slept_marker(log).write_text(json.dumps({"slept": int(watch.slept), "awake": int(watch.awake), "step": step}))
+
+
+def _minutes(seconds: float) -> str:
+    return f"{round(seconds / 60)} min" if seconds >= 90 else f"{int(seconds)} s"
 
 
 def _resume_watch() -> process.SleepWatch:
@@ -157,9 +169,11 @@ async def run_agent_session(inp: StepInput) -> StepResult:
                 """A small file write, called straight (never awaited): a second cancel cannot skip it."""
                 return runner.settle_agent_output(wcfg, log_path, stop, began_at, attempt, inp.budget_minutes)
 
+            caveat = await asyncio.to_thread(process.sleeps_anyway)  # what keeping the machine awake can't do now
             with open(inp.paths.log, "a") as log:
                 log.write(f"\nfactory engine: attempt {attempt}"
                           + (f", stopped a stale agent (pid {stale})" if stale else "")
+                          + (f"\nfactory engine: {caveat}; this step waits while it sleeps" if caveat else "")
                           + f"\n$ {' '.join(argv)}  (output → {out_path})\n")
             with open(out_path, "a") as out:
                 proc = await asyncio.create_subprocess_exec(
@@ -174,7 +188,7 @@ async def run_agent_session(inp: StepInput) -> StepResult:
                         stop = "signal" if code < 0 else None  # killed from outside: a shutdown, a reboot, a stop
                         break
                     except asyncio.TimeoutError:
-                        _note_sleep(watch, inp.paths.log)
+                        _note_sleep(watch, inp.paths.log, inp.step)
                         if deadline is not None and CLOCK() >= deadline:
                             stop = "budget"
                             break
@@ -188,12 +202,12 @@ async def run_agent_session(inp: StepInput) -> StepResult:
                 # Temporal's own timeout (the flow's budget plus its grace) arrives here too: past this activity's own deadline
                 # it is the budget, else a person or the engine cancelled
                 stop = "budget" if deadline is not None and CLOCK() >= deadline else "cancelled"
-                _note_sleep(watch, inp.paths.log)  # a cancel right after waking: still see the sleep
+                _note_sleep(watch, inp.paths.log, inp.step)  # a cancel right after waking: still see the sleep
                 raise
             finally:
                 result = settle()  # first: nothing awaited before it can be cancelled away
                 keep(result.session or chosen.session)
-                _note_sleep(watch, inp.paths.log)
+                _note_sleep(watch, inp.paths.log, inp.step)
                 # Background processes the agent left behind (a dev server, a watcher) go with the session.
                 await asyncio.to_thread(process.kill_group, proc.pid, 10.0 if stop is None else 0.0)
                 await asyncio.to_thread(process.clear_pidfile, worktree, proc.pid)

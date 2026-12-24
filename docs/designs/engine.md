@@ -95,13 +95,28 @@ appends the time), `<event>-<8 hex>` from an event, `<run id>/<step>-<attempt>` 
 `~/.local/state/solo/worktrees/<repo>/flow-<process>/<run id>`, log and report under
 `logs/<repo>/flow-<process>/`. An answer continues in the same worktree.
 
-**The worker keeps the machine awake while it does work** (`engine/awake.py`; `caffeinate -i -w <pid>` on macOS,
-`systemd-inhibit` on Linux): Temporal's timeouts are server wall-clock timers, so a laptop that sleeps mid-run would
-come back to timeouts that already fired. Every activity of every workflow that is not upkeep holds it, so agent
-sessions, script steps and whatever comes next are covered alike, and the hold outlives the last activity by 90 s so
-no gap between steps lets the machine sleep. A run waiting for a person has no activity and holds nothing. An upkeep
-pass holds it only when it says it is work (`awake.work`): delivery's read, while a release waits only for its CI to
-ship by itself (`delivery.on_its_way`). Its reads come every minute, inside the 90 s, so the hold lasts until it ships.
+**The worker keeps the machine awake while it does work** (`engine/awake.py`; `caffeinate -s -i -w <pid>` on macOS,
+`systemd-inhibit` on Linux, both from `sfactory/hostos.py`): Temporal's timeouts are server wall-clock timers, so a
+laptop that sleeps mid-run would come back to timeouts that already fired. Every activity of every workflow that is
+not upkeep holds it, so agent sessions, script steps and whatever comes next are covered alike, and the hold outlives
+the last activity by 90 s so no gap between steps lets the machine sleep. A run waiting for a person has no activity
+and holds nothing. An upkeep pass holds it only when it says it is work (`awake.work`): delivery's read, while a
+release waits only for its CI to ship by itself (`delivery.on_its_way`). Its reads come every minute, inside the 90 s,
+so the hold lasts until it ships.
+
+- **No gap after a person's answer.** While a run waits for a person the machine's idle timer runs out, so the face
+  that takes the answer or a resume (`ops.answer_flow`, `ops.resume_run`) holds the machine itself (`awake.handing`)
+  from before the run's workflow starts until the record shows the worker took it; the worker's hold is on by then.
+  On 24 Dec the worker's hold came 4 s after the last one ended, and that was enough for the build step to sleep
+  for hours.
+- **Out of a dark wake, and held through one.** A Mac that slept anyway wakes for maintenance every few minutes and
+  goes straight back, and holding off idle sleep (`-i`) does not stop that. So a hold begins by bringing the machine
+  to a full wake (`caffeinate -u`, `hostos.WAKE_UP`), and asks for no system sleep (`-s`) as well, which macOS honours
+  on AC only. An agent step that notices a sleep brings the machine to a full wake again.
+- **What no hold stops is said.** On battery (`hostos.sleeps_anyway`) an agent step's attempt says in the run's log
+  that the machine may sleep anyway and the step waits while it does. A sleep the step notices is said in the run's
+  log as it is seen, and kept next to it (`<log>.slept`: seconds asleep, seconds awake, the step); the Desk's run
+  page shows it beside how long the run took ("Machine slept").
 
 **The agent session is a supervised process,** not model calls inside workflow code. The activity:
 - starts the agent CLI through the existing runner (`sfactory/runner.py`) on the step's model, in **its own process

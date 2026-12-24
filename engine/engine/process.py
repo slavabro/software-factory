@@ -127,9 +127,21 @@ class WorktreeLock:
 
 
 def keep_awake(pid: int) -> subprocess.Popen[bytes] | None:
-    """Hold off idle sleep while `pid` lives; None where this OS has no way (sfactory/hostos.py)."""
+    """Bring the machine to a full wake and hold off sleep while `pid` lives; None where this OS has no way
+    (sfactory/hostos.py)."""
     held: subprocess.Popen[bytes] | None = hostos.keep_awake(pid)
     return held
+
+
+def wake_up() -> None:
+    """From a dark wake (the machine slept anyway and woke for a moment) to a full wake, where the hold holds."""
+    hostos.wake_up()
+
+
+def sleeps_anyway() -> str:
+    """Why the machine may sleep now even while held (a Mac on battery), in words; "" when the hold holds."""
+    said: str = hostos.sleeps_anyway()
+    return said
 
 
 def stop(proc: subprocess.Popen[bytes] | None) -> None:

@@ -5,10 +5,10 @@ OS, its tools or its paths. `factory os check` fails CI when one does (sfactory/
 - Services: a long-running job kept up by this machine's own service manager (`ServiceManager`: launchd on macOS,
   systemd user units on Linux), written, started, stopped, found and read back the same way on each.
 - Running a command detached, so it outlives whoever started it (a service restarting itself).
-- Keeping the machine awake while a process runs; this machine's system and memory; a desktop notification;
+- Keeping the machine awake while a process runs (from a dark wake too), and saying when it can't; this machine's system and memory; a desktop notification;
   opening a file or a link; running a command in a new terminal window; finding a tool an app installed where the shell's PATH does not look.
 
-A new OS is one more entry in each table here (`MANAGERS`, `KEEP_AWAKE`, `AWAKE_WRAPPERS`, `NOTIFIERS`, `MEMORY`, `OPENERS`, `TERMINALS`, `TOOL_DIRS`, `BROWSERS`), with its contract
+A new OS is one more entry in each table here (`MANAGERS`, `KEEP_AWAKE`, `WAKE_UP`, `SLEEPS_ANYWAY`, `AWAKE_WRAPPERS`, `NOTIFIERS`, `MEMORY`, `OPENERS`, `TERMINALS`, `TOOL_DIRS`, `BROWSERS`), with its contract
 test in tests/test_hostos.py; nothing else changes.
 """
 
@@ -336,10 +336,35 @@ def spawn_detached(name: str, argv: list[str], cwd: Path, log: Path, env: dict[s
 
 # ---- the machine ----------------------------------------------------------------------------------------------------
 
-KEEP_AWAKE: dict[str, Callable[[int], list[str]]] = {  # pid -> a command that holds off idle sleep while it lives
-    "darwin": lambda pid: ["caffeinate", "-i", "-w", str(pid)],
+KEEP_AWAKE: dict[str, Callable[[int], list[str]]] = {  # pid -> a command that holds off sleep while it lives
+    # -i: no idle sleep from a full wake. -s: no sleep at all, even from a dark wake (a Mac that went to sleep anyway
+    # wakes for maintenance and goes straight back, whatever -i says); macOS honours it on AC only, and from the moment
+    # the power is plugged in, so it is asked for on battery too.
+    "darwin": lambda pid: ["caffeinate", "-s", "-i", "-w", str(pid)],
     "linux": lambda pid: ["systemd-inhibit", "--what=idle:sleep", "--who=solo", "--why=agent session",
                           "tail", f"--pid={pid}", "-f", "/dev/null"],
+}
+
+# A command that brings a machine that is only half awake (a Mac's dark wake: no display, and back to sleep in
+# seconds) to a full wake, where the hold above keeps it; None where a machine that runs code is simply awake.
+WAKE_UP: dict[str, list[str] | None] = {
+    "darwin": ["caffeinate", "-u", "-t", "1"],  # declares a user active
+    "linux": None,
+}
+
+
+def _darwin_on_battery(run: Runner) -> str:
+    code, said = run(["pmset", "-g", "batt"])
+    if code == 0 and "'Battery Power'" in said:
+        return ("on battery: macOS lets a laptop on battery sleep whatever a program asks (its lid closed, or after "
+                "it slept anyway), and holds it only once it is plugged in")
+    return ""
+
+
+# Why this machine may sleep now even while it is held, in words; "" when the hold holds.
+SLEEPS_ANYWAY: dict[str, Callable[[Runner], str]] = {
+    "darwin": _darwin_on_battery,
+    "linux": lambda run: "",  # systemd-inhibit holds off sleep on battery too
 }
 
 # The programs that keep the machine awake while the command after them runs -> their options that take a value.
@@ -351,12 +376,33 @@ AWAKE_WRAPPERS: dict[str, dict[str, tuple[str, ...]]] = {
 
 
 def keep_awake(pid: int) -> subprocess.Popen[bytes] | None:
-    """Hold off idle sleep while `pid` lives; None where this OS has no way here."""
+    """Hold off sleep while `pid` lives, after bringing the machine to a full wake (it may be in a dark wake: work
+    that starts there was woken for something else, and goes back to sleep in seconds); None where this OS has no
+    way here."""
     make = KEEP_AWAKE.get(PLATFORM)
     cmd = make(pid) if make else None
     if not cmd or not shutil.which(cmd[0]):
         return None
+    wake_up()
     return subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+
+def wake_up() -> None:
+    """From a dark wake to a full wake, where this OS has the difference; it returns at once."""
+    cmd = WAKE_UP.get(PLATFORM)
+    if not cmd or not shutil.which(cmd[0]):
+        return
+    try:
+        child = subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    except OSError:
+        return
+    threading.Thread(target=child.wait, name="reap-wake-up", daemon=True).start()
+
+
+def sleeps_anyway(run: Runner = run_here) -> str:
+    """Why this machine may sleep now even while held (on battery, a Mac), in words; "" when a hold holds."""
+    read = SLEEPS_ANYWAY.get(PLATFORM)
+    return read(run) if read else ""
 
 
 def _meminfo() -> int | None:
