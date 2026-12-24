@@ -1,0 +1,7 @@
+kind = "script"
+name = "Look at the lane"
+does = "Shows the lane (`factory pr queued`) and reports `idle` when it has nothing to do: no change waits, every landed change's rollout is recorded, the lane holds nothing and no pull request is labelled for it by hand. It reads the lane's record and the forge's list of labelled pull requests, with none of the run's code, so a landing run with nothing to do ends before its worktree and the repo's setup are made."
+run = ["factory pr queued"]
+runs_in = ["session", "engine"]
+outcomes = ["idle"]
+checkout = false  # it reads the lane's record: an idle run makes no worktree

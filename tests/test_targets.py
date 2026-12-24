@@ -201,10 +201,12 @@ class Project(unittest.TestCase):
 
     def test_an_event_starts_a_flow_on_the_subject_its_data_names_when_the_filter_lets_it_in(self):
         project = self.project()
-        self.assertEqual(flow.listeners(project, "rollout.failed", {"environment": "production"}),
-                         [("restart", "environment", "production")])
-        self.assertEqual(flow.listeners(project, "rollout.failed", {"environment": "staging"}), [])
-        self.assertEqual(flow.listeners(project, "rollout.failed", {}), [])  # no subject named: nothing to act on
+
+        def on_environments(data):  # the shipped landing flow also starts on it, on the project
+            return [heard for heard in flow.listeners(project, "rollout.failed", data) if heard[1] == "environment"]
+        self.assertEqual(on_environments({"environment": "production"}), [("restart", "environment", "production")])
+        self.assertEqual(on_environments({"environment": "staging"}), [])
+        self.assertEqual(on_environments({}), [])  # no subject named: nothing to act on
         self.assertEqual(flow.listeners(project, "task.created", {"task": "7"}), [("triage", "task", "7")])
 
 

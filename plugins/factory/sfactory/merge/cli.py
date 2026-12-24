@@ -14,6 +14,7 @@ from dataclasses import asdict
 from pathlib import Path
 
 from .. import config as config_mod
+from .. import engine as install
 from . import checks as head_checks
 from . import land as landing
 from . import lane as lane_mod
@@ -31,6 +32,7 @@ trusted_config = config_mod.trusted  # the one reader: a pull request cannot cha
 DEFAULT_WAIT_MINUTES = 45  # a full CI run after bringing the branch current, plus queueing
 DEFAULT_WATCH_MINUTES = 30  # the deploy, after the merge
 DEFAULT_LANDING_MINUTES = 180  # the changes before it in the lane, its own candidate's checks, and its rollout
+IDLE = "idle"  # `queued`'s word in a flow step: the lane has nothing to do
 
 
 def ci_log(cfg: config_mod.Config) -> Callable[[str], str]:
@@ -90,7 +92,13 @@ def main(argv: list[str], repo: Path | None = None) -> int:
     for p in (checks, gate, merge, watch, queue, lane, landed, unasked, queued):
         p.add_argument("--repo", type=Path, default=repo or Path("."))
     args = ap.parse_args(argv)
-    cfg = trusted_config(args.repo.resolve())
+    repo = args.repo
+    if project := os.environ.get("FACTORY_PROJECT"):  # a flow step with no checkout of its own reads the project's
+        try:
+            repo = install.checkout_of(project, repo)
+        except LookupError:
+            pass  # none is known: the folder given is read, and says why it is no checkout
+    cfg = trusted_config(repo.resolve())
     pol = policy(cfg)
     forge = GitHubForge(cfg.root, gate_check=cfg.ci.gate)
     clock = landing.Clock()
@@ -185,6 +193,12 @@ def lane_command(args: argparse.Namespace, cfg: config_mod.Config, pol, forge: G
         print(f"LANE {cfg.default_branch}: " + (f"held since {since[:16]}: {held}" if held else "goes on"))
         for e in shown:
             print(f"   #{e.pr:<6} {e.state:<8} {e.reason}  {e.title}")
+        if result := os.environ.get("FACTORY_RESULT"):  # a flow step routes on the word (its `exits`)
+            try:
+                work = lane_mod.pending(cfg.project, forge)
+            except landing.ForgeError as e:  # the lane's own run says what it cannot read
+                work = f"the forge could not be read ({e})"
+            Path(result).write_text(json.dumps({"summary": work or "nothing to do", "outcome": "" if work else IDLE}))
         return 0
     if args.action == "landed":
         def outcome(word: str, summary: str) -> None:  # a flow step routes on the word (its `exits`)

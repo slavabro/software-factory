@@ -37,7 +37,7 @@ factory task design-path KEY             # where the task's design lives (tasks.
 factory pr hold|release [N]              # the merge gate's hold label (`[merge] hold_label`) on or off a pull request
 factory pr queue N [--first]             # put it in the lane onto the default branch (`land` says the same); --first jumps the line
 factory pr landed N                      # wait for the lane to land it and for its rollout (a delivery run's last step)
-factory pr lane | queued [--json]        # land what is queued (the landing flow's step); the lane, each with its reason
+factory pr lane | queued [--json]        # land what is queued (the landing flow's step); the lane, each with its reason (`idle` in a flow step when it has nothing to do)
 factory skillcheck . --strict            # lint the repo's skills, commands, subagents and CLAUDE.md files
 factory sdlc templates                   # document templates: the factory's, overridden here, or the project's
 factory sdlc template show|override NAME [--pr]   # print one, or copy the factory's into <dir>/templates/
@@ -735,7 +735,8 @@ its result, so its link shows on the run page.
 | `factory:unasked` (Land without asking?) | whether the change lands without asking you again, by the project's `[landing]` rules (`factory pr unasked`): your yes stands when the branch gained only merges of the default branch resolved within the conflicting lines (`ask_after_repair`), or the flow is one of `unasked` (a clean review, green checks, no protected file). Keeps `yes.md`, which the merge approval's `preapproved` reads, and reports `unasked` so the report is skipped; else keeps nothing and you are asked | |
 | `factory:queue` (Put it in the lane) | puts the pull request in the lane at its head (`factory pr queue`) and takes the hold label off: the yes it `requires` is its place in line | |
 | `factory:landed` (Wait for the landing) | waits for the lane to land the pull request and for the rollout that carries it (`factory pr landed`), then closes the run's task (`factory task step close`); put out, it reports `conflict`, `checks` (the failed jobs' log last) or `rules`, and `rollout` when its rollout failed; exits 75 while it waits; touches `deploy` | input `wait_minutes` (default 120) |
-| `factory:lane` (Land what is queued) | the landing flow's one step (`factory pr lane`): docs/designs/merge-gate.md | input `wait_minutes` (default 40) |
+| `factory:lane-look` (Look at the lane) | the landing flow's first step (`factory pr queued`): reports `idle` when the lane has nothing to do (no change waits, every landed change's rollout is recorded, it holds nothing, no pull request is labelled for it by hand), so the run ends there; needs no checkout, so an idle run makes no worktree | |
+| `factory:lane` (Land what is queued) | the landing flow's step that lands (`factory pr lane`): docs/designs/merge-gate.md | input `wait_minutes` (default 40) |
 | `factory:merge-gate` (Wait for the merge gate) | waits until the pull request passes the merge gate (`factory pr gate`): CI on its exact head, no conflict, the project's review block, not on hold. Brings a behind branch current and re-runs a job the world ended once; exits 75 when it ended again; reports the outcome `conflict` when the branch conflicts with the base | input `wait_minutes` (default 40) |
 | `factory:merge` (Merge the PR) | merges the pull request when the gate says MERGE, pinned to the head it said it for; touches `deploy`, so the step names its `env` and `requires` the decision to merge | |
 | `factory:watch-deploy` (Watch the deploy) | polls `[merge] watch_deploy` until the merge commit is live, has failed or the time is up | input `watch_minutes` (default 15) |
