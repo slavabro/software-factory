@@ -29,7 +29,7 @@ UNTIL = dt.datetime(2026, 12, 1, 1, 40, tzinfo=dt.timezone.utc)  # test_ruler's:
 H = 3600
 PLAN = [{"id": "build", "kind": "agent"}, {"id": "approve", "kind": "human"},
         {"id": "merge", "kind": "script", "touches": "deploy:merge"},
-        {"id": "watch", "kind": "script", "block": "factory:watch-deploy"}]
+        {"id": "watch", "kind": "script", "block": "factory:verify"}]
 
 
 def run(rid: str, subject: str, started: float, ended: float | None, result: str | None, *steps: tuple,
@@ -97,14 +97,14 @@ class TheSettings(unittest.TestCase):
 class TheReading(unittest.TestCase):
     """`judge` over runs whose answers are worked out by hand."""
 
-    def judge(self, runs: dict[str, list[runlog.Run]], **given: int) -> limits.Reading:
-        return limits.judge(runs, {pid: PLAN for pid in runs}, config.Limits(**given), UNTIL)
+    def judge(self, runs: dict[str, list[runlog.Run]], lane: tuple = (), **given: int) -> limits.Reading:
+        return limits.judge(runs, {pid: PLAN for pid in runs}, config.Limits(**given), UNTIL, lane=lane)
 
     def test_the_window_is_the_last_tasks_started_and_each_number_is_read_against_its_limit(self) -> None:
         ship = [
             # task 1, before the window: its failure does not count
             run("a", "1", 30, 29, "failed", ("build", 30, 29, "failed", "change")),
-            # task 2: 4 h, a build repeated, lands; its watch failed
+            # task 2: 4 h, a build repeated, lands; the lane's record says its rollout failed
             run("b", "2", 20, 16, "ok", ("build", 20, 19, "ok"), ("build", 19, 18, "ok"), ("merge", 18, 17, "ok"),
                 ("watch", 17, 16, "failed")),
             # task 3: two runs, the first failed on the world; 14 h from its first start to its last end
@@ -115,7 +115,10 @@ class TheReading(unittest.TestCase):
             run("d", "4", 10, 8, "ok", ("build", 10, 9, "ok"), ("merge", 9, 8, "ok"), process="quick"),
             run("e", "5", 12, None, None, ("build", 12, 11, "ok"), ("approve", 11, None, None), process="quick"),
         ]
-        got = self.judge({"ship": ship, "quick": quick}, window=4)
+        from sfactory.merge.queue import Entry
+
+        lane = (Entry("p", 2, by="b", state="landed", rollout_state="failed"),)
+        got = self.judge({"ship": ship, "quick": quick}, lane, window=4)
         self.assertEqual(got.tasks, ("2", "3", "5", "4"))  # by first start; task 1 is left out
         figures = {f.key: (round(f.value, 2) if f.value is not None else None, f.backing, f.over) for f in got.figures}
         self.assertEqual(figures, {
@@ -123,7 +126,7 @@ class TheReading(unittest.TestCase):
             "open_hours": (12.0, 1, True),  # one change open 12 h: over 10
             "failed_percent": (25.0, 4, True),  # c1 of b, c1, c2, d: over 20
             "repeated_percent": (20.0, 4, False),  # b's second build and c2's build: 2 h of 4 + 3 + 2 + 1 h
-            "rollout_failed_percent": (round(100 / 3, 2), 3, True),  # b's watch, of 3 landings: over 10
+            "rollout_failed_percent": (round(100 / 3, 2), 3, True),  # b's rollout, of 3 landings: over 10
         })
         self.assertEqual([f.key for f in got.over], ["open_hours", "failed_percent", "rollout_failed_percent"])
         self.assertEqual(got.says().split("; ")[0], "the oldest open change is 12.0 h, over its limit of 10 h")

@@ -302,7 +302,6 @@ def runs_behind(metric: Metric, runs: Iterable[runlog.Run], step: str, times: An
 # ---- the ruler: where a task's time goes, what fails and what lands (flow.ruler reads it) ---------------------------
 
 UNCLASSIFIED = "unclassified"  # a failure whose row has no class (written before every failure had one: causes.class_of)
-ROLLOUT_WATCH = "factory:watch-deploy"  # the block whose failure after a landing is a failed rollout
 
 
 def deploys(entry: Mapping[str, Any]) -> bool:
@@ -342,7 +341,7 @@ class Rule:
     failed: int = 0  # of those, ended `failed`
     classes: Mapping[str, int] = field(default_factory=dict)  # failed runs by class (failure_class)
     landings: int = 0  # changes landed: by the lane (its record), else by a deploying step (the merge) that passed
-    rollouts_failed: int = 0  # of those, whose rollout failed (the lane's record, or a failed ROLLOUT_WATCH step after)
+    rollouts_failed: int = 0  # of those, whose rollout failed (the lane's record)
     reverted: int = 0  # of those, undone by a revert that landed later (the lane's record)
     troubled: int = 0  # of those, whose rollout failed or that a revert undid: each landing once
     steps: Mapping[str, StepTimes] = field(default_factory=dict)  # flowstats.measure's, as the flow figures show them
@@ -419,7 +418,6 @@ def rule(runs: Iterable[runlog.Run], entries: Iterable[Mapping[str, Any]], until
         landed = False
         seen: set[str] = set()
         for r in rs:
-            deployed = False
             if (e := landed_by.get(r.id)) is not None:  # the lane landed it: its record says how it went
                 failed_rollout, was_reverted = e.rollout_state == "failed", e.pr in undone
                 landings, landed = landings + 1, True
@@ -440,9 +438,7 @@ def rule(runs: Iterable[runlog.Run], entries: Iterable[Mapping[str, Any]], until
                 if r.id in landed_by:
                     continue
                 if s.result == "ok" and deploys(plan.get(s.step, {})):
-                    landings, deployed, landed = landings + 1, True, True
-                elif deployed and s.result == "failed" and plan.get(s.step, {}).get("block") == ROLLOUT_WATCH:
-                    rollouts_failed, troubled, deployed = rollouts_failed + 1, troubled + 1, False
+                    landings, landed = landings + 1, True
         ended = None if any(not r.ended for r in rs) else max(str(r.ended) for r in rs)
         tasks.append(Elapsed(unit, tuple(r.id for r in rs), rs[0].started, ended,
                              seconds(rs[0].started, ended or end_ts) or 0.0, machine, person, repeated, landed))

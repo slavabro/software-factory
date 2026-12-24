@@ -104,7 +104,7 @@ FLOW_DENIED = (
     "Bash(printenv*)", "Bash(unset *)", "Bash(export *)", "Bash(*FACTORY_FLOW_RUN*)",
     # a held pull request is the person's to release, and the refs and objects are the factory's to move: git plumbing that
     # rewrites either would let a step change what judges it without touching a file
-    "Bash(factory pr release*)", "Bash(gh pr edit*remove-label*)", "Bash(git update-ref*)", "Bash(git commit-tree*)",
+    "Bash(gh pr edit*remove-label*)", "Bash(git update-ref*)", "Bash(git commit-tree*)",
     "Bash(git symbolic-ref*)", "Bash(git update-index*)",
     # what support does is the factory's: an agent proposes, and a script step acts. Every route that names it: the
     # `support` command, the `support-*` actions (`do support-close`) and the `support.*` catalog actions (`act`, `do act`)

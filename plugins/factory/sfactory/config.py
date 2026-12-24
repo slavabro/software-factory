@@ -96,22 +96,18 @@ class Upgrade:
     ignore: list[str] = field(default_factory=list)  # globs of package names never touched
     install: list[str] = field(default_factory=list)  # commands that install the changed manifests in the worktree
     deprecation_check: list[str] = field(default_factory=list)  # commands whose output lists deprecation warnings
-    max_prs: int = 3  # per run
 
 
 @dataclass
 class Merge:
     """`[merge]`: a project's own bar for a pull request to land (docs/designs/merge-gate.md); the rest is the gate's."""
     hold_label: str = "hold"  # a pull request with it is held for a person
-    method: str = "merge"  # merge, squash or rebase
     review_block: str = ""  # the heading a code PR's body must carry ("" for none), e.g. "## Review gate"
     review_check: str = ""  # a command that judges the body instead (stdin: the body; env MERGE_AUTHOR): exit 0 passes
     review_exempt: list[str] = field(default_factory=list)  # authors whose PRs need no review block (a dependency bot)
     light_check: str = ""  # a check whose success says "a change of settings only": no review block needed
     docs_only: list[str] = field(default_factory=list)  # globs: a PR touching only these needs its own checks, not the gate
-    risky: list[str] = field(default_factory=list)  # globs: never block a merge; noted on the PR and the deploy is watched
     ci_hold: str = ""  # a command asked about red CI (env MERGE_HEAD): exit 0 the CI system is re-running it, 2 it is not the code's
-    watch_deploy: str = ""  # a command run after the merge: exit 0 live, 1 failed, anything else not yet (env MERGE_SHA)
 
 
 # A task reference in prose, per task system: the factory's IDs are {priority}.{n} with an optional sub-task letter
@@ -336,6 +332,17 @@ class Config:
 
 class ConfigError(ValueError):
     pass
+
+
+# Settings the factory used to read and no longer does, with what took their place. A project's file that still sets
+# one loads and the value is ignored (an unknown key is an error, which would stop every command of that project), and
+# `factory sdlc check` names it, as RETIRED_ENV (sdlc.py) does for a step's variables. Add a row when a key is removed.
+RETIRED_KEYS = {
+    "merge.watch_deploy": "the lane waits for the rollout that carries each change through [deploy] (`factory:landed`)",
+    "merge.risky": "the lane waits for the rollout of every change it lands, risky or not",
+    "merge.method": "the lane lands each change as the commit its checks passed on",
+    "upgrade.max_prs": "an upgrade run opens one pull request",
+}
 
 
 SECTIONS = {
@@ -799,14 +806,16 @@ def parse(root: Path, text: str | None, path: Path, project: str | None = None) 
     cfg = Config(root=root, project=project or identity.of(root))
     if text is None:
         return cfg
-    raw = tomllib.loads(text)
+    given = tomllib.loads(text)
+    raw = {section: {k: v for k, v in body.items() if f"{section}.{k}" not in RETIRED_KEYS} if isinstance(body, dict)
+           else body for section, body in given.items()}  # a retired key is ignored; `factory sdlc check` names it
     _check(raw, path)
     repo = raw.get("repo", {})
     cfg.default_branch = str(repo.get("default_branch", cfg.default_branch))
     cfg.verify = list(raw.get("verify", {}).get("commands", cfg.verify))
     cfg.verify_tiers = _tiers(raw.get("verify", {}).get("tier", []), path)
     cfg.lenses = _lenses(raw.get("lens", []), path)
-    cfg.explicit = frozenset(f"{section}.{key}" for section, body in raw.items() if isinstance(body, dict) for key in body)
+    cfg.explicit = frozenset(f"{section}.{key}" for section, body in given.items() if isinstance(body, dict) for key in body)
     tasks = raw.get("tasks", {})
     cfg.tasks_system = str(tasks.get("system", "commands" if {"new", "exists"} & set(tasks) else cfg.tasks_system))
     if cfg.tasks_system not in ("factory", "commands"):
@@ -842,9 +851,7 @@ def parse(root: Path, text: str | None, path: Path, project: str | None = None) 
         setattr(cfg.upgrade, key, value)
     for key, value in raw.get("merge", {}).items():
         setattr(cfg.merge, key, value)
-    if cfg.merge.method not in ("merge", "squash", "rebase"):
-        raise ConfigError(f"{path}: merge.method must be merge, squash or rebase")
-    for key in ("docs_only", "risky", "review_exempt"):
+    for key in ("docs_only", "review_exempt"):
         if not all(isinstance(g, str) and g.strip() for g in getattr(cfg.merge, key)):
             raise ConfigError(f"{path}: merge.{key} must be a list of {'logins' if key == 'review_exempt' else 'path globs'}")
     if cfg.merge.review_block and cfg.merge.review_check:
