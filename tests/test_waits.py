@@ -141,12 +141,13 @@ class OneWriter(WaitBase):
 
 
 class Reader(WaitBase):
-    """brief.waiting: the one reader. It reads only, and one run it cannot read hides no other."""
+    """brief.waiting: the one reader. It reads only, and a run it cannot read is listed as unknown, with why: never
+    hidden, and never taken for one that waits."""
 
     def listed(self) -> list[str]:
         return [i["run"] for i in brief.waiting()]
 
-    def test_one_unreadable_run_hides_no_other_and_a_read_writes_nothing(self):
+    def test_an_unreadable_run_is_listed_unknown_with_why_and_hides_no_other_and_a_read_writes_nothing(self):
         rid = self.at_the_decision()
         brief.path_for(rid, "approve").unlink()  # no kept brief: the reader opens the run's own checkout
         broken = runlog.start("local/gone", str(self.base / "not-a-repo"), "ship")  # its checkout is not a repo
@@ -155,16 +156,38 @@ class Reader(WaitBase):
         lost = runlog.start("local/lost", str(self.base / "removed"), "ship")  # its checkout is gone
         runlog.begin(lost.id, "approve")
         before = steps_table()
-        self.assertEqual(self.listed(), [rid])
+
+        def unread(items: list[dict]) -> dict[str, str]:
+            return {i["run"]: i["unread"] for i in items if i.get("unread")}
+
+        items = brief.waiting()
+        self.assertEqual([i["run"] for i in items], [rid, broken.id, lost.id])
+        self.assertEqual(sorted(unread(items)), sorted([broken.id, lost.id]))
+        self.assertIn("removed", unread(items)[lost.id])  # says why: its checkout is gone
+        self.assertEqual({i["step"] for i in items}, {"approve"})  # where it stands, as far as the run log knows
+        self.assertEqual(brief.waiting_runs(), {rid})  # only a read wait is a wait: an unknown one holds its place
         none = brief.waiting(resolve=lambda run: None)  # a face that hosts none of them: each falls back to its own
-        self.assertEqual([i["run"] for i in none], [rid])
+        self.assertEqual([i["run"] for i in none], [rid, broken.id, lost.id])
 
         def refuse(run: runlog.Run):
             if run.id == rid:
                 raise RuntimeError("unreadable")
             return None
-        self.assertEqual(brief.waiting(resolve=refuse), [])  # the one that raised is skipped, the others still tried
+        said = unread(brief.waiting(resolve=refuse))
+        self.assertIn("unreadable", said[rid])  # the one that raised is listed with why, the others still tried
+        self.assertEqual(sorted(said), sorted([rid, broken.id, lost.id]))
         self.assertEqual(steps_table(), before)
+
+    def test_an_unreadable_run_says_so_in_the_inbox_and_offers_no_answer(self):
+        lost = runlog.start("local/lost", str(self.base / "removed"), "ship")
+        runlog.begin(lost.id, "approve")
+        out = io.StringIO()
+        from sfactory import cli
+        with contextlib.redirect_stdout(out):
+            cli.show_inbox(False)
+        self.assertIn(lost.id, out.getvalue())
+        self.assertIn("unknown", out.getvalue())
+        self.assertNotIn("answer", out.getvalue())
 
     def test_only_an_open_decision_is_listed_in_every_state_of_a_session_run(self):
         code, started = self.call("run", "start", "ship")

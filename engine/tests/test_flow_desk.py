@@ -686,6 +686,20 @@ class InboxRenderTest(unittest.TestCase):
                                                                  self.settings, []))
         self.assertIn("by hand", pages.trigger_words(view()))
 
+    def test_a_run_whose_wait_could_not_be_read_is_listed_unknown_with_why_and_offers_no_answer(self):
+        unread = {k: self.item[k] for k in ("project", "process", "name", "target", "subject", "step", "step_name",
+                                            "executor", "since")} | {"run": "demo-3", "shows": "", "outcomes": [],
+                                                                     "exits": {}, "unread": "its checkout is removed"}
+        html = self.page([self.item, unread], "demo-3.approve")
+        self.assertIn("Whether it waits for you is unknown: its checkout is removed", html)
+        self.assertIn("1 decision waits for you", html)  # the unknown one is never counted as one, nor as nothing
+        self.assertIn("Whether 1 more run waits for you couldn’t be read.", html)
+        self.assertEqual(html.count('action="/act/answer"'), 2)  # only the read decision's row answers
+        self.assertNotIn('id="decision"', html)  # opening it opens no panel to answer from
+        only = self.page([unread])
+        self.assertNotIn("Nothing waits for you", only)
+        self.assertIn("Whether 1 run waits for you couldn’t be read.", only)
+
     def test_the_open_decision_leads_with_the_case_and_folds_the_machines_files(self):
         html = self.page([self.item, dict(self.item, run="demo-2")], "demo-1.approve")
         panel = html[html.index('<aside class="drawer is-open" id="decision"'):]
