@@ -33,8 +33,8 @@ with `open: true` was already begun: finish it, never begin it again. Act on `ne
 - **`conversation`**: `factory sdlc run begin RUN STEP --model <your model: opus, sonnet or haiku>`. If `ok` is false,
   show the failed actions (`hooks[].name`, `code`, `tail`) and stop. Otherwise invoke the step's `skill` here with the
   task (`/<skill> <task>`), add its `instructions` and the `context` `begin` printed (where to keep files, what the
-  step must make), and follow the skill to its end. Leave repo changes uncommitted or commit them: the factory
-  commits what is left after the step, named after it. Then
+  step must make), and follow the skill to its end. Leave repo changes uncommitted: the factory commits
+  them after the step, named after it, and a step during which HEAD moved fails. Then
   `factory sdlc run end RUN STEP --result ok` (or `failed` when the skill could not finish). When it cannot go on
   without a person's answer, it is blocked: see below.
 - **`subagent`**: `factory sdlc run begin RUN STEP` (its model comes from the step), then spawn one subagent with the

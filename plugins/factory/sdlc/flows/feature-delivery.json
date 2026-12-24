@@ -168,7 +168,7 @@
       "description": "Complete",
       "model": "sonnet",
       "budget_minutes": 20,
-      "instructions": "Stop after the commit: this flow's next steps run the review gate, push the work to its PR and land it.",
+      "instructions": "Stop once it is checked: the factory commits the work, and this flow's next steps review it, push it to its PR and land it.",
       "makes": [
         "complete.md"
       ]
@@ -267,7 +267,7 @@
           "decision": "approve"
         }
       },
-      "instructions": "The lane found the branch in conflict with main (git could not merge it). This step does one thing: resolve the open merge. Resolve the conflicts `git status` shows, keeping both sides' intent, and change nothing else: fix no other finding, tick nothing, and run no full test suite, by the factory's command or the suite's own: at most the tests of the files you resolved (CI runs on the merged work once it is pushed, and the lane tests the merged work again). This overrides the skill's section on a step that runs again. If no merge is open (a session run), merge origin/main first. Do not commit: the factory commits.",
+      "instructions": "The lane found the branch in conflict with main (git could not merge it). This step does one thing: resolve the open merge. Resolve the conflicts `git status` shows, keeping both sides' intent, and change nothing else: fix no other finding, tick nothing, and run no full test suite, by the factory's command or the suite's own: at most the tests of the files you resolved (CI runs on the merged work once it is pushed, and the lane tests the merged work again). This overrides the skill's section on a step that runs again. If no merge is open, nothing is left to resolve: say so. Do not commit: the factory commits.",
       "exits": {
         "ok": "gate"
       }

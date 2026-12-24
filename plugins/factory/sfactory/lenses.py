@@ -334,10 +334,30 @@ def render(report: dict[str, Any], bar: tuple[str, ...], open_at_bar: bool = Fal
     return "\n".join(out) + "\n"
 
 
+def as_reviewed(root: Path, report: dict[str, Any]) -> list[str]:
+    """Why the work is not as the report reviewed it, [] when it is: the report names the commit it read (`head`), that
+    is HEAD, and the worktree holds no change on it. The gate changes nothing: the build fixes what it finds."""
+    head = (_git(root, "rev-parse", "HEAD") or "").strip()
+    if not head:
+        return []
+    found: list[str] = []
+    named = report.get("head") if isinstance(report.get("head"), str) else ""
+    if len(named) < 7 or not head.startswith(named):
+        found.append(f"`head` is {named or 'missing'}, and the branch's head is {head[:10]}: name the commit you "
+                     "reviewed (`git rev-parse --short HEAD`)")
+    if changed := (_git(root, "status", "--porcelain", "--untracked-files=all") or "").splitlines():
+        found.append("the work changed during the review (" + ", ".join(c[3:] for c in changed[:8])
+                     + (" …" if len(changed) > 8 else "") + "): undo it, as `git status` shows; the review changes "
+                     "nothing, and the build fixes what it finds")
+    return found
+
+
 def check_report(cfg: config_mod.Config, path: Path, out: Callable[[str], None]) -> int:
-    """`factory lenses --check-report FILE`, the review gate's `after` check: 0 when the report keeps the contract."""
+    """`factory lenses --check-report FILE`, the review gate's `after` check: 0 when the report keeps the contract and
+    the work is as it reviewed it (`as_reviewed`)."""
     report, why = read_report(path)
-    problems = [why] if report is None else report_problems(report, chosen(cfg, cfg.root))
+    problems = [why] if report is None else [*report_problems(report, chosen(cfg, cfg.root)),
+                                             *as_reviewed(cfg.root, report)]
     if not problems:
         out(f"{path.name}: every lens the branch calls for reported")
         return 0

@@ -559,12 +559,13 @@ OUTPUT_COLUMNS = ("seq", "step", "attempt", "base", "after", "head", "commit_sha
 _JSON_COLUMNS = {"files", "kept", "links"}
 
 
-def output_begin(run_id: str, seq: int, step: str, attempt: int, base: str) -> None:
-    """A step attempt starts: the working tree it starts from (a snapshot's tree id)."""
+def output_begin(run_id: str, seq: int, step: str, attempt: int, base: str, head: str = "") -> None:
+    """A step attempt starts: the working tree it starts from (a snapshot's tree id) and the commit it starts on
+    (`head`, until `output_end` records the one it left)."""
     con = connect()
     try:
-        con.execute("INSERT OR IGNORE INTO outputs(run, seq, step, attempt, base) VALUES(?,?,?,?,?)",
-                    (run_id, seq, step, attempt, base))
+        con.execute("INSERT OR IGNORE INTO outputs(run, seq, step, attempt, base, head) VALUES(?,?,?,?,?,?)",
+                    (run_id, seq, step, attempt, base, head))
         con.commit()
     finally:
         con.close()

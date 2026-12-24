@@ -49,7 +49,7 @@ TRACKER_OPS = ("tasks", "get", "create", "update", "changes", "buckets", "setup"
 #   review the review gate reports a major finding once: the bar sends it back to the build
 # Every build writes work/<task>.txt; the sync resolves a merge by keeping both sides.
 AGENT = r'''
-import json, os, re, sys, time
+import json, os, re, subprocess, sys, time
 from pathlib import Path
 prompt = " ".join(sys.argv[1:])
 base = Path(os.environ["REPO"]).parent
@@ -74,8 +74,9 @@ def done():
 if skill == "review-code":
     found = [{"lenses": ["code"], "severity": "major", "place": "work/x.txt", "finding": "the work is unnamed",
               "fix": "name it"}] if "review" in does and once("review") else []
-    (out / "review.json").write_text(json.dumps({"lenses": [{"name": n, "reported": True, "attempt": 1}
-                                                            for n in ("code", "architect")], "findings": found}))
+    head = subprocess.run(["git", "rev-parse", "--short", "HEAD"], capture_output=True, text=True).stdout.strip()
+    (out / "review.json").write_text(json.dumps({"head": head, "findings": found, "lenses": [
+        {"name": n, "reported": True, "attempt": 1} for n in ("code", "architect")]}))
     done()
 if "resolve the open merge" in prompt:
     for path in Path(".").rglob("*.txt"):

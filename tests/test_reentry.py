@@ -446,8 +446,9 @@ class GateReview(Session):
     def gate(self, run_id: str) -> dict:
         began = flow.begin(self.p, run_id, "gate")
         self.assertTrue(began["ok"], began)
-        (Path(began["out"]) / "review.json").write_text(json.dumps({"lenses": [  # what the skill keeps, as it says to
-            {"name": n, "reported": True, "attempt": 1} for n in ("code", "architect")], "findings": []}))
+        (Path(began["out"]) / "review.json").write_text(json.dumps({  # what the skill keeps, as it says to
+            "head": outputs.head(self.repo), "findings": [],
+            "lenses": [{"name": n, "reported": True, "attempt": 1} for n in ("code", "architect")]}))
         self.assertTrue(flow.end(self.p, run_id, "gate", "ok")["ok"])
         self.assertTrue(flow.execute(self.p, run_id, "bar")["ok"])  # nothing at the bar: on to the merge question
         return began

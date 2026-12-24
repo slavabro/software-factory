@@ -34,6 +34,13 @@ REPORTED = {
     "findings": [FINDING, MINOR],
 }
 CLEAN = {**REPORTED, "findings": [MINOR]}
+
+
+def of_head(repo: Path, report: dict) -> dict:
+    """The report as the gate writes it: of the head it read (its check holds the work to it)."""
+    return {**report, "head": outputs.head(repo)[:7]}
+
+
 EARLY = {"lenses": [{"name": "code", "reported": False, "why": "launched, no answer yet"},
                     {"name": "architect", "reported": False}], "findings": []}
 
@@ -110,7 +117,7 @@ class GateStep(WithFactory):
         self.assertTrue(began["ok"], began)
         (Path(began["out"]) / "review-gate.md").write_text(block)
         if report is not None:
-            (Path(began["out"]) / lenses.REPORT).write_text(json.dumps(report))
+            (Path(began["out"]) / lenses.REPORT).write_text(json.dumps(of_head(self.repo, report)))
         return run_id, flow.check(self.p, run_id, "gate")
 
     def test_the_gate_has_the_check_by_its_block_whatever_flow_runs_it(self):
@@ -150,7 +157,7 @@ class Bar(WithFactory):
     def reviewed(self, run_id: str, report: dict) -> dict:
         began = flow.begin(self.p, run_id, "gate")
         self.assertTrue(began["ok"], began)
-        (Path(began["out"]) / lenses.REPORT).write_text(json.dumps(report))
+        (Path(began["out"]) / lenses.REPORT).write_text(json.dumps(of_head(self.repo, report)))
         self.assertTrue(flow.end(self.p, run_id, "gate", "ok")["ok"])
         self.assertEqual(flow.advance(self.p, runlog.get(run_id))["step"]["id"], "bar")
         return flow.execute(self.p, run_id, "bar")
@@ -164,7 +171,8 @@ class Bar(WithFactory):
         self.agent(run_id, "build", **{"code.py": "x = 1\n"})
         done = self.reviewed(run_id, CLEAN)
         self.assertTrue(done["ok"], done)
-        self.assertEqual(self.kept(run_id, "review-gate.md"), lenses.render(CLEAN, ("blocking", "major")))
+        self.assertEqual(self.kept(run_id, "review-gate.md"),
+                         lenses.render(of_head(self.repo, CLEAN), ("blocking", "major")))
         self.assertEqual(json.loads(self.kept(run_id, "left.json")), {"findings": [MINOR]})
         self.assertEqual(flow.advance(self.p, runlog.get(run_id))["step"]["id"], "approve-merge")
 
