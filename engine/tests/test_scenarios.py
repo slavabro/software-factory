@@ -46,7 +46,7 @@ TRACKER_OPS = ("tasks", "get", "create", "update", "changes", "buckets", "setup"
 #   shared the build adds its line to the end of shared.txt, where another change may add its own
 #   wait   the build waits for the file `go-<task>` beside the repo
 #   skill  the build changes a skill (skills/<task>.md), a path the project's `evals` tier covers
-#   review the review gate's fix leaves a failing test (`ci-red`) once, after the first checks passed
+#   review the review gate reports a major finding once: the bar sends it back to the build
 # Every build writes work/<task>.txt; the sync resolves a merge by keeping both sides.
 AGENT = r'''
 import json, os, re, sys, time
@@ -72,11 +72,10 @@ def done():
     sys.exit(0)
 
 if skill == "review-code":
-    if "review" in does and once("review"):
-        Path("ci-red").write_text("a test the review's fix broke\n")
-    (out / "review-gate.md").write_text("## Review gate\n\nNothing at the bar: no blocking or major finding.\n")
+    found = [{"lenses": ["code"], "severity": "major", "place": "work/x.txt", "finding": "the work is unnamed",
+              "fix": "name it"}] if "review" in does and once("review") else []
     (out / "review.json").write_text(json.dumps({"lenses": [{"name": n, "reported": True, "attempt": 1}
-                                                            for n in ("code", "architect")], "findings": []}))
+                                                            for n in ("code", "architect")], "findings": found}))
     done()
 if "resolve the open merge" in prompt:
     for path in Path(".").rglob("*.txt"):
@@ -304,8 +303,8 @@ class Scenario(EngineCase):
             ran = {e.activity_task_scheduled_event_attributes.activity_type.name for e in history.events} - {""}
             self.assertNotIn("prepare_worktree", ran)
         self.assert_landed(run_id, "T-1")
-        self.assertEqual(self.ran(run_id), ["start", "build", "open-pr", "checks", "gate", "evals", "push", "checks-again",
-                                            "name-in-pr", "unasked", "approve-merge", "queue", "landed"])  # each once
+        self.assertEqual(self.ran(run_id), ["start", "build", "gate", "bar", "open-pr", "checks", "evals", "name-in-pr",
+                                            "unasked", "approve-merge", "queue", "landed"])  # each once
         self.assertNotIn("hold", self.forge.pr(self.pr_of(run_id)).get("labels"))  # the yes released it
 
     def local_tier(self) -> Path:
@@ -330,8 +329,8 @@ class Scenario(EngineCase):
             await self.ended(run_id)
         run = self.assert_landed(run_id, "T-1")
         self.assertEqual(ran.read_text(), "run\nrun\n")  # failed once, then passed: the tier alone, not the gate
-        self.assertEqual(self.ran(run_id)[:9], ["start", "build", "open-pr", "checks", "gate", "evals", "build",
-                                                "open-pr", "checks"])
+        self.assertEqual(self.ran(run_id)[:11], ["start", "build", "gate", "bar", "open-pr", "checks", "evals", "build",
+                                                 "gate", "bar", "open-pr"])
         self.assertIn("eval blocked-when-unclear: no result returned", self.calls_of("T-1")[1])  # the log, to the build
         self.assertEqual(run.failures("evals"), 1)
 
@@ -410,11 +409,11 @@ class Scenario(EngineCase):
         run = self.assert_landed(run_id, "T-1")
         first, fixed = self.calls_of("T-1")
         self.assertIn("FAILED tests/test_work.py::test_it - ci-red is in the tree", fixed)  # the failed jobs' log
-        self.assertEqual(self.ran(run_id)[:6], ["start", "build", "open-pr", "checks", "build", "open-pr"])
+        self.assertEqual(self.ran(run_id)[:8], ["start", "build", "gate", "bar", "open-pr", "checks", "build", "gate"])
         self.assertEqual((run.failures("checks"), self.forge.reruns()), (1, 1))  # re-run once before it counted
         self.assertNotIn("ci-red", self.on_main())
 
-    async def test_red_checks_after_the_review_gate_go_back_to_the_build_before_the_person_is_asked(self):
+    async def test_a_finding_at_the_review_bar_goes_back_to_the_build_before_anything_is_pushed(self):
         self.behave(T_1=["review"])
         async with self.worker:
             await self.current()
@@ -422,12 +421,10 @@ class Scenario(EngineCase):
             await self.answer(run_id, "approve-merge")
             await self.land(run_id)
             await self.ended(run_id)
-        run = self.assert_landed(run_id, "T-1")  # asked once, on the head the checks passed on
-        self.assertEqual(self.ran(run_id)[:10], ["start", "build", "open-pr", "checks", "gate", "evals", "push", "checks-again",
-                                                 "build", "open-pr"])
-        self.assertIn("ci-red is in the tree", self.calls_of("T-1")[1])  # the failed jobs' log, to the build
-        self.assertEqual(run.failures("checks-again"), 1)
-        self.assertNotIn("ci-red", self.on_main())
+        run = self.assert_landed(run_id, "T-1")  # asked once, on the head the second review and the checks passed
+        self.assertEqual(self.ran(run_id)[:7], ["start", "build", "gate", "bar", "build", "gate", "bar"])
+        self.assertIn("`work/x.txt`: the work is unnamed. Fix: name it.", self.calls_of("T-1")[1])  # to the build
+        self.assertEqual((run.failures("bar"), run.failures("checks")), (1, 0))
 
     async def test_a_flaky_check_passes_on_its_re_run_with_no_lap_through_the_build(self):
         self.behave(T_1=["flaky"])
@@ -460,7 +457,7 @@ class Scenario(EngineCase):
             await self.ended(run_id)
         run = self.assert_landed(run_id, "T-1")
         ran = self.ran(run_id)
-        self.assertEqual(ran[ran.index("landed"):][:5], ["landed", "sync", "push", "checks-again", "name-in-pr"])
+        self.assertEqual(ran[ran.index("landed"):][:7], ["landed", "sync", "gate", "bar", "open-pr", "checks", "evals"])
         self.assertEqual(ran.count("build"), 1)  # the work before was not done again
         self.assertEqual(self.on_main().count("was here"), 2)  # both sides kept
         self.assertTrue([s for s in run.steps if s.step == "approve-merge"][-1].auto)  # the yes still stands

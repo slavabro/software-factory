@@ -6,11 +6,10 @@
   "patch": {
     "skip": [
       "build",
-      "open-pr",
-      "checks",
       "docs",
       "look",
       "gate",
+      "bar",
       "sync",
       "evals"
     ],
@@ -35,7 +34,7 @@
       "report-merge": {
         "inputs": {
           "checks": {
-            "from": "checks-again",
+            "from": "checks",
             "file": "checks.md"
           }
         },
@@ -66,21 +65,9 @@
           "ok": "complete"
         }
       },
-      "push": {
-        "description": "Open the PR, held for you: it waits for your yes",
-        "inputs": {
-          "hold": "true"
-        }
-      },
       "name-in-pr": {
         "description": "Name the task in the PR: it closes once its change lands and its rollout is healthy",
         "inputs": null
-      },
-      "checks-again": {
-        "on_fail": {
-          "back_to": "design",
-          "retries": 2
-        }
       },
       "landed": {
         "on_fail": {
@@ -89,6 +76,18 @@
         },
         "exits": {
           "rollout": "end"
+        }
+      },
+      "checks": {
+        "on_fail": {
+          "back_to": "design",
+          "retries": 2
+        }
+      },
+      "open-pr": {
+        "description": "Push the design and open its PR, held for you: CI runs on it, and it waits for your yes",
+        "inputs": {
+          "hold": "true"
         }
       }
     }

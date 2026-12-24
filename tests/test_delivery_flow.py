@@ -39,6 +39,59 @@ def repo_with(test: unittest.TestCase, text: str = "", skills: tuple[str, ...] =
     return config.load(root)
 
 
+
+def unchecked_heads(entries: list[dict]) -> list[str]:
+    """The routes `writer → asker` along which a step that asks a person about the head (`binds: head`) is reached from
+    a step that writes the work without a review and then CI after the last write. The writers: each agent step a way
+    back or a person's answer sends work to, each side step, and each agent step on the normal pass before the first
+    judgment (a review or CI). Every route is followed: the normal
+    pass, each `exits` target and each `on_fail.back_to`."""
+    by = {e["id"]: e for e in entries}
+    order = [e["id"] for e in entries]
+    reviewed = any(e["block"] == "factory:review-code" for e in entries)
+
+    def following(sid: str) -> str | None:
+        return next((i for i in order[order.index(sid) + 1:] if not by[i].get("side")), None)
+
+    def routes(e: dict) -> list[str]:
+        out = [t for t in (e.get("exits") or {}).values() if t in by]
+        if isinstance(e.get("on_fail"), dict):
+            out.append(e["on_fail"]["back_to"])
+        if e["kind"] != "human" or "approved" not in (e.get("exits") or {}):
+            if (e.get("exits") or {}).get("ok") not in by and (nxt := following(e["id"])):
+                out.append(nxt)
+        return out
+
+    sent = {t for e in entries for t in ([e["on_fail"]["back_to"]] if isinstance(e.get("on_fail"), dict) else [])}
+    sent |= {t for e in entries if e["kind"] in ("human", "script") for w, t in (e.get("exits") or {}).items()
+             if t in by and w != "ok" and w != "approved"}
+    judged = next((order.index(e["id"]) for e in entries if e["block"] in ("factory:review-code", "factory:ci-checks")),
+                  len(order))
+    writers = [e["id"] for e in entries if e["kind"] == "agent" and e["block"] != "factory:review-code"
+               and (e["id"] in sent or e.get("side") or order.index(e["id"]) < judged)]
+    found: list[str] = []
+    for writer in writers:
+        seen: set[tuple[str, int]] = set()
+        todo = [(t, 0 if reviewed else 1) for t in routes(by[writer])]
+        while todo:
+            sid, phase = todo.pop()
+            e = by[sid]
+            if sid in writers:
+                phase = 0 if reviewed else 1
+            elif e["block"] == "factory:review-code":
+                phase = max(phase, 1)
+            elif e["block"] == "factory:ci-checks":
+                phase = 2 if phase == 1 else phase
+            if (sid, phase) in seen:
+                continue
+            seen.add((sid, phase))
+            if e.get("binds") == "head":
+                if phase != 2 and f"{writer} → {sid}" not in found:
+                    found.append(f"{writer} → {sid}")
+                continue
+            todo += [(t, phase) for t in routes(e)]
+    return found
+
 class LensConfig(unittest.TestCase):
     def test_a_project_declares_lenses_and_defaults_to_none(self):
         self.assertEqual(repo_with(self).lenses, [])
@@ -393,7 +446,7 @@ class QuickChange(unittest.TestCase):
         self.assertEqual(self.ids[:2], ["start", "build"])
 
     def test_it_keeps_every_gate_to_the_merge(self):
-        self.assertEqual(self.ids, ["start", "build", "open-pr", "checks", "gate", "evals", "push", "checks-again", "name-in-pr",
+        self.assertEqual(self.ids, ["start", "build", "gate", "bar", "open-pr", "checks", "evals", "name-in-pr",
                                     "sync", "unasked", "approve-merge", "revise-merge", "queue", "landed"])
         main = next(s for s in self.project.processes["feature-delivery"]["steps"] if s["id"] == "approve-merge")
         mine = next(s for s in self.flow["steps"] if s["id"] == "approve-merge")
@@ -411,7 +464,7 @@ class QuickChange(unittest.TestCase):
         self.assertEqual(by["landed"]["exits"], main["landed"]["exits"])
         self.assertEqual(by["landed"]["exits"], {"conflict": "sync", "checks": "build", "rollout": "end"})  # back to its owner
         self.assertEqual(by["sync"]["exits"], main["sync"]["exits"])
-        self.assertEqual(by["sync"]["exits"], {"ok": "push"})  # the merged work is pushed, CI runs on it and you are asked again
+        self.assertEqual(by["sync"]["exits"], {"ok": "gate"})  # the merged work is reviewed, pushed and checked, then asked again
         self.assertTrue(by["sync"]["side"])
         self.assertNotIn("inputs", by["sync"])  # no design approval to hand it
 
@@ -428,7 +481,8 @@ class QuickChange(unittest.TestCase):
             with self.subTest(step=sid):
                 self.assertEqual({k: v for k, v in by[sid].items() if k != "stage"},
                                  {k: v for k, v in main[sid].items() if k != "stage"})
-        keep = lambda step: {k: v for k, v in step.items() if k not in ("inputs", "instructions", "shows", "review", "model", "budget_minutes")}
+        keep = lambda step: {k: v for k, v in step.items()
+                             if k not in ("inputs", "instructions", "shows", "review", "model", "budget_minutes", "stage")}
         for sid in ("gate", "approve-merge"):
             with self.subTest(looks_only=sid):
                 self.assertEqual(keep(by[sid]), keep(main[sid]))
@@ -1023,10 +1077,9 @@ class TheShippedStageSkills(unittest.TestCase):
 
 
 class TheShippedFlow(unittest.TestCase):
-    IDS = ["start", "design", "review", "look-plan", "report", "approve", "revise-design", "build", "docs", "open-pr",
-           "checks", "complete", "gate", "look", "evals", "push", "checks-again", "name-in-pr", "sync", "unasked", "report-merge",
-           "approve-merge",
-           "revise-merge", "queue", "landed"]
+    IDS = ["start", "design", "review", "look-plan", "report", "approve", "revise-design", "build", "docs", "complete",
+           "gate", "bar", "open-pr", "checks", "look", "evals", "name-in-pr", "sync", "unasked", "report-merge",
+           "approve-merge", "revise-merge", "queue", "landed"]
     PLAN = IDS  # it calls no other flow: CI on the pull request is the one full test run
 
     def project(self, text='[verify]\ncommands = ["true"]\n[ci]\ngate = "Tests"\n', **kw):
@@ -1066,37 +1119,52 @@ class TheShippedFlow(unittest.TestCase):
 
     def test_the_pr_opens_held_and_nothing_holds_it_afterwards(self):
         steps = {s["id"]: s for s in self.project().processes["feature-delivery"]["steps"]}
-        self.assertEqual(steps["open-pr"]["inputs"]["hold"], "true")
-        self.assertEqual(steps["push"]["inputs"]["hold"], "true")  # a revision pushed after a release is held again
+        self.assertEqual(steps["open-pr"]["inputs"]["hold"], "true")  # every push, a revision's too, is held
+        self.assertEqual(steps["open-pr"]["inputs"]["body"], {"from": "bar", "file": "review-gate.md"})
         self.assertNotIn("hold", steps)  # no window between opening and holding
-        self.assertEqual(self.IDS[self.IDS.index("build") + 1:][:3], ["docs", "open-pr", "checks"])  # once it is built
+        self.assertEqual(self.IDS[self.IDS.index("gate"):][:4], ["gate", "bar", "open-pr", "checks"])  # once reviewed
         self.assertEqual(steps["checks"]["on_fail"], {"back_to": "build", "retries": 2})
+        self.assertEqual(steps["bar"]["on_fail"], {"back_to": "build", "retries": 2})
 
-    def test_the_person_is_asked_to_merge_only_a_head_whose_checks_passed(self):
-        """The review gate pushes its own fixes after the first checks, and a sync pushes a merge of main: the checks
-        run again on the head the person is asked about, and red goes back to the build as the first checks' red does."""
+    def test_every_head_the_merge_question_is_asked_about_passed_review_and_ci_as_it_is(self):
+        """The principle, on every shipped flow and every route through it: from any step that writes the work (an
+        agent step a way back or a person sends work to, a side step, and each agent step before the first judgment),
+        a step that asks a person about the head (`binds: head`) is reached only through a review (`factory:review-code`)
+        and then CI (`factory:ci-checks`), with no step that writes the work after them. A flow with no review needs CI
+        only. The review only reports, so nothing after it moves the head."""
         project = self.project()
-        work = {"feature-delivery": "build", "quick-change": "build", "quality-fix": "build", "design-to-main": "design"}
-        for pid in work:
+        asked = 0
+        for pid in project.processes:
+            entries = flow.plan(project, pid)
+            by = {e["id"]: e for e in entries}
+            if not any(e.get("binds") == "head" for e in entries):
+                continue
+            asked += 1
             with self.subTest(flow=pid):
-                entries = flow.plan(project, pid)
-                ids = [e["id"] for e in entries]
-                ask = ids.index("approve-merge")
-                pushes = [i for i, e in enumerate(entries[:ask]) if e["block"] == "factory:open-pr"]
-                checks = [i for i, e in enumerate(entries[:ask]) if e["block"] == "factory:ci-checks"]
-                self.assertGreater(checks[-1], pushes[-1], ids)  # the last push is checked before the ask
-                for e in entries[checks[-1]:ask]:  # and nothing after the checks makes new work
-                    self.assertTrue(e["kind"] != "agent" or e["side"] or e["block"] == "factory:report", e["id"])
-                for e in entries:  # a side step's way back rejoins before that last push
-                    for to in e.get("exits", {}).values():
-                        if e["side"] and to in ids and ids.index(to) < ask:
-                            self.assertLessEqual(ids.index(to), pushes[-1], (e["id"], to))
-                self.assertEqual(entries[checks[-1]]["on_fail"], {"back_to": work[pid], "retries": 2})
-                self.assertEqual(entries[checks[-1]]["makes"], ["checks.md"])
-                report = next((e for e in entries if e["id"] == "report-merge"), None)
+                self.assertEqual(unchecked_heads(entries), [], pid)
+                gates = [e for e in entries if e["block"] == "factory:review-code"]
+                for gate in gates:  # the review reports; it is never what sends the run back or onward by itself
+                    self.assertNotIn("on_fail", gate)
+                    self.assertIn("review.json", gate["makes"])
+                for bar in (e for e in entries if e["block"] == "factory:review-bar"):  # what is open, shown first
+                    for asker in (e for e in entries if e.get("binds") == "head"):
+                        self.assertEqual(asker["review"]["files"][0], {"from": bar["id"], "file": "review-gate.md"})
+                report = by.get("report-merge")
                 if report:  # the brief names the commit the checks passed on
-                    self.assertEqual(report["inputs"]["checks"], {"from": "checks-again", "file": "checks.md"})
-                    self.assertIn("input `checks`", report["instructions"])
+                    self.assertEqual(report["inputs"]["checks"], {"from": "checks", "file": "checks.md"})
+        self.assertGreaterEqual(asked, 4)  # feature delivery, quick fix, quick change, design to main
+
+    def test_the_walk_finds_a_head_asked_about_unchecked(self):
+        """The walk itself: a flow that reviews after CI, or writes after CI, is caught."""
+        project = self.project()
+        base = flow.plan(project, "quick-change")
+        ids = [e["id"] for e in base]
+        late = [base[ids.index(i)] for i in ("start", "build", "open-pr", "checks", "gate", "bar", "approve-merge")]
+        self.assertEqual(unchecked_heads(late), ["build → approve-merge"])
+        self.assertEqual(unchecked_heads(base), [])
+        revise = base[ids.index("revise-merge")]
+        shortcut = [e if e is not revise else {**revise, "exits": {"ok": "approve-merge"}} for e in base]
+        self.assertEqual(unchecked_heads(shortcut), ["revise-merge → approve-merge"])  # a revision asked about unreviewed
 
     def test_the_evals_step_keeps_its_record_and_the_merge_brief_reads_it(self):
         """The local-only tiers keep a record of what ran, or that nothing did, and the brief says so."""
