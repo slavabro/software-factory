@@ -52,7 +52,8 @@ from temporalio.exceptions import ApplicationError, WorkflowAlreadyStartedError
 from temporalio.service import RPCError, RPCStatusCode
 
 from engine import discuss, factory
-from engine import sleeps
+from engine import process, sleeps
+from engine.activities.repo import HEARTBEAT_EVERY
 from engine import settings as settings_mod
 from engine.recorded import recorded
 from engine.factory import agentsession, config, identity, install
@@ -60,6 +61,7 @@ from engine.factory import brief as factory_brief
 from engine.factory import flow as factory_flow
 from engine.factory import events as factory_events
 from engine.factory import flowstats, runlog, runner, targets
+from engine.factory import outputs as factory_outputs
 from engine.factory import starts as factory_starts
 from engine.models import (
     EmitInput,
@@ -572,16 +574,41 @@ class FlowActivities:
             return production.step_act(self.settings, run.project, run.subject, entry["production"], given, who,
                                        roll_out)
 
+        # the command's process group is recorded with the run's outputs (never in a light run's folder, which
+        # stays empty), so a later attempt stops one a dead worker left, and a cancel stops the one running now
+        record = factory_outputs.root() / inp.run_id
+        pids: list[int] = []
+
+        def running(pid: int) -> None:
+            pids.append(pid)
+            process.write_pidfile(record, pid)
+
         def go() -> dict[str, Any]:
             with merged(inp.ref, inp.run_id) as project:
                 try:
                     done: dict[str, Any] = factory_flow.execute(project, inp.run_id, inp.step, act,
-                                                                 attempt=inp.attempt, slept=self._slept_since)
+                                                                 attempt=inp.attempt, slept=self._slept_since,
+                                                                 started=running)
                     return done
                 except factory_flow.FlowError as e:
                     raise _flow_error(e) from None
+                finally:
+                    for pid in pids:
+                        process.clear_pidfile(record, pid)
 
-        done = await asyncio.to_thread(go)
+        await asyncio.to_thread(process.kill_stale, record)  # a command a dead worker left running
+        # the commands run until they end: the activity says it is alive while they run, and a cancel (the run
+        # stopped, the worker shutting down) takes the running command's whole group
+        task = asyncio.ensure_future(asyncio.to_thread(go))
+        try:
+            while not task.done():
+                if activity.in_activity():  # called as a plain function too (a test, a step run again by hand)
+                    activity.heartbeat()
+                await asyncio.wait({task}, timeout=HEARTBEAT_EVERY)
+        except asyncio.CancelledError:
+            await asyncio.to_thread(process.kill_stale, record)
+            raise
+        done = task.result()
         await asyncio.to_thread(report_current, inp.ref, inp.run_id)
         message = str(done["result"])
         run = runlog.get(inp.run_id)

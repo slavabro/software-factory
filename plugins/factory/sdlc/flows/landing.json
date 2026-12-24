@@ -14,7 +14,6 @@
   "steps": [
     {"id": "look", "block": "factory:lane-look", "stage": "Land", "description": "Look for anything to land or record",
      "exits": {"idle": "end"}},
-    {"id": "land", "block": "factory:lane", "description": "Land what is queued, one after another",
-     "inputs": {"wait_minutes": "40"}}
+    {"id": "land", "block": "factory:lane", "description": "Land what is queued, one after another"}
   ]
 }

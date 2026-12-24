@@ -73,9 +73,6 @@
       "id": "checks",
       "block": "factory:ci-checks",
       "description": "Wait for the checks on the upgrade: red goes back to the upgrade with the log",
-      "inputs": {
-        "wait_minutes": "40"
-      },
       "on_fail": {
         "back_to": "upgrade",
         "retries": 2

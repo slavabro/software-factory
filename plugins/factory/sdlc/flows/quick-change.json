@@ -177,9 +177,6 @@
       "id": "landed",
       "block": "factory:landed",
       "description": "Wait for the landing: the lane tests it on main as it is and lands that, then its rollout; healthy, the task closes. Put out, it goes back: a conflict to the sync, red checks to the build with the log",
-      "inputs": {
-        "wait_minutes": "120"
-      },
       "transient_retries": 5,
       "exits": {
         "conflict": "sync",

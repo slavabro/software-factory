@@ -9,6 +9,7 @@ import io
 import json
 import os
 import sys
+import time
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -447,6 +448,66 @@ class FailedLog(Suite):
         log = self.base / "log.txt"
         flow.run_action(self.base, {"run": "echo fine"}, dict(os.environ), log)
         self.assertFalse(log.exists())
+
+
+
+def alive(pid: int) -> bool:
+    try:
+        os.kill(pid, 0)
+        return True
+    except ProcessLookupError:
+        return False
+
+
+def until(check, what: str) -> None:
+    """Wait for `check()`, a state the test is about, up to the one deadline a test run has."""
+    deadline = time.monotonic() + 10
+    while not check():
+        if time.monotonic() > deadline:
+            raise AssertionError(f"still not {what}")
+        time.sleep(0.05)
+
+
+class Commands(Suite):
+    """A script step's commands end when they end: the factory gives them no time of its own, so a step that waits
+    (for CI, for its landing) ends at its own declared wait. A command that is stopped, at a limit its project declared
+    or because the step is stopped under it, goes with every process it started."""
+
+    def test_a_steps_commands_are_given_no_time_limit(self):
+        self.make({"proved": PROVED}, toml='[verify]\ncommands = ["true"]\n')
+        self.start("proved")
+        self.agent("build", **{"a.txt": "x\n"})
+        given, real = [], flow.run_action
+
+        def spy(root, action, env, log=None, started=None):
+            given.append(action)
+            return real(root, action, env, log, started)
+
+        with mock.patch.object(flow, "run_action", spy):
+            self.assertTrue(self.script("verify.run")["ok"])
+        self.assertTrue(given)
+        self.assertEqual([a["name"] for a in given if "timeout_seconds" in a], [])
+
+    def test_a_command_stopped_at_its_declared_limit_takes_every_process_it_started(self):
+        child = self.base / "child"
+        done = flow.run_action(self.base, {"run": f"sleep 30 & echo $! > {child}; wait", "timeout_seconds": 1},
+                               dict(os.environ))
+        self.assertEqual(done["code"], 124)
+        until(lambda: not alive(int(child.read_text())), "gone: the command's own child")
+
+    def test_a_command_whose_step_is_stopped_under_it_takes_every_process_it_started(self):
+        child, leader = self.base / "child", []
+
+        def started(pid: int) -> None:
+            leader.append(pid)
+            until(lambda: child.exists() and child.read_text().strip(), "started: the command's child")
+            raise KeyboardInterrupt  # the step stopped: a cancel, a shutdown
+
+        with self.assertRaises(KeyboardInterrupt):
+            flow.run_action(self.base, {"run": f"sleep 30 & echo $! > {child}; wait"}, dict(os.environ),
+                            started=started)
+        until(lambda: not alive(int(child.read_text())), "gone: the command's own child")
+        until(lambda: not alive(leader[0]), "gone: the command")
 
 
 if __name__ == "__main__":

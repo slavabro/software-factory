@@ -45,6 +45,7 @@ from temporalio.common import RetryPolicy, VersioningBehavior
 from temporalio.exceptions import ActivityError, ApplicationError, CancelledError, TimeoutError, TimeoutType
 
 with workflow.unsafe.imports_passed_through():
+    from factory_runtime.process.steps import MAX_DURATION_SECONDS
     from engine.models import (
         FlowCheck,
         FlowHold,
@@ -103,7 +104,10 @@ def is_lost(e: ActivityError) -> bool:
 
 STATE = timedelta(minutes=2)  # a state activity: git reads and the run log
 WAIT = timedelta(minutes=8)  # a decision opens: its brief, with its one cheap agent pass (5 minutes at most)
-COMMANDS = timedelta(hours=2)  # a script step's commands (each has its own timeout)
+# source: Temporal requires every activity to have a start_to_close or a schedule_to_close timeout (temporalio,
+# workflow.execute_activity). A script step's commands have no time of their own: the activity takes the longest
+# duration there is (factory_runtime's MAX_DURATION_SECONDS) and is held alive by its heartbeats alone.
+UNTIL_IT_ENDS = timedelta(seconds=MAX_DURATION_SECONDS)
 BEHIND_RECHECK = timedelta(minutes=2)  # a start the engine's age refused asks again this often
 BEHIND_LIMIT = timedelta(hours=2)  # and gives up (skipped, saying why) after this long: the deploy did not come
 HOLD_RECHECK = timedelta(minutes=30)  # a run held for the spend switch reads it again this often, signal or not
@@ -304,7 +308,11 @@ class FlowWorkflow:
                 await workflow.sleep(timedelta(seconds=nxt.world_pause))
                 self.state = f"{nxt.step} ({nxt.how})"
             if nxt.how == "exec":
-                await self._state("flow_exec", this, FlowStepResult, COMMANDS)
+                await workflow.execute_activity(
+                    "flow_exec", this, result_type=FlowStepResult, start_to_close_timeout=UNTIL_IT_ENDS,
+                    heartbeat_timeout=HEARTBEAT_TIMEOUT, retry_policy=SHORT,
+                    cancellation_type=workflow.ActivityCancellationType.WAIT_CANCELLATION_COMPLETED,
+                    summary="flow exec")
                 continue
             self.spend_on = False  # before each read: a signal that comes while it reads is kept, not lost
             held = await self._state("flow_hold", this, FlowHold)
