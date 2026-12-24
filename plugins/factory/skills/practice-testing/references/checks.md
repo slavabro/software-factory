@@ -14,7 +14,7 @@
 
 Each sign is a lead, not a verdict: read the test and report only when the rule is broken.
 
-- A sleep in a test (`time.sleep(`, `asyncio.sleep(`, `setTimeout(` awaited, `Thread.sleep(`): testing.deterministic. Fix: wait on the event the code emits or advance a controlled clock; where only polling can tell, poll the condition under a deadline that only bounds failure.
+- A sleep in a test (`time.sleep(`, `asyncio.sleep(`, `setTimeout(` awaited, `Thread.sleep(`): testing.deterministic. Fix: wait on the event the code emits, or advance a controlled clock.
 - `datetime.now()`, `date.today()`, `Date.now()`, `new Date()`, `time.time()` or `random` / `uuid4()` in a test body, or in code it asserts on, without injection: testing.deterministic. Fix: inject the clock, seed, or ids.
 - A skipped or disabled test (`@pytest.mark.skip`, `skipIf`, `xit(`, `it.skip(`, `describe.skip(`, `@Disabled`, `t.Skip(`) with no reason or no owner, or a focused test (`.only(`, `fit(`, `fdescribe(`) left in: testing.no-disabled.
 - A retry wrapper or flag on a test (`@flaky`, `reruns=`, `retries:`, `--reruns`): testing.no-flaky.

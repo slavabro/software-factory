@@ -33,7 +33,7 @@ The reviewer reads `references/checks.md` (its test is `references/fixture.md`);
 
 **No live calls.** CI must cost nothing and need no network. Fake the provider at the client boundary (the project's own client class or the model gateway), not by patching the code under test. A live test carries a marker CI never selects, and a run command that names it.
 
-**Time, randomness, ids.** A sleep, or a wait sized to how fast the machine ran today, is a guess that turns flaky on a slower one: wait on the event the code emits, or advance a controlled clock. Where only polling can tell, poll the condition under a deadline that bounds failure alone: the test passes the moment the condition holds, and its result never depends on the deadline's value (`principles.no-magic-values`). Freeze or inject the clock for anything near a boundary (midnight, month end, a timezone shift, a daylight-saving day); seed the generator; assert on ids the test supplied.
+**Time, randomness, ids.** A sleep, or a wait sized to how fast the machine ran today, is a guess that turns flaky on a slower one: wait on the event the code emits, or advance a controlled clock. A test of a timeout or a schedule advances the clock past it instead of waiting it out (`principles.no-magic-values`). Freeze or inject the clock for anything near a boundary (midnight, month end, a timezone shift, a daylight-saving day); seed the generator; assert on ids the test supplied.
 
 **Fixtures.** A factory builds a valid object and lets a test override only what it is about, so the test shows what matters. Shared mutable state couples tests: one passes alone and fails in a suite, or the reverse. Prefer a fresh value or a rolled-back transaction per test.
 

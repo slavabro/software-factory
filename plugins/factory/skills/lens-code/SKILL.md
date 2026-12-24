@@ -61,15 +61,16 @@ Use a file and line (`path:line`) for code, a section heading for a design. Word
 - Security: injection, secrets in code or logs, unsafe input, missing authorisation.
 - Tests: would a test in this change fail if the behaviour regressed? New behaviour without a test is a finding.
 - Simplicity: duplication of something the repo already has, dead code, an abstraction nothing needs.
-- Magic values (`principles.no-magic-values`): a bare number that decides behaviour (a wait, a poll interval, a retry
-  limit, a size, a threshold, a budget) with no name for what it bounds; the same value set in two places; a measured
-  or tuned guess standing in for an event or state the code could read; a test that sleeps or waits a time sized to
-  the machine. A named bound on a failure nothing signals, a setting with its reason and a cited domain limit are fine.
+- Magic values (`principles.no-magic-values`, engineering rules §6): a number that decides behaviour (a wait, a poll
+  interval, a timeout, a retry limit, a size, a threshold) where the code could use what it stands in for: the event,
+  the process ending, the outside system's own end state, one retry per distinct cause, the view choosing how much to
+  show. Also the same value set in two places, a measured or tuned guess, and a test that sleeps. A person's policy
+  read from a setting with its reason, and a cited outside fact (an API limit, an exit code), are fine.
 - Hygiene the project's rules ask of a change: for example no AI attribution lines in files or in the commit
   messages (`git log BASE..HEAD`), if the rules say so.
 
 **In a design (mode `design`):** the same questions about what the design specifies. Is each code example correct and
 complete? Is every error case handled and named? Is each acceptance criterion checkable, and is there a test for
-each behaviour? Is every number that decides behaviour a named bound, a setting or a cited fact, and does each test
+each behaviour? Is every number that decides behaviour replaced by its signal, or else a setting or a cited fact, and does each test
 that involves time say which event or clock drives it? Does the checklist cover every file in the Files table? Does a step depend on something a later step
 creates?

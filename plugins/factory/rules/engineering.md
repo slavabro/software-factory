@@ -68,15 +68,15 @@ targets one OS on purpose (a Docker image, a Linux-only server's installer), wit
 
 ## 6. No magic values
 
-Behaviour follows state and events. A number that decides behaviour (a time, a count, a retry limit, a size, a
-threshold, a percentage, a budget) is allowed only as one of three:
+Behaviour follows state and events. Before adding a number that decides behaviour (a time, a count, a retry limit, a
+size, a threshold, a percentage), replace it with the mechanism it stands in for:
 
-- **A bound** that detects a failure where nothing signals it (a process that hangs): named for what it bounds,
-  declared in one place, and correctness never depends on its exact value. Meeting it is reported as a failure, never
-  taken as done.
-- **A policy the person chooses:** a setting with its reason, not a code constant.
-- **A fact of the domain,** such as a protocol or API limit: named, and its source cited.
+- wait on the event itself, not a poll or a timer;
+- detect a crash by the process ending, not a timeout;
+- wait on an outside system's own end state, under that system's own limit;
+- retry once per distinct cause, and the same cause twice goes to a person;
+- keep everything and let the view decide how much to show.
 
-Never a measured or tuned guess standing in for a missing signal, and never the same value in two places: derive a
-value from state or from another declared value when you can. Tests drive time with events or a controlled clock,
-never sleeps. Designs answer it as `principles.no-magic-values`.
+The only numbers left are the person's policies, read from a setting with its reason, and cited facts of the outside
+world, such as an API limit or an exit code. Never a tuned or measured guess, and never the same value twice. Tests
+drive time with events or a controlled clock, never sleeps. Designs answer it as `principles.no-magic-values`.
