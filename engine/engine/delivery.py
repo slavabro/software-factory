@@ -19,7 +19,7 @@ from __future__ import annotations
 import asyncio
 import time
 from dataclasses import dataclass, replace
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import Any
 
 from engine import awake, production, schedules
@@ -169,7 +169,7 @@ def _one(p: production.ProductView, env: Any, before: Any, now: float) -> Next:
 def on_its_way(p: production.ProductView, nexts: list[Next]) -> bool:
     """Whether a release is on its way into an environment whose gate ships by itself: it ships or rolls now, or, into
     the first environment, a release newer than what runs waits only for its CI. Delivery has work then, and holds the
-    machine awake for it (awake.work): asleep, it would ship nothing until someone woke the machine."""
+    machine awake for it until its next read (awake.work): asleep, it would ship nothing until someone woke the machine."""
     first = p.deploy.environments[0].name if p.deploy.environments else ""
     releases = (p.releases.value if p.releases else None) or []
     order = [r.version for r in releases]
@@ -206,12 +206,13 @@ async def _runs(client: Any, p: production.ProductView) -> dict[str, Reading[Any
     return runs
 
 
-async def deliver(client: Any, settings: EngineSettings, readings: Readings) -> list[str]:
+async def deliver(client: Any, settings: EngineSettings, readings: Readings, until_next: timedelta) -> list[str]:
     """One turn of delivery control: every environment whose next release ships by itself starts its rollout.
     Each project's default branch is fetched first (a merged policy applies at once). Only products with a gate that
     ships by itself are read; readings are kept between turns, each refreshed by its own reader, and a release about
     to start is decided again from fresh reads (a kept record may predate the rollout that just finished), with its
-    pause read fresh too (production.deploy). One product's failure is said and never stops the others."""
+    pause read fresh too (production.deploy). One product's failure is said and never stops the others. A release on its
+    way holds the machine `until_next` read (awake.work); a turn with none lets it go."""
     async def fetch(root: Any) -> None:
         try:
             await asyncio.to_thread(schedules.fetch_default, root)
@@ -227,7 +228,7 @@ async def deliver(client: Any, settings: EngineSettings, readings: Readings) -> 
             p = replace(p, rollouts=await _runs(client, p))
             nexts = decide(p)
             if on_its_way(p, nexts):
-                awake.work()
+                awake.work(until_next)
             due = [n for n in nexts if n.state == SHIPS]
             if due:  # decided again on fresh reads before anything starts: this product's kept reads are redone
                 for kind in ("deploy.record", "deploy.paused", "deploy.releases", "instance.health"):

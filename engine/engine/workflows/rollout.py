@@ -30,6 +30,7 @@ YES_WITHIN = timedelta(days=7)  # a wave waiting for a person's yes this long: t
 READ_TIME = timedelta(minutes=2)
 READ_RETRY = RetryPolicy(maximum_interval=timedelta(minutes=1))  # until the read's own deadline
 ASK_ONCE = RetryPolicy(maximum_attempts=1)
+TURN_ENDS = ("production_done",)  # the rollout is over: the machine is no longer held for it (engine/awake.py)
 
 
 class Stop(Exception):
