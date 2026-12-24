@@ -1,6 +1,6 @@
 # #512: The Desk's Overview and Inbox are still slow, and every page stalls during a rollout
 
-**Design:** awaiting review
+**Design:** approved
 
 ## Description
 
@@ -299,9 +299,9 @@ page = "/inbox"
 
 ## Implementation Checklist
 
-1. Modify `engine/engine/readings.py`: add `Reader.first` and `Reader.heavy`, `HEAVY_WORKERS`, the two readers, `retry=15` on `engine.state`, `heavy=True` on the three transcript readers.
-2. Modify `engine/engine/readings.py`: rewrite `Kept.__init__`, `_refresh`, `_wait`, `get`, `expire` and `Readings.__init__`/`changed` as in the examples.
-3. Modify `engine/engine/desk/server.py`: `_live_read` and `live()`; `_record_read` and `answered`; `overview_reads` and `inbox` use them; the API's acting branch calls `changed(wait=False)`; `warm()` primes the new readers.
+- [x] 1. Modify `engine/engine/readings.py`: add `Reader.first` and `Reader.heavy`, `HEAVY_WORKERS`, the two readers, `retry=15` on `engine.state`, `heavy=True` on the three transcript readers.
+- [x] 2. Modify `engine/engine/readings.py`: rewrite `Kept.__init__`, `_refresh`, `_wait`, `get`, `expire` and `Readings.__init__`/`changed` as in the examples.
+- [x] 3. Modify `engine/engine/desk/server.py`: `_live_read` and `live()`; `_record_read` and `answered`; `overview_reads` and `inbox` use them; the API's acting branch calls `changed(wait=False)`; `warm()` primes the new readers.
 4. Modify `engine/tests/test_readings.py`: tests 1 to 5.
 5. Modify `engine/tests/test_desk.py`: tests 6 to 8; remove #479's failure-not-kept test the new rule replaces.
 6. Modify `docs/designs/platform.md`: §5's guarantee, as in the Files table.

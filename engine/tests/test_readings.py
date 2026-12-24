@@ -6,9 +6,10 @@ import re
 import threading
 import time
 import unittest
+from typing import Any
 
 from engine.desk import pages
-from engine.readings import READERS, Kept, Reader, Reading, Readings, Stamped, every
+from engine.readings import HEAVY_WORKERS, READERS, Kept, Reader, Reading, Readings, Stamped, every
 from engine.factory import ui
 
 
@@ -70,6 +71,87 @@ class ReadingsTest(unittest.TestCase):
         changed.get("k", broken)
         changed.expire()  # a change was made: the person sees what it did, so this one is waited for
         self.assertEqual(changed.ask("k", lambda: "new").value, "new")
+
+    @staticmethod
+    def settle(kept: Kept[Any], key: str) -> None:
+        """Wait for the read of `key` under way behind the page."""
+        kept._wait(key, 5)
+
+    def test_a_cold_key_waits_at_most_first_and_is_read_behind(self):
+        go = threading.Event()
+        self.addCleanup(go.set)
+        kept: Kept[str] = Kept(Reader("slow", "a slow source", fresh=60, stale=600, first=0.05))
+        started = time.monotonic()
+        got = kept.get("k", lambda: (go.wait(5), "value")[1])
+        self.assertLess(time.monotonic() - started, 0.5)
+        self.assertEqual((got.value, got.read_at, got.error), (None, None, ""))  # being read
+        go.set()
+        self.settle(kept, "k")
+        self.assertEqual(kept.get("k", lambda: "again").value, "value")
+
+    def test_a_failed_cold_read_is_not_tried_again_inside_its_window(self):
+        reads: list[int] = []
+
+        def broken() -> str:
+            reads.append(1)
+            raise OSError("the store is locked")
+
+        kept: Kept[str] = Kept(Reader("t", "a source", fresh=60, stale=600, retry=0), background=False)
+        for _ in range(5):
+            got = kept.get("k", broken)
+        self.assertEqual((got.value, got.error, len(reads)), (None, "the store is locked", 1))
+
+    def test_an_expired_key_shows_the_new_value_when_the_read_is_quick_the_old_when_slow(self):
+        kept: Kept[str] = Kept(Reader("t", "a source", fresh=60, stale=600, first=0.2))
+        self.assertEqual(kept.get("k", lambda: "old").value, "old")
+        kept.expire()
+        self.assertEqual(kept.get("k", lambda: "new").value, "new")  # a person sees what they did
+        go = threading.Event()
+        self.addCleanup(go.set)
+        kept.expire()
+        started = time.monotonic()
+        got = kept.get("k", lambda: (go.wait(5), "newer")[1])
+        self.assertLess(time.monotonic() - started, 1.0)
+        self.assertEqual(got.value, "new")  # the slow read goes on behind the page
+        go.set()
+        self.settle(kept, "k")
+        self.assertEqual(kept.peek("k").value, "newer")
+
+    def test_a_change_without_waiting_refreshes_behind_the_next_look(self):
+        readings = Readings(readers={"t": Reader("t", "a source", fresh=60, stale=600, local=True)})
+        reads: list[str] = []
+
+        def read() -> str:
+            reads.append("read")
+            return f"value {len(reads)}"
+
+        self.assertEqual(readings.get("t", "k", read).value, "value 1")
+        readings.changed(wait=False)
+        self.assertEqual(readings.get("t", "k", read).value, "value 1")  # the old value, at once
+        self.settle(readings.of("t"), "k")
+        self.assertEqual((len(reads), readings.of("t").peek("k").value), (2, "value 2"))
+
+    def test_heavy_readers_share_their_slots(self):
+        readers = {k: Reader(k, "the session transcripts", fresh=60, stale=600, heavy=True) for k in ("a", "b")}
+        readings = Readings(readers=readers)
+        lock, running, peak, go = threading.Lock(), [0], [0], threading.Event()
+        self.addCleanup(go.set)
+
+        def parse() -> str:
+            with lock:
+                running[0] += 1
+                peak[0] = max(peak[0], running[0])
+            go.wait(0.3)
+            with lock:
+                running[0] -= 1
+            return "parsed"
+
+        for i in range(5):
+            readings.of("ab"[i % 2]).refresh(i, parse)
+        for i in range(5):
+            self.settle(readings.of("ab"[i % 2]), i)
+        self.assertEqual(peak[0], HEAVY_WORKERS)
+        self.assertEqual({readings.of("ab"[i % 2]).peek(i).value for i in range(5)}, {"parsed"})
 
     def test_readings_by_kind_share_one_table(self):
         readings = Readings(background=False)

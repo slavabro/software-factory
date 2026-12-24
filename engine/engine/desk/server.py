@@ -58,7 +58,7 @@ from engine.factory import board as factory_board
 from engine.factory import brief as factory_brief
 from engine.factory import report_page as factory_report_page
 from engine.factory import targets as factory_targets
-from engine.readings import Reading, Readings
+from engine.readings import Reading, Readings, Stamped
 from engine.factory import agent as factory_agent
 from engine.factory import flow as factory_flow
 from engine.factory import install, keptpage, outputs, runlog, ui
@@ -324,22 +324,20 @@ class Desk:
             pollers, pollers_error = None, _short(e)
         return pages.Live(snap, pollers=pollers, pollers_error=pollers_error)
 
-    def _live_read(self, settings: EngineSettings) -> pages.Live:
+    def _live_read(self, settings: EngineSettings) -> Stamped[pages.Live]:
         try:
-            return self._on_loop(self._read(settings))
+            live = self._on_loop(self._read(settings))
         except TimeoutError as e:
-            return pages.Live(None, _short(e))
+            live = pages.Live(None, _short(e))
+        return Stamped(live, time.time(), live.error if live.snap is None else "")
 
     def live(self, settings: EngineSettings) -> pages.Live:
         """What the engine is now, kept behind the pages (`engine.state`): a look takes the last answer at once and a
-        refresh runs behind it. A read that failed is shown as it is and not kept, so the next look asks again."""
-        kept = self.readings.of("engine.state")
-        got = kept.get(settings.repos, partial(self._live_read, settings))
-        live = got.value or pages.Live(None, got.error or "the engine was not read")
-        if live.snap is None:
-            kept.forget(settings.repos)
-            return live
-        return replace(live, read=got)  # the pages say how old it is (pages.as_of)
+        refresh runs behind it. A down engine is kept too, with why, and asked again after the reader's retry: a look
+        never waits for a connect that is known to fail."""
+        got = self.readings.get("engine.state", settings.repos, partial(self._live_read, settings))
+        live = got.value or pages.Live(None, got.error or "the engine is being read")
+        return live if live.snap is None else replace(live, read=got)  # the pages say how old it is (pages.as_of)
 
     def catalogue(self, settings: EngineSettings) -> tuple[ops.FlowsView, Reading[ops.FlowsView]]:
         """Every flow, read from each repo at its merged commit, kept behind the pages (`flows.catalogue`): local, so an
@@ -445,6 +443,9 @@ class Desk:
         self.readings.of("production").refresh("all", partial(self.production_read, settings))
         self.readings.of("engine.state").refresh(settings.repos, partial(self._live_read, settings))
         self.readings.of("inbox").refresh(settings.repos, partial(self._inbox_read, settings))
+        self.readings.of("answered").refresh(1, lambda: ops.answered(settings, days=1))
+        self.readings.of("answered").refresh(ops.ANSWERED_DAYS, lambda: ops.answered(settings, days=ops.ANSWERED_DAYS))
+        self.readings.of("overview.record").refresh(settings.repos, partial(self._record_read, settings))
         self.readings.ask("flows.figures", "all",  # the catalogue read behind the pages too: the start never waits
                           lambda: ops.flows_figures(settings, self.catalogue(settings)[0]))
         for entry in settings.repos:
@@ -461,21 +462,30 @@ class Desk:
         return production.read(settings, self.readings, lambda project, env: self.on_engine(
             settings, lambda c: production.rollout_run(c, project, env), READ_TIMEOUT, "reads"))
 
+    def _record_read(self, settings: EngineSettings) -> tuple[Any, str, Any, Any]:
+        """What the Overview shows from the factory's own record: the run trend (with why it can't be read), the fleet
+        and the deploy plan."""
+        try:
+            runs, runs_error = runlog.started_since(overview.since_trend()), ""
+        except Exception as e:  # noqa: BLE001 — a run log that can't be read is said where runs show, never a dead page
+            runs, runs_error = [], _short(e)
+        return runs, runs_error, ops.fleet(settings), ops.deploy_plan(settings)
+
+    def answered(self, settings: EngineSettings, days: int) -> list[dict[str, Any]]:
+        """Decisions answered in the last `days`, kept behind the pages (`answered`); none while it is first read."""
+        got = self.readings.ask("answered", days, lambda: ops.answered(settings, days=days))
+        return got.value or []
+
     def overview_reads(self, settings: EngineSettings) -> overview.Reads:
         """Everything the Overview shows, each slow read kept behind the page (readings)."""
         live = self.live(settings)
         github = self.github.repos(self.repo_roots(live))  # not the pins: the Overview doesn't show them
         projects = [r.project for r in live.snap.repos if r.project] if live.snap else []
-        try:
-            answered = ops.answered(settings, days=1)
-        except OSError:
-            answered = []
-        try:
-            runs, runs_error = runlog.started_since(overview.since_trend()), ""
-        except Exception as e:  # noqa: BLE001 — a run log that can't be read is said where runs show, never a dead page
-            runs, runs_error = [], _short(e)
+        record = self.readings.ask("overview.record", settings.repos, partial(self._record_read, settings))
+        runs, runs_error, machines, plan = record.value or ([], record.error or "being read", [], None)
         return overview.Reads(
-            live=live, github=github, waiting=self.waiting(), answered_today=overview.answered_today(answered, settings),
+            live=live, github=github, waiting=self.waiting(),
+            answered_today=overview.answered_today(self.answered(settings, 1), settings),
             runs=runs, runs_error=runs_error,
             running={name: self.readings.ask("flow.runs", name, partial(ops.open_flow_runs, settings, name))
                      for name in projects},  # each project's open runs, named, as the production console reads them
@@ -487,7 +497,7 @@ class Desk:
             production=self.readings.ask("production", "all", partial(self.production_read, settings)),
             backlog={name: self.readings.ask("backlog.counts", name, partial(counted, settings, name))
                      for name in projects},
-            machines=ops.fleet(settings), plan=ops.deploy_plan(settings), now=time.time())
+            machines=machines, plan=plan, now=time.time())
 
     def inbox(self, settings: EngineSettings, args: dict[str, str], form: str) -> str:
         open_ = args.get("open", "")
@@ -519,8 +529,8 @@ class Desk:
             read = self.readings.ask("backlog.counts", name, partial(counted, settings, name))
             if isinstance(read.value, overview.Tasks):
                 titles |= {(name, k): t for k, t in read.value.titles.items()}
-        return inbox_pages.inbox_page(settings, items, ops.answered(settings), form, notice, chosen, open_, detail,
-                                      titles, boards, "" if items else failed)
+        return inbox_pages.inbox_page(settings, items, self.answered(settings, ops.ANSWERED_DAYS), form, notice, chosen,
+                                      open_, detail, titles, boards, "" if items else failed)
 
     def support(self, settings: EngineSettings, waiting: list[dict[str, Any]]) -> list[support_service.Board]:
         """Every project's support; one that cannot be read says so on the page (service.board)."""
@@ -1267,7 +1277,7 @@ class Desk:
         parts = urlsplit(req.target)
         if req.method == "GET" and parts.path.rstrip("/") == f"{API_ROOT}/health":  # what a probe reads: no token
             # read now, never the kept page read: a probe (production.down, a rollout's soak) must see a down engine
-            doc = engine_health.document(engine_health.vitals(self._live_read(settings)))  # facts, never data
+            doc = engine_health.document(engine_health.vitals(self._live_read(settings).value))  # facts, never data
             return answer(200, json.dumps(doc))
         if req.method == "POST" and parts.path.startswith(f"{API_ROOT}/hooks/"):  # the signature is its proof
             try:
@@ -1341,7 +1351,7 @@ class Desk:
         try:
             status, text = 200, api.body_json(api.run(entry, ctx, fields, preview))
             if acting:
-                self.readings.changed()
+                self.readings.changed(wait=False)  # a flow's or an agent's change: a person's page doesn't wait for it
         except api.Refused as e:
             status, text = e.status, api.error_json(e)
         except EngineDown as e:

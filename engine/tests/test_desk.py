@@ -42,12 +42,12 @@ from engine.desk import inbox_pages, overview, pages, repos
 from engine import cli
 from engine.desk import server as desk_server
 from engine.desk.server import Desk, EngineDown, make_server
-from engine.readings import Kept, Reader, Readings
+from engine.readings import READERS, Kept, Reader, Readings
 from engine.factory import install, runlog
 from engine.settings import NAMESPACE, EngineSettings
 from engine.support import service
 from engine.worker import make_worker
-from tests import test_support as support_tests
+from tests import STATE, test_support as support_tests
 from tests.repo_fixture import PROJECT, QA_SCHEDULE, git, make_repo
 
 SCRIPT = "<script>alert(1)</script>"
@@ -957,15 +957,61 @@ class KeptReadsTest(unittest.TestCase, Isolated, Served):
         self.look("/engine")
         self.assertEqual(self.reads, ["engine", "engine"])
 
-    def test_a_failed_engine_read_is_shown_and_not_kept(self):
-        self.engine(pages.Live(None, "the engine said no"), pages.Live(snapshot(settings=self.settings)))
-        first = self.desk.live(self.settings)
-        self.assertEqual((first.snap, first.error), (None, "the engine said no"))  # shown with its reason
-        self.assertIsNone(self.desk.readings.of("engine.state").peek(self.settings.repos).value)  # and not kept
-        second = self.desk.live(self.settings)
-        self.assertIsNotNone(second.snap)  # asked again at once: the recovered engine shows
+    def test_a_down_engine_costs_one_read_and_pages_answer_at_once(self):
+        self.engine(pages.Live(None, "the engine is down", reachable=False), pages.Live(snapshot(settings=self.settings)))
+        for body in self.look("/", "/engine", "/projects", times=5):
+            self.assertIn("the engine is down", body)  # shown as down, with why
+        self.assertEqual(self.reads, ["engine"])  # kept for its retry window: no look waits for a connect again
+        kept = self.desk.readings.of("engine.state")
+        kept.retry = kept.fresh = 0  # the window is over
+        self.assertIsNotNone(self.desk.live(self.settings).snap)  # the recovered engine shows
         self.assertEqual(self.reads, ["engine", "engine"])
-        self.assertIsNotNone(self.desk.readings.of("engine.state").peek(self.settings.repos).value)
+
+    def test_the_overview_makes_no_direct_read(self):
+        self.engine(pages.Live(snapshot(settings=self.settings)))
+        calls: dict[str, int] = {}
+
+        def counted(name: str, value: Any) -> Any:
+            def read(*args: Any, **kwargs: Any) -> Any:
+                calls[name] = calls.get(name, 0) + 1
+                return value
+            return read
+        answered: list[int] = []
+
+        def answered_in(settings: EngineSettings, days: int = ops.ANSWERED_DAYS) -> list[dict[str, Any]]:
+            answered.append(days)
+            return []
+        with mock.patch.object(runlog, "started_since", counted("runs", [])), \
+                mock.patch.object(ops, "fleet", counted("fleet", [])), \
+                mock.patch.object(ops, "deploy_plan", counted("plan", None)), \
+                mock.patch.object(ops, "answered", answered_in):
+            self.look("/", "/inbox", times=3)
+        self.assertEqual(calls, {"runs": 1, "fleet": 1, "plan": 1})
+        self.assertEqual(sorted(answered), [1, ops.ANSWERED_DAYS])  # one read for each look-back, shared
+
+    def test_an_api_change_does_not_make_a_page_wait(self):
+        self.engine(pages.Live(snapshot(settings=self.settings)))
+        os.environ["FACTORY_ENGINE_STATE"] = str(self.base / "state")
+        self.addCleanup(os.environ.__setitem__, "FACTORY_ENGINE_STATE", STATE)
+        act = tokens.make(self.settings, "script", "act", "script")
+        self.desk.readings = Readings()  # behind the pages, as the running Desk reads
+        slow, said = threading.Event(), ["first"]
+        self.addCleanup(slow.set)
+
+        def inbox(settings: EngineSettings) -> list[dict[str, Any]]:
+            if said[0] == "slow":
+                slow.wait(5)
+            return [{"run": "r1", "step": "s1", "project": "p", "title": said[0]}]
+        with mock.patch.object(ops, "inbox", inbox), mock.patch.object(Desk, "support", lambda *a: []):
+            self.look("/inbox", times=2)  # every reading kept
+            status, _, _ = self.get("/api/v1/engine/spend/off", method="POST", cookie="", body=b"{}", headers={
+                "Authorization": f"Bearer {act}", "Content-Type": "application/json", "Idempotency-Key": "k-1"})
+            self.assertEqual(status, 200)
+            said[0] = "slow"
+            started = time.monotonic()
+            self.look("/inbox", times=1)
+            took = time.monotonic() - started
+        self.assertLess(took, READERS["inbox"].first + 0.5)  # the page didn't wait for the flow's change to be read
 
     def test_the_inbox_and_support_are_read_once_for_every_page(self):
         self.engine(pages.Live(snapshot(settings=self.settings)))
