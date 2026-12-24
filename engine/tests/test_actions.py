@@ -18,6 +18,7 @@ import asyncio
 from typing import Any
 
 from temporalio.client import WorkflowExecutionStatus
+from temporalio.service import RPCError, RPCStatusCode
 from temporalio.testing import ActivityEnvironment
 
 from engine import actions, ops, tokens
@@ -134,6 +135,12 @@ class Engine:
 
     def get_workflow_handle_for(self, fn: Any, workflow_id: str) -> Any:
         return self.get_workflow_handle(workflow_id)
+
+    def get_schedule_handle(self, schedule_id: str) -> Any:
+        """No schedule is made here (no reconcile): Temporal's own answer for one, as a coalesced flow's switch reads it."""
+        async def describe() -> Any:
+            raise RPCError("schedule not found", RPCStatusCode.NOT_FOUND, b"")
+        return SimpleNamespace(describe=describe)
 
 
 class Base(unittest.TestCase):
