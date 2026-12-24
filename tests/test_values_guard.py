@@ -26,7 +26,8 @@ What counts as a number that decides behaviour:
       - a setting's default written again in code next to the setting's name (`.get("window", 20)`, `or 30`): a
         second owner of the same choice;
   - in the catalog and each block's TOML: every number;
-  - in a shipped flow or process: every number a step or the flow's limits give, and every number in a command."""
+  - in a shipped flow or process: every number a step or the flow's limits give, every number in a command, and
+    every schedule it starts on."""
 
 from __future__ import annotations
 
@@ -305,10 +306,14 @@ def _numbers(value: object, path: str) -> list[str]:
 
 
 def scan_flow(rel: str, flow: dict) -> list[str]:
-    """Every number a shipped flow gives a step or its limits, and every number in a command it runs: JSON holds no
-    reason, so a chosen value there is the block's or a setting's, with its reason."""
-    found = [f"{rel} | - | {f}" for f in _numbers({k: v for k, v in flow.items() if k not in ("steps", "patch")}, "")
+    """Every number a shipped flow gives a step or its limits, every number in a command it runs, and every schedule
+    it starts on (a time chosen for it, like a wait): JSON holds no reason, so a chosen value there is the block's or a
+    setting's, with its reason."""
+    found = [f"{rel} | - | {f}" for f in _numbers({k: v for k, v in flow.items()
+                                                   if k not in ("steps", "patch", "triggers")}, "")
              if not f.startswith(("schema", "version"))]
+    found += [f"{rel} | trigger | schedule={t['schedule']}" for t in flow.get("triggers", [])
+              if isinstance(t, dict) and "schedule" in t]
     for step in flow.get("steps", []) + [{"id": f"patch {k}", **v} for k, v in
                                          flow.get("patch", {}).get("set", {}).items()]:
         sid = step.get("id", "-")

@@ -1,0 +1,19 @@
+# Numbers that decide behaviour today and are neither a cited fact nor a setting with its reason, in one area
+# (tests/test_values_guard.py). It only shrinks: the area's PR replaces them by the mechanism below and deletes
+# their lines; a line no longer in the code fails, and so does a number not listed. "file | what" ("file | step |
+# what" in a flow); a line listed twice occurs twice.
+
+name = "Flow schedules"
+mechanism = "A flow starts on the events of what it reads; a schedule stays only as the net for a change no event reports (a pull request labelled by hand, a default branch fixed outside the lane), or as a cadence a person chooses for work no event asks for (a weekly upgrade, review or efficiency pass). A flow's trigger has no field for its reason, so each entry's reason is the comment beside it here, until the dispatch and landing nets are replaced by events with no gap and the weekly cadences are a project's own setting with its reason."
+entries = [
+  # the net under task.approved and run.ended: a place freed or a task approved that no event reported
+  "plugins/factory/sdlc/flows/dispatch.json | trigger | schedule=*/30 * * * *",
+  # the net under lane.queued and rollout.succeeded/failed: a pull request labelled by hand, main fixed outside the lane
+  "plugins/factory/sdlc/flows/landing.json | trigger | schedule=0 * * * *",
+  # a cadence: no event asks for an efficiency pass over the week's sessions
+  "plugins/factory/sdlc/processes/efficiency.json | trigger | schedule=0 7 * * 1",
+  # a cadence: no event asks for a review of the skills
+  "plugins/factory/sdlc/processes/skills-review.json | trigger | schedule=0 7 * * 1",
+  # a cadence: a dependency's new release reaches no event the factory hears
+  "plugins/factory/sdlc/processes/upgrade.json | trigger | schedule=0 6 * * 1",
+]
