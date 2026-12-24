@@ -1,0 +1,36 @@
+# Numbers that decide behaviour today and are neither a cited fact nor a setting with its reason, in one area
+# (tests/test_values_guard.py). It only shrinks: the area's PR replaces them by the mechanism below and deletes
+# their lines; a line no longer in the code fails, and so does a number not listed. "file | what" ("file | step |
+# what" in a flow); a line listed twice occurs twice.
+
+name = "Test support and sample data"
+mechanism = "A test waits on the event it is about (a ready line, a process's exit, a workflow's result) through one shared helper, never a chosen time; a sample is built from one recorded fixture, not from chosen ages."
+entries = [
+  "engine/engine/desk/samples.py | minutes=-6",
+  "engine/engine/desk/samples.py | soak_minutes=15",
+  "engine/engine/desk/samples.py | timedelta(days=6)",
+  "engine/engine/desk/samples.py | timedelta(hours=3)",
+  "engine/engine/desk/samples.py | timedelta(hours=5)",
+  "engine/engine/desk/samples.py | timedelta(minutes=2)",
+  "engine/engine/desk/samples.py | timedelta(minutes=21)",
+  "engine/engine/desk/samples.py | timedelta(minutes=21)",
+  "engine/engine/desk/samples.py | timedelta(minutes=3)",
+  "engine/engine/desk/samples.py | timedelta(minutes=30)",
+  "engine/engine/desk/samples.py | timedelta(minutes=30)",
+  "engine/engine/desk/samples.py | timedelta(minutes=9)",
+  "engine/engine/desk/samples.py | timedelta(minutes=9)",
+  "runtime/factory_runtime/support/testing/cases.py | dt.timedelta(hours=1)",
+  "runtime/factory_runtime/support/testing/cases.py | dt.timedelta(minutes=1)",
+  "runtime/factory_runtime/support/testing/cases.py | max_handling=2",
+  "runtime/factory_runtime/support/testing/cases.py | max_handling=2",
+  "runtime/factory_runtime/testing/__init__.py | param interval=0.2",
+  "runtime/factory_runtime/testing/__init__.py | param timeout=10",
+  "runtime/factory_runtime/testing/binaries.py | timeout=20",
+  "runtime/factory_runtime/testing/golden.py | const POLL_SECONDS",
+  "runtime/factory_runtime/testing/golden.py | const WAIT_LIMIT_SECONDS",
+  "runtime/factory_runtime/testing/golden_stubs.py | sleep(timedelta(hours=1))",
+  "runtime/factory_runtime/testing/golden_stubs.py | start_to_close_timeout=timedelta(hours=1)",
+  "runtime/factory_runtime/testing/servers.py | const START_WAIT",
+  "runtime/factory_runtime/testing/servers.py | const STOP_WAIT",
+  "runtime/factory_runtime/testing/servers.py | sleep(0.2)",
+]

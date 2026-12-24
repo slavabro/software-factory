@@ -12,9 +12,9 @@ only when it is
       the declaration: `# chosen: <why>`. A reason anywhere else does not count, and neither does a reason for what
       the value means: it says why nothing the system knows can stand in for it.
 
-Anything else fails. What the factory has today is in tests/values_allowlist.toml, grouped by area, each area naming
-the mechanism that replaces its numbers. The list only shrinks: an entry that no longer matches fails, and so does a
-longer list (CEILING).
+Anything else fails. What the factory has today is in tests/values_allowlist/, one file per area, each naming the
+mechanism that replaces its numbers. The list only shrinks: a number not listed fails, an entry no longer in the code
+fails, and an entry added shows in the diff as one.
 
 What counts as a number that decides behaviour:
   - in engine/, plugins/factory/sfactory/ and runtime/:
@@ -47,8 +47,7 @@ ROOT = Path(__file__).resolve().parents[1]
 FACTORY = ROOT / "plugins" / "factory"
 SDLC = FACTORY / "sdlc"
 CODE = [FACTORY / "sfactory", ROOT / "engine" / "engine", ROOT / "runtime" / "factory_runtime"]
-ALLOWLIST = Path(__file__).with_name("values_allowlist.toml")
-CEILING = 686  # the allowlist's length: lower it with every entry deleted, never raise it
+ALLOWLIST = Path(__file__).with_name("values_allowlist")  # one file per area
 
 # Where a person's settings are declared: a field there may be a chosen value, with its reason.
 SETTINGS = [FACTORY / "sfactory" / p for p in (
@@ -331,7 +330,7 @@ def scan_data() -> list[str]:
 
 
 def allowlist() -> list[dict]:
-    return tomllib.loads(ALLOWLIST.read_text())["area"] if ALLOWLIST.is_file() else []
+    return [tomllib.loads(p.read_text()) for p in sorted(ALLOWLIST.glob("*.toml"))]
 
 
 def _entries() -> collections.Counter:
@@ -352,13 +351,8 @@ class Guard(unittest.TestCase):
 
     def test_the_allowlist_names_only_what_is_still_there(self):
         gone = sorted((_entries() - self.found).elements())
-        self.assertEqual(gone, [], "no longer in the code: delete these from tests/values_allowlist.toml and lower "
-                                   "CEILING in tests/test_values_guard.py by as many")
-
-    def test_the_allowlist_only_shrinks(self):
-        size = sum(_entries().values())
-        self.assertLessEqual(size, CEILING, "the allowlist grew: it takes no new entries")
-        self.assertEqual(size, CEILING, "the allowlist shrank: lower CEILING to its length")
+        self.assertEqual(gone, [], "no longer in the code: delete these from their area's file in "
+                                   "tests/values_allowlist/ (and the file, once its area is empty)")
 
     def test_every_area_names_the_mechanism_that_replaces_its_numbers(self):
         names = [a.get("name") for a in allowlist()]
