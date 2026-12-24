@@ -21,6 +21,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 
+from .. import stores
 from .model import Task
 from .port import Bucket
 
@@ -88,10 +89,8 @@ class TaskStore:
 
     @contextmanager
     def _db(self) -> Iterator[sqlite3.Connection]:
-        self.path.parent.mkdir(parents=True, exist_ok=True)
-        con = sqlite3.connect(self.path, timeout=10)
+        con = stores.open_db(self.path, f"{SCHEMA}\nPRAGMA user_version={SCHEMA_VERSION};", timeout=10)
         try:
-            con.execute("PRAGMA journal_mode=WAL")
             if con.execute("PRAGMA user_version").fetchone()[0] != SCHEMA_VERSION:
                 with con:  # another schema: a projection is rebuilt, never migrated
                     for table in ("tasks", "buckets", "feeds"):
