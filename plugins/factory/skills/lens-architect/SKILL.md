@@ -65,6 +65,11 @@ Use a file and line (`path:line`) for code, a section heading for a design. Word
   the structure does not need?
 - **Extension mechanism.** Is the way the design extends the system the right size: not a hard-coded special case
   where a registry belongs, not a framework where a function does?
+- **Behaviour follows state and events** (`principles.no-magic-values`, engineering rules §6). A value that decides
+  behaviour comes, in order, from state, status or event, a probe of the system, or a derivation from facts it holds;
+  flag a timer or poll where an event exists, a timeout where the process ending tells, a retry count where the cause
+  tells, a size cap where the view should choose, and a chosen value (a setting included) with no reason why those
+  cannot work. Flag too a tuned or measured guess, and the same value declared twice or in code and in a setting.
 - **Build right, no later refactor.** Flag a shape that will need a rewrite to reach the direction the project's
   docs state (its vision and roadmap). Do not ask for machinery for a scale the project does not have.
 - **Capability specs (when the repo has them:** `factory config` shows `[specs] dir` and the folder exists; otherwise

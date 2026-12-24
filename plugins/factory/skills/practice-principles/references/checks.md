@@ -12,10 +12,11 @@ rule, is a `[major]` finding; an answer the design or the repository contradicts
 - principles.simple: each part traces to a stated case or acceptance criterion; a part none needs is a finding with "remove it" as the fix.
 - principles.prior-art: a new mechanism, page or pattern names at least two systems read and what was taken and left; none named is major.
 - principles.scales: a list, filter, menu or table holds at a hundred entries; a new kind is added as data or a registry entry. A list typed in code or markup is a finding.
-- principles.a-setting: every number or choice a person may tune is a setting of an existing group (or a new group with why), with its default and a test; a constant a person would tune is a finding.
+- principles.a-setting: every number or choice a person may tune, and no signal can replace (principles.no-magic-values), is a setting of an existing group (or a new group with why), with its default and a test; a constant a person would tune is a finding.
 - principles.one-owner: each fact the design adds or reads names its owner; two places that keep the same fact, with no check between them, is a finding.
 - principles.one-pattern: every screen part comes from the design system or is added there with a sample; page-local markup or styles for a shared need is a finding.
 - principles.decision-first: a page, report or message a person decides from leads with the ask and the data behind it, as `factory:data-presentation` says; method first is a finding.
+- principles.no-magic-values: every value that decides behaviour (a wait, a poll interval, a timeout, a retry limit, a size, a threshold) comes, in this order, from state, status or event, from a probe of the system, or derived from facts it holds; a chosen value, a setting included, carries a written reason why those cannot work, and a cited outside fact its source. A timer, poll, timeout, count or setting where a signal, probe or derivation exists, or a value measured or tuned on one machine, is blocking; a chosen value with no reason, the same value declared twice, or a test plan that waits by sleeping, is a finding.
 
 ## Signs in a diff
 
@@ -32,4 +33,5 @@ project sets `mode` for this practice.
 - Page-local styles, colours or markup for a control the design system has: principles.one-pattern.
 - Code, a new class or a parameter that no test and no caller needs: principles.simple.
 - A report or page whose first lines are method, counts or how it was built, not the ask: principles.decision-first.
+- A number deciding a wait, a poll, a timeout, a retry, a limit or a threshold where an event, the process ending or the outside system's own state would tell; a retry counted rather than keyed to its cause; output trimmed by a count rather than by the view; a new setting for a timeout, retry or threshold with no reason why no signal works; the same literal in two places; a comment or commit that says a value was measured or tuned: principles.no-magic-values.
 - A new mechanism with no system read before it named in the design or the pull request: principles.prior-art.
