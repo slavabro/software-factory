@@ -81,7 +81,7 @@ class Rule(Base):
         self.assertEqual((run.result, run.steps[-1].result), ("stopped", "stopped"))
         self.assertEqual(brief.waiting(), [])
 
-    def test_a_world_failure_runs_the_same_step_again_once_per_cause(self):
+    def test_a_world_failure_runs_the_same_step_again_and_never_goes_back(self):
         world = json.loads(json.dumps(LOOP))
         repo = make_project(self.base / "w", {"feature": world}, '[verify]\ncommands = ["cat why.txt; exit 75"]\n')
         run = runlog.start(SHOP, str(repo), "feature", target="task", subject="W")
@@ -91,11 +91,64 @@ class Rule(Base):
             flow.answer(p, run.id, "approve", "approved")
             flow.begin(p, run.id, "build")
             flow.end(p, run.id, "build", "ok")
-            for why in ("the forge could not be read", "a CI job was cancelled by its runner"):
-                (Path(run.root) / "why.txt").write_text(why)
-                flow.execute(p, run.id, "verify")
-                self.assertEqual(flow.advance(p, runlog.get(run.id))["step"]["id"], "verify")  # never back to build
-            flow.execute(p, run.id, "verify")  # the runner again
+            (Path(run.root) / "why.txt").write_text("the forge could not be read")
+            flow.execute(p, run.id, "verify")
+            self.assertEqual(flow.advance(p, runlog.get(run.id))["step"]["id"], "verify")  # never back to build
+            flow.execute(p, run.id, "verify")  # the same again
+            nxt = flow.advance(p, runlog.get(run.id))
+            self.assertEqual(nxt["how"], "ask")
+            self.assertIn("failed the same way again", nxt["question"])
+
+
+class NoBudget(Base):
+    """A way back with no budget on it (scripts alone) is still bounded, with no number: each time round after the
+    first asks the person, however new the cause."""
+
+    def test_a_way_back_through_scripts_alone_asks_at_its_second_time_round_whatever_the_cause(self):
+        loop = json.loads(json.dumps(FEATURE))
+        loop["steps"].insert(3, {"id": "lint", "block": "factory:verify"})
+        loop["steps"][4] = {"id": "verify", "block": "factory:verify", "on_fail": {"back_to": "lint"}}
+        # lint passes when the file says so; verify prints it and fails
+        repo = make_project(self.base, {"feature": loop},
+                            '[verify]\ncommands = ["test ! -f why.txt || cat why.txt; test -f lint.ok || exit 1"]\n')
+        run = runlog.start(SHOP, str(repo), "feature")
+        with flow.at_ref(repo, "origin/main") as p:
+            flow.begin(p, run.id, "design")
+            flow.end(p, run.id, "design", "ok")
+            flow.answer(p, run.id, "approve", "approved")
+            flow.begin(p, run.id, "build")
+            (Path(run.root) / "lint.ok").write_text("")
+            flow.end(p, run.id, "build", "ok")
+            flow.execute(p, run.id, "lint")
+            (Path(run.root) / "lint.ok").unlink()
+            (Path(run.root) / "why.txt").write_text("test_alpha failed")
+            flow.execute(p, run.id, "verify")
+            self.assertEqual(flow.advance(p, runlog.get(run.id))["step"]["id"], "lint")  # the first time round
+            (Path(run.root) / "lint.ok").write_text("")
+            flow.execute(p, run.id, "lint")
+            (Path(run.root) / "lint.ok").unlink()
+            (Path(run.root) / "why.txt").write_text("test_beta failed: another cause")
+            flow.execute(p, run.id, "verify")
+            nxt = flow.advance(p, runlog.get(run.id))
+            self.assertEqual((nxt["step"]["id"], nxt["how"]), ("verify", "ask"))  # a new cause, and still asked
+            self.assertIn("its way back to `lint` has no agent step", nxt["question"])
+            self.assertIn("test_alpha failed", nxt["question"])
+            self.assertIn("test_beta failed", nxt["question"])
+
+    def test_the_world_failing_a_script_again_asks_whatever_the_cause(self):
+        repo = make_project(self.base, {"feature": LOOP}, '[verify]\ncommands = ["cat why.txt; exit 75"]\n')
+        run = runlog.start(SHOP, str(repo), "feature")
+        with flow.at_ref(repo, "origin/main") as p:
+            flow.begin(p, run.id, "design")
+            flow.end(p, run.id, "design", "ok")
+            flow.answer(p, run.id, "approve", "approved")
+            flow.begin(p, run.id, "build")
+            flow.end(p, run.id, "build", "ok")
+            (Path(run.root) / "why.txt").write_text("the forge could not be read")
+            flow.execute(p, run.id, "verify")
+            self.assertEqual(flow.advance(p, runlog.get(run.id))["step"]["id"], "verify")
+            (Path(run.root) / "why.txt").write_text("a CI job was cancelled by its runner")
+            flow.execute(p, run.id, "verify")
             self.assertEqual(flow.advance(p, runlog.get(run.id))["how"], "ask")
 
 

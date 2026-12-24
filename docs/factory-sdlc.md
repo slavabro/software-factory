@@ -605,8 +605,9 @@ cause and the run goes on as the failure routes; stop stops the run there. A ste
 asks: each sleep is a new one. What bounds a run whose every try fails some new way is the agent step on the way
 round: its `budget_minutes` covers all its attempts in the run (awake, less the time it waited for you), and once it
 is spent the engine asks whether it goes on before another session; continue gives it one budget more.
-`factory sdlc check` warns of a way back through scripts alone (no agent or human step on it), which ends only when
-a failure comes again the same way. The retired counts (`on_fail.retries`, `transient_retries`,
+A way back with no budget on it (scripts alone, no agent or human step on the way round; the world failing a script,
+which runs it again) asks you each time round after the first, whatever the failure, and `factory sdlc check` warns of
+one. The retired counts (`on_fail.retries`, `transient_retries`,
 `limits.check_retries`) still load; `factory sdlc check` says each is no longer read.
 
 **A script step may wait for an event.** A script block names the events its step may wait on (`waits =

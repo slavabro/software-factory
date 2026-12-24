@@ -1572,8 +1572,8 @@ def back_notes(steps: list[Any], project: Project) -> list[str]:
     """A way back only its causes bound: a step's route to an earlier step (its `on_fail.back_to`, or a word its `exits`
     route) with neither an agent step nor a person's step on the way round. No route counts its tries: a failure whose
     cause came before goes to a person, and an agent step's budget covers all its attempts in the run, so a way back
-    through one ends at its budget question however each try fails. Scripts alone end only when a cause comes again,
-    which output that differs every time never does: said, so the flow's author knows."""
+    through one ends at its budget question however each try fails. Scripts alone have no budget, so each time round
+    after the first asks the person (flow._unbudgeted): said, so the flow's author knows."""
     order: list[dict[str, Any]] = []
     for step in steps:
         if isinstance(step, dict):
@@ -1592,9 +1592,8 @@ def back_notes(steps: list[Any], project: Project) -> list[str]:
             way = order[ids.index(target):at + 1]
             if not any(kind(s) in ("agent", "human", "flow") for s in way):
                 found.append(f"step `{step.get('id')}` goes back to `{target}` with no agent or person's step on the way "
-                             "round: it ends only when a failure comes again the same way (it asks you then). An agent "
-                             "step's budget, which covers all its attempts in the run, or a person's step ends it "
-                             "whatever the failures say")
+                             "round, so no budget ends it: each time round after the first asks you, whatever the "
+                             "failure. Put the agent step that fixes it on the way round to let it go on by itself")
     return found
 
 

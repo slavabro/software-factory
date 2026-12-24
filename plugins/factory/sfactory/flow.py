@@ -338,22 +338,40 @@ def _gist(why: str) -> str:
     return " … ".join(dict.fromkeys(lines[:1] + lines[-1:]))
 
 
-def _failed_again(run_id: str, row: runlog.StepRow, cls: str, text: str, why: str, ends: str) -> str:
+def _failed_again(run_id: str, row: runlog.StepRow, cls: str, text: str, why: str, ends: str,
+                  unbounded: str = "") -> str:
     """Keep that `row` ended with this cause, one that runs work again (`_runs_again`). When the step already had it
     in this run, the question a person is asked instead of running the work again, naming both tries, their attempts
     and why; else "". `ends`: the result the row ends with once the person says go on (`failed`, or `ok` for a word a
-    passing script routes back), or "" for an agent's check, whose session goes on."""
+    passing script routes back), or "" for an agent's check, whose session goes on. `unbounded`: the step the work
+    goes back to, when no budget is on the way round (`_unbudgeted`): then any time round after the first asks,
+    whatever its cause, since nothing else would end it."""
     key = cause_key(cls, text)
-    earlier = next((c for c in _since_go_on(run_id, row.step) if c.get("cause") == key), None)
+    earlier = next((c for c in _since_go_on(run_id, row.step) if c.get("cause") == key
+                    or unbounded and c.get("unbounded") == unbounded), None)
     tries = sum(1 for c in _cause_lines(run_id, row.step) if not c.get("go_on")) + 1
     said = _gist(why or text)
     _keep_cause(run_id, row.step, {"cause": key, "class": cls, "why": said, "attempt": row.attempt, "try": tries,
-                                   "ends": ends})
+                                   "ends": ends, "unbounded": unbounded})
     if earlier is None:
         return ""
-    return (f"`{row.step}` failed the same way again.\nTry {earlier['try']} (attempt {earlier['attempt']}): "
-            f"{earlier['why']}\nTry {tries} (attempt {row.attempt}): {said}\nContinue (it runs again), or stop (the "
-            "run stops here)?")
+    head = f"`{row.step}` failed the same way again." if earlier.get("cause") == key else \
+        (f"`{row.step}` failed again, and its way back to `{unbounded}` has no agent step, whose budget would end it, "
+         "nor a person: each time round after the first is yours to allow.")
+    return (f"{head}\nTry {earlier['try']} (attempt {earlier['attempt']}): {earlier['why']}\nTry {tries} (attempt "
+            f"{row.attempt}): {said}\nContinue (it runs again), or stop (the run stops here)?")
+
+
+def _unbudgeted(entries: list[dict[str, Any]], entry: dict[str, Any], cls: str) -> str:
+    """The step a script's failure of this cause sends the work back to (itself for the world's), when no agent step
+    and no person who asks is on the way round, so no budget ends the loop; "" when one is, or the route goes on."""
+    order = [e["id"] for e in entries]
+    target = entry["id"] if cls == runlog.WORLD else str(entry["on_fail"]["back_to"]) \
+        if cls == runlog.CHANGE and isinstance(entry.get("on_fail"), dict) else str((entry.get("exits") or {}).get(cls, ""))
+    if target not in order or order.index(target) > order.index(entry["id"]):
+        return ""
+    way = entries[order.index(target):order.index(entry["id"]) + 1]
+    return "" if any(e["kind"] == "agent" or e["kind"] == "human" and not passes(e) for e in way) else target
 
 
 def _went_on(run_id: str, step: str) -> dict[str, Any] | None:
@@ -1461,7 +1479,8 @@ def _execute(project: sdlc.Project, run_id: str, step: str, act: Act | None,
     asks = ""
     if result in ("failed", "ok") and _runs_again(entry, why):  # ok: a word routed back, which runs work again too
         text = failure_text(results, problem or found.get("note", ""), outputs.read_cause(out)) or why
-        asks = _failed_again(run.id, row, why, text, found.get("note", "") or text, ends=result)
+        asks = _failed_again(run.id, row, why, text, found.get("note", "") or text, ends=result,
+                             unbounded=_unbudgeted(plan(project, run.process), entry, why))
     if asks:  # the same failure again: a person says whether it runs again; the step stays open until they do
         agentsession.ask(run.id, step, asks, AGAIN)
         result = "asks"
