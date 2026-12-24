@@ -39,6 +39,7 @@ import asyncio
 import contextlib
 import hashlib
 import subprocess
+import time
 import uuid
 from contextlib import contextmanager
 from pathlib import Path
@@ -51,7 +52,7 @@ from temporalio.exceptions import ApplicationError, WorkflowAlreadyStartedError
 from temporalio.service import RPCError, RPCStatusCode
 
 from engine import discuss, factory
-from engine.activities.agent import slept_after_beat, slept_by_heartbeat, slept_in_budget, slept_marker
+from engine import sleeps
 from engine import settings as settings_mod
 from engine.recorded import recorded
 from engine.factory import agentsession, config, identity, install
@@ -138,6 +139,14 @@ def started_by(run: Any) -> str:
     own = targets.BY_KEY[run.target].data if run.target in targets.BY_KEY else ""
     given = ", ".join(f"{k} {v}" for k, v in sorted(run.data.items()) if k not in ("run", runlog.SLOT, own))
     return f"\n\nStarted by {run.event}" + (f": {given}" if given else "")
+
+
+def _wall(iso: str) -> float:
+    """A run log time as wall-clock seconds."""
+    parsed = runlog.parse_ts(iso)
+    assert parsed is not None
+    seconds: float = parsed.timestamp()
+    return seconds
 
 
 class FlowActivities:
@@ -357,31 +366,38 @@ class FlowActivities:
         return await asyncio.to_thread(go)
 
     def _slept_through(self, inp: FlowStepInput) -> tuple[bool, int]:
-        """Whether the machine slept through this step's session (and was awake for less than its budget, so without
-        the sleep it would not have timed out), and the budget in minutes. Past the budget, by the attempt's marker; a
-        session lost (`inp.lost`), by a sleep after its last heartbeat (`inp.heartbeat`): in the marker, or read from
-        the beat against now when the attempt was killed before it could write one."""
+        """Whether the machine slept through this step's open attempt, and was awake for less than its budget (so
+        without the sleep it would not have run out of time), by the machine's record (engine/sleeps.py); and the
+        budget in minutes. Where the OS keeps no record, it did not, as far as anyone can say."""
         with merged(inp.ref, inp.run_id) as project:
             entry = next(e for e in factory_flow.plan(project, inp.ref.process) if e["id"] == inp.step)
             minutes = factory_flow.step_minutes(entry, project.processes[inp.ref.process])
-        marker = slept_marker(flow_paths(self.settings, inp.ref, inp.run_id).log)
-        if inp.lost:
-            return slept_after_beat(marker, inp.heartbeat, inp.step, minutes) or \
-                slept_by_heartbeat(inp.heartbeat, minutes), minutes
-        return slept_in_budget(marker, minutes), minutes
+        run = runlog.get(inp.run_id)
+        row = run.open_step if run is not None else None
+        if row is None or row.step != inp.step:
+            return False, minutes
+        began, now = _wall(row.begun), time.time()
+        slept = sleeps.Record(self.settings.state).slept(began, now)
+        return slept > 0 and now - began - slept < minutes * 60, minutes
+
+    def _slept_since(self, begun: str) -> bool:
+        """Whether the machine slept since `begun` (a step's start in the run log), by its record."""
+        return sleeps.Record(self.settings.state).slept(_wall(begun)) > 0
 
     @activity.defn(name="flow_end")
     async def flow_end(self, inp: FlowStepInput) -> FlowStepResult:
         """Ends the step on its result. A session lost to a timeout that is not its budget (`lost`) the machine slept
         through ends `interrupted` (no verdict, it runs again); otherwise it is the world's failure, as sent."""
         def go() -> FlowStepResult:
-            result, cause = inp.result or "failed", inp.cause
+            result, cause, problem = inp.result or "failed", inp.cause, inp.problem
             slept = inp.lost and self._slept_through(inp)[0]
             if slept:
                 result, cause = "interrupted", ""
+            elif inp.lost and not sleeps.Record(self.settings.state).known:
+                problem = f"{problem}\n(whether the machine slept through it is unknown: this OS keeps no record of sleep)"
             with merged(inp.ref, inp.run_id) as project:
                 try:
-                    ended = factory_flow.end(project, inp.run_id, inp.step, result, inp.problem, attempt=inp.attempt,
+                    ended = factory_flow.end(project, inp.run_id, inp.step, result, problem, attempt=inp.attempt,
                                              checked=inp.checked, cause=cause)
                 except factory_flow.FlowError as e:
                     raise _flow_error(e) from None
@@ -560,7 +576,7 @@ class FlowActivities:
             with merged(inp.ref, inp.run_id) as project:
                 try:
                     done: dict[str, Any] = factory_flow.execute(project, inp.run_id, inp.step, act,
-                                                                 attempt=inp.attempt)
+                                                                 attempt=inp.attempt, slept=self._slept_since)
                     return done
                 except factory_flow.FlowError as e:
                     raise _flow_error(e) from None

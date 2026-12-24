@@ -314,7 +314,10 @@ class FlowRenderTest(unittest.TestCase):
         self.assertNotIn("Machine slept", pages.run_page(settings, v, run, []))
         page = pages.run_page(settings, v, run, [], slept=ops.Slept(step="build", slept=5976, awake=90))
         self.assertIn("<dt>Machine slept</dt><dd>1 h 39 min during Build", page)
-        self.assertIn("awake 1 min 30 s of that attempt", page)
+        self.assertIn("awake 1 min 30 s of that step)", page)
+        on_battery = ops.Slept(step="build", slept=5976, awake=90, power="on battery: it sleeps whatever is asked")
+        self.assertIn("of that step; on battery: it sleeps whatever is asked)",
+                      pages.run_page(settings, v, run, [], slept=on_battery))  # why, once, where the sleep is said
 
     def test_what_each_step_left_on_the_run_page_its_block_and_its_panel(self):
         settings = settings_mod.EngineSettings(time_zone="UTC")

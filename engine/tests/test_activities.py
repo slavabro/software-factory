@@ -23,7 +23,6 @@ from engine import settings as settings_mod
 from engine.activities import agent, repo as repo_acts
 from engine.activities.flows import flow_paths
 from engine.models import FlowRef, RunPaths, StepInput
-from engine.activities.agent import slept_marker
 from engine.settings import EngineSettings
 from engine.worker import build_id
 from engine.factory import agentresult, agentsession, runlog
@@ -384,26 +383,6 @@ result = "claude-stream"
         bare = step.model_copy(update={"run_id": "", "step": ""})  # not a flow step: no result is asked for
         self.assertTrue((await self.env.run(agent.run_agent_session, bare)).ok)
 
-    async def test_a_step_that_starts_where_the_machine_may_sleep_anyway_says_so_in_the_runs_log(self):
-        for caveat in ("on battery: it may sleep", ""):
-            with self.subTest(caveat=caveat):
-                await self.setup_repo("true")
-                with mock.patch.object(process, "sleeps_anyway", return_value=caveat):
-                    await self.env.run(agent.run_agent_session, self.step)
-                said = Path(self.step.paths.log).read_text()
-                self.assertEqual("factory engine: on battery: it may sleep; this step waits while it sleeps" in said,
-                                 bool(caveat))
-
-    async def test_the_power_note_is_said_once_per_run_and_again_only_when_the_power_source_changes(self):
-        await self.setup_repo("true")
-        note = "factory engine: on battery: it may sleep; this step waits while it sleeps"
-        for caveat in ("on battery: it may sleep", "on battery: it may sleep", "", "", "on battery: it may sleep"):
-            with mock.patch.object(process, "sleeps_anyway", return_value=caveat):
-                await self.env.run(agent.run_agent_session, self.step)
-        said = Path(self.step.paths.log).read_text()
-        self.assertEqual(said.count(note), 2)  # on battery at the first step, and again after it was plugged in
-        self.assertEqual(said.count(agent.HELD_AGAIN), 1)  # plugged in: said once, between the two
-
     async def test_a_stale_agent_from_a_dead_worker_is_stopped_first(self):
         worktree = await self.setup_repo("true")
         stale = subprocess.Popen(["sleep", "60"], start_new_session=True)
@@ -413,100 +392,6 @@ result = "claude-stream"
             await self.env.run(agent.run_agent_session, self.step)
         stale.wait(timeout=5)
         self.assertIn("stopped a stale agent", Path(self.step.paths.log).read_text())
-
-
-class SleepEvidenceTest(unittest.TestCase):
-    def test_a_noticed_sleep_is_said_in_the_runs_log_kept_with_its_step_and_wakes_the_machine(self):
-        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(process, "wake_up") as wake_up:
-            log = str(Path(tmp) / "run.log")
-            watch = process.SleepWatch()
-            agent._note_sleep(watch, log, "build")  # no sleep: nothing said, nothing kept, nothing woken
-            self.assertFalse(Path(log).exists() or slept_marker(log).exists())
-            wake_up.assert_not_called()
-            watch.wall -= 900  # as if 15 minutes of wall time passed while the monotonic clock stood still
-            agent._note_sleep(watch, log, "build")
-            seen = json.loads(slept_marker(log).read_text())
-            self.assertGreater(seen["slept"], 800)
-            self.assertLess(seen["awake"], 5)
-            self.assertEqual(seen["step"], "build")
-            self.assertIn("factory engine: the machine slept 15 min during this step", Path(log).read_text())
-            wake_up.assert_called_once()  # it may be only in a dark wake: brought to a full one, where the hold holds
-
-    def test_a_retry_in_the_same_worker_sees_a_sleep_the_killed_attempt_missed(self):
-        env = ActivityEnvironment()
-        last = {"worker": os.getpid(), "wall": time.time() - 900, "mono": time.monotonic()}
-        env.info = env.info.__class__(**{**env.info.__dict__, "heartbeat_details": [last]})
-        watch = env.run(agent._resume_watch)
-        self.assertGreater(watch.tick(), 800)
-        other = {**last, "worker": os.getpid() + 1}  # another process: its monotonic clock means nothing here
-        env.info = env.info.__class__(**{**env.info.__dict__, "heartbeat_details": [other]})
-        self.assertEqual(env.run(agent._resume_watch).tick(), 0.0)
-
-    def test_a_sleep_excuses_a_timeout_only_if_it_ate_into_the_budget(self):
-        from engine.activities.agent import slept_in_budget
-
-        with tempfile.TemporaryDirectory() as tmp:
-            marker = Path(tmp) / "m"
-            marker.write_text(json.dumps({"slept": 1200, "awake": 60 * 80}))
-            self.assertTrue(slept_in_budget(marker, 90))  # awake 80 of 90 minutes: the sleep made it time out
-            marker.write_text(json.dumps({"slept": 120, "awake": 60 * 95}))
-            self.assertFalse(slept_in_budget(marker, 90))  # awake past the budget: a hang, not the nap
-            self.assertFalse(slept_in_budget(Path(tmp) / "missing", 90))
-
-
-class SleptByHeartbeatTest(unittest.TestCase):
-    """The attempt killed while the machine slept writes its marker only when it wakes: its last heartbeat, read
-    against now, says the same thing by the same rule (`within_budget`)."""
-
-    def beat(self, **over):
-        return {"worker": os.getpid(), "wall": time.time() - 900, "mono": time.monotonic(), "slept": 0,
-                "awake": 60 * 10, **over}
-
-    def test_a_beat_of_this_worker_an_hour_behind_in_wall_time_shows_the_sleep(self):
-        self.assertTrue(agent.slept_by_heartbeat(self.beat(wall=time.time() - 3600), 90))
-
-    def test_awake_past_the_budget_is_a_hang_not_the_nap(self):
-        self.assertFalse(agent.slept_by_heartbeat(self.beat(awake=60 * 95), 90))
-
-    def test_a_sleep_the_beat_already_carried_is_no_evidence_a_hang_after_an_early_nap_stays_a_failure(self):
-        self.assertFalse(agent.slept_by_heartbeat(self.beat(wall=time.time(), slept=1200, awake=60 * 10), 90))
-
-    def test_another_worker_a_missing_field_or_no_sleep_is_no_evidence(self):
-        self.assertFalse(agent.slept_by_heartbeat(self.beat(worker=os.getpid() + 1), 90))  # its monotonic clock is not ours
-        for field in ("worker", "wall", "mono", "slept", "awake"):
-            beat = self.beat()
-            del beat[field]
-            self.assertFalse(agent.slept_by_heartbeat(beat, 90), field)
-        self.assertFalse(agent.slept_by_heartbeat({}, 90))
-        self.assertFalse(agent.slept_by_heartbeat(self.beat(wall=time.time()), 90))  # the clocks agree: no sleep
-
-
-class SleptAfterBeatTest(unittest.TestCase):
-    """A lost session's marker counts only for a sleep after its last heartbeat: this step's marker, read later than
-    the beat, with more sleep than the beat carried."""
-
-    def setUp(self):
-        tmp = tempfile.mkdtemp()
-        self.addCleanup(lambda: __import__("shutil").rmtree(tmp))
-        self.marker = Path(tmp) / "log.slept"
-        self.beat = {"worker": os.getpid(), "wall": 1000.0, "mono": 5.0, "slept": 0, "awake": 600}
-
-    def says(self, beat, **seen):
-        self.marker.write_text(json.dumps({"slept": 3600, "awake": 700, "step": "look", "wall": 1100.0, **seen}))
-        return agent.slept_after_beat(self.marker, beat, "look", 90)
-
-    def test_a_sleep_noticed_after_the_last_beat_is_the_evidence(self):
-        self.assertTrue(self.says(self.beat))
-
-    def test_with_no_beat_a_marker_is_not_tied_to_the_lost_session(self):
-        self.assertFalse(self.says({}))  # an earlier session of this step may have left it
-
-    def test_an_earlier_steps_marker_an_older_attempts_or_a_nap_the_beat_carried_is_not(self):
-        self.assertFalse(self.says(self.beat, step="other"))
-        self.assertFalse(self.says(self.beat, wall=900.0))  # read before the beat: an earlier attempt's
-        self.assertFalse(self.says({**self.beat, "slept": 3600}))  # the beat carried it: a hang after an early nap
-        self.assertFalse(self.says(self.beat, awake=60 * 95))  # awake past the budget
-        self.assertFalse(agent.slept_after_beat(self.marker.with_name("missing"), self.beat, "look", 90))
 
 
 class ProcessTest(unittest.TestCase):
@@ -562,14 +447,6 @@ class ProcessTest(unittest.TestCase):
             first.release()
             self.assertTrue(second.acquire(timeout=1))
             second.release()
-
-    def test_a_sleep_is_wall_time_the_monotonic_clock_did_not_see(self):
-        watch = process.SleepWatch(threshold=60)
-        with mock.patch.object(process.time, "time", return_value=watch.wall + 900), \
-             mock.patch.object(process.time, "monotonic", return_value=watch.mono + 30):
-            self.assertGreater(watch.tick(), 800)
-        self.assertEqual(process.SleepWatch().tick(), 0.0)
-
 
 class BuildIdTest(unittest.TestCase):
     def test_stable_and_blind_to_tests_and_caches(self):

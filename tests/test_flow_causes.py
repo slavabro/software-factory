@@ -377,6 +377,20 @@ class SleepTests(Cases):
         got = runlog.get(run.id)
         self.assertEqual((got.failures("design"), got.interruptions("design")), (0, 1))
 
+    def test_a_script_step_the_machine_slept_through_ends_interrupted_not_failed(self):
+        for code, slept, want in ((1, True, ("interrupted", "")), (1, False, ("failed", runlog.CHANGE)),
+                                  (0, True, ("ok", ""))):
+            with self.subTest(code=code, slept=slept):
+                repo = self.project(process(), f"exit {code}")
+                run = runlog.start(SHOP, str(repo), "feature", target="task", subject=f"{code}{slept}")
+                asked: list[str] = []
+                with self.merged(repo) as p:
+                    self.to_verify(p, run)
+                    flow.execute(p, run.id, "verify", slept=lambda begun: (asked.append(begun), slept)[1])
+                row = runlog.get(run.id).steps[-1]
+                self.assertEqual((row.result, row.cause), want)
+                self.assertEqual(asked, [] if code == 0 else [row.begun])  # since the step began, asked once
+
     def test_it_runs_again_as_often_as_the_catalog_says_then_ends_interrupted(self):
         retries = sdlc.load_catalog().sleep_retries
         p, run, nxt = self.interrupted(retries)
