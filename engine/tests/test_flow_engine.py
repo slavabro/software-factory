@@ -917,7 +917,7 @@ class FailureClassTest(EngineCase):
 
 
 class WorldTimeoutTest(EngineCase):
-    """An agent step whose session timed out (the machine slept through it: its heartbeat never reached the server)
+    """An agent step whose session timed out (a hang with no sleep: its heartbeat never reached the server)
     after Temporal's own tries were spent (one here; live, the retry window a long sleep uses up) failed because of the
     world. The step runs again by itself after a pause, in its own session, and no person is asked."""
 
@@ -944,6 +944,61 @@ class WorldTimeoutTest(EngineCase):
         self.assertEqual(self.session(again), ("resume", self.session(hung)[1]))  # its own session, by its ID
         self.assertIn(factory_flow.WORLD_GO_ON, again)
 
+
+
+class SleptTimeoutTest(EngineCase):
+    """An agent step whose session the server timed out (its heartbeats stopped) while the machine slept ends
+    `interrupted`: no verdict, no failure counted, and it runs again. The evidence is the sleep marker, or, when the
+    killed attempt has not woken to write it yet, its own last heartbeat read against now."""
+
+    async def asyncSetUp(self):
+        real = agent_acts.activity.heartbeat
+        sent: list[dict] = []
+
+        def once(*details):  # the agent's first beat reaches the server, the rest are lost as in a sleep
+            if details and isinstance(details[0], dict) and "worker" in details[0]:
+                if sent:
+                    return
+                sent.append(details[0])
+            real(*details)
+
+        old = iter([process.SleepWatch(since=(time.time() - 3600, time.monotonic()))])
+        real_resume = agent_acts._resume_watch
+        patches = (mock.patch.object(flow_wf, "HEARTBEAT_TIMEOUT", timedelta(seconds=10)),
+                   mock.patch.object(flow_wf, "WORLD_TRIES", 1),
+                   mock.patch.object(worker_mod, "build_workflow_runner", lambda *_: UnsandboxedWorkflowRunner()),
+                   mock.patch.object(agent_acts, "HEARTBEAT_EVERY", 0.5),
+                   mock.patch.object(agent_acts.activity, "heartbeat", once),
+                   # the first session's clock reading is an hour old: the machine slept an hour under it
+                   mock.patch.object(agent_acts, "_resume_watch", lambda: next(old, None) or real_resume()),
+                   mock.patch.object(process, "wake_up", lambda: None))
+        for patch in patches:
+            patch.start()
+            self.addCleanup(patch.stop)
+        await super().asyncSetUp()
+
+    def marker(self, run_id: str) -> Path:
+        ref = FlowRef(repo=str(self.repo), project_id="local/demo", process="hang")
+        return agent_acts.slept_marker(flow_acts.flow_paths(self.settings, ref, run_id).log)
+
+    async def interrupted_then_ok(self) -> runlog.Run:
+        async with self.worker:
+            await self.current()
+            res = await self.result(await ops.run_flow(self.client, self.settings, str(self.repo), "hang"))
+        self.assertEqual(res["state"], "ok")
+        run = runlog.get(res["run_id"])
+        self.assertEqual([(s.step, s.result) for s in run.steps], [("look", "interrupted"), ("look", "ok")])
+        self.assertEqual((run.failures("look"), run.transients("look")), (0, 0))  # no failure of any class
+        return run
+
+    async def test_a_timeout_with_the_marker_ends_interrupted_and_runs_again(self):
+        run = await self.interrupted_then_ok()
+        self.assertGreater(json.loads(self.marker(run.id).read_text())["slept"], 3000)  # the real one, as written
+
+    async def test_a_timeout_with_no_marker_but_a_heartbeat_showing_the_sleep_ends_interrupted(self):
+        with mock.patch.object(agent_acts, "_note_sleep", lambda *_: None):  # the killed attempt never woke to write it
+            run = await self.interrupted_then_ok()
+        self.assertFalse(self.marker(run.id).exists())  # the heartbeat was the only evidence
 
 class OverBudgetTest(EngineCase):
     """A step past its budget is never killed silently: the agent is stopped where it is, its session kept, and the

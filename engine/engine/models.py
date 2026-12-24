@@ -3,7 +3,7 @@ Pure (no I/O), so workflows import it through the sandbox as a passthrough modul
 
 from __future__ import annotations
 
-from typing import Literal
+from typing import Any, Literal
 
 from pydantic import BaseModel, Field
 
@@ -127,6 +127,11 @@ class FlowStepInput(BaseModel):
     # an agent step's session ran out of time: with flow_wait, the person says continue or stop (interrupted when the
     # machine slept through it)
     timed_out: bool = False
+    # an agent step's session was lost to a timeout that is not its budget (a heartbeat that stopped, a retry window
+    # spent): flow_end ends it interrupted when the machine slept through it, else it is the world's failure
+    lost: bool = False
+    # the lost attempt's last heartbeat ({} when none arrived): the record of a sleep that exists before the attempt wakes
+    heartbeat: dict[str, Any] = Field(default_factory=dict)
     problem: str = ""  # why an agent step failed, in words: kept with the step's outputs, where a person reads it
     cause: str = ""  # the failure's class where it happened (causes.py: world, contract); none is the change's
     checked: bool = False  # the step's `after` checks already ran (`flow_check`): end it on their result
@@ -138,6 +143,7 @@ class FlowStepResult(BaseModel):
     ok: bool
     message: str = ""
     discussed: bool = False  # flow_begin: a discussion already did this step's work, so no first session runs
+    interrupted: bool = False  # flow_end: the machine slept through the step's session: it ended interrupted, no verdict
 
 
 class FlowCheck(BaseModel):

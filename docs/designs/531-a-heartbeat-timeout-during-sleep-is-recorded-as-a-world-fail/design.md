@@ -1,6 +1,6 @@
 # #531: A heartbeat timeout during sleep is recorded as a world failure, not interrupted
 
-**Design:** awaiting review
+**Design:** approved
 
 ## Description
 
@@ -274,22 +274,22 @@ function that calls the real one once.
 
 ## Implementation Checklist
 
-1. Modify `engine/engine/models.py`: add `FlowStepInput.lost`, `FlowStepInput.heartbeat` and `FlowStepResult.interrupted`.
-2. Modify `engine/engine/activities/agent.py`: add `slept` and `awake` to the heartbeat; add `within_budget` and `slept_by_heartbeat`; make `slept_in_budget` call `within_budget`.
-3. Modify `engine/engine/activities/flows.py`: add `_slept_through` (marker or heartbeat), use it in `flow_wait`, give `flow_end` the `lost` handling.
-4. Modify `engine/engine/workflows/flow.py`: add `is_lost(e)` and `last_beat(e)`, set `lost` and `beat`, pass both to `flow_end`, continue on `ended.interrupted`, fix the `over_budget` docstring.
-5. Modify `engine/tests/test_activities.py`: test 5.
-6. Modify `engine/tests/test_agent_budget.py`: test 4.
-7. Modify `engine/tests/test_flow_engine.py`: tests 2 and 3.
-8. Run `(cd engine && python -m unittest tests.test_activities tests.test_agent_budget tests.test_flow_engine.WorldTimeoutTest tests.test_flow_engine.SleptTimeoutTest)` and `(cd engine && python -m mypy engine)`, and fix what they report.
+1. [x] Modify `engine/engine/models.py`: add `FlowStepInput.lost`, `FlowStepInput.heartbeat` and `FlowStepResult.interrupted`.
+2. [x] Modify `engine/engine/activities/agent.py`: add `slept` and `awake` to the heartbeat; add `within_budget` and `slept_by_heartbeat`; make `slept_in_budget` call `within_budget`.
+3. [x] Modify `engine/engine/activities/flows.py`: add `_slept_through` (marker or heartbeat), use it in `flow_wait`, give `flow_end` the `lost` handling.
+4. [x] Modify `engine/engine/workflows/flow.py`: add `is_lost(e)` and `last_beat(e)`, set `lost` and `beat`, pass both to `flow_end`, continue on `ended.interrupted`, fix the `over_budget` docstring.
+5. [x] Modify `engine/tests/test_activities.py`: test 5.
+6. [x] Modify `engine/tests/test_agent_budget.py`: test 4.
+7. [x] Modify `engine/tests/test_flow_engine.py`: tests 2 and 3.
+8. [x] Run `(cd engine && python -m unittest tests.test_activities tests.test_agent_budget tests.test_flow_engine.WorldTimeoutTest tests.test_flow_engine.SleptTimeoutTest)` and `(cd engine && python -m mypy engine)`, and fix what they report.
 
 ## Acceptance Criteria
 
-- [ ] A step whose session is lost to a heartbeat timeout while the marker says the machine slept ends `interrupted` and runs again (test 2).
-- [ ] The same, with no marker at `flow_end` time but the last heartbeat showing the sleep (the race), ends `interrupted` and runs again (test 3).
-- [ ] The same timeout without a sleep marker is still a `world` failure that runs again after the pause (test 1).
-- [ ] `FlowActivities._slept_through` is the only reader of the marker and the heartbeat for step verdicts, both through `within_budget`; `flow_wait` and `flow_end` call it.
-- [ ] `is_lost` is false for `AgentFailed`, `AgentInterrupted` and START_TO_CLOSE (test 4).
+- [x] A step whose session is lost to a heartbeat timeout while the marker says the machine slept ends `interrupted` and runs again (test 2).
+- [x] The same, with no marker at `flow_end` time but the last heartbeat showing the sleep (the race), ends `interrupted` and runs again (test 3).
+- [x] The same timeout without a sleep marker is still a `world` failure that runs again after the pause (test 1).
+- [x] `FlowActivities._slept_through` is the only reader of the marker and the heartbeat for step verdicts, both through `within_budget`; `flow_wait` and `flow_end` call it.
+- [x] `is_lost` is false for `AgentFailed`, `AgentInterrupted` and START_TO_CLOSE (test 4).
 
 ## Open Questions
 

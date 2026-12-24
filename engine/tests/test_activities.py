@@ -444,6 +444,33 @@ class SleepEvidenceTest(unittest.TestCase):
             self.assertFalse(slept_in_budget(Path(tmp) / "missing", 90))
 
 
+class SleptByHeartbeatTest(unittest.TestCase):
+    """The attempt killed while the machine slept writes its marker only when it wakes: its last heartbeat, read
+    against now, says the same thing by the same rule (`within_budget`)."""
+
+    def beat(self, **over):
+        return {"worker": os.getpid(), "wall": time.time() - 900, "mono": time.monotonic(), "slept": 0,
+                "awake": 60 * 10, **over}
+
+    def test_a_beat_of_this_worker_an_hour_behind_in_wall_time_shows_the_sleep(self):
+        self.assertTrue(agent.slept_by_heartbeat(self.beat(wall=time.time() - 3600), 90))
+
+    def test_awake_past_the_budget_is_a_hang_not_the_nap(self):
+        self.assertFalse(agent.slept_by_heartbeat(self.beat(awake=60 * 95), 90))
+
+    def test_a_sleep_the_beat_already_counted_is_read_by_the_same_rule(self):
+        self.assertTrue(agent.slept_by_heartbeat(self.beat(wall=time.time(), slept=1200, awake=60 * 80), 90))
+
+    def test_another_worker_a_missing_field_or_no_sleep_is_no_evidence(self):
+        self.assertFalse(agent.slept_by_heartbeat(self.beat(worker=os.getpid() + 1), 90))  # its monotonic clock is not ours
+        for field in ("worker", "wall", "mono", "slept", "awake"):
+            beat = self.beat()
+            del beat[field]
+            self.assertFalse(agent.slept_by_heartbeat(beat, 90), field)
+        self.assertFalse(agent.slept_by_heartbeat({}, 90))
+        self.assertFalse(agent.slept_by_heartbeat(self.beat(wall=time.time()), 90))  # the clocks agree: no sleep
+
+
 class ProcessTest(unittest.TestCase):
     def test_a_group_whose_leader_exited_is_still_stopped(self):
         with tempfile.TemporaryDirectory() as tmp:

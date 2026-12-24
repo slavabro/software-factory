@@ -62,3 +62,25 @@ class OneRouteToTimedOut(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class LostRoute(unittest.TestCase):
+    def test_only_a_timeout_that_is_not_the_budget_is_lost(self):
+        for kind in (TimeoutType.HEARTBEAT, TimeoutType.SCHEDULE_TO_CLOSE):  # the machine may have slept through these
+            self.assertTrue(flow.is_lost(error(TimeoutError("x", type=kind, last_heartbeat_details=[]))))
+        for cause in (TimeoutError("x", type=TimeoutType.START_TO_CLOSE, last_heartbeat_details=[]),  # the budget's
+                      ApplicationError("x", type="AgentOverBudget", non_retryable=True),
+                      ApplicationError("x", type="AgentFailed", non_retryable=True),
+                      ApplicationError("x", type="AgentInterrupted"), RuntimeError("x")):
+            with self.subTest(cause=str(cause)):
+                self.assertFalse(flow.is_lost(error(cause)))
+
+    def test_the_last_beat_is_the_first_heartbeat_detail_when_it_is_ours(self):
+        beat = {"worker": 1, "wall": 2.0, "mono": 3.0, "slept": 0, "awake": 4}
+        lost = TimeoutError("x", type=TimeoutType.HEARTBEAT, last_heartbeat_details=[beat, "later"])
+        self.assertEqual(flow.last_beat(error(lost)), beat)
+        for details in ([], ["not a dict"], [None]):
+            with self.subTest(details=details):
+                self.assertEqual(flow.last_beat(error(TimeoutError("x", type=TimeoutType.HEARTBEAT,
+                                                                   last_heartbeat_details=details))), {})
+        self.assertEqual(flow.last_beat(error(ApplicationError("x", type="AgentFailed"))), {})

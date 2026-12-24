@@ -51,7 +51,7 @@ from temporalio.exceptions import ApplicationError, WorkflowAlreadyStartedError
 from temporalio.service import RPCError, RPCStatusCode
 
 from engine import discuss, factory
-from engine.activities.agent import slept_in_budget, slept_marker
+from engine.activities.agent import slept_by_heartbeat, slept_in_budget, slept_marker
 from engine import settings as settings_mod
 from engine.recorded import recorded
 from engine.factory import agentsession, config, identity, install
@@ -356,14 +356,29 @@ class FlowActivities:
 
         return await asyncio.to_thread(go)
 
+    def _slept_through(self, inp: FlowStepInput) -> tuple[bool, int]:
+        """Whether the machine slept through this step's session (and was awake for less than its budget, so without
+        the sleep it would not have timed out), and the budget in minutes: by the attempt's marker, or by its last
+        heartbeat (`inp.heartbeat`, empty on the budget route) when the attempt was killed before it could write one."""
+        with merged(inp.ref, inp.run_id) as project:
+            entry = next(e for e in factory_flow.plan(project, inp.ref.process) if e["id"] == inp.step)
+            minutes = factory_flow.step_minutes(entry, project.processes[inp.ref.process])
+        marker = slept_marker(flow_paths(self.settings, inp.ref, inp.run_id).log)
+        return slept_in_budget(marker, minutes) or slept_by_heartbeat(inp.heartbeat, minutes), minutes
+
     @activity.defn(name="flow_end")
     async def flow_end(self, inp: FlowStepInput) -> FlowStepResult:
+        """Ends the step on its result. A session lost to a timeout that is not its budget (`lost`) the machine slept
+        through ends `interrupted` (no verdict, it runs again); otherwise it is the world's failure, as sent."""
         def go() -> FlowStepResult:
-            result = inp.result or "failed"
+            result, cause = inp.result or "failed", inp.cause
+            slept = inp.lost and self._slept_through(inp)[0]
+            if slept:
+                result, cause = "interrupted", ""
             with merged(inp.ref, inp.run_id) as project:
                 try:
                     ended = factory_flow.end(project, inp.run_id, inp.step, result, inp.problem, attempt=inp.attempt,
-                                             checked=inp.checked, cause=inp.cause)
+                                             checked=inp.checked, cause=cause)
                 except factory_flow.FlowError as e:
                     raise _flow_error(e) from None
             discuss.done(inp.run_id, inp.step)  # its work is committed now: the discussion's record goes
@@ -372,7 +387,7 @@ class FlowActivities:
                 with open(flow_paths(self.settings, inp.ref, inp.run_id).log, "a") as engine_log:
                     engine_log.write(f"\nfactory engine: step {inp.step} {ended['result']}: {note}\n")
             report_current(inp.ref, inp.run_id)
-            return FlowStepResult(ok=bool(ended["ok"]), message=str(ended["result"]))
+            return FlowStepResult(ok=bool(ended["ok"]), message=str(ended["result"]), interrupted=slept)
 
         return await asyncio.to_thread(go)
 
@@ -587,13 +602,12 @@ class FlowActivities:
                 runlog.hold(run.id, "")
             question, over = inp.note, False
             if inp.timed_out:
-                with merged(inp.ref, inp.run_id) as project:
-                    entry = next(e for e in factory_flow.plan(project, inp.ref.process) if e["id"] == inp.step)
-                    minutes = factory_flow.step_minutes(entry, project.processes[inp.ref.process])
-                    if slept_in_budget(slept_marker(flow_paths(self.settings, inp.ref, inp.run_id).log), minutes):
+                slept, minutes = self._slept_through(inp)
+                if slept:
+                    with merged(inp.ref, inp.run_id) as project:
                         factory_flow.end(project, inp.run_id, inp.step, "interrupted", attempt=inp.attempt,
                                          checked=True)
-                        return FlowStepResult(ok=False, message="interrupted: the machine slept through its budget")
+                    return FlowStepResult(ok=False, message="interrupted: the machine slept through its budget")
                 question, over = factory_flow.over_budget_question(minutes), True
             with contextlib.ExitStack() as stack:
                 try:  # only opening the merged flow falls back; any other error reaches Temporal and is retried

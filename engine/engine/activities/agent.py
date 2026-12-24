@@ -31,6 +31,7 @@ import subprocess
 import time
 from collections.abc import Callable
 from pathlib import Path
+from typing import Any
 
 from temporalio import activity
 from temporalio.exceptions import ApplicationError
@@ -52,13 +53,36 @@ def slept_marker(log: str) -> Path:
     return Path(log + SLEPT_SUFFIX)
 
 
-def slept_in_budget(marker: Path, budget_minutes: int) -> bool:
+def within_budget(seen: dict[str, Any], budget_minutes: int) -> bool:
     """The machine slept during the attempt that timed out, and was awake for less than the budget: without the
-    sleep it would not have timed out. A hang after an early nap is still a failure."""
+    sleep it would not have timed out. A hang after an early nap is still a failure. The one rule, for any record
+    of the attempt (its marker, its last heartbeat)."""
     try:
-        seen = json.loads(marker.read_text())
         return int(seen["slept"]) > 0 and int(seen["awake"]) < budget_minutes * 60
-    except (OSError, ValueError, KeyError, TypeError):
+    except (KeyError, TypeError, ValueError):
+        return False
+
+
+def slept_in_budget(marker: Path, budget_minutes: int) -> bool:
+    """The attempt's marker says it (written when the attempt noticed the sleep)."""
+    try:
+        return within_budget(json.loads(marker.read_text()), budget_minutes)
+    except (OSError, ValueError):
+        return False
+
+
+def slept_by_heartbeat(beat: dict[str, Any], budget_minutes: int) -> bool:
+    """The attempt's last heartbeat says it, read against now: what was asleep after that beat is the gap between the
+    wall clock and the monotonic one since it. Only on the worker that sent it (the monotonic clock is that process's)."""
+    try:
+        if beat["worker"] != os.getpid():
+            return False
+        gap = (time.time() - float(beat["wall"])) - (time.monotonic() - float(beat["mono"]))
+        unseen = gap if gap > process.SleepWatch().threshold else 0.0
+        return within_budget({"slept": float(beat["slept"]) + unseen,
+                              "awake": float(beat["awake"]) + (time.monotonic() - float(beat["mono"]))},
+                             budget_minutes)
+    except (KeyError, TypeError, ValueError):
         return False
 
 
@@ -198,7 +222,8 @@ async def run_agent_session(inp: StepInput) -> StepResult:
                         size = out_path.stat().st_size if out_path.exists() else 0
                         wall, mono = watch.reading()
                         activity.heartbeat({"pid": proc.pid, "output_bytes": size, "seconds": int(time.time() - started),
-                                            "worker": os.getpid(), "wall": wall, "mono": mono})
+                                            "worker": os.getpid(), "wall": wall, "mono": mono,
+                                            "slept": int(watch.slept), "awake": int(watch.awake)})
             except asyncio.CancelledError:
                 # Temporal's own timeout (the flow's budget plus its grace) arrives here too: past this activity's own deadline
                 # it is the budget, else a person or the engine cancelled
