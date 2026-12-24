@@ -6,7 +6,6 @@
 name = "Caps, sizes and what a view shows"
 mechanism = "Keep everything and let the view decide what fits (it pages, folds or says how many more), or read the outside API's own limit from the API; a cut in a record or a prompt keeps all of it where it is read in full."
 entries = [
-  "engine/engine/activities/agent.py | compare 90",
   "engine/engine/activities/repo.py | const RUN_PREFIX",
   "engine/engine/api.py | const NOTE_CHARS",
   "engine/engine/api.py | days=3650",

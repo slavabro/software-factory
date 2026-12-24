@@ -16,7 +16,6 @@ entries = [
   "engine/engine/desk/server.py | timeout=5",
   "engine/engine/process.py | const KILLED_WAIT",
   "engine/engine/process.py | const KILL_GRACE",
-  "engine/engine/process.py | param threshold=60.0",
   "engine/engine/process.py | sleep(0.2)",
   "engine/engine/process.py | sleep(0.5)",
   "engine/engine/process.py | timeout=5",
