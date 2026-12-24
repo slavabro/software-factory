@@ -30,7 +30,7 @@ import subprocess
 from pathlib import Path
 from typing import Any, Callable
 
-from . import agentresult, designscope, keptpage, outputs, runlog, sdlc, templates
+from . import agentresult, designscope, keptpage, lenses, outputs, runlog, sdlc, templates
 
 DIFF_LIMIT = {"short": 0, "everything": 150_000}  # a code diff's bytes in the brief (short: the stat only)
 FILE_LIMIT = 200_000  # a kept text file shown in full up to this
@@ -129,13 +129,32 @@ def _stored_data(rec: dict[str, Any], root: Path, detail: str, **_: Any) -> dict
                                                                                      DIFF_LIMIT["everything"])}
 
 
-def _tests_ci(rec: dict[str, Any], run: runlog.Run, plan: list[dict[str, Any]], **_: Any) -> dict[str, Any] | None:
+def gate_line(block: str) -> str:
+    """What the review gate's block says of its lenses, in one line: how many of those it lists reported, and which
+    did not (lenses.reports)."""
+    listed = lenses.reports(block)
+    told = [name for name, verdict in listed.items() if verdict]
+    silent = [name for name, verdict in listed.items() if not verdict]
+    if not listed:
+        return "Review gate: no lens is listed, so none reported"
+    return (f"Review gate: {len(told)} of {len(listed)} lenses reported"
+            + (f" ({', '.join(told)})" if told and not silent else "")
+            + (f"; no report from {', '.join(silent)}" if silent else ""))
+
+
+def _tests_ci(rec: dict[str, Any], run: runlog.Run, plan: list[dict[str, Any]], kept: list[dict[str, Any]] | None = None,
+              **_: Any) -> dict[str, Any] | None:
     kinds = {e["id"]: e for e in plan}
     lines = []
     tests = [f["path"] for f in rec["files"] if f["kind"] == "tests"]
     if tests:
         lines.append(f"Tests changed ({len(tests)}): " + ", ".join(f"`{p}`" for p in tests[:20])
                      + (" …" if len(tests) > 20 else ""))
+    gates = sorted((k for k in kept or [] if k["name"] == lenses.GATE_BLOCK), key=lambda k: k["seq"])
+    if gates and Path(gates[-1]["path"]).is_file():  # the latest gate's: the one whose head is asked about
+        attempt = f" (attempt {gates[-1]['attempt']})" if gates[-1]["attempt"] > 1 else ""
+        line = gate_line(Path(gates[-1]["path"]).read_text(errors="replace"))
+        lines.append(f"- {line.replace('Review gate', 'Review gate' + attempt, 1)}")
     for s in run.steps:
         e = kinds.get(s.step)
         if e and e["kind"] == "script" and s.result:

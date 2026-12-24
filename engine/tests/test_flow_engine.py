@@ -54,6 +54,16 @@ AGENT = ("printf '%s\\036' \"$*\" >> \"$REPO/../agent-calls.log\"; "
          "echo plan > \"$(printf '%s' \"$*\" | sed -n 's/.*who decides) in \\([^;]*\\);.*/\\1/p')/plan.md\" ;; esac; "
          "case \"$*\" in *'; change nothing else.'*) "
          "echo saved > \"$(printf '%s' \"$*\" | sed -n 's/^Save \\([^ ]*\\) in \\([^;]*\\); change nothing else\\..*/\\2\\/\\1/p')\" ;; esac; "
+         # a review gate whose block has no lens report: `gate-late` reports every lens once asked again in its session,
+         # `gate-never` never does (the folder it keeps files in is named only in the first prompt; a resumed session's
+         # command line still names the run, so the answer to being asked again is matched first)
+         "case \"$*\" in *'You ended the step, but'*) test -e \"$REPO/../gate-never\" || printf '## Review gate\\n\\n**Lenses:**\\n"
+         "- code: ran at attempt 1: no findings\\n- architect: ran at attempt 1: 1 finding (0 blocking, 0 major, 1 minor)\\n'"
+         " > \"$(cat \"$REPO/../gate-out\")/review-gate.md\" ;; "
+         "*gate-late*|*gate-never*) "
+         "printf '%s' \"$*\" | sed -n 's/.*who decides) in \\([^;]*\\);.*/\\1/p' > \"$REPO/../gate-out\"; "
+         "printf '## Review gate\\n\\n**Lenses:**\\n- code: launched, no answer yet\\n' > \"$(cat \"$REPO/../gate-out\")/review-gate.md\" ;; esac; "
+         "case \"$*\" in *gate-never*) touch \"$REPO/../gate-never\" ;; esac; "
          # the step's result, on its last line (a text client's): a question for `ask-note` until it is answered; none
          # from `say-nothing`, even asked again; none from `late-result` until it is asked again; else done
          "case \"$*\" in "
@@ -72,6 +82,8 @@ BLOCKS = {
     "late.toml": 'kind = "agent"\nname = "Late"\ndoes = "Says it late."\nskill = "late-result"\nruns_in = ["engine"]\n',
     "slow.toml": 'kind = "agent"\nname = "Slow"\ndoes = "Takes long."\nskill = "slow-note"\nruns_in = ["engine"]\n',
     "crash.toml": 'kind = "agent"\nname = "Crash"\ndoes = "Crashes once."\nskill = "crash-once"\nruns_in = ["engine"]\n',
+    "gate-late.toml": 'kind = "agent"\nname = "Gate"\ndoes = "Reviews, late."\nskill = "gate-late"\nruns_in = ["engine"]\n',
+    "gate-never.toml": 'kind = "agent"\nname = "Gate"\ndoes = "Reviews, never."\nskill = "gate-never"\nruns_in = ["engine"]\n',
 }
 RESULTS = {  # one agent step each: blocked until answered, then the run goes on; no result ever; a result once asked again
     "asks": {"name": "Asks", "runs_in": ["engine"], "triggers": [{"manual": True}],
@@ -84,6 +96,10 @@ RESULTS = {  # one agent step each: blocked until answered, then the run goes on
              "steps": [{"id": "look", "block": "repo:slow"}]},
     "crash": {"name": "Crash", "runs_in": ["engine"], "triggers": [{"manual": True}],
               "steps": [{"id": "look", "block": "repo:crash"}]},
+    "gate-late": {"name": "Gate late", "runs_in": ["engine"], "triggers": [{"manual": True}],
+                  "steps": [{"id": "gate", "block": "repo:gate-late", "makes": ["review-gate.md"]}]},
+    "gate-never": {"name": "Gate never", "runs_in": ["engine"], "triggers": [{"manual": True}],
+                   "steps": [{"id": "gate", "block": "repo:gate-never", "makes": ["review-gate.md"]}]},
 }
 DEMO = {
     "name": "Demo delivery", "runs_in": ["engine", "session"], "triggers": [{"manual": True, "on": "task"}],
@@ -797,6 +813,35 @@ class StepResultTest(EngineCase):
             res = await self.run_of("late")
         self.assertEqual((res["state"], len(self.prompts())), ("ok", 2))
         self.assertEqual([(s.step, s.result) for s in runlog.get(res["run_id"]).steps], [("look", "ok")])
+
+
+class GateContractTest(EngineCase):
+    """A review gate whose block has no lens report has not kept the step's contract, whatever result it returned:
+    the same session is asked once more, then the step fails with the contract's class (24 Dec: the gate said done
+    before any lens reported)."""
+
+    async def run_of(self, process: str) -> dict:
+        return await self.result(await ops.run_flow(self.client, self.settings, str(self.repo), process))
+
+    async def test_a_gate_with_no_lens_report_is_asked_once_more_in_its_session_and_its_answer_stands(self):
+        async with self.worker:
+            await self.current()
+            res = await self.run_of("gate-late")
+        self.assertEqual(res["state"], "ok", res)
+        first, again = self.prompts()
+        self.assertEqual(self.session(again), ("resume", self.session(first)[1]))
+        self.assertTrue(again.startswith("You ended the step, but the review gate's review-gate.md: no lens reported"), again)
+        self.assertEqual([(s.step, s.result) for s in runlog.get(res["run_id"]).steps], [("gate", "ok")])
+
+    async def test_a_gate_that_still_has_none_fails_with_the_contracts_class(self):
+        async with self.worker:
+            await self.current()
+            res = await self.run_of("gate-never")
+        self.assertEqual(res["state"], "failed")
+        self.assertEqual(len(self.prompts()), 2)
+        run = runlog.get(res["run_id"])
+        self.assertEqual([(s.step, s.result, s.cause) for s in run.steps], [("gate", "failed", runlog.CONTRACT)])
+        self.assertIn("no lens reported", res["summary"])
 
 
 class FailureClassTest(EngineCase):

@@ -46,6 +46,14 @@ class IsolationTest(unittest.TestCase):
         self.assertTrue(all(p.startswith("/") for p in box["filesystem"]["denyRead"]))  # `~` expanded
         self.assertEqual(doc["permissions"]["defaultMode"], "dontAsk")
 
+    def test_a_flow_steps_session_runs_its_subagents_in_the_foreground(self):
+        # A subagent started in the background lets the step's turn end while it runs, and with a result asked for the
+        # client returns that result then: the review gate said done before any lens reported (quality-fix, 24 Dec).
+        # A person's own session keeps the client's default.
+        env = agentsandbox.build(self.load(), self.root, [])["env"]
+        self.assertEqual(env, {"CLAUDE_CODE_DISABLE_BACKGROUND_TASKS": "1"})
+        self.assertNotIn("env", agentsandbox.build(self.load(), self.root, [], interactive=True))
+
     def test_an_agents_commits_and_pull_requests_carry_no_ai_attribution_unless_the_project_says(self):
         hidden = {"commit": "", "pr": ""}  # Claude Code's `attribution`: an empty string hides it
         self.assertFalse(self.load().agent_attribution)

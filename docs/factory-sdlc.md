@@ -423,8 +423,8 @@ leaves its decision.
   changed path with its kind (code, tests, docs, config or stored data: `.factory.toml` `[files]` globs first, then
   the factory's defaults) and its added and removed lines. It then commits what the step left uncommitted as one
   commit. Its subject names the run's subject and the step (`#12 Build: Export to CSV`), its body the files it
-  changed and the subject's reference as the PR gives it (`Part of #12`): the lane fast-forwards main, so this is
-  what main keeps. Only the paths the step touched go in, so a developer's own edits stay out. An agent that commits
+  changed, the run and step it came from, and last the subject's reference as the PR gives it (`Part of #12`, where
+  a trailer is read): the lane fast-forwards main, so this is what main keeps. Only the paths the step touched go in, so a developer's own edits stay out. An agent that commits
   by itself (the review gate's fixes, the complete step) is told the same subject start and `Part of` line in its prompt.
 - **Kept files:** whatever the step saved in its output folder, `$FACTORY_OUT`
   (`<state>/outputs/<run>/<step>-<attempt>/`, beside the run log, never in the repo). An agent is told the folder
@@ -514,6 +514,11 @@ agent step stays open, the question is in the inbox (the one answer is `answered
 ID (a client that cannot resume starts fresh with the step's whole prompt and the answer). The step's note keeps what it
 asked and was told. No result, or one that is not the schema's, is the contract's failure: the same session is asked
 once more, then the step fails with the cause `contract` (`causes.CONTRACT`), which no block may report as an outcome.
+So does a review gate's `done` while a lens it chose has no report: its block (`review-gate.md`) lists each lens with
+its verdict, and one with none, or one `factory lenses --changed` chooses that the block leaves out, is the contract's
+failure, asked again the same way (`flow.gate_contract`). The merge question's Tests and CI view says how many of the
+gate's lenses reported. A step's session runs its subagents in the foreground, so its turn, and with it the step,
+cannot end while a lens still runs.
 A step past its time budget (`budget_minutes`) is never killed silently: the engine stops the agent where it is, keeps
 its session and asks the same way, "continue or stop" (`factory engine flow answer RUN STEP continue`). Continue goes
 on in the same session with a fresh budget; stop fails the step with the class `budget`. A machine that slept through
