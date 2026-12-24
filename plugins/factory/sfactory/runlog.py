@@ -69,9 +69,15 @@ class RunLogError(ValueError):
     """A record that doesn't fit the run's state (no such run, a step already open, nothing open to end)."""
 
 
+def _state() -> Path:
+    return Path(os.environ.get("FACTORY_ENGINE_STATE", "~/.local/state/solo")).expanduser()
+
+
 def db_path() -> Path:
-    state = Path(os.environ.get("FACTORY_ENGINE_STATE", "~/.local/state/solo")).expanduser()
-    return stores.path(state, "runs")  # FACTORY_RUNS_DB names another file
+    return stores.path(_state(), "runs")  # FACTORY_RUNS_DB names another file
+
+
+NUMBERS = "CREATE TABLE last(prefix TEXT PRIMARY KEY, n INTEGER NOT NULL);"  # the run-ids store's one table
 
 
 def now() -> str:
@@ -287,7 +293,12 @@ def take(run_id: str, slots: Slots) -> Place:
 
 
 def connect() -> sqlite3.Connection:
-    return stores.open_db(db_path(), SCHEMA, timeout=30)
+    return _store(db_path(), SCHEMA)
+
+
+def _store(path: Path, schema: str) -> sqlite3.Connection:
+    """The run log, or the run-ids store beside it: a write waits this long for the one before it."""
+    return stores.open_db(path, schema, timeout=30)
 
 
 RUN_FIELDS = ("id", "project", "root", "process", "target", "subject", "who", "session", "executor", "billing",
@@ -410,14 +421,23 @@ def _new(project: str, root: str, process: str, **fields: Any) -> Run:
 def _named(con: sqlite3.Connection, run: Run) -> Run:
     """The run with its id, `<flow>-<UTC second>-<machine>-<n>`. The machine is this machine's fleet id, unique in the
     fleet, so no two machines' runs share an id, though their branches meet in one origin (runner.run_place). n, in
-    hex, is one more than the highest of that flow in that second this run log holds: the caller holds the write lock
-    (BEGIN IMMEDIATE) from here to the insert, so no two runs of one machine share an id however many start at once.
-    n holds no hyphen, so an id's last part is its n and the rest its flow, second and machine: one id, one machine."""
+    hex, is the next of that flow in that second on this machine: one more than the last the machine's run-ids store
+    took, which every run log of the machine numbers from (a version change's old and new file, a second log), and
+    than the highest this run log holds (a build from before the run-ids store writes only here). The caller holds
+    this run log's write lock (BEGIN IMMEDIATE) from here to the insert, and the run-ids store's is held while it
+    numbers, so no two runs of one machine share an id however many start at once, in however many run logs. n holds
+    no hyphen, so an id's last part is its n and the rest its flow, second and machine: one id, one machine."""
     prefix = f"{run.process}-{dt.datetime.now(dt.timezone.utc):%Y%m%d-%H%M%S}-{engine.machine_id()}-"
     taken = [row[0][len(prefix):] for row in
              con.execute("SELECT id FROM runs WHERE id >= ? AND id < ?", (prefix, prefix + "\x7f"))]
-    numbers = [int(s, 16) for s in taken if re.fullmatch(r"[0-9a-f]+", s)]
-    run.id = f"{prefix}{max(numbers, default=-1) + 1:04x}"
+    here = max((int(s, 16) for s in taken if re.fullmatch(r"[0-9a-f]+", s)), default=-1) + 1
+    with contextlib.closing(_store(stores.path(_state(), "run-ids"), NUMBERS)) as numbers:
+        numbers.execute("BEGIN IMMEDIATE")
+        last = numbers.execute("SELECT n FROM last WHERE prefix=?", (prefix,)).fetchone()
+        n = max(here, last[0] + 1 if last else 0)
+        numbers.execute("INSERT OR REPLACE INTO last VALUES(?, ?)", (prefix, n))
+        numbers.execute("COMMIT")
+    run.id = f"{prefix}{n:04x}"
     return run
 
 
