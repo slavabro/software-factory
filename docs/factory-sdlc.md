@@ -386,7 +386,7 @@ model = "sonnet"
 
 | Kind | Settings |
 |------|----------|
-| agent | `model`, `budget_minutes`, `instructions`, `before`, `after`, `makes`, `inputs` |
+| agent | `model`, `budget_minutes`, `instructions`, `before`, `after`, `makes`, `inputs`, `transient_retries` (a step the world failed runs again: below) |
 | script | `on_fail`: `stop` (the default), `continue`, or `{"back_to": an earlier step, "retries": n}` up to the catalog's `max_retries`; `transient_exits`, `transient_retries` (a failure the world caused runs the step again: below); `announce`: an event every listening flow starts on once the step is ok (required for a script with no commands, e.g. `factory:emit`; only the engine delivers events); `env` (required when its block touches `deploy`); `makes`; `inputs`; `exits`: `ok` and the words its block's `outcomes` declares, each to a step id, `next` or `end` (the step's own: never a block's or the catalog's default; below) |
 | human | `preapproved` (below), `asks`, `shows`, `exits` (outcome to a step id, `next` or `end`), `binds` (`none` or `head`: below), `trusted_since` (with `until-trusted`), `review` (what it shows: below) |
 | flow | `flow`: the id of the flow it runs |
@@ -567,8 +567,11 @@ read from a failure's words). `world`: the sandbox, a network, an agent that cra
 `budget`: the step ran past its time budget. `contract`: the agent returned no result. `change`: the change itself (a
 check, a test, a file it had to make). A world failure is tried again after a pause and never counts against the
 change's tries: an agent session that crashed or was stopped by a signal is tried again by the engine (Temporal's
-retry, up to three tries, a minute apart and doubling) in the step's own session; a script step the world failed waits
-a minute and runs again under `transient_retries`. The ruler counts failed runs by class (`factory sdlc ruler`); a run
+retry, up to three tries, a minute apart and doubling) in the step's own session. Once those are spent (a heartbeat
+or the retry window the machine slept through), the agent step itself fails `world`, waits a minute and runs again,
+going on in its own session; a script step the world failed waits a minute and runs again. Either runs again up to its
+`transient_retries` (the catalog's default: 2); when they are used up the run ends failed, and the Desk's Needs you
+says the step failed outside the change that many times and ran out of tries: a person resumes it. The ruler counts failed runs by class (`factory sdlc ruler`); a run
 that failed outside any step is the world's, and a step a person resumed keeps its class beside the mark
 (`resumed:change`). The line's limits on the ruler's numbers, and the stop rule, are `[limits]` (docs/factory-toml.md). A script step that fails ends with an exit code. The codes in
 its `transient_exits` (the catalog's default: `[75]`, sysexits' "temporary failure") mean the world failed, not the work

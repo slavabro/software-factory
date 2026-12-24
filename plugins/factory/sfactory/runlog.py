@@ -657,7 +657,12 @@ def why(run: Run) -> str:
     if failed is None:
         return "no step failed: the engine failed the run between steps"
     note = next((str(o["note"]) for o in outputs(run.id) if o["seq"] == failed.seq and o["note"]), "")
-    return f"step `{failed.step}` failed" + (f": {note}" if note else "")
+    said = f"step `{failed.step}` failed"
+    if failed.cause == WORLD:  # it ran again by itself until its tries were spent: what is left is a person's
+        times = run.transients(failed.step)
+        said += (f" outside the change {'once' if times == 1 else f'{times} times'} and ran out of tries; resume the "
+                 "run once what failed it is back")
+    return said + (f": {note}" if note else "")
 
 
 def resumable(run: Run) -> bool:

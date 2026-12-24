@@ -233,6 +233,7 @@ class FlowActivities:
             if nxt["state"] == "done":
                 return FlowNext(state="done", result=str(nxt.get("result") or ""), paths=paths)
             entry = nxt["step"]
+            after_world = not nxt["open"] and factory_flow.world_retry(run, entry["id"])
             prompt = model = resume_from = fallback = ""
             minutes = 30
             if entry["kind"] == "agent":
@@ -249,9 +250,11 @@ class FlowActivities:
                 if nxt["open"] and (answered := factory_flow.answer_prompt(run.id, entry["id"])):
                     # a person answered the step's question: their words go back to its own session
                     prompt, fallback = answered, f"{prompt}\n\n{answered}"
+                elif after_world:  # the world failed its last try, not the work: its own session goes on from there
+                    prompt, fallback = factory_flow.WORLD_GO_ON, prompt
             return FlowNext(state="step", step=entry["id"], kind=entry["kind"], how=nxt["how"], prompt=prompt,
                             resume=bool(fallback), fallback_prompt=fallback, world_pause=factory_flow.WORLD_PAUSE,
-                            after_world=not nxt["open"] and factory_flow.world_retry(run, entry["id"]),
+                            after_world=after_world,
                             attempt=int(nxt["attempt"]), resume_from=resume_from,
                             model=model, edits_rules=bool(entry.get("edits_rules")),
                             read_only=bool(entry.get("read_only")), budget_minutes=minutes, paths=paths,
