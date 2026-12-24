@@ -34,4 +34,4 @@ If your prompt has the paragraph "This step runs again. What sent it back: ...",
 asked for: the paragraph, the task's comments (`factory task show KEY`) and the pull request's comments
 (`gh pr view --comments`). When the checks on the pull request failed, read the `Full output` file the paragraph names (the failed jobs' log is
 at its end). Fix only that, and run the tests it names again, by name; the full suite is CI's, never yours, here or in a
-subagent. When the paragraph says a merge is open and your step asks only to resolve it, resolve the conflicts `git status` shows and change nothing else.
+subagent. When the review's bar sent it back, the paragraph lists the findings at the bar: fix each, or, when you hold it stands, say so in `build.md` under `## Answers to the review`, one line per finding (its place, then why, with the file and line or the test that shows it). The next review reads your answers; the lens that raised a finding judges it. When the paragraph says a merge is open and your step asks only to resolve it, resolve the conflicts `git status` shows and change nothing else.

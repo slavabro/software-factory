@@ -167,7 +167,7 @@ class FactoryLayer(unittest.TestCase):
         flow = sdlc.shipped("feature-delivery")
         steps = {s["id"]: s for s in flow["steps"]}
         order = [s["id"] for s in flow["steps"]]
-        self.assertEqual(order[order.index("gate") + 1], "look")
+        self.assertGreater(order.index("look"), order.index("checks"))  # it looks at the head CI judged
         self.assertEqual((steps["look"]["block"], steps["look"]["makes"]), ("factory:look", ["looks.md"]))
         self.assertEqual(steps["look"]["on_fail"]["back_to"], "build")
         self.assertNotIn("inputs", steps["complete"])
@@ -639,8 +639,8 @@ class Revisions(Project):
         # (flow, decision) -> (the step it resumes, where the run goes on): the design's table
         designed = {
             ("feature-delivery", "approve"): ("design", "report"),
-            ("feature-delivery", "approve-merge"): ("build", "open-pr"),  # pushed, and CI runs on it
-            ("quick-change", "approve-merge"): ("build", "open-pr"),
+            ("feature-delivery", "approve-merge"): ("build", "gate"),  # reviewed, pushed, and CI runs on it
+            ("quick-change", "approve-merge"): ("build", "gate"),
             ("incident", "approve"): ("write", "approve"),
             ("architecture-doc", "approve"): ("write", "check"),
             ("release-notes", "approve"): ("write", "check"),

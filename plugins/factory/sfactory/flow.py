@@ -255,6 +255,14 @@ WORLD_GO_ON = ("Your session was stopped by a failure outside the change (the ma
                "not by your work. Go on with the step from where you stopped.")
 
 
+def sends_left(project: sdlc.Project, run: runlog.Run, step: str) -> int:
+    """How many more times `step`'s `on_fail` may send the run back (its `retries` less the failures it already
+    counted, as `_after` counts them); 0 for a step with no way back."""
+    entry = next((e for e in plan(project, run.process) if e["id"] == step), {})
+    on_fail = entry.get("on_fail")
+    return max(0, int(on_fail.get("retries", 1)) - run.failures(step)) if isinstance(on_fail, dict) else 0
+
+
 def world_retry(run: runlog.Run, step: str) -> bool:
     """`step` runs again because the world failed its last try (not the change): what waits `WORLD_PAUSE` first."""
     last = run.steps[-1] if run.steps else None

@@ -130,22 +130,19 @@ def _stored_data(rec: dict[str, Any], root: Path, detail: str, **_: Any) -> dict
 
 
 def gate_line(report: dict[str, Any]) -> str:
-    """What the review gate's report (lenses.REPORT) says of its lenses, in one line: how many reported, which did
-    not, and the fixes at the bar, each read again by a lens that raised it."""
+    """What the review gate's report (lenses.REPORT) says, in one line: how many of its lenses reported, which did
+    not, and its findings by severity."""
     entries = [e for e in report.get("lenses", []) if isinstance(e, dict)]
     told = [e["name"] for e in entries if e.get("reported") is True]
     silent = [e["name"] for e in entries if e.get("reported") is not True]
-    fixes = [f for f in report.get("findings", []) if isinstance(f, dict) and f.get("outcome") == "fixed"]
-    unread = [f.get("place", "?") for f in fixes if f.get("reread") != "resolved"]
-    reread = (f"{len(unread)} of {len(fixes)} fixes at the bar not re-read ({'; '.join(unread)})" if unread
-              else "" if not fixes else "1 fix at the bar, re-read by its lens" if len(fixes) == 1
-              else f"{len(fixes)} fixes at the bar, each re-read by its lens")
+    findings = [f for f in report.get("findings", []) if isinstance(f, dict)]
+    counts = ", ".join(f"{n} {s}" for s in lenses.SEVERITIES if (n := sum(f.get("severity") == s for f in findings)))
     if not entries:
-        return "Review gate: no lens is listed, so none reported" + (f"; {reread}" if reread else "")
+        return "Review gate: no lens is listed, so none reported"
     return (f"Review gate: {len(told)} of {len(entries)} lenses reported"
             + (f" ({', '.join(told)})" if told and not silent else "")
             + (f"; no report from {', '.join(silent)}" if silent else "")
-            + (f"; {reread}" if reread else ""))
+            + (f"; findings: {counts}" if counts else "; no findings"))
 
 
 def _tests_ci(rec: dict[str, Any], run: runlog.Run, plan: list[dict[str, Any]], kept: list[dict[str, Any]] | None = None,

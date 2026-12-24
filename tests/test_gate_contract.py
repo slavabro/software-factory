@@ -1,9 +1,11 @@
-"""The review gate's contract is data: its report (`review.json`, sfactory/lenses.py `REPORT`) has an entry that reported for
-every lens the factory chose for the branch (`factory lenses --changed`), and every fix at the bar was read again by a lens
-that raised it. The step's `after` check (`factory lenses --check-report`, the block's default) holds it, so a gate that
-falls short goes back to its own session as any failing check does, by any executor. No markdown the agent wrote is
-parsed. Seen live (24 Dec): the gate said done 146 s in, "before any lens reported"; the same day a blocking finding's
-fix went to main unread.
+"""The review gate only reports, and its report is data: `review.json` (sfactory/lenses.py `REPORT`) has an entry that
+reported for every lens the factory chose for the branch (`factory lenses --changed`). The step's `after` check (`factory
+lenses --check-report`, the block's default) holds it, so a gate that falls short goes back to its own session as any
+failing check does, by any executor. The bar step after it (`factory step bar`) holds the report to the bar: findings at
+it go back to the build through its `on_fail`, and once those sends back are used up the person decides at the merge
+question. The factory renders the PR's block; no markdown an agent wrote is parsed. And the principle the order keeps:
+every head the merge question is asked about passed review and CI as it is. Seen live (24 Dec): the gate said done 146 s
+in, "before any lens reported"; the same day a blocking fix the gate made went to main unread.
 Run: python3 -m unittest discover -s tests -p 'test_gate_contract.py'"""
 
 import json
@@ -18,20 +20,22 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "plugins" / "factory"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from sfactory import brief, flow, lenses, runlog  # noqa: E402
+from sfactory import brief, flow, lenses, outputs, runlog  # noqa: E402
 from test_reentry import Session  # noqa: E402
 
 FINDING = {"lenses": ["code"], "severity": "major", "place": "engine/flows.py", "finding": "a hang could end interrupted",
            "fix": "count only a sleep after the last beat"}
+MINOR = {**FINDING, "lenses": ["testing"], "severity": "minor", "place": "tests/x.py", "finding": "a nit", "fix": ""}
 REPORTED = {
-    "lenses": [{"name": "code", "reported": True, "attempt": 1}, {"name": "architect", "reported": True, "carried": True},
+    "head": "abc1234", "base": "def5678", "review": "full", "why": "this is the first review",
+    "lenses": [{"name": "code", "reported": True, "attempt": 1}, {"name": "architect", "reported": True, "carried": True,
+                                                                  "attempt": 1},
                {"name": "designer", "reported": True}, {"name": "testing", "reported": True}],
-    "findings": [{**FINDING, "outcome": "fixed", "note": "fixed in f107beb", "reread": "resolved"},
-                 {**FINDING, "lenses": ["testing"], "severity": "minor", "place": "tests/x.py", "finding": "a nit"}],
+    "findings": [FINDING, MINOR],
 }
+CLEAN = {**REPORTED, "findings": [MINOR]}
 EARLY = {"lenses": [{"name": "code", "reported": False, "why": "launched, no answer yet"},
                     {"name": "architect", "reported": False}], "findings": []}
-UNREAD = {**REPORTED, "findings": [{**FINDING, "outcome": "fixed", "note": "fixed in 044b7f7"}]}  # no lens read the fix
 
 
 class Contract(unittest.TestCase):
@@ -50,42 +54,54 @@ class Contract(unittest.TestCase):
         said = lenses.report_problems({**REPORTED, "findings": [{**FINDING, "lenses": ["security"]}]}, ["code"])
         self.assertIn("no report from security", said[0])
 
-    def test_a_fix_no_lens_read_again_does_not_keep_it(self):
-        said = lenses.report_problems(UNREAD, ["code"])
-        self.assertEqual(len(said), 1)
-        self.assertIn("engine/flows.py", said[0])
-        self.assertIn("read the fix again", said[0])
-
-    def test_a_fix_its_lens_found_wrong_is_unresolved_not_a_contract_failure(self):
-        wrong = {**REPORTED, "findings": [{**FINDING, "outcome": "unresolved", "note": "re-read: a first beat counts"}]}
-        self.assertEqual(lenses.report_problems(wrong, ["code"]), [])
-
     def test_each_finding_has_its_fields(self):
-        bad = {**REPORTED, "findings": [{"lenses": ["code"], "severity": "high", "place": "", "outcome": "done"}]}
+        bad = {**REPORTED, "findings": [{"lenses": ["code"], "severity": "high", "place": ""}]}
         said = lenses.report_problems(bad, [])
-        for part in ("`severity` is one of", "`place` says it", "`finding` says it", "`outcome` is one of"):
+        for part in ("`severity` is one of", "`place` says it", "`finding` says it"):
             self.assertTrue(any(part in line for line in said), (part, said))
         self.assertIn("`lenses` is a list", lenses.report_problems({"lenses": "code"}, [])[0])
 
-    def test_what_is_left_is_every_finding_neither_fixed_nor_rebutted(self):
-        report = {**REPORTED, "findings": [*REPORTED["findings"], {**FINDING, "outcome": "rebutted", "note": "no"},
-                                           {**FINDING, "outcome": "unresolved", "note": "needs a decision"}]}
-        self.assertEqual(lenses.left(report), [
-            "- [testing, minor] `tests/x.py`: a nit. Fix: count only a sleep after the last beat.",
-            "- [code, major] `engine/flows.py`: a hang could end interrupted. Fix: count only a sleep after the last "
-            "beat. Unresolved: needs a decision"])
+    def test_the_bar_splits_the_findings_and_always_holds_blocking(self):
+        self.assertEqual(lenses.bar_of("major"), ("blocking", "major"))
+        self.assertEqual(lenses.bar_of(""), ("blocking",))
+        self.assertEqual(lenses.at_bar(REPORTED, ("blocking", "major")), [FINDING])
+        self.assertEqual(lenses.below_bar(REPORTED, ("blocking", "major")), [MINOR])
+        self.assertEqual(lenses.lines([FINDING, MINOR]), [
+            "- [code, major] `engine/flows.py`: a hang could end interrupted. Fix: count only a sleep after the last beat.",
+            "- [testing, minor] `tests/x.py`: a nit."])
+
+    def test_the_block_is_rendered_from_the_report_alone(self):
+        block = lenses.render(REPORTED, ("blocking", "major"))
+        self.assertTrue(block.startswith("## Review gate\n\nReviewed `abc1234` against `def5678`. Full, because this is "
+                                         "the first review. The bar: blocking, major."), block)
+        for line in ("- code: ran at attempt 1: 1 finding (0 blocking, 1 major, 0 minor)",
+                     "- architect: carried forward from attempt 1: no findings",
+                     "Request changes: findings at the bar remain.", "### At the bar", "### Left, filed",
+                     "- [testing, minor] `tests/x.py`: a nit."):
+            self.assertIn(line, block)
+        self.assertIn("Approve: no finding at the bar.", lenses.render(CLEAN, ("blocking", "major")))
+
+    def test_findings_left_open_at_the_bar_lead_the_block(self):
+        block = lenses.render(REPORTED, ("blocking", "major"), open_at_bar=True)
+        self.assertLess(block.index("**Open at the bar:**"), block.index("**Lenses:**"))
+        self.assertLess(block.index("`engine/flows.py`"), block.index("**Lenses:**"))
+        self.assertNotIn("### At the bar", block)
 
 
-class GateStep(Session):
-    """Through the real flow: the shipped gate step (`factory:review-code`) checks its report after the agent says it is
-    done, with the generic `after` check: failing, it goes back to the agent with what to do; the block it wrote for
-    people is never read."""
+class WithFactory(Session):
+    """A session whose step commands and checks run `factory` from this checkout."""
 
     def setUp(self):
         super().setUp()
         env = mock.patch.dict(os.environ, {"PATH": f"{ROOT / 'home' / 'bin'}{os.pathsep}{os.environ['PATH']}"})
         env.start()  # the check is `factory lenses`, from this checkout
         self.addCleanup(env.stop)
+
+
+class GateStep(WithFactory):
+    """Through the real flow: the shipped gate step (`factory:review-code`) checks its report after the agent says it is
+    done, with the generic `after` check: failing, it goes back to the agent with what to do; the block it wrote for
+    people is never read."""
 
     def gate(self, report: dict | None, block: str = "## Review gate\n\nAll four lenses reported.\n") -> tuple[str, dict]:
         run_id = self.start("gate")
@@ -119,11 +135,6 @@ class GateStep(Session):
         self.assertFalse(checked["ok"])
         self.assertIn("no report from code", checked["feedback"])
 
-    def test_a_gate_that_lands_a_fix_no_lens_read_again_goes_back(self):
-        _, checked = self.gate(UNREAD)
-        self.assertFalse(checked["ok"])
-        self.assertIn("read the fix again", checked["feedback"])
-
     def test_a_gate_whose_report_keeps_the_contract_ends_ok(self):
         run_id, checked = self.gate(REPORTED)
         self.assertTrue(checked["ok"], checked)
@@ -131,10 +142,57 @@ class GateStep(Session):
         self.assertEqual(runlog.get(run_id).steps[-1].result, "ok")
 
 
+class Bar(WithFactory):
+    """Through the real flow: the bar step holds the gate's report to the bar. Findings at it fail it, and its `on_fail`
+    sends them back to the build, listed; once those sends back are used up it passes with them open at the head of
+    the block, and the run goes on to the merge question. It renders the block and what is left, and changes nothing."""
+
+    def reviewed(self, run_id: str, report: dict) -> dict:
+        began = flow.begin(self.p, run_id, "gate")
+        self.assertTrue(began["ok"], began)
+        (Path(began["out"]) / lenses.REPORT).write_text(json.dumps(report))
+        self.assertTrue(flow.end(self.p, run_id, "gate", "ok")["ok"])
+        self.assertEqual(flow.advance(self.p, runlog.get(run_id))["step"]["id"], "bar")
+        return flow.execute(self.p, run_id, "bar")
+
+    def kept(self, run_id: str, name: str) -> str:
+        row = [s for s in runlog.get(run_id).steps if s.step == "bar"][-1]
+        return (outputs.folder(run_id, "bar", row.attempt) / name).read_text()
+
+    def test_nothing_at_the_bar_passes_and_renders_the_block_and_what_is_left(self):
+        run_id = self.start("gate")
+        self.agent(run_id, "build", **{"code.py": "x = 1\n"})
+        done = self.reviewed(run_id, CLEAN)
+        self.assertTrue(done["ok"], done)
+        self.assertEqual(self.kept(run_id, "review-gate.md"), lenses.render(CLEAN, ("blocking", "major")))
+        self.assertEqual(json.loads(self.kept(run_id, "left.json")), {"findings": [MINOR]})
+        self.assertEqual(flow.advance(self.p, runlog.get(run_id))["step"]["id"], "approve-merge")
+
+    def test_findings_at_the_bar_go_back_to_the_build_then_to_the_person_once_its_sends_are_used_up(self):
+        run_id = self.start("gate")
+        self.agent(run_id, "build", **{"code.py": "x = 1\n"})
+        for n in (1, 2):  # the bar's `retries`: each send back names the findings for the build
+            done = self.reviewed(run_id, REPORTED)
+            self.assertFalse(done["ok"])
+            said = "\n".join(done["hooks"][-1]["tail"])
+            self.assertIn("1 finding at the review's bar (blocking, major)", said)
+            self.assertIn("`engine/flows.py`: a hang could end interrupted", said)
+            nxt = flow.advance(self.p, runlog.get(run_id))
+            self.assertEqual(nxt["step"]["id"], "build", n)
+            self.agent(run_id, "build", **{"code.py": f"x = {n + 1}\n"})
+        done = self.reviewed(run_id, REPORTED)  # still there: the person decides
+        self.assertTrue(done["ok"], done)
+        self.assertIn("still open", done["outputs"]["summary"])
+        self.assertTrue(self.kept(run_id, "review-gate.md").startswith("## Review gate\n\n**Open at the bar:**"))
+        self.assertEqual(json.loads(self.kept(run_id, "left.json")), {"findings": [MINOR, FINDING]})
+        self.assertEqual(flow.advance(self.p, runlog.get(run_id))["step"]["id"], "approve-merge")
+        self.assertNotEqual(runlog.get(run_id).steps[-1].result, "failed")
+
+
 class MergeBrief(Session):
     """The merge question says how many of the gate's lenses reported, from the report the gate kept."""
 
-    def test_the_gate_line_counts_the_lenses_that_reported(self):
+    def test_the_gate_line_counts_the_lenses_that_reported_and_the_findings(self):
         run_id = self.start("gate")
         self.agent(run_id, "build", **{"code.py": "x = 1\n"})
         began = flow.begin(self.p, run_id, "gate")
@@ -143,13 +201,12 @@ class MergeBrief(Session):
         run = runlog.get(run_id)
         view = brief.FACTS["tests_ci"](rec=brief.record(run), run=run, plan=flow.plan(self.p, "gate"),
                                        kept=brief._kept(self.p, run))  # the Tests and CI view of the merge's brief
-        self.assertIn("- Review gate: 4 of 4 lenses reported (code, architect, designer, testing); 1 fix at the bar, "
-                      "re-read by its lens", view["text"])
+        self.assertIn("- Review gate: 4 of 4 lenses reported (code, architect, designer, testing); findings: 1 major, "
+                      "1 minor", view["text"])
 
-    def test_the_gate_line_says_which_fixes_were_not_read_again_and_which_lenses_did_not_report(self):
-        self.assertIn("; 1 of 1 fixes at the bar not re-read (engine/flows.py)", brief.gate_line(UNREAD))
-        self.assertEqual(brief.gate_line(EARLY), "Review gate: 0 of 2 lenses reported; no report from code, architect")
-        self.assertNotIn("fix", brief.gate_line({**REPORTED, "findings": []}))
+    def test_a_gate_line_says_which_lenses_did_not_report(self):
+        self.assertEqual(brief.gate_line(EARLY), "Review gate: 0 of 2 lenses reported; no report from code, architect; "
+                                                 "no findings")
 
 
 class NoProseIsParsed(unittest.TestCase):
