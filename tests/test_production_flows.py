@@ -46,7 +46,7 @@ class Repo(unittest.TestCase):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.base = Path(tmp.name).resolve()
-        env = mock.patch.dict(os.environ, {"FACTORY_RUNS_DB": str(self.base / "runs.db")})
+        env = mock.patch.dict(os.environ, {"FACTORY_ENGINE_STATE": str(self.base / "state")})
         env.start()
         self.addCleanup(env.stop)
         self.root = self.base / "shop"

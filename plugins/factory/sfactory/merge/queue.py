@@ -77,11 +77,7 @@ def db_path() -> Path:
 
 @contextmanager
 def _db() -> Iterator[sqlite3.Connection]:
-    path = db_path()
-    path.parent.mkdir(parents=True, exist_ok=True)
-    with closing(sqlite3.connect(path, timeout=30)) as con:
-        con.execute("PRAGMA journal_mode=WAL")
-        con.executescript(SCHEMA)
+    with closing(stores.open_db(db_path(), SCHEMA, timeout=30)) as con:
         with con:
             yield con
 

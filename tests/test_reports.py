@@ -41,13 +41,13 @@ def fixture(name: str) -> dict:
 
 
 class Folder(unittest.TestCase):
-    """A reports folder of its own: outputs live beside the run log, so FACTORY_RUNS_DB moves them."""
+    """A reports folder of its own: outputs live beside the run log, in its own state folder."""
 
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.tmp = Path(tmp.name)
-        env = mock.patch.dict(os.environ, {"FACTORY_RUNS_DB": str(self.tmp / "runs.db")})
+        env = mock.patch.dict(os.environ, {"FACTORY_ENGINE_STATE": str(self.tmp / "state")})
         env.start()
         self.addCleanup(env.stop)
         self.path = model.path_of(PROJECT, "task", "300")

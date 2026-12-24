@@ -99,7 +99,7 @@ class ReportStepRun(unittest.TestCase):
         factory = bin_dir / "factory"
         factory.write_text(f'#!/bin/sh\nPYTHONPATH="{ROOT / "plugins" / "factory"}" exec "{sys.executable}" -m sfactory "$@"\n')
         factory.chmod(0o755)
-        env = mock.patch.dict(os.environ, {"FACTORY_RUNS_DB": str(base / "runs.db"),
+        env = mock.patch.dict(os.environ, {"FACTORY_ENGINE_STATE": str(base / "state"),
                                            "PATH": f"{bin_dir}:{os.environ['PATH']}"})
         env.start()
         self.addCleanup(env.stop)

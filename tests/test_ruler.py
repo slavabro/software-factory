@@ -83,7 +83,7 @@ class RulerTest(unittest.TestCase):
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
         base = Path(self.tmp.name).resolve()
-        env = mock.patch.dict(os.environ, {"FACTORY_RUNS_DB": str(base / "runs.db")})
+        env = mock.patch.dict(os.environ, {"FACTORY_ENGINE_STATE": str(base / "state")})
         env.start()
         self.addCleanup(env.stop)
         self.repo = make_project(base, {"ship": SHIP, "other": SHIP})

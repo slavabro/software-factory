@@ -1347,7 +1347,7 @@ class FlowDeskTest(unittest.TestCase, Isolated, Served):
         self.gh_log = self.base / "gh.log"
         self.gh_log.write_text("")
         env = mock.patch.dict(os.environ, {"PATH": f"{bin_dir}:{os.environ['PATH']}", "FAKE_GH_LOG": str(self.gh_log),
-                                           "FACTORY_RUNS_DB": str(self.base / "runs.db")})
+                                           "FACTORY_ENGINE_STATE": str(self.state)})
         env.start()
         self.addCleanup(env.stop)
         for target, name, value in ((usage, "PROJECTS", self.base / "projects"), (usage, "DB", self.base / "usage.db"),
