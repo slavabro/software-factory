@@ -110,6 +110,14 @@ class StepWaitsTest(unittest.IsolatedAsyncioTestCase):
         self.assertLessEqual(world.execs, 6)
         self.assertEqual(world.calls[-1], "flow_close")  # one end: the run went on once
 
+    async def test_a_start_of_a_coalesced_flow_meanwhile_reads_again(self):
+        world = Lane()
+        handle = await self.start(world)
+        await self.waiting(handle, world)
+        await handle.signal(FlowWorkflow.look_again)  # what the flow reads changed (a change queued, its hourly net)
+        await self.waiting(handle, world, execs=3)  # read once more, and it waits again: no event needed
+        self.assertEqual(world.execs, 3)
+
     async def test_a_step_that_needs_the_code_takes_a_place_again_before_it_reads(self):
         world = Lane(code=True)
         handle = await self.start(world)

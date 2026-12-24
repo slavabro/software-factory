@@ -138,6 +138,7 @@ class FlowWorkflow:
         self.spend_on = False  # the `spend_on` signal came while the run was held for the switch
         self.place_free = False  # the `place_free` signal came while the run waited for a run place
         self.again = False  # the `again` signal came: a coalesced flow runs once more after this pass
+        self.looks = 0  # how many times it came: a step that waits for an event reads again on each
         self.woken = False  # the `event` signal came: an event the run's script step waits for
 
     @workflow.signal(name="spend_on")
@@ -165,8 +166,10 @@ class FlowWorkflow:
 
     @workflow.signal(name="again")
     def look_again(self) -> None:
-        """Something a coalesced flow reads has changed: run once more after this pass."""
+        """Something a coalesced flow reads has changed: run once more after this pass (a step of it that waits for
+        an event reads again now)."""
         self.again = True
+        self.looks += 1
 
     async def _unprepared(self, ref: FlowRef, paths: RunPaths, step_in: FlowStepInput, why: str,
                           permanent: bool) -> FlowResult:
@@ -248,23 +251,24 @@ class FlowWorkflow:
         stays open, the run held for the event and holding no place (flow_exec, runlog.await_event): a new wait is
         read once more first, now that it is recorded, so an event that came before it is not missed; then the run
         waits for the `event` signal (activities/flows.py `wake`), with no timer, and the step runs again, reading
-        the state anew. A signal twice only reads it once more: what the step does next is the state's. A step that
-        needs the code takes a place again before it reads. Whether the run holds a place afterwards."""
-        recorded: dict[str, Any] = {}
+        the state anew; so does a start of a coalesced flow meanwhile (`again`: what it reads changed). A signal twice
+        only reads it once more: what the step does next is the state's. A step that needs the code takes a place
+        again before it reads. Whether the run holds a place afterwards."""
+        recorded: tuple[Any, Any] | None = None
         while True:
-            self.woken = False  # before each read: an event that comes while it reads is kept, not lost
+            self.woken, looked = False, self.looks  # before each read: a signal that comes while it reads is kept
             done = await self._exec(this)
             if not done.waits:
                 return placed
             placed = False  # waiting, the run gave its place back
-            if done.waits != recorded:
-                recorded = done.waits
+            if (done.waits.get("events"), done.waits.get("match")) != recorded:  # what it says may change, not this
+                recorded = (done.waits.get("events"), done.waits.get("match"))
                 continue
             self.state = f"{this.step}: {done.message}"
-            await workflow.wait_condition(lambda: self.woken)
+            await workflow.wait_condition(lambda: self.woken or self.looks != looked)
             if code:
                 await self._place(this)
-                placed, recorded = True, {}  # held for a place meanwhile: its wait is recorded and read again
+                placed, recorded = True, None  # held for a place meanwhile: its wait is recorded and read again
 
     async def _fail(self, step_in: FlowStepInput, problem: str, permanent: bool) -> FlowResult:
         """End the run failed outside any step, with why; `permanent`: trying again cannot help."""
