@@ -13,6 +13,10 @@ closed ones. A worker that dies releases its hold with it (the hold watches its 
 An upkeep pass holds only when it says it is work (`work`): delivery, while its plan has a release on its way to ship
 by itself (engine/delivery.py). Its run stays in flight between passes, until a pass that no longer says so.
 
+The holder also keeps the machine's record of its sleep current (engine/sleeps.py): it reads the OS's own record at
+every activity start, before the body runs, and at every heartbeat it relays, so a sleep is in the record before any
+step asks about it, whatever the step's kind. A sleep it sees while holding is the one moment it wakes the machine.
+
 A face that starts or signals a run holds the machine itself until the record shows the worker took it
 (engine/recorded.py). A hold keeps a full wake one and holds through a dark wake where the OS allows it (a Mac on AC:
 sfactory/hostos.py); it lights no display. What no hold stops (a closed lid, a Mac on battery) is recovered from: the
@@ -32,9 +36,9 @@ from typing import Any, Callable
 from temporalio import activity
 from temporalio.client import Client, WorkflowExecutionStatus
 from temporalio.service import RPCError, RPCStatusCode
-from temporalio.worker import ActivityInboundInterceptor, ExecuteActivityInput, Interceptor
+from temporalio.worker import ActivityInboundInterceptor, ActivityOutboundInterceptor, ExecuteActivityInput, Interceptor
 
-from engine import process
+from engine import process, sleeps
 from engine.workflows import UPKEEP, WORKFLOWS
 
 Held = subprocess.Popen[bytes]
@@ -78,10 +82,12 @@ def work() -> None:
 
 
 class Awake(Interceptor):
-    def __init__(self, is_open: IsOpen,
+    def __init__(self, is_open: IsOpen, record: sleeps.Record,
                  hold: Callable[[int], Held | None] = process.keep_awake,
-                 release: Callable[[Held | None], None] = process.stop) -> None:
-        self._is_open, self._hold, self._release = is_open, hold, release
+                 release: Callable[[Held | None], None] = process.stop,
+                 wake: Callable[[], None] = process.wake_up) -> None:
+        self._is_open, self.record, self._hold, self._release, self._wake = is_open, record, hold, release, wake
+        self._noticing: set[asyncio.Future[None]] = set()
         self.running: dict[str, int] = {}  # run -> its activities executing now
         self.flying: set[str] = set()  # runs whose turn has not ended
         self.held: Held | None = None
@@ -134,6 +140,29 @@ class Awake(Interceptor):
                 self.flying.discard(key)
         self.settle()
 
+    def notice(self) -> None:
+        """Read the machine's record of its sleep (engine/sleeps.py). A sleep seen while holding: the machine may be
+        only in a dark wake (woken for a moment, about to sleep again), so it is brought to a full one, where the hold
+        holds. The one place it is woken."""
+        try:
+            seen = self.record.tick()
+        except OSError as e:  # the record can't be written: the work goes on, and the next reading tries again
+            activity.logger.warning("the machine's sleep record could not be written: %s", e)
+            return
+        if seen is not None and self.held is not None:
+            self._wake()
+
+    def _notice_soon(self) -> None:
+        """From a heartbeat, which may not wait: read on a thread."""
+        future = asyncio.get_running_loop().run_in_executor(None, self.notice)
+        self._noticing.add(future)
+        future.add_done_callback(self._noticing.discard)
+
+    async def noticed(self) -> None:
+        """Until the readings a heartbeat asked for are done."""
+        if self._noticing:
+            await asyncio.gather(*self._noticing)
+
     async def settled(self) -> None:
         """Until the reconcile in progress, if any, is done."""
         if self._reconciling is not None:
@@ -142,12 +171,21 @@ class Awake(Interceptor):
     def intercept_activity(self, next: ActivityInboundInterceptor) -> ActivityInboundInterceptor:
         awake = self
 
+        class Outbound(ActivityOutboundInterceptor):
+            def heartbeat(self, *details: Any) -> None:
+                awake._notice_soon()  # a long step: the machine may have slept under it
+                super().heartbeat(*details)
+
         class Inbound(ActivityInboundInterceptor):
+            def init(self, outbound: ActivityOutboundInterceptor) -> None:
+                super().init(Outbound(outbound))
+
             async def execute_activity(self, input: ExecuteActivityInput) -> Any:
                 info = activity.info()
                 key = info.workflow_id or info.activity_id
                 ended = TURN_ENDED.get(info.workflow_type or "")
                 if ended is None:  # upkeep: it holds only a pass that says it is work
+                    await asyncio.to_thread(awake.notice)  # before its body: a sleep is recorded before it is read
                     now = _Pass(awake, key)
                     token = _PASS.set(now)
                     try:
@@ -159,6 +197,7 @@ class Awake(Interceptor):
                         else:
                             awake.drop(key)
                 awake.begin(key)
+                await asyncio.to_thread(awake.notice)  # held now; before its body: recorded before it is read
                 result: object = None
                 try:
                     result = await self.next.execute_activity(input)

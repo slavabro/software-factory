@@ -121,7 +121,7 @@ schedule would, on what that schedule names. One open run per subject (`runlog.b
 recorded): any flow's on a task, the same flow's on an environment or the project; an event's runs are never kept
 back. An open run stops where it is with `factory engine flow stop RUN` (the run page's Stop…). The run log keeps
 who started a run, what (`trigger`: manual, schedule, event) and whether a person did (a person's API token is
-made `--kind person`). An agent session that times out while the machine
+made `--kind person`). An agent session that times out, or a script step that fails, while the machine
 slept has no verdict (it neither fails nor counts): the step runs again, up to the catalog's `sleep_retries` times,
 then the run ends `interrupted` and a person resumes it (`factory engine flow resume`: that step runs again). A `failed` run resumes the same way once its cause is fixed: the step that failed runs again and the steps done before it do not (never a step that changes production). A resumed run follows the flow as merged now: if an edit removed the step it stopped at, it goes on after the last step done that the flow still has. A step that is sent back (a person asked for changes, a check failed) works on the branch as the default branch is now: the factory merges it in first and leaves only real conflicts for the agent, which may not rewrite the rule files a merge brings. A run that had an agent step
 delivers its report once at the end (`[report] with`). After three failed engine runs of a flow in a row, its
@@ -580,7 +580,7 @@ check, a test, a file it had to make). A world failure is tried again after a pa
 change's tries: an agent session that crashed or was stopped by a signal is tried again by the engine (Temporal's
 retry, up to three tries, a minute apart and doubling) in the step's own session. Once those are spent (a heartbeat
 or the retry window), the agent step itself fails `world`, waits a minute and runs again,
-going on in its own session; when the machine slept through the lost session (a sleep after its last heartbeat, which its sleep marker or that heartbeat read against now shows, with it awake for less than its budget), the step ends interrupted instead, with no class and no try spent; a script step the world failed waits a minute and runs again. Either runs again up to its
+going on in its own session; when the machine slept through the lost session (the machine's own record of its sleep shows a sleep during the attempt, with it awake for less than its budget), the step ends interrupted instead, with no class and no try spent; a script step the world failed waits a minute and runs again. Either runs again up to its
 `transient_retries` (the catalog's default: 2); when they are used up the run ends failed, and the Desk's Needs you
 says the step failed outside the change that many times and ran out of tries: a person resumes it. The ruler counts failed runs by class (`factory sdlc ruler`); a run
 that failed outside any step is the world's, and a step a person resumed keeps its class beside the mark

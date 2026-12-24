@@ -30,6 +30,7 @@ from temporalio.worker import UnsandboxedWorkflowRunner
 
 from factory_runtime.temporal import data_converter
 from factory_runtime.testing import local_env
+import isolation
 from engine import actions, handover, ops, process, schedules
 from engine import worker as worker_mod
 from engine.activities import flows as flow_acts
@@ -903,75 +904,57 @@ class WorldTimeoutTest(EngineCase):
 
 class SleptTimeoutTest(EngineCase):
     """An agent step whose session the server timed out (its heartbeats stopped) while the machine slept ends
-    `interrupted`: no verdict, no failure counted, and it runs again. The evidence is the sleep marker, or, when the
-    killed attempt has not woken to write it yet, its own last heartbeat read against now."""
+    `interrupted`: no verdict, no failure counted, and it runs again. The evidence is the machine's own record of its
+    sleep (engine/sleeps.py), read when the step ends; the attempt keeps none of its own."""
 
     async def asyncSetUp(self):
         real = agent_acts.activity.heartbeat
-        sent: list[dict] = []
-        self.nap_after_beat = False  # the sleep comes after the beat that reaches the server, not under it
-        self.first = process.SleepWatch(since=(time.time() - 3600, time.monotonic()))
+        sent: list[tuple] = []
+        self.nap: tuple[float, float] | None = (0.0, 0.1)  # the sleep, from just after the beat that reaches the server
+        self.addCleanup(isolation.SLEPT.clear)
 
         def once(*details):  # the agent's first beat reaches the server, the rest are lost as in a sleep
-            if details and isinstance(details[0], dict) and "worker" in details[0]:
+            if details and isinstance(details[0], dict) and "output_bytes" in details[0]:
                 if sent:
                     return
-                sent.append(details[0])
+                sent.append(details)
                 real(*details)
-                if self.nap_after_beat:
-                    self.first.wall -= 3600  # the machine sleeps an hour right after this beat
+                if self.nap is not None:
+                    now = time.time()
+                    isolation.slept(now + self.nap[0], now + self.nap[1])
                 return
             real(*details)
 
-        old = iter([self.first])
-        real_resume = agent_acts._resume_watch
         patches = (mock.patch.object(flow_wf, "HEARTBEAT_TIMEOUT", timedelta(seconds=10)),
                    mock.patch.object(flow_wf, "WORLD_TRIES", 1),
                    mock.patch.object(worker_mod, "build_workflow_runner", lambda *_: UnsandboxedWorkflowRunner()),
                    mock.patch.object(agent_acts, "HEARTBEAT_EVERY", 0.5),
-                   mock.patch.object(agent_acts.activity, "heartbeat", once),
-                   # the first session's clock reading is an hour old: the machine slept an hour under it
-                   mock.patch.object(agent_acts, "_resume_watch", lambda: next(old, None) or real_resume()),
-                   mock.patch.object(process, "wake_up", lambda: None))
+                   mock.patch.object(agent_acts.activity, "heartbeat", once))
         for patch in patches:
             patch.start()
             self.addCleanup(patch.stop)
         await super().asyncSetUp()
 
-    def marker(self, run_id: str) -> Path:
-        ref = FlowRef(repo=str(self.repo), project_id="local/demo", process="hang")
-        return agent_acts.slept_marker(flow_acts.flow_paths(self.settings, ref, run_id).log)
-
-    async def interrupted_then_ok(self) -> runlog.Run:
+    async def ran(self) -> runlog.Run:
         async with self.worker:
             await self.current()
             res = await self.result(await ops.run_flow(self.client, self.settings, str(self.repo), "hang"))
-        self.assertEqual(res["state"], "ok")
-        run = runlog.get(res["run_id"])
+        return runlog.get(res["run_id"])
+
+    async def test_a_session_lost_while_the_machine_slept_ends_interrupted_and_runs_again(self):
+        run = await self.ran()
         self.assertEqual([(s.step, s.result) for s in run.steps], [("look", "interrupted"), ("look", "ok")])
         self.assertEqual((run.failures("look"), run.transients("look")), (0, 0))  # no failure of any class
-        return run
+        slept = ops.run_slept(self.settings, run.id)
+        self.assertEqual(slept.step if slept else None, "look")  # the run page says it, from the same record
 
-    async def test_a_timeout_with_the_marker_ends_interrupted_and_runs_again(self):
-        self.first.wall, self.first.mono = time.time(), time.monotonic()  # the beat that reaches the server: no sleep
-        self.nap_after_beat = True  # so the marker, written on waking, is the only evidence
-        run = await self.interrupted_then_ok()
-        self.assertGreater(json.loads(self.marker(run.id).read_text())["slept"], 3000)  # the real one, as written
-
-    async def test_a_hang_after_a_nap_the_last_beat_carried_stays_a_world_failure(self):
-        """The beat that reaches the server already carries the hour's sleep (and the marker says it too): what lost
-        the session came after, so it is the world's failure, as for a hang."""
-        async with self.worker:
-            await self.current()
-            res = await self.result(await ops.run_flow(self.client, self.settings, str(self.repo), "hang"))
-        run = runlog.get(res["run_id"])
+    async def test_a_session_lost_with_no_sleep_in_it_is_the_worlds_failure(self):
+        self.nap = None  # a hang: the machine stayed awake
+        isolation.slept(time.time() - 7200, time.time() - 3600)  # an earlier sleep, before the step: not this one's
+        run = await self.ran()
         self.assertEqual([(s.step, s.result, s.cause) for s in run.steps][0], ("look", "failed", runlog.WORLD))
-        self.assertGreater(json.loads(self.marker(run.id).read_text())["slept"], 3000)  # a stale nap is not the cause
+        self.assertIsNone(ops.run_slept(self.settings, run.id))
 
-    async def test_a_timeout_with_no_marker_but_a_heartbeat_showing_the_sleep_ends_interrupted(self):
-        with mock.patch.object(agent_acts, "_note_sleep", lambda *_: None):  # the killed attempt never woke to write it
-            run = await self.interrupted_then_ok()
-        self.assertFalse(self.marker(run.id).exists())  # the heartbeat was the only evidence
 
 class OverBudgetTest(EngineCase):
     """A step past its budget is never killed silently: the agent is stopped where it is, its session kept, and the

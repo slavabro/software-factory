@@ -255,6 +255,14 @@ WORLD_GO_ON = ("Your session was stopped by a failure outside the change (the ma
                "not by your work. Go on with the step from where you stopped.")
 
 
+def sends_left(project: sdlc.Project, run: runlog.Run, step: str) -> int:
+    """How many more times `step`'s `on_fail` may send the run back (its `retries` less the failures it already
+    counted, as `_after` counts them); 0 for a step with no way back."""
+    entry = next((e for e in plan(project, run.process) if e["id"] == step), {})
+    on_fail = entry.get("on_fail")
+    return max(0, int(on_fail.get("retries", 1)) - run.failures(step)) if isinstance(on_fail, dict) else 0
+
+
 def world_retry(run: runlog.Run, step: str) -> bool:
     """`step` runs again because the world failed its last try (not the change): what waits `WORLD_PAUSE` first."""
     last = run.steps[-1] if run.steps else None
@@ -1226,12 +1234,14 @@ Act = Callable[[dict[str, Any], runlog.Run, dict[str, str]], tuple[bool, str]]  
 
 
 def execute(project: sdlc.Project, run_id: str, step: str, act: Act | None = None,
-            attempt: int = 0) -> dict[str, Any]:
+            attempt: int = 0, slept: Callable[[str], bool] | None = None) -> dict[str, Any]:
     """A script step: its commands, in order, in the repo's root; ok when all pass. What it announces is the
     engine's to deliver (the entry's `announce`), once the step is ok. A production step runs no commands: `act`,
     the engine's, does it through the deploy record, once the safety rule lets it (`production_refusal`); with no
     `act` (a session) it fails, saying only the engine does that. Its summary is the step's result. `attempt` names
-    the try that is meant (the engine's): run again, even while the first still runs, its commands run once."""
+    the try that is meant (the engine's): run again, even while the first still runs, its commands run once.
+    `slept` (the engine's: whether the machine slept since the step began, by its record) makes a step that failed
+    while the machine slept end interrupted: no verdict, it runs again (the catalog's `sleep_retries`)."""
     with _one(run_id, step, attempt):
         run = _reload(run_id)
         if row := _ended(run, step, attempt):
@@ -1241,10 +1251,11 @@ def execute(project: sdlc.Project, run_id: str, step: str, act: Act | None = Non
             return {**_recorded(run, row), "announce": entry.get("announce", "") if ok else "",
                     "events": outputs.read_events(out) if ok else [],
                     "starts": outputs.read_starts(out) if ok else [], "hands_over": entry.get("hands_over", [])}
-        return _execute(project, run_id, step, act)
+        return _execute(project, run_id, step, act, slept)
 
 
-def _execute(project: sdlc.Project, run_id: str, step: str, act: Act | None) -> dict[str, Any]:
+def _execute(project: sdlc.Project, run_id: str, step: str, act: Act | None,
+             slept: Callable[[str], bool] | None) -> dict[str, Any]:
     run = _reload(run_id)
     entry = _expect(project, run, step, ("script",))
     row = run.open_step
@@ -1278,9 +1289,10 @@ def _execute(project: sdlc.Project, run_id: str, step: str, act: Act | None) -> 
         why = word if word in entry.get("outcomes", ()) and word in (entry.get("exits") or {}) else ""
     else:
         why = cause(entry, results, "" if commands_ok else word)
-    runlog.end(run_id, "ok" if ok else "failed", cause=why)
+    result = "ok" if ok else "interrupted" if slept is not None and slept(row.begun) else "failed"
+    runlog.end(run_id, result, cause="" if result == "interrupted" else why)  # ok: its routed word; no verdict: none
     out = outputs.folder(run.id, step, row.attempt)
-    return {"step": step, "ok": ok, "result": "ok" if ok else "failed", "hooks": results, "outputs": found,
+    return {"step": step, "ok": ok, "result": result, "hooks": results, "outputs": found,
             "announce": entry.get("announce", "") if ok else "",
             "events": outputs.read_events(out) if ok else [],
             "starts": outputs.read_starts(out) if ok else [], "hands_over": entry.get("hands_over", [])}

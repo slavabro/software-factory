@@ -51,6 +51,18 @@ from sfactory import hostos as _hostos  # noqa: E402
 
 _hostos._start = lambda cmd: STARTED.append(list(cmd))  # type: ignore[assignment]  # recorded; None: nothing held
 
+# No test reads this machine's own record of its sleep: a real nap during a test would change what it sees. The
+# machine a test runs on has a record and never slept, until the test says it did (`slept`).
+SLEPT: list[_hostos.LastSleep] = []
+_real_last_sleep, _real_knows_sleep = _hostos.last_sleep, _hostos.knows_sleep
+_hostos.last_sleep = lambda run=_hostos.run_here: SLEPT[-1] if SLEPT else None  # type: ignore[assignment]
+_hostos.knows_sleep = lambda: True  # type: ignore[assignment]
+
+
+def slept(began: float, ended: float) -> None:
+    """The machine slept from `began` to `ended` (wall-clock seconds), as its OS would record it."""
+    SLEPT.append(_hostos.LastSleep(f"test-{len(SLEPT)}-{began}-{ended}", began, ended))
+
 
 def need_node() -> None:
     """Node runs the pages' own scripts. Where it is missing the test is skipped, except in CI, where it must be there."""
