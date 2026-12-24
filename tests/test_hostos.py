@@ -47,7 +47,7 @@ class EveryOsTest(unittest.TestCase):
 
     def test_every_os_is_in_every_table(self):
         oses = set(hostos.MANAGERS)
-        for table in (hostos.KEEP_AWAKE, hostos.AWAKE_WRAPPERS, hostos.NOTIFIERS, hostos.MEMORY, hostos.OPENERS,
+        for table in (hostos.KEEP_AWAKE, hostos.WAKE_UP, hostos.SLEEPS_ANYWAY, hostos.AWAKE_WRAPPERS, hostos.NOTIFIERS, hostos.MEMORY, hostos.OPENERS,
                       hostos.TOOL_DIRS, hostos.BROWSERS, hostos.TERMINALS):
             self.assertEqual(set(table), oses)
 
@@ -142,6 +142,7 @@ class EveryOsTest(unittest.TestCase):
                 hostos.install(SVC, Recorded())
             self.assertIn("plan9", str(caught.exception))
             self.assertIsNone(hostos.keep_awake(1))
+            self.assertEqual(hostos.sleeps_anyway(Recorded()), "")
             self.assertIsNone(hostos.memory_bytes())
             with mock.patch("sys.stdout", new_callable=io.StringIO) as out:
                 self.assertFalse(hostos.notify("Title", "words"))
@@ -159,6 +160,39 @@ class EveryOsTest(unittest.TestCase):
                 with mock.patch("sys.stdout", new_callable=io.StringIO) as out:
                     self.assertFalse(hostos.notify("T", "m", Recorded({(call[0],): 1})))  # it failed: printed
                 self.assertIn("T: m", out.getvalue())
+
+    def test_a_hold_only_holds_and_waking_a_mac_from_a_dark_wake_is_asked_for_apart(self):
+        for os_name in hostos.KEEP_AWAKE:
+            with self.subTest(os_name), mock.patch.object(hostos, "PLATFORM", os_name), \
+                    mock.patch.object(hostos.shutil, "which", lambda t: "/bin/" + t):
+                isolation.STARTED.clear()  # what a test asks hostos to start is recorded, never started
+                hostos.keep_awake(42)
+                self.assertEqual(isolation.STARTED, [hostos.KEEP_AWAKE[os_name](42)])  # no wake: the display stays off
+                isolation.STARTED.clear()
+                hostos.wake_up()
+                wake = hostos.WAKE_UP[os_name]
+                self.assertEqual(isolation.STARTED, [wake] if wake else [])
+        # macOS: -u ends a dark wake; -s holds through one (AC), -i holds off idle sleep from a full wake
+        self.assertEqual(hostos.WAKE_UP["darwin"][:2], ["caffeinate", "-u"])
+        self.assertEqual(hostos.KEEP_AWAKE["darwin"](42), ["caffeinate", "-s", "-i", "-w", "42"])
+        self.assertIsNone(hostos.WAKE_UP["linux"])  # a Linux machine that runs code is awake
+        self.assertIn("--what=idle:sleep", hostos.KEEP_AWAKE["linux"](42))
+
+    def test_on_battery_a_mac_says_a_hold_may_not_hold_and_on_ac_says_nothing(self):
+        ac = "Now drawing from 'AC Power'\n -InternalBattery-0 (id=1)\t80%; AC attached; not charging present: true"
+        battery = "Now drawing from 'Battery Power'\n -InternalBattery-0 (id=1)\t55%; discharging; 4:10 remaining"
+        with mock.patch.object(hostos, "PLATFORM", "darwin"):
+            for said, expected in ((ac, False), (battery, True), ("pmset: no such thing", False)):
+                asked = []
+                with self.subTest(said[:30]):
+                    words = hostos.sleeps_anyway(lambda argv: (asked.append(argv), (0, said))[1])
+                    self.assertEqual(asked, [["pmset", "-g", "batt"]])
+                    self.assertEqual("on battery" in words, expected)
+                    self.assertEqual(bool(words), expected)
+        with mock.patch.object(hostos, "PLATFORM", "linux"):  # systemd-inhibit holds on battery too
+            run = Recorded()
+            self.assertEqual(hostos.sleeps_anyway(run), "")
+            self.assertEqual(run.calls, [])
 
     def test_a_running_job_is_left_running_when_asked_not_to_restart_it(self):
         run = Recorded()

@@ -382,6 +382,16 @@ result = "claude-stream"
         bare = step.model_copy(update={"run_id": "", "step": ""})  # not a flow step: no result is asked for
         self.assertTrue((await self.env.run(agent.run_agent_session, bare)).ok)
 
+    async def test_a_step_that_starts_where_the_machine_may_sleep_anyway_says_so_in_the_runs_log(self):
+        for caveat in ("on battery: it may sleep", ""):
+            with self.subTest(caveat=caveat):
+                await self.setup_repo("true")
+                with mock.patch.object(process, "sleeps_anyway", return_value=caveat):
+                    await self.env.run(agent.run_agent_session, self.step)
+                said = Path(self.step.paths.log).read_text()
+                self.assertEqual("factory engine: on battery: it may sleep; this step waits while it sleeps" in said,
+                                 bool(caveat))
+
     async def test_a_stale_agent_from_a_dead_worker_is_stopped_first(self):
         worktree = await self.setup_repo("true")
         stale = subprocess.Popen(["sleep", "60"], start_new_session=True)
@@ -394,15 +404,21 @@ result = "claude-stream"
 
 
 class SleepEvidenceTest(unittest.TestCase):
-    def test_a_noticed_sleep_is_written_with_the_awake_time(self):
-        with tempfile.TemporaryDirectory() as tmp:
+    def test_a_noticed_sleep_is_said_in_the_runs_log_kept_with_its_step_and_wakes_the_machine(self):
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(process, "wake_up") as wake_up:
             log = str(Path(tmp) / "run.log")
             watch = process.SleepWatch()
+            agent._note_sleep(watch, log, "build")  # no sleep: nothing said, nothing kept, nothing woken
+            self.assertFalse(Path(log).exists() or slept_marker(log).exists())
+            wake_up.assert_not_called()
             watch.wall -= 900  # as if 15 minutes of wall time passed while the monotonic clock stood still
-            agent._note_sleep(watch, log)
+            agent._note_sleep(watch, log, "build")
             seen = json.loads(slept_marker(log).read_text())
             self.assertGreater(seen["slept"], 800)
             self.assertLess(seen["awake"], 5)
+            self.assertEqual(seen["step"], "build")
+            self.assertIn("factory engine: the machine slept 15 min during this step", Path(log).read_text())
+            wake_up.assert_called_once()  # it may be only in a dark wake: brought to a full one, where the hold holds
 
     def test_a_retry_in_the_same_worker_sees_a_sleep_the_killed_attempt_missed(self):
         env = ActivityEnvironment()

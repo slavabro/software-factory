@@ -57,6 +57,20 @@ class Isolation(unittest.TestCase):
             self.assertFalse(any(path.resolve().is_relative_to(u) for u in users), path)
             self.assertTrue(path.resolve().is_relative_to(Path(isolation.STATE).resolve()), path)
 
+    def test_no_test_starts_a_hold_on_this_machine(self):
+        """caffeinate lights a Mac's display and holds it awake; systemd-inhibit holds a session: what the tests ask
+        sfactory/hostos.py to start is recorded (isolation.STARTED), and no process starts."""
+        from sfactory import hostos
+        from unittest import mock
+        for os_name in hostos.KEEP_AWAKE:
+            with self.subTest(os_name), mock.patch.object(hostos, "PLATFORM", os_name), \
+                    mock.patch.object(hostos.shutil, "which", lambda t: "/bin/" + t), \
+                    mock.patch.object(hostos.subprocess, "Popen", side_effect=AssertionError("a test started a hold")):
+                isolation.STARTED.clear()
+                self.assertIsNone(hostos.keep_awake(os.getpid()))
+                hostos.wake_up()
+                self.assertEqual(isolation.STARTED[0], hostos.KEEP_AWAKE[os_name](os.getpid()))
+
     def test_every_test_module_takes_the_isolation_before_the_factory(self):
         for path in sorted((ROOT / "tests").glob("test_*.py")):
             text = path.read_text()

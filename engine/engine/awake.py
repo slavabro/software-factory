@@ -3,11 +3,15 @@ not upkeep holds it (workflows.UPKEEP), so a new step kind or workflow is covere
 executing, never a run's recorded state: a run left open by mistake, or one waiting for a person, holds nothing.
 An upkeep pass holds it only when it says it is work (`work`): delivery, while a release is on its way to ship by
 itself and waits only for its CI. Without that, a laptop that fell asleep during main's CI shipped the change only
-when someone woke it (40 minutes on 23 Dec).
+when someone woke it (40 minutes on 23 Dec). The one other holder is the face that hands the worker a person's answer
+(`handing`), until the worker holds it itself.
 
 The hold outlives the last activity by LINGER. Without that, the gap between a run's steps is enough for a machine
-whose idle timer ran out long ago to fall asleep, and an assertion taken a moment later no longer stops it. What no
-assertion stops (a closed lid, a flat battery) is recovered from instead: the step runs again (workflows/flow.py)."""
+whose idle timer ran out long ago to fall asleep, and an assertion taken a moment later no longer stops it. A hold
+keeps a full wake one and holds through a dark wake where the OS allows it (a Mac on AC: sfactory/hostos.py); it
+lights no display. The machine is woken from a dark wake only where one may be: as a person's answer is handed over
+(`handing`), and when an agent step notices it slept (activities/agent.py). What no hold stops (a closed lid, a Mac on
+battery) is said in the run's log and recovered from: the step runs again (workflows/flow.py)."""
 
 from __future__ import annotations
 
@@ -31,6 +35,21 @@ LINGER = timedelta(seconds=90)
 Held = subprocess.Popen[bytes]
 
 _SAYS: contextvars.ContextVar[Callable[[], None] | None] = contextvars.ContextVar("awake_says", default=None)
+
+
+@contextlib.contextmanager
+def handing() -> Iterator[None]:
+    """Held by the face that hands the worker a person's answer (or a resume), from before the run's workflow starts
+    until the record shows the worker took it: by then the worker holds the machine (the record is written by its
+    activity). A run waiting for a person holds nothing, so the machine's idle timer ran out long ago; without this,
+    the moment between the person's last activity and the worker's first is enough for it to sleep (24 Dec: an
+    answer given, the hold taken 4 s after the last one ended, the build slept for hours)."""
+    process.wake_up()  # it may be in a dark wake (the wait held nothing): a person's answer may light the display
+    held = process.keep_awake(os.getpid())  # looked up now, so a test stands in its own
+    try:
+        yield
+    finally:
+        process.stop(held)
 
 
 def work() -> None:

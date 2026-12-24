@@ -28,7 +28,7 @@ from temporalio.client import Client
 
 from factory_runtime.temporal import data_converter
 from factory_runtime.testing import local_env
-from engine import actions, handover, ops, schedules
+from engine import actions, handover, ops, process, schedules
 from engine.activities import flows as flow_acts
 from engine.cli import COMMANDS, parser, run_line
 from engine.activities import agent as agent_acts
@@ -279,7 +279,26 @@ class FlowEngineTest(EngineCase):
                 await ops.answer_flow(self.client, self.settings, run_id, "build", "approved")  # not what it waits for
             with self.assertRaisesRegex(ops.OpError, "tick every box of the form before you approve: No rule"):
                 await ops.answer_flow(self.client, self.settings, run_id, "approve", "approved", ticked={0})
-            second = await ops.answer_flow(self.client, self.settings, run_id, "approve", "approved", ticked={0, 1})
+            # the run held nothing while it waited: the answer's face holds the machine from before the workflow
+            # starts until the worker recorded the answer (its own hold on by then), so no moment is left unheld
+            seen: list[tuple[str, bool]] = []
+            face = object()
+
+            def answered() -> bool:
+                return any(s.step == "approve" and s.result for s in runlog.get(run_id).steps)
+
+            def hold(pid: int) -> object:
+                seen.append(("held", answered()))
+                return face
+
+            def release(held: object) -> None:
+                if held is face:
+                    seen.append(("let go", answered()))
+
+            with mock.patch.object(process, "keep_awake", hold), mock.patch.object(process, "stop", release):
+                second = await ops.answer_flow(self.client, self.settings, run_id, "approve", "approved",
+                                               ticked={0, 1})
+            self.assertEqual(seen, [("held", False), ("let go", True)])
             done = await self.result(second)
             self.assertEqual((done["state"], done["run_id"]), ("ok", run_id))
             self.assertEqual(self.calls(), ["/write-plan T-1 --model sonnet", "/build-note T-1 --model haiku"])
