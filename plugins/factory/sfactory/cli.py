@@ -62,7 +62,7 @@ import json
 import shlex
 import subprocess
 import sys
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import asdict
 from pathlib import Path
 from typing import Any
@@ -242,6 +242,8 @@ def step(cfg: config_mod.Config, args: argparse.Namespace) -> int:
                     moved = flow.branch_changed(project, run)
                     summary = f"This run's branch has {'changes' if moved else 'nothing'} to land"
             outcome, links = "changed" if moved else "unchanged", []
+        elif args.action == "bar":
+            summary, links = review_bar(cfg, run, given), []
         elif args.action == "deprecations":
             from . import upgrade
 
@@ -266,6 +268,40 @@ def step(cfg: config_mod.Config, args: argparse.Namespace) -> int:
                                             **({"outcome": outcome} if outcome else {})}))
     print(summary + "".join(f"\n{x['label']}: {x['url']}" for x in links))
     return 0
+
+
+def review_bar(cfg: config_mod.Config, run: Any, given: Callable[[str], str]) -> str:
+    """The `bar` step: the review gate's report (input `review`) held to the bar (input `fix`). It renders the
+    `## Review gate` block (review-gate.md) and what is left for a task (left.json) into its folder. Findings at the bar
+    fail it, listed, so its `on_fail` sends them back to the build; once that way back has no tries left, it passes
+    with them open at the head of the block, and the person decides at the merge question. The summary."""
+    import os
+
+    from . import delivery, flow, lenses
+
+    if run is None:
+        raise delivery.DeliveryError("this runs inside a flow run (no FACTORY_RUN)")
+    report, why = lenses.read_report(Path(given("review"))) if given("review") else \
+        (None, f"give the review gate's {lenses.REPORT} (input `review`)")
+    if report is None:
+        raise delivery.DeliveryError(why)
+    bar = lenses.bar_of(given("fix"))
+    at = lenses.at_bar(report, bar)
+    ref = config_mod.governing_ref(cfg.root, cfg.default_branch, run.id)
+    with flow.at_ref(cfg.root, ref) as project:  # the flow this run follows: its own way back and its tries
+        left = flow.sends_left(project, run, os.environ.get("FACTORY_STEP", ""))
+    open_at_bar = bool(at) and left <= 0
+    out = Path(os.environ.get("FACTORY_OUT") or Path.cwd())
+    (out / "review-gate.md").write_text(lenses.render(report, bar, open_at_bar))
+    (out / "left.json").write_text(json.dumps({"findings": lenses.below_bar(report, bar) + (at if open_at_bar else [])}))
+    if at and not open_at_bar:
+        raise delivery.DeliveryError(
+            f"{len(at)} finding{'s' if len(at) != 1 else ''} at the review's bar ({', '.join(bar)}). Fix each, or say in "
+            "build.md why it stands (the next review reads it):\n" + "\n".join(lenses.lines(at)))
+    if open_at_bar:
+        return (f"{len(at)} finding{'s' if len(at) != 1 else ''} at the bar still open, its sends back used up: the merge "
+                "question shows them first")
+    return f"Nothing at the review's bar ({', '.join(bar)})"
 
 
 def settings_change(cfg: config_mod.Config, run: Any, env: Mapping[str, str]) -> tuple[str, list[dict[str, str]]]:
@@ -492,6 +528,7 @@ def main(argv: list[str] | None = None) -> int:
     sf.add_argument("--environment", default="")
     st.add_parser("settings-change", help="the run's settings change as one PR (inputs kind, name, values)")
     st.add_parser("changed", help="did a step (input step), or the run's branch, change files: reports `changed` or `unchanged`")
+    st.add_parser("bar", help="hold the change to the review's bar (inputs review, fix): findings at it go back to the build")
     st.add_parser("deprecations", help="run [upgrade] deprecation_check; fails on a deprecation from our code")
     ef = sub.add_parser("efficiency").add_subparsers(dest="action", required=True)
     es = ef.add_parser("scan")

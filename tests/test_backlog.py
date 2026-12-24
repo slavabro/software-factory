@@ -524,11 +524,11 @@ class Steps(unittest.TestCase):
         return json.loads((self.base / "pr.json").read_text())["body"]
 
     def gate_left(self, run: runlog.Run, findings: list[dict], attempt: int = 1) -> dict[str, str]:
-        """The review gate's kept report, as the name-in-pr step is given it (its input `review`)."""
-        out = outputs.folder(run.id, "gate", attempt)
+        """What the bar step kept as left, as the name-in-pr step is given it (its input `left`)."""
+        out = outputs.folder(run.id, "bar", attempt)
         out.mkdir(parents=True, exist_ok=True)
-        (out / "review.json").write_text(json.dumps({"lenses": [{"name": "code", "reported": True}], "findings": findings}))
-        return {**self.env(run), "FACTORY_IN_REVIEW": str(out / "review.json")}
+        (out / "left.json").write_text(json.dumps({"findings": findings}))
+        return {**self.env(run), "FACTORY_IN_LEFT": str(out / "left.json")}
 
     MINOR = {"lenses": ["code"], "severity": "minor", "place": "manifests.py:36", "finding": "`*` matches `/`",
              "fix": "match one segment at a time"}
@@ -538,14 +538,13 @@ class Steps(unittest.TestCase):
         # findings were left with no one to file them. The task step after it runs outside the box and files them.
         key = self.tracker.create(Draft(title="Tidy the scan", kind="bug")).key
         run = runlog.start(self.project, str(self.repo), "quality-fix", target="task", subject=key)
-        fixed = {**self.MINOR, "severity": "major", "outcome": "fixed", "note": "fixed in abc", "reread": "resolved"}
-        env, gh = self.gate_left(run, [self.MINOR, fixed, {**fixed, "outcome": "rebutted"}]), self.pr_gh()
+        env, gh = self.gate_left(run, [self.MINOR]), self.pr_gh()
         steps.name_in_pr(env, self.repo, gh=gh)
         made = json.loads(Path(env["FACTORY_RESULT"]).read_text())["events"]
         steps.name_in_pr(env, self.repo, gh=gh)  # run again (a retry, the sync path), it files nothing twice
         left = [t for t in self.tracker.tasks() if t.key != key]
         found = ("- [code, minor] `manifests.py:36`: `*` matches `/`. Fix: match one segment at a time.\n\n"
-                 f"Left by the review gate of run `{run.id}`.\n")
+                 f"Left by the review of run `{run.id}`.\n")
         self.assertEqual(made, [{"event": "task.created", "data": {"task": left[0].key}}])
         self.assertEqual([(t.title, t.body) for t in left], [(f"Left by the review of Tidy the scan (#{key})", found)])
         self.assertEqual(TaskStore().get(self.project, left[0].key).title, left[0].title)
@@ -570,11 +569,11 @@ class Steps(unittest.TestCase):
         run = runlog.start(self.project, str(self.repo), "quality-fix", target="task", subject=key)
         env, gh = self.gate_left(run, [self.MINOR]), self.pr_gh()
         with mock.patch.object(memory.MemoryTracker, "create", side_effect=steps.TrackerError("the tracker is down")):
-            with self.assertRaisesRegex(steps.StepError, "could not be filed .*the tracker is down.*kept in .*review.json"):
+            with self.assertRaisesRegex(steps.StepError, "could not be filed .*the tracker is down.*kept in .*left.json"):
                 steps.name_in_pr(env, self.repo, gh=gh)
         self.assertEqual(self.pr_body(), "Does the work.")  # nothing claims they were filed
 
-    def test_every_shipped_review_gate_keeps_its_report_for_the_step_that_files_what_it_left(self):
+    def test_every_shipped_review_gate_has_a_bar_whose_leftovers_the_naming_step_files(self):
         project = sdlc.load(config.load(ROOT))
         gated = 0
         for name in project.processes:
@@ -585,9 +584,12 @@ class Steps(unittest.TestCase):
             gated += 1
             with self.subTest(flow=name):
                 self.assertIn("review.json", gates[0]["makes"])
+                bar = next(e for e in plan if e["block"] == "factory:review-bar")
+                self.assertEqual(bar["inputs"]["review"], {"from": gates[0]["id"], "file": "review.json"})
+                self.assertIn("left.json", bar["makes"])
                 namer = next(e for e in plan if e["block"] == "factory:task-name-in-pr")
-                self.assertGreater(plan.index(namer), plan.index(gates[0]))
-                self.assertEqual(namer["inputs"]["review"], {"from": gates[0]["id"], "file": "review.json"})
+                self.assertGreater(plan.index(namer), plan.index(bar))
+                self.assertEqual(namer["inputs"]["left"], {"from": bar["id"], "file": "left.json"})
         self.assertGreaterEqual(gated, 3)  # feature delivery, quick fix, quick change
 
     def kept_tasks(self, run: runlog.Run, text: str, step: str = "upgrade") -> dict[str, str]:

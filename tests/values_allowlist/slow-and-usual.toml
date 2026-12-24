@@ -1,0 +1,24 @@
+# Numbers that decide behaviour today and are neither a cited fact nor a setting with its reason, in one area
+# (tests/test_values_guard.py). It only shrinks: the area's PR replaces them by the mechanism below and deletes
+# their lines; a line no longer in the code fails, and so does a number not listed. "file | what" ("file | step |
+# what" in a flow); a line listed twice occurs twice.
+
+name = "Slow and usual"
+mechanism = "One definition of a step's usual time and of slow, derived from the run store's own spread of that step's durations: no ratio, margin, window or least number of samples chosen by hand."
+entries = [
+  "engine/engine/desk/overview.py | const FEW",
+  "engine/engine/desk/overview.py | const SLOW",
+  "engine/engine/desk/overview.py | const TREND_DAYS",
+  "engine/engine/desk/overview.py | const USUAL_DAYS",
+  "plugins/factory/sfactory/ci/control.py | const HISTORY",
+  "plugins/factory/sfactory/ci/shards.py | const UNKNOWN_SECONDS",
+  "plugins/factory/sfactory/ci/suites.py | budget_seconds = 90",
+  "plugins/factory/sfactory/ci/suites.py | max_shards = 6",
+  "plugins/factory/sfactory/efficiency.py | const CHEAPER_TIER_SAVING",
+  "plugins/factory/sfactory/flowstats.py | const MIN_RUNS",
+  "plugins/factory/sfactory/reports/fill.py | const SLOW_MARGIN",
+  "plugins/factory/sfactory/reports/fill.py | const SLOW_RATIO",
+  "plugins/factory/sfactory/reports/fill.py | const USUAL_MIN",
+  "plugins/factory/sfactory/reports/fill.py | const USUAL_RUNS",
+  "plugins/factory/sfactory/ui/fmt.py | const SLOWER",
+]
