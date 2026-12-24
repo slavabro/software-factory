@@ -17,7 +17,7 @@ import isolation  # noqa: F401,E402 — the user's state is never touched (tests
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "plugins" / "factory"))
 
-from sfactory import config  # noqa: E402
+from sfactory import config, engine  # noqa: E402
 from sfactory.merge import cli as merge_cli  # noqa: E402
 from sfactory.deploy.model import Rollout  # noqa: E402
 from sfactory.merge import gitrepo, lane, queue, rollouts, unasked  # noqa: E402
@@ -368,6 +368,25 @@ class RolloutTests(LaneCase):
         self.assertEqual(self.lane(ships=lambda: healed).run(3600), 0)
         self.assertEqual((self.entry(2).state, queue.held(self.project)[0]), (queue.LANDED, ""))
 
+    def test_the_lane_has_work_only_while_a_change_waits_a_rollout_is_unrecorded_it_holds_or_one_is_labelled(self):
+        self.assertEqual(lane.pending(self.project, self.forge), "")
+        self.queued(1, "one", "b.txt", "b\n")
+        self.assertIn("#1", lane.pending(self.project, self.forge))
+        seen = []
+        self.lane(ships=lambda: seen).run(3600)
+        self.assertIn("rollout", lane.pending(self.project, self.forge))  # landed, its rollout not recorded yet
+        seen[:] = [self.rollout(self.main(), "deployed", 1)]
+        self.lane(ships=lambda: seen).run(3600)
+        self.assertEqual(lane.pending(self.project, self.forge), "")
+        queue.hold(self.project, "the rollout of r2 failed")
+        self.assertIn("holds", lane.pending(self.project, self.forge))  # a hold the next look may lift
+        queue.hold(self.project, "")
+        self.branch("two", "c.txt", "c\n")
+        self.forge.add(2, "two", labels=(lane.LABEL,))
+        self.assertIn("#2", lane.pending(self.project, self.forge))  # labelled by hand: the lane adopts it
+        self.forge.prs[2] = replace(self.forge.prs[2], state="CLOSED")
+        self.assertEqual(lane.pending(self.project, self.forge), "")
+
     def test_the_watch_waits_for_the_rollout_that_carries_the_commit(self):
         sha = self.main()
         git_ = PlainGit(self.here)
@@ -521,6 +540,29 @@ class CliTests(unittest.TestCase):
             self.assertEqual((shown["held"], [e["pr"] for e in shown["entries"]]), ("main's checks are red", [4]))
             self.assertEqual(shown["entries"][0]["reason"], "waiting its turn")
 
+
+    def test_queued_in_a_flow_step_outside_any_checkout_reads_the_projects_and_says_idle_when_nothing_is_to_do(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            repo, light = Path(tmp, "repo"), Path(tmp, "run")
+            light.mkdir()
+            git(tmp, "init", "-q", "-b", "main", str(repo))
+            (repo / ".factory.toml").write_text("")
+            git(repo, "add", "-A")
+            git(repo, "commit", "-qm", "start")
+            project = config.load(repo).project
+            result = Path(tmp, "result.json")
+
+            def look():
+                env = {"FACTORY_PROJECT": project, "FACTORY_RESULT": str(result)}
+                with contextlib.redirect_stdout(io.StringIO()), mock.patch.dict("os.environ", env), \
+                        mock.patch.object(engine, "settings", lambda: {"repos": [str(repo)]}), \
+                        mock.patch.object(merge_cli, "GitHubForge", lambda *a, **k: Forge(repo, repo)):
+                    self.assertEqual(merge_cli.main(["queued", "--repo", str(light)]), 0)
+                return json.loads(result.read_text())
+            self.assertEqual(look()["outcome"], "idle")
+            queue.queue(project, 4, "a" * 40, "four")
+            self.assertEqual(look()["outcome"], "")
+            self.assertIn("#4", look()["summary"])
 
 if __name__ == "__main__":
     unittest.main()

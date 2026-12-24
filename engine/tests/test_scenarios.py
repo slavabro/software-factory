@@ -297,6 +297,13 @@ class Scenario(EngineCase):
             await self.answer(run_id, "approve-merge")
             await self.land(run_id)
             await self.ended(run_id)
+            # the lane has nothing left to do: the next landing run ends at its look, before any worktree or setup
+            wid = await ops.run_flow(self.client, self.settings, str(self.repo), "landing")
+            idle = runlog.get((await self.result(wid))["run_id"])
+            self.assertEqual([(s.step, s.result, s.cause) for s in idle.steps], [("look", "ok", "idle")])
+            history = await self.client.get_workflow_handle(wid).fetch_history()
+            ran = {e.activity_task_scheduled_event_attributes.activity_type.name for e in history.events} - {""}
+            self.assertNotIn("prepare_worktree", ran)
         self.assert_landed(run_id, "T-1")
         self.assertEqual(self.ran(run_id), ["start", "build", "open-pr", "checks", "gate", "evals", "push", "checks-again",
                                             "name-in-pr", "unasked", "approve-merge", "queue", "landed"])  # each once

@@ -74,7 +74,11 @@ the lane with each reason.
   each reason. The ruler counts each landing from the lane's record: its rollout, and whether a later revert (a
   revert's pull request names the one it reverts) undid it.
 - **The landing flow** (`plugins/factory/sdlc/flows/landing.json`, block `factory:lane`) runs `factory pr lane`, one
-  run at a time per project, with no agent and no human step; its schedule is its switch.
+  run at a time per project, with no agent and no human step; its schedule is its switch. Its first step
+  (`factory:lane-look`, `factory pr queued`) needs no checkout and ends the run when the lane has nothing to do
+  (`lane.pending`: nothing waits, every landed change's rollout is recorded, nothing holds, nothing labelled by hand),
+  so an idle tick makes no worktree and runs no setup. A failed rollout, and the first healthy one after it
+  (`rollout.failed`, `rollout.succeeded`, engine/watch.py), start it at once.
 - **The delivery flows' tail** is the lane's: after your yes, `queue` puts the change in the lane (`factory pr queue`;
   `factory pr land` says the same) and `landed` waits for it to land and for its rollout (`factory pr landed`), reading
   the lane's record only; then `factory task step close` closes the run's task, from the same record (the task is

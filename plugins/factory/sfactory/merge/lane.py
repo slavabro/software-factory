@@ -109,11 +109,7 @@ class Lane:
     def adopt(self) -> None:
         """A pull request labelled by hand enters at its head now; one put out and labelled again takes its place
         back."""
-        known = {e.pr: e for e in queue.entries(self.project)}
-        for number in self.forge.labelled(LABEL):
-            was = known.get(number)
-            if was and was.state in (*queue.WAITING, queue.LANDED):
-                continue
+        for number in unknown_labelled(self.project, self.forge):
             pr = self.forge.pull_request(number)
             if pr.state == "OPEN":
                 revert = reverts(pr.title, pr.body)
@@ -314,6 +310,28 @@ class Lane:
     def rebuild(self, entries: list[queue.Entry]) -> None:
         for e in entries:
             queue.put(e, state=queue.QUEUED, candidate="", base="", reruns=0, reason="waiting its turn")
+
+
+def unknown_labelled(project: str, forge: Forge) -> list[int]:
+    """The open pull requests labelled for the lane that it does not hold: labelled by hand, or put out and labelled
+    again."""
+    known = {e.pr: e.state for e in queue.entries(project)}
+    return [n for n in forge.labelled(LABEL) if known.get(n) not in (*queue.WAITING, queue.LANDED)]
+
+
+def pending(project: str, forge: Forge) -> str:
+    """What the lane has to do, in words; "" when it has nothing: no change waits, every landed change's rollout is
+    recorded, it holds nothing, and no pull request is labelled for it by hand. Read from the lane's record and one
+    forge list, with no checkout: a landing run that has nothing to do ends before its worktree is made."""
+    if waiting := queue.waiting(project):
+        return "waiting: " + ", ".join(f"#{e.pr}" for e in waiting)
+    if unrecorded := [e for e in queue.entries(project, (queue.LANDED,)) if e.rollout_state not in rollouts_mod.FINAL]:
+        return "the rollout of " + ", ".join(f"#{e.pr}" for e in unrecorded) + " is not recorded yet"
+    if held := queue.held(project)[0]:
+        return f"it holds ({held}): the next look may lift it"
+    if labelled := unknown_labelled(project, forge):
+        return "labelled by hand: " + ", ".join(f"#{n}" for n in labelled)
+    return ""
 
 
 def await_landing(project: str, number: int, clock: Clock, wait_seconds: float, say: Say,

@@ -1352,6 +1352,11 @@ class PreapprovedTests(Base):
                          {"design": True, "approve": False, "open-pr": True, "checks": True, "look": False, "triage": True})
         self.assertTrue(flow.needs_checkout(self.p, "dispatch"))
 
+    def test_the_landing_flow_looks_at_the_lane_before_any_checkout_and_ends_there_when_it_has_nothing_to_do(self):
+        steps = flow.plan(self.p, "landing")
+        self.assertEqual([(e["id"], flow.step_needs_checkout(self.p, e)) for e in steps], [("look", False), ("land", True)])
+        self.assertEqual(steps[0]["exits"], {"idle": "end"})
+
 
 REVISING = {
     "name": "Revising", "description": "Design, approve or revise, build.", "runs_in": ["session"],

@@ -6,10 +6,14 @@
   "coalesce": true,
   "triggers": [
     {"manual": true},
+    {"event": "rollout.failed"},
+    {"event": "rollout.succeeded"},
     {"schedule": "*/5 * * * *"}
   ],
   "steps": [
-    {"id": "land", "block": "factory:lane", "stage": "Land", "description": "Land what is queued, one after another",
+    {"id": "look", "block": "factory:lane-look", "stage": "Land", "description": "Look for anything to land or record",
+     "exits": {"idle": "end"}},
+    {"id": "land", "block": "factory:lane", "description": "Land what is queued, one after another",
      "inputs": {"wait_minutes": "40"}}
   ]
 }
