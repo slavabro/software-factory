@@ -4,10 +4,9 @@ A reading is a value plus where it came from, when it was read, and why the last
 reading is declared once in READERS: its source in the reader's words, how long it stays fresh, how soon a failed
 read is tried again, and past what age a page must call it stale. No page decides any of these.
 
-A page never waits on a key it has never read: it says the value is being read, and shows it once it is (the next
-look). A key a person's own change expired is read before it is shown, so they see what they did; only a read that
-hangs past its reader's `stale` age is given up on, and the page shows what is kept. What a page shows is decided by
-the state of the read, never by how fast it was. After that a face gets the last answer
+A page waits at most its reader's `first` for a key it has no current value of (never read, or changed since): past
+that it gets what is kept, the old value or none with why, and the next look shows the new one. A page that asks
+without waiting (`ask`) says the value is being read, and shows it once it is. After that a face gets the last answer
 at once; one older than `fresh` starts a single refresh in the background, and the next look shows it. A failed read
 keeps the last good value with the reason it failed, and is tried again after `retry` seconds (`fresh` when 0).
 """
@@ -36,6 +35,7 @@ class Reader:
     stale: float  # seconds: past this age a page calls the value stale (a refresh is failing or slow)
     retry: float = 0.0  # seconds before a failed read is tried again (0: `fresh`)
     local: bool = False  # read from the factory's own record, quickly: a change makes the next look read it again
+    first: float = 0.5  # seconds a page waits for a read it has no current value of; then it shows what is kept
     heavy: bool = False  # parses every transcript: shares HEAVY_WORKERS slots so a start's refreshes don't pile up
 
 
@@ -149,7 +149,7 @@ class Kept(Generic[T]):
         self._reads: dict[Hashable, Reading[T]] = {}
         self._key_locks: dict[Hashable, threading.Lock] = {}
         self._refreshing: set[Hashable] = set()
-        self._expired: set[Hashable] = set()  # changed by a person since it was read: the next look reads it first
+        self._expired: set[Hashable] = set()  # changed since it was read: the next look reads it again, waiting `first`
         self._dirty: set[Hashable] = set()  # changed while its read ran: that read may be from before, so it reads again
 
     def _key_lock(self, key: Hashable) -> threading.Lock:
@@ -201,10 +201,10 @@ class Kept(Generic[T]):
             self._settled.wait_for(lambda: key not in self._refreshing, seconds)
 
     def get(self, key: Hashable, fetch: Callable[[], T | Stamped[T]]) -> Reading[T]:
-        """What is kept for `key`. Current or merely old: at once (an old one starts a refresh behind the page). Never
-        read: its read is started behind the page, which says it is being read. Changed by a person since (`expire`):
-        read before it is shown, so they see what they did; a read that hangs past the reader's `stale` age is given up
-        on and what is kept is shown. A key whose last try failed is not tried again before its retry window ends."""
+        """What is kept for `key`. Current or merely old: at once (an old one starts a refresh behind the page). Nothing
+        kept, or changed since: the read is started and the page waits for it at most `first`; past that it gets what
+        is kept (the old value, or none with why the last try failed) and the next look gets the new one. A key whose
+        last try failed is not tried again before its retry window ends."""
         with self._lock:
             have = self._reads.get(key, Reading(reader=self.reader))
             expired = key in self._expired
@@ -219,8 +219,8 @@ class Kept(Generic[T]):
         if not expired and have.error and now - have.tried_at < (self.retry or self.fresh):
             return have
         self.refresh(key, fetch)
-        if self.background and expired:
-            self._wait(key, self.reader.stale)  # the bound on a read that hangs, not a guess at how long one takes
+        if self.background:
+            self._wait(key, self.reader.first)
         return self.peek(key)
 
     def ask(self, key: Hashable, fetch: Callable[[], T | Stamped[T]]) -> Reading[T]:
@@ -262,7 +262,7 @@ class Kept(Generic[T]):
             return list(self._reads)
 
     def expire(self, wait: bool = True) -> None:
-        """Changed: `wait`, the next look reads it again before showing it (a person sees what they did); not, the
+        """Changed: `wait`, the next look reads again and waits `first` for it (a person sees what they did); not, the
         reads count as old, and the next look refreshes them behind the page. A read under way reads again once it
         ends, either way."""
         with self._lock:
