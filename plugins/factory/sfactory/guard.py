@@ -3,7 +3,7 @@ permission mode or allowlist says. The git and GitHub rules hold in unattended r
 fail closed (any error blocks). The full test suite (suite.py) is refused in any agent step, unattended or driven by a
 chat that has the step open. A no-op in every other session, which the guard's own failure never stops.
 
-Blocked: merging a PR (CLI, REST or GraphQL), pushing / force-pushing / deleting the default branch, pushing
+Blocked: changing what lands (the lane's CLI, a pull request's merge, labels, state or branch; REST and GraphQL merges), pushing / force-pushing / deleting the default branch, pushing
 HEAD from anything but a factory/* branch, write calls through `gh api`, repo and secret changes, `find -exec`.
 Exit 2 with a reason blocks the tool call (Claude Code hook contract).
 """
@@ -22,12 +22,24 @@ from . import suite
 # git's global options may sit between `git` and the subcommand: `git -C dir push`, `git -c k=v push`.
 GIT = r"\bgit(?:\s+(?:-C\s+\S+|-c\s+\S+|--git-dir[= ]\S+|--work-tree[= ]\S+|--no-pager|-P|--bare))*\s+"
 GH = r"\bgh(?:\s+(?:-R\s+\S+|--repo[= ]\S+))*\s+"
+# What changes what lands is the flow's script steps' to do, never an agent's: the lane's whole CLI (`factory pr`, and its
+# module run directly) and the forge's writes to a pull request: merging it, marking it ready, editing its labels, body
+# or base, closing or reopening it, opening one (a label on it puts it in the lane), reverting it, moving its branch.
+# An agent opens its run's pull request with `factory step open-pr`, which opens it held.
+PR_WRITES = ("merge", "ready", "edit", "close", "reopen", "create", "revert", "update-branch")
+LANDS = "what lands is the flow's to change (its queue, landed and lane steps), never an agent step's"
+# Matched where a command starts (a simple command, a subshell, `sh -c '...'`; after any VAR=value), so a commit message
+# that names one is not refused: the factory's CLI however it is started (`factory [--repo DIR] pr`, `python3 -m
+# sfactory pr`, the module itself) and gh.
+_LEAD = r"(?:^|\$\(|[(`]|\s-c\s+['\"])\s*(?:\w+=\S*\s+)*(?:\S*/)?"
+LANDING = (re.compile(_LEAD + r"(?:factory|\S*python\S*\s+-m\s+sfactory)(?:\s+--repo[= ]\S+)?\s+pr\b"),
+           re.compile(_LEAD + r"\S*python\S*\s+-m\s+sfactory\.merge\b"),
+           re.compile(_LEAD + GH.removeprefix(r"\b") + r"pr\s+(?:" + "|".join(map(re.escape, PR_WRITES)) + r")\b"))
 
 
 def rules(default_branch: str) -> list[tuple[re.Pattern, str]]:
     b = re.escape(default_branch)
     return [
-        (re.compile(GH + r"pr\s+merge\b"), "merging is the repo's gate's job, never a factory run's"),
         (re.compile(GH + r"api\b[^|;&]*(-X|--method)\s*['\"]?(POST|PUT|PATCH|DELETE)", re.I), "gh api is read-only in a factory run"),
         (re.compile(GH + r"api\b[^|;&]*/(merges?|pulls/\d+/merge)\b"), "merging is the repo's gate's job"),
         (re.compile(GH + r"api\s+graphql\b[^|;&]*(mutation|merge|automerge)", re.I), "gh api graphql is read-only in a factory run"),
@@ -44,6 +56,10 @@ HEAD_PUSH = re.compile(GIT + r"push\b[^|;&]*\sHEAD(\s|$|[;&|])")
 
 
 def check(command: str, default_branch: str, cwd: str | None = None) -> str | None:
+    from .agentresult import simple_commands
+
+    if any(rx.search(part) for part in simple_commands(command) for rx in LANDING):
+        return LANDS
     for rx, why in rules(default_branch):
         if rx.search(command):
             return why
