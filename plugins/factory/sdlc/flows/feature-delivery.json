@@ -199,11 +199,7 @@
       "description": "Review gate",
       "model": "opus",
       "budget_minutes": 120,
-      "instructions": "Gate mode: review as `/review-code --gate` does (non-interactive, the branch against the default branch).",
-      "makes": [
-        "review-gate.md",
-        "left.md"
-      ]
+      "instructions": "Gate mode: review as `/review-code --gate` does (non-interactive, the branch against the default branch)."
     },
     {
       "id": "look",
@@ -264,9 +260,9 @@
       "block": "factory:task-name-in-pr",
       "description": "Name the task in the PR: it closes once its change lands and its rollout is healthy. What the review gate left below its bar is filed as one task and named there too",
       "inputs": {
-        "left": {
+        "review": {
           "from": "gate",
-          "file": "left.md"
+          "file": "review.json"
         }
       }
     },

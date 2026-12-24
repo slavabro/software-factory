@@ -7,6 +7,7 @@ run, and a skill reads the answer instead of re-judging a table in prose:
 
     factory lenses --changed [--base BRANCH]   the lenses the branch's diff against BRANCH (default branch) calls for
     factory lenses --design FILE               the lenses a design file calls for, by the paths and words it holds
+    factory lenses --check-report FILE         the review gate's report (review.json) keeps its contract: exit 1 says why
 
 **Unknown means all**: when the diff cannot be computed, or a design names no paths, a lens that needs that knowledge runs,
 and the answer says `complete: false` and why. A reviewer is never skipped for want of information.
@@ -210,37 +211,11 @@ def judging_skills(cfg: config_mod.Config) -> list[str]:
     return found
 
 
-# ---- what the review gate says its lenses reported ----------------------------------------------------------------
+# ---- the review gate's report: the data the factory reads (the block in the PR is for people) ---------------------
 
-GATE_BLOCK = "review-gate.md"  # the review gate's block, kept by the flow's gate step (review-code's step 7b)
-_VERDICT = re.compile(r"\b(?:no findings|\d+ findings?(?: \([^)]*\))?)", re.I)
-_LISTED = re.compile(r"-\s+`?([A-Za-z0-9][\w.-]*)`?(.*)")
-
-
-def reports(block: str) -> dict[str, str]:
-    """The lenses a review block lists under `**Lenses:**`, in order, each with its verdict as the line says it
-    (`no findings`, `2 findings (0 blocking, 1 major, 1 minor)`), or "" when the line says none: a lens that did not
-    report. A block with no such list lists none."""
-    found: dict[str, str] = {}
-    lines = iter(block.splitlines())
-    for line in lines:
-        if line.strip().startswith("**Lenses:**"):
-            break
-    for line in lines:
-        if not line.startswith("- "):
-            if line.startswith((" ", "\t")) and line.strip():
-                continue  # a listed line wrapped onto the next
-            break
-        if (named := _LISTED.match(line)) is not None:
-            verdict = _VERDICT.search(named.group(2))
-            found[named.group(1)] = verdict.group(0) if verdict else ""
-    return found
-
-
-def unreported(block: str, chosen: list[str]) -> list[str]:
-    """The lenses with no report: listed with no verdict, then chosen and not listed, each once."""
-    listed = reports(block)
-    return list(dict.fromkeys([*(n for n, v in listed.items() if not v), *(n for n in chosen if n not in listed)]))
+REPORT = "review.json"  # what the review gate keeps (review-code, "The report"): each lens it chose and the findings
+SEVERITIES = ("blocking", "major", "minor")
+OUTCOMES = ("fixed", "rebutted", "unresolved")  # what the gate did with a finding at its bar; none: below it
 
 
 def chosen(cfg: config_mod.Config, root: Path) -> list[str]:
@@ -251,62 +226,76 @@ def chosen(cfg: config_mod.Config, root: Path) -> list[str]:
     return [lens["name"] for lens in calls_for(cfg, "code", paths=paths, added=added)["lenses"]]
 
 
-_MUST = re.compile(r"#{2,}\s+Must change\b", re.I)
-_FIXED = re.compile(r"\bfixed in\b", re.I)
-_REREAD = re.compile(r"\bre-read\b[^:\n]*:\s*resolved\b", re.I)
-_FINDING = re.compile(r"-\s+\*\*\[([^\]]+)\]\*\*(?:\s*\([^)]*\))?\s*(`[^`]*`)?")
+def read_report(path: Path) -> tuple[dict[str, Any] | None, str]:
+    """(the report, "") or (None, why it cannot be read)."""
+    try:
+        found = json.loads(path.read_text())
+    except OSError:
+        return None, f"there is no {path.name} in {path.parent}"
+    except ValueError as e:
+        return None, f"{path.name} is not JSON ({e})"
+    return (found, "") if isinstance(found, dict) else (None, f"{path.name} is not an object")
 
 
-def bar_fixes(block: str) -> dict[str, bool]:
-    """The findings at the bar a review block says were fixed (its `### Must change` items that say `fixed in`), each
-    as `[lens, severity] `place``, with whether the lens that raised it read the fix again and found it resolved (the
-    item says `re-read: resolved`). A fix the re-read found wrong is `unresolved`, so it is no fix here."""
-    found: dict[str, bool] = {}
-    items: list[list[str]] = []
-    inside = False
-    for line in block.splitlines():
-        if line.startswith("#"):
-            inside = bool(_MUST.match(line))
-            continue
-        if not inside:
-            continue
-        if line.startswith("- "):
-            items.append([line])
-        elif items and line.startswith((" ", "\t")) and line.strip():
-            items[-1].append(line)
-        elif line.strip():
-            items.append([])  # a paragraph ends the item before it
-    for item in filter(None, items):
-        text = " ".join(part.strip() for part in item)
-        if not _FIXED.search(text) or re.search(r"\bunresolved\b", text, re.I):
-            continue
-        named = _FINDING.match(item[0])
-        name = " ".join(p for p in (f"[{named.group(1)}]", named.group(2) or "") if p) if named else item[0][2:62]
-        found[name] = bool(_REREAD.search(text))
+def report_problems(report: dict[str, Any], chose: list[str]) -> list[str]:
+    """Why a review report does not keep the gate's contract, [] when it does: `lenses` has an entry with `reported`
+    true for every lens the factory chose for the branch (`chose`, as `chosen` gives it) and every lens a finding
+    names; each finding names its lenses, a severity, a place and what it found; and a fixed one was read again by a
+    lens that raised it (`reread` is `resolved`). A gate whose lenses did not report has not reviewed, and a fix no
+    lens read again is unreviewed."""
+    found: list[str] = []
+    listed = report.get("lenses")
+    entries = [e for e in listed if isinstance(e, dict) and isinstance(e.get("name"), str)] \
+        if isinstance(listed, list) else []
+    if not isinstance(listed, list) or len(entries) != len(listed):
+        found.append("`lenses` is a list of objects, each with its `name`")
+    findings = report.get("findings", [])
+    if not isinstance(findings, list) or not all(isinstance(f, dict) for f in findings):
+        found.append("`findings` is a list of objects")
+        findings = []
+    told = {e["name"] for e in entries if e.get("reported") is True}
+    named = [n for f in findings for n in (f.get("lenses") if isinstance(f.get("lenses"), list) else [])]
+    if silent := [n for n in dict.fromkeys([*chose, *(e["name"] for e in entries), *named]) if n not in told]:
+        found.append(f"no report from {', '.join(silent)}: run each in the foreground, wait for its report and "
+                     "record it (`reported`: true)")
+    for n, item in enumerate(findings, 1):
+        lens_names = item.get("lenses")
+        if not (isinstance(lens_names, list) and lens_names and all(isinstance(x, str) for x in lens_names)):
+            found.append(f"finding {n}: `lenses` names the lenses that raised it")
+        if item.get("severity") not in SEVERITIES:
+            found.append(f"finding {n}: `severity` is one of {', '.join(SEVERITIES)}")
+        for key in ("place", "finding"):
+            if not (isinstance(item.get(key), str) and item[key].strip()):
+                found.append(f"finding {n}: `{key}` says it")
+        if item.get("outcome", "") not in ("", *OUTCOMES):
+            found.append(f"finding {n}: `outcome` is one of {', '.join(OUTCOMES)}, or none below the bar")
+        elif item.get("outcome") == "fixed" and item.get("reread") != "resolved":
+            found.append(f"finding {n} ({item.get('place')}): fixed, and no lens that raised it read the fix again "
+                         "(`reread`: `resolved`): run the check of section 7b on it")
     return found
 
 
-def unread(block: str) -> str:
-    """What a block says of fixes at the bar no lens read again, in words ("" when every one was): (`bar_fixes`)."""
-    fixes = bar_fixes(block)
-    missed = [name for name, read in fixes.items() if not read]
-    return f"{len(missed)} of {len(fixes)} fixes at the bar not re-read ({'; '.join(missed)})" if missed else ""
+def left(report: dict[str, Any]) -> list[str]:
+    """The findings a report leaves to a later task: those neither fixed nor rebutted (below the bar, or unresolved at
+    it), one line each."""
+    return [f"- [{'+'.join(f['lenses'])}, {f['severity']}] `{f['place']}`: {f['finding'].rstrip('.')}."
+            + (f" Fix: {f['fix'].rstrip('.')}." if f.get("fix") else "")
+            + (f" Unresolved: {f['note']}" if f.get("outcome") == "unresolved" and f.get("note") else "")
+            for f in report.get("findings", []) if f.get("outcome") not in ("fixed", "rebutted")]
 
 
-def gate_problem(block: str, chose: list[str]) -> str:
-    """Why a review block does not keep the gate's contract, "" when it does: every lens it chose (`chose`, and every
-    one it lists) reported, with its verdict, and the lens that raised each finding at the bar read its fix again
-    (`bar_fixes`). A gate that ran no lens has not reviewed, whatever else it says; a fix no lens read is unreviewed."""
-    listed, missing = reports(block), unreported(block, chose)
-    found = []
-    if missing and not any(listed.values()):
-        found.append(f"no lens reported ({', '.join(missing)} {'has' if len(missing) == 1 else 'have'} no report)")
-    elif missing:
-        total = len(dict.fromkeys([*listed, *chose]))
-        found.append(f"{len(missing)} of {total} lenses gave no report: no report from {', '.join(missing)}")
-    if said := unread(block):
-        found.append(said)
-    return "; ".join(found)
+def check_report(cfg: config_mod.Config, path: Path, out: Callable[[str], None]) -> int:
+    """`factory lenses --check-report FILE`, the review gate's `after` check: 0 when the report keeps the contract."""
+    report, why = read_report(path)
+    problems = [why] if report is None else report_problems(report, chosen(cfg, cfg.root))
+    if not problems:
+        out(f"{path.name}: every lens the branch calls for reported")
+        return 0
+    out(f"{path.name} does not keep the review gate's contract:")
+    for problem in problems:
+        out(f"- {problem}")
+    out(f"Save {path.name} again as review-code's section 7b says, then say you are done.")
+    return 1
 
 
 def guidance_for(cfg: config_mod.Config) -> Callable[[str], str]:
@@ -328,9 +317,13 @@ def main(argv: list[str], cfg: config_mod.Config, out: Callable[[str], None] = p
     what = ap.add_mutually_exclusive_group(required=True)
     what.add_argument("--changed", action="store_true", help="the branch's diff against --base")
     what.add_argument("--design", type=Path, help="a design file: the paths and words it holds")
+    what.add_argument("--check-report", type=Path, metavar="FILE",
+                      help=f"the review gate's {REPORT}: every lens the branch calls for reported, in its fields")
     ap.add_argument("--base", default=cfg.default_branch, help="the branch the diff is against (default: the default branch)")
     ap.add_argument("--json", action="store_true")
     args = ap.parse_args(argv)
+    if args.check_report:
+        return check_report(cfg, args.check_report, out)
     guidance = guidance_for(cfg)
     if args.design:
         if not args.design.is_file():

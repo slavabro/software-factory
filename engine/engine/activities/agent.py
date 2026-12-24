@@ -19,8 +19,7 @@
   failed having changed nothing runs once more, fresh, in the same budget: no client's error text is read.
 - A flow step's agent returns its result through the client's structured output (agentresult.SCHEMA): done, or blocked
   with a question, which the workflow takes to the person. None is the contract's failure (runlog.CONTRACT), with the
-  prompt that asks the same session once more (agentresult.ASK_AGAIN): the workflow asks it, once. So is a review gate's
-  done whose block has no report from a lens it chose (sfactory/flow.py `gate_contract`), asked again with `gate_again`.
+  prompt that asks the same session once more (agentresult.ASK_AGAIN): the workflow asks it, once.
 """
 
 from __future__ import annotations
@@ -39,7 +38,7 @@ from temporalio.exceptions import ApplicationError
 
 from engine import process
 from engine.activities.repo import _repo_config, run_env
-from engine.factory import agentresult, agentsession, config, designscope, flow, outputs, rulesguard, runlog, runner
+from engine.factory import agentresult, agentsession, config, designscope, outputs, rulesguard, runlog, runner
 from engine.models import StepInput, StepResult
 
 HEARTBEAT_EVERY = 30.0
@@ -321,22 +320,10 @@ async def run_agent_session(inp: StepInput) -> StepResult:
         with open(inp.paths.log, "a") as log:
             log.write(f"\nfactory engine: {said}\n")
         return StepResult(ok=False, message=said, cause=runlog.CONTRACT, feedback=agentresult.ASK_AGAIN)
-    if result.answer.status == "done" and (broken := await asyncio.to_thread(_gate_broken, wcfg, inp.run_id, inp.step)):
-        with open(inp.paths.log, "a") as log:  # a gate whose lenses did not report has not reviewed: not done
-            log.write(f"\nfactory engine: {broken}\n")
-        return StepResult(ok=False, message=broken, cause=runlog.CONTRACT, feedback=flow.gate_again(broken))
     if result.answer.status == "blocked":
         with open(inp.paths.log, "a") as log:
             log.write(f"\nfactory engine: the agent is blocked and asks: {result.answer.question}\n")
     return StepResult(ok=True, message=took, status=result.answer.status, question=result.answer.question)
-
-
-def _gate_broken(cfg: config.Config, run_id: str, step: str) -> str:
-    """Why the step's open attempt, when it kept the review gate's block, has not kept the gate's contract
-    (sfactory/flow.py `gate_contract`); "" when it has, or kept none."""
-    run = runlog.get(run_id)
-    row = run.open_step if run is not None else None
-    return flow.gate_contract(cfg, run, row) if run is not None and row is not None and row.step == step else ""
 
 
 def _keep_reported(fmt: str, out_path: Path, since: int, keep: Callable[[str], None]) -> bool:

@@ -18,7 +18,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "plugins" / "factory"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))  # test_flow's fixtures
 
-from sfactory import callflow, cli, config, flow, outputs, runlog, sdlc, upgrade  # noqa: E402
+from sfactory import callflow, cli, config, flow, lenses, outputs, runlog, sdlc, upgrade  # noqa: E402
 from sfactory.ui import flowgraph  # noqa: E402
 from test_flow import SHOP, Base, git, make_project  # noqa: E402
 
@@ -85,7 +85,13 @@ class Suite(Base):
             (self.repo / name).write_text(text)
         for name, text in (keep or {}).items():
             (Path(began["out"]) / name).write_text(text)
-        self.assertTrue(flow.end(self.p, self.run_id, step, "ok")["ok"])
+        if began["step"].rpartition(".")[2] == "gate":  # the review gate's block and report: every lens chosen reported
+            chose = lenses.chosen(self.p.cfg, self.repo)
+            (Path(began["out"]) / "review-gate.md").write_text("## Review gate\n\nNothing at the bar.\n")
+            (Path(began["out"]) / lenses.REPORT).write_text(json.dumps(
+                {"lenses": [{"name": n, "reported": True} for n in chose], "findings": []}))
+        with mock.patch.dict(os.environ, {"PATH": f"{ROOT / 'home' / 'bin'}{os.pathsep}{os.environ['PATH']}"}):
+            self.assertTrue(flow.end(self.p, self.run_id, step, "ok")["ok"])  # its check is `factory lenses`, from here
         return began
 
     def script(self, step: str) -> dict:

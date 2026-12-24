@@ -2,5 +2,10 @@ kind = "agent"
 skill = "review-code"
 runs_in = ["engine", "session"]
 
+[defaults]
+makes = ["review-gate.md", "review.json"]  # the block the PR's body carries, and the report the factory reads
+# the report the factory reads: every lens the branch calls for reported (a failing check goes back to the same session)
+after = [{ name = "every lens reported", run = "factory lenses --check-report \"$FACTORY_OUT/review.json\"" }]
+
 [defaults.inputs]
 fix = "blocking major"  # the review's bar: the severities the gate fixes (blocking always); a flow's step sets its own
