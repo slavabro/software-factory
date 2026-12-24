@@ -309,6 +309,20 @@ def read_events(out: Path) -> list[dict[str, Any]]:
             and re.fullmatch(r"[a-z][a-z0-9_]*(?:\.[a-z0-9_]+)+", e["event"]) and isinstance(e.get("data", {}), dict)]
 
 
+def read_waits(out: Path) -> dict[str, str] | None:
+    """What a script step's command says it waits for, from its result file: `waits`, the data the event must hold
+    ({"pr": "12"}), its block naming which events it may wait on. None when it waits for nothing (the step is done)."""
+    path = result_path(out)
+    try:
+        data = json.loads(path.read_text()) if path.is_file() else {}
+    except (OSError, ValueError):
+        return None
+    found = data.get("waits") if isinstance(data, dict) else None
+    if not isinstance(found, dict) or not all(isinstance(k, str) and isinstance(v, str) for k, v in found.items()):
+        return None
+    return dict(found)
+
+
 def read_starts(out: Path) -> list[dict[str, Any]]:
     """What a script step hands over once it is ok: `starts`, each {"action"} and, when the action takes them,
     "subject", "flow" (else the bound one), "given" (its inputs), "data" (the new run's own) and "note" (why, in words

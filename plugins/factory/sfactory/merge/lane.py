@@ -34,8 +34,10 @@ import re
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from enum import StrEnum
+from typing import Any
 
 from .. import config as config_mod
+from .. import runlog
 from . import queue
 from . import rollouts as rollouts_mod
 from .checks import POLL_SECONDS, RERUN_SHOWS, Clock, Say, State, judge
@@ -45,6 +47,9 @@ from .gitrepo import Git, GitError
 from .model import TEMPFAIL
 
 QUEUED = "lane.queued"  # the event a change entering the lane leaves: the landing flow starts on it
+LANDED_EVENT = "lane.landed"  # the lane's word that a change landed and its rollout is final: a run waiting on it goes on
+OUT_EVENT = "lane.out"  # the lane's word that a change was put out, or closed outside it
+TOLD = (LANDED_EVENT, OUT_EVENT)
 LABEL = "landing"  # on a pull request in the lane: it shows the place, and a person labels one made by hand with it
 FIRST = "landing:first"  # marked to go first: it jumps the line, and may pass a held lane (keep it rare)
 BRANCH = "lane/"  # the lane's own branches, lane/<number>: a candidate's checks run there
@@ -326,6 +331,8 @@ def pending(project: str, base: str, forge: Forge) -> str:
     worktree is made. A red base is work: the lane's run records the hold, which shows where a person looks."""
     if waiting := queue.waiting(project):
         return "waiting: " + ", ".join(f"#{e.pr}" for e in waiting)
+    if words := owed(project):
+        return "a run waits for the lane's word on " + ", ".join(f"#{w['data']['pr']}" for w in words)
     if unrecorded := [e for e in queue.entries(project, (queue.LANDED,)) if e.rollout_state not in rollouts_mod.FINAL]:
         return "the rollout of " + ", ".join(f"#{e.pr}" for e in unrecorded) + " is not recorded yet"
     if held := queue.held(project)[0]:
@@ -337,41 +344,59 @@ def pending(project: str, base: str, forge: Forge) -> str:
     return ""
 
 
-def await_landing(project: str, number: int, clock: Clock, wait_seconds: float, say: Say,
-                  outcome: Callable[[str, str], None] = lambda word, summary: None) -> int:
-    """Wait for the lane to land the pull request, and for the rollout that carries it: the delivery run's "wait for
-    the landing". Reads the lane's record only (the landing flow writes it). Exit 0 landed and its rollout healthy
-    (or the project ships nothing); 1 put out (`outcome(word, why)`: conflict, checks or rules, the failed jobs' log
-    said last, so the step it goes back to reads it), its rollout failed (`rollout`), or not in the lane; 75 still
-    waiting at the deadline (the step runs again)."""
-    deadline, last = clock.now() + wait_seconds, ""
-    while True:
-        entry = queue.get(project, number)
-        held = queue.held(project)[0]
-        if entry is None:
-            say(f"NOT QUEUED #{number}: the lane has no record of it (factory pr queue {number})")
+def landing(project: str, number: int, say: Say,
+            outcome: Callable[[str, str], None] = lambda word, summary: None) -> int | None:
+    """One read of the lane's record for the pull request: the delivery run's "wait for the landing". The landing flow
+    writes the record; this only reads it. 0 landed and its rollout healthy (or the project ships nothing); 1 put out
+    (`outcome(word, why)`: conflict, checks or rules, the failed jobs' log said last, so the step it goes back to reads
+    it), its rollout failed (`rollout`), closed outside the lane, or not in the lane; None while it is not settled: the
+    step waits for the lane's word on it (TOLD), which the landing flow sends once it is."""
+    entry = queue.get(project, number)
+    if entry is None:
+        say(f"NOT QUEUED #{number}: the lane has no record of it (factory pr queue {number})")
+        return 1
+    held = queue.held(project)[0]
+    words = f"{entry.state}: {entry.reason}" + (f" (the lane holds: {held})" if held and entry.state in
+                                                 queue.WAITING else "")
+    if entry.state == queue.LANDED:
+        words = f"landed as {short(entry.landed)}; its rollout: {entry.rollout_state or rollouts_mod.WAITING}"
+    say(f"LANDING #{number}: {words}")
+    if entry.state == queue.OUT:
+        outcome(entry.outcome, entry.reason)
+        if entry.log:
+            say("The failed jobs' log:")
+            say(entry.log)
+        return 1
+    if entry.state == queue.GONE:
+        return 1
+    if entry.state == queue.LANDED and entry.rollout_state in rollouts_mod.FINAL:
+        if entry.rollout_state == rollouts_mod.FAILED:
+            outcome("rollout", f"the rollout that carries it failed ({entry.rollout}): revert it, or fix forward")
             return 1
-        words = f"{entry.state}: {entry.reason}" + (f" (the lane holds: {held})" if held and entry.state in
-                                                     queue.WAITING else "")
-        if entry.state == queue.LANDED:
-            words = f"landed as {short(entry.landed)}; its rollout: {entry.rollout_state or rollouts_mod.WAITING}"
-        if words != last:
-            say(f"LANDING #{number}: {words}")
-            last = words
-        if entry.state == queue.OUT:
-            outcome(entry.outcome, entry.reason)
-            if entry.log:
-                say("The failed jobs' log:")
-                say(entry.log)
-            return 1
-        if entry.state == queue.GONE:
-            return 1
-        if entry.state == queue.LANDED and entry.rollout_state in rollouts_mod.FINAL:
-            if entry.rollout_state == rollouts_mod.FAILED:
-                outcome("rollout", f"the rollout that carries it failed ({entry.rollout}): revert it, or fix forward")
-                return 1
-            return 0
-        if clock.now() >= deadline:
-            say(f"LANDING #{number}: still waiting after {wait_seconds / 60:.0f} min (exit {TEMPFAIL}: run it again)")
-            return TEMPFAIL
-        clock.sleep(POLL_SECONDS)
+        return 0
+    return None
+
+
+def settled(entry: queue.Entry) -> dict[str, Any] | None:
+    """The lane's word on a change it is done with, as an event: LANDED_EVENT once it landed and its rollout is final
+    (or nothing ships), OUT_EVENT once it was put out or closed outside the lane; None while it is not settled."""
+    data = {"pr": str(entry.pr)}
+    if entry.state == queue.LANDED and entry.rollout_state in rollouts_mod.FINAL:
+        return {"event": LANDED_EVENT, "data": {**data, "landed": entry.landed, "rollout": entry.rollout_state}}
+    if entry.state in (queue.OUT, queue.GONE):
+        return {"event": OUT_EVENT, "data": {**data, "outcome": entry.outcome or entry.state}}
+    return None
+
+
+def owed(project: str) -> list[dict[str, Any]]:
+    """The lane's word owed to the runs waiting on it: for each open run of the project waiting for a TOLD event on a
+    pull request (runlog.waiting), that change's `settled` event once it is settled. Read from the lane's record and the
+    run log, so a word lost on its way (an engine that was down, the lane run by hand) is sent by the next pass."""
+    prs = {w.match["pr"] for r in runlog.open_runs() if r.project == project and (w := runlog.waiting(r)) is not None
+           and set(w.events) & set(TOLD) and w.match.get("pr", "").isdigit()}
+    out = []
+    for pr in sorted(prs, key=int):
+        entry = queue.get(project, int(pr))
+        if entry is not None and (said := settled(entry)) is not None:
+            out.append(said)
+    return out

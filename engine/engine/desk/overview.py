@@ -925,7 +925,7 @@ def run_mark(run: Any) -> tuple[str, str]:
     if run.ended:
         return pages.RUN_RESULT_MARKS.get(run.result or "", ("unknown", run.result or "Unknown"))
     if run.held:
-        return ("paused", pages.runlog_holds(run.held))
+        return ("paused", pages.runlog_holds(run.held, getattr(run, "data", None)))
     return ("running", "Running")
 
 

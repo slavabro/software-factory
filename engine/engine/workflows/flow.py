@@ -23,7 +23,9 @@ flow_next activity), so what runs next (retries, a person's answer, the end) has
                      failed is tried again after a pause (`agent_options`), and a step the world failed (those tries spent:
                      a hang, a worker that died) waits a pause and runs again in its own session (`after_world`,
                      up to its `transient_retries`): neither counts against the change's tries.
-        script step: flow_exec (its commands; then what it announces starts the flows listening)
+        script step: flow_exec (its commands; then what it announces starts the flows listening). A step whose
+                     command says it waits for an event stays open: the run holds no place, its record says what it
+                     waits for, and the workflow waits for the `event` signal (no timer), then runs it again
         human step:  flow_wait, and the workflow ends — the run waits in the inbox, holding nothing open; the answer
                      starts a new FlowWorkflow on the same run (trigger "answer"), which goes on from there
     done → deliver_report (once, when an agent ran) → remove_worktree (unpushed work is kept) → flow_close (a run of
@@ -116,12 +118,14 @@ PLACE_RECHECK = timedelta(minutes=10)  # a run waiting for a run place reads aga
 
 def turn_ended(activity: str, result: object) -> bool:
     """After this activity the run has no work in flight (engine/awake.py): it is done, it waits on a person (an
-    answer; the spend switch, flow_hold), on another run (a run place, flow_place) or on the engine's build (flow_start
-    behind). A flow_wait that did not open a wait (the machine slept through the budget) goes on."""
+    answer; the spend switch, flow_hold), on another run (a run place, flow_place), on an event (a script step that
+    waits, flow_exec) or on the engine's build (flow_start behind). A flow_wait that did not open a wait (the machine slept through the budget) goes on."""
     if activity in ("flow_close", "flow_fail"):
         return True
     if activity == "flow_wait":
         return isinstance(result, FlowStepResult) and result.ok
+    if activity == "flow_exec":  # a script step that waits for an event: the run holds nothing until it comes
+        return isinstance(result, FlowStepResult) and bool(result.waits)
     return isinstance(result, FlowHold) and not result.go or isinstance(result, FlowStart) and result.behind
 
 
@@ -134,6 +138,8 @@ class FlowWorkflow:
         self.spend_on = False  # the `spend_on` signal came while the run was held for the switch
         self.place_free = False  # the `place_free` signal came while the run waited for a run place
         self.again = False  # the `again` signal came: a coalesced flow runs once more after this pass
+        self.looks = 0  # how many times it came: a step that waits for an event reads again on each
+        self.woken = False  # the `event` signal came: an event the run's script step waits for
 
     @workflow.signal(name="spend_on")
     def spend_switch_on(self) -> None:
@@ -145,6 +151,11 @@ class FlowWorkflow:
         """A run gave its run place back: a run waiting for one reads again now."""
         self.place_free = True
 
+    @workflow.signal(name="event")
+    def an_event_came(self) -> None:
+        """An event the run's script step waits for came: it reads the state again now."""
+        self.woken = True
+
     @workflow.query
     def status(self) -> dict[str, str]:
         return {"state": self.state, "run": self.run_id}
@@ -155,8 +166,10 @@ class FlowWorkflow:
 
     @workflow.signal(name="again")
     def look_again(self) -> None:
-        """Something a coalesced flow reads has changed: run once more after this pass."""
+        """Something a coalesced flow reads has changed: run once more after this pass (a step of it that waits for
+        an event reads again now)."""
         self.again = True
+        self.looks += 1
 
     async def _unprepared(self, ref: FlowRef, paths: RunPaths, step_in: FlowStepInput, why: str,
                           permanent: bool) -> FlowResult:
@@ -224,6 +237,38 @@ class FlowWorkflow:
             self.place_free = False
             placed = await self._state("flow_place", step_in, FlowHold)
             assert isinstance(placed, FlowHold)
+
+    async def _exec(self, this: FlowStepInput) -> FlowStepResult:
+        done: FlowStepResult = await workflow.execute_activity(
+            "flow_exec", this, result_type=FlowStepResult, start_to_close_timeout=UNTIL_IT_ENDS,
+            heartbeat_timeout=HEARTBEAT_TIMEOUT, retry_policy=SHORT,
+            cancellation_type=workflow.ActivityCancellationType.WAIT_CANCELLATION_COMPLETED,
+            summary="flow exec")
+        return done
+
+    async def _exec_until_done(self, this: FlowStepInput, code: bool, placed: bool) -> bool:
+        """A script step, run until it is done. One whose command says it waits for an event (its result's `waits`)
+        stays open, the run held for the event and holding no place (flow_exec, runlog.await_event): a new wait is
+        read once more first, now that it is recorded, so an event that came before it is not missed; then the run
+        waits for the `event` signal (activities/flows.py `wake`), with no timer, and the step runs again, reading
+        the state anew; so does a start of a coalesced flow meanwhile (`again`: what it reads changed). A signal twice
+        only reads it once more: what the step does next is the state's. A step that needs the code takes a place
+        again before it reads. Whether the run holds a place afterwards."""
+        recorded: tuple[Any, Any] | None = None
+        while True:
+            self.woken, looked = False, self.looks  # before each read: a signal that comes while it reads is kept
+            done = await self._exec(this)
+            if not done.waits:
+                return placed
+            placed = False  # waiting, the run gave its place back
+            if (done.waits.get("events"), done.waits.get("match")) != recorded:  # what it says may change, not this
+                recorded = (done.waits.get("events"), done.waits.get("match"))
+                continue
+            self.state = f"{this.step}: {done.message}"
+            await workflow.wait_condition(lambda: self.woken or self.looks != looked)
+            if code:
+                await self._place(this)
+                placed, recorded = True, None  # held for a place meanwhile: its wait is recorded and read again
 
     async def _fail(self, step_in: FlowStepInput, problem: str, permanent: bool) -> FlowResult:
         """End the run failed outside any step, with why; `permanent`: trying again cannot help."""
@@ -308,11 +353,10 @@ class FlowWorkflow:
                 await workflow.sleep(timedelta(seconds=nxt.world_pause))
                 self.state = f"{nxt.step} ({nxt.how})"
             if nxt.how == "exec":
-                await workflow.execute_activity(
-                    "flow_exec", this, result_type=FlowStepResult, start_to_close_timeout=UNTIL_IT_ENDS,
-                    heartbeat_timeout=HEARTBEAT_TIMEOUT, retry_policy=SHORT,
-                    cancellation_type=workflow.ActivityCancellationType.WAIT_CANCELLATION_COMPLETED,
-                    summary="flow exec")
+                if workflow.patched("step-waits-on-events"):  # a step that waits for an event holds nothing meanwhile
+                    placed = await self._exec_until_done(this, nxt.code, placed)
+                else:
+                    await self._exec(this)
                 continue
             self.spend_on = False  # before each read: a signal that comes while it reads is kept, not lost
             held = await self._state("flow_hold", this, FlowHold)

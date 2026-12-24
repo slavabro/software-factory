@@ -7,6 +7,7 @@ deterministic commands around its steps. The one record every executor writes (a
     set_subject(run_id, target, subject)        what a run acts on, once it has it (a run that made its task)
     set_workflow(run_id, workflow) / hold(run_id, why)   the engine's workflow running it; what it waits for besides a
                                                 step ("spend": its next agent step waits for the spend switch)
+    await_event(run_id, events, match) / waiting(run)   its open script step waits for an event (held "event")
     begin(run_id, step, model) -> StepRow       a step starts (its attempt counted); one step is open at a time
     end(run_id, result) -> StepRow              the open step ends: ok, failed, or a human step's outcome
     hook(run_id, seq, phase, name, kind, code, seconds)   a command or script around a step, or a script step's command
@@ -106,7 +107,10 @@ class StepRow:
 
 
 PLACE = "place"  # held for a run place (`Slots`, `take`)
-HOLDS = {"spend": "waits for the spend switch", PLACE: "waits for a run place"}  # what holds a run besides a step, and how a page says it
+EVENT = "event"  # held while its open script step waits for an event (`await_event`): it holds no place meanwhile
+HOLDS = {"spend": "waits for the spend switch", PLACE: "waits for a run place",
+         EVENT: "waits for an event"}  # what holds a run besides a step, and how a page says it
+WAITS = "waits"  # the run data of a run held EVENT: what it waits for (`Wait`, as JSON)
 
 
 @dataclass
@@ -241,6 +245,67 @@ def step_away(run_id: str) -> bool:
         return False
     _set(run_id, data=json.dumps({**run.data, SLOT: AWAY}))
     return True
+
+
+@dataclass(frozen=True)
+class Wait:
+    """What a run's open script step waits for: one of `events` whose data holds `match` (the step's command says
+    which, its block which events it may wait on). No time ends it: the event does, or a person stops the run."""
+    events: tuple[str, ...]
+    match: dict[str, str]
+    says: str = ""  # the step's own words on what it waits for
+    since: str = ""  # when the wait began (ISO, UTC)
+
+    def wakes(self, event: str, data: dict[str, str]) -> bool:
+        """Whether the event is one this wait is for: its name is one of `events` and its data holds `match`."""
+        return event in self.events and all(data.get(k) == v for k, v in self.match.items())
+
+    @property
+    def words(self) -> str:
+        """How a page and the status line say it: "waits for lane.landed or lane.out on pr 12, since 2026-12-24T21:00"."""
+        on = ", ".join(f"{k} {v}" for k, v in sorted(self.match.items()))
+        return f"waits for {' or '.join(self.events)}" + (f" on {on}" if on else "") + f", since {self.since[:16]}"
+
+
+def waiting(run: Run) -> Wait | None:
+    """The event the run waits for, while it is open and held EVENT; None otherwise."""
+    return None if run.ended else wait_of(run.held, run.data)
+
+
+def wait_of(held: str, data: dict[str, str]) -> Wait | None:
+    """The wait a run's hold and data record (a page that has the run as a dict reads it too); None when not held EVENT."""
+    if held != EVENT:
+        return None
+    try:
+        raw = json.loads(data.get(WAITS, ""))
+        return Wait(tuple(raw["events"]), dict(raw["match"]), str(raw.get("says", "")), str(raw.get("since", "")))
+    except (ValueError, KeyError, TypeError):
+        return None
+
+
+def holds_words(held: str, data: dict[str, str] | None = None) -> str:
+    """What holds an open run, in words: a wait for an event names it and since when ("waits for lane.landed or
+    lane.out on pr 12, since …"); another hold says HOLDS' words."""
+    wait = wait_of(held, data or {})
+    return wait.words if wait else HOLDS.get(held, held)
+
+
+def await_event(run_id: str, events: Iterable[str], match: dict[str, str], says: str = "") -> bool:
+    """The run's open step waits for one of `events` whose data holds `match`: the run is held EVENT and gives its run
+    place back (as `step_away` does) until a step that needs the code takes one again. The same wait again keeps when
+    it began. Whether it gave a place back. Safe to run twice: the second finds the same wait and changes nothing."""
+    run = _need(run_id)
+    if run.ended or run.open_step is None:
+        raise RunLogError(f"run `{run_id}` has no open step to wait")
+    was = waiting(run)
+    events = tuple(events)
+    since = was.since if was and (was.events, was.match) == (events, match) else now()
+    data = {**run.data, WAITS: json.dumps({"events": list(events), "match": match, "says": says, "since": since})}
+    gave = bool(run.data.get(SLOT)) and run.data[SLOT] != AWAY and run.held != PLACE
+    if gave:
+        data[SLOT] = AWAY
+    _set(run_id, held=EVENT, data=json.dumps(data))
+    return gave
 
 
 @dataclass(frozen=True)
@@ -542,6 +607,8 @@ def end(run_id: str, result: str, auto: bool = False, who: str = "", person: boo
         con.commit()
     finally:
         con.close()
+    if run.held == EVENT:  # the step that waited has ended: nothing holds the run now
+        _set(run_id, held="", data=json.dumps({k: v for k, v in run.data.items() if k != WAITS}))
     undrive(run_id)
     return row
 

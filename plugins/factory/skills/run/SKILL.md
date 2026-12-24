@@ -49,7 +49,9 @@ with `open: true` was already begun: finish it, never begin it again. Act on `ne
   `factory sdlc run answer RUN STEP answered --note "<their words>"`, and go on in the same session: in this
   conversation, or by sending `next.answered` to the same subagent (SendMessage to its ID). Then `end` as above.
   `next` names a step still waiting on its question as `asks`.
-- **`exec`**: `factory sdlc run exec RUN STEP`. When it fails, show each failing command's `tail`.
+- **`exec`**: `factory sdlc run exec RUN STEP`. When it fails, show each failing command's `tail`. When its result
+  has `waits` (the step waits for an event, named with its data), the step stays open: say what it waits for, and
+  run `exec` again once that has happened (the engine wakes its own runs; a session has no events).
 - **`ask`**: run `factory brief RUN --step STEP` and show its text to the principal as it prints: the views, the kept files in full, the form's answers and its boxes. (Its written views come from one
   cheap agent pass, kept per commit.) Then ask with AskUserQuestion: the step's name and `shows`, with the outcomes
   as options: the step's own `outcomes` from `next` (never `timeout`), and "Approve with a note" beside Approve unless
