@@ -131,15 +131,19 @@ def _stored_data(rec: dict[str, Any], root: Path, detail: str, **_: Any) -> dict
 
 def gate_line(block: str) -> str:
     """What the review gate's block says of its lenses, in one line: how many of those it lists reported, and which
-    did not (lenses.reports)."""
-    listed = lenses.reports(block)
+    did not (lenses.reports), and whether the lens that raised each finding at the bar read its fix again
+    (lenses.bar_fixes)."""
+    listed, fixes = lenses.reports(block), lenses.bar_fixes(block)
     told = [name for name, verdict in listed.items() if verdict]
     silent = [name for name, verdict in listed.items() if not verdict]
+    reread = lenses.unread(block) or ("" if not fixes else "1 fix at the bar, re-read by its lens" if len(fixes) == 1
+                                      else f"{len(fixes)} fixes at the bar, each re-read by its lens")
     if not listed:
-        return "Review gate: no lens is listed, so none reported"
+        return "Review gate: no lens is listed, so none reported" + (f"; {reread}" if reread else "")
     return (f"Review gate: {len(told)} of {len(listed)} lenses reported"
             + (f" ({', '.join(told)})" if told and not silent else "")
-            + (f"; no report from {', '.join(silent)}" if silent else ""))
+            + (f"; no report from {', '.join(silent)}" if silent else "")
+            + (f"; {reread}" if reread else ""))
 
 
 def _tests_ci(rec: dict[str, Any], run: runlog.Run, plan: list[dict[str, Any]], kept: list[dict[str, Any]] | None = None,

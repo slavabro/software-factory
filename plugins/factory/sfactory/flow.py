@@ -22,6 +22,7 @@ import io
 import json
 import os
 import re
+import shutil
 import sqlite3
 import string
 import subprocess
@@ -695,13 +696,18 @@ def context(project: sdlc.Project, entry: dict[str, Any], run: runlog.Run, attem
                      "and what it left) and changes.md (what changed in the work since, with the command that shows the "
                      "patch); feedback.md holds this paragraph. A file missing there could not be written.")
     lines.append(f"Save any file worth keeping (for a later step, or for the person who decides) in {out}; repo "
-                 "changes stay in the repo, where the factory commits them after this step.")
+                 "changes stay in the repo, where the factory commits them after this step: never save a copy of a "
+                 "repo file there, the commit is its record.")
     shown, mention = commit_naming(project, run)
     if shown and mention:
         lines.append(f"A commit you make yourself names the run's subject as the factory's own do: its subject starts "
                      f"`{shown}` and its body ends with the line `{mention}`.")
-    if entry.get("makes"):
-        lines.append("This step must save there: " + ", ".join(entry["makes"]) + ".")
+    from_repo = sdlc.made_from_repo(entry.get("makes", []), entry.get("inputs", {}))
+    if own := [m for m in entry.get("makes", []) if m not in from_repo]:
+        lines.append("This step must save there: " + ", ".join(own) + ".")
+    if from_repo:
+        lines.append("This step must write in the repo: " + ", ".join(from_repo.values()) + "; the factory keeps "
+                     "it as committed after this step.")
     return "\n".join(lines)
 
 
@@ -934,6 +940,26 @@ def commit_message(project: sdlc.Project, run: runlog.Run, row: runlog.StepRow, 
     return "\n\n".join(p for p in (subject, changed, origin, mention) if p)
 
 
+def keep_committed(root: Path, out: Path, from_repo: dict[str, str]) -> None:
+    """The files a step makes from the repo (`sdlc.made_from_repo`), kept as the repo's head holds them once the step's
+    commit is made (a worktree that is no repo: as the file stands): each replaces whatever the step saved under that
+    name, and one the head lacks is not kept, so not made."""
+    for name, rel in from_repo.items():
+        target = out / name
+        with contextlib.suppress(OSError, subprocess.TimeoutExpired):
+            target.unlink(missing_ok=True)
+            if not outputs.is_repo(root):
+                if (root / rel).is_file():
+                    out.mkdir(parents=True, exist_ok=True)
+                    shutil.copyfile(root / rel, target)
+                continue
+            shown = subprocess.run(["git", "show", f"HEAD:{rel}"], cwd=root, capture_output=True,
+                                   timeout=REENTRY_GIT_TIMEOUT, stdin=subprocess.DEVNULL)
+            if shown.returncode == 0:
+                out.mkdir(parents=True, exist_ok=True)
+                target.write_bytes(shown.stdout)
+
+
 def _close_outputs(project: sdlc.Project, run: runlog.Run, row: runlog.StepRow, entry: dict[str, Any],
                    ok: bool, problem: str = "") -> tuple[bool, dict[str, Any]]:
     """A step attempt ends: what changed (sorted by kind) committed as one commit (`commit_message`), its kept
@@ -955,6 +981,8 @@ def _close_outputs(project: sdlc.Project, run: runlog.Run, row: runlog.StepRow, 
     except OSError as e:
         ok = ok and not outputs.merging(root)  # a step that left the merge open has not done its work
         notes.append(f"repo changes not committed: {e}")
+    from_repo = sdlc.made_from_repo(entry.get("makes", []), entry.get("inputs", {}))
+    keep_committed(root, out, from_repo)
     kept = outputs.kept(out)
     summary, links, problem = outputs.read_result(out)
     if problem:
@@ -963,7 +991,8 @@ def _close_outputs(project: sdlc.Project, run: runlog.Run, row: runlog.StepRow, 
     missing = [m for m in entry.get("makes", []) if m not in made_files]
     if ok and missing:
         ok = False
-        notes.append("did not make " + ", ".join(missing))
+        notes.append("did not make " + ", ".join(f"{m} (no {from_repo[m]} in the repo)" if m in from_repo else m
+                                                 for m in missing))
     how = agentsession.how(run.id, row.step)
     with contextlib.suppress(OSError):
         if said := how.read_text().strip():
@@ -1150,8 +1179,9 @@ def _end(project: sdlc.Project, run_id: str, step: str, result: str, problem: st
 
 def gate_contract(cfg: config_mod.Config, run: runlog.Run, row: runlog.StepRow) -> str:
     """Why a step that kept the review gate's block (lenses.GATE_BLOCK) has not kept the gate's contract: a lens it
-    chose, or one the factory chooses for the branch (`factory lenses --changed`), has no verdict in it. "" when it
-    has, or when the step kept no such block. The class is the contract's (causes.CONTRACT), as for a step that
+    chose, or one the factory chooses for the branch (`factory lenses --changed`), has no verdict in it, or a fix of a
+    finding at the bar was not read again by the lens that raised it. "" when it has, or when the step kept no such
+    block. The class is the contract's (causes.CONTRACT), as for a step that
     returned no result: the engine asks the same session once more (`gate_again`), then the step fails."""
     block = outputs.folder(run.id, row.step, row.attempt) / lenses.GATE_BLOCK
     try:
@@ -1164,11 +1194,13 @@ def gate_contract(cfg: config_mod.Config, run: runlog.Run, row: runlog.StepRow) 
 
 def gate_again(problem: str) -> str:
     """The prompt that asks the gate's own session once more when its block did not keep the contract."""
-    return (f"You ended the step, but {problem}. A gate whose lenses did not report has not reviewed. Run each lens "
-            "you chose that has no report, in the foreground (never end your turn while a lens runs), wait for its "
-            "report, act on its findings at the bar, then save "
-            f"{lenses.GATE_BLOCK} again with every lens's verdict on its line under **Lenses:** and return the "
-            "step's result.")
+    return (f"You ended the step, but {problem}. A gate whose lenses did not report has not reviewed, and a fix no "
+            "lens read again is unreviewed. Run each lens you chose that has no report, in the foreground (never end "
+            "your turn while a lens runs), wait for its report and act on its findings at the bar. For each fix at "
+            "the bar no lens read again, run the check (section 7b): the lens that raised it re-reads only that "
+            "fix's diff and says resolved or not; a fix it finds wrong is unresolved, as a finding still open after "
+            f"the last round is. Then save {lenses.GATE_BLOCK} again with every lens's verdict on its line under "
+            "**Lenses:** and each fixed finding's `re-read: resolved`, and return the step's result.")
 
 
 def check(project: sdlc.Project, run_id: str, step: str, attempt: int = 0,
@@ -1188,10 +1220,17 @@ def check(project: sdlc.Project, run_id: str, step: str, attempt: int = 0,
         why, said = ("", "") if ok else (_why(results), check_feedback(results))
         if ok and discussed:
             out = outputs.folder(run.id, step, open_step.attempt)
+            from_repo = sdlc.made_from_repo(entry.get("makes", []), entry.get("inputs", {}))
             there = {k["name"] for k in outputs.kept(out) if k["bytes"] > 0}
+            there |= {m for m, rel in from_repo.items() if (Path(run.root) / rel).is_file()}
             if missing := [m for m in entry.get("makes", []) if m not in there]:
                 ok, why = False, "did not make " + ", ".join(missing)
-                said = f"Save {', '.join(missing)} in {out}; change nothing else."
+                own = [m for m in missing if m not in from_repo]
+                repo = [from_repo[m] for m in missing if m in from_repo]
+                parts = ([f"save {', '.join(own)} in {out}"] if own else []) + \
+                    ([f"write {', '.join(repo)} in the repo"] if repo else []) + ["change nothing else."]
+                said = "; ".join(parts)
+                said = said[0].upper() + said[1:]
         limits = project.processes[run.process].get("limits", {})
         return {"ok": ok, "hooks": results, "why": why, "feedback": said,
                 "retries": int(limits.get("check_retries", CHECK_RETRIES))}

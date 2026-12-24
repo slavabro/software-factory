@@ -36,8 +36,8 @@ It also names the output folder and the file this step must make.
 
 ## 3. Put it where it goes
 
-- **With `write_to`:** write the document at that repo path. The factory commits it after the step. When the
-  prompt also names a file this step must make, save the same document there too: a check or a decision reads it.
+- **With `write_to`:** write the document at that repo path, and only there. The factory commits it after the step
+  and keeps the committed file as the one this step makes: never copy it into the output folder.
 - **Without it:** save it in the output folder under the name the prompt says this step must make (else
   `document.md`). A later step uses it, for example a check, a decision, or "Add to a file".
 
