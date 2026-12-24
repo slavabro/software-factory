@@ -7,14 +7,14 @@
 - testing.no-live-calls: the plan names no paid or live call in the default run; any live test is marked and gated.
 - testing.unknown-is-unknown, testing.figures: the plan covers the empty input, one-of-many failing, each error the design promises, a missing value, and every figure the feature computes or shows with its expected value worked out.
 - testing.red-first: a design for a bug fix lists the failing test that reproduces the bug before the change.
-- testing.deterministic: anything time-dependent (expiry, schedules, ages, month ends, timezones) states how the clock is controlled.
+- testing.deterministic: anything time-dependent (expiry, schedules, ages, month ends, timezones, timeouts, waits) states how the clock is controlled or which event the test waits on; a wait sized to the machine's speed is a finding.
 - testing.no-flaky: no step in the plan depends on a retry, a sleep or test order.
 
 ## Signs in a diff
 
 Each sign is a lead, not a verdict: read the test and report only when the rule is broken.
 
-- A sleep in a test (`time.sleep(`, `asyncio.sleep(`, `setTimeout(` awaited, `Thread.sleep(`): testing.deterministic. Fix: poll a condition with a deadline, or wait on an event.
+- A sleep in a test (`time.sleep(`, `asyncio.sleep(`, `setTimeout(` awaited, `Thread.sleep(`): testing.deterministic. Fix: wait on the event the code emits, or advance a controlled clock.
 - `datetime.now()`, `date.today()`, `Date.now()`, `new Date()`, `time.time()` or `random` / `uuid4()` in a test body, or in code it asserts on, without injection: testing.deterministic. Fix: inject the clock, seed, or ids.
 - A skipped or disabled test (`@pytest.mark.skip`, `skipIf`, `xit(`, `it.skip(`, `describe.skip(`, `@Disabled`, `t.Skip(`) with no reason or no owner, or a focused test (`.only(`, `fit(`, `fdescribe(`) left in: testing.no-disabled.
 - A retry wrapper or flag on a test (`@flaky`, `reruns=`, `retries:`, `--reruns`): testing.no-flaky.
