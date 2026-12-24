@@ -33,7 +33,7 @@ class StepWaits(Base):
     def setUp(self):
         super().setUp()
         self.repo = make_project(self.base, {"wait": FLOW})
-        script, self.state, self.ran = self.base / "wait.sh", self.base / "state", self.base / "ran"
+        script, self.state, self.ran = self.base / "wait.sh", self.base / "settled", self.base / "ran"
         script.write_text(WAIT)
         blocks = {
             "wait.toml": f'kind = "script"\nname = "Wait"\ndoes = "Waits."\nrun = ["sh {script}", "touch {self.ran}"]\n'
