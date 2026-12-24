@@ -2689,7 +2689,7 @@ def schedule_triggers(triggers: Any) -> list[dict[str, Any]]:
     schedule's id, its tick runs, the `schedule.<n>` setting), so adding, removing or moving any other trigger renames
     none."""
     return [t for t in triggers if isinstance(t, dict) and isinstance(t.get("schedule"), str)] \
-        if isinstance(triggers, list) else []
+        if isinstance(triggers, (list, tuple)) else []
 
 
 def scheduled(processes: dict[str, dict[str, Any]]) -> list[tuple[str, int, dict[str, Any]]]:

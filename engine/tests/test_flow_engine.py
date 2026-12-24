@@ -1067,7 +1067,7 @@ class OverBudgetTest(EngineCase):
 WATCHER = {"name": "Watcher", "runs_in": ["engine"], "coalesce": True,
            "triggers": [{"manual": True}, {"event": "demo.tick"}, {"schedule": "0 3 1 1 *"}],
            "steps": [{"id": "look", "block": "repo:look"}]}
-WATCHER_SCHEDULE = "schedule/local/demo/flow-watcher-2"
+WATCHER_SCHEDULE = "schedule/local/demo/flow-watcher-0"
 WATCHER_ID = "flow/local/demo/watcher/one"
 ASK = {"name": "Ask", "runs_in": ["engine"], "triggers": [{"manual": True, "on": "task"}],
        "steps": [{"id": "approve", "block": "factory:approve"}]}
@@ -1422,7 +1422,7 @@ class Dispatching(EngineCase):
 
     async def test_a_step_hands_over_and_says_so_unless_its_schedule_was_paused_or_the_chain_is_at_its_end(self):
         await schedules.reconcile(self.client, self.settings)
-        schedule = self.client.get_schedule_handle("schedule/local/demo/flow-giver-2")
+        schedule = self.client.get_schedule_handle("schedule/local/demo/flow-giver-0")
         ref = FlowRef(repo=str(self.repo), project_id="local/demo", process="giver")
         async with self.worker:
             await self.current()
@@ -1657,7 +1657,7 @@ class StartsAndWaits(unittest.TestCase):
         self.assertEqual(runlog.open_runs(), [])
 
     def test_a_schedule_is_wanted_only_where_the_flow_runs_in_the_engine(self):
-        nightly, after = self.ref("nightly").schedule_id(0), self.ref("after").schedule_id(1)
+        nightly, after = self.ref("nightly").schedule_id(0), self.ref("after").schedule_id(0)
         self.assertLessEqual({nightly, after}, set(schedules.desired(self.settings).schedules))  # default ["engine"]
         toml = (self.repo / ".factory.toml").read_text()
         self.commit({".factory.toml": toml + '\n[sdlc]\nruns_in = ["session"]\n'})
