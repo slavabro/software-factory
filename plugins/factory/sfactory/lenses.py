@@ -251,16 +251,62 @@ def chosen(cfg: config_mod.Config, root: Path) -> list[str]:
     return [lens["name"] for lens in calls_for(cfg, "code", paths=paths, added=added)["lenses"]]
 
 
+_MUST = re.compile(r"#{2,}\s+Must change\b", re.I)
+_FIXED = re.compile(r"\bfixed in\b", re.I)
+_REREAD = re.compile(r"\bre-read\b[^:\n]*:\s*resolved\b", re.I)
+_FINDING = re.compile(r"-\s+\*\*\[([^\]]+)\]\*\*(?:\s*\([^)]*\))?\s*(`[^`]*`)?")
+
+
+def bar_fixes(block: str) -> dict[str, bool]:
+    """The findings at the bar a review block says were fixed (its `### Must change` items that say `fixed in`), each
+    as `[lens, severity] `place``, with whether the lens that raised it read the fix again and found it resolved (the
+    item says `re-read: resolved`). A fix the re-read found wrong is `unresolved`, so it is no fix here."""
+    found: dict[str, bool] = {}
+    items: list[list[str]] = []
+    inside = False
+    for line in block.splitlines():
+        if line.startswith("#"):
+            inside = bool(_MUST.match(line))
+            continue
+        if not inside:
+            continue
+        if line.startswith("- "):
+            items.append([line])
+        elif items and line.startswith((" ", "\t")) and line.strip():
+            items[-1].append(line)
+        elif line.strip():
+            items.append([])  # a paragraph ends the item before it
+    for item in filter(None, items):
+        text = " ".join(part.strip() for part in item)
+        if not _FIXED.search(text) or re.search(r"\bunresolved\b", text, re.I):
+            continue
+        named = _FINDING.match(item[0])
+        name = " ".join(p for p in (f"[{named.group(1)}]", named.group(2) or "") if p) if named else item[0][2:62]
+        found[name] = bool(_REREAD.search(text))
+    return found
+
+
+def unread(block: str) -> str:
+    """What a block says of fixes at the bar no lens read again, in words ("" when every one was): (`bar_fixes`)."""
+    fixes = bar_fixes(block)
+    missed = [name for name, read in fixes.items() if not read]
+    return f"{len(missed)} of {len(fixes)} fixes at the bar not re-read ({'; '.join(missed)})" if missed else ""
+
+
 def gate_problem(block: str, chose: list[str]) -> str:
     """Why a review block does not keep the gate's contract, "" when it does: every lens it chose (`chose`, and every
-    one it lists) reported, with its verdict. A gate that ran no lens has not reviewed, whatever else it says."""
+    one it lists) reported, with its verdict, and the lens that raised each finding at the bar read its fix again
+    (`bar_fixes`). A gate that ran no lens has not reviewed, whatever else it says; a fix no lens read is unreviewed."""
     listed, missing = reports(block), unreported(block, chose)
-    if not missing:
-        return ""
-    if not any(listed.values()):
-        return f"no lens reported ({', '.join(missing)} {'has' if len(missing) == 1 else 'have'} no report)"
-    total = len(dict.fromkeys([*listed, *chose]))
-    return f"{len(missing)} of {total} lenses gave no report: no report from {', '.join(missing)}"
+    found = []
+    if missing and not any(listed.values()):
+        found.append(f"no lens reported ({', '.join(missing)} {'has' if len(missing) == 1 else 'have'} no report)")
+    elif missing:
+        total = len(dict.fromkeys([*listed, *chose]))
+        found.append(f"{len(missing)} of {total} lenses gave no report: no report from {', '.join(missing)}")
+    if said := unread(block):
+        found.append(said)
+    return "; ".join(found)
 
 
 def guidance_for(cfg: config_mod.Config) -> Callable[[str], str]:

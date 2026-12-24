@@ -12,7 +12,8 @@ metadata:
 Turn one task into a design a build agent can follow without asking anything. The task key is the first word of `$ARGUMENTS`; the rest of the prompt is context.
 
 **Design only.** Research, write the design, the summary and the mockup. Write no implementation code, create no
-source file and change no existing one. The only files you write are in the task's design folder.
+source file and change no existing one. The only files you write are in the task's design folder: none in the folder
+your prompt names for kept files, where a copy of the design would differ from the one the factory commits.
 
 Follow the repo's rules: its root `CLAUDE.md`, the `CLAUDE.md` of every folder the task touches and of their
 ancestors, and the project's guidance for this stage if it is given below or in `<sdlc dir>/guidance/design-task.md`
