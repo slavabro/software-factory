@@ -156,7 +156,7 @@ class TheRead(unittest.TestCase):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         base = Path(tmp.name).resolve()
-        env = mock.patch.dict(os.environ, {"FACTORY_RUNS_DB": str(base / "runs.db")})
+        env = mock.patch.dict(os.environ, {"FACTORY_ENGINE_STATE": str(base / "state")})
         env.start()
         self.addCleanup(env.stop)
         nothing = {**SHIP, "steps": [s for s in SHIP["steps"] if s["id"] == "build"]}

@@ -50,7 +50,7 @@ class Starters(unittest.TestCase):
         # gh pr list answers, in order: the merged-PRs source, Open the PR (none open yet), the landed PR the release reads
         prs.write_text(json.dumps([[], [], [{"number": 12, "url": "u", "state": "MERGED",
                                          "mergedAt": "2026-12-02T10:00:00Z"}]]))
-        env = mock.patch.dict(os.environ, {"FACTORY_RUNS_DB": str(self.base / "state" / "runs.db"),
+        env = mock.patch.dict(os.environ, {"FACTORY_ENGINE_STATE": str(self.base / "state"),
                                            "GH_LOG": str(self.log), "GH_PRS": str(prs),
                                            "PATH": f"{bin_dir}:{ROOT / 'home/bin'}:{os.environ['PATH']}"})
         env.start()
