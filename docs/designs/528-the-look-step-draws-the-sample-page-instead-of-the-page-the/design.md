@@ -8,18 +8,19 @@
 but `/` is the Desk's Overview. A look of `page = "/"` therefore draws the wrong page and passes (#512), and the
 preview serves the other Desk pages only under `/sample/<key>`, so a look naming the page's real path gets a 404 or
 the sample page. The fix: the preview answers each Desk path that needs no arguments with that page's sample, the
-design page only at `/design`, and a look fails when the browser did not end on the path it named.
+design page only at `/design`, and a look fails when the browser did not end on the path it named. A test keeps the
+preview and the Desk in step, so a renamed or new Desk page fails a test instead of drawing the wrong page.
 
 ## Files to Create/Modify
 
 | # | File | Action | Description |
 |---|------|--------|-------------|
-| 1 | `engine/engine/desk/samples.py` | Modify | `ROUTES`: the Desk's real path of each sample that needs no arguments, one owner of "path → sample" |
+| 1 | `engine/engine/desk/samples.py` | Modify | `ROUTES`: the Desk's real path of each sample that needs no arguments, one owner of "path → sample"; `UNSAMPLED`: each other Desk path with its reason |
 | 2 | `engine/engine/desk/preview.py` | Modify | Answer `ROUTES` paths with their sample; `/` stops being the design page; `/design` unchanged |
 | 3 | `plugins/factory/sfactory/look/providers/chrome.py` | Modify | After load, a page whose final path is not the named one is a failed shot |
 | 4 | `plugins/factory/sfactory/look/providers/memory.py` | Modify | Same rule in the recording driver |
 | 5 | `plugins/factory/sfactory/look/port.py` | Modify | Contract: a landing on another path is "the page does not draw" |
-| 6 | `engine/tests/test_desk_samples.py` | Modify | Routes serve their sample; `/` is the Overview |
+| 6 | `engine/tests/test_desk_samples.py` | Modify | Routes serve their sample; `/` is the Overview; the preview and the Desk's routing stay in step |
 | 7 | `tests/test_look_port.py` | Modify | Conformance case: a page that lands elsewhere fails, with no image |
 | 8 | `docs/factory-toml.md` | Modify | One sentence under `[look]`: the page must end on the path it names |
 
@@ -49,13 +50,22 @@ preview answers at each real path changes, and the driver stops accepting a land
 | Where "path → sample" lives | `samples.ROUTES`, beside `PAGES` | One owner; the preview and its test read it |
 | Pages needing arguments (`/run`, `/flow`, `/report`) | Stay under `/sample/<key>` | Their real path needs a query the sample does not have |
 | Identity check | Final `location.pathname` equals the look's path, else the shot fails | Generic (any project's app), catches a redirect to another page; the preview's own correctness is proved by the route test |
+| Keeping preview and Desk in step | A test reads `Desk.page` in `engine/engine/desk/server.py` (with `ast`) for the paths it answers and the page functions each branch calls | The Desk's routing is the one owner of its paths; `ROUTES` and `UNSAMPLED` must together cover it, so a new or renamed page, or a path drawn with another page, fails a test. A rendered fetch of the real server needs Temporal; the called page function is the same page by construction |
 | Phone width | No change: `[look] widths` already defaults to 1280 and 390 | Item 3 is proved by a test that a default look records both |
 
 ```python
 # engine/engine/desk/samples.py  (after PAGES)
-ROUTES: dict[str, str] = {"/": "overview", "/flows": "flows", "/engine": "engine", "/deploy": "deploy",
-                          "/fleet": "fleet", "/costs": "costs", "/production": "production"}
-"""The Desk's own path of each sample whose real page needs no query: a look names the path the change touched."""
+ROUTES: dict[str, str] = {"/": "overview", "/flows": "flows", "/engine": "engine", "/fleet": "fleet",
+                          "/costs": "costs", "/production": "production-list"}
+"""The Desk's own path of each sample whose real page needs no query: a look names the path the change touched.
+`/production` is the list of products (`production-list`), not the one-product console (`production`): the server
+draws `pages.production_page` there, and the keep-in-step test is what found it."""
+
+UNSAMPLED: dict[str, str] = {"/deploy": "answers 404 without ?id=: a sample is of one run, under /sample/deploy",
+                             "/report": "needs ?project and ?subject: under /sample/report"}
+"""Every other path the Desk answers with a page, and why a look cannot name it as a bare path. The build completes
+this table from `Desk.page` (every `path ==` branch that is not an asset or `/design`), one reason each: a page that
+needs no query belongs in `ROUTES`, not here."""
 ```
 
 ```python
@@ -86,18 +96,66 @@ ROUTES: dict[str, str] = {"/": "overview", "/flows": "flows", "/engine": "engine
 configured page record and fails the same way; the line in `port.py`'s contract list reads "…, a landing on another
 path than the look's, a `wait` selector that never appears…".
 
+```python
+# engine/tests/test_desk_samples.py  (new class; add `import ast`, `import inspect` and `from engine.desk import server`)
+ASSETS = {"/desk.js", "/desk.css", "/design"}  # served by the Desk and the preview alike, not a sample
+PREVIEW_OWN = {"/inbox"}  # drawn by preview._inbox, not a PAGES sample
+
+
+def desk_branches() -> dict[str, set[str]]:
+    """Each path `Desk.page` answers, with the names of the `*page` functions its branch calls."""
+    tree = ast.parse(inspect.getsource(server.Desk))
+    page = next(n for n in ast.walk(tree) if isinstance(n, ast.FunctionDef) and n.name == "page")
+    found: dict[str, set[str]] = {}
+    for node in ast.walk(page):
+        if not (isinstance(node, ast.If) and isinstance(node.test, ast.Compare)):
+            continue
+        test = node.test
+        if not (isinstance(test.left, ast.Name) and test.left.id == "path"):
+            continue
+        literals = {c.value for c in ast.walk(test.comparators[0]) if isinstance(c, ast.Constant)
+                    and isinstance(c.value, str) and c.value.startswith("/")}
+        calls = {n.func.attr for b in node.body for n in ast.walk(b)
+                 if isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute) and n.func.attr.endswith("page")}
+        for path in literals:
+            found.setdefault(path, set()).update(calls)
+    return found
+
+
+class PreviewKeepsStepWithDeskTest(unittest.TestCase):
+    def test_the_walk_finds_the_desks_pages(self):
+        self.assertTrue({"/", "/flows", "/fleet", "/costs"} <= set(desk_branches()))  # a walk that finds nothing proves nothing
+
+    def test_every_route_is_a_path_the_desk_answers_with_the_same_page(self):
+        branches = desk_branches()
+        for path, key in samples.ROUTES.items():
+            with self.subTest(path):
+                self.assertIn(path, branches, "the Desk answers no such path")
+                drawn = {n.func.attr for n in ast.walk(ast.parse(inspect.getsource(samples.PAGES[key])))
+                         if isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute)}
+                self.assertTrue(branches[path] & drawn, f"{path} draws {sorted(branches[path])}, its sample {key} draws none of them")
+
+    def test_every_desk_page_is_a_route_or_named_with_its_reason(self):
+        covered = set(samples.ROUTES) | set(samples.UNSAMPLED) | ASSETS | PREVIEW_OWN
+        self.assertEqual(sorted(set(desk_branches()) - covered), [], "a Desk page with no ROUTES entry and no UNSAMPLED reason")
+        self.assertTrue(all(samples.UNSAMPLED.values()))
+        self.assertEqual(sorted((set(samples.UNSAMPLED) | set(samples.ROUTES)) - set(desk_branches())), [], "a path the Desk no longer answers")
+        self.assertEqual(sorted(set(samples.ROUTES) & set(samples.UNSAMPLED)), [])
+```
+
 Docs line (`docs/factory-toml.md`, under `[look]`): "A look fails when the page ends on another path than the one it names."
 
 ## Principles
 
 - Root cause, not instance: the preview aliased a real Desk path to another page; the route table removes the alias, and the driver check closes the class (any app landing elsewhere).
-- One owner: `samples.ROUTES` is the only path→sample map; no second list in the preview.
+- One owner: `samples.ROUTES` is the only path→sample map and the Desk's routing owns the paths; `PreviewKeepsStepWithDeskTest` ties them, so a second list cannot drift (the way #512 did).
 - Reuse over new mechanism: same `[look] serve`, same `## Looks` block, same failure path as "the page doesn't draw".
 - No page of the product changes, so no design-system, mockup or copy change.
 - Every change is a flow run: this is a check inside a flow step; it changes no state.
 
 ## Constraints & Verification
 
+- `ROUTES` and `UNSAMPLED` are the only lists of Desk paths on the preview side; the preview holds no path list of its own besides `/design`, `/inbox`, `/kept`.
 - `/design` keeps answering the design page; `/sample/<key>` keeps working (existing tests).
 - A path in neither `ROUTES`, `/design`, `/inbox`, `/kept`, `/sample/*` is 404, as now.
 - The path comparison ignores query and fragment; it fails only on a different path.
@@ -109,7 +167,8 @@ Docs line (`docs/factory-toml.md`, under `[look]`): "A look fails when the page 
 |---|---|---|---|---|
 | 1 | Overview is at `/` | `engine/tests/test_desk_samples.py` | unit | `preview.answer("/")` equals `samples.PAGES["overview"]()` and differs from `/design`; every `ROUTES` path serves its sample and every value is a `PAGES` key |
 | 2 | Landing elsewhere fails | `tests/test_look_port.py` | conformance (memory and chrome recording) | A page ending on another path is `ok` False, a `why` naming both paths, no file at `dest` |
-| 3 | Phone and desk width | `tests/test_look_port.py` | conformance | A look with default widths yields shots at 1280 and 390 |
+| 3 | Preview and Desk in step | `engine/tests/test_desk_samples.py` | unit | `PreviewKeepsStepWithDeskTest`: every `ROUTES` path is answered by `Desk.page` and its sample calls a page function that branch calls; every path the Desk answers is in `ROUTES`, `UNSAMPLED` (with a reason) or the asset/preview-owned sets; no stale entries |
+| 4 | Phone and desk width | `tests/test_look_port.py` | conformance | A look with default widths yields shots at 1280 and 390 |
 
 Reuse: `MemoryDriver`, the recorded CDP transport of the existing suite.
 
@@ -123,22 +182,24 @@ page = "/"
 
 ## Implementation Checklist
 
-1. Add `ROUTES` to `engine/engine/desk/samples.py`.
+1. Add `ROUTES` and `UNSAMPLED` (completed from `Desk.page`'s branches) to `engine/engine/desk/samples.py`.
 2. Change `answer` in `engine/engine/desk/preview.py` to serve `ROUTES` and keep the design page only at `/design`.
 3. Add the landing-path check to `plugins/factory/sfactory/look/providers/chrome.py`.
 4. Mirror it in `plugins/factory/sfactory/look/providers/memory.py`.
 5. Update the contract text in `plugins/factory/sfactory/look/port.py`.
 6. Add the route test to `engine/tests/test_desk_samples.py`.
-7. Add the landing and width conformance cases to `tests/test_look_port.py`.
-8. Add the sentence to `docs/factory-toml.md`.
-9. Run the tests named in Testing Approach and fix what they report.
+7. Add the keep-in-step class to `engine/tests/test_desk_samples.py`.
+8. Add the landing and width conformance cases to `tests/test_look_port.py`.
+9. Add the sentence to `docs/factory-toml.md`.
+10. Run the tests named in Testing Approach and fix what they report.
 
 ## Acceptance Criteria
 
 - [ ] `preview.answer("/")` returns the Overview sample, not the design page (test 1).
 - [ ] `samples.ROUTES` is the one path→sample map and the preview reads it.
 - [ ] A shot whose page ends on another path than the look's is `ok` False with no image (test 2).
-- [ ] A default look records shots at 1280 and 390 px (test 3).
+- [ ] A new, renamed or re-drawn Desk page fails `PreviewKeepsStepWithDeskTest`: each `ROUTES` path is answered by `Desk.page` with the page function its sample draws, and every Desk page is in `ROUTES` or `UNSAMPLED` with a reason (test 3).
+- [ ] A default look records shots at 1280 and 390 px (test 4).
 - [ ] The Overview at `/` draws the Overview, not the sample runs page, at desk and phone width and in both themes (look:overview)
 
 ## Open Questions
