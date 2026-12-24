@@ -101,13 +101,6 @@ def is_lost(e: ActivityError) -> bool:
     return not over_budget(e) and isinstance(e.cause, TimeoutError)
 
 
-def last_beat(e: ActivityError) -> dict[str, Any]:
-    """The lost attempt's last heartbeat as Temporal kept it ({} when none arrived or it is not ours)."""
-    details = e.cause.last_heartbeat_details if isinstance(e.cause, TimeoutError) else []
-    first = details[0] if details else None
-    return first if isinstance(first, dict) else {}
-
-
 STATE = timedelta(minutes=2)  # a state activity: git reads and the run log
 WAIT = timedelta(minutes=8)  # a decision opens: its brief, with its one cheap agent pass (5 minutes at most)
 COMMANDS = timedelta(hours=2)  # a script step's commands (each has its own timeout)
@@ -335,7 +328,7 @@ class FlowWorkflow:
             budget = timedelta(minutes=nxt.budget_minutes)
             agents += 1
             timed_out, problem, cause, asks = False, "", "", ""
-            lost, beat = False, {}
+            lost = False
             prompt, resume, fallback = nxt.prompt, nxt.resume, nxt.fallback_prompt  # a person's answer continues its session
             done = began.discussed  # a person's own session did this step's work
             began_at, turns, asked_again = workflow.now(), 0, False
@@ -363,7 +356,6 @@ class FlowWorkflow:
                     except ActivityError as e:  # every try failed: past its budget, or the world's (not the change's)
                         result, timed_out = "failed", over_budget(e)
                         lost = is_lost(e)  # a timeout that is not the budget: the machine may have slept through it
-                        beat = last_beat(e) if lost else {}  # the attempt's own record of its last moment
                         problem, cause = str(e.cause or e)[:500], WORLD
                         if timed_out:  # stopped where it was, its session kept: the person says continue or stop
                             asked = await self._state("flow_wait", this.model_copy(update={"timed_out": True}),
@@ -397,7 +389,7 @@ class FlowWorkflow:
             if timed_out:
                 continue  # it ended interrupted in flow_wait: flow_next runs it again
             ended = await self._state("flow_end", this.model_copy(update={
-                "result": result, "problem": problem, "cause": cause, "lost": lost, "heartbeat": beat,
+                "result": result, "problem": problem, "cause": cause, "lost": lost,
                 "checked": result == "ok" or bool(problem)}),
                 FlowStepResult)
             assert isinstance(ended, FlowStepResult)

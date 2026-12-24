@@ -5,10 +5,11 @@ OS, its tools or its paths. `factory os check` fails CI when one does (sfactory/
 - Services: a long-running job kept up by this machine's own service manager (`ServiceManager`: launchd on macOS,
   systemd user units on Linux), written, started, stopped, found and read back the same way on each.
 - Running a command detached, so it outlives whoever started it (a service restarting itself).
-- Keeping the machine awake while a process runs (from a dark wake too), and saying when it can't; this machine's system and memory; a desktop notification;
+- Keeping the machine awake while a process runs (from a dark wake too), and saying when it can't; this machine's own
+  record of its last sleep; this machine's system and memory; a desktop notification;
   opening a file or a link; running a command in a new terminal window; finding a tool an app installed where the shell's PATH does not look.
 
-A new OS is one more entry in each table here (`MANAGERS`, `KEEP_AWAKE`, `WAKE_UP`, `SLEEPS_ANYWAY`, `AWAKE_WRAPPERS`, `NOTIFIERS`, `MEMORY`, `OPENERS`, `TERMINALS`, `TOOL_DIRS`, `BROWSERS`), with its contract
+A new OS is one more entry in each table here (`MANAGERS`, `KEEP_AWAKE`, `WAKE_UP`, `SLEEPS_ANYWAY`, `SLEEP_RECORD`, `AWAKE_WRAPPERS`, `NOTIFIERS`, `MEMORY`, `OPENERS`, `TERMINALS`, `TOOL_DIRS`, `BROWSERS`), with its contract
 test in tests/test_hostos.py; nothing else changes.
 """
 
@@ -17,6 +18,7 @@ from __future__ import annotations
 import os
 import platform
 import plistlib
+import re
 import shlex
 import shutil
 import subprocess
@@ -366,6 +368,53 @@ SLEEPS_ANYWAY: dict[str, Callable[[Runner], str]] = {
     "darwin": _darwin_on_battery,
     "linux": lambda run: "",  # systemd-inhibit holds off sleep on battery too
 }
+
+@dataclass(frozen=True)
+class LastSleep:
+    """The machine's last sleep, as the OS itself keeps it. `mark` changes exactly when the machine sleeps again (two
+    readers of one sleep read the same mark); `began` and `ended` are wall-clock seconds where the OS records them."""
+    mark: str
+    began: float | None = None
+    ended: float | None = None
+
+
+def _darwin_last_sleep(run: Runner) -> LastSleep | None:
+    code, said = run(["sysctl", "-n", "kern.sleeptime", "kern.waketime"])
+    times = re.findall(r"sec = (\d+), usec = (\d+)", said)
+    if code or len(times) != 2 or times[1][0] == "0":
+        return None  # unreadable, or no wake since boot
+    (slept, slept_us), (woke, woke_us) = times
+    return LastSleep(f"{slept}.{slept_us}-{woke}.{woke_us}", int(slept) + int(slept_us) / 1e6,
+                     int(woke) + int(woke_us) / 1e6)
+
+
+def _linux_last_sleep(run: Runner) -> LastSleep | None:
+    """The kernel counts the suspends since boot; when one was is not kept."""
+    code, said = run(["cat", "/proc/sys/kernel/random/boot_id", "/sys/power/suspend_stats/success"])
+    lines = said.split()
+    if code or len(lines) != 2 or not lines[1].isdigit() or lines[1] == "0":
+        return None
+    return LastSleep(f"{lines[0]}:{lines[1]}")
+
+
+# This machine's own record of its last sleep (None: it has not slept since boot, or the record can't be read). An OS
+# with no entry keeps none: whether it slept is unknown there, and nothing guesses it from clocks (`knows_sleep`).
+SLEEP_RECORD: dict[str, Callable[[Runner], LastSleep | None]] = {
+    "darwin": _darwin_last_sleep,
+    "linux": _linux_last_sleep,
+}
+
+
+def knows_sleep() -> bool:
+    """Whether this OS keeps a record of the machine's sleep (`last_sleep`)."""
+    return PLATFORM in SLEEP_RECORD
+
+
+def last_sleep(run: Runner = run_here) -> LastSleep | None:
+    """The machine's last sleep, as this OS records it; None when it has not slept since boot or keeps no record."""
+    read = SLEEP_RECORD.get(PLATFORM)
+    return read(run) if read else None
+
 
 # The programs that keep the machine awake while the command after them runs -> their options that take a value.
 # Whoever reads a command line looks through them to the program that does the work.

@@ -150,32 +150,3 @@ def stop(proc: subprocess.Popen[bytes] | None) -> None:
             proc.wait(timeout=5)
         except subprocess.TimeoutExpired:
             proc.kill()
-
-
-class SleepWatch:
-    """Notices that the machine slept: wall-clock time moves on during sleep, the monotonic clock does not (macOS,
-    and Linux's CLOCK_MONOTONIC). A gap of more than `threshold` seconds between the two counts as a sleep.
-    `since` resumes from a previous reading (another attempt in the same worker process: same monotonic clock)."""
-
-    def __init__(self, threshold: float = 60.0, since: tuple[float, float] | None = None) -> None:
-        self.threshold = threshold
-        self.wall, self.mono = since or (time.time(), time.monotonic())
-        self.start_mono = time.monotonic()
-        self.slept = 0.0
-
-    @property
-    def awake(self) -> float:
-        return time.monotonic() - self.start_mono
-
-    def reading(self) -> tuple[float, float]:
-        return self.wall, self.mono
-
-    def tick(self) -> float:
-        """Seconds slept since the last tick (0 when none)."""
-        wall, mono = time.time(), time.monotonic()
-        gap = (wall - self.wall) - (mono - self.mono)
-        self.wall, self.mono = wall, mono
-        if gap > self.threshold:
-            self.slept += gap
-            return gap
-        return 0.0
