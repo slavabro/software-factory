@@ -108,11 +108,9 @@ class NobodyAsksForIt(unittest.TestCase):
             said = " ".join((FACTORY / "skills" / skill / "SKILL.md").read_text().split())
             self.assertIn("the full suite is ci's, never yours, here or in a subagent", said.lower(), skill)
 
-    def test_the_merge_gates_fix_texts_ask_for_no_checks(self):
-        for name in ("decide", "land"):
-            text = (FACTORY / "sfactory" / "merge" / f"{name}.py").read_text()
-            self.assertIn("resolve the conflicts, push.", text)
-            self.assertNotRegex(text, r"run the (project's )?checks")
+    def test_what_the_landing_code_tells_the_work_asks_for_no_checks(self):
+        for path in sorted((FACTORY / "sfactory" / "merge").glob("*.py")):
+            self.assertNotRegex(path.read_text(), r"(?i)run the (project's )?checks", path.name)
 
     def test_every_flow_was_read(self):
         self.assertIn("flow feature-delivery, step sync", texts())

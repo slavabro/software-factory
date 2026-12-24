@@ -121,11 +121,11 @@ done()
 FAST_POLL = """import os
 if os.environ.get("STANDIN_POLL_SECONDS"):
     try:
-        from sfactory.merge import land
+        from sfactory.merge import checks
     except ImportError:
         pass
     else:
-        land.POLL_SECONDS = float(os.environ["STANDIN_POLL_SECONDS"])
+        checks.POLL_SECONDS = float(os.environ["STANDIN_POLL_SECONDS"])
 """
 
 
