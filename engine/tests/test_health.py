@@ -54,8 +54,12 @@ class VitalsTest(unittest.TestCase):
 
     def test_an_engine_being_read_is_neither_up_nor_degraded(self):
         v = health.vitals(live(snap=False, reading=True))  # the Desk's first read is past its wait: nothing known yet
-        self.assertEqual((v.key, v.word, v.why), ("unknown", "Engine being read", ""))  # neutral, and no alert
+        self.assertEqual((v.key, v.word, v.why), ("reading", "Engine being read", ""))  # neutral, and no alert
         self.assertEqual(health.document(v)["services"], {"temporal": "unknown", "build": "unknown", "worker": "unknown"})
+
+    def test_the_being_read_engine_is_drawn_as_reading(self):
+        self.assertEqual(health.READING.key, "reading")  # its own state on a page, never `unknown`
+        self.assertEqual(health.document(health.READING)["status"], "unknown")  # the probe still says unknown
 
     def test_the_desks_header_says_what_the_endpoint_says(self):
         for given in (live(), live(reachable=False), live(pollers={})):

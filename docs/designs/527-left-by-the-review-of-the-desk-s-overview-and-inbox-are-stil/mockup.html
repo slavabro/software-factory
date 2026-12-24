@@ -1,0 +1,98 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Mockup #527: what the Overview and Inbox say before they have read</title>
+<style>
+/* Token values copied from plugins/factory/sfactory/ui/tokens.py (light, dark). */
+:root{--bg:#ffffff;--card:#fbfbfa;--fg:#1e1d1b;--muted:#544e4c;--border:#1e1d1b1f;--head:#f1f0ee;--ink:#3a5bc7;
+--done:#00705f;--warn:#8f5300;--danger:#c01048;--pill-neutral:#efeeec;--pill-attention:#fff1c2;--radius:4px;
+--space-xs:4px;--space-s:8px;--space-m:14px;--space-l:22px;--size-title:24px;--size-figure:24px;--size-body:14px;
+--size-note:12px;--size-label:12px;font-family:system-ui,-apple-system,"Segoe UI",Roboto,sans-serif}
+@media (prefers-color-scheme:dark){:root{--bg:#111111;--card:#191919;--fg:#fbfbfa;--muted:#c3c2bb;--border:#fbfbfa24;
+--head:#222221;--ink:#9eb1ff;--done:#0bd8b6;--warn:#ffca16;--danger:#ff92ad;--pill-neutral:#2a2a28;--pill-attention:#302008}}
+body{margin:0;background:var(--bg);color:var(--fg);font-size:var(--size-body)}
+.banner{background:var(--pill-attention);color:var(--warn);font-weight:600;padding:var(--space-s) var(--space-m)}
+.frames{display:flex;flex-wrap:wrap;gap:var(--space-l);padding:var(--space-l)}
+.frame{border:1px solid var(--border);border-radius:var(--radius);background:var(--bg);overflow:hidden}
+.frame.desk{width:960px;max-width:100%}.frame.phone{width:390px}
+.cap{font-size:var(--size-label);color:var(--muted);padding:var(--space-xs) var(--space-m);background:var(--head)}
+.top{display:flex;justify-content:space-between;align-items:center;height:48px;padding:0 var(--space-m);
+border-bottom:1px solid var(--border)}
+.top b{font-size:var(--size-body)}
+main{padding:var(--space-m)}
+h1{font-size:var(--size-title);margin:0 0 var(--space-s)}
+h2{font-size:var(--size-body);margin:var(--space-l) 0 var(--space-s)}
+.finding{font-size:14px;line-height:1.5;margin:0 0 var(--space-m)}
+.strip{display:grid;grid-template-columns:repeat(auto-fit,minmax(140px,1fr));gap:var(--space-s)}
+.tile{background:var(--card);border:1px solid var(--border);border-radius:var(--radius);padding:var(--space-s)}
+.tile .label{font-size:var(--size-label);color:var(--muted)}
+.tile .fig{font-size:var(--size-figure);margin:var(--space-xs) 0}
+.note{font-size:var(--size-note);color:var(--muted)}
+.mark{white-space:nowrap}.mark svg{width:1em;height:1em;vertical-align:-0.15em;margin-right:.3em;fill:none;
+stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}
+.mark.neutral{color:var(--muted)}.mark.done{color:var(--done)}.mark.attention{color:var(--warn)}
+.alert{border:1px solid var(--border);border-left:4px solid var(--muted);border-radius:var(--radius);
+padding:var(--space-s) var(--space-m);background:var(--card)}
+details{border:1px solid var(--border);border-radius:var(--radius);padding:var(--space-s) var(--space-m)}
+summary{cursor:pointer}summary .n{color:var(--muted);margin-left:var(--space-s)}
+.case{font-size:var(--size-label);color:var(--muted);margin:var(--space-m) 0 var(--space-xs);text-transform:uppercase}
+a{color:var(--ink)}
+code{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:12px}
+</style>
+</head>
+<body>
+<div class="banner">MOCKUP: not production code. #527, the words and states that change. Data shapes from overview.Reads, readings.Reading and health.Vitals.</div>
+
+<template id="clock"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="10"/><path d="M12 6v6l4 2"/></svg></template>
+
+<div class="frames" id="frames"></div>
+
+<script>
+const clock = '<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="10"/><path d="M12 6v6l4 2"/></svg>';
+const quest = '<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="10"/><path d="M9.09 9a3 3 0 0 1 5.83 1c0 2-3 3-3 3"/><path d="M12 17h.01"/></svg>';
+const reading = w => `<span class="mark neutral" data-state="reading">${clock}<span>${w}</span></span>`;
+const unknown = w => `<span class="mark neutral" data-state="unknown">${quest}<span>${w}</span></span>`;
+const tile = (label, fig, note) => `<div class="tile"><div class="label">${label}</div><div class="fig">${fig}</div><div class="note">${note}</div></div>`;
+
+const page = () => `
+<div class="top"><b>Solo Desk</b><a href="#">${reading("Engine being read")}</a></div>
+<main>
+  <h1>Overview</h1>
+  <div class="case">Case A: first reads under way (engine, run log, queue)</div>
+  <p class="finding">What waits for you is being read. What is broken is being read. The runs are being read. Unattended runs are on.</p>
+  <div class="strip">
+    ${tile("Waiting for you", reading("Reading…"), "the queue: the first read is under way")}
+    ${tile("Needs you", reading("Reading…"), "what is broken: the first read is under way")}
+    ${tile("Runs, last 24 h", reading("Reading…"), "the run log: the first read is under way")}
+    ${tile("Spend today", reading("Reading…"), "the first read is under way")}
+    ${tile("Engine", reading("Being read"), "")}
+  </div>
+
+  <div class="case">Case B: the run log's first read failed; machines and the plan still show</div>
+  <p class="finding">Nothing waits for you. What is broken couldn’t be fully read: the run log. The run log couldn’t be read, so the runs are unknown. $0.42 spent today; a usual day is $1.10. Unattended runs are on.</p>
+  <div class="strip">
+    ${tile("Waiting for you", "0", "nothing waits")}
+    ${tile("Needs you", unknown("Couldn’t read"), "the run log couldn’t be read (database…")}
+    ${tile("Runs, last 24 h", unknown("Couldn’t read"), "the run log: database is locked")}
+    ${tile("Machines", "2", "studio, build-1 · read 4 s ago")}
+    ${tile("Deploy plan", "1 waiting", "build 8f3c2a1 · read 4 s ago")}
+  </div>
+
+  <h2>Inbox · Answered lately (a live region: it asks again every 5 s until read)</h2>
+  <details open><summary>Answered lately<span class="n">—</span></summary><p>${reading("Reading…")} <span class="note">the action log: the first read is under way</span></p></details>
+  <p class="note">then, without a reload:</p>
+  <details><summary>Answered lately<span class="n">3</span></summary></details>
+
+  <h2>Remove a repo while the engine is being read</h2>
+  <div class="alert" role="status">${reading("Reading…")} The engine’s state is still being read, so the schedules this would delete and the runs still open can’t be listed yet. Try again in a moment.</div>
+  <p><a href="#">Back</a></p>
+</main>`;
+
+document.getElementById("frames").innerHTML =
+  `<div class="frame desk"><div class="cap">Desk, 960 px</div>${page()}</div>` +
+  `<div class="frame phone"><div class="cap">Phone, 390 px</div>${page()}</div>`;
+</script>
+</body>
+</html>

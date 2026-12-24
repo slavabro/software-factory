@@ -15,7 +15,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from collections.abc import Callable
 from datetime import date, datetime, timedelta, timezone
-from typing import Any
+from typing import Any, NamedTuple
 from urllib.parse import urlencode
 
 from engine import ops, readings, schedules
@@ -80,7 +80,6 @@ class Reads:
     waiting: list[dict[str, Any]] = field(default_factory=list)  # ops.inbox: decisions, oldest first
     answered_today: int = 0  # decisions answered through ops since midnight
     runs: list[Any] = field(default_factory=list)  # runlog.Run started in the last TREND_DAYS, newest first
-    runs_error: str = ""  # why the run log couldn't be read ("" when it could): its runs are unknown, never none
     running: dict[str, Reading[Any]] = field(default_factory=dict)  # project → its open runs (ops.FlowRunNow), named
     steps: dict[str, Reading[Any]] = field(default_factory=dict)  # project → process → step id → name (ops.flow_step_names)
     ci: dict[str, Reading[Any]] = field(default_factory=dict)  # project → its CI snapshot (sfactory/ci/model.py)
@@ -92,7 +91,9 @@ class Reads:
     now: float = 0.0  # seconds since the epoch, as the page was read
     # the kept reads some of these came from (None: given as they are, as in tests): with no value yet, what they
     # hold is unknown (being read, or couldn't be read and why), never none
-    record: Reading[Any] | None = None  # runs, runs_error, machines and plan (overview.record)
+    runs_read: Reading[Any] | None = None  # the run log's runs (overview.runs); its error: the runs are unknown
+    machines_read: Reading[Any] | None = None  # registry.Machine list (overview.fleet)
+    plan_read: Reading[Any] | None = None  # ops.DeployPlan or None (overview.plan)
     answered: Reading[Any] | None = None  # answered_today (answered)
     inbox: Reading[Any] | None = None  # waiting (inbox)
 
@@ -136,14 +137,25 @@ def ci_queue(r: Reads) -> ci_model.Queue:
 COULDNT = "Couldn’t read"
 
 
+def still_reading(reads: list[Reading[Any]]) -> bool:
+    """None of a part's reads has come back, and one is still under way (`Reading.under_way`): the part is being
+    read, as against couldn't be read."""
+    return not any(x.read_at is not None for x in reads) and any(x.under_way for x in reads)
+
+
 def unread(reads: list[Reading[Any]]) -> tuple[str, str] | None:
     """The figure and note of a part none of whose reads has come back: being read, or, once every read has been
-    tried and failed, that it couldn't be read and why. None once one has come back. Never a zero it doesn't know."""
+    tried and failed, that it couldn't be and why. None once one has come back. Never a zero it doesn't know."""
     if any(x.read_at is not None for x in reads):
         return None
-    if any(not x.error for x in reads):
+    if still_reading(reads):
         return pages.reading_mark(), ""
     return mark("unknown", COULDNT), e(reads[0].error)
+
+
+def part_unread(read: Reading[Any] | None) -> tuple[str, str] | None:
+    """`unread` of one kept read; None when the page was given its value as it is (tests)."""
+    return unread([read]) if read is not None else None
 
 
 def read_of(reads: list[Reading[Any]]) -> str:
@@ -152,23 +164,18 @@ def read_of(reads: list[Reading[Any]]) -> str:
     return f"{got} of {len(reads)} read" if got < len(reads) else ""
 
 
-def record_unread(r: Reads) -> tuple[str, str] | None:
-    """The runs, the machines and the deploy plan before their record first comes back: `unread`'s figure and note."""
-    return unread([r.record]) if r.record is not None else None
-
-
 def runs_reading(r: Reads) -> bool:
     """The runs' first read is under way (as against failed)."""
-    return (got := record_unread(r)) is not None and not got[1]
+    return r.runs_read is not None and still_reading([r.runs_read])
 
 
 def runs_unknown(r: Reads) -> tuple[str, str] | None:
     """Why the runs aren't known, as a figure and a note: being read, or the run log couldn't be read and why; None
     when they are known (none in the window is known too)."""
-    if (got := record_unread(r)) is not None:
+    if (got := part_unread(r.runs_read)) is not None:
         return got[0], f"the run log: {got[1] or pages.FIRST_READ}"
-    if r.runs_error:
-        return mark("unknown", COULDNT), f"the run log: {e(r.runs_error)}"
+    if r.runs_read is not None and r.runs_read.error:  # a later refresh failed: the runs are unknown, never none
+        return mark("unknown", COULDNT), f"the run log: {e(r.runs_read.error)}"
     return None
 
 
@@ -185,11 +192,22 @@ def problem_reads(r: Reads) -> list[Reading[Any]]:
     return [*(gh.ci for gh in r.github.values()), *r.ci.values(), *(x for x in (r.production, r.costs) if x)]
 
 
-def broken_reading(r: Reads) -> bool:
-    """What is broken is still being read: the engine's state, the run log or one of `problem_reads` has not come back
-    for the first time, so an empty list of problems is not yet "nothing broken"."""
-    return (r.live.reading or runs_reading(r)
-            or any(x.read_at is None and not x.error for x in problem_reads(r)))
+class BrokenUnread(NamedTuple):
+    reading: bool  # under way (as against failed)
+    part: str  # "" while reading; else the first failed read's source ("the run log")
+    why: str  # "" while reading; else its reason, as the reading carries it
+
+
+def broken_unread(r: Reads) -> BrokenUnread | None:
+    """What is broken has not been fully read: the engine's state, the run log or one of `problem_reads` has not come
+    back for the first time, so an empty list of problems is not "nothing broken". Under way, or failed and why."""
+    firsts = [x for x in (r.runs_read, *problem_reads(r)) if x is not None and x.read_at is None]
+    if r.live.reading or any(x.under_way for x in firsts):
+        return BrokenUnread(True, "", "")
+    if firsts:
+        bad = firsts[0]
+        return BrokenUnread(False, bad.source or "a source", bad.error)
+    return None
 
 
 def joined(*parts: str) -> str:
@@ -225,7 +243,7 @@ def names_note(r: Reads, projects: list[str]) -> str:
     if failed:
         return f'<p class="note">— : the step names couldn’t be read: {e(failed)}</p>'
     if any(x is not None and x.value is None for x in reads):
-        return f'<p class="note">— : {mark("queued", "Reading…")} the step names</p>'
+        return f'<p class="note">— : {pages.reading_mark()} the step names</p>'
     if any(x is None for x in reads):
         return '<p class="note">— : a project the engine doesn’t serve here, so its step names aren’t read</p>'
     return ""
@@ -373,19 +391,26 @@ def spend_usual(costs: Any) -> float | None:
     return float(usual) if usual is not None else None
 
 
+def waits_sentence(r: Reads) -> str:
+    """The first sentence of the finding: what waits for the principal; "nothing" only once the queue was read."""
+    if r.waiting:
+        return f"{plural(len(r.waiting), 'decision')} {'waits' if len(r.waiting) == 1 else 'wait'} for you."
+    if waits_unknown(r) is None:
+        return "Nothing waits for you."
+    return ("What waits for you is being read." if r.inbox is not None and still_reading([r.inbox])
+            else "What waits for you couldn’t be read.")
+
+
 def finding(r: Reads, settings: EngineSettings, broken: list[Problem]) -> str:
     """The first sentence: what waits for the principal, what is broken, the runs, the spend, the switch."""
-    asked = waits_unknown(r)  # the queue not read yet: never "nothing"
-    said = [f"{plural(len(r.waiting), 'decision')} {'waits' if len(r.waiting) == 1 else 'wait'} for you."
-            if r.waiting else "Nothing waits for you." if asked is None
-            else "What waits for you couldn’t be read." if r.inbox and r.inbox.error
-            else "What waits for you is being read."]
+    said = [waits_sentence(r)]
     failing = [p for p in broken if p.key != "paused"]
     paused = len(broken) - len(failing)
     if failing:
         said.append(f"{plural(len(failing), 'thing')} {'is' if len(failing) == 1 else 'are'} broken (below).")
-    elif broken_reading(r):
-        said.append("What is broken is being read.")
+    elif (unread_ := broken_unread(r)) is not None:
+        said.append("What is broken is being read." if unread_.reading
+                    else f"What is broken couldn’t be fully read: {unread_.part}.")  # the why is the vitals' note
     else:
         said.append("Nothing is broken.")
     if paused:
@@ -420,8 +445,10 @@ def vitals(r: Reads, settings: EngineSettings, broken: list[Problem], form: str 
         else f"{plural(r.answered_today, 'answer')} today" if r.answered_today else answers_unknown(r)
         or "nothing to answer")
     failing = [p for p in broken if p.key != "paused"]
-    if not broken and broken_reading(r):  # never "0, nothing broken" before the engine and the run log are read
-        needs = (pages.reading_mark(), f"what is broken: {pages.FIRST_READ}")
+    if not broken and (unread_ := broken_unread(r)) is not None:  # never "0, nothing broken" before it is read
+        needs = ((pages.reading_mark(), f"what is broken: {pages.FIRST_READ}") if unread_.reading
+                 else (mark("unknown", COULDNT),
+                       e(ui_fmt.clip(f"{unread_.part} couldn’t be read ({unread_.why})", 40))))
     else:
         needs = (str(len(broken)), e(ui_fmt.clip(", ".join(p.word.lower() for p in failing or broken), 40))
                  if broken else "nothing broken")
@@ -436,7 +463,7 @@ def vitals(r: Reads, settings: EngineSettings, broken: list[Problem], form: str 
     costs = r.costs.value if r.costs else None
     if costs is None:
         spend = ((mark("unknown", "Couldn’t read"), e(r.costs.error)) if r.costs and r.costs.error
-                 else (mark("queued", "Reading…"), "the first read is under way"))
+                 else (pages.reading_mark(), "the first read is under way"))
     else:
         usual = spend_usual(costs)
         spend = (usd(costs.today), f"a usual day: {usd(usual)}" if usual is not None else "no usual yet")
@@ -714,7 +741,7 @@ def quick_actions(r: Reads, settings: EngineSettings, form: str) -> str:
                      + confirm_button("deploy", {}, "Deploy the engine’s newer code…", quiet=True)))
     elif plan and plan.busy:
         rows.append(("Engine code", mark("running", "Deploying")))
-    elif (got := record_unread(r)) is not None:  # never "up to date" before the deploy plan is read
+    elif (got := part_unread(r.plan_read)) is not None:  # never "up to date" before the deploy plan is read
         rows.append(("Engine code", f'{got[0]} <span class="note">the deploy plan{": " + got[1] if got[1] else ""}'
                      "</span>"))
     else:
@@ -1074,7 +1101,7 @@ def engine_window(r: Reads, settings: EngineSettings) -> str:
     elif plan is not None and plan.head and plan.head != plan.commit and not plan.refusal:
         lines.append(f'<p>{mark("current", "Newer code")} <span class="note">the source checkout is at '
                      f'{e(ui_fmt.commit(plan.head))}: Quick actions deploys it</span></p>')
-    elif (got := record_unread(r)) is not None:
+    elif (got := part_unread(r.plan_read)) is not None:
         lines.append(f'<p>{got[0]} <span class="note">the deploy plan{": " + got[1] if got[1] else ""}</span></p>')
     if snap is not None:
         active = sum(1 for s in snap.schedules if not s.paused)
@@ -1105,7 +1132,7 @@ def coming_html(r: Reads, settings: EngineSettings) -> str:
 
 
 def machines_window(r: Reads, settings: EngineSettings) -> str:
-    if (got := record_unread(r)) is not None:  # never "0" before the machine registry is read
+    if (got := part_unread(r.machines_read)) is not None:  # never "0" before the machine registry is read
         return tile("Machines", "/fleet", f'<p class="note">the machine registry{": " + got[1] if got[1] else ""}</p>',
                     fact=got[0])
     silent = [m for m in r.machines if (rep := pages.machine_report(m, r.now)).read_at is None or rep.stale(r.now)]
@@ -1129,7 +1156,8 @@ def planned_windows(r: Reads) -> list[str]:
 def page(settings: EngineSettings, r: Reads, form: str = "", notice: str = "") -> str:
     broken = problems(r, settings, form)
     slow = [x for x in (r.costs, r.production, *r.ci.values(), *r.backlog.values(), *r.running.values(),
-                                *r.steps.values(), r.record, r.answered, r.inbox, r.live.read) if x]
+                        *r.steps.values(), r.runs_read, r.machines_read, r.plan_read, r.answered, r.inbox,
+                        r.live.read) if x]
     every = readings.every(*slow)
     head = live_region("now", every, lede(e(finding(r, settings, broken))) + vitals(r, settings, broken, form))
     flow = live_region("flow", every, flow_html(r))

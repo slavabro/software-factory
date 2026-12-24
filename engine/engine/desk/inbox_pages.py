@@ -17,11 +17,11 @@ from datetime import datetime, timezone
 from factory_runtime.support.core import model
 
 from engine.factory import keptpage, ui, ui_detail, ui_form, ui_list
-from engine.readings import Reading
+from engine.readings import Reading, every
 from engine.settings import EngineSettings
 from engine.support import service
 
-from .pages import (INBOX, Col, OUTCOME_LABELS, alert, answered_html, confirm_button, decide_url, details, doc_url, e, has_report, hidden, info, kept_url, layout, lede, link, mark, note_field,
+from .pages import (INBOX, Col, OUTCOME_LABELS, alert, answered_html, confirm_button, decide_url, details, doc_url, e, has_report, hidden, info, kept_url, layout, lede, link, live_region, mark, note_field,
                     notice, project_label, report_url, run_url_of, since_words, subject_html, table, trust_words, unread as unread_html, being_read, when)
 
 FILTERS = (("project", "Project"), ("step_name", "Decision"))  # the address's keys: an answer keeps them (server.py)
@@ -377,12 +377,14 @@ def support_html(boards: Sequence[service.Board], settings: EngineSettings, chos
 
 
 def answered_part(got: Reading[list[dict[str, Any]]], settings: EngineSettings) -> str:
-    """What was answered lately, folded; before its first read comes back, being read or why it couldn't be."""
+    """What was answered lately, folded; before its first read comes back, being read or why it couldn't be. A live
+    region: the page asks again while it is being read, so "Reading…" never stays until a reload."""
     if got.value is not None:
-        return details("Answered lately", answered_html(got.value, settings), str(len(got.value)))
-    said = (unread_html(got.error) if got.error
-            else being_read("the action log"))
-    return details("Answered lately", f"<p>{said}</p>", "—")
+        fold = details("Answered lately", answered_html(got.value, settings), str(len(got.value)))
+    else:
+        said = unread_html(got.error) if got.error else being_read("the action log")
+        fold = details("Answered lately", f"<p>{said}</p>", "—")
+    return live_region("answered", every(got), fold)
 
 
 def inbox_page(settings: EngineSettings, items: list[dict[str, Any]],

@@ -50,6 +50,19 @@ class StatusTest(unittest.TestCase):
         self.assertEqual(status.text("exploded"), "? Unknown")
         self.assertEqual(status.text("paused", "Paused after 3 failures"), "‖ Paused after 3 failures")
 
+    def test_a_first_read_under_way_has_a_state_of_its_own(self):
+        reading = status.status("reading")
+        self.assertEqual(reading.key, "reading")  # known: not the `unknown` fallback
+        self.assertEqual(reading.tone, status.NEUTRAL)
+        self.assertNotIn(reading.word, (status.status("queued").word, status.status("unknown").word))
+        self.assertIn('data-state="reading"', status.mark("reading", "Reading…"))
+
+    def test_the_design_system_draws_a_first_read_under_way_as_being_read(self):
+        from sfactory.ui import html as ui
+        for drawn in (ui.reading("3", None), ui.as_of(None, "GitHub"), ui.read_note("Spend", None, "the cost log")):
+            self.assertIn('data-state="reading"', drawn)
+            self.assertNotIn('data-state="queued"', drawn)
+
     def test_the_stylesheet_styles_every_tone_in_light_and_dark(self):
         for tone in status.URGENCY:
             self.assertIn(f".mark.{tone}{{", status.MARK_CSS)

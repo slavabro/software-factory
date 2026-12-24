@@ -9,7 +9,8 @@ import unittest
 from typing import Any
 
 from engine.desk import pages
-from engine.readings import HEAVY_WORKERS, READERS, Kept, Reader, Reading, Readings, Stamped, every
+from engine.readings import (FIRST_READ_SECONDS, HEAVY_WORKERS, READERS, Kept, Reader, Reading, Readings, Stamped,
+                             Unanswered, every)
 from engine.factory import ui
 
 
@@ -30,6 +31,27 @@ class ReadingsTest(unittest.TestCase):
         got = kept.get("k", lambda: Stamped("tasks", 1000.0, "the tracker answered 502"))
         self.assertEqual((got.value, got.read_at, got.error, got.source), ("tasks", 1000.0, "the tracker answered 502",
                                                                           "the tracker"))
+
+    def test_a_fetch_may_return_a_stamped_value(self):
+        kept: Kept[str] = Kept(Reader("t", "a source", fresh=60, stale=600))
+        got = kept.get("k", lambda: Stamped("value", 1000.0, "upstream said 502"))  # through `get`, as a page asks
+        self.assertEqual((got.value, got.read_at, got.error), ("value", 1000.0, "upstream said 502"))
+        self.assertEqual(kept.peek("k"), got)  # kept as stamped
+
+    def test_an_unanswered_read_keeps_nothing_and_leaves_what_was_kept(self):
+        def unanswered() -> str:
+            raise Unanswered
+
+        kept: Kept[str] = Kept(Reader("t", "a source", fresh=60, stale=600), background=False)
+        got = kept.get("k", unanswered)
+        self.assertEqual((got.value, got.read_at, got.error, got.tried_at), (None, None, "", 0.0))
+        self.assertNotIn("k", kept.keys())  # nothing stored: the next look asks again
+        good = kept.get("k", lambda: "value")
+        kept.fresh = 0  # old: the next look reads again
+        again = kept.get("k", unanswered)
+        self.assertEqual((again.value, again.read_at, again.error, again.tried_at),
+                         ("value", good.read_at, "", good.tried_at))  # what was kept stays, untouched
+        self.assertEqual(kept.peek("k"), good)
 
     def test_asking_never_waits_the_first_read_goes_on_behind_the_page(self):
         go = threading.Event()
@@ -102,10 +124,12 @@ class ReadingsTest(unittest.TestCase):
         self.assertEqual((got.value, got.error, len(reads)), (None, "the store is locked", 1))
 
     def test_an_expired_key_shows_the_new_value_when_the_read_is_quick_the_old_when_slow(self):
+        quick: Kept[str] = Kept(Reader("t", "a source", fresh=60, stale=600, first=5.0))  # quick, however slow the box
+        self.assertEqual(quick.get("k", lambda: "old").value, "old")
+        quick.expire()
+        self.assertEqual(quick.get("k", lambda: "new").value, "new")  # a person sees what they did
         kept: Kept[str] = Kept(Reader("t", "a source", fresh=60, stale=600, first=0.2))
-        self.assertEqual(kept.get("k", lambda: "old").value, "old")
-        kept.expire()
-        self.assertEqual(kept.get("k", lambda: "new").value, "new")  # a person sees what they did
+        self.assertEqual(kept.reread("k", lambda: "new").value, "new")  # seeded at once: only the slow read races `first`
         go = threading.Event()
         self.addCleanup(go.set)
         kept.expire()
@@ -238,6 +262,18 @@ class ShownTest(unittest.TestCase):
             said = pages.read_note(shown, "Spend")
             self.assertIn(words, re.sub(r"<[^>]+>", "", said))
             self.assertIn("data-state", said)  # a shape with the words
+
+    def test_every_asks_a_failed_reading_again_at_its_retry(self):
+        reader, never_retry = (Reader("t", "a source", fresh=60, stale=600, retry=15),
+                               Reader("t", "a source", fresh=60, stale=600))
+        under_way, failed = Reading(reader=reader), Reading(error="offline", tried_at=1.0, reader=reader)
+        good, failed_since = Reading("v", 1.0, reader=reader), Reading("v", 1.0, "offline", 2.0, reader)
+        self.assertEqual([x.under_way for x in (under_way, failed, good, failed_since)], [True, False, False, False])
+        self.assertEqual(every(failed), 15)  # its retry, never `fresh`
+        self.assertEqual(every(failed_since), 15)  # a later refresh that failed too
+        self.assertEqual(every(Reading(error="offline", reader=never_retry)), 60)  # no retry: `fresh`
+        self.assertEqual(every(under_way), FIRST_READ_SECONDS)
+        self.assertEqual(every(good), 60)
 
     def test_a_live_region_says_how_often_it_is_read_again(self):
         html = str(ui.live("ci", 30, "<p>x</p>"))
