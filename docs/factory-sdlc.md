@@ -573,8 +573,8 @@ read from a failure's words). `world`: the sandbox, a network, an agent that cra
 check, a test, a file it had to make). A world failure is tried again after a pause and never counts against the
 change's tries: an agent session that crashed or was stopped by a signal is tried again by the engine (Temporal's
 retry, up to three tries, a minute apart and doubling) in the step's own session. Once those are spent (a heartbeat
-or the retry window the machine slept through), the agent step itself fails `world`, waits a minute and runs again,
-going on in its own session; a script step the world failed waits a minute and runs again. Either runs again up to its
+or the retry window), the agent step itself fails `world`, waits a minute and runs again,
+going on in its own session; when the machine slept through the lost session (its last heartbeat shows it), the step ends interrupted instead, with no class and no try spent; a script step the world failed waits a minute and runs again. Either runs again up to its
 `transient_retries` (the catalog's default: 2); when they are used up the run ends failed, and the Desk's Needs you
 says the step failed outside the change that many times and ran out of tries: a person resumes it. The ruler counts failed runs by class (`factory sdlc ruler`); a run
 that failed outside any step is the world's, and a step a person resumed keeps its class beside the mark
