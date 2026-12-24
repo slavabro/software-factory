@@ -65,6 +65,9 @@ production = "the run's environment, changed through its deploy record: only the
 [defaults.agent]
 model = "sonnet"
 budget_minutes = 30
+# A session the world failed (it crashed, a signal stopped it, it timed out while the machine slept) is tried again by
+# the engine; once those tries are spent the step itself runs again in its own session, up to transient_retries times.
+transient_retries = 2
 
 [defaults.script]
 on_fail = "stop"

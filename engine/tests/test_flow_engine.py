@@ -21,14 +21,17 @@ import tempfile
 import time
 import unittest
 from collections.abc import Callable
+from datetime import timedelta
 from pathlib import Path
 from unittest import mock
 
 from temporalio.client import Client
+from temporalio.worker import UnsandboxedWorkflowRunner
 
 from factory_runtime.temporal import data_converter
 from factory_runtime.testing import local_env
 from engine import actions, handover, ops, process, schedules
+from engine import worker as worker_mod
 from engine.activities import flows as flow_acts
 from engine.cli import COMMANDS, parser, run_line
 from engine.activities import agent as agent_acts
@@ -40,6 +43,7 @@ from engine.factory import starts as factory_starts
 from engine.models import CiControlResult, EmitInput, FlowInput, FlowRef, FlowStepInput, SweepResult
 from engine.settings import NAMESPACE, TASK_QUEUE, EngineSettings
 from engine.worker import make_worker
+from engine.workflows import flow as flow_wf
 from tests.repo_fixture import git
 
 AGENT = ("printf '%s\\036' \"$*\" >> \"$REPO/../agent-calls.log\"; "
@@ -47,6 +51,8 @@ AGENT = ("printf '%s\\036' \"$*\" >> \"$REPO/../agent-calls.log\"; "
          # an agent that crashes on its first call (an API error: the world's), then works
          "case \"$*\" in *slow-note*) sleep 30 ;; esac; "  # past any budget (a test's clock runs fast)
          "case \"$*\" in *crash-once*) test -e \"$REPO/../crashed\" || { touch \"$REPO/../crashed\"; exit 1; } ;; esac; "
+         # an agent whose first session hangs (the machine asleep: no heartbeat reaches the server), then works
+         "case \"$*\" in *hang-once*) test -e \"$REPO/../hung\" || { touch \"$REPO/../hung\"; sleep 60; } ;; esac; "
          "case \"$*\" in *build-note*) echo built > built ;; esac; "
          "case \"$*\" in *'The check `gate`'*) echo fixed > fixed ;; esac; "  # a check sent back: the agent fixes it
          # a file the step must make, in the folder it is told to keep files in; or one a check asks for
@@ -72,6 +78,7 @@ BLOCKS = {
     "late.toml": 'kind = "agent"\nname = "Late"\ndoes = "Says it late."\nskill = "late-result"\nruns_in = ["engine"]\n',
     "slow.toml": 'kind = "agent"\nname = "Slow"\ndoes = "Takes long."\nskill = "slow-note"\nruns_in = ["engine"]\n',
     "crash.toml": 'kind = "agent"\nname = "Crash"\ndoes = "Crashes once."\nskill = "crash-once"\nruns_in = ["engine"]\n',
+    "hang.toml": 'kind = "agent"\nname = "Hang"\ndoes = "Hangs once."\nskill = "hang-once"\nruns_in = ["engine"]\n',
 }
 RESULTS = {  # one agent step each: blocked until answered, then the run goes on; no result ever; a result once asked again
     "asks": {"name": "Asks", "runs_in": ["engine"], "triggers": [{"manual": True}],
@@ -84,6 +91,8 @@ RESULTS = {  # one agent step each: blocked until answered, then the run goes on
              "steps": [{"id": "look", "block": "repo:slow"}]},
     "crash": {"name": "Crash", "runs_in": ["engine"], "triggers": [{"manual": True}],
               "steps": [{"id": "look", "block": "repo:crash"}]},
+    "hang": {"name": "Hang", "runs_in": ["engine"], "triggers": [{"manual": True}],
+             "steps": [{"id": "look", "block": "repo:hang"}]},
 }
 DEMO = {
     "name": "Demo delivery", "runs_in": ["engine", "session"], "triggers": [{"manual": True, "on": "task"}],
@@ -149,7 +158,7 @@ def make_flow_repo(base: Path) -> Path:
     (repo / ".factory.toml").write_text(
         f'\n[verify]\ncommands = ["test -f built"]\n\n[agent]\n'
         f'command = ["sh", "-c", {json.dumps(AGENT)}, "agent", "{{prompt}}"]\n' + SESSION_ARGS)
-    for skill in ("write-plan", "build-note", "ask-note", "say-nothing", "late-result", "crash-once", "slow-note"):
+    for skill in ("write-plan", "build-note", "ask-note", "say-nothing", "late-result", "crash-once", "slow-note", "hang-once"):
         (repo / ".claude/skills" / skill).mkdir(parents=True)
         (repo / ".claude/skills" / skill / "SKILL.md").write_text(f"---\nname: {skill}\ndescription: x\n---\n")
     (repo / ".factory/blocks").mkdir(parents=True)
@@ -860,6 +869,35 @@ class FailureClassTest(EngineCase):
         run = runlog.get(res["run_id"])
         self.assertEqual((res["state"], [(s.result, s.cause) for s in run.steps]), ("failed", [("failed", "change")]))
         self.assertEqual(run.failures("check"), 1)
+
+
+class WorldTimeoutTest(EngineCase):
+    """An agent step whose session timed out (the machine slept through it: its heartbeat never reached the server)
+    after Temporal's own tries were spent (one here; live, the retry window a long sleep uses up) failed because of the
+    world. The step runs again by itself after a pause, in its own session, and no person is asked."""
+
+    async def asyncSetUp(self):
+        short = (mock.patch.object(flow_wf, "HEARTBEAT_TIMEOUT", timedelta(seconds=10)),
+                 mock.patch.object(flow_wf, "WORLD_TRIES", 1),
+                 # the workflow's own numbers, read as it runs: outside the sandbox, which imports its own copy
+                 mock.patch.object(worker_mod, "build_workflow_runner", lambda *_: UnsandboxedWorkflowRunner()))
+        for patch in short:
+            patch.start()
+            self.addCleanup(patch.stop)
+        await super().asyncSetUp()
+
+    async def test_the_step_runs_again_in_its_own_session_and_the_run_ends_ok(self):
+        async with self.worker:
+            await self.current()
+            res = await self.result(await ops.run_flow(self.client, self.settings, str(self.repo), "hang"))
+        self.assertEqual(res["state"], "ok")  # nobody resumed it
+        run = runlog.get(res["run_id"])
+        self.assertEqual([(s.step, s.result, s.cause) for s in run.steps],
+                         [("look", "failed", runlog.WORLD), ("look", "ok", "")])
+        self.assertEqual((run.failures("look"), run.transients("look")), (0, 1))  # no try of the change
+        hung, again = self.prompts()
+        self.assertEqual(self.session(again), ("resume", self.session(hung)[1]))  # its own session, by its ID
+        self.assertIn(factory_flow.WORLD_GO_ON, again)
 
 
 class OverBudgetTest(EngineCase):

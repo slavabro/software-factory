@@ -20,8 +20,9 @@ flow_next activity), so what runs next (retries, a person's answer, the end) has
                      workflow ends: the answer goes back to that session (flow_next's `resume`). Past its budget the
                      same way: the session is stopped where it was and kept, and the person says continue (the same
                      session goes on with a fresh budget) or stop (the step fails `budget`). A session the world
-                     failed is tried again after a pause (`agent_options`), and a step the world failed waits a pause
-                     before it runs again (`after_world`): neither counts against the change's tries.
+                     failed is tried again after a pause (`agent_options`), and a step the world failed (those tries spent:
+                     a timeout the machine slept through) waits a pause and runs again in its own session (`after_world`,
+                     up to its `transient_retries`): neither counts against the change's tries.
         script step: flow_exec (its commands; then what it announces starts the flows listening)
         human step:  flow_wait, and the workflow ends — the run waits in the inbox, holding nothing open; the answer
                      starts a new FlowWorkflow on the same run (trigger "answer"), which goes on from there
