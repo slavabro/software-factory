@@ -150,8 +150,9 @@ def check_once(forge: Forge, number: int, policy: Policy, say: Say, log: Callabl
     asked = _asked(out)
     mine = asked.get(seen.head, {})
     if mine.get("since") is not None:
-        if seen.state in (State.RED, State.WORLD) and newest_failed(pr.checks) <= str(mine["since"]):
-            return None, pr.branch  # a re-run was asked for, and what shows is still the run before it
+        if seen.state in (State.RED, State.WORLD) and mine["since"] and newest_failed(pr.checks) <= str(mine["since"]):
+            return None, pr.branch  # a re-run was asked for, and what shows is still the run before it (a CI system
+            # that gives no start time is taken at its word)
         _ask(out, asked, seen.head, since=None)  # it showed
         mine = asked[seen.head]
     if seen.state in (State.WAIT, State.NONE):

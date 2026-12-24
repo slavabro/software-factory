@@ -248,7 +248,7 @@ class Lane:
         found = self.forge.commit_checks(entry.candidate)
         seen = judge(found, self.policy, entry.candidate)
         asked = self.rerunning.get(entry.candidate)
-        if seen.state in (State.RED, State.WORLD) and asked is not None and newest_failed(found) <= asked:
+        if seen.state in (State.RED, State.WORLD) and asked and newest_failed(found) <= asked:
             return Turn.WAIT, f"#{entry.pr}: waiting for the re-run to show"  # what shows is the run before it
         self.rerunning.pop(entry.candidate, None)
         if seen.state in (State.WAIT, State.NONE):
