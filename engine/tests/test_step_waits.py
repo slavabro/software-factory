@@ -181,3 +181,22 @@ class WakeTest(Base):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class LaneCiIsTheLanes(unittest.TestCase):
+    """CI on the lane's candidates is sent so the lane's waiting pass hears it, and it is the lane's own: it puts a
+    change out with the log itself, so support opens no case for it."""
+
+    def test_ci_failing_on_a_lane_candidate_opens_no_support_case(self):
+        import datetime as dt
+
+        from engine.factory import supportsettings
+        from engine.support import service
+
+        on = supportsettings.parse({"enabled": True}, ".factory.toml")
+        at = dt.datetime.now(dt.timezone.utc)
+        data = {"workflow": "CI", "commit": "c" * 12, "url": "https://ci/9", "branch": "lane/3", "run": "9",
+                "cause": "work"}
+        self.assertIsNone(service.signal_of(on, "ci.branch_failed", data, "ci.branch_failed:9", at))
+        self.assertIsNotNone(service.signal_of(on, "ci.branch_failed", {**data, "branch": "factory/run-1"},
+                                               "ci.branch_failed:10", at))  # a run's own branch still does

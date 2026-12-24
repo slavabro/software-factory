@@ -96,17 +96,47 @@ class StepWaits(Base):
 
 
 class NoPollInMerge(unittest.TestCase):
-    """The waits of `factory pr` are events, not polls: no wait in merge/ sleeps (the lane's own candidate wait goes
-    with the CI waits)."""
+    """The waits of `factory pr` are events, not polls: nothing in merge/ sleeps or keeps a deadline, and none of the
+    numbers a poll needed is left."""
 
-    def test_the_landing_wait_has_no_sleep_and_no_clock(self):
-        tree = ast.parse((ROOT / "plugins/factory/sfactory/merge/lane.py").read_text())
-        fns = {n.name: n for n in ast.walk(tree) if isinstance(n, ast.FunctionDef)}
-        for name in ("landing", "settled", "owed"):
-            called = {ast.unparse(c.func) for c in ast.walk(fns[name]) if isinstance(c, ast.Call)}
-            self.assertFalse({c for c in called if "sleep" in c or "clock" in c}, name)
-        self.assertNotIn("await_landing", fns)
-        self.assertNotIn("DEFAULT_LANDING_MINUTES", (ROOT / "plugins/factory/sfactory/merge/cli.py").read_text())
+    def test_nothing_in_merge_sleeps_or_keeps_a_deadline(self):
+        for path in sorted((ROOT / "plugins/factory/sfactory/merge").glob("*.py")):
+            tree = ast.parse(path.read_text())
+            called = {ast.unparse(c.func) for c in ast.walk(tree) if isinstance(c, ast.Call)}
+            self.assertFalse({c for c in called if "sleep" in c or "clock" in c.lower()}, path.name)
+            names = {n.name for n in ast.walk(tree) if isinstance(n, (ast.FunctionDef, ast.ClassDef))}
+            self.assertFalse(names & {"await_landing", "await_checks", "Clock"}, path.name)
+        merge = "\n".join(p.read_text() for p in (ROOT / "plugins/factory/sfactory/merge").glob("*.py"))
+        for gone in ("DEFAULT_LANDING_MINUTES", "DEFAULT_WAIT_MINUTES", "POLL_SECONDS", "RERUN_SHOWS",
+                     "DOCS_SETTLE_SECONDS", "wait-minutes", "wait_seconds"):
+            self.assertNotIn(gone, merge)
+
+
+class CiWaits(unittest.TestCase):
+    """The CI waits are the CI events: each step that waits for CI names them, the event reader reads them because a
+    step waits on them, and CI on the lane's candidates is sent too, with the commit the lane's wait matches."""
+
+    def test_the_steps_that_wait_for_ci_name_its_events_and_the_reader_reads_them(self):
+        project = sdlc.load(config.load(ROOT))
+        waited = flow.events_waited(project)
+        self.assertLessEqual({"ci.branch_passed", "ci.branch_failed", "lane.landed", "lane.out"}, waited)
+        for pid, step in (("feature-delivery", "checks"), ("quick-change", "checks"), ("landing", "land")):
+            entry = next(e for e in flow.plan(project, pid) if e["id"] == step)
+            self.assertEqual(entry["waits"], ["ci.branch_passed", "ci.branch_failed"], (pid, step))
+
+    def test_ci_on_a_lane_candidate_is_sent_with_the_commit_a_waiting_pass_matches(self):
+        from sfactory import events
+        from sfactory.merge import lane
+
+        sha = "c" * 40
+        runs = [{"databaseId": 9, "status": "completed", "conclusion": "success", "workflowName": "CI",
+                 "headSha": sha, "headBranch": f"{lane.BRANCH}12", "url": "u", "attempt": 1},
+                {"databaseId": 10, "status": "completed", "conclusion": "failure", "workflowName": "CI",
+                 "headSha": sha, "headBranch": "someones-branch", "url": "u", "attempt": 1}]
+        got = events._ci(runs, events.CI_BRANCH, "", set(events.CI_BRANCH), "now")
+        self.assertEqual([(e.name, e.data["branch"]) for e in got], [("ci.branch_passed", "lane/12")])
+        self.assertTrue(runlog.Wait(("ci.branch_passed",), {"commit": events.commit_of(sha)}, "", "")
+                        .wakes(got[0].name, got[0].data))
 
 
 if __name__ == "__main__":

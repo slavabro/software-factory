@@ -95,8 +95,6 @@ entries = [
   "plugins/factory/sfactory/deploy/settings.py | default silent_after_minutes=15 written again",
   "plugins/factory/sfactory/deploy/settings.py | setting silent_after_minutes=15 has no `# chosen:` reason",
   "plugins/factory/sfactory/dispatch.py | dt.timedelta(days=1)",
-  "plugins/factory/sfactory/merge/checks.py | const RERUN_SHOWS",
-  "plugins/factory/sfactory/merge/decide.py | const DOCS_SETTLE_SECONDS",
   "plugins/factory/sfactory/supportsettings.py | setting reopen_hours=24 has no `# chosen:` reason",
   "plugins/factory/sfactory/supportsettings.py | setting stuck_minutes=240 has no `# chosen:` reason",
   "plugins/factory/sfactory/supportsettings.py | setting verify_minutes=30 has no `# chosen:` reason",

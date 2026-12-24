@@ -5,7 +5,7 @@ is how each kind is read (`READS`). A new one is an entry there (and its reading
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping
 from typing import Any
 
 from factory_runtime.support.bindings.command.operator import HOLE, holes
@@ -93,8 +93,9 @@ def policy(settings: supportsettings.SupportSettings) -> Policy:
                   dict(settings.modes))
 
 
-def wanted(processes: Mapping[str, dict[str, Any]], settings: supportsettings.SupportSettings) -> set[str]:
-    """Every event a project needs read: what its flows listen for, and support's. The one answer for the schedules,
-    the GitHub poll and the production watch."""
-    listened: set[str] = flow_mod.events_listened(dict(processes))
+def wanted(processes: Mapping[str, dict[str, Any]], settings: supportsettings.SupportSettings,
+           waited: Iterable[str] = ()) -> set[str]:
+    """Every event a project needs read: what its flows listen for, what their steps may wait on (`waited`,
+    flow.events_waited), and support's. The one answer for the schedules, the GitHub poll and the production watch."""
+    listened: set[str] = flow_mod.events_listened(dict(processes)) | set(waited)
     return listened | events(kinds(settings)) if settings.enabled else listened

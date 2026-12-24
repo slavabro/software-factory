@@ -28,8 +28,14 @@ from .settings import command_hold, policy
 trusted_config = config_mod.trusted  # the one reader: a pull request cannot change the rules it is judged by
 
 
-DEFAULT_WAIT_MINUTES = 45  # a full CI run, plus queueing
 IDLE = "idle"  # `queued`'s word in a flow step: the lane has nothing to do
+
+
+def ci_configured(cfg: config_mod.Config) -> Callable[[], bool]:
+    """Whether the project's CI system runs anything at all (`[ci]`): asked when a head has no checks."""
+    from ..ci import providers
+
+    return lambda: providers.for_project(cfg.root, cfg.ci).configured()
 
 
 def ci_log(cfg: config_mod.Config) -> Callable[[str], str]:
@@ -43,19 +49,20 @@ def parser(repo: Path | None = None) -> argparse.ArgumentParser:
     """`factory pr`'s commands: the flow's script steps run them, never an agent (guard.py refuses the whole family)."""
     ap = argparse.ArgumentParser(prog="factory pr", description=__doc__)
     sub = ap.add_subparsers(dest="action", required=True)
-    checks = sub.add_parser("checks", help="wait for the checks on the pull request's head: 0 passed, 1 red (the failed "
-                            "jobs' log is printed last), 75 the world ended a job again or they are not known in time")
+    checks = sub.add_parser("checks", help="the checks on the pull request's head, read once: 0 passed, 1 red (the "
+                            "failed jobs' log is printed last) or closed, 75 the world ended a job again; not yet, a "
+                            "flow step waits for CI to finish on its branch (exit 0, its result says so), and by hand "
+                            "it says so and exits 75")
     checks.add_argument("number", type=int)
-    checks.add_argument("--wait-minutes", type=float, default=DEFAULT_WAIT_MINUTES)
     queue = sub.add_parser("queue", aliases=["land"], help="put the pull request in the lane at its head now (the "
                            "yes): it lands after the ones before it, on its own candidate's checks (`factory pr landed` "
                            "waits for it)")
     queue.add_argument("number", type=int)
     queue.add_argument("--first", action="store_true", help="mark it to go first: it jumps the line and may pass a held "
                        "lane (a revert, an urgent fix; keep it rare)")
-    lane = sub.add_parser("lane", help="land what is queued, one after another: exit 0 when nothing is left or the lane "
-                          "holds, 75 when a candidate's checks are still running at the deadline")
-    lane.add_argument("--wait-minutes", type=float, default=DEFAULT_WAIT_MINUTES)
+    lane = sub.add_parser("lane", help="land what is queued, one after another, in one pass: exit 0 when nothing is "
+                          "left or the lane holds; a candidate's checks not known yet, a flow step waits for CI to finish "
+                          "on it (exit 0), and by hand it says so and exits 75")
     landed = sub.add_parser("landed", help="whether the lane landed the pull request and the rollout that carries it is "
                             "final, read once: 0 landed and healthy, 1 put out (the reason, and the log last) or its "
                             "rollout failed; not yet, a flow step waits for the lane's word on it (exit 0, its result "
@@ -84,17 +91,20 @@ def main(argv: list[str], repo: Path | None = None) -> int:
     cfg = trusted_config(repo.resolve())
     pol = policy(cfg)
     forge = GitHubForge(cfg.root, policy=pol)
-    clock = head_checks.Clock()
     hold = command_hold(cfg.merge.ci_hold, cfg.root) if cfg.merge.ci_hold else (lambda head: None)
 
     if args.action in ("queue", "land", "lane", "landed", "queued"):
-        return lane_command(args, cfg, pol, forge, clock)
+        return lane_command(args, cfg, pol, forge)
     if args.action == "unasked":
         return unasked_command(args, cfg, pol, forge)
     if args.action == "checks":
         out = Path(os.environ["FACTORY_OUT"]) if os.environ.get("FACTORY_OUT") else None
-        return head_checks.await_checks(forge, args.number, pol, clock, args.wait_minutes * 60, print, ci_log(cfg), hold,
-                                        cfg.landing.reruns, lambda seen: head_checks.keep(out, seen, args.number))
+        code, branch = head_checks.check_once(forge, args.number, pol, print, ci_log(cfg), hold, cfg.landing.reruns,
+                                              lambda seen: head_checks.keep(out, seen, args.number), out,
+                                              ci_configured(cfg))
+        if code is not None:
+            return code
+        return waits(f"#{args.number} waits for CI to finish on {branch}", {"branch": branch})
     return 2
 
 
@@ -116,7 +126,7 @@ def unasked_command(args: argparse.Namespace, cfg: config_mod.Config, pol, forge
     return 0
 
 
-def lane_command(args: argparse.Namespace, cfg: config_mod.Config, pol, forge: GitHubForge, clock: head_checks.Clock) -> int:
+def lane_command(args: argparse.Namespace, cfg: config_mod.Config, pol, forge: GitHubForge) -> int:
     if args.action == "queued":
         held, since = lane_queue.held(cfg.project)
         shown = lane_queue.entries(cfg.project)
@@ -142,26 +152,34 @@ def lane_command(args: argparse.Namespace, cfg: config_mod.Config, pol, forge: G
             return code
         return waits(f"#{args.number} waits for the lane's word on it", {"pr": str(args.number)})
     lane = lane_mod.Lane(cfg.project, cfg.default_branch, forge, PlainGit(cfg.root), pol, cfg.landing, ci_log(cfg),
-                         clock, print, rollouts.reader(cfg))
+                         print, rollouts.reader(cfg))
     if args.action in ("queue", "land"):
         code = lane.enter(args.number, os.environ.get("FACTORY_RUN") or "cli", args.first)
         if code == 0 and (result := os.environ.get("FACTORY_RESULT")):  # the runner delivers it: landing starts now
             Path(result).write_text(json.dumps({"summary": f"#{args.number} is in the lane",
                                                 "events": [{"event": lane_mod.QUEUED, "data": {"pr": str(args.number)}}]}))
         return code
-    code = lane.run(args.wait_minutes * 60)
-    if code == 0 and (result := os.environ.get("FACTORY_RESULT")):  # the runner delivers them: the waiting runs go on
-        owed = lane_mod.owed(cfg.project)
-        Path(result).write_text(json.dumps({"summary": "told " + ", ".join(f"#{w['data']['pr']}" for w in owed)
-                                            if owed else "nothing owed", "events": owed}))
-    return code
+    kept = Path(os.environ["FACTORY_OUT"]) / lane_mod.RERUNNING if os.environ.get("FACTORY_OUT") else None
+    lane.rerunning = lane_mod.read_rerunning(kept)
+    code, on = lane.run()
+    lane_mod.keep_rerunning(kept, lane.rerunning)
+    if code:
+        return code
+    owed = lane_mod.owed(cfg.project)
+    told = "told " + ", ".join(f"#{w['data']['pr']}" for w in owed) if owed else "nothing owed"
+    if on is not None:
+        return waits(f"the lane waits for CI on {on.get('commit') or 'its candidate'} ({told})", on, owed)
+    if result := os.environ.get("FACTORY_RESULT"):  # the runner delivers them: the waiting runs go on
+        Path(result).write_text(json.dumps({"summary": told, "events": owed}))
+    return 0
 
 
-def waits(says: str, match: dict[str, str]) -> int:
+def waits(says: str, match: dict[str, str], events: list[dict] | None = None) -> int:
     """Not yet: in a flow step, its result says what it waits for (the event its block names, with this data), the step
-    stays open and runs again when the event comes (exit 0). Run by hand, it says so and exits 75 (run it again)."""
+    stays open and runs again when the event comes (exit 0); `events` are sent meanwhile. Run by hand, it says so and
+    exits 75 (run it again)."""
     if result := os.environ.get("FACTORY_RESULT"):
-        Path(result).write_text(json.dumps({"summary": says, "waits": match}))
+        Path(result).write_text(json.dumps({"summary": says, "waits": match, **({"events": events} if events else {})}))
         print(f"WAITING: {says}")
         return 0
     print(f"NOT YET: {says} (exit {TEMPFAIL}: run it again)")

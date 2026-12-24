@@ -104,6 +104,11 @@ class Provider(ABC):
         """Given the project's CI files (repo path → text), why its jobs would not follow the routing state."""
 
     @abstractmethod
+    def configured(self) -> bool:
+        """Whether the CI system runs anything for the repo at all (a workflow that is on): asked when a head has no
+        checks, so a wait for CI that can never come ends at once."""
+
+    @abstractmethod
     def ci_files(self, ref: str | None) -> dict[str, str]:
         """The project's CI files at `ref`, or in the checkout when None (repo path → text)."""
 
