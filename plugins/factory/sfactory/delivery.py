@@ -17,7 +17,6 @@ from __future__ import annotations
 import json
 import re
 import subprocess
-import time
 from pathlib import Path
 from typing import Any
 
@@ -25,8 +24,6 @@ from . import gh as gh_mod
 from . import outputs, runlog
 from .config import Config
 
-WAIT_MINUTES = 45  # how long Publish the release waits for the PR to merge by default
-POLL_SECONDS = 30
 TAG = re.compile(r"[A-Za-z0-9][A-Za-z0-9._/+-]*")
 
 
@@ -230,27 +227,23 @@ def keep_record(run: runlog.Run, gh: str = "gh") -> bool:
 
 # ---- Publish the release ------------------------------------------------------------------------------------------
 
-def wait_for_merge(cfg: Config, branch: str, minutes: float, gh: str = "gh", poll: float = POLL_SECONDS,
-                   clock: Any = time) -> dict[str, Any]:
-    """The branch's PR once merged; DeliveryError when it is closed unmerged, missing, or still open at the limit."""
-    deadline = clock.monotonic() + minutes * 60
-    while True:
-        pr = pr_for(cfg.root, branch, gh, "all")
-        if pr is None:
-            raise DeliveryError(f"no PR for {branch}: open it first (Open the PR)")
-        if pr.get("mergedAt") or pr.get("state") == "MERGED":
-            return pr
-        if pr.get("state") == "CLOSED":
-            raise DeliveryError(f"PR #{pr['number']} was closed without merging: nothing to release")
-        if clock.monotonic() >= deadline:
-            raise DeliveryError(f"PR #{pr['number']} is not merged after {minutes:g} minutes: release once it merges "
-                                "(run the step again)")
-        clock.sleep(poll)
+def landed_pr(cfg: Config, branch: str, gh: str = "gh") -> dict[str, Any]:
+    """The branch's PR, merged: the flow lands it first (`queue`, then `landed`), so this reads its state once and
+    never waits. DeliveryError when it is missing, closed unmerged, or not merged yet."""
+    pr = pr_for(cfg.root, branch, gh, "all")
+    if pr is None:
+        raise DeliveryError(f"no PR for {branch}: open it first (Open the PR)")
+    if pr.get("mergedAt") or pr.get("state") == "MERGED":
+        return pr
+    if pr.get("state") == "CLOSED":
+        raise DeliveryError(f"PR #{pr['number']} was closed without merging: nothing to release")
+    raise DeliveryError(f"PR #{pr['number']} is not merged: the release follows its landing (put it in the lane, "
+                        "and wait for the landing, before this step)")
 
 
-def publish_release(cfg: Config, run: runlog.Run | None, tag: str, notes: Path, *, wait_minutes: float = WAIT_MINUTES,
-                    branch: str = "", gh: str = "gh", poll: float = POLL_SECONDS, clock: Any = time) -> dict[str, Any]:
-    """Once the run's PR has merged, the release `tag` on the default branch with `notes` as its text: created, or
+def publish_release(cfg: Config, run: runlog.Run | None, tag: str, notes: Path, *, branch: str = "",
+                    gh: str = "gh") -> dict[str, Any]:
+    """The release `tag` on the default branch with `notes` as its text, once the run's PR has landed: created, or
     its notes replaced when it exists."""
     tag = (tag or (run.data.get("tag", "") if run else "")).strip()
     if not TAG.fullmatch(tag):
@@ -261,7 +254,7 @@ def publish_release(cfg: Config, run: runlog.Run | None, tag: str, notes: Path, 
         raise DeliveryError(f"no notes at {notes}")
     root = cfg.root
     current = branch or current_branch(root)
-    pr = None if current == cfg.default_branch else wait_for_merge(cfg, current, wait_minutes, gh, poll, clock)
+    pr = None if current == cfg.default_branch else landed_pr(cfg, current, gh)
     exists = _gh(gh, root, "release", "view", tag, "--json", "url")
     if exists.returncode == 0:
         _gh_must(gh, root, "release", "edit", tag, "--notes-file", str(notes))

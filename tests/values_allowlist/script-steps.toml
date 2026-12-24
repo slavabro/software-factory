@@ -4,10 +4,8 @@
 # what" in a flow); a line listed twice occurs twice.
 
 name = "Script steps' kill time and the CI and landing waits"
-mechanism = "A script step has no kill time: it ends when its command ends, in its own process group, and a stop takes the whole group (values-bounds). What is left is one owner per wait, `factory pr`'s: DEFAULT_LANDING_MINUTES goes when the landing waits on the lane's queued and rollout-healthy events (the landing work), DEFAULT_WAIT_MINUTES when the checks wait on a `ci.done` event for the head (the polls area); publish-release's wait and poll go when it follows `landed` (the landing work)."
+mechanism = "A script step has no kill time: it ends when its command ends, in its own process group, and a stop takes the whole group (values-bounds). What is left is one owner per wait, `factory pr`'s, and the landed step's poll: each becomes a wait on the event it stands for (the step-events work)."
 entries = [
-  "plugins/factory/sfactory/delivery.py | const POLL_SECONDS",
-  "plugins/factory/sfactory/delivery.py | const WAIT_MINUTES",
   "plugins/factory/sfactory/merge/checks.py | const POLL_SECONDS",
   "plugins/factory/sfactory/merge/cli.py | const DEFAULT_LANDING_MINUTES",
   "plugins/factory/sfactory/merge/cli.py | const DEFAULT_WAIT_MINUTES",

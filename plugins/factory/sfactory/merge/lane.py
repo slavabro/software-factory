@@ -44,6 +44,7 @@ from .forge import Forge, ForgeError
 from .gitrepo import Git, GitError
 from .model import TEMPFAIL
 
+QUEUED = "lane.queued"  # the event a change entering the lane leaves: the landing flow starts on it
 LABEL = "landing"  # on a pull request in the lane: it shows the place, and a person labels one made by hand with it
 FIRST = "landing:first"  # marked to go first: it jumps the line, and may pass a held lane (keep it rare)
 BRANCH = "lane/"  # the lane's own branches, lane/<number>: a candidate's checks run there
