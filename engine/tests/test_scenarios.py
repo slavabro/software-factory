@@ -74,7 +74,9 @@ def done():
 if skill == "review-code":
     if "review" in does and once("review"):
         Path("ci-red").write_text("a test the review's fix broke\n")
-    (out / "review-gate.md").write_text("## Review gate\n\nNothing at the bar: no blocking or major finding.\n")
+    (out / "review-gate.md").write_text("## Review gate\n\n**Lenses:**\n- code: ran at attempt 1: no findings\n"
+                                        "- architect: ran at attempt 1: no findings\n\n"
+                                        "Nothing at the bar: no blocking or major finding.\n")
     (out / "left.md").write_text("Nothing left.\n")  # no finding below the bar: nothing to file
     done()
 if "resolve the open merge" in prompt:

@@ -73,7 +73,10 @@ def _claude(cfg: Any, worktree: Path, folders: list[str], edits_rules: bool = Fa
             interactive: bool = False, allowed: Collection[str] = ()) -> dict[str, Any]:
     """Claude Code's settings: the sandbox (docs: code.claude.com/docs/en/sandboxing), no prompts (`interactive`: a
     person is there to answer them) and, unless `[agent] attribution` allows it, no AI attribution in its commits and
-    pull requests (`attribution`: an empty string hides it)."""
+    pull requests (`attribution`: an empty string hides it). A flow step's session runs its subagents and commands in
+    the foreground (`env`): one started in the background lets the step's turn end while it runs, and the client then
+    returns the step's result without it (the review gate said done before any lens reported, 24 Dec); a person's own
+    session keeps the client's default."""
     box = cfg.agent_sandbox
     rules = protected(cfg, worktree, edits_rules, allowed)
     return {
@@ -92,6 +95,7 @@ def _claude(cfg: Any, worktree: Path, folders: list[str], edits_rules: bool = Fa
         "permissions": {**({} if interactive else {"defaultMode": "dontAsk", "denyInsteadOfPrompting": True}),
                         "deny": [rule for path in rules for rule in (f"Edit(/{path})", f"Edit(/{path}/**)")]},  # // = from the root
         **({} if cfg.agent_attribution else {"attribution": {"commit": "", "pr": ""}}),
+        **({} if interactive else {"env": {"CLAUDE_CODE_DISABLE_BACKGROUND_TASKS": "1"}}),
     }
 
 

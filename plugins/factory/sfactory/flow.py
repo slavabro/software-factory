@@ -914,9 +914,10 @@ def commit_naming(project: sdlc.Project, run: runlog.Run) -> tuple[str, str]:
 def commit_message(project: sdlc.Project, run: runlog.Run, row: runlog.StepRow, entry: dict[str, Any], ok: bool,
                    files: list[dict[str, Any]]) -> str:
     """The message of the commit a step's changes land as, on main too (the lane fast-forwards): its subject names the
-    run's subject ("#12") and what it is ("Build: Export to CSV"), its body the files it changed and the subject's
-    reference as a PR names it ("Part of #12", `targets` `mention`), then the run and step it came from. What cannot be
-    read (a task not in the board's copy, a tracker that cannot be opened) is left out: the commit is never refused."""
+    run's subject ("#12") and what it is ("Build: Export to CSV"), its body the files it changed, the run and
+    step it came from, then the subject's reference as a PR names it ("Part of #12", `targets` `mention`), last,
+    where a trailer is read and where `context` tells an agent its own commits end with it. What cannot be read (a task
+    not in the board's copy, a tracker that cannot be opened) is left out: the commit is never refused."""
     shown, mention = commit_naming(project, run)
     target, title = targets.BY_KEY.get(run.target), ""
     if shown and target is not None and target.find:
@@ -930,7 +931,7 @@ def commit_message(project: sdlc.Project, run: runlog.Run, row: runlog.StepRow, 
                + (f" and {len(paths) - COMMIT_FILES} more" if len(paths) > COMMIT_FILES else "") + ".") if paths else ""
     origin = (f"{run.process} run {run.id}, step {row.seq}" + (f" (attempt {row.attempt})" if row.attempt > 1 else "")
               + f": {'ok' if ok else 'failed'}.")
-    return "\n\n".join(p for p in (subject, changed, mention, origin) if p)
+    return "\n\n".join(p for p in (subject, changed, origin, mention) if p)
 
 
 def _close_outputs(project: sdlc.Project, run: runlog.Run, row: runlog.StepRow, entry: dict[str, Any],
@@ -1136,6 +1137,8 @@ def _end(project: sdlc.Project, run_id: str, step: str, result: str, problem: st
         ok, results = _actions(run, open_step.seq, open_step.attempt, step, "after", entry.get("after", []), given)
         result = "ok" if ok else "failed"
         problem = problem or _why(results)
+    if result == "ok" and (broken := gate_contract(project.cfg, run, open_step)):
+        result, problem, cause = "failed", broken, causes.CONTRACT  # a gate that ran no lens is not done, by any executor
     if asked := _asks_note(run_id, open_step):
         problem = f"{problem}; {asked}" if problem else asked
     ok, found = _close_outputs(project, run, open_step, entry, result == "ok", problem)
@@ -1143,6 +1146,29 @@ def _end(project: sdlc.Project, run_id: str, step: str, result: str, problem: st
         result = "failed"
     runlog.end(run_id, result, cause=(cause or runlog.CHANGE) if result == "failed" else "")
     return {"step": step, "ok": result == "ok", "result": result, "hooks": results, "outputs": found}
+
+
+def gate_contract(cfg: config_mod.Config, run: runlog.Run, row: runlog.StepRow) -> str:
+    """Why a step that kept the review gate's block (lenses.GATE_BLOCK) has not kept the gate's contract: a lens it
+    chose, or one the factory chooses for the branch (`factory lenses --changed`), has no verdict in it. "" when it
+    has, or when the step kept no such block. The class is the contract's (causes.CONTRACT), as for a step that
+    returned no result: the engine asks the same session once more (`gate_again`), then the step fails."""
+    block = outputs.folder(run.id, row.step, row.attempt) / lenses.GATE_BLOCK
+    try:
+        text = block.read_text(errors="replace")
+    except OSError:
+        return ""
+    problem = lenses.gate_problem(text, lenses.chosen(cfg, Path(run.root)))
+    return f"the review gate's {lenses.GATE_BLOCK}: {problem}" if problem else ""
+
+
+def gate_again(problem: str) -> str:
+    """The prompt that asks the gate's own session once more when its block did not keep the contract."""
+    return (f"You ended the step, but {problem}. A gate whose lenses did not report has not reviewed. Run each lens "
+            "you chose that has no report, in the foreground (never end your turn while a lens runs), wait for its "
+            "report, act on its findings at the bar, then save "
+            f"{lenses.GATE_BLOCK} again with every lens's verdict on its line under **Lenses:** and return the "
+            "step's result.")
 
 
 def check(project: sdlc.Project, run_id: str, step: str, attempt: int = 0,

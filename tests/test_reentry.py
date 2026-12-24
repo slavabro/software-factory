@@ -448,7 +448,8 @@ class GateReview(Session):
         self.assertEqual(entry["skill"].split(":")[-1], "review-code")  # the shipped skill runs this step
         self.assertIn("blocking", entry["inputs"]["fix"])  # the bar is the block's default, a step may set its own
         self.agent(run_id, "build", **{"code.py": "x = 1\n"})
-        first = self.gate(run_id, "## Review gate\n\nReviewed it. Full, because first review.\n\n**Lenses:**\n- code: ran at attempt 1\n")
+        first = self.gate(run_id, "## Review gate\n\nReviewed it. Full, because first review.\n\n**Lenses:**\n"
+                          "- code: ran at attempt 1: no findings\n- architect: ran at attempt 1: no findings\n")
         self.assertIn(f"- fix: {entry['inputs']['fix']}", first["context"])
         self.assertNotIn("This step runs again", first["context"])
         flow.answer(self.p, run_id, "approve-merge", "changes", who="p", person=True, note="Name the constant")

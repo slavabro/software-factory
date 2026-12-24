@@ -210,6 +210,59 @@ def judging_skills(cfg: config_mod.Config) -> list[str]:
     return found
 
 
+# ---- what the review gate says its lenses reported ----------------------------------------------------------------
+
+GATE_BLOCK = "review-gate.md"  # the review gate's block, kept by the flow's gate step (review-code's step 7b)
+_VERDICT = re.compile(r"\b(?:no findings|\d+ findings?(?: \([^)]*\))?)", re.I)
+_LISTED = re.compile(r"-\s+`?([A-Za-z0-9][\w.-]*)`?(.*)")
+
+
+def reports(block: str) -> dict[str, str]:
+    """The lenses a review block lists under `**Lenses:**`, in order, each with its verdict as the line says it
+    (`no findings`, `2 findings (0 blocking, 1 major, 1 minor)`), or "" when the line says none: a lens that did not
+    report. A block with no such list lists none."""
+    found: dict[str, str] = {}
+    lines = iter(block.splitlines())
+    for line in lines:
+        if line.strip().startswith("**Lenses:**"):
+            break
+    for line in lines:
+        if not line.startswith("- "):
+            if line.startswith((" ", "\t")) and line.strip():
+                continue  # a listed line wrapped onto the next
+            break
+        if (named := _LISTED.match(line)) is not None:
+            verdict = _VERDICT.search(named.group(2))
+            found[named.group(1)] = verdict.group(0) if verdict else ""
+    return found
+
+
+def unreported(block: str, chosen: list[str]) -> list[str]:
+    """The lenses with no report: listed with no verdict, then chosen and not listed, each once."""
+    listed = reports(block)
+    return list(dict.fromkeys([*(n for n, v in listed.items() if not v), *(n for n in chosen if n not in listed)]))
+
+
+def chosen(cfg: config_mod.Config, root: Path) -> list[str]:
+    """The lenses the branch in `root` calls for against the default branch, as `factory lenses --changed` gives them to
+    the review gate: what its block must report on."""
+    found = diff(root, cfg.default_branch)
+    paths, added = found if found is not None else (None, None)
+    return [lens["name"] for lens in calls_for(cfg, "code", paths=paths, added=added)["lenses"]]
+
+
+def gate_problem(block: str, chose: list[str]) -> str:
+    """Why a review block does not keep the gate's contract, "" when it does: every lens it chose (`chose`, and every
+    one it lists) reported, with its verdict. A gate that ran no lens has not reviewed, whatever else it says."""
+    listed, missing = reports(block), unreported(block, chose)
+    if not missing:
+        return ""
+    if not any(listed.values()):
+        return f"no lens reported ({', '.join(missing)} {'has' if len(missing) == 1 else 'have'} no report)"
+    total = len(dict.fromkeys([*listed, *chose]))
+    return f"{len(missing)} of {total} lenses gave no report: no report from {', '.join(missing)}"
+
+
 def guidance_for(cfg: config_mod.Config) -> Callable[[str], str]:
     """A lens skill's guidance file (`<sdlc dir>/guidance/<skill>.md`), when the project has one: the orchestrator hands it to
     the reviewer, which a subagent would not otherwise be given. Read as the default branch has it, never the branch's own."""

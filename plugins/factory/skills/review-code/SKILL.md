@@ -101,7 +101,10 @@ ancestor of one. A lens reads its own skill for the rest.
 ## 5. Run the lenses
 
 Launch the chosen lenses in the listed order with the subagent tool, each a general-purpose subagent. **Never a fork**:
-a fork inherits this conversation. Independent lenses may be launched in one message. Each prompt is self-contained and
+a fork inherits this conversation. Independent lenses may be launched in one message. Run each in the foreground and
+wait for every lens's report before you go on: never end your turn while a lens runs. In a flow, ending your turn ends
+the step, and a gate whose lenses did not all report has not kept its contract: the flow asks you once more, then fails
+the step (class `contract`). Each prompt is self-contained and
 says nothing about why the change was made beyond the commit messages. Fill the `<...>` values (`<practice>` only for a lens whose entry has a `practice`):
 
 > You are a reviewer of a pull request you did not write. Follow the skill `<lens skill>`<, for the practice `<practice>`,> in mode `code`; the input is
@@ -119,8 +122,9 @@ says nothing about why the change was made beyond the commit messages. Fill the 
 Severity: blocking means it breaks behaviour or violates an explicit rule of the project and must change before merge;
 major is real and worth fixing but can merge; minor is a nit or an improvement.
 
-A lens that returns no `Looked at:` line, or findings off the contract, is re-asked once; if it still fails, record the
-lens as "returned no usable answer" in the block. A silent lens is not a clean one.
+A lens that returns no `Looked at:` line, or findings off the contract, is re-asked once; if it still fails, record its
+verdict as `no report`, with why, in the block. A silent lens is not a clean one: in a flow the step has not kept its
+contract while any lens it chose has no report.
 
 ## Capability specs (when the repo has them)
 
@@ -190,7 +194,7 @@ Reviewed `<head>` against `<base branch>` at `<base>`: <N> files. <Full | Increm
 The bar: <the severities fixed>. Rounds: <1 | 2 (the second read only the fixes, `<from>..<to>`)>.
 
 **Lenses:**
-- <lens>: ran at attempt <N> | carried forward from attempt <M, where it last ran>
+- <lens>: ran at attempt <N> | carried forward from attempt <M, where it last ran>: <verdict>
 **Lenses skipped:** <lens: reason; lens: reason> (or: none)
 <If incomplete: **The lens list was incomplete (<why>): every lens of the mode ran.**>
 
@@ -230,6 +234,10 @@ not filed>, holding:
 - [x] or [ ] No blocking finding is unresolved
 ```
 
+Each chosen lens has its line, named as `factory lenses` names it, and its verdict is what it reported: `no findings`,
+`<n> findings (<b> blocking, <m> major, <k> minor)` (`1 finding` for one), or `no report (<why>)`; a note may follow
+after `;`. The flow reads these lines: the merge question says how many lenses reported, and a lens with no verdict, or
+one `factory lenses` chose that the block leaves out, keeps the step from ending done.
 Tick boxes honestly; a box is a state in words, never a colour. A lens carried forward keeps its findings in the block
 as they stood, so the latest block holds every lens and the next round can carry it forward.
 
