@@ -1008,6 +1008,10 @@ step (on the Desk, or with `patch.skip`).
 - An agent step may not run the full suite, unattended or in a chat that has the step open: the plugin's guard hook
   refuses it (`sfactory/suite.py` says what counts) and the agent runs the tests it names. An ordinary chat runs what it
   likes. A chat left with a step open is freed by `factory sdlc run stop RUN`.
+- An unattended agent step cannot change what lands: the guard refuses the lane's whole CLI (`factory pr`, every
+  subcommand, a new one included) and the forge's writes to a pull request (`gh pr merge`, `ready`, `edit`, `close`,
+  `reopen`, `create`, `revert`, `update-branch`; `guard.PR_WRITES`). The flow's script steps land (`queue`, `landed`,
+  `lane`); an agent opens its run's pull request with `factory step open-pr`, which opens it held.
 - A block with `needs_after` (one block or a list) leaves work other blocks take up: `factory:upgrade` needs a later
   `factory:task-file` and `factory:open-pr`, `factory:efficiency` a later `factory:task-file`. A flow without one gets
   a warning from `factory sdlc check` and does not start, so no change is prepared and no kept task is left unfiled.

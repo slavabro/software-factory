@@ -45,12 +45,16 @@ class NoAgentStepLands(unittest.TestCase):
                 with self.subTest(line=line):
                     self.assertTrue(stopped(line), line)
         self.assertTrue(stopped("gh pr edit 7 --add-label landing"))
+        for line in ("bash -c 'gh pr merge 7'", "echo $(factory pr queue 7)", "(cd x; FOO=1 factory pr land 7)",
+                     "/usr/local/bin/factory pr queue 7"):
+            self.assertTrue(stopped(line), line)
         for line in ("gh pr view 7", "gh pr diff 7", "gh pr list --limit 1", "gh pr checks 7", "gh pr status"):
             self.assertFalse(stopped(line), line)
 
     def test_what_an_agent_step_may_still_run_is_not_stopped(self):
         for line in ("factory step open-pr --branch factory/x --body-file b.md", "factory skillcheck . --strict",
-                     "factory lenses --changed", "git push -u origin factory/x"):
+                     "factory lenses --changed", "git push -u origin factory/x",
+                     "git commit -qm 'Say why factory pr queue and gh pr merge are the flow steps own'"):
             self.assertFalse(stopped(line), line)
 
 
