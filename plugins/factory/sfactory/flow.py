@@ -1282,7 +1282,7 @@ def _execute(project: sdlc.Project, run_id: str, step: str, act: Act | None,
     else:
         why = cause(entry, results, "" if commands_ok else word)
     result = "ok" if ok else "interrupted" if slept is not None and slept(row.begun) else "failed"
-    runlog.end(run_id, result, cause=why if result == "failed" else "")
+    runlog.end(run_id, result, cause="" if result == "interrupted" else why)  # ok: its routed word; no verdict: none
     out = outputs.folder(run.id, step, row.attempt)
     return {"step": step, "ok": ok, "result": result, "hooks": results, "outputs": found,
             "announce": entry.get("announce", "") if ok else "",
