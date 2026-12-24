@@ -723,6 +723,19 @@ def unread(reason: str) -> str:
     return f'{mark("unknown")} <span class="note">could not be read: {e(reason)}</span>'
 
 
+FIRST_READ = "its first read is under way"  # the one wording for a part whose first read hasn't come back
+
+
+def reading_mark() -> str:
+    """The mark of a part whose first read hasn't come back: neither a value, nor zero, nor a state it doesn't know."""
+    return mark("queued", "Reading…")
+
+
+def being_read(what: str = "") -> str:
+    """A part whose first read hasn't come back, as its mark and a note naming what is read (`what`, plain text)."""
+    return f'{reading_mark()} <span class="note">{e(what) + ": " if what else ""}{FIRST_READ}</span>'
+
+
 def add_repo_form(form: str, machine: str) -> str:
     field = ui_form.field(f"Path of its checkout on {machine}",
                           '<input type="text" id="repo-path" name="path" required placeholder="~/Dev/project" '
@@ -936,7 +949,7 @@ def runs_page(settings: EngineSettings, flow_runs: list[Any], project: str = "",
 def build_rows(live: Live) -> str:
     snap = live.snap
     if live.reading:  # not read yet: no build is known, which is not "none installed"
-        return f'<p class="note">{mark("queued", "Reading…")} the builds: the engine\'s first read is under way</p>'
+        return f'<p>{being_read("the builds")}</p>'
     if snap is None or not snap.builds:
         return '<p class="note">No build is installed.</p>'
     items = []
@@ -1047,7 +1060,7 @@ def engine_page(settings: EngineSettings, live: Live, plan: ops.DeployPlan | Non
                 form: str = "", feeds: list[Any] | None = None, feeds_read: Reading[list[Any]] | None = None) -> str:
     """`feeds`: every running feed, or None when there is no table; `feeds_read`: the kept read they came from (its age
     joins the page's "as of"), or the failed one, whose reason the Feeds part says in their place."""
-    reachable = (mark("queued", "Reading…") + ' <span class="note">its first read is under way</span>' if live.reading
+    reachable = (being_read() if live.reading
                  else mark("running", "Reachable") if live.reachable
                  else mark("stopped", "Not answering") + f' <span class="note">{e(live.error)}</span>')
     key, word, why = health(live)
@@ -1061,7 +1074,7 @@ def engine_page(settings: EngineSettings, live: Live, plan: ops.DeployPlan | Non
     else:
         deploy = ""
     machine = ops.here(settings).label
-    finding = (f"{e(word)}" + (f": {e(why)}" if why else ": its first read is under way" if live.reading
+    finding = (f"{e(word)}" + (f": {e(why)}" if why else f": {FIRST_READ}" if live.reading
                                 else f" on {e(machine)}, build <code>{e(build or 'none')}</code>")
                + (f"; {deploy}" if deploy else "") + ".")
     settings_facts = facts([

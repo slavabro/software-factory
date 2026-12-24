@@ -22,7 +22,7 @@ from engine.settings import EngineSettings
 from engine.support import service
 
 from .pages import (INBOX, Col, OUTCOME_LABELS, alert, answered_html, confirm_button, decide_url, details, doc_url, e, has_report, hidden, info, kept_url, layout, lede, link, mark, note_field,
-                    notice, project_label, report_url, run_url_of, since_words, subject_html, table, trust_words, unread as unread_html, when)
+                    notice, project_label, report_url, run_url_of, since_words, subject_html, table, trust_words, unread as unread_html, being_read, when)
 
 FILTERS = (("project", "Project"), ("step_name", "Decision"))  # the address's keys: an answer keeps them (server.py)
 SEARCH_FROM = 8  # a list this long gets a box to search it
@@ -381,7 +381,7 @@ def answered_part(got: Reading[list[dict[str, Any]]], settings: EngineSettings) 
     if got.value is not None:
         return details("Answered lately", answered_html(got.value, settings), str(len(got.value)))
     said = (unread_html(got.error) if got.error
-            else f'{mark("queued", "Reading…")} <span class="note">the action log: its first read is under way</span>')
+            else being_read("the action log"))
     return details("Answered lately", f"<p>{said}</p>", "—")
 
 

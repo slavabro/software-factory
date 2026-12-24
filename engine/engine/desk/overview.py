@@ -142,7 +142,7 @@ def unread(reads: list[Reading[Any]]) -> tuple[str, str] | None:
     if any(x.read_at is not None for x in reads):
         return None
     if any(not x.error for x in reads):
-        return mark("queued", "Reading…"), ""
+        return pages.reading_mark(), ""
     return mark("unknown", COULDNT), e(reads[0].error)
 
 
@@ -166,7 +166,7 @@ def runs_unknown(r: Reads) -> tuple[str, str] | None:
     """Why the runs aren't known, as a figure and a note: being read, or the run log couldn't be read and why; None
     when they are known (none in the window is known too)."""
     if (got := record_unread(r)) is not None:
-        return got[0], f"the run log: {got[1] or 'its first read is under way'}"
+        return got[0], f"the run log: {got[1] or pages.FIRST_READ}"
     if r.runs_error:
         return mark("unknown", COULDNT), f"the run log: {e(r.runs_error)}"
     return None
@@ -177,13 +177,19 @@ def waits_unknown(r: Reads) -> tuple[str, str] | None:
     couldn't be); None once it is known, so an empty queue is "nothing" only when it was read."""
     if r.waiting or r.inbox is None or (got := unread([r.inbox])) is None:
         return None
-    return got[0], f"the queue: {got[1] or 'its first read is under way'}"
+    return got[0], f"the queue: {got[1] or pages.FIRST_READ}"
+
+
+def problem_reads(r: Reads) -> list[Reading[Any]]:
+    """The kept reads `problems` looks at, besides the engine's state and the run log: the one list both use."""
+    return [*(gh.ci for gh in r.github.values()), *r.ci.values(), *(x for x in (r.production, r.costs) if x)]
 
 
 def broken_reading(r: Reads) -> bool:
-    """What is broken is still being read: the engine's state or the run log has not come back for the first time, so
-    an empty list of problems is not yet "nothing broken"."""
-    return r.live.reading or runs_reading(r)
+    """What is broken is still being read: the engine's state, the run log or one of `problem_reads` has not come back
+    for the first time, so an empty list of problems is not yet "nothing broken"."""
+    return (r.live.reading or runs_reading(r)
+            or any(x.read_at is None and not x.error for x in problem_reads(r)))
 
 
 def joined(*parts: str) -> str:
@@ -369,10 +375,11 @@ def spend_usual(costs: Any) -> float | None:
 
 def finding(r: Reads, settings: EngineSettings, broken: list[Problem]) -> str:
     """The first sentence: what waits for the principal, what is broken, the runs, the spend, the switch."""
-    asked = None if r.waiting or r.inbox is None else unread([r.inbox])  # the queue not read yet: never "nothing"
+    asked = waits_unknown(r)  # the queue not read yet: never "nothing"
     said = [f"{plural(len(r.waiting), 'decision')} {'waits' if len(r.waiting) == 1 else 'wait'} for you."
             if r.waiting else "Nothing waits for you." if asked is None
-            else "What waits for you couldn’t be read." if asked[1] else "What waits for you is being read."]
+            else "What waits for you couldn’t be read." if r.inbox and r.inbox.error
+            else "What waits for you is being read."]
     failing = [p for p in broken if p.key != "paused"]
     paused = len(broken) - len(failing)
     if failing:
@@ -414,7 +421,7 @@ def vitals(r: Reads, settings: EngineSettings, broken: list[Problem], form: str 
         or "nothing to answer")
     failing = [p for p in broken if p.key != "paused"]
     if not broken and broken_reading(r):  # never "0, nothing broken" before the engine and the run log are read
-        needs = (mark("queued", "Reading…"), "what is broken: its first read is under way")
+        needs = (pages.reading_mark(), f"what is broken: {pages.FIRST_READ}")
     else:
         needs = (str(len(broken)), e(ui_fmt.clip(", ".join(p.word.lower() for p in failing or broken), 40))
                  if broken else "nothing broken")

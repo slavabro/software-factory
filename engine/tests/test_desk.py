@@ -1047,7 +1047,10 @@ class KeptReadsTest(unittest.TestCase, Isolated, Served):
         go.set()
         self.settled("engine.state", self.settings.repos)
         self.settled("overview.record", self.settings.repos)
-        self.assertIn("Nothing is broken.", self.look("/", times=1)[0])  # once read and nothing is
+        deadline = time.monotonic() + 10  # the other reads problems uses (CI, production, costs) land behind the page
+        while "Nothing is broken." not in (body := self.look("/", times=1)[0]) and time.monotonic() < deadline:
+            time.sleep(0.05)
+        self.assertIn("Nothing is broken.", body)  # once every read came back and nothing is
 
     def test_the_overview_never_says_nothing_waits_before_the_queue_is_read(self):
         self.engine(pages.Live(snapshot(settings=self.settings)))
