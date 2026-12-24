@@ -195,11 +195,11 @@ page = "/"
 
 ## Acceptance Criteria
 
-- [ ] `preview.answer("/")` returns the Overview sample, not the design page (test 1).
-- [ ] `samples.ROUTES` is the one path→sample map and the preview reads it.
-- [ ] A shot whose page ends on another path than the look's is `ok` False with no image (test 2).
-- [ ] A new, renamed or re-drawn Desk page fails `PreviewKeepsStepWithDeskTest`: each `ROUTES` path is answered by `Desk.page` with the page function its sample draws, and every Desk page is in `ROUTES` or `UNSAMPLED` with a reason (test 3).
-- [ ] A default look records shots at 1280 and 390 px (test 4).
+- [x] `preview.answer("/")` returns the Overview sample, not the design page (test 1).
+- [x] `samples.ROUTES` is the one path→sample map and the preview reads it.
+- [x] A shot whose page ends on another path than the look's is `ok` False with no image (test 2).
+- [x] A new, renamed or re-drawn Desk page fails `PreviewKeepsStepWithDeskTest`: each `ROUTES` path is answered by `Desk.page` with the page function its sample draws, and every Desk page is in `ROUTES` or `UNSAMPLED` with a reason (test 3).
+- [x] A default look records shots at 1280 and 390 px (test 4).
 - [ ] The Overview at `/` draws the Overview, not the sample runs page, at desk and phone width and in both themes (look:overview)
 
 ## Open Questions
