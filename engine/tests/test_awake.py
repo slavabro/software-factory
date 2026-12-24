@@ -6,12 +6,15 @@ import asyncio
 import inspect
 import re
 import sys
+import tempfile
+import time
 import unittest
 from pathlib import Path
 from typing import Any
 from unittest import mock
 
-from engine import awake
+import isolation
+from engine import awake, sleeps
 from engine.models import BEHIND, FlowHold, FlowStart, FlowStepResult
 from engine.workflows import UPKEEP, WORKFLOWS, feed, flow, rollout, support
 
@@ -44,7 +47,15 @@ class TestAwake(unittest.IsolatedAsyncioTestCase):
     def setUp(self) -> None:
         self.holds: list[Held] = []
         self.closed: set[str] = set()  # the workflows Temporal says are no longer open
-        self.awake = awake.Awake(self.is_open, self.hold, self.release)
+        self.woken: list[bool] = []  # whether a hold was on each time the machine was woken
+        state = tempfile.TemporaryDirectory()
+        self.addCleanup(state.cleanup)
+        self.addCleanup(isolation.SLEPT.clear)
+        self.record = sleeps.Record(state.name)
+        self.awake = self.holder()
+
+    def holder(self) -> awake.Awake:
+        return awake.Awake(self.is_open, self.record, self.hold, self.release, lambda: self.woken.append(self.held()))
 
     async def is_open(self, workflow_id: str) -> bool:
         return workflow_id not in self.closed
@@ -82,7 +93,7 @@ class TestAwake(unittest.IsolatedAsyncioTestCase):
             if workflow in UPKEEP:
                 continue
             self.holds.clear()
-            self.awake = awake.Awake(self.is_open, self.hold, self.release)
+            self.awake = self.holder()
             step = Next(wait=True)
             info = mock.Mock(workflow_id="r", workflow_type=workflow.__name__, activity_type="any")
             with mock.patch.object(awake.activity, "info", return_value=info):
@@ -142,6 +153,40 @@ class TestAwake(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(self.held())
         await self.act("feed/delivery", "feed_read", None, feed.FeedWorkflow)  # nothing on its way now
         self.assertFalse(self.held())
+
+    async def test_a_sleep_seen_while_holding_is_in_the_record_before_the_next_activity_body_runs(self) -> None:
+        await self.act("a", "flow_next")  # held
+        isolation.slept(time.time() - 600, time.time() - 5)
+        seen: list[int] = []
+        await self.act("a", "flow_exec", body=lambda: seen.append(len(self.record._read())))
+        self.assertEqual(seen, [1])
+        self.assertEqual(self.woken, [True])  # it may be only in a dark wake: woken to a full one, where the hold holds
+        await self.act("a", "flow_end")
+        self.assertEqual((len(self.record._read()), self.woken), (1, [True]))  # once per sleep
+
+    async def test_a_sleep_seen_holding_nothing_wakes_nothing(self) -> None:
+        isolation.slept(time.time() - 600, time.time() - 5)
+        await self.act("feed/tasks", "feed_read", None, feed.FeedWorkflow)  # upkeep, nothing in flight
+        self.assertEqual((len(self.record._read()), self.woken), (1, []))
+
+    async def test_a_heartbeat_the_worker_relays_reads_the_record(self) -> None:
+        sent: list[tuple[Any, ...]] = []
+
+        class Out:
+            def heartbeat(self, *details: Any) -> None:
+                sent.append(details)
+
+        class Beating(Next):
+            def init(self, outbound: Any) -> None:
+                self.out = outbound
+
+        inbound = self.awake.intercept_activity(Beating())  # type: ignore[arg-type]
+        inbound.init(Out())  # type: ignore[arg-type]
+        await self.act("a", "run_agent_session", body=lambda: None)
+        isolation.slept(time.time() - 600, time.time() - 5)
+        inbound.next.out.heartbeat({"pid": 1})  # type: ignore[attr-defined]
+        await self.awake.noticed()
+        self.assertEqual((sent, len(self.record._read()), self.woken), ([({"pid": 1},)], 1, [True]))
 
     def test_the_hold_is_a_function_of_state_only_no_constant_of_time_decides_it(self) -> None:
         source = Path(awake.__file__).read_text()

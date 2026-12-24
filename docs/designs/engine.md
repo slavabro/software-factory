@@ -119,11 +119,16 @@ plan has none.
   every few minutes and goes straight back, and holding off idle sleep (`-i`) does not stop that. So a hold also asks
   for no system sleep (`-s`), which macOS honours on AC only; with no gap between holds, that keeps a Mac that is
   awake awake, and lights no display. The machine is brought to a full wake (`caffeinate -u`, `hostos.wake_up`, which
-  lights the display) only where it may be in a dark wake: when an agent step notices it slept. No test starts either: `tests/isolation.py` records what reaches `hostos` instead.
-- **What no hold stops is said.** On battery (`hostos.sleeps_anyway`) an agent step's attempt says in the run's log
-  that the machine may sleep anyway and the step waits while it does. A sleep the step notices is said in the run's
-  log as it is seen, and kept next to it (`<log>.slept`: seconds asleep, seconds awake, the step); the Desk's run
-  page shows it beside how long the run took ("Machine slept").
+  lights the display) in one place: the holder, when it sees a sleep while it holds. No test starts either:
+  `tests/isolation.py` records what reaches `hostos` instead.
+- **One record of the machine's sleeps** (`engine/sleeps.py`, `<state>/sleeps.jsonl`). It is read from the OS's own
+  record of its last sleep (`hostos.last_sleep`: macOS keeps when it slept and woke; Linux counts its suspends), never
+  guessed from clocks, with no threshold. Each sleep is named by the OS's mark of it, so two workers write it once.
+  The holder reads it at every activity start, before the body runs, and at every heartbeat it relays; every reader
+  reads it again before it asks. So a sleep is in the record before any step asks, whatever the step's kind. It keeps
+  why a hold may not have held (`hostos.sleeps_anyway`: on battery). An OS that keeps no record says that whether the
+  machine slept is unknown, and nothing reads it as a sleep. The Desk's run page reads the record against the run's
+  steps ("Machine slept", with why); a run from before it keeps the marker its agent step wrote then.
 
 **The agent session is a supervised process,** not model calls inside workflow code. The activity:
 - starts the agent CLI through the existing runner (`sfactory/runner.py`) on the step's model, in **its own process
@@ -134,9 +139,10 @@ plan has none.
   agent; an agent stopped by a signal (a shutdown) is retried, not failed;
 - a timeout during which the machine slept anyway (lid closed on battery) ends the step **interrupted**: no verdict,
   and it doesn't count toward the failures that pause a flow. The step runs again (the catalog's `sleep_retries`, 3);
-  past that the run ends `interrupted` and a person resumes it, and the step runs again with the retries restored. The evidence is a sleep the session noticed
-  (wall-clock time moved on, the monotonic clock did not) and marked next to the run's log, with the machine awake
-  for less than the budget (`slept_in_budget`); any other timeout (a hung or over-budget agent) is a failure.
+  past that the run ends `interrupted` and a person resumes it, and the step runs again with the retries restored. The
+  evidence is the machine's record: a sleep during the step's attempt, with the machine awake for less than the
+  budget. Any other timeout (a hung or over-budget agent) is a failure. A script step that failed while the machine
+  slept ends interrupted the same way.
 
 **Large output stays out of history:** logs, diffs and reports live on disk, the run in the run log; payloads carry
 paths and short summaries.
