@@ -13,8 +13,6 @@ entries = [
   "plugins/factory/sdlc/flows/landing.json | land | inputs.wait_minutes=40",
   "plugins/factory/sdlc/flows/quick-change.json | landed | inputs.wait_minutes=120",
   "plugins/factory/sdlc/processes/upgrade.json | checks | inputs.wait_minutes=40",
-  "plugins/factory/sfactory/delivery.py | const POLL_SECONDS",
-  "plugins/factory/sfactory/delivery.py | const WAIT_MINUTES",
   "plugins/factory/sfactory/flow.py | const COMMAND_TIMEOUT",
   "plugins/factory/sfactory/flow.py | const HOOK_TIMEOUT",
   "plugins/factory/sfactory/merge/checks.py | const POLL_SECONDS",
