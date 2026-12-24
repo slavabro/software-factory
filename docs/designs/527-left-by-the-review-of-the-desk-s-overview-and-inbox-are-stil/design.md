@@ -485,7 +485,7 @@ Tests-side contracts (names in Testing Approach): `go.wait()`-style blocking rea
 - Do not add `Readings.get/ask` union typing; `live` types its `Kept` instead.
 - Tests that block a read end with `self.addCleanup(go.set)`; no `time.sleep` to wait for a result where `settled`/`until` exist.
 - A being-read part or engine is drawn with the `reading` state, never `queued` or `unknown`.
-- Do not touch `plugins/factory/sfactory/ui/**`: no design-system part changes (the one status state is vocabulary, in `status.py`).
+- Do not touch `plugins/factory/sfactory/ui/**` beyond the state key: no design-system part changes (the one status state is vocabulary, in `status.py`). The review gate moved `ui.reading`, `ui.as_of` and `ui.read_note` from `queued` to `reading`, so every first read under way has the one look.
 
 ## Testing Approach
 

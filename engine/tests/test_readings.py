@@ -129,7 +129,7 @@ class ReadingsTest(unittest.TestCase):
         quick.expire()
         self.assertEqual(quick.get("k", lambda: "new").value, "new")  # a person sees what they did
         kept: Kept[str] = Kept(Reader("t", "a source", fresh=60, stale=600, first=0.2))
-        self.assertEqual(kept.get("k", lambda: "new").value, "new")
+        self.assertEqual(kept.reread("k", lambda: "new").value, "new")  # seeded at once: only the slow read races `first`
         go = threading.Event()
         self.addCleanup(go.set)
         kept.expire()

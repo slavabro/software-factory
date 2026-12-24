@@ -542,7 +542,7 @@ def reading(value_html: str, age: float | None, error: str = "", stale: bool = F
     section says once when it was read (as_of): only stale or failed values say anything."""
     src = f" from {e(source)}" if source else ""
     if age is None and not error:  # its first read is under way: the page shows it once it is in
-        return f'{mark("queued", "Reading…")} <span class="note">the first read{src} is under way</span>'
+        return f'{mark("reading", "Reading…")} <span class="note">the first read{src} is under way</span>'
     if age is None:
         return f'{mark("unknown", "Couldn’t read")} <span class="note">{e(error)}</span>'
     when = fmt.ago(age)
@@ -560,7 +560,7 @@ def as_of(age: float | None, source: str, error: str = "", stale: bool = False) 
     """When a section's live values were read, once, under its heading (the oldest of them): "Read from GitHub 2 min
     ago." A failed or stale read says so in words and a shape."""
     if age is None and not error:
-        return f'<p class="as-of">{mark("queued", "Reading…")} <span class="note">from {e(source)}</span></p>'
+        return f'<p class="as-of">{mark("reading", "Reading…")} <span class="note">from {e(source)}</span></p>'
     if age is None:
         return f'<p class="as-of">{mark("unknown", "Couldn’t read")} <span class="note">{e(source)}: {e(error)}</span></p>'
     when = fmt.ago(age)
@@ -578,7 +578,7 @@ def read_note(what: str, age: float | None, source: str, error: str = "", stale:
     when = fmt.ago(age)
     if age is None:
         said = mark("unknown", f"{what} could not be read") + f": {e(error)}" if error else \
-            mark("queued", f"{what} is being read")
+            mark("reading", f"{what} is being read")
     elif error:
         said = mark("unknown", f"{what} is not current") + f": read {e(when)}; the last try failed: {e(error)}"
     elif stale:
