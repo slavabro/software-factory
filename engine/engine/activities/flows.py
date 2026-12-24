@@ -617,10 +617,10 @@ class FlowActivities:
             if done.get("gave_place"):
                 await place_free(self.client)
             for ev in done.get("events") or []:  # what it owes meanwhile (the lane's word on a change it settled)
-                said = json.dumps(ev, sort_keys=True)  # its id: the same word read again starts nothing twice
+                word = json.dumps(ev, sort_keys=True).encode()  # its id: the same word read again starts nothing twice
                 await emit(self.client, self.settings, EmitInput(
                     event=ev["event"], repo=inp.ref.repo, data={"run": run.id, **ev["data"]}, depth=run.depth + 1,
-                    id=f"{run.id}/{inp.step}/{inp.attempt}/{hashlib.sha256(said.encode()).hexdigest()}"))
+                    id=f"{run.id}/{inp.step}/{inp.attempt}/{hashlib.sha256(word).hexdigest()}"))
             return FlowStepResult(ok=False, message=f"waiting: {waits.get('says') or ', '.join(waits['events'])}",
                                   waits=waits)
         message = str(done["result"])
