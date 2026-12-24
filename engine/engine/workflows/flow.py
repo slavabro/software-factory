@@ -101,13 +101,6 @@ def is_lost(e: ActivityError) -> bool:
     return not over_budget(e) and isinstance(e.cause, TimeoutError)
 
 
-def last_beat(e: ActivityError) -> dict[str, Any]:
-    """The lost attempt's last heartbeat as Temporal kept it ({} when none arrived or it is not ours)."""
-    details = e.cause.last_heartbeat_details if isinstance(e.cause, TimeoutError) else []
-    first = details[0] if details else None
-    return first if isinstance(first, dict) else {}
-
-
 STATE = timedelta(minutes=2)  # a state activity: git reads and the run log
 WAIT = timedelta(minutes=8)  # a decision opens: its brief, with its one cheap agent pass (5 minutes at most)
 COMMANDS = timedelta(hours=2)  # a script step's commands (each has its own timeout)
@@ -115,8 +108,17 @@ BEHIND_RECHECK = timedelta(minutes=2)  # a start the engine's age refused asks a
 BEHIND_LIMIT = timedelta(hours=2)  # and gives up (skipped, saying why) after this long: the deploy did not come
 HOLD_RECHECK = timedelta(minutes=30)  # a run held for the spend switch reads it again this often, signal or not
 PLACE_RECHECK = timedelta(minutes=10)  # a run waiting for a run place reads again this often, signal or not
-# after these the run waits on a person or is done: the machine is no longer held for it (engine/awake.py)
-TURN_ENDS = ("flow_wait", "flow_close", "flow_fail")
+
+
+def turn_ended(activity: str, result: object) -> bool:
+    """After this activity the run has no work in flight (engine/awake.py): it is done, it waits on a person (an
+    answer; the spend switch, flow_hold), on another run (a run place, flow_place) or on the engine's build (flow_start
+    behind). A flow_wait that did not open a wait (the machine slept through the budget) goes on."""
+    if activity in ("flow_close", "flow_fail"):
+        return True
+    if activity == "flow_wait":
+        return isinstance(result, FlowStepResult) and result.ok
+    return isinstance(result, FlowHold) and not result.go or isinstance(result, FlowStart) and result.behind
 
 
 @workflow.defn(name="FlowWorkflow", versioning_behavior=VersioningBehavior.PINNED)
@@ -326,7 +328,7 @@ class FlowWorkflow:
             budget = timedelta(minutes=nxt.budget_minutes)
             agents += 1
             timed_out, problem, cause, asks = False, "", "", ""
-            lost, beat = False, {}
+            lost = False
             prompt, resume, fallback = nxt.prompt, nxt.resume, nxt.fallback_prompt  # a person's answer continues its session
             done = began.discussed  # a person's own session did this step's work
             began_at, turns, asked_again = workflow.now(), 0, False
@@ -354,7 +356,6 @@ class FlowWorkflow:
                     except ActivityError as e:  # every try failed: past its budget, or the world's (not the change's)
                         result, timed_out = "failed", over_budget(e)
                         lost = is_lost(e)  # a timeout that is not the budget: the machine may have slept through it
-                        beat = last_beat(e) if lost else {}  # the attempt's own record of its last moment
                         problem, cause = str(e.cause or e)[:500], WORLD
                         if timed_out:  # stopped where it was, its session kept: the person says continue or stop
                             asked = await self._state("flow_wait", this.model_copy(update={"timed_out": True}),
@@ -388,7 +389,7 @@ class FlowWorkflow:
             if timed_out:
                 continue  # it ended interrupted in flow_wait: flow_next runs it again
             ended = await self._state("flow_end", this.model_copy(update={
-                "result": result, "problem": problem, "cause": cause, "lost": lost, "heartbeat": beat,
+                "result": result, "problem": problem, "cause": cause, "lost": lost,
                 "checked": result == "ok" or bool(problem)}),
                 FlowStepResult)
             assert isinstance(ended, FlowStepResult)

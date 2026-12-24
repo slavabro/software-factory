@@ -16,7 +16,7 @@ The reviewer reads `references/checks.md` (its test is `references/fixture.md`);
 - testing.no-inventory: assert membership, ordering or a floor for anything extensible (registered items, enum members, seed rows, response keys), never its exact set or count; a declared contract or schema test with exact keys is allowed.
 - testing.no-live-calls: keep paid and live external calls out of CI by faking them at the client boundary (code under test uses a gateway fake); a test that needs the real service is gated and marked, and runs only on request.
 - testing.fixtures: Build test data with factories that take defaults and overrides, unique per test, and never rely on shared mutable state or on test order.
-- testing.deterministic: Inject the clock, the random seed and id generation; never read the real time, sleep to wait for a result, or depend on a generated value.
+- testing.deterministic: Inject the clock, the random seed and id generation, and drive time with events or a controlled clock; never read the real time, sleep, wait for a time tuned to the machine's speed, or depend on a generated value.
 - testing.real-subject: Never mock the thing under test or the layer it is meant to prove; fake only what is outside it, and keep one test through the real layers.
 - testing.figures: Test every rendered or computed figure (money, rates, totals, dates, units) against a value worked out by hand in the test, with the tolerance or rounding rule stated.
 - testing.unknown-is-unknown: Assert a missing or unavailable input as absent and reported, and the failure paths (empty input, one of many failing, each error the design promises) beside the happy one.
@@ -33,7 +33,7 @@ The reviewer reads `references/checks.md` (its test is `references/fixture.md`);
 
 **No live calls.** CI must cost nothing and need no network. Fake the provider at the client boundary (the project's own client class or the model gateway), not by patching the code under test. A live test carries a marker CI never selects, and a run command that names it.
 
-**Time, randomness, ids.** A sleep is a guess at how slow the machine is: poll a condition with a deadline or wait on an event. Freeze or inject the clock for anything near a boundary (midnight, month end, a timezone shift, a daylight-saving day); seed the generator; assert on ids the test supplied.
+**Time, randomness, ids.** A sleep, or a wait sized to how fast the machine ran today, is a guess that turns flaky on a slower one: wait on the event the code emits, or advance a controlled clock. A test of a timeout or a schedule advances the clock past it instead of waiting it out (`principles.no-magic-values`). Freeze or inject the clock for anything near a boundary (midnight, month end, a timezone shift, a daylight-saving day); seed the generator; assert on ids the test supplied.
 
 **Fixtures.** A factory builds a valid object and lets a test override only what it is about, so the test shows what matters. Shared mutable state couples tests: one passes alone and fails in a suite, or the reverse. Prefer a fresh value or a rolled-back transaction per test.
 

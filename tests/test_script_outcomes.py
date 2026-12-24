@@ -754,10 +754,10 @@ class ShippedFlows(Base):
                 self.assertEqual(self.next(run_id), "unasked")  # the normal pass falls through past the side steps
                 self.walk(run_id, ["unasked", "report-merge", "approve-merge", "queue"])
                 self.fails(run_id, "landed", "conflict")  # the lane put it out: git could not merge it
-                self.walk(run_id, ["sync", "push", "checks-again", "name-in-pr", "unasked", "report-merge",
-                                   "approve-merge", "queue", "landed"])  # CI on the merged work before you are asked
+                self.walk(run_id, ["sync", "gate", "bar", "open-pr", "checks", "look", "evals", "name-in-pr", "unasked",
+                                   "report-merge", "approve-merge", "queue", "landed"])  # review and CI before you are asked
                 ran = [s.step for s in runlog.get(run_id).steps]
-                for done in ("build", "docs", "open-pr", "checks", "complete", "gate"):
+                for done in ("build", "docs", "complete"):
                     self.assertLessEqual(ran.count(done), 1, done)  # the work before is not done again
                 runlog.finish(run_id, "ok")
 
@@ -776,7 +776,8 @@ class ShippedFlows(Base):
         (self.repo / ".factory/processes/feature-delivery.json").write_text(json.dumps(
             {"extends": "factory:feature-delivery", "patch": {"set": {"sync": {"side": None}}}}))
         errors = sdlc.check(config.load(self.repo)).errors
-        self.assertTrue(any("`push` → `checks-again` → `name-in-pr` → `sync` → `push` go round when each passes" in e
+        self.assertTrue(any("`gate` → `bar` → `open-pr` → `checks` → `look` → `evals` → `name-in-pr` → `sync` → `gate` go "
+                            "round when each passes" in e
                             for e in errors), errors)
 
     def test_sync_is_told_the_design_decision_and_to_resolve_the_merge_only(self):
@@ -850,18 +851,17 @@ class ConsumerPatches(Base):
         self.starts()
 
     def test_a_patch_without_the_pr_steps_passes_and_starts(self):  # (b)
-        self.project({"skip": ["open-pr", "checks", "push", "checks-again", "name-in-pr"],  # no checks for the report
+        self.project({"skip": ["open-pr", "checks", "name-in-pr"],  # no checks for the report
                       "set": {"report-merge": {"inputs": {"looks": {"from": "look", "file": "looks.md"}}}}})
         self.clean()
-        self.assertNotIn("sync", self.order())  # its way back is the push this patch drops
-        self.assertNotIn("sync", self.order("quality-fix"))
+        self.assertIn("sync", self.order())  # its way back is the review, which this patch keeps
         self.starts()
 
     def test_a_patch_without_the_naming_step_goes_on_past_the_side_path(self):  # (c)
         self.project({"skip": ["name-in-pr"]})
         self.clean()
         self.assertIn("sync", self.order())
-        self.walk_from(self.starts(), "checks-again", ["unasked", "report-merge"])
+        self.walk_from(self.starts(), "evals", ["unasked", "report-merge"])
 
     def test_a_replaced_wait_that_does_not_report_a_conflict_loses_the_side_path_with_a_warning(self):  # (d)
         self.project({}, toml='[verify]\ncommands = ["true"]\n[sdlc]\nreplace = { "factory:landed" = '

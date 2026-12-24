@@ -1,16 +1,21 @@
-"""The machine is held while some run has work in flight, and no longer (engine/awake.py)."""
+"""The machine is held while some run has work in flight, and no longer: by state alone (engine/awake.py)."""
 
 from __future__ import annotations
 
 import asyncio
 import inspect
+import re
+import sys
+import tempfile
+import time
 import unittest
-from datetime import timedelta
+from pathlib import Path
 from typing import Any
 from unittest import mock
 
-from engine import awake, delivery, feedkinds, feeds
-from engine.factory import flow as factory_flow
+import isolation
+from engine import awake, sleeps
+from engine.models import BEHIND, FlowHold, FlowStart, FlowStepResult
 from engine.workflows import UPKEEP, WORKFLOWS, feed, flow, rollout, support
 
 
@@ -22,33 +27,38 @@ class Held:
         return 0 if self.released else None
 
 
-class Clock:
-    def __init__(self) -> None:
-        self.now = 1000.0
-
-    def __call__(self) -> float:
-        return self.now
-
-
 class Next:
-    """The activity the interceptor wraps: it runs `body` (which may say `awake.work`), or waits for `go`."""
+    """The activity the interceptor wraps: it returns `result` after running `body` (which may say `awake.work`), or
+    waits for `go` first."""
 
-    def __init__(self, body: Any = None) -> None:
-        self.body, self.go = body, asyncio.Event()
+    def __init__(self, result: Any = None, body: Any = None, wait: bool = False) -> None:
+        self.result, self.body, self.go = result, body, asyncio.Event()
+        if not wait:
+            self.go.set()
 
-    async def execute_activity(self, input: object) -> str:
+    async def execute_activity(self, input: object) -> Any:
+        await self.go.wait()
         if self.body is not None:
             self.body()
-        else:
-            await self.go.wait()
-        return "done"
+        return self.result
 
 
 class TestAwake(unittest.IsolatedAsyncioTestCase):
     def setUp(self) -> None:
         self.holds: list[Held] = []
-        self.clock = Clock()
-        self.awake = awake.Awake(timedelta(seconds=90), self.hold, self.release, self.clock)
+        self.closed: set[str] = set()  # the workflows Temporal says are no longer open
+        self.woken: list[bool] = []  # whether a hold was on each time the machine was woken
+        state = tempfile.TemporaryDirectory()
+        self.addCleanup(state.cleanup)
+        self.addCleanup(isolation.SLEPT.clear)
+        self.record = sleeps.Record(state.name)
+        self.awake = self.holder()
+
+    def holder(self) -> awake.Awake:
+        return awake.Awake(self.is_open, self.record, self.hold, self.release, lambda: self.woken.append(self.held()))
+
+    async def is_open(self, workflow_id: str) -> bool:
+        return workflow_id not in self.closed
 
     def hold(self, pid: int) -> Held:  # type: ignore[override]
         self.holds.append(Held())
@@ -60,111 +70,140 @@ class TestAwake(unittest.IsolatedAsyncioTestCase):
     def held(self) -> bool:
         return bool(self.holds) and not self.holds[-1].released
 
-    async def act(self, run: str, name: str, body: Any = None, workflow: type = flow.FlowWorkflow) -> Any:
+    async def act(self, run: str, name: str, result: Any = None, workflow: type = flow.FlowWorkflow,
+                  body: Any = None) -> Any:
         info = mock.Mock(workflow_id=run, workflow_type=workflow.__name__, activity_type=name)
         with mock.patch.object(awake.activity, "info", return_value=info):
-            return await self.awake.intercept_activity(Next(body)).execute_activity(mock.Mock())  # type: ignore[arg-type]
+            said = await self.awake.intercept_activity(Next(result, body)).execute_activity(mock.Mock())  # type: ignore[arg-type]
+        await self.awake.settled()
+        return said
 
     async def test_a_person_wait_lets_go_at_once_while_another_runs_retry_wait_stays_held(self) -> None:
-        await self.act("a", "flow_next", lambda: None)
-        await self.act("b", "run_agent_session", lambda: None)  # b's session failed: Temporal waits, then tries again
-        await self.act("a", "flow_wait", lambda: None)  # a waits on a person
-        self.clock.now += 60
-        self.awake.settle()
-        self.assertTrue(self.held())  # b's retry backoff is in flight
+        await self.act("a", "flow_next")
+        await self.act("b", "run_agent_session")  # b's session failed: Temporal waits, then tries again
+        await self.act("a", "flow_wait", FlowStepResult(ok=True))  # a waits on a person
+        self.assertTrue(self.held())  # b's retry backoff is in flight, however long it lasts
         self.assertEqual(self.awake.in_flight(), {"b"})
-        await self.act("b", "flow_close", lambda: None)  # b ends
+        await self.act("b", "flow_close", FlowStepResult(ok=True))  # b ends
         self.assertEqual(self.awake.in_flight(), set())
-        self.assertEqual([h.released for h in self.holds], [True])  # at once: no timer
+        self.assertEqual([h.released for h in self.holds], [True])
 
     async def test_while_any_run_has_an_activity_in_flight_a_hold_exists(self) -> None:
         for workflow in WORKFLOWS:
             if workflow in UPKEEP:
                 continue
             self.holds.clear()
-            self.awake = awake.Awake(timedelta(0), self.hold, self.release, self.clock)
-            step = Next()
+            self.awake = self.holder()
+            step = Next(wait=True)
             info = mock.Mock(workflow_id="r", workflow_type=workflow.__name__, activity_type="any")
             with mock.patch.object(awake.activity, "info", return_value=info):
                 going = asyncio.ensure_future(
                     self.awake.intercept_activity(step).execute_activity(mock.Mock()))  # type: ignore[arg-type]
                 await asyncio.sleep(0)
-                self.clock.now += 3600  # however long it takes
-                self.awake.settle()
-                self.assertTrue(self.held(), workflow.__name__)
-                step.go.set()
-                await going
+            await self.act("other", "flow_close", FlowStepResult(ok=True))  # another run's end changes nothing
+            self.assertTrue(self.held(), workflow.__name__)
+            step.go.set()
+            await going
 
-    async def test_once_every_run_waits_on_a_person_or_is_done_no_hold_remains_within_the_safety_net(self) -> None:
-        await self.act("a", "flow_next", lambda: None)
-        await self.act("b", "flow_hold", lambda: None)  # b waits for the spend switch: no turn end by name
-        await self.act("a", "flow_wait", lambda: None)
-        self.assertTrue(self.held())  # b lingers: it may be between two activities
-        self.clock.now += self.awake.linger.total_seconds()
-        self.awake.settle()
+    async def test_once_every_run_waits_on_a_person_or_is_done_no_hold_remains(self) -> None:
+        waits = [
+            ("a", "flow_wait", FlowStepResult(ok=True), flow.FlowWorkflow),  # a person's answer
+            ("b", "flow_hold", FlowHold(go=False, held="spend"), flow.FlowWorkflow),  # the spend switch
+            ("c", "flow_place", FlowHold(go=False, held="place"), flow.FlowWorkflow),  # a run place: another run holds
+            ("d", "flow_start", FlowStart(ok=False, behind=True), flow.FlowWorkflow),  # the engine's build
+            ("e", "flow_fail", FlowStepResult(ok=True), flow.FlowWorkflow),
+            ("f", "production_waits", None, rollout.RolloutWorkflow),  # a wave's yes
+            ("g", "production_done", None, rollout.RolloutWorkflow),
+            ("h", "support_take", BEHIND, support.SupportSignal),  # the engine's build
+            ("i", "support_sweep", [], support.SupportSignal),
+        ]
+        for run, _, _, workflow in waits:
+            await self.act(run, "begun", None, workflow)
+        self.assertTrue(self.held())
+        for run, name, result, workflow in waits:
+            await self.act(run, name, result, workflow)
+        self.assertEqual(self.awake.in_flight(), set())
+        self.assertFalse(self.held())
+
+    async def test_an_agent_step_that_slept_through_its_budget_goes_on_held(self) -> None:
+        await self.act("a", "flow_wait", FlowStepResult(ok=False, message="interrupted"))  # nothing waits: it runs again
+        self.assertEqual(self.awake.in_flight(), {"a"})
+
+    async def test_a_run_terminated_from_outside_is_dropped_at_the_next_reconcile(self) -> None:
+        await self.act("a", "flow_next")  # then a person terminates its workflow: it never says its turn ended
+        self.closed.add("a")
+        self.assertTrue(self.held())
+        await self.act("feed/tasks", "feed_read", None, feed.FeedWorkflow)  # any activity's end reconciles
+        self.assertEqual(self.awake.in_flight(), set())
         self.assertFalse(self.held())
 
     async def test_a_hold_killed_from_outside_is_taken_again(self) -> None:
-        await self.act("a", "flow_next", lambda: None)
+        await self.act("a", "flow_next")
         self.holds[-1].released = True  # the hold was killed from outside
-        await self.act("a", "flow_exec", lambda: None)
+        await self.act("a", "flow_exec")
         self.assertEqual([h.released for h in self.holds], [True, False])
 
-    async def test_an_upkeep_pass_holds_only_while_it_says_it_is_work_for_as_long_as_it_says(self) -> None:
-        awake.work(timedelta(minutes=1))  # outside an activity: nothing to hold, and no error
-        await self.act("feed/delivery", "feed_read", lambda: None, feed.FeedWorkflow)
+    async def test_an_upkeep_pass_holds_from_the_pass_that_says_it_is_work_to_the_first_that_does_not(self) -> None:
+        awake.work()  # outside an activity: nothing to hold, and no error
+        await self.act("feed/delivery", "feed_read", None, feed.FeedWorkflow)
         self.assertEqual(self.holds, [])
-        await self.act("feed/delivery", "feed_read", lambda: awake.work(timedelta(minutes=10)), feed.FeedWorkflow)
-        self.clock.now += 9 * 60
-        self.awake.settle()
-        self.assertTrue(self.held())  # until the next pass, however far the feed sets it
-        await self.act("feed/delivery", "feed_read", lambda: None, feed.FeedWorkflow)  # nothing on its way now
-        self.assertFalse(self.held())  # at once
+        await self.act("feed/delivery", "feed_read", None, feed.FeedWorkflow, body=awake.work)  # a release on its way
+        self.assertTrue(self.held())  # between passes too, whatever the feed's interval
+        await self.act("feed/delivery", "feed_read", None, feed.FeedWorkflow, body=awake.work)
+        self.assertTrue(self.held())
+        await self.act("feed/delivery", "feed_read", None, feed.FeedWorkflow)  # nothing on its way now
+        self.assertFalse(self.held())
 
-    def test_the_linger_covers_every_wait_between_two_activities_of_a_run_in_flight(self) -> None:
-        world = timedelta(seconds=factory_flow.WORLD_PAUSE)
-        waits = {
-            "an agent session's world retry, at its longest": world * 2 ** (flow.WORLD_TRIES - 2),
-            "a step the world failed, before it runs again": world,
-            "a state activity's retry": awake.backoff(flow.SHORT),
-            "the report's retry": awake.backoff(flow.PATIENT),
-            "a rollout's look": rollout.POLL,
-            "a rollout's read retry": awake.backoff(rollout.READ_RETRY),
-            "a support signal's retry": awake.backoff(support.TAKE_RETRY),
-        }
-        for what, wait in waits.items():
-            self.assertLessEqual(wait + awake.DISPATCH, awake.LINGER, what)
-        self.assertEqual(awake.LINGER, max(waits.values()) + awake.DISPATCH)  # derived, not sized by hand
-        # waits for a person, a run place or the engine's build are not the run's work: the linger does not cover them
-        self.assertLess(awake.LINGER, min(flow.HOLD_RECHECK, flow.PLACE_RECHECK, support.WAIT_FOR_BUILD))
+    async def test_a_sleep_seen_while_holding_is_in_the_record_before_the_next_activity_body_runs(self) -> None:
+        await self.act("a", "flow_next")  # held
+        isolation.slept(time.time() - 600, time.time() - 5)
+        seen: list[int] = []
+        await self.act("a", "flow_exec", body=lambda: seen.append(len(self.record._read())))
+        self.assertEqual(seen, [1])
+        self.assertEqual(self.woken, [True])  # it may be only in a dark wake: woken to a full one, where the hold holds
+        await self.act("a", "flow_end")
+        self.assertEqual((len(self.record._read()), self.woken), (1, [True]))  # once per sleep
 
-    def test_each_workflow_that_holds_says_which_activities_end_its_turn(self) -> None:
-        self.assertEqual(awake.TURN_ENDS, {"flow_wait", "flow_close", "flow_fail", "production_done", "support_sweep"})
-        source = {w: inspect.getsource(inspect.getmodule(w)) for w in WORKFLOWS if w not in UPKEEP}  # type: ignore[arg-type]
-        for name in awake.TURN_ENDS:
-            self.assertTrue(any(f'"{name}"' in s for s in source.values()), name)
+    async def test_a_sleep_seen_holding_nothing_wakes_nothing(self) -> None:
+        isolation.slept(time.time() - 600, time.time() - 5)
+        await self.act("feed/tasks", "feed_read", None, feed.FeedWorkflow)  # upkeep, nothing in flight
+        self.assertEqual((len(self.record._read()), self.woken), (1, []))
 
-    def test_a_face_handing_over_a_persons_answer_holds_until_it_is_done_and_lets_go_after(self) -> None:
-        from engine import process
-        held = Held()
-        with mock.patch.object(process, "keep_awake", return_value=held), mock.patch.object(process, "wake_up"), \
-                mock.patch.object(process, "stop") as stop:
-            with self.assertRaises(RuntimeError), awake.handing():
-                stop.assert_not_called()
-                raise RuntimeError("the answer was refused")
-            stop.assert_called_once_with(held)  # however the hand-over ended
+    async def test_a_heartbeat_the_worker_relays_reads_the_record(self) -> None:
+        sent: list[tuple[Any, ...]] = []
 
-    def test_delivery_holds_from_one_pull_to_the_next_whatever_the_feed_sets(self) -> None:
-        said: list[timedelta] = []
-        with mock.patch.object(delivery, "deliver", mock.AsyncMock(return_value=[])) as deliver, \
-                mock.patch.object(feedkinds, "rescue", lambda s: []), \
-                mock.patch.object(feedkinds.watch, "watch", mock.AsyncMock(return_value=[])):
-            for pull in (30, 60, 600):
-                ref = mock.Mock(pull_seconds=pull)
-                asyncio.run(feedkinds._delivery_read(mock.Mock(), ref, False))
-                said.append(deliver.call_args.args[3])
-        self.assertEqual(said, [timedelta(seconds=p) + feed.READ for p in (30, 60, 600)])
-        self.assertEqual(feeds.kinds()["delivery"].read, feedkinds._delivery_read)
+        class Out:
+            def heartbeat(self, *details: Any) -> None:
+                sent.append(details)
+
+        class Beating(Next):
+            def init(self, outbound: Any) -> None:
+                self.out = outbound
+
+        inbound = self.awake.intercept_activity(Beating())  # type: ignore[arg-type]
+        inbound.init(Out())  # type: ignore[arg-type]
+        await self.act("a", "run_agent_session", body=lambda: None)
+        isolation.slept(time.time() - 600, time.time() - 5)
+        inbound.next.out.heartbeat({"pid": 1})  # type: ignore[attr-defined]
+        await self.awake.noticed()
+        self.assertEqual((sent, len(self.record._read()), self.woken), ([({"pid": 1},)], 1, [True]))
+
+    def test_the_hold_is_a_function_of_state_only_no_constant_of_time_decides_it(self) -> None:
+        source = Path(awake.__file__).read_text()
+        for clock in (r"\btimedelta\b", r"\bimport time\b", r"\btime\.", r"\bsleep\(", r"\bcall_later\b",
+                      r"\bcall_at\b", r"\bwait_for\b", r"\btimeout\b", r"\bLINGER\b"):
+            self.assertIsNone(re.search(clock, source), clock)
+
+    def test_every_workflow_that_holds_says_when_its_turn_ends_by_activities_it_has(self) -> None:
+        for w in WORKFLOWS:
+            if w in UPKEEP:
+                continue
+            module = sys.modules[w.__module__]
+            self.assertTrue(callable(getattr(module, "turn_ended", None)), w.__name__)
+            rule = inspect.getsource(module.turn_ended)
+            rest = inspect.getsource(module).replace(rule, "")
+            for name in re.findall(r'"([a-z]+_[a-z_]+)"', rule):
+                self.assertIn(f'"{name}"', rest, f"{w.__name__}: no activity {name}")
 
 
 if __name__ == "__main__":

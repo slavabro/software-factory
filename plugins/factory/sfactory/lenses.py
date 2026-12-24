@@ -8,6 +8,7 @@ run, and a skill reads the answer instead of re-judging a table in prose:
     factory lenses --changed [--base BRANCH]   the lenses the branch's diff against BRANCH (default branch) calls for
     factory lenses --design FILE               the lenses a design file calls for, by the paths and words it holds
     factory lenses --check-report FILE         the review gate's report (review.json) keeps its contract: exit 1 says why
+    factory lenses --render FILE [--fix BAR]   the `## Review gate` block of a report, for a PR's body
 
 **Unknown means all**: when the diff cannot be computed, or a design names no paths, a lens that needs that knowledge runs,
 and the answer says `complete: false` and why. A reviewer is never skipped for want of information.
@@ -211,11 +212,10 @@ def judging_skills(cfg: config_mod.Config) -> list[str]:
     return found
 
 
-# ---- the review gate's report: the data the factory reads (the block in the PR is for people) ---------------------
+# ---- the review gate's report: the data the factory reads, and the block it renders for people --------------------
 
-REPORT = "review.json"  # what the review gate keeps (review-code, "The report"): each lens it chose and the findings
+REPORT = "review.json"  # what the review gate keeps (review-code, "The report"): each lens it chose and its findings
 SEVERITIES = ("blocking", "major", "minor")
-OUTCOMES = ("fixed", "rebutted", "unresolved")  # what the gate did with a finding at its bar; none: below it
 
 
 def chosen(cfg: config_mod.Config, root: Path) -> list[str]:
@@ -240,9 +240,8 @@ def read_report(path: Path) -> tuple[dict[str, Any] | None, str]:
 def report_problems(report: dict[str, Any], chose: list[str]) -> list[str]:
     """Why a review report does not keep the gate's contract, [] when it does: `lenses` has an entry with `reported`
     true for every lens the factory chose for the branch (`chose`, as `chosen` gives it) and every lens a finding
-    names; each finding names its lenses, a severity, a place and what it found; and a fixed one was read again by a
-    lens that raised it (`reread` is `resolved`). A gate whose lenses did not report has not reviewed, and a fix no
-    lens read again is unreviewed."""
+    names, and each finding names its lenses, a severity, a place and what it found. A gate whose lenses did not report
+    has not reviewed."""
     found: list[str] = []
     listed = report.get("lenses")
     entries = [e for e in listed if isinstance(e, dict) and isinstance(e.get("name"), str)] \
@@ -267,21 +266,72 @@ def report_problems(report: dict[str, Any], chose: list[str]) -> list[str]:
         for key in ("place", "finding"):
             if not (isinstance(item.get(key), str) and item[key].strip()):
                 found.append(f"finding {n}: `{key}` says it")
-        if item.get("outcome", "") not in ("", *OUTCOMES):
-            found.append(f"finding {n}: `outcome` is one of {', '.join(OUTCOMES)}, or none below the bar")
-        elif item.get("outcome") == "fixed" and item.get("reread") != "resolved":
-            found.append(f"finding {n} ({item.get('place')}): fixed, and no lens that raised it read the fix again "
-                         "(`reread`: `resolved`): run the check of section 7b on it")
     return found
 
 
-def left(report: dict[str, Any]) -> list[str]:
-    """The findings a report leaves to a later task: those neither fixed nor rebutted (below the bar, or unresolved at
-    it), one line each."""
+def bar_of(words: str) -> tuple[str, ...]:
+    """The severities a bar holds (`fix`, e.g. "blocking major"), in order; blocking always."""
+    named = set(words.replace(",", " ").split())
+    return tuple(s for s in SEVERITIES if s == "blocking" or s in named)
+
+
+def at_bar(report: dict[str, Any], bar: tuple[str, ...]) -> list[dict[str, Any]]:
+    """The report's findings at the bar: what goes back to the build."""
+    return [f for f in report.get("findings", []) if f.get("severity") in bar]
+
+
+def below_bar(report: dict[str, Any], bar: tuple[str, ...]) -> list[dict[str, Any]]:
+    """The report's findings below the bar: what is left for a task."""
+    return [f for f in report.get("findings", []) if f.get("severity") not in bar]
+
+
+def lines(findings: list[dict[str, Any]]) -> list[str]:
+    """Each finding as one line: `- [lens, severity] `place`: finding. Fix: fix.`"""
     return [f"- [{'+'.join(f['lenses'])}, {f['severity']}] `{f['place']}`: {f['finding'].rstrip('.')}."
-            + (f" Fix: {f['fix'].rstrip('.')}." if f.get("fix") else "")
-            + (f" Unresolved: {f['note']}" if f.get("outcome") == "unresolved" and f.get("note") else "")
-            for f in report.get("findings", []) if f.get("outcome") not in ("fixed", "rebutted")]
+            + (f" Fix: {f['fix'].rstrip('.')}." if f.get("fix") else "") for f in findings]
+
+
+def verdict(report: dict[str, Any], name: str) -> str:
+    """What one lens reported, in words: `no findings`, `2 findings (0 blocking, 1 major, 1 minor)`, or `no report`."""
+    entry = next((e for e in report.get("lenses", []) if e.get("name") == name), {})
+    if entry.get("reported") is not True:
+        return "no report" + (f" ({entry['why']})" if entry.get("why") else "")
+    mine = [f for f in report.get("findings", []) if name in f.get("lenses", [])]
+    if not mine:
+        return "no findings"
+    counts = ", ".join(f"{sum(f['severity'] == s for f in mine)} {s}" for s in SEVERITIES)
+    return f"{len(mine)} finding{'s' if len(mine) != 1 else ''} ({counts})"
+
+
+def render(report: dict[str, Any], bar: tuple[str, ...], open_at_bar: bool = False) -> str:
+    """The `## Review gate` block the PR's body carries, from the report alone: what was reviewed, each lens's verdict,
+    the findings at the bar and those left. `open_at_bar`: the bar's sends back are used up and findings at it remain,
+    so they lead the block, for the person to decide at the merge question."""
+    at, below = at_bar(report, bar), below_bar(report, bar)
+    head, base = report.get("head", "?"), report.get("base", "?")
+    how = (f" {str(report['review']).capitalize()}" + (f", because {report['why']}" if report.get("why") else "") + "."
+           if report.get("review") else "")
+    out = ["## Review gate", ""]
+    if open_at_bar:
+        out += ["**Open at the bar:** the build's sends back are used up and these findings remain. You decide at "
+                "the merge question.", "", *lines(at), ""]
+    out += [f"Reviewed `{head}` against `{base}`.{how} The bar: {', '.join(bar)}.", "", "**Lenses:**"]
+    for e in report.get("lenses", []):
+        ran = f"carried forward from attempt {e.get('attempt', '?')}" if e.get("carried") else \
+            f"ran at attempt {e['attempt']}" if e.get("attempt") else "ran"
+        out.append(f"- {e['name']}: {ran}: {verdict(report, e['name'])}")
+    skipped = "; ".join(f"{s.get('name')}: {s.get('why', '')}" for s in report.get("skipped", []) if isinstance(s, dict))
+    out.append(f"**Lenses skipped:** {skipped or 'none'}")
+    if report.get("complete") is False:
+        out.append("**The lens list was incomplete: every lens of the mode ran.**")
+    out += ["", "### Verdict", "", ("Request changes: findings at the bar remain." if at else
+                                    "Approve: no finding at the bar.")]
+    if report.get("summary"):
+        out += ["", "### What it changes", "", str(report["summary"])]
+    if not open_at_bar:
+        out += ["", "### At the bar", "", *(lines(at) or ["none"])]
+    out += ["", "### Left, filed", "", *(lines(below) or ["none"])]
+    return "\n".join(out) + "\n"
 
 
 def check_report(cfg: config_mod.Config, path: Path, out: Callable[[str], None]) -> int:
@@ -294,7 +344,7 @@ def check_report(cfg: config_mod.Config, path: Path, out: Callable[[str], None])
     out(f"{path.name} does not keep the review gate's contract:")
     for problem in problems:
         out(f"- {problem}")
-    out(f"Save {path.name} again as review-code's section 7b says, then say you are done.")
+    out(f"Save {path.name} again as review-code's \"The report\" says, then say you are done.")
     return 1
 
 
@@ -319,11 +369,20 @@ def main(argv: list[str], cfg: config_mod.Config, out: Callable[[str], None] = p
     what.add_argument("--design", type=Path, help="a design file: the paths and words it holds")
     what.add_argument("--check-report", type=Path, metavar="FILE",
                       help=f"the review gate's {REPORT}: every lens the branch calls for reported, in its fields")
+    what.add_argument("--render", type=Path, metavar="FILE", help=f"print the `## Review gate` block of a {REPORT}")
+    ap.add_argument("--fix", default="", help="with --render: the severities at the bar besides blocking, e.g. major")
     ap.add_argument("--base", default=cfg.default_branch, help="the branch the diff is against (default: the default branch)")
     ap.add_argument("--json", action="store_true")
     args = ap.parse_args(argv)
     if args.check_report:
         return check_report(cfg, args.check_report, out)
+    if args.render:
+        report, why = read_report(args.render)
+        if report is None:
+            out(f"factory lenses: {why}")
+            return 1
+        out(render(report, bar_of(args.fix)).rstrip("\n"))
+        return 0
     guidance = guidance_for(cfg)
     if args.design:
         if not args.design.is_file():

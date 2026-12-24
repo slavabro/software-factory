@@ -124,9 +124,8 @@ class CallRoutes(Suite):
                 self.assertEqual([e["inputs"].get("tiers") for e in local], ["evals"] if pid != "upgrade" else [], pid)
                 checks = [e for e in entries if e["block"] == "factory:ci-checks"]
                 work = "upgrade" if pid == "upgrade" else "build"
-                # the build's flows check again the head the review gate and a sync push, before the person is asked
-                self.assertEqual([c["on_fail"] for c in checks],
-                                 [{"back_to": work, "retries": 2}] * (1 if pid == "upgrade" else 2), pid)
+                # one CI wait, on the head the person is asked about: nothing changes it after the checks
+                self.assertEqual([c["on_fail"] for c in checks], [{"back_to": work, "retries": 2}], pid)
                 self.assertEqual({e["calls"][-1][1] for e in entries if e["block"] == "factory:deprecations"},
                                  {"deprecation-check"} if pid == "upgrade" else set())
                 nodes = list(flowgraph.nodes(entries, sdlc.stages(callflow.expand(library, pid).steps), str))

@@ -18,7 +18,7 @@ from dataclasses import dataclass
 from enum import StrEnum
 from pathlib import Path
 
-from .decide import DOCS_SETTLE_SECONDS, Policy, ci_words, short, world_failed
+from .decide import DOCS_SETTLE_SECONDS, Policy, ci_words, gate_green, short, world_failed
 from .forge import Forge, ForgeError
 from .model import TEMPFAIL, Check, PullRequest
 
@@ -43,6 +43,7 @@ class State(StrEnum):
     RED = "red"  # the code's: a check failed
     WORLD = "world"  # every red check was ended by the world (cancelled, timed out, never started)
     WAIT = "wait"  # not known yet
+    NONE = "none"  # no checks on the commit (yet, or CI skipped it)
     GONE = "gone"  # the pull request is not open
 
 
@@ -60,19 +61,28 @@ def read(pr: PullRequest, pushed: str | None, files: tuple[str, ...], policy: Po
     if pushed and pushed != pr.head:
         return Reading(State.WAIT, f"the forge has not yet put the push ({short(pushed)}) on the pull request", pr.head)
     seen = judge(pr.checks, policy, pr.head)
-    if seen.words == "no checks yet" and policy.is_docs_only(files) and now - pr.updated >= DOCS_SETTLE_SECONDS:
-        return Reading(State.PASSED, "docs-only, no checks", pr.head)
+    if seen.state is State.NONE:
+        if policy.is_docs_only(files) and now - pr.updated >= DOCS_SETTLE_SECONDS:
+            return Reading(State.PASSED, "docs-only, no checks", pr.head)
+        return Reading(State.WAIT, seen.words, pr.head)
     return seen
 
 
 def judge(checks: tuple[Check, ...], policy: Policy, head: str = "") -> Reading:
-    """The checks of one commit, judged once none of them runs: no checks yet is not known yet. Pure."""
+    """CI's one verdict on a commit from all its check runs, which every reader uses: the lane on its candidate and on
+    the default branch (the forge's `base_ci`), and a release (deploy/releases.py). Each check as it
+    stands (`decide.standing`); judged once none of them goes; with a gate named (`[ci] gate`), passed only once it
+    passed too. Pure."""
     checks = tuple(c for c in checks if c.name)
     words, failed, pending = ci_words(checks, policy)
-    if words == "no checks yet" or pending:
+    if words == "no checks yet":
+        return Reading(State.NONE, words, head)
+    if pending:
         return Reading(State.WAIT, words, head)
     if failed:
         return Reading(State.WORLD if world_failed(checks, policy) else State.RED, words, head)
+    if not gate_green(checks, policy):
+        return Reading(State.WAIT, f"no green '{policy.gate_check}' yet", head)
     return Reading(State.PASSED, words, head)
 
 

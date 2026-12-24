@@ -448,6 +448,22 @@ class ThePrinciples(unittest.TestCase):
         self.assertTrue(principles.digest)
         self.assertEqual(sorted(principles.fixed), sorted(r for r, _ in principles.digest))
 
+    def test_no_magic_values_is_a_fixed_principle_the_reviewers_hold(self):
+        """A number that decides behaviour is a bound, a setting or a domain fact: a rule no project waives, checked by the
+        lenses that read code and design, and by the testing practice for time in tests."""
+        principles = practices.shipped()["principles"]
+        self.assertIn("principles.no-magic-values", principles.fixed)
+        checks = (practices.SKILLS_DIR / "practice-principles" / "references" / "checks.md").read_text()
+        self.assertIn("principles.no-magic-values", checks)
+        for lens in ("lens-code", "lens-architect"):
+            with self.subTest(lens=lens):
+                self.assertIn("principles.no-magic-values", (practices.SKILLS_DIR / lens / "SKILL.md").read_text())
+        rules = (practices.SKILLS_DIR.parent / "rules" / "engineering.md").read_text()
+        self.assertIn("No magic values", rules)  # the one text; the principle and the repo's CLAUDE.md point at it
+        self.assertIn("engineering rules §6", dict(principles.digest)["principles.no-magic-values"])
+        testing = dict(practices.shipped()["testing"].digest)
+        self.assertIn("controlled clock", testing["testing.deterministic"])
+
     def test_the_habit_is_written_where_a_send_back_is_handled(self):
         said = " ".join((practices.SKILLS_DIR / "practice-principles" / "SKILL.md").read_text().split())
         self.assertIn("gives twice", said)

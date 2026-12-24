@@ -12,7 +12,6 @@ events concern it. A new one is one `register(Kind(...))`.
 from __future__ import annotations
 
 import asyncio
-from datetime import timedelta
 from pathlib import Path
 from typing import Any
 
@@ -23,7 +22,6 @@ from engine.feeds import Context, Kind, Subject, register
 from engine.models import MACHINE, EmitInput, FeedRef, FeedResult, FlowRef
 from engine.settings import EngineSettings
 from engine.support import service as support_service
-from engine.workflows import feed as feed_workflow
 
 MAX_EVENTS = 50  # events one read fires; more is a bulk change (a move job), which flows don't follow one by one
 
@@ -127,7 +125,8 @@ def rescue(settings: EngineSettings) -> list[str]:
     if head is None or head == running:
         return []
     try:
-        passed = next((r.version for r in deploy_releases.merges(source.root, source.branch(), "", LOOK_BACK)
+        passed = next((r.version for r in deploy_releases.merges(source.root, source.branch(), deploy_releases.Policy(),
+                                                                    LOOK_BACK)
                        if r.ci == deploy_releases.PASSED), None)
     except Exception:  # noqa: BLE001 — GitHub unreachable or `gh` missing: the next read tries again
         return []
@@ -148,8 +147,7 @@ async def _delivery_read(ctx: Context, ref: FeedRef, full_read: bool) -> tuple[F
     events (watch.py). A pull, a push and a full read are the same read: what each product is now. A product ahead of
     the engine is shipped to it first (`rescue`)."""
     said = await asyncio.to_thread(rescue, ctx.settings)
-    # held, while a release is on its way, until the next pull's read is done, whatever the feed's interval
-    said += await delivery.deliver(ctx.client, ctx.settings, ctx.readings, timedelta(seconds=ref.pull_seconds) + feed_workflow.READ)
+    said += await delivery.deliver(ctx.client, ctx.settings, ctx.readings)
     said += await watch.watch(ctx.client, ctx.settings, ctx.readings)
     return FeedResult(ok=True, changed=len(said), message="; ".join(said[:3])), []
 

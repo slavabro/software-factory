@@ -47,11 +47,10 @@ from temporalio.client import Client
 from temporalio.common import WorkerDeploymentVersion
 from temporalio.service import RPCError, RPCStatusCode
 
-from engine import awake, discuss, feeds, registry, schedules
+from engine import discuss, feeds, registry, schedules, sleeps
 from engine.recorded import recorded
 from engine import settings as settings_mod
 from engine.activities import flows as flow_acts
-from engine.activities.agent import slept_marker
 from engine.activities import upkeep as upkeep_acts
 from engine.factory import agentsession as factory_agentsession
 from engine.factory import callflow as factory_callflow
@@ -1955,26 +1954,52 @@ def run_actions(run_id: str) -> list[dict[str, Any]]:
 
 @dataclass(frozen=True)
 class Slept:
-    """The machine slept while a run's step was working (activities/agent.slept_marker: its latest attempt that
-    noticed a sleep)."""
+    """The machine slept while a run's steps were working (engine/sleeps.py, the machine's record): in all, and in the
+    step it slept through most."""
     step: str
-    slept: int  # seconds asleep
-    awake: int  # seconds awake in that attempt
+    slept: int  # seconds asleep while its steps worked
+    awake: int  # seconds that step was awake
+    power: str = ""  # why a hold may not have held it (on battery, a Mac); "" none said
+
+
+LEGACY_SLEPT = ".slept"  # next to a run's log, written by builds before the machine's record: read, never written
 
 
 def run_slept(settings: EngineSettings, run_id: str) -> Slept | None:
-    """Whether sleep held up an engine run, and where, from the record its agent step keeps next to its log; None when
-    none was noticed."""
+    """Whether sleep held up an engine run, and where: the machine's record against the run's steps (any kind). A run
+    from before the record keeps what its agent step wrote next to its log. None when it did not sleep."""
     run = factory_runlog.get(run_id)
     if run is None or run.executor != "engine":
         return None
+    record, now = sleeps.Record(settings.state), time.time()
+    per: dict[str, tuple[float, float]] = {}  # step -> (asleep, awake)
+    powers: list[str] = []
+    for row in run.steps:
+        began = _ts(row.begun)
+        ended = _ts(row.ended) if row.ended else now
+        if began is None or ended is None:
+            continue
+        during = record.between(began, ended)
+        asleep = sum(x.within(began, ended) for x in during)
+        if asleep > 0:
+            was = per.get(row.step, (0.0, 0.0))
+            per[row.step] = (was[0] + asleep, was[1] + ended - began - asleep)
+            powers += [x.power for x in during if x.power]
+    if per:
+        step, (_, awake) = max(per.items(), key=lambda kv: kv[1][0])
+        return Slept(step, int(sum(a for a, _ in per.values())), int(awake), powers[0] if powers else "")
     ref = FlowRef(repo=run.root, project_id=run.project, process=run.process)
     try:
-        seen = json.loads(slept_marker(flow_acts.flow_paths(settings, ref, run.id).log).read_text())
+        seen = json.loads(Path(flow_acts.flow_paths(settings, ref, run.id).log + LEGACY_SLEPT).read_text())
         said = Slept(str(seen.get("step") or ""), int(seen["slept"]), int(seen["awake"]))
     except (OSError, ValueError, KeyError, TypeError, AttributeError):
         return None
     return said if said.slept > 0 else None
+
+
+def _ts(iso: str | None) -> float | None:
+    parsed = factory_runlog.parse_ts(iso)
+    return parsed.timestamp() if parsed else None
 
 
 def run_outputs(run_id: str) -> list[dict[str, Any]]:
@@ -2332,17 +2357,16 @@ async def resume_run(client: Client, settings: EngineSettings, run_id: str, who:
     run = factory_runlog.get(run_id)
     assert run is not None
     ref = FlowRef(repo=str(flow_root(settings, run.project)), project_id=run.project, process=run.process)
-    with awake.handing():  # an ended run held nothing: held from here until the worker holds it
-        workflow_id = await flow_acts.start_flow(
-            client, FlowInput(ref=ref, run_id=run_id, target=run.target, subject=run.subject, who=who, person=True,
-                              trigger="resume"), f"{run_id}/resume-{len(run.steps)}")
-        log_action(settings, who, "flow-resume", f"{run.project}/{run.process}/{run_id}", "failed", "resumed")
+    workflow_id = await flow_acts.start_flow(
+        client, FlowInput(ref=ref, run_id=run_id, target=run.target, subject=run.subject, who=who, person=True,
+                          trigger="resume"), f"{run_id}/resume-{len(run.steps)}")
+    log_action(settings, who, "flow-resume", f"{run.project}/{run.process}/{run_id}", "failed", "resumed")
 
-        def reopened() -> bool:
-            now = factory_runlog.get(run_id)
-            return now is not None and now.workflow == workflow_id
+    def reopened() -> bool:
+        now = factory_runlog.get(run_id)
+        return now is not None and now.workflow == workflow_id
 
-        await recorded(reopened, client, workflow_id)
+    await recorded(reopened, client, workflow_id)
     return said
 
 
@@ -2432,13 +2456,12 @@ async def answer_flow(client: Client, settings: EngineSettings, run_id: str, ste
     ref = FlowRef(repo=str(flow_root(settings, run.project)), project_id=run.project, process=run.process)
     attempt = run.open_step.attempt if run.open_step else 1
     asked = str(item.get("question") or "")
-    with awake.handing():  # the run held nothing while it waited: held from here until the worker holds it
-        workflow_id = await flow_acts.start_flow(
-            client, FlowInput(ref=ref, run_id=run_id, target=run.target, subject=run.subject, who=who, person=person,
-                              trigger="answer", answer_step=step, answer=outcome, answer_note=note),
-            f"{run_id}/{step}-{attempt}")
-        log_action(settings, who, "flow-answer", f"{run.project}/{run.process}/{run_id}.{step}", None, outcome)
-        await recorded(lambda: _answered(run_id, step, attempt, asked), client, workflow_id)
+    workflow_id = await flow_acts.start_flow(
+        client, FlowInput(ref=ref, run_id=run_id, target=run.target, subject=run.subject, who=who, person=person,
+                          trigger="answer", answer_step=step, answer=outcome, answer_note=note),
+        f"{run_id}/{step}-{attempt}")
+    log_action(settings, who, "flow-answer", f"{run.project}/{run.process}/{run_id}.{step}", None, outcome)
+    await recorded(lambda: _answered(run_id, step, attempt, asked), client, workflow_id)
     return workflow_id
 
 
@@ -2450,6 +2473,7 @@ async def emit_event(client: Client, settings: EngineSettings, event: str, repo:
     result = await flow_acts.emit(client, settings, EmitInput(event=event, repo=root, data=data or {}, who=who,
                                                               person=person))
     log_action(settings, who, "emit", event, None, {"repo": root, "started": result.started})
+    await asyncio.gather(*(flow_acts.started(client, w) for w in result.started))  # each run in the record
     return result
 
 
