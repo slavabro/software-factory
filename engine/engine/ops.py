@@ -85,7 +85,7 @@ from engine.factory import sources as factory_sources
 from engine.factory import starts as factory_starts
 from engine.factory import templates as factory_templates
 from engine.factory import install
-from engine.models import MACHINE, EmitInput, EmitResult, FlowInput, FlowRef
+from engine.models import MACHINE, EmitInput, EmitResult, FlowInput, FlowRef, schedule_of
 from engine.settings import DEPLOYMENT, NAMESPACE, TASK_QUEUE, EngineSettings
 
 Who = str  # a principal: "cli", "desk", "engine" (its own upkeep), "factory" (a schedule or an event it started),
@@ -116,7 +116,7 @@ class FlowSchedule:
     """One `schedule:` trigger of a flow, as its Temporal Schedule has it."""
     project_id: str
     process: str
-    index: int
+    index: int  # which of the flow's `schedule:` triggers (sfactory/flow.py schedule_triggers)
     schedule: ScheduleView
 
 
@@ -143,15 +143,11 @@ class RepoView:
 
 def flow_schedules(root: str, scheduled: dict[str, ScheduleView]) -> tuple[FlowSchedule, ...]:
     """The flow schedules that start their runs in the checkout at `root`, as each schedule holds it, so a repo that
-    can't be read (its checkout gone) still has them (`schedule/<project>/flow-<process>-<index>`, FlowRef)."""
+    can't be read (its checkout gone) still has them (`schedule/<project>/flow-<process>-<n>`, FlowRef)."""
     out = []
     for sid, view in sorted(scheduled.items()):
-        if view.checkout != root:
-            continue
-        project, _, rest = sid.removeprefix(schedules.PREFIX).rpartition("/flow-")
-        process, _, index = rest.rpartition("-")
-        if project and process and index.isdigit():
-            out.append(FlowSchedule(project, process, int(index), view))
+        if view.checkout == root and (named := schedule_of(sid)) is not None:
+            out.append(FlowSchedule(*named, view))
     return tuple(out)
 
 
@@ -1271,9 +1267,9 @@ def step_fields(view: FlowView, entry: dict[str, Any]) -> list[Field]:
 
 
 def flow_fields(view: FlowView) -> list[Field]:
-    out = [Field(f"schedule.{i}", "Schedule", "text",
+    out = [Field(f"schedule.{n}", "Schedule", "text",
                  f"Five cron fields in {view.time_zone}, e.g. 0 6 * * 1 = Mondays 06:00.")
-           for i, t in enumerate(view.triggers) if "schedule" in t]
+           for n, _ in enumerate(factory_flow.schedule_triggers(view.triggers))]
     if view.engine:
         out.append(Field("limits.budget_usd", "Cost cap per run", "number",
                          "An engine run stops before its next agent step once it has spent this much.", "$"))
@@ -1289,7 +1285,7 @@ def field_now(view: FlowView, entry: dict[str, Any] | None, f: Field) -> tuple[s
     """(the form's value now, where it comes from: "" when set here, else "default")."""
     if entry is None:
         if f.key.startswith("schedule."):
-            return str(view.triggers[int(f.key.split(".")[1])]["schedule"]), ""
+            return str(factory_flow.schedule_triggers(view.triggers)[int(f.key.split(".")[1])]["schedule"]), ""
         if f.key.startswith("limits."):
             value = view.limits.get(f.key.split(".")[1])
             return ("" if value is None else f"{value:g}" if isinstance(value, float) else str(value)), ""
@@ -1997,7 +1993,8 @@ async def run_flow(client: Client, settings: EngineSettings, repo: str, process:
                    subject: str = "", data: dict[str, str] | None = None, who: Who = "cli", person: bool = True,
                    schedule: int | None = None) -> str:
     """Start a run of a flow now (`factory engine flow run`, Run once now…), on a subject of a target when given, or
-    as its `schedule`-th trigger would (that schedule's own target and subject: sfactory/targets.py scheduled_on).
+    as its `schedule`-th `schedule:` trigger would (that schedule's own target and subject: sfactory/targets.py
+    scheduled_on).
     The flow must take the subject (targets.check, here and again when the run starts); the run checks its budgets
     itself, and waits at an agent step while the spend switch is off."""
     try:
@@ -2009,12 +2006,11 @@ async def run_flow(client: Client, settings: EngineSettings, repo: str, process:
     with flow_acts.merged(ref) as project:
         if process not in project.processes:
             raise OpError(f"{name} has no flow {process} on its default branch")
-        triggers = project.processes[process].get("triggers", [])
+        crons = factory_flow.schedule_triggers(project.processes[process].get("triggers"))
         if schedule is not None:
-            if not (0 <= schedule < len(triggers) and isinstance(triggers[schedule], dict)
-                    and "schedule" in triggers[schedule]):
+            if not 0 <= schedule < len(crons):
                 raise OpError(f"{process} has no schedule {schedule}")
-            target, subject = factory_targets.scheduled_on(triggers[schedule])
+            target, subject = factory_targets.scheduled_on(crons[schedule])
         if said := factory_starts.check(project, process, "engine", target, subject):
             raise OpError(said)
     workflow_id = await flow_acts.start_flow(

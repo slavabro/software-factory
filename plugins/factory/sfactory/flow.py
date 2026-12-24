@@ -1919,23 +1919,24 @@ def parse_value(text: str) -> Any:
 @dataclass(frozen=True)
 class Change:
     """One setting to change. `step` "" is the process itself, whose settings are PROCESS_SETTINGS (`schedule.<n>` is
-    the cron of its n-th trigger). `value` None removes the setting: the block's or the catalog's default applies."""
+    the cron of its n-th `schedule:` trigger, schedule_triggers). `value` None removes the setting: the block's or the
+    catalog's default applies."""
 
     step: str
     key: str
     value: Any
 
 
-PROCESS_SETTINGS = ("limits.budget_usd", "limits.budget_minutes", "runs_in")  # and schedule.<trigger index>
+PROCESS_SETTINGS = ("limits.budget_usd", "limits.budget_minutes", "runs_in")  # and schedule.<n> (schedule_triggers)
 
 
 def _get(process: dict[str, Any], change: Change) -> Any:
     if change.step:
         return _find(process, change.step).get(change.key)
     if change.key.startswith("schedule."):
-        triggers = process.get("triggers", [])
-        index = int(change.key.split(".", 1)[1])
-        return triggers[index].get("schedule") if index < len(triggers) and "schedule" in triggers[index] else None
+        crons = schedule_triggers(process.get("triggers"))
+        n = int(change.key.split(".", 1)[1])
+        return crons[n]["schedule"] if n < len(crons) else None
     if change.key.startswith("limits."):
         return process.get("limits", {}).get(change.key.split(".", 1)[1])
     return process.get(change.key)
@@ -1954,14 +1955,14 @@ def _set(process: dict[str, Any], change: Change, project: sdlc.Project) -> None
         else:
             target[change.key] = change.value
     elif change.key.startswith("schedule."):
-        index = int(change.key.split(".", 1)[1])
-        triggers = process.get("triggers", [])
-        if index >= len(triggers) or "schedule" not in triggers[index]:
-            raise FlowError(f"trigger {index} of this flow is not a schedule")
+        n = int(change.key.split(".", 1)[1])
+        crons = schedule_triggers(process.get("triggers"))
+        if n >= len(crons):
+            raise FlowError(f"this flow has no schedule {n} (schedules count from 0, among its `schedule:` triggers)")
         if change.value is None:
-            del triggers[index]
+            process["triggers"] = [t for t in process["triggers"] if t is not crons[n]]
         else:
-            triggers[index]["schedule"] = change.value
+            crons[n]["schedule"] = change.value
     elif change.key.startswith("limits."):
         limits = process.setdefault("limits", {})
         if change.value is None:
@@ -2683,10 +2684,18 @@ def events_listened(processes: dict[str, dict[str, Any]]) -> set[str]:
             if isinstance(t, dict) and isinstance(t.get("event"), str)}
 
 
-def scheduled(processes: dict[str, dict[str, Any]]) -> list[tuple[str, int, str]]:
-    """(flow id, trigger index, cron) for every `schedule:` trigger of a project's `processes`, in file order."""
-    return [(pid, i, t["schedule"]) for pid, proc in sorted(processes.items())
-            for i, t in enumerate(proc.get("triggers", [])) if isinstance(t, dict) and isinstance(t.get("schedule"), str)]
+def schedule_triggers(triggers: Any) -> list[dict[str, Any]]:
+    """A flow's `schedule:` triggers, in file order. A schedule's number is its place among these alone (its engine
+    schedule's id, its tick runs, the `schedule.<n>` setting), so adding, removing or moving any other trigger renames
+    none."""
+    return [t for t in triggers if isinstance(t, dict) and isinstance(t.get("schedule"), str)] \
+        if isinstance(triggers, list) else []
+
+
+def scheduled(processes: dict[str, dict[str, Any]]) -> list[tuple[str, int, dict[str, Any]]]:
+    """(flow id, schedule number, trigger) for every `schedule:` trigger of a project's `processes`, in file order."""
+    return [(pid, n, t) for pid, proc in sorted(processes.items())
+            for n, t in enumerate(schedule_triggers(proc.get("triggers")))]
 
 
 def run_cost(run: runlog.Run) -> float:

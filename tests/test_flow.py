@@ -4,6 +4,7 @@ Every repo, transcript and `gh` here is local and synthetic.
 Run: python3 -m unittest discover -s tests"""
 
 import contextlib
+import copy
 import datetime as dt
 import io
 import json
@@ -755,6 +756,31 @@ class FlowFiguresTests(Sandbox):
         self.assertEqual([w.text for w in third["times"].steps["build"].whys], ["new words", "second words"])
 
 
+class ScheduleNumberTests(unittest.TestCase):
+    """A schedule is numbered among its flow's `schedule:` triggers alone: its engine id, its tick runs and its
+    `schedule.<n>` setting follow that number, so no other trigger renames it."""
+
+    def test_adding_removing_or_reordering_an_event_trigger_leaves_every_schedule_number_unchanged(self):
+        crons = [{"schedule": "*/5 * * * *"}, {"schedule": "0 6 * * 1", "on": "environment"}]
+        events = [{"manual": True}, {"event": "rollout.failed"}, {"event": "rollout.succeeded"}]
+        shapes = ([*crons], [*events, *crons], [crons[0], *events, crons[1]], [events[2], crons[0], events[0], crons[1]])
+        for triggers in shapes:
+            got = flow.scheduled({"landing": {"triggers": triggers}})
+            self.assertEqual([(pid, n, t) for pid, n, t in got], [("landing", 0, crons[0]), ("landing", 1, crons[1])],
+                             triggers)
+
+    def test_schedule_n_is_the_nth_schedule_whatever_triggers_come_before_it(self):
+        process = {"triggers": [{"manual": True}, {"event": "rollout.failed"}, {"schedule": "*/5 * * * *"}]}
+        changed = copy.deepcopy(process)
+        flow._set(changed, flow.Change("", "schedule.0", "0 7 * * *"), None)  # type: ignore[arg-type]
+        self.assertEqual(changed["triggers"][2], {"schedule": "0 7 * * *"})
+        self.assertEqual(flow._get(process, flow.Change("", "schedule.0", None)), "*/5 * * * *")
+        flow._set(changed, flow.Change("", "schedule.0", None), None)  # type: ignore[arg-type]
+        self.assertEqual(changed["triggers"], process["triggers"][:2])  # that one goes, the others stay
+        with self.assertRaisesRegex(flow.FlowError, "this flow has no schedule 1"):
+            flow._set(copy.deepcopy(process), flow.Change("", "schedule.1", "0 7 * * *"), None)  # type: ignore[arg-type]
+
+
 class SettingTests(Base):
     def test_changes_are_previewed_then_applied_through_the_writer(self):
         repo = make_project(self.base)
@@ -790,7 +816,7 @@ class SettingTests(Base):
         path, _ = flow.apply(project, "feature", [C("", "runs_in", None)])
         self.assertNotIn("runs_in", json.loads(path.read_text()))
         self.assertEqual(starts.allowed(project.cfg, project.processes["feature"]), list(project.cfg.sdlc.runs_in))
-        with self.assertRaisesRegex(flow.FlowError, "trigger 0 of this flow is not a schedule"):
+        with self.assertRaisesRegex(flow.FlowError, "this flow has no schedule 0"):
             flow.preview(project, "feature", [C("", "schedule.0", "0 6 * * 1")])
         with self.assertRaisesRegex(flow.FlowError, "not a flow setting"):
             flow.preview(project, "feature", [C("", "stages", [])])

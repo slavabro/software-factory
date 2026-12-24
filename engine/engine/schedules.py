@@ -1,10 +1,12 @@
 """Temporal Schedules from each repo's flows (docs/designs/engine.md, section 4; docs/factory-sdlc.md).
 
-One Schedule per `schedule:` trigger of a flow that runs in the engine, ID `schedule/<repo>/flow-<process>-<index>`
-(FlowRef.schedule_id), starting a FlowWorkflow: cron in the engine's time zone (engine.toml `time_zone`, default the
+One Schedule per `schedule:` trigger of a flow that runs in the engine, ID `schedule/<repo>/flow-<process>-<n>`
+(FlowRef.schedule_id, n counted among the flow's `schedule:` triggers alone), starting a FlowWorkflow: cron in the engine's time zone (engine.toml `time_zone`, default the
 home machine's; Temporal handles daylight saving), overlap SKIP (one run of a flow at a time), catchup window one
-day (a laptop that slept through the time runs once on waking), jitter 5 minutes. New schedules start paused until
-the flow has run once by hand. Reconciling creates, updates (keeping paused and its note) and deletes schedules to match the config. A repo
+day (a laptop that slept through the time runs once on waking), jitter 5 minutes. Paused and its note are the flow's
+on/off switch, a person's: reconcile creates, updates and deletes schedules to match the config and never changes it.
+An update keeps the schedule's own; a schedule made for a flow that already has some takes the flow's (`carried`); only
+a flow with none yet starts paused, until it has run once by hand. A repo
 that can't be read this time (no network, a broken config) keeps its schedules untouched and is reported.
 
 An unchanged schedule is left alone and not reported. The server keeps a cron as calendars, so the cron as described
@@ -43,7 +45,7 @@ from temporalio.api.common.v1 import Payload
 from temporalio.service import RPCError, RPCStatusCode
 
 from engine.factory import config, deploy_records, events, flow, identity, install, starts, targets
-from engine.models import FlowInput, FlowRef
+from engine.models import FlowInput, FlowRef, schedule_of
 from engine.settings import TASK_QUEUE, EngineSettings
 from engine.support import catalog
 
@@ -57,7 +59,7 @@ DIGEST = "factory_schedule"  # the action memo key holding `spec_digest`
 @dataclass(frozen=True)
 class Desired:
     flow: FlowRef
-    index: int  # which of the flow's triggers
+    index: int  # which of the flow's `schedule:` triggers (sfactory/flow.py schedule_triggers)
     cron: str
     target: str = "project"  # what its runs act on: a schedule on an environment names it (sfactory/targets.py)
     subject: str = ""
@@ -200,12 +202,12 @@ def desired(settings: EngineSettings) -> Wanted:
         record = deploy_records.RECORDS.get(repo.cfg.deploy.record)
         out.delivery |= repo.cfg.deploy.declared and record is not None and "request" in record.can
         out.delivery |= repo.cfg.deploy.declared and bool(wanted & set(events.PRODUCTION_EVENTS))  # production's events
-        for pid, i, cron in flow.scheduled(repo.processes):  # each flow's `schedule:` triggers, as merged
+        for pid, n, trigger in flow.scheduled(repo.processes):  # each flow's `schedule:` triggers, as merged
             if "engine" in starts.allowed(repo.cfg, repo.processes[pid]):  # its runs_in, else the project's
                 fref = FlowRef(repo=str(root), project_id=repo.project, process=pid)
-                on, subject = targets.scheduled_on(repo.processes[pid]["triggers"][i])
-                out.schedules[fref.schedule_id(i)] = Desired(
-                    fref, i, cron, on, subject, bool(repo.processes[pid].get("coalesce")))
+                on, subject = targets.scheduled_on(trigger)
+                out.schedules[fref.schedule_id(n)] = Desired(
+                    fref, n, trigger["schedule"], on, subject, bool(repo.processes[pid].get("coalesce")))
     return out
 
 
@@ -381,6 +383,25 @@ async def checkout_of(client: Client, sid: str) -> str:
         return UNKNOWN
 
 
+async def carried(client: Client, sid: str, have: set[str]) -> tuple[bool, str]:
+    """(paused, note) a schedule reconcile makes starts with: its flow's switch as the schedules it already has set it,
+    so a deploy never turns a flow on or off (a cron edited, a schedule added, an id renamed). The flow is off when
+    every schedule it has is paused (activities/flows.py switched_off reads the same); one with none yet is new."""
+    flow_ = schedule_of(sid)
+    states = []
+    for other in sorted(have):
+        if flow_ is not None and (got := schedule_of(other)) is not None and got[:2] == flow_[:2]:
+            try:
+                states.append((await client.get_schedule_handle(other).describe()).schedule.state)
+            except RPCError as e:
+                if e.status != RPCStatusCode.NOT_FOUND:
+                    raise
+    if not states:
+        return True, NEW_FLOW_NOTE
+    paused = all(s.paused for s in states)
+    return paused, next((s.note or "" for s in states if s.paused == paused), "")
+
+
 async def reconcile(client: Client, settings: EngineSettings) -> list[str]:
     want = await asyncio.to_thread(desired, settings)  # git fetches: off the event loop (the desk shares it)
     have = {s.id async for s in await client.list_schedules() if s.id.startswith(PREFIX)}
@@ -388,8 +409,11 @@ async def reconcile(client: Client, settings: EngineSettings) -> list[str]:
     for sid, w in sorted(want.schedules.items()):
         try:
             if sid not in have:
-                await client.create_schedule(sid, build(w, paused=True, note=NEW_FLOW_NOTE, time_zone=settings.time_zone))
-                report.append(f"created {sid} ({w.cron}, paused until a first run by hand)")
+                paused, note = await carried(client, sid, have)
+                await client.create_schedule(sid, build(w, paused=paused, note=note, time_zone=settings.time_zone))
+                report.append(f"created {sid} ({w.cron}, "
+                              + ("paused until a first run by hand)" if note == NEW_FLOW_NOTE and paused
+                                 else f"{'paused' if paused else 'on'}, as its flow was)"))
                 continue
 
             changed: list[bool] = []
