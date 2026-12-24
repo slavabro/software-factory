@@ -37,7 +37,7 @@ class RunIds(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
-        env = mock.patch.dict(os.environ, {"FACTORY_RUNS_DB": str(Path(self.tmp.name) / "runs.db")})
+        env = mock.patch.dict(os.environ, {"FACTORY_ENGINE_STATE": str(Path(self.tmp.name) / "state")})
         env.start()
         self.addCleanup(env.stop)
         self.machine = engine.machine_id()
@@ -92,28 +92,43 @@ for n in range(400):
 """
 
 
-class TwoMachines(unittest.TestCase):
-    def test_two_machines_starting_one_flow_in_the_same_second_never_share_an_id(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            children = []
-            for machine in ("mac-a", "mac-b"):  # each its own engine.toml and run log, as two machines are
-                home = Path(tmp) / machine
-                home.mkdir()
-                (home / "engine.toml").write_text(f'machine = "{machine}"\n')
-                env = {**os.environ, "PYTHONPATH": str(FACTORY), "FACTORY_ENGINE_CONFIG": str(home / "engine.toml"),
-                       "FACTORY_ENGINE_STATE": str(home), "FACTORY_RUNS_DB": str(home / "runs.db")}
-                children.append(subprocess.Popen([sys.executable, "-c", CHILD], env=env, text=True,
-                                                 stdin=subprocess.PIPE, stdout=subprocess.PIPE))
-            for child in children:
-                child.stdin.write("go\n")
-                child.stdin.flush()
-            made = [child.communicate()[0].split() for child in children]
-            self.assertEqual([child.returncode for child in children], [0, 0])
+def together(homes: list[tuple[str, Path, Path]]) -> list[list[str]]:
+    """The ids each child made: one per (machine, state folder, run log), all started together."""
+    children = []
+    for machine, state, log in homes:
+        state.mkdir(exist_ok=True)
+        (state / "engine.toml").write_text(f'machine = "{machine}"\n')
+        env = {**os.environ, "PYTHONPATH": str(FACTORY), "FACTORY_ENGINE_CONFIG": str(state / "engine.toml"),
+               "FACTORY_ENGINE_STATE": str(state), "FACTORY_RUNS_DB": str(log)}
+        children.append(subprocess.Popen([sys.executable, "-c", CHILD], env=env, text=True,
+                                         stdin=subprocess.PIPE, stdout=subprocess.PIPE))
+    for child in children:
+        child.stdin.write("go\n")
+        child.stdin.flush()
+    made = [child.communicate()[0].split() for child in children]
+    assert [child.returncode for child in children] == [0] * len(children)
+    return made
+
+
+class ManyLogs(unittest.TestCase):
+    def assert_apart(self, made: list[list[str]]) -> None:
         a, b = made
         self.assertEqual(len(set(a) | set(b)), len(a) + len(b))
-        stamps = [{i.split("-mac-")[0] for i in ids} for ids in made]
+        stamps = [{i.rsplit("-", 2)[0] for i in ids} for ids in made]
         self.assertTrue(stamps[0] & stamps[1])  # they did start runs in the same second: the case the test is about
-        self.assertTrue(all("-mac-a-" in i for i in a) and all("-mac-b-" in i for i in b))
+
+    def test_two_machines_starting_one_flow_in_the_same_second_never_share_an_id(self):
+        with tempfile.TemporaryDirectory() as tmp:  # each its own engine.toml and run log, as two machines are
+            made = together([(m, Path(tmp) / m, Path(tmp) / m / "runs.db") for m in ("mac-a", "mac-b")])
+        self.assert_apart(made)
+        self.assertTrue(all("-mac-a-" in i for i in made[0]) and all("-mac-b-" in i for i in made[1]))
+
+    def test_two_run_logs_of_one_machine_in_the_same_second_never_share_an_id(self):
+        """A run log's version change: the build still finishing on the old file and the new one, at once."""
+        with tempfile.TemporaryDirectory() as tmp:
+            state = Path(tmp) / "state"
+            made = together([("mac", state, state / "runs.v5.db"), ("mac", state, state / "runs.v6.db")])
+        self.assert_apart(made)
 
 
 if __name__ == "__main__":
