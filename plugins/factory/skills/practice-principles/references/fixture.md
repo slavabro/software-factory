@@ -2,10 +2,12 @@
 
 Fixture for the principles practice: the reviewer must report the first design excerpt and stay silent on the second.
 
-## Breaks `principles.reuse`, `principles.generic` and `principles.a-setting`
+## Breaks `principles.reuse`, `principles.generic`, `principles.a-setting` and `principles.no-magic-values`
 
 Expected finding: `[blocking] principles.reuse` for the new queue beside the dispatch flow, `[blocking] principles.generic`
-for the project named in the engine, `[major] principles.a-setting` for the constant, and `[major]` for the missing answers.
+for the project named in the engine, `[major] principles.a-setting` for the constant, `[blocking]
+principles.no-magic-values` for a poll every 10 minutes standing in for the failure event, and `[major]` for the missing
+answers.
 
 ```markdown
 ## Technical Design
@@ -39,4 +41,5 @@ operation, "resume", whose limit is the existing `[support] max_resumes` setting
 - principles.one-owner: the run log owns the failure; support reads it.
 - principles.one-pattern: no page.
 - principles.decision-first: no page or report.
+- principles.no-magic-values: the `run.failed` event starts the case, no poll; the one number, `max_resumes`, is a setting the person chooses.
 ```

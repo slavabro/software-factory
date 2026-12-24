@@ -24,6 +24,13 @@ never name a project's domain, paths or people (docs may cite a consumer as an e
 9. **Every change is a flow run in Temporal.** A face never changes state itself: the service checks and previews,
    then starts the flow bound to the action; reads come from projections flows keep current. The business logic is
    in the flows departments write; code supplies the parts (engineering rules §4).
+10. **No magic values.** Behaviour follows state and events. A number that decides behaviour (a time, a count, a retry
+   limit, a size, a threshold, a percentage, a budget) is one of three: a bound that detects a failure nothing signals,
+   named for what it bounds, declared in one place, with correctness never depending on its exact value; a policy the
+   person chooses, a setting with its reason, not a code constant; or a fact of the domain (a protocol or API limit),
+   named and cited. Never a measured or tuned guess standing in for a missing signal, never the same value in two
+   places: derive it from state or from another declared value. Tests drive time with events or a controlled clock,
+   never sleeps. The rule every project follows: `principles.no-magic-values` (`factory practices show principles`).
 
 ## Check before you push
 

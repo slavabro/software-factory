@@ -16,6 +16,7 @@ rule, is a `[major]` finding; an answer the design or the repository contradicts
 - principles.one-owner: each fact the design adds or reads names its owner; two places that keep the same fact, with no check between them, is a finding.
 - principles.one-pattern: every screen part comes from the design system or is added there with a sample; page-local markup or styles for a shared need is a finding.
 - principles.decision-first: a page, report or message a person decides from leads with the ask and the data behind it, as `factory:data-presentation` says; method first is a finding.
+- principles.no-magic-values: every number that decides behaviour (a wait, a poll interval, a retry limit, a size, a threshold, a budget) is named as a bound on a failure nothing signals (declared once, and the design says what happens when it is met), a setting with its reason, or a domain fact with its source. A value measured or tuned on one machine where an event or state would tell is blocking; the same value declared in two places, or a test plan that waits by sleeping, is a finding.
 
 ## Signs in a diff
 
@@ -32,4 +33,5 @@ project sets `mode` for this practice.
 - Page-local styles, colours or markup for a control the design system has: principles.one-pattern.
 - Code, a new class or a parameter that no test and no caller needs: principles.simple.
 - A report or page whose first lines are method, counts or how it was built, not the ask: principles.decision-first.
+- A bare number deciding a wait, a poll, a retry, a limit or a threshold, with no name for what it bounds; the same literal in two places; a comment or commit that says a value was measured or tuned; a sleep or a poll loop where the code emits an event: principles.no-magic-values.
 - A new mechanism with no system read before it named in the design or the pull request: principles.prior-art.
