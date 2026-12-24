@@ -452,6 +452,12 @@ class Recognises(unittest.TestCase):
                          ["- | limits.budget_minutes=60", "build | budget_minutes=45",
                           "build | inputs.wait_minutes=40", "build | on_fail.retries=2", "build | 4 in 'make test --jobs 4'"])
 
+    def test_a_flows_schedule_is_found_as_the_time_it_starts_on(self):
+        flow = {"name": "x", "triggers": [{"manual": True}, {"event": "task.approved"}, {"schedule": "*/30 * * * *"}],
+                "steps": []}
+        self.assertEqual([f.split(" | ", 1)[1] for f in scan_flow("f.json", flow)],
+                         ["trigger | schedule=*/30 * * * *"])
+
 
 if __name__ == "__main__":
     unittest.main()
