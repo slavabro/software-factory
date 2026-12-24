@@ -1,7 +1,7 @@
 """A script step in the engine (activities/flows.py flow_exec): its command runs until it ends, with no time the engine
 sets; the activity shows it is alive by heartbeats while the command runs, and a cancel (the run stopped, the worker
 shutting down) takes the command's whole process group. A command a dead worker left is stopped before the step runs
-again. No Temporal server: the SDK's activity environment."""
+again, and a light run's folder is left as it was. No Temporal server: the SDK's activity environment."""
 
 from __future__ import annotations
 
@@ -16,7 +16,7 @@ from temporalio.testing import ActivityEnvironment
 
 from engine import process
 from engine.activities import flows as flow_acts
-from engine.factory import runlog
+from engine.factory import outputs, runlog
 from engine.models import FlowRef, FlowStepInput
 from tests.test_actions import PROJECT, Base, Engine
 from tests.test_production_flows import add_flow
@@ -76,14 +76,15 @@ class ScriptStepTest(Base):
             return beats
 
         asyncio.run(go())
+        self.assertEqual(list(self.worktree.iterdir()), [])  # nothing of the engine's in the run's folder
         child = int(self.child.read_text())
         asyncio.run(until(lambda: not alive(child), "gone: the command's child, after the cancel"))
 
     def test_a_command_a_dead_worker_left_is_stopped_before_the_step_runs_again(self):
         stray = subprocess.Popen(["sleep", "60"], start_new_session=True)
         self.addCleanup(lambda: alive(stray.pid) and process.kill_group(stray.pid, 0))
-        process.write_pidfile(self.worktree, stray.pid)
         inp = self.started()
+        process.write_pidfile(outputs.root() / inp.run_id, stray.pid)  # as an attempt on a worker that died left it
         self.child.write_text("")
 
         async def go() -> None:

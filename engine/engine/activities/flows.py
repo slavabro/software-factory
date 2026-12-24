@@ -61,6 +61,7 @@ from engine.factory import brief as factory_brief
 from engine.factory import flow as factory_flow
 from engine.factory import events as factory_events
 from engine.factory import flowstats, runlog, runner, targets
+from engine.factory import outputs as factory_outputs
 from engine.factory import starts as factory_starts
 from engine.models import (
     EmitInput,
@@ -573,39 +574,39 @@ class FlowActivities:
             return production.step_act(self.settings, run.project, run.subject, entry["production"], given, who,
                                        roll_out)
 
-        run_now = runlog.get(inp.run_id)
-        worktree = Path(run_now.root) if run_now is not None and run_now.root else None
-        here = worktree is not None and worktree.is_dir()
+        # the command's process group is recorded with the run's outputs (never in a light run's folder, which
+        # stays empty), so a later attempt stops one a dead worker left, and a cancel stops the one running now
+        record = factory_outputs.root() / inp.run_id
+        pids: list[int] = []
 
-        def started(pid: int) -> None:
-            if here:
-                assert worktree is not None
-                process.write_pidfile(worktree, pid)  # a later attempt, or a cancel, finds and stops its group
+        def running(pid: int) -> None:
+            pids.append(pid)
+            process.write_pidfile(record, pid)
 
         def go() -> dict[str, Any]:
             with merged(inp.ref, inp.run_id) as project:
                 try:
                     done: dict[str, Any] = factory_flow.execute(project, inp.run_id, inp.step, act,
                                                                  attempt=inp.attempt, slept=self._slept_since,
-                                                                 started=started)
+                                                                 started=running)
                     return done
                 except factory_flow.FlowError as e:
                     raise _flow_error(e) from None
+                finally:
+                    for pid in pids:
+                        process.clear_pidfile(record, pid)
 
-        if here:
-            assert worktree is not None
-            await asyncio.to_thread(process.kill_stale, worktree)  # a command a dead worker left running in it
+        await asyncio.to_thread(process.kill_stale, record)  # a command a dead worker left running
         # the commands run until they end: the activity says it is alive while they run, and a cancel (the run
         # stopped, the worker shutting down) takes the running command's whole group
         task = asyncio.ensure_future(asyncio.to_thread(go))
         try:
             while not task.done():
-                activity.heartbeat()
+                if activity.in_activity():  # called as a plain function too (a test, a step run again by hand)
+                    activity.heartbeat()
                 await asyncio.wait({task}, timeout=HEARTBEAT_EVERY)
         except asyncio.CancelledError:
-            if here:
-                assert worktree is not None
-                await asyncio.to_thread(process.kill_stale, worktree)
+            await asyncio.to_thread(process.kill_stale, record)
             raise
         done = task.result()
         await asyncio.to_thread(report_current, inp.ref, inp.run_id)
