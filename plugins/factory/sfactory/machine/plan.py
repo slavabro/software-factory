@@ -19,6 +19,7 @@ from ..deploy import inventory as deploy_inventory
 from ..deploy import model as deploy_model
 from ..deploy import records
 from ..deploy import releases as deploy_releases
+from ..merge import settings as merge_settings
 from ..deploy import settings as deploy_settings
 from ..deploy.settings import Place
 from . import record
@@ -201,7 +202,7 @@ def _start_release(cfg: config_mod.Config, project: str, checkout: Path, env: An
                 version = max(set(running), key=running.count)
             elif cfg.deploy.environments and env.name == cfg.deploy.environments[0].name:
                 newest = [r for r in deploy_releases.SOURCES[cfg.deploy.release](checkout, cfg.default_branch,
-                                                                                   cfg.ci.gate) if r.ci == "passed"]
+                                                                                   merge_settings.policy(cfg)) if r.ci == "passed"]
                 version = newest[0].version if newest else ""
         except gh.GhError as e:
             raise StepFailed(f"can't read which release {env.name} runs: {e}") from None

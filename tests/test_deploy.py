@@ -195,36 +195,20 @@ class TomlEditTest(unittest.TestCase):
 
 
 class ReleasesTest(unittest.TestCase):
-    def test_ci_says_a_release_passed_only_when_its_gate_did(self):
-        def run(name, status="completed", conclusion="success", id_=1):
-            return {"name": name, "status": status, "conclusion": conclusion, "id": id_}
-        v = releases.verdict
-        self.assertEqual(v([run("CI OK"), run("lint", conclusion="failure")], "CI OK"), "passed")  # the gate decides
-        self.assertEqual(v([run("CI OK", "in_progress", None)], "CI OK"), "running")
-        self.assertEqual(v([run("CI OK", conclusion="failure")], "CI OK"), "failed")
-        self.assertEqual(v([run("CI OK", conclusion="skipped")], "CI OK"), "failed")  # only a success passes
-        self.assertEqual(v([run("CI OK", conclusion="failure"), run("CI OK", id_=2)], "CI OK"), "passed")  # re-run
-        self.assertEqual(v([run("lint", "in_progress", None)], "CI OK"), "running")  # the gate isn't there yet
-        self.assertEqual(v([run("lint", conclusion="failure")], "CI OK"), "failed")
-        self.assertEqual(v([], "CI OK"), "none")  # CI skipped the commit (docs only): not a release
-        self.assertEqual(v([run("a"), run("b", conclusion="skipped")], ""), "passed")
+    def test_a_release_is_judged_by_the_one_verdict_and_kept_only_once_it_cannot_change(self):
+        # How CI's runs make a verdict is merge/checks.py `judge` (tests/test_merge.py OneVerdictTests). What is
+        # releases' own: the tip, and a commit CI still runs on, are read every time; a settled one below it once.
+        asked = []
+
+        def api(_root, *args, **_):
+            asked.append(args[-1].split("/commits/")[1].split("/")[0])
+            return {"check_runs": [{"name": "tests", "status": "completed", "conclusion": "failure", "id": 1}]}
+        with mock.patch.object(releases.gh, "api", api), mock.patch.dict(releases._SETTLED, clear=True):
+            for _ in range(2):
+                self.assertEqual([releases._ci(Path("."), sha, releases.Policy(), tip) for sha, tip in
+                                  (("tip", True), ("old", False))], ["failed", "failed"])
+        self.assertEqual(asked, ["tip", "old", "tip"])
         self.assertEqual(set(releases.SOURCES), {o.value for o in policy.RELEASE.options})
-
-    def test_a_landed_commit_whose_candidate_passed_is_a_release_while_ci_runs_again_on_main(self):
-        # The lane tests the change as the very commit it lands (lane/<n>, then a fast-forward); the push to main
-        # runs CI on that commit again. The pass stands: it ships now, not the release before it.
-        def run(name, status="completed", conclusion="success", id_=1):
-            return {"name": name, "status": status, "conclusion": conclusion, "id": id_}
-        v = releases.verdict
-        lane = [run("tests"), run("engine")]
-        main = [run("tests", "in_progress", None, 2), run("engine", "queued", None, 2)]
-        self.assertEqual(v(lane + main, ""), "passed")
-        self.assertEqual(v([run("CI OK"), run("CI OK", "in_progress", None, 2)], "CI OK"), "passed")
-        self.assertEqual(v([run("tests", conclusion="failure"), run("tests", id_=2), run("engine")], ""), "passed")
-        self.assertEqual(v([run("tests", conclusion="failure"), run("tests", "in_progress", None, 2)], ""),
-                         "running")  # a re-run of a failed check: CI is still going
-        self.assertEqual(v([run("tests"), run("engine", conclusion="failure")], ""), "failed")
-
 
     def test_the_releases_are_the_commits_main_moved_to_never_a_landed_branchs_own(self):
         # The lane lands a change already current with main by moving main to its head: that branch's own commits
@@ -261,9 +245,9 @@ class ReleasesTest(unittest.TestCase):
                 return {"check_runs": []}
 
             with mock.patch.object(releases.gh, "api", api), mock.patch.dict(records._PRS, clear=True):
-                got = releases.merges(root, "main", "", limit=15)
+                got = releases.merges(root, "main", releases.Policy(), limit=15)
                 self.assertEqual([(r.version, r.pr) for r in got], [(direct, None), (fix, 2), (merge, 1), (first, None)])
-                self.assertEqual([r.version for r in releases.merges(root, "main", "", limit=2)], [direct, fix])
+                self.assertEqual([r.version for r in releases.merges(root, "main", releases.Policy(), limit=2)], [direct, fix])
 
 
 class RecordTest(unittest.TestCase):
