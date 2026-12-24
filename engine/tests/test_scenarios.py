@@ -525,8 +525,8 @@ class Scenario(EngineCase):
             for run_id in waiting:
                 await self.answer(run_id, "approve-merge")
             await self.watch(lambda: all(self.lane_entry(r) for r in waiting), "both wait for their landing", *waiting)
-            await self.watch(lambda: all(runlog.get(r).open_step and runlog.get(r).open_step.step == "landed"
-                                         for r in waiting), "both wait in the landing step", *waiting)
+            await self.watch(lambda: all((step := runlog.get(r).open_step) is not None and step.step == "landed"
+                                         for r in waiting), "both wait in the landing step", *waiting)  # one read each
             third = await self.start("T-3")
             await self.answer(third, "approve-merge")  # it worked to its approval while the two waited, holding none
             self.assertEqual([self.lane_entry(r).state for r in waiting], [lane_queue.QUEUED] * 2)  # still waiting
