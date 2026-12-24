@@ -1482,20 +1482,26 @@ class Dispatching(EngineCase):
             (self.base / "triage.json").write_text("{}")
             await self.turn_on()
             await self.act("task.approve", key)
-            for _ in range(900):  # until the run waits for a person: the state, read
-                if ops.waiting_ids(self.settings):
+            stopped: list[str] = []
+            since = 0
+            for _ in range(900):  # each run that waits for a person is told stop, until no run is open and none follows
+                for run_id in sorted(set(ops.waiting_ids(self.settings)) - set(stopped)):
+                    run = runlog.get(run_id)
+                    self.assertEqual([(s.step, s.result) for s in run.steps], [
+                        ("look", "ok"), ("triage", "ok"), ("start", "failed"), ("triage", "ok"), ("start", None)])
+                    [item] = [i for i in ops.inbox(self.settings) if i["run"] == run_id]
+                    self.assertEqual((item["step"], item["outcomes"]), ("start", ["continue", "stop"]))
+                    self.assertIn("`start` failed the same way again", item["question"])
+                    await self.result(await ops.answer_flow(self.client, self.settings, run_id, "start", "stop"))
+                    stopped.append(run_id)
+                since = 0 if runlog.open_runs() else since + 1
+                if since >= 20:
                     break
                 await asyncio.sleep(0.1)
-            [run_id] = ops.waiting_ids(self.settings)
-            run = runlog.get(run_id)
-            self.assertEqual([(s.step, s.result) for s in run.steps], [
-                ("look", "ok"), ("triage", "ok"), ("start", "failed"), ("triage", "ok"), ("start", None)])
-            [item] = ops.inbox(self.settings)
-            self.assertEqual((item["step"], item["outcomes"]), ("start", ["continue", "stop"]))
-            self.assertIn("`start` failed the same way again", item["question"])
-            await self.result(await ops.answer_flow(self.client, self.settings, run_id, "start", "stop"))
-            await self.quiet()
-            self.assertEqual(runlog.get(run_id).result, "stopped")
+            else:
+                self.fail("runs kept coming")
+            self.assertIn(len(stopped), (1, 2))  # the approval, and the end of the run that made it
+            self.assertEqual({runlog.get(r).result for r in stopped}, {"stopped"})
             self.assertEqual(self.runs("deliver"), [])
 
     async def test_a_task_that_always_fails_is_tried_twice_then_left_alone(self):
