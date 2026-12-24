@@ -89,7 +89,8 @@ class Base(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.base = Path(self.tmp.name).resolve()
-        env = mock.patch.dict(os.environ, {"FACTORY_RUNS_DB": str(self.base / "runs.db")})
+        # its own state folder: the run log, and the worktrees and logs named after its runs, together
+        env = mock.patch.dict(os.environ, {"FACTORY_ENGINE_STATE": str(self.base / "state")})
         env.start()
         self.addCleanup(env.stop)
 

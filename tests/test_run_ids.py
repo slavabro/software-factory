@@ -45,7 +45,7 @@ class RunIds(unittest.TestCase):
             self.assertRegex(i, r"^ship-\d{8}-\d{6}-[0-9a-f]{4,}$")  # the readable shape a person and a branch see
 
     def test_the_number_is_the_next_one_of_that_flow_in_that_second(self):
-        ids = [started(0) for _ in range(5)]
+        ids = [started(2 * k) for k in range(5)]
         by_second = collections.defaultdict(list)
         for i in ids:
             stamp, n = i.rsplit("-", 1)
