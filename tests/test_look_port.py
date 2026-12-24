@@ -18,14 +18,15 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import isolation  # noqa: F401,E402 — the user's state is never touched (tests/isolation.py)
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "plugins" / "factory"))
-from sfactory.look import port  # noqa: E402
+from sfactory.look import port, spec  # noqa: E402
 from sfactory.look.providers import cdp, chrome, memory  # noqa: E402
+from sfactory.look.settings import LookSettings  # noqa: E402
 from sfactory.look.spec import Look  # noqa: E402
 
 BASE = "http://127.0.0.1:8000"
 LOOK = Look("home", "/", (390,), ("dark",), ".panel", 0)
 SCENARIOS = ("ok", "status_404", "no_response", "no_load", "selector_missing", "scheme_not_applied", "unmeasurable",
-             "overflow_and_errors", "tall", "browser_closes")
+             "overflow_and_errors", "tall", "browser_closes", "elsewhere", "query_kept")
 
 
 class Conformance:
@@ -79,6 +80,16 @@ class Conformance:
     def test_a_load_that_never_finishes_fails(self):
         self.assert_failed("no_load", "did not finish loading")
 
+    def test_a_page_that_lands_on_another_path_fails(self):
+        shot = self.assert_failed("elsewhere", "ended on /login")  # a redirect: what drew is not the page the look names
+        self.assertIn("not the / the look names", shot.why)
+        self.assertEqual(shot.status, 200)
+
+    def test_a_landing_that_differs_only_in_query_or_fragment_is_the_same_page(self):
+        shot, dest = self.shoot("query_kept")
+        self.assertTrue(shot.ok, shot.why)
+        self.assertTrue(dest.is_file())
+
     def test_a_wait_selector_that_never_appears_fails(self):
         self.assert_failed("selector_missing", "`.panel` never appeared")
 
@@ -126,6 +137,8 @@ MEMORY_PAGES = {
     "unmeasurable": memory.Page(selectors=PANEL, measurable=False),
     "overflow_and_errors": memory.Page(selectors=PANEL, min_width=600, errors=2),
     "tall": memory.Page(selectors=PANEL, height=7200),
+    "elsewhere": memory.Page(selectors=PANEL, lands="/login"),
+    "query_kept": memory.Page(selectors=PANEL, lands="/?tab=all#top"),
 }
 
 
@@ -138,6 +151,15 @@ class MemoryDriverTest(Conformance, unittest.TestCase):
     def test_a_page_it_does_not_know_answers_404(self):
         shot = memory.MemoryDriver({}).shoot(BASE, LOOK, 390, "dark", self.tmp / "x.png")
         self.assertEqual((shot.ok, shot.status), (False, 404))
+
+    def test_a_look_with_the_default_widths_is_shot_at_desk_and_phone_width(self):
+        looks, problems = spec.read('## Looks\n\n```toml\n[[look]]\nid = "home"\npage = "/"\n```\n', LookSettings())
+        self.assertEqual(problems, [])
+        driver = memory.MemoryDriver({"/": memory.Page()})
+        shots = [driver.shoot(BASE, look, width, scheme, self.tmp / f"{look.id}-{width}-{scheme}.png")
+                 for look in looks for width in look.widths for scheme in look.schemes]
+        self.assertTrue(all(s.ok for s in shots), [s.why for s in shots])
+        self.assertEqual(sorted({s.width for s in shots}), [390, 1280])
 
 
 SESSION = json.loads((Path(__file__).resolve().parent / "fixtures" / "look" / "session.json").read_text())
@@ -178,7 +200,8 @@ def entry(session: list[dict], method: str, nth: int = 0) -> dict:
 
 
 def measured(session: list[dict]) -> dict:
-    return entry(session, "Runtime.evaluate", 1)["result"]["result"]["value"]
+    """The measuring script's answer: the recording's third evaluate (after the landing address and the wait)."""
+    return entry(session, "Runtime.evaluate", 2)["result"]["result"]["value"]
 
 
 def navigate_events(session: list[dict]) -> list[dict]:
@@ -200,16 +223,20 @@ def edit(scenario: str, session: list[dict]) -> None:
     elif scenario == "no_load":
         events[:] = [e for e in events if e["method"] != "Page.loadEventFired"]
     elif scenario == "selector_missing":
-        entry(session, "Runtime.evaluate", 0)["result"]["result"]["value"] = False
+        entry(session, "Runtime.evaluate", 1)["result"]["result"]["value"] = False
     elif scenario == "scheme_not_applied":
         measured(session)["dark"] = False
     elif scenario == "unmeasurable":
-        entry(session, "Runtime.evaluate", 1)["result"] = {"result": {"type": "undefined"}}
+        entry(session, "Runtime.evaluate", 2)["result"] = {"result": {"type": "undefined"}}
     elif scenario == "overflow_and_errors":
         measured(session)["w"] = 600
         events += [{"method": "Runtime.exceptionThrown", "params": {"exceptionDetails": {"text": "Uncaught"}}},
                    {"method": "Log.entryAdded", "params": {"entry": {"level": "error", "text": "404 favicon"}}},
                    {"method": "Log.entryAdded", "params": {"entry": {"level": "info", "text": "hello"}}}]
+    elif scenario == "elsewhere":  # the server redirected: the browser ended on another page
+        entry(session, "Runtime.evaluate", 0)["result"]["result"]["value"] = BASE + "/login"
+    elif scenario == "query_kept":
+        entry(session, "Runtime.evaluate", 0)["result"]["result"]["value"] = BASE + "/?tab=all#top"
     elif scenario == "tall":
         measured(session)["h"] = 7200
         entry(session, "Emulation.setDeviceMetricsOverride", 1)["params"]["height"] = port.MAX_HEIGHT

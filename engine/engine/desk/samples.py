@@ -606,3 +606,39 @@ PAGES: dict[str, Callable[[], str]] = {"run": run, "run-going": run_going, "flow
                                        "message": message, "error": error,
                                        "act": act, "new-task": new_task, "settings": tasks_settings_page,
                                        "confirm-settings": confirm_settings, "decide": decide}
+
+ROUTES: dict[str, str] = {"/": "overview", "/flows": "flows", "/engine": "engine", "/fleet": "fleet",
+                          "/costs": "costs", "/production": "production-list"}
+"""The Desk's own path of each sample whose real page needs no query: a look names the path the change touched.
+`/production` is the list of products (`production-list`), not the one-product console (`production`): the server
+draws `pages.production_page` there, and the keep-in-step test is what found it."""
+
+UNSAMPLED: dict[str, str] = {
+    "/projects": "no sample yet: the page reads the engine's live repos",
+    "/flows/one": "needs ?id and ?home: one flow of the catalogue",
+    "/report": "needs ?project and ?subject: under /sample/report",
+    "/decide": "needs ?run and ?step: under /sample/decide",
+    "/templates": "needs ?project: under /sample/templates",
+    "/template": "needs ?project and ?name: one template, no sample",
+    "/setup": "needs ?project: under /sample/setup",
+    "/add-step": "needs ?project and ?process: under /sample/add-step",
+    "/skill": "needs ?project, ?process and ?step: under /sample/skill",
+    "/run": "needs ?project, ?process and ?id: under /sample/run",
+    "/flow": "needs ?project and ?process: under /sample/flow",
+    "/production/project": "needs ?project: one product's console, under /sample/production",
+    "/ci": "no sample yet: the `ci` sample is one project's page (/ci/project), not every project's",
+    "/ci/project": "needs ?project: under /sample/ci",
+    "/ci/pipeline": "needs ?project and ?id: under /sample/ci-pipeline",
+    "/runs": "no sample yet: the page reads the run log",
+    "/backlog": "no sample yet: with no ?project the index of every repo's backlog, with one its board",
+    "/backlog/new": "needs ?project: under /sample/new-task",
+    "/backlog/settings": "needs ?project: under /sample/settings",
+    "/deploy": "answers 404 without ?id=: a sample is of one run, under /sample/deploy",
+    "/confirm": "needs ?action: one confirm step, under /sample/confirm",
+    "/log": "needs ?run: an engine run's log as text, not a page",
+    "/kept": "needs ?run, ?seq and ?name: a kept file; the preview answers it with the sample report a decide frames",
+    "/changed": "needs ?run and ?path: a file a run wrote, not a page",
+}
+"""Every other path the Desk answers with a page (`Desk.page`'s path branches, and those of the Desk methods it hands
+`path` to, that are not an asset, `/design` or `/inbox`), and why a look cannot name it as a bare path. A page that needs no query and has a sample belongs in
+`ROUTES`, not here."""

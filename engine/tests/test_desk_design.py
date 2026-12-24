@@ -443,7 +443,7 @@ class PreviewTest(unittest.TestCase):
                 resp = conn.getresponse()
                 return resp.status, resp.read().decode()
 
-        status, page = get("/")
+        status, page = get("/design")  # the design page; `/` is the Overview, as on the Desk (test_desk_samples)
         self.assertEqual(status, 200)
         self.assertIn("Sample runs</h1>", page)
         self.assertIn(pages.project_url(SHOP), sidebar(page))
@@ -459,7 +459,7 @@ class PreviewTest(unittest.TestCase):
                          ["automatic action", "automatic action", "nothing yet"])  # model.handled's own words
         self.assertIn("CI workflow lint failed on main", inbox)  # the catalog's own sentence
         self.assertIn("What support may do", inbox)
-        self.assertEqual(get("/engine")[0], 404)
+        self.assertEqual(get("/no-such-page")[0], 404)
         desk = Desk(load_settings=lambda: EngineSettings(time_zone="UTC"), background=False)
         self.addCleanup(desk.close)
         shown = pages.framed(EngineSettings(time_zone="UTC"), ops.FrameState())

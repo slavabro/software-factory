@@ -1,4 +1,5 @@
-"""`python -m engine.desk.preview --port N`: `/design`, `/inbox` and the sample pages (`/sample/<page>`, desk/samples.py), on
+"""`python -m engine.desk.preview --port N`: `/design`, `/inbox`, the sample pages (`/sample/<page>`, desk/samples.py) and
+each at the Desk's own path where it needs no query (`samples.ROUTES`, so `/` is the Overview), on
 loopback, with no engine, settings or token, for `[look] serve`. It shows sample data only and takes no changes."""
 
 from __future__ import annotations
@@ -69,11 +70,13 @@ def answer(target: str) -> tuple[str, str] | None:
         return assets.SCRIPT, "text/javascript"
     if url.path.startswith("/sample/") and (page := samples.PAGES.get(url.path.removeprefix("/sample/"))):
         return page(), "text/html"
+    if url.path in samples.ROUTES:
+        return samples.PAGES[samples.ROUTES[url.path]](), "text/html"
     if url.path == "/kept":  # the page a sample frames (the decide page's report): the sample report, whatever it names
         return samples.report(), "text/html"
     if url.path == "/inbox":
         return _inbox(), "text/html"
-    if url.path not in ("/", "/design"):
+    if url.path != "/design":
         return None
     args = dict(parse_qsl(url.query))
     main = design_page.head("Sample runs") + design_page.body(args)

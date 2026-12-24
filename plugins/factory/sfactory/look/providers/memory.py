@@ -4,6 +4,7 @@ runs against it, and a test of anything above the port (run.py, cli.py) uses it.
 from __future__ import annotations
 
 from dataclasses import dataclass
+from urllib.parse import urlsplit
 from pathlib import Path
 
 from ..port import MAX_HEIGHT, DriverError, Shot, shot_for
@@ -23,6 +24,7 @@ class Page:
     errors: int = 0
     height: int = 900
     measurable: bool = True  # the page answers the measuring script
+    lands: str = ""  # the path the browser ends on (a redirect); "" for the look's own
 
 
 class MemoryDriver:
@@ -40,6 +42,10 @@ class MemoryDriver:
         shot.status = page.status
         if page.status >= 400:  # (the memory driver always has a response)
             shot.why = f"the page answered {page.status}"
+            return shot
+        landed = urlsplit(page.lands or look.page).path
+        if landed != urlsplit(look.page).path:
+            shot.why = f"the page ended on {landed or 'no address'}, not the {look.page} the look names"
             return shot
         if look.wait and look.wait not in page.selectors:
             shot.why = f"`{look.wait}` never appeared"
