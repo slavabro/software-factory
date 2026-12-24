@@ -1,6 +1,6 @@
 # #527: Left by the review of The Desk's Overview and Inbox are still slow, and every page stalls during a rollout (#512)
 
-**Design:** reviewed
+**Design:** approved
 
 ## Description
 
@@ -531,19 +531,19 @@ its could-not-read branch already uses), and test 8 proves its words.
 
 ## Implementation Checklist
 
-1. Modify `engine/engine/readings.py`: add `Reading.under_way` and `Unanswered`, widen `Kept` fetch types and `_read`, replace `every`, replace the `overview.record` reader with `overview.runs`, `overview.fleet` and `overview.plan`.
-2. Modify `plugins/factory/sfactory/status.py`: add the `reading` state and its docstring line.
-3. Modify `engine/engine/health.py`: key `reading` and its `STATUS` entry.
-4. Modify `engine/engine/desk/overview.py`: add `still_reading`, `part_unread`, `BrokenUnread`, `broken_unread`, `waits_sentence`; replace `unread`, `runs_reading`, `runs_unknown`, `finding` and the `needs` choice in `vitals`; swap `Reads.record` for the three reads and every `record_unread` caller; delete `Reads.runs_error` and read `runs_read.error` in `runs_unknown`; replace the two inline "Reading…" marks with `pages.reading_mark()`; delete `broken_reading` and `record_unread`.
-5. Modify `engine/engine/desk/pages.py`: `reading_mark` on the `reading` state; the `confirm_remove_repo` branch.
-6. Modify `engine/engine/desk/server.py`: `live`, `_runs_read`, `warm`, `overview_reads`, `inbox_reading` and `inboxed`, `_frame_health` and `framed`; delete `_record_read` and the `cast` import if unused.
-7. Modify `engine/engine/desk/inbox_pages.py`: `answered_part` as a live region.
-8. Modify `engine/tests/test_readings.py`: tests 1 to 4.
-9. Modify `engine/tests/test_health.py`: test 12 and the changed key in the existing being-read test.
-10. Modify `tests/test_status.py`: test 17.
-11. Modify `engine/tests/test_overview.py`: tests 14 and 15, and the two `runs_error=` cases built as a failed `runs_read`.
-12. Modify `engine/tests/test_desk.py`: tests 5 to 11, 13 and 16, the renamed test, and the `settled` kinds.
-13. Run the tests named in Testing Approach (`python3 -m unittest tests.test_status` from the repo root; `python -m unittest tests.test_readings tests.test_desk tests.test_health tests.test_overview` from `engine/` in its virtualenv) and `cd engine && python -m mypy engine`, and fix what they report.
+1. [x] Modify `engine/engine/readings.py`: add `Reading.under_way` and `Unanswered`, widen `Kept` fetch types and `_read`, replace `every`, replace the `overview.record` reader with `overview.runs`, `overview.fleet` and `overview.plan`.
+2. [x] Modify `plugins/factory/sfactory/status.py`: add the `reading` state and its docstring line.
+3. [x] Modify `engine/engine/health.py`: key `reading` and its `STATUS` entry.
+4. [x] Modify `engine/engine/desk/overview.py`: add `still_reading`, `part_unread`, `BrokenUnread`, `broken_unread`, `waits_sentence`; replace `unread`, `runs_reading`, `runs_unknown`, `finding` and the `needs` choice in `vitals`; swap `Reads.record` for the three reads and every `record_unread` caller; delete `Reads.runs_error` and read `runs_read.error` in `runs_unknown`; replace the two inline "Reading…" marks with `pages.reading_mark()`; delete `broken_reading` and `record_unread`.
+5. [x] Modify `engine/engine/desk/pages.py`: `reading_mark` on the `reading` state; the `confirm_remove_repo` branch.
+6. [x] Modify `engine/engine/desk/server.py`: `live`, `_runs_read`, `warm`, `overview_reads`, `inbox_reading` and `inboxed`, `_frame_health` and `framed`; delete `_record_read` and the `cast` import if unused.
+7. [x] Modify `engine/engine/desk/inbox_pages.py`: `answered_part` as a live region.
+8. [x] Modify `engine/tests/test_readings.py`: tests 1 to 4.
+9. [x] Modify `engine/tests/test_health.py`: test 12 and the changed key in the existing being-read test.
+10. [x] Modify `tests/test_status.py`: test 17.
+11. [x] Modify `engine/tests/test_overview.py`: tests 14 and 15, and the two `runs_error=` cases built as a failed `runs_read`.
+12. [x] Modify `engine/tests/test_desk.py`: tests 5 to 11, 13 and 16, the renamed test, and the `settled` kinds.
+13. [x] Run the tests named in Testing Approach (`python3 -m unittest tests.test_status` from the repo root; `python -m unittest tests.test_readings tests.test_desk tests.test_health tests.test_overview` from `engine/` in its virtualenv) and `cd engine && python -m mypy engine`, and fix what they report.
 
 ## Acceptance Criteria
 
@@ -565,3 +565,6 @@ its could-not-read branch already uses), and test 8 proves its words.
 - [x] Is "Fix the class" met by splitting the record into three readers rather than catching per part? Decided yes: the readings layer already carries a reason per reader.
 - [x] Finding 10 (`addCleanup(go.set)` in `test_heavy_readers_share_their_slots`) is already in the tree. Decided: leave it, and say so in the pull request, because a change would be empty.
 - [x] After a later failed refresh, a kept run list stays shown with its age (as every other reading) beside the run log's "unknown" figure. Decided: keep the present behaviour (the run-log reading's error makes the runs unknown), because it is what the page said before.
+- [x] (Build) `test_the_overview_never_says_nothing_is_broken_before_its_first_reads` ended on "Nothing is broken.", but its box has GitHub offline, so with `broken_unread` a failed first GitHub read now says "What is broken couldn’t be fully read: GitHub." (finding 1's intent). Recommended and done: the test waits until "being read" is gone and asserts that sentence, and never "Nothing is broken.".
+- [x] (Build) The deploy plan's two `part_unread(r.plan_read)` sites are `quick_actions` and `engine_window` (the design named `coming_html`, which has none). Done there.
+- [x] (Build) `runlog.started_since` is untyped from the engine, so mypy refused `_runs_read` returning it as `list[Any]`. Done: `_runs_read` returns `list(...)` of it; nothing else changes.

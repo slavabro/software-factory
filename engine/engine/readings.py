@@ -65,8 +65,9 @@ READERS: dict[str, Reader] = {r.kind: r for r in (
     Reader("inbox", "the run log, the repos and the case logs", fresh=15, stale=120, retry=15,
            local=True),  # what waits for you, and every project's support
     Reader("answered", "the action log", fresh=15, stale=120, retry=15, local=True),  # decisions answered, by days back
-    Reader("overview.record", "the run log, the machine registry and the deploy record", fresh=15, stale=120, retry=15,
-           local=True),  # the Overview's run trend, fleet and deploy plan
+    Reader("overview.runs", "the run log", fresh=15, stale=120, retry=15, local=True),  # the Overview's run trend
+    Reader("overview.fleet", "the machine registry", fresh=15, stale=120, retry=15, local=True),  # its machines
+    Reader("overview.plan", "the deploy record", fresh=15, stale=120, retry=15, local=True),  # its deploy plan
     Reader("frame.health", "the engine", fresh=30, stale=120, retry=15),  # its health, on every page: not `local`, since
     # a change would make every next page wait for the engine to answer
 )}
@@ -77,9 +78,14 @@ FIRST_READ_SECONDS = 5.0  # how often a page asks again while a first read is un
 
 def every(*reads: "Reading[Any]") -> float:
     """How often a page showing these readings asks again while it is open: as often as its freshest reader, sooner
-    while one is being read for the first time (the engine's own state when it shows none)."""
-    return min((FIRST_READ_SECONDS if r.read_at is None and not r.error else r.reader.fresh
-                for r in reads if r.reader), default=READERS["engine.state"].fresh)
+    while one is being read for the first time and when one's last try failed (its `retry`, `fresh` when 0); the
+    engine's own state when it shows none."""
+    def wait(r: "Reading[Any]") -> float:
+        assert r.reader is not None
+        if r.error:
+            return r.reader.retry or r.reader.fresh
+        return FIRST_READ_SECONDS if r.under_way else r.reader.fresh
+    return min((wait(r) for r in reads if r.reader), default=READERS["engine.state"].fresh)
 
 
 @dataclass(frozen=True)
@@ -105,6 +111,12 @@ class Reading(Generic[T]):
     def source(self) -> str:
         return self.reader.source if self.reader else ""
 
+    @property
+    def under_way(self) -> bool:
+        """Its first read is under way: nothing has come back and no try has failed. The one owner of "being read"
+        as against "couldn't be read"."""
+        return self.read_at is None and not self.error
+
 
 @dataclass(frozen=True)
 class Stamped(Generic[T]):
@@ -118,6 +130,11 @@ class Stamped(Generic[T]):
 
 def _reason(e: Exception) -> str:
     return (str(e) or type(e).__name__)[:300]
+
+
+class Unanswered(Exception):
+    """Raised by a fetch that has no answer yet (a value that says "being read"): nothing is kept, and what was kept
+    stays, so the next look asks again."""
 
 
 class Kept(Generic[T]):
@@ -139,7 +156,7 @@ class Kept(Generic[T]):
         with self._lock:
             return self._key_locks.setdefault(key, threading.Lock())
 
-    def _read(self, key: Hashable, fetch: Callable[[], T]) -> Reading[T]:
+    def _read(self, key: Hashable, fetch: Callable[[], T | Stamped[T]]) -> Reading[T]:
         now = time.time()
         with self._lock:
             have = self._reads.get(key, Reading(reader=self.reader))
@@ -147,13 +164,15 @@ class Kept(Generic[T]):
             value = fetch()
             got: Reading[T] = (Reading(value.value, value.read_at, value.error, now, self.reader)
                                if isinstance(value, Stamped) else Reading(value, time.time(), "", now, self.reader))
+        except Unanswered:
+            return have
         except Exception as e:  # noqa: BLE001 — a read that fails keeps the last good value, with why
             got = Reading(have.value, have.read_at, _reason(e), now, self.reader)
         with self._lock:
             self._reads[key] = got
         return got
 
-    def _refresh(self, key: Hashable, fetch: Callable[[], T]) -> None:
+    def _refresh(self, key: Hashable, fetch: Callable[[], T | Stamped[T]]) -> None:
         """Read `key`, and again while a change came in during the read: what a read that began before a change
         returns may be from before it, and must not be kept as the answer to it. Pages waiting on it are told once
         the last read is kept."""
@@ -181,7 +200,7 @@ class Kept(Generic[T]):
         with self._settled:
             self._settled.wait_for(lambda: key not in self._refreshing, seconds)
 
-    def get(self, key: Hashable, fetch: Callable[[], T]) -> Reading[T]:
+    def get(self, key: Hashable, fetch: Callable[[], T | Stamped[T]]) -> Reading[T]:
         """What is kept for `key`. Current or merely old: at once (an old one starts a refresh behind the page). Nothing
         kept, or changed since: the read is started and the page waits for it at most `first`; past that it gets what
         is kept (the old value, or none with why the last try failed) and the next look gets the new one. A key whose
@@ -204,7 +223,7 @@ class Kept(Generic[T]):
             self._wait(key, self.reader.first)
         return self.peek(key)
 
-    def ask(self, key: Hashable, fetch: Callable[[], T]) -> Reading[T]:
+    def ask(self, key: Hashable, fetch: Callable[[], T | Stamped[T]]) -> Reading[T]:
         """What is kept for `key`, at once: an old value starts a refresh (as `get`), and a key with no value starts its
         read behind the page, which shows it as being read, or why the last try failed (a page of many slow reads, like
         the Overview, never waits for the slowest). Only a key expired by a change, whether its last try failed or not,
@@ -218,7 +237,7 @@ class Kept(Generic[T]):
             self.refresh(key, fetch)
         return self.peek(key)
 
-    def refresh(self, key: Hashable, fetch: Callable[[], T]) -> None:
+    def refresh(self, key: Hashable, fetch: Callable[[], T | Stamped[T]]) -> None:
         """Read `key` again behind the pages (inline when `background` is off, as in tests); one at a time."""
         with self._lock:
             if key in self._refreshing:
@@ -229,7 +248,7 @@ class Kept(Generic[T]):
         else:
             self._refresh(key, fetch)
 
-    def reread(self, key: Hashable, fetch: Callable[[], T]) -> Reading[T]:
+    def reread(self, key: Hashable, fetch: Callable[[], T | Stamped[T]]) -> Reading[T]:
         """Read `key` now and keep it, waiting for it (after a change: the next page shows what it did)."""
         with self._key_lock(key):
             return self._read(key, fetch)

@@ -728,7 +728,7 @@ FIRST_READ = "its first read is under way"  # the one wording for a part whose f
 
 def reading_mark() -> str:
     """The mark of a part whose first read hasn't come back: neither a value, nor zero, nor a state it doesn't know."""
-    return mark("queued", "Reading…")
+    return mark("reading", "Reading…")
 
 
 def being_read(what: str = "") -> str:
@@ -2639,8 +2639,11 @@ def confirm_flow_run(settings: EngineSettings, project_id: str, process: str, fo
 def confirm_remove_repo(settings: EngineSettings, live: Live, entry: str, form: str) -> str:
     snap = live.snap
     if snap is None:
-        body = alert("unknown", "Unknown", f"The engine's state could not be read ({e(live.error)}), so the schedules "
-                     "this would delete and the runs still open can't be listed. Try again when it answers.")
+        said = ("The engine’s state is still being read, so the schedules this would delete and the runs still open "
+                "can’t be listed yet. Try again in a moment." if live.reading else
+                f"The engine’s state could not be read ({e(live.error)}), so the schedules this would delete and the "
+                "runs still open can’t be listed. Try again when it answers.")
+        body = alert("reading" if live.reading else "unknown", "Reading…" if live.reading else "Unknown", said)
         return layout(f"Remove {entry}?", place_of("/projects")[0], settings, live,
                       body + f'<p>{link("/projects", "Back")}</p>')
     repo = next((r for r in snap.repos if r.entry == entry), None)

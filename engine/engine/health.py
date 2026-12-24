@@ -24,18 +24,19 @@ from engine import ops
 if TYPE_CHECKING:
     from engine.desk.pages import Live
 
-STATUS = {"running": "healthy", "degraded": "degraded", "stopped": "down", "unknown": "unknown"}  # the vitals' word → the probe's
+STATUS = {"running": "healthy", "degraded": "degraded", "stopped": "down", "unknown": "unknown",
+          "reading": "unknown"}  # the vitals' word → the probe's
 
 
 @dataclass(frozen=True)
 class Vitals:
-    key: str  # running | degraded | stopped | unknown (its first read is under way)
+    key: str  # running | degraded | stopped | reading (its first read is under way)
     word: str  # "Engine running"
     why: str  # in words, when it is not running
     parts: dict[str, str] = field(default_factory=dict)  # temporal | build | worker → healthy | degraded | down | unknown
 
 
-READING = Vitals("unknown", "Engine being read", "", {"temporal": "unknown", "build": "unknown", "worker": "unknown"})
+READING = Vitals("reading", "Engine being read", "", {"temporal": "unknown", "build": "unknown", "worker": "unknown"})
 
 
 def vitals(live: Live) -> Vitals:

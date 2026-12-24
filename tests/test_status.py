@@ -50,6 +50,13 @@ class StatusTest(unittest.TestCase):
         self.assertEqual(status.text("exploded"), "? Unknown")
         self.assertEqual(status.text("paused", "Paused after 3 failures"), "‖ Paused after 3 failures")
 
+    def test_a_first_read_under_way_has_a_state_of_its_own(self):
+        reading = status.status("reading")
+        self.assertEqual(reading.key, "reading")  # known: not the `unknown` fallback
+        self.assertEqual(reading.tone, status.NEUTRAL)
+        self.assertNotIn(reading.word, (status.status("queued").word, status.status("unknown").word))
+        self.assertIn('data-state="reading"', status.mark("reading", "Reading…"))
+
     def test_the_stylesheet_styles_every_tone_in_light_and_dark(self):
         for tone in status.URGENCY:
             self.assertIn(f".mark.{tone}{{", status.MARK_CSS)

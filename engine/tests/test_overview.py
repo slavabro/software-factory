@@ -12,7 +12,7 @@ from typing import Any
 from engine import delivery, ops, readings, schedules
 from engine.desk import overview, pages, repos
 from engine.factory import ci_model, runlog
-from engine.readings import Reading
+from engine.readings import READERS, Reading
 from engine.settings import EngineSettings
 
 NOW = datetime(2026, 11, 18, 9, 0, tzinfo=timezone.utc)
@@ -134,6 +134,43 @@ class FindingTest(unittest.TestCase):
         self.assertIn("3 runs in the last 24 h, 1 didn’t finish, 1 still open.", said)  # the 30 h old one isn't
         self.assertIn("$4.00 spent today; a usual day is $2.00.", said)
         self.assertIn("Unattended runs are on.", said)
+
+
+    def test_the_queue_sentence_comes_from_one_helper(self):
+        queue = READERS["inbox"]
+        cases = {
+            "waiting": (reads(waiting=[{"since": NOW.isoformat()}]), "1 decision waits for you."),
+            "never read": (reads(), "Nothing waits for you."),  # given as it is (no kept read): known
+            "being read": (reads(inbox=Reading(reader=queue)), "What waits for you is being read."),
+            "failed": (reads(inbox=Reading(error="locked", tried_at=1.0, reader=queue)),
+                       "What waits for you couldn’t be read."),
+            "read and empty": (reads(inbox=Reading(([], []), NOW.timestamp(), reader=queue)), "Nothing waits for you."),
+        }
+        for name, (r, sentence) in cases.items():
+            self.assertEqual(overview.waits_sentence(r), sentence, name)
+            self.assertTrue(overview.finding(r, SETTINGS, []).startswith(sentence), name)  # the finding says it
+            tile = overview.vitals(r, SETTINGS, []).split('href="#needs"')[0]  # the vitals' Waiting for you
+            self.assertEqual("Reading…" in tile, "being read" in sentence, name)  # the vitals agree
+            self.assertEqual("Couldn’t read" in tile, "couldn’t" in sentence, name)
+
+    def test_what_is_broken_unread_says_under_way_or_which_part_failed(self):
+        runs, costs_ = READERS["overview.runs"], READERS["costs"]
+        failed_runs = Reading(error="database is locked", tried_at=1.0, reader=runs)
+        cases = {
+            "the engine being read": (reads(live=pages.Live(None, reading=True)), (True, "", "")),
+            "a first read under way": (reads(costs=Reading(reader=costs_)), (True, "", "")),
+            "the run log failed": (reads(runs_read=failed_runs), (False, "the run log", "database is locked")),
+            "a problem read failed": (reads(costs=Reading(error="transcripts unreadable", tried_at=1.0, reader=costs_)),
+                                      (False, "the session transcripts", "transcripts unreadable")),
+            "one under way, one failed": (reads(runs_read=failed_runs, costs=Reading(reader=costs_)), (True, "", "")),
+        }
+        for name, (r, want) in cases.items():
+            got = overview.broken_unread(r)
+            self.assertIsNotNone(got, name)
+            assert got is not None
+            self.assertEqual((got.reading, got.part, got.why), want, name)
+        self.assertIsNone(overview.broken_unread(reads(runs_read=Reading([], NOW.timestamp(), reader=runs),
+                                                       costs=costs(1.0, [1.0]))))  # all read
 
 
 class VitalsTest(unittest.TestCase):
@@ -388,7 +425,8 @@ class UnreadTest(unittest.TestCase):
         self.assertIn("1 of 2 read", self.stage(some, "Running"))
 
     def test_a_run_log_that_cant_be_read_is_said_where_runs_show(self):
-        r = reads(runs_error="database is locked")
+        failed = Reading(error="database is locked", tried_at=1.0, reader=READERS["overview.runs"])
+        r = reads(runs_read=failed)
         self.assertIn("The run log couldn’t be read, so the runs are unknown.", overview.finding(r, SETTINGS, []))
         vitals = overview.vitals(r, SETTINGS, [])
         self.assertIn("<span>Couldn’t read</span>", vitals)
@@ -398,7 +436,7 @@ class UnreadTest(unittest.TestCase):
             self.assertIn("the run log: database is locked", tile)
             self.assertNotIn("No ", tile)  # never "no run" when it can't tell
         stage = FlowOfWorkTest.stage(self, overview.flow_html(  # type: ignore[arg-type]
-            reads(runs_error="database is locked", running=running(now_run("a")))), "Running")
+            reads(runs_read=failed, running=running(now_run("a")))), "Running")
         self.assertIn("the run log couldn’t be read", stage)
 
 

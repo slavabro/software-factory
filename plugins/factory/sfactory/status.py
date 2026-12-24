@@ -10,7 +10,8 @@ States:
     running · continued                        a team run open now; one that went on as a new run
     active · paused                            a team's schedule
     within · approaching · near · over         a budget against its limit (F-33's states, same keys)
-    stopped · degraded                         the engine as a whole (with running: its health)
+    stopped · degraded · reading               the engine as a whole (with running: its health; reading: its first
+                                               read is under way)
     current · draining · drained               a build: new runs go to it; open runs finish on it; nothing left
     queued · passed · cancelled · stuck        a CI job or pipeline (with running, failed, skipped); stuck: nothing
                                                will take it (sfactory/ci)
@@ -83,6 +84,7 @@ STATUSES: dict[str, Status] = {s.key: s for s in (
     Status("draining", "Draining", "⧗", NEUTRAL, _HOURGLASS),
     Status("drained", "Drained", "○", NEUTRAL, _CIRCLE),
     Status("queued", "Queued", "◷", NEUTRAL, _CLOCK),
+    Status("reading", "Being read", "◷", NEUTRAL, _CLOCK),  # a first read under way: neither a value nor unknown
     Status("passed", "Passed", "✓", DONE, _CHECK),
     Status("cancelled", "Cancelled", "■", NEUTRAL, _STOP),
     Status("stuck", "Stuck", "!", NEGATIVE, _TRIANGLE),

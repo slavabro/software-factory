@@ -37,13 +37,13 @@ from factory_runtime.support.core.operations import Operation
 from factory_runtime.support.core.signals import stamp
 from factory_runtime.temporal import data_converter
 from factory_runtime.testing import local_env
-from engine import ops, production, schedules, settings as settings_mod, tokens
+from engine import ops, production, registry, schedules, settings as settings_mod, tokens
 from engine.desk import inbox_pages, overview, pages, repos
 from engine import cli
 from engine.desk import server as desk_server
 from engine.desk.server import Desk, EngineDown, make_server
-from engine.readings import READERS, Kept, Reader, Readings
-from engine.factory import install, runlog
+from engine.readings import READERS, Kept, Reader, Readings, every
+from engine.factory import enginedeploy, install, runlog
 from engine.settings import NAMESPACE, EngineSettings
 from engine.support import service
 from engine.worker import make_worker
@@ -957,7 +957,7 @@ class KeptReadsTest(unittest.TestCase, Isolated, Served):
         self.look("/engine")
         self.assertEqual(self.reads, ["engine", "engine"])
 
-    def test_a_down_engine_costs_one_read_and_pages_answer_at_once(self):
+    def test_a_down_engine_costs_one_read_across_pages(self):
         self.engine(pages.Live(None, "the engine is down", reachable=False), pages.Live(snapshot(settings=self.settings)))
         for body in self.look("/", "/engine", "/projects", times=5):
             self.assertIn("the engine is down", body)  # shown as down, with why
@@ -1046,11 +1046,14 @@ class KeptReadsTest(unittest.TestCase, Isolated, Served):
             self.assertNotIn(wrong, body)
         go.set()
         self.settled("engine.state", self.settings.repos)
-        self.settled("overview.record", self.settings.repos)
+        for kind in ("overview.runs", "overview.fleet", "overview.plan"):
+            self.settled(kind, self.settings.repos)
         deadline = time.monotonic() + 10  # the other reads problems uses (CI, production, costs) land behind the page
-        while "Nothing is broken." not in (body := self.look("/", times=1)[0]) and time.monotonic() < deadline:
+        while "What is broken is being read." in (body := self.look("/", times=1)[0]) and time.monotonic() < deadline:
             time.sleep(0.05)
-        self.assertIn("Nothing is broken.", body)  # once every read came back and nothing is
+        self.assertNotIn("What is broken is being read.", body)  # once every read came back
+        self.assertIn("What is broken couldn’t be fully read: GitHub.", body)  # GitHub is offline here: never "nothing"
+        self.assertNotIn("Nothing is broken.", body)
 
     def test_the_overview_never_says_nothing_waits_before_the_queue_is_read(self):
         self.engine(pages.Live(snapshot(settings=self.settings)))
@@ -1090,7 +1093,8 @@ class KeptReadsTest(unittest.TestCase, Isolated, Served):
             self.assertIn("the action log: its first read is under way", inbox)
             self.assertNotIn("Nothing answered", inbox)
             go.set()
-            self.settled("overview.record", self.settings.repos)
+            for kind in ("overview.runs", "overview.fleet", "overview.plan"):
+                self.settled(kind, self.settings.repos)
             self.settled("answered", ops.ANSWERED_DAYS)
             self.settled("answered", 1)
             overview_page, inbox = self.look("/", "/inbox", times=1)
@@ -1299,6 +1303,160 @@ class KeptReadsTest(unittest.TestCase, Isolated, Served):
             self.assertEqual(self.desk.waiting(), [])  # kept: nothing waits
             self.assertEqual(self.desk.waiting(lambda i: i["run"] == "r1"), [item])  # opened from a fresh link
         self.assertEqual(self.reads, ["inbox", "inbox"])
+
+    def test_a_down_engine_is_asked_again_at_its_retry(self):
+        self.engine(pages.Live(None, "the engine is down", reachable=False))
+        live = self.desk.live(self.settings)
+        self.assertIsNotNone(live.read)  # a down answer carries its reading too
+        assert live.read is not None
+        self.assertEqual(every(live.read), READERS["engine.state"].retry)  # 15, not its `fresh` (60)
+        self.assertLess(every(live.read), READERS["engine.state"].fresh)
+
+    @staticmethod
+    def lede(body: str) -> str:
+        found = re.search(r'<div class="lede">(.*?)</div>', body, re.S)
+        assert found is not None, body[:300]
+        return found.group(1)
+
+    def test_a_first_read_of_the_run_log_that_fails_is_never_nothing_broken(self):
+        self.engine(pages.Live(snapshot(settings=self.settings)))
+
+        def locked(*args: Any, **kwargs: Any) -> Any:
+            raise OSError("locked")
+        with mock.patch.object(runlog, "started_since", locked):
+            body = self.look("/", times=1)[0]
+        said = self.lede(body)
+        self.assertIn("What is broken couldn’t be fully read: the run log.", said)
+        self.assertNotIn("(locked)", said)  # the reason is said once, in the Needs you figure's note
+        self.assertIn("the run log couldn’t be read (locked)", body)
+        for wrong in ("Nothing is broken.", "nothing broken"):
+            self.assertNotIn(wrong, body)
+
+    def test_a_failing_part_of_the_record_says_why_and_the_others_still_show(self):
+        self.engine(pages.Live(snapshot(settings=self.settings)))
+        started = datetime.now(timezone.utc).isoformat()
+        parts = {
+            "fleet": (ops, "fleet", [registry.Machine("m1", "studio-mini", ("agents",), started)], "studio-mini",
+                      "the machine registry: the registry is locked"),
+            "plan": (ops, "deploy_plan", enginedeploy.Plan("~/src", "abc", "main", "b1", "abc", "a deploy of abc"),
+                     "a deploy of abc", "the deploy plan: the deploy record is gone"),
+            "runs": (runlog, "started_since", [flow_run(process="nightly-sweep", started=started)], "nightly-sweep",
+                     "the run log: the run log is locked"),
+        }
+        reasons = {"fleet": "the registry is locked", "plan": "the deploy record is gone",
+                   "runs": "the run log is locked"}
+        for failing in parts:
+            with self.subTest(failing=failing):
+                self.desk.readings = Readings(background=False)  # each case reads afresh
+                with contextlib.ExitStack() as stack:
+                    for name, (owner, attr, value, _, _) in parts.items():
+                        def read(*args: Any, _value: Any = value, _name: str = name, **kwargs: Any) -> Any:
+                            if _name == failing:
+                                raise OSError(reasons[_name])
+                            return _value
+                        stack.enter_context(mock.patch.object(owner, attr, read))
+                    body = self.look("/", times=1)[0]
+                self.assertIn(parts[failing][4], body)  # the failing part's note, with its own reason
+                for name, (_, _, _, shown, _) in parts.items():
+                    if name != failing:
+                        self.assertIn(shown, body, name)  # the other two still show what they read
+                if failing == "plan":
+                    self.assertNotIn("Up to date", body)  # never "up to date" before the plan is read
+
+    def test_remove_repo_while_the_engine_is_being_read_says_so(self):
+        go = self.background()
+        self.slow_engine(go)
+        body = self.look("/confirm?" + urlencode({"action": "remove-repo", "entry": str(self.repo)}), times=1)[0]
+        self.assertIn("The engine’s state is still being read", body)
+        self.assertNotIn("()", body)  # no empty reason
+        self.assertIn('data-state="reading"', body)
+
+    def test_the_inbox_answers_fold_is_a_live_region_that_ends_on_its_value(self):
+        self.engine(pages.Live(snapshot(settings=self.settings)))
+        go = self.background()
+
+        def blocked(*args: Any, **kwargs: Any) -> Any:
+            go.wait(10)
+            return []
+
+        def region(body: str) -> str:
+            found = re.search(r'<div class="live" id="live-answered"[^>]*>.*?</details></div>', body, re.S)
+            assert found is not None, "no live region for what was answered"
+            return found.group(0)
+        with mock.patch.object(ops, "answered", blocked):
+            reading = region(self.look("/inbox", times=1)[0])
+            self.assertIn('data-every="5"', reading)  # asked again soon while it is being read
+            self.assertIn("the action log: its first read is under way", reading)
+            go.set()
+            self.settled("answered", ops.ANSWERED_DAYS)
+            done = region(self.look("/inbox", times=1)[0])
+        self.assertIn("Nothing answered", done)  # the same region, now with its value
+        self.assertNotIn("Reading…", done)
+
+    def test_a_real_answer_kept_for_the_top_bar_is_not_dropped_by_a_reading(self):
+        self.engine(pages.Live(snapshot(settings=self.settings)))
+        self.look("/inbox", times=1)
+        kept = self.desk.readings.of("frame.health")
+        answer = kept.peek("engine")
+        self.assertIsNotNone(answer.value)  # a real answer, kept
+        kept.fresh = kept.retry = 0  # old: the next look reads again
+        with mock.patch.object(Desk, "live", lambda desk, settings: pages.Live(None, reading=True)):
+            shell = self.desk.framed(self.settings).shell
+        self.assertEqual(kept.peek("engine"), answer)  # "being read" is not an answer: nothing dropped or stored
+        self.assertEqual(shell.health, answer.value)
+
+    def test_pages_answer_within_a_bound_while_the_engine_is_down(self):
+        go = self.background()
+        connects: list[str] = []
+
+        async def read(desk: Desk, settings: EngineSettings) -> pages.Live:
+            connects.append("connect")
+            if len(connects) == 1:
+                return pages.Live(None, "the engine is down", reachable=False)
+            while not go.is_set():  # a connect that hangs until the test ends
+                await asyncio.sleep(0.05)
+            return pages.Live(None, "the engine is down", reachable=False)
+        patch = mock.patch.object(Desk, "_read", read)
+        patch.start()
+        self.addCleanup(patch.stop)
+        self.desk.live(self.settings)
+        self.settled("engine.state", self.settings.repos)  # the down answer is kept
+        kept = self.desk.readings.of("engine.state")
+        kept.fresh = kept.retry = 0  # every look now starts a read that hangs
+        for target in ("/", "/engine", "/projects", "/inbox"):
+            started = time.monotonic()
+            body = self.look(target, times=1)[0]
+            self.assertLess(time.monotonic() - started, 5, target)  # it came back: it never waited for the connect
+            self.assertIn("Engine stopped", body, target)  # the kept answer: down, never waited for
+        self.assertGreater(len(connects), 1)  # a read was under way behind the pages all along
+
+    def test_an_engine_being_read_is_drawn_as_reading_everywhere(self):
+        go = self.background()
+        self.slow_engine(go)
+        overview_page, engine_page = self.look("/", "/engine", times=1)
+        top = re.search(r'<div class="top-right">(.*?)</div>', overview_page, re.S)
+        assert top is not None
+        tile = re.search(r'<a href="/engine">Engine</a></div><div class="value">(.*?)</div>', overview_page, re.S)
+        window = re.search(r'<a href="/engine">Engine <span aria-hidden="true">›</span></a></h2><div class="fact">'
+                           r'(.*?)</div>', overview_page, re.S)
+        engine_top = re.search(r'<div class="top-right">(.*?)</div>', engine_page, re.S)
+        for name, found in (("top bar", top), ("Engine tile", tile), ("engine window", window),
+                            ("the engine page's top bar", engine_top)):
+            assert found is not None, name
+            self.assertIn('data-state="reading"', found.group(1), name)
+            self.assertNotIn('data-state="unknown"', found.group(1), name)
+
+    def test_the_overview_and_inbox_share_one_read_of_the_queue(self):
+        self.engine(pages.Live(snapshot(settings=self.settings)))
+
+        def inbox(settings: EngineSettings) -> list[dict[str, Any]]:
+            self.reads.append("inbox")
+            raise OSError("the run log is locked")
+        with mock.patch.object(ops, "inbox", inbox), mock.patch.object(Desk, "support", lambda *a: []):
+            overview_page, inbox_page = self.look("/", "/inbox", times=1)
+        self.assertIn("What waits for you couldn’t be read.", self.lede(overview_page))
+        self.assertIn("What waits for you couldn’t be read", inbox_page)
+        self.assertEqual([r for r in self.reads if r == "inbox"], ["inbox"])  # one read, for both pages
 
 
 class DeskServerTest(unittest.IsolatedAsyncioTestCase, Isolated, Served):
