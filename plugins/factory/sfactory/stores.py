@@ -51,6 +51,9 @@ class Store:
 STORES = (
     # a change to runlog.SCHEMA is a new version
     Store("runs", 5, ".db", "sfactory/runlog.py", "FACTORY_RUNS_DB", "outputs", "SELECT id FROM runs"),
+    # the last run number each flow took in each second on this machine, which every run log's version numbers on
+    # from: its form never changes (a new version would number from 0 again)
+    Store("run-ids", 1, ".db", "sfactory/runlog.py"),
     Store("api", 1, ".db", "engine/tokens.py"),
     # what was seen, by project: one JSON file each; 2: the newest succeeded rollout too
     Store("production-events", 2, "", "engine/watch.py"),

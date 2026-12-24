@@ -72,5 +72,4 @@ entries = [
   "runtime/factory_runtime/process/steps.py | const MAX_DURATION_SECONDS",
   "runtime/factory_runtime/support/bindings/command/operator.py | param timeout=600",
   "runtime/factory_runtime/support/bindings/sqlite/store.py | const BUSY_SECONDS",
-  "runtime/factory_runtime/support/bindings/sqlite/store.py | sleep(0.02)",
 ]

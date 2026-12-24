@@ -44,7 +44,7 @@ from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Callable, Iterable
 
-from . import identity
+from . import identity, stores
 from . import org as org_mod
 from .runner import HOME
 
@@ -303,9 +303,7 @@ CREATE TABLE IF NOT EXISTS pr_fetch(root TEXT PRIMARY KEY, fetched_at TEXT, ok I
 def connect(db: Path | None = None) -> sqlite3.Connection:
     """The usage store, created on first use; an older schema is dropped and rebuilt from the transcripts."""
     db = DB if db is None else db
-    db.parent.mkdir(parents=True, exist_ok=True)
-    con = sqlite3.connect(db, timeout=30)
-    con.execute("PRAGMA journal_mode=WAL")
+    con = stores.open_db(db, f"{SCHEMA}\nINSERT OR REPLACE INTO meta VALUES('schema', '{SCHEMA_VERSION}');", timeout=30)
     con.execute("PRAGMA synchronous=NORMAL")
     row = None
     try:

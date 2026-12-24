@@ -168,6 +168,10 @@ def show_inbox(as_json: bool) -> int:
         print("Nothing waits for you.")
         return 0
     for i in items:
+        if i.get("unread"):
+            print(f"{i['step_name']} · {i['name']} · {i['project']} · whether it waits for you is unknown: {i['unread']}")
+            print(f"  run {i['run']}")
+            continue
         where = "the engine" if i["executor"] == "engine" else "a session"
         print(f"{i['step_name']} · {i['name']} · {i['project']}" + (f" · {i['subject']}" if i["subject"] else "")
               + f" · in {where} since {i['since']}")

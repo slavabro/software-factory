@@ -5,10 +5,11 @@ from __future__ import annotations
 
 import datetime as dt
 import json
+import os
 import sqlite3
-import time
+import tempfile
 from collections.abc import Iterator
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 from dataclasses import asdict, fields, replace
 from pathlib import Path
 from typing import Any
@@ -50,19 +51,28 @@ def _attempt(body: str) -> model.Attempt:
     return model.Attempt(**{k: v for k, v in json.loads(body).items() if k in ATTEMPT_FIELDS})
 
 
-def _create(con: sqlite3.Connection) -> None:
-    """A new file's journal mode and tables. The switch to WAL fails at once while another connection holds the file,
-    whatever the timeout, so it is tried until that one is done."""
-    until = time.monotonic() + BUSY_SECONDS
-    while True:
+def open_db(path: Path, schema: str, timeout: float) -> sqlite3.Connection:
+    """A connection (autocommit) to the SQLite file at `path`. A new file is made whole before anyone can open it:
+    built under a name of its own (WAL journal, then `schema`), then linked into place, which fails when another
+    process got there first, and theirs is kept. So no connection ever switches a file's journal mode while another
+    holds it, the one change SQLite refuses at once (database is locked) whatever the timeout. The runtime's own copy
+    of the factory's way (sfactory/stores.py `open_db`): this package imports nothing of the factory."""
+    if not path.exists():
+        path.parent.mkdir(parents=True, exist_ok=True)
+        fd, made = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.", suffix=".new")
+        os.close(fd)
         try:
-            con.execute("PRAGMA journal_mode=WAL")
-            break
-        except sqlite3.OperationalError as e:
-            if e.sqlite_errorcode != sqlite3.SQLITE_BUSY or time.monotonic() >= until:
-                raise
-            time.sleep(0.02)
-    con.executescript(f"BEGIN IMMEDIATE; {SCHEMA} COMMIT;")
+            with closing(sqlite3.connect(made)) as con:
+                con.execute("PRAGMA journal_mode=WAL")
+                con.executescript(schema)
+            try:
+                os.link(made, path)
+            except FileExistsError:
+                pass  # another process made it first: one file, whole either way
+        finally:
+            for name in (made, f"{made}-wal", f"{made}-shm", f"{made}-journal"):
+                Path(name).unlink(missing_ok=True)
+    return sqlite3.connect(path, isolation_level=None, timeout=timeout)
 
 
 class SqliteCaseLog:
@@ -71,11 +81,8 @@ class SqliteCaseLog:
 
     @contextmanager
     def _open(self) -> Iterator[sqlite3.Connection]:
-        self.path.parent.mkdir(parents=True, exist_ok=True)
-        con = sqlite3.connect(self.path, isolation_level=None, timeout=BUSY_SECONDS)
+        con = open_db(self.path, SCHEMA, BUSY_SECONDS)
         try:
-            if not con.execute("SELECT 1 FROM sqlite_master WHERE name='attempts'").fetchone():
-                _create(con)
             yield con
         finally:
             con.close()

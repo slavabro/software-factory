@@ -306,6 +306,10 @@ async def cmd_inbox(client: Client, settings: EngineSettings, a: argparse.Namesp
     if not items:
         print("nothing waits for you")
     for i in items:
+        if i.get("unread"):
+            print(f"{i['project']} · {i['name']} · {i['subject'] or i['run']}: {i['step_name']} — whether it waits for "
+                  f"you is unknown: {i['unread']}")
+            continue
         where = "" if i["executor"] == "engine" else " (in a developer's session: answer it there)"
         print(f"{i['project']} · {i['name']} · {i['subject'] or i['run']}: {i['step_name']} — "
               f"{' / '.join(i['outcomes'])}{where}\n  factory brief {i['run']}\n"
