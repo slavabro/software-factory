@@ -334,11 +334,14 @@ class Desk:
     def live(self, settings: EngineSettings) -> pages.Live:
         """What the engine is now, kept behind the pages (`engine.state`): a look takes the last answer at once and a
         refresh runs behind it. A down engine is kept too, with why, and asked again after the reader's retry: a look
-        never waits for a connect that is known to fail."""
+        never waits for a connect that is known to fail. One not read yet (its first read is past the reader's
+        `first`) is being read: neither up nor down, and its reading makes the page ask again soon (readings.every)."""
         # the reading keeps the Stamped's value and time (Kept._read), so what it holds is the Live itself
         got = cast(Reading[pages.Live], self.readings.get("engine.state", settings.repos,
                                                           partial(self._live_read, settings)))
-        live = got.value or pages.Live(None, got.error or "the engine is being read")
+        if got.value is None and not got.error:
+            return pages.Live(None, reading=True, read=got)
+        live = got.value or pages.Live(None, got.error)
         return live if live.snap is None else replace(live, read=got)  # the pages say how old it is (pages.as_of)
 
     def catalogue(self, settings: EngineSettings) -> tuple[ops.FlowsView, Reading[ops.FlowsView]]:
@@ -473,10 +476,10 @@ class Desk:
             runs, runs_error = [], _short(e)
         return runs, runs_error, ops.fleet(settings), ops.deploy_plan(settings)
 
-    def answered(self, settings: EngineSettings, days: int) -> list[dict[str, Any]]:
-        """Decisions answered in the last `days`, kept behind the pages (`answered`); none while it is first read."""
-        got = self.readings.ask("answered", days, lambda: ops.answered(settings, days=days))
-        return got.value or []
+    def answered(self, settings: EngineSettings, days: int) -> Reading[list[dict[str, Any]]]:
+        """Decisions answered in the last `days`, kept behind the pages (`answered`): with no value yet, a page says
+        they are being read or why they couldn't be, never that nothing was answered."""
+        return self.readings.ask("answered", days, lambda: ops.answered(settings, days=days))
 
     def overview_reads(self, settings: EngineSettings) -> overview.Reads:
         """Everything the Overview shows, each slow read kept behind the page (readings)."""
@@ -484,10 +487,11 @@ class Desk:
         github = self.github.repos(self.repo_roots(live))  # not the pins: the Overview doesn't show them
         projects = [r.project for r in live.snap.repos if r.project] if live.snap else []
         record = self.readings.ask("overview.record", settings.repos, partial(self._record_read, settings))
-        runs, runs_error, machines, plan = record.value or ([], record.error or "being read", [], None)
+        runs, runs_error, machines, plan = record.value or ([], "", [], None)  # none yet: `record` says why (overview)
+        answered = self.answered(settings, 1)
         return overview.Reads(
-            live=live, github=github, waiting=self.waiting(),
-            answered_today=overview.answered_today(self.answered(settings, 1), settings),
+            live=live, github=github, waiting=self.waiting(), record=record, answered=answered,
+            answered_today=overview.answered_today(answered.value or [], settings),
             runs=runs, runs_error=runs_error,
             running={name: self.readings.ask("flow.runs", name, partial(ops.open_flow_runs, settings, name))
                      for name in projects},  # each project's open runs, named, as the production console reads them
@@ -634,10 +638,13 @@ class Desk:
         read = self.readings.get("frame", settings.repos, partial(ops.frame_state, settings))
         # never waits: a page that reads the engine itself passes `live`, the others show what was last read
         health = self.readings.ask("frame.health", "engine", lambda: pages.health(self.live(settings))[:2])
+        reading = (engine_health.READING.key, engine_health.READING.word)  # neither up nor down: never "degraded"
+        if health.value == reading:
+            self.readings.of("frame.health").forget("engine")  # not an answer to keep: the next look asks again
         shell = read.value or ops.FrameState(read=False)
         if read.error:
             shell = replace(shell, waiting=(), read=False)
-        return pages.framed(settings, replace(shell, health=health.value or ("unknown", "Engine not read yet")))
+        return pages.framed(settings, replace(shell, health=health.value or reading))
 
     def page(self, path: str, args: dict[str, str], settings: pages.DeskSettings, form: str) -> Response:
         done = args.get("done", "")

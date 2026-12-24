@@ -133,6 +133,7 @@ class Kept(Generic[T]):
         self._key_locks: dict[Hashable, threading.Lock] = {}
         self._refreshing: set[Hashable] = set()
         self._expired: set[Hashable] = set()  # changed since it was read: the next look reads it again, waiting `first`
+        self._dirty: set[Hashable] = set()  # changed while its read ran: that read may be from before, so it reads again
 
     def _key_lock(self, key: Hashable) -> threading.Lock:
         with self._lock:
@@ -153,14 +154,27 @@ class Kept(Generic[T]):
         return got
 
     def _refresh(self, key: Hashable, fetch: Callable[[], T]) -> None:
+        """Read `key`, and again while a change came in during the read: what a read that began before a change
+        returns may be from before it, and must not be kept as the answer to it. Pages waiting on it are told once
+        the last read is kept."""
         slot: AbstractContextManager[Any] = self._heavy if self._heavy is not None else nullcontext()
+        done = False
         try:
-            with slot, self._key_lock(key):
-                self._read(key, fetch)
+            while not done:
+                with slot, self._key_lock(key):
+                    self._read(key, fetch)
+                with self._settled:
+                    done = key not in self._dirty
+                    self._dirty.discard(key)
+                    if done:
+                        self._refreshing.discard(key)
+                        self._settled.notify_all()
         finally:
-            with self._settled:
-                self._refreshing.discard(key)
-                self._settled.notify_all()
+            if not done:
+                with self._settled:
+                    self._refreshing.discard(key)
+                    self._dirty.discard(key)
+                    self._settled.notify_all()
 
     def _wait(self, key: Hashable, seconds: float) -> None:
         """Wait for the refresh of `key` that is under way, at most `seconds`."""
@@ -230,8 +244,10 @@ class Kept(Generic[T]):
 
     def expire(self, wait: bool = True) -> None:
         """Changed: `wait`, the next look reads again and waits `first` for it (a person sees what they did); not, the
-        reads count as old, and the next look refreshes them behind the page."""
+        reads count as old, and the next look refreshes them behind the page. A read under way reads again once it
+        ends, either way."""
         with self._lock:
+            self._dirty.update(self._refreshing)
             if wait:
                 self._expired.update(self._reads)
             else:

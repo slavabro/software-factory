@@ -5,6 +5,8 @@ make it so, each read from what the engine already knows.
 - `build`: the build this machine runs is the one the server routes new runs to.
 - `worker`: a worker of that build is polling.
 
+Before the Desk's first read of it comes back, it is being read: unknown, never degraded.
+
 Three faces take it from here, so none computes it twice: the Desk's header ("Engine running / degraded / stopped", via
 `pages.health`), `GET /api/v1/health` (below), and the factory's own product page. The answer is shaped as every
 product's health check is read (sfactory/deploy/health.py: a status and the state of each service), so the factory's
@@ -22,20 +24,26 @@ from engine import ops
 if TYPE_CHECKING:
     from engine.desk.pages import Live
 
-STATUS = {"running": "healthy", "degraded": "degraded", "stopped": "down"}  # the vitals' word → the probe's
+STATUS = {"running": "healthy", "degraded": "degraded", "stopped": "down", "unknown": "unknown"}  # the vitals' word → the probe's
 
 
 @dataclass(frozen=True)
 class Vitals:
-    key: str  # running | degraded | stopped
+    key: str  # running | degraded | stopped | unknown (its first read is under way)
     word: str  # "Engine running"
     why: str  # in words, when it is not running
     parts: dict[str, str] = field(default_factory=dict)  # temporal | build | worker → healthy | degraded | down | unknown
 
 
+READING = Vitals("unknown", "Engine being read", "", {"temporal": "unknown", "build": "unknown", "worker": "unknown"})
+
+
 def vitals(live: Live) -> Vitals:
-    """The whole engine: running, degraded or stopped, with the reason in words and each fact's state."""
+    """The whole engine: running, degraded or stopped, with the reason in words and each fact's state; while its
+    first read is under way, being read: nothing is known yet, so it is never called degraded."""
     snap = live.snap
+    if live.reading:
+        return READING
     if not live.reachable:
         return Vitals("stopped", "Engine stopped", f"its Temporal server is not answering ({live.error})",
                       {"temporal": "down", "build": "unknown", "worker": "unknown"})

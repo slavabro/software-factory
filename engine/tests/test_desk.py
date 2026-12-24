@@ -967,6 +967,95 @@ class KeptReadsTest(unittest.TestCase, Isolated, Served):
         self.assertIsNotNone(self.desk.live(self.settings).snap)  # the recovered engine shows
         self.assertEqual(self.reads, ["engine", "engine"])
 
+    def test_a_healthy_engine_that_goes_down_shows_as_down_not_as_its_last_snapshot(self):
+        self.engine(pages.Live(snapshot(settings=self.settings)),
+                    pages.Live(None, "the engine is down", reachable=False))
+        for body in self.look("/", "/engine", times=1):
+            self.assertIn("<code>b1</code>", body)  # the healthy snapshot's build
+        kept = self.desk.readings.of("engine.state")
+        kept.fresh = 0  # its time is up: the next look reads it again
+        self.desk.live(self.settings)
+        kept.fresh = kept.retry = 60  # the down answer is kept now
+        for body in self.look("/", "/engine", times=2):
+            self.assertIn("Engine stopped", body)
+            self.assertIn("the engine is down", body)  # with why
+            self.assertNotIn("<code>b1</code>", body)  # not the snapshot from before it went down
+        self.assertEqual(self.reads, ["engine", "engine"])
+
+    def background(self) -> threading.Event:
+        """The Desk reads behind its pages, as the running Desk does; returns the event that lets blocked reads end."""
+        self.desk.readings = Readings()
+        go = threading.Event()
+        self.addCleanup(go.set)
+        return go
+
+    def settled(self, kind: str, key: Any) -> None:
+        self.desk.readings.of(kind)._wait(key, 10)
+
+    def test_an_engine_still_being_read_is_never_called_degraded(self):
+        go = self.background()
+
+        async def read(desk: Desk, settings: EngineSettings) -> pages.Live:
+            go.wait(10)  # a first read slower than the reader's `first`, as after a start or a rollout
+            return pages.Live(snapshot(settings=self.settings))
+        patch = mock.patch.object(Desk, "_read", read)
+        patch.start()
+        self.addCleanup(patch.stop)
+        for body in self.look("/", "/engine", times=1):
+            self.assertIn("Engine being read", body)
+            self.assertNotIn("Engine degraded", body)
+        self.assertIn('data-every="5"', self.look("/", times=1)[0])  # the Overview asks again soon, not at `fresh`
+        self.look("/inbox", times=1)  # the top bar's own read of the engine
+        self.settled("frame.health", "engine")
+        body = self.look("/inbox", times=1)[0]
+        self.assertIn("Engine being read", body)
+        self.assertNotIn("Engine degraded", body)
+        go.set()
+        self.settled("engine.state", self.settings.repos)
+        self.look("/inbox", times=1)  # being read was not kept: this look asks again
+        self.settled("frame.health", "engine")
+        self.assertNotIn("Engine being read", self.look("/inbox", times=1)[0])
+
+    def test_the_overview_and_inbox_say_what_is_still_being_read(self):
+        self.engine(pages.Live(snapshot(settings=self.settings)))
+        go = self.background()
+
+        def blocked(value: Any) -> Any:
+            def read(*args: Any, **kwargs: Any) -> Any:
+                go.wait(10)
+                return value
+            return read
+        with mock.patch.object(runlog, "started_since", blocked([])), \
+                mock.patch.object(ops, "answered", blocked([])):
+            overview_page, inbox = self.look("/", "/inbox", times=1)
+            self.assertIn("The runs are being read.", overview_page)
+            self.assertIn('<div class="note">answers being read</div>', overview_page)  # the vitals' waiting figure
+            self.assertIn("the deploy plan", overview_page)
+            self.assertIn("the machine registry", overview_page)
+            for wrong in ("Up to date", "the run log couldn", "No run in the last 24 h"):
+                self.assertNotIn(wrong, overview_page)
+            self.assertIn("the action log: its first read is under way", inbox)
+            self.assertNotIn("Nothing answered", inbox)
+            go.set()
+            self.settled("overview.record", self.settings.repos)
+            self.settled("answered", ops.ANSWERED_DAYS)
+            self.settled("answered", 1)
+            overview_page, inbox = self.look("/", "/inbox", times=1)
+        self.assertIn("No run in the last 24 h", overview_page)
+        self.assertIn('<div class="value">0</div><div class="note">nothing to answer</div>', overview_page)
+        self.assertIn("Nothing answered", inbox)  # once it was read and came back empty
+
+    def test_answers_that_cannot_be_read_say_why_never_none(self):
+        self.engine(pages.Live(snapshot(settings=self.settings)))
+
+        def locked(*args: Any, **kwargs: Any) -> Any:
+            raise OSError("the action log is locked")
+        with mock.patch.object(ops, "answered", locked):
+            overview_page, inbox = self.look("/", "/inbox", times=1)
+        self.assertIn("answers couldn’t be read: the action log is locked", overview_page)
+        self.assertIn("could not be read: the action log is locked", inbox)
+        self.assertNotIn("Nothing answered", inbox)
+
     def test_the_overview_makes_no_direct_read(self):
         self.engine(pages.Live(snapshot(settings=self.settings)))
         calls: dict[str, int] = {}

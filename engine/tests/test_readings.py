@@ -131,6 +131,16 @@ class ReadingsTest(unittest.TestCase):
         self.settle(readings.of("t"), "k")
         self.assertEqual((len(reads), readings.of("t").peek("k").value), (2, "value 2"))
 
+    @staticmethod
+    def until(test: Any, seconds: float = 5.0) -> bool:
+        """Poll `test` until it holds, at most `seconds`."""
+        deadline = time.monotonic() + seconds
+        while not test():
+            if time.monotonic() > deadline:
+                return False
+            time.sleep(0.01)
+        return True
+
     def test_heavy_readers_share_their_slots(self):
         readers = {k: Reader(k, "the session transcripts", fresh=60, stale=600, heavy=True) for k in ("a", "b")}
         readings = Readings(readers=readers)
@@ -141,17 +151,46 @@ class ReadingsTest(unittest.TestCase):
             with lock:
                 running[0] += 1
                 peak[0] = max(peak[0], running[0])
-            go.wait(0.3)
+            go.wait()  # held until the test has seen who got in
             with lock:
                 running[0] -= 1
             return "parsed"
 
         for i in range(5):
             readings.of("ab"[i % 2]).refresh(i, parse)
+        self.assertTrue(self.until(lambda: running[0] == HEAVY_WORKERS))  # the slots fill
+        time.sleep(0.2)  # time enough for a third to get in, were it let
+        self.assertEqual(running[0], HEAVY_WORKERS)  # the rest are held back across both readers
+        go.set()
         for i in range(5):
             self.settle(readings.of("ab"[i % 2]), i)
         self.assertEqual(peak[0], HEAVY_WORKERS)
         self.assertEqual({readings.of("ab"[i % 2]).peek(i).value for i in range(5)}, {"parsed"})
+
+    def test_a_change_during_a_read_is_read_again_not_lost(self):
+        for wait in (True, False):
+            with self.subTest(wait=wait):
+                kept: Kept[str] = Kept(Reader("t", "a source", fresh=60, stale=600, first=0.05))
+                self.assertEqual(kept.get("k", lambda: "before").value, "before")
+                kept.expire(wait=False)  # old: the next look refreshes behind the page
+                begun, go, said = threading.Event(), threading.Event(), ["read before the change"]
+                self.addCleanup(go.set)
+
+                def read() -> str:
+                    value = said[0]
+                    begun.set()
+                    go.wait(5)  # the source answered with what was there when the read began
+                    return value
+                kept.get("k", read)
+                self.assertTrue(begun.wait(5))
+                said[0] = "after"  # a change lands while that read runs
+                kept.expire(wait=wait)
+                go.set()
+                self.settle(kept, "k")
+                got = kept.peek("k")
+                self.assertEqual(got.value, "after")  # read again: what the change did is kept, not the read before it
+                if not wait:
+                    self.assertEqual(kept.get("k", lambda: "again").value, "after")  # fresh again, and kept
 
     def test_readings_by_kind_share_one_table(self):
         readings = Readings(background=False)

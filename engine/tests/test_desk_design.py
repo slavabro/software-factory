@@ -179,10 +179,10 @@ class FrameTest(DeskOf):
             threading.Thread(target=server.serve_forever, daemon=True).start()
             self.port = server.server_port
             self.sign_in()
-            self.assertIn("Engine not read yet", top_of(self.page("/runs")))  # answers while the engine does not
+            self.assertIn("Engine being read", top_of(self.page("/runs")))  # answers while the engine does not
             release.set()
             for _ in range(200):
-                if "Engine not read yet" not in (top := top_of(self.page("/runs"))):
+                if "Engine being read" not in (top := top_of(self.page("/runs"))):
                     break
                 time.sleep(0.05)
             self.assertIn("Engine stopped", top)
@@ -206,7 +206,7 @@ class FrameTest(DeskOf):
         page = self.page(f"/runs?project={quote(SHOP, safe='')}")
         self.assertEqual(lit(page), [pages.project_url(SHOP)])
         self.assertEqual(len(tabs_of(page, "Project")), len(pages.PROJECT_TABS))
-        self.assertNotIn("not read", top_of(page).replace("Engine not read yet", ""))
+        self.assertNotIn("not read", top_of(page).replace("Engine being read", ""))
 
     def test_a_frame_read_that_fails_after_a_good_one_never_shows_the_old_count(self) -> None:
         self.waits(SHOP, "T-1")

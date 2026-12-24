@@ -57,6 +57,7 @@ class Live:
     snap: ops.EngineSnapshot | None
     error: str = ""  # why there is no snapshot
     reachable: bool = True  # False: the server did not answer at all
+    reading: bool = False  # True: its first read is under way, so nothing is known yet: neither up nor down
     # build → when its worker last polled; None when that read failed (pollers_error says why)
     pollers: dict[str, datetime] | None = field(default_factory=dict)
     pollers_error: str = ""
@@ -428,6 +429,8 @@ def design_page(settings: EngineSettings, args: Mapping[str, str]) -> str:
 
 def unreachable(live: Live) -> str:
     """What a page shows instead of schedules when there is no snapshot (the header says why)."""
+    if live.reading:
+        return '<p class="empty">Schedules show once the engine\'s state is read: its first read is under way.</p>'
     if not live.reachable:
         return ('<p class="empty">Schedules show once the server answers again; '
                 '<code>factory engine start</code> starts it.</p>')
