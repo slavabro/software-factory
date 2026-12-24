@@ -18,7 +18,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "plugins" / "factor
 
 from sfactory import runlog  # noqa: E402
 
-RUNS = 1200  # enough that many share a second however fast the machine is
+RUNS = 1200  # from 8 threads at once: many share a second (the test checks that they did); by chance, some collide
 
 
 def started(n: int) -> str:
@@ -34,6 +34,7 @@ class RunIds(unittest.TestCase):
         env = mock.patch.dict(os.environ, {"FACTORY_RUNS_DB": str(Path(self.tmp.name) / "runs.db")})
         env.start()
         self.addCleanup(env.stop)
+        runlog.connect().close()  # the store exists, as on any machine that has run something: the ids are the subject
 
     def test_runs_of_one_flow_started_at_once_in_the_same_second_never_share_an_id(self):
         with ThreadPoolExecutor(8) as pool:
