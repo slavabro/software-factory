@@ -38,6 +38,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import hashlib
+import json
 import subprocess
 import uuid
 from contextlib import contextmanager
@@ -615,14 +616,19 @@ class FlowActivities:
             raise
         done = task.result()
         await asyncio.to_thread(report_current, inp.ref, inp.run_id)
+        run = runlog.get(inp.run_id)
+        assert run is not None
         if waits := done.get("waits"):  # the step waits for an event, holding nothing: the runs waiting for a place go
             if done.get("gave_place"):
                 await place_free(self.client)
+            for ev in done.get("events") or []:  # what it owes meanwhile (the lane's word on a change it settled)
+                word = json.dumps(ev, sort_keys=True).encode()  # its id: the same word read again starts nothing twice
+                await emit(self.client, self.settings, EmitInput(
+                    event=ev["event"], repo=inp.ref.repo, data={"run": run.id, **ev["data"]}, depth=run.depth + 1,
+                    id=f"{run.id}/{inp.step}/{inp.attempt}/{hashlib.sha256(word).hexdigest()}"))
             return FlowStepResult(ok=False, message=f"waiting: {waits.get('says') or ', '.join(waits['events'])}",
                                   waits=waits)
         message = str(done["result"])
-        run = runlog.get(inp.run_id)
-        assert run is not None
         # the step is ok: what it announces, and the events it left (a task step's task.*), start every listening
         # flow, one level deeper
         on = targets.BY_KEY.get(run.target)
@@ -721,7 +727,8 @@ class FlowActivities:
             for root, name in repo_refs(self.settings):
                 ref = FlowRef(repo=str(root), project_id=name, process="")
                 with merged(ref) as project:
-                    wanted = catalog.wanted(project.processes, project.cfg.support) & set(factory_events.GITHUB_EVENTS)
+                    wanted = catalog.wanted(project.processes, project.cfg.support, factory_flow.events_waited(project)) \
+                        & set(factory_events.GITHUB_EVENTS)
                 if not wanted:
                     continue
                 branch = config.default_branch(root)

@@ -548,6 +548,9 @@ class FakeProvider(Provider):
     def ci_files(self, ref):
         return {}
 
+    def configured(self):
+        return True
+
 
 class FailedLogsTest(unittest.TestCase):
     def test_a_commits_failed_pipelines_hand_back_their_logs_under_their_names(self):

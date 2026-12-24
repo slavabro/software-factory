@@ -55,7 +55,9 @@ class ServerTest(unittest.IsolatedAsyncioTestCase):
             theirs = [line for line in report if f"/flow-{flow_id}-" in line]
             self.assertEqual((len(theirs), "paused until a first run by hand" in theirs[0]), (1, True))
         sweep = [line for line in report if any(s in line for s in schedules.MACHINE_SCHEDULES)]
-        self.assertEqual(len(report), 2 + len(sweep) + 1)
+        heard = [line for line in report if schedules.EVENTS_SCHEDULE in line]
+        self.assertEqual(len(heard), 1)  # the bundled flows' steps wait for GitHub's CI: its events are read
+        self.assertEqual(len(report), 2 + len(sweep) + len(heard) + 1)
         self.assertEqual(await self.state(), (True, schedules.NEW_FLOW_NOTE))
         await self.client.get_schedule_handle(SID).unpause(note="first run was good")
         await schedules.reconcile(self.client, self.settings)  # an update keeps a person's pause and note

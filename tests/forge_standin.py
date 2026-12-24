@@ -50,12 +50,21 @@ def ancestor(sha, branch):
     return bool(sha) and bool(tip(branch)) and git("merge-base", "--is-ancestor", sha, tip(branch))[0] == 0
 
 
+def now():
+    import datetime
+    return datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="microseconds")
+
+
 def run_of(sha):
-    """The CI run of a commit, made the first time it is asked about: id, attempt, branch."""
+    """The CI run of a commit, made the first time it is asked about: id, attempt, branch (the one whose push carries
+    it: a pull request's, or a lane candidate's)."""
     runs = db.setdefault("runs", {})
     if sha not in runs:
-        branches = [b for b in db.get("branches_seen", []) if tip(b) == sha]
-        runs[sha] = {"id": zlib.crc32(sha.encode()) % 10**8, "attempt": 1, "branch": branches[0] if branches else ""}
+        heads = git("for-each-ref", "--format=%(refname:short) %(objectname)", "refs/heads")[1].splitlines()
+        branches = [b for b in db.get("branches_seen", []) if tip(b) == sha] + [
+            h.split()[0] for h in heads if h.split()[1:] == [sha] and h.split()[0] != "main"]
+        runs[sha] = {"id": zlib.crc32(sha.encode()) % 10**8, "attempt": 1, "branch": branches[0] if branches else "",
+                     "started": now()}
         save()
     return runs[sha]
 
@@ -77,11 +86,11 @@ def check_runs(sha):
     if r.get("running"):
         r["running"] -= 1
         save()
-        return [{"name": n, "status": "in_progress", "conclusion": None, "html_url": "https://ci.example/" + sha[:7]}
-                for n in ("Tests", "CI OK")]
+        return [{"name": n, "status": "in_progress", "conclusion": None, "html_url": "https://ci.example/" + sha[:7],
+                 "started_at": r["started"]} for n in ("Tests", "CI OK")]
     c = conclusion(sha)
-    return [{"name": n, "status": "completed", "conclusion": c, "html_url": "https://ci.example/" + sha[:7]}
-            for n in ("Tests", "CI OK")]
+    return [{"name": n, "status": "completed", "conclusion": c, "html_url": "https://ci.example/" + sha[:7],
+             "started_at": r["started"]} for n in ("Tests", "CI OK")]
 
 
 def pr_json(n):
@@ -100,7 +109,8 @@ def pr_json(n):
             "updatedAt": "2026-12-23T00:00:00Z", "comments": [{"body": b} for b in p.get("comments", [])],
             "files": [{"path": x} for x in files_of(n)],
             "statusCheckRollup": [{"name": c["name"], "status": c["status"].upper(),
-                                   "conclusion": (c["conclusion"] or "").upper()} for c in check_runs(head)] if head else []}
+                                   "conclusion": (c["conclusion"] or "").upper(), "startedAt": c["started_at"]}
+                                  for c in check_runs(head)] if head else []}
 
 
 def files_of(n):
@@ -185,14 +195,29 @@ elif cmd == ["label", "create"]:
         sys.exit(1)
     labels.append(args[2])
     save()
-elif cmd == ["run", "list"]:
+elif cmd == ["run", "list"] and "--commit" in args:
     sha = opt("--commit")
     r = run_of(sha)
     print(json.dumps([{"databaseId": r["id"], "status": "completed", "conclusion": conclusion(sha)}]))
+elif cmd == ["run", "list"]:  # the event reader's list: a re-run shows running once, then finished, as CI goes on
+    listed = []
+    for sha, r in db.get("runs", {}).items():
+        if opt("--branch") not in (None, r["branch"]):
+            continue
+        running = bool(r.get("running"))
+        if running:
+            r["running"] -= 1
+        listed.append({"databaseId": r["id"], "status": "in_progress" if running else "completed",
+                       "conclusion": "" if running else conclusion(sha), "workflowName": "CI", "headSha": sha,
+                       "headBranch": r["branch"], "url": f"https://ci.example/runs/{r['id']}",
+                       "attempt": r["attempt"], "updatedAt": ""})
+    save()
+    print(json.dumps(listed))
 elif cmd == ["run", "rerun"]:
     sha = next(s for s, r in db.get("runs", {}).items() if str(r["id"]) == args[2])
     db["runs"][sha]["attempt"] += 1
     db["runs"][sha]["running"] = 1
+    db["runs"][sha]["started"] = now()  # a re-run's jobs start after the ones before
     db.setdefault("reruns", []).append(sha)
     save()
 elif cmd == ["run", "view"] and "--log-failed" in args:

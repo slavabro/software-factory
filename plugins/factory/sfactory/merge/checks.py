@@ -2,40 +2,32 @@
 
 It answers one question, the checks of the exact head the forge has: passed, red (with the failed jobs' log handed
 back, so the build that made the head can fix it), or ended by the world (a cancelled or timed-out job, re-run once
-per head). Holds, reviews, conflicts and a behind branch are the lane's. Not known yet means wait; still not
-known at the deadline is the world's, never the code's.
+per head). Holds, reviews, conflicts and a behind branch are the lane's. Read once: not known yet, a flow step waits
+for the next CI run to finish on the branch (`ci.branch_passed`, `ci.branch_failed`) and reads again; no time ends it.
 
-    factory pr checks <n> [--wait-minutes M]    exit 0 passed, 1 red or not open, 75 the world (run the step again)
+    factory pr checks <n>    exit 0 passed, 1 red or not open, 75 the world (run the step again); not yet: a step's
+                             result says what it waits for (exit 0), and by hand it says so and exits 75
 
 Passed, it keeps `checks.md` in the step's output folder: the commit they passed on, which a report cites.
 """
 
 from __future__ import annotations
 
-import time
+import json
 from collections.abc import Callable
 from dataclasses import dataclass
 from enum import StrEnum
 from pathlib import Path
 
-from .decide import DOCS_SETTLE_SECONDS, Policy, ci_words, gate_green, short, world_failed
+from .decide import Policy, ci_words, gate_green, short, standing, world_failed
 from .forge import Forge, ForgeError
-from .model import TEMPFAIL, Check, PullRequest
+from .model import FAILED_CONCLUSIONS, TEMPFAIL, Check, PullRequest
 
-POLL_SECONDS = 30
 Say = Callable[[str], None]
-
-RERUN_SHOWS = 300  # seconds a re-run of red checks may take to show as running; red after that is red again
 
 LOG_LINES = 200  # of each failed run's log: the end of a test run is where it says what broke
 
 KEPT = "checks.md"  # what a step that waited keeps: CI passed on the pull request, and the commit it passed on
-
-
-@dataclass
-class Clock:
-    now: Callable[[], float] = time.time
-    sleep: Callable[[float], None] = time.sleep
 
 
 class State(StrEnum):
@@ -54,17 +46,16 @@ class Reading:
     head: str = ""
 
 
-def read(pr: PullRequest, pushed: str | None, files: tuple[str, ...], policy: Policy, now: float) -> Reading:
-    """The checks of the pull request's head, judged once none of them runs. Pure."""
+def read(pr: PullRequest, pushed: str | None, files: tuple[str, ...], policy: Policy) -> Reading:
+    """The checks of the pull request's head, judged once none of them runs; a docs-only change (the paths CI skips)
+    with none passes. Pure."""
     if pr.state != "OPEN":
         return Reading(State.GONE, f"the pull request is {pr.state.lower()}", pr.head)
     if pushed and pushed != pr.head:
         return Reading(State.WAIT, f"the forge has not yet put the push ({short(pushed)}) on the pull request", pr.head)
     seen = judge(pr.checks, policy, pr.head)
-    if seen.state is State.NONE:
-        if policy.is_docs_only(files) and now - pr.updated >= DOCS_SETTLE_SECONDS:
-            return Reading(State.PASSED, "docs-only, no checks", pr.head)
-        return Reading(State.WAIT, seen.words, pr.head)
+    if seen.state is State.NONE and policy.is_docs_only(files):
+        return Reading(State.PASSED, "docs-only, no checks", pr.head)
     return seen
 
 
@@ -94,81 +85,111 @@ def keep(out: Path | None, seen: Reading, number: int) -> None:
         (out / KEPT).write_text(f"CI on pull request #{number} passed on commit {seen.head}: {seen.words}.\n")
 
 
-def await_checks(forge: Forge, number: int, policy: Policy, clock: Clock, wait_seconds: float, say: Say,
-                 log: Callable[[str], str],
-                 hold: Callable[[str], tuple[bool, str] | None] = lambda head: None, reruns: int = 0,
-                 passed: Callable[[Reading], None] = lambda seen: None) -> int:
-    """Wait until the head's checks are known. Exit 0 passed; 1 red, with `log(head)` said last (where a step's tail
-    shows it), or the pull request is not open; 75 the world ended a job again after one re-run, or the checks are
-    still not known at the deadline. `hold(head)`: whether red checks are the CI system's own doing and it re-runs them
-    ((wait?, words) or None), as the merge gate reads it. `reruns` (`[landing] reruns`): times red checks run again
-    before they count, so one flaky test does not send the work back; a re-run counts once it shows as running.
-    `passed(reading)` is told the head they passed on."""
-    deadline, last, held = clock.now() + wait_seconds, "", ""
-    reran: set[str] = set()
-    red_reruns: dict[str, int] = {}
-    rerunning: dict[str, float] = {}  # heads whose re-run was asked for and has not shown as running yet: when
-    while True:
+ASKED = "checks-asked.json"  # in the step's output folder: the re-runs asked for on each head, kept between its reads
+
+
+def _asked(out: Path | None) -> dict[str, dict[str, object]]:
+    try:
+        data = json.loads((out / ASKED).read_text()) if out else {}
+    except (OSError, ValueError):
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def _ask(out: Path | None, asked: dict[str, dict[str, object]], head: str, **mark: object) -> None:
+    asked[head] = {**asked.get(head, {}), **mark}
+    if out is not None:
+        out.mkdir(parents=True, exist_ok=True)
+        (out / ASKED).write_text(json.dumps(asked))
+
+
+def newest_failed(checks: tuple[Check, ...]) -> str:
+    """When the newest failed check run on a commit started: a re-run asked for has shown once a failure is newer."""
+    return max((c.started for c in standing(checks) if c.conclusion in FAILED_CONCLUSIONS), default="")
+
+
+def check_once(forge: Forge, number: int, policy: Policy, say: Say, log: Callable[[str], str],
+               hold: Callable[[str], tuple[bool, str] | None] = lambda head: None, reruns: int = 0,
+               passed: Callable[[Reading], None] = lambda seen: None, out: Path | None = None,
+               configured: Callable[[], bool] = lambda: True) -> tuple[int | None, str]:
+    """One read of the checks on the pull request's head: (exit, its branch). 0 passed; 1 red, with `log(head)` said
+    last (where a step's tail shows it), not open, or no CI that could ever judge it; 75 the forge could not be read, or
+    the world ended a job again after one re-run (the step runs again: never the work before it); None not known yet,
+    a re-run asked for, or the CI system re-running it itself (`hold(head)`, as the merge gate reads it): the step
+    waits for the next CI run to finish on the branch. A head with no checks is read once more for whether CI could
+    run at all: docs-only (`[merge] docs_only`, the paths CI skips) passes, and a repo with no CI configured
+    (`configured`, the CI system's own answer) passes unless a gate check is named that can never be green. `reruns` (`[landing] reruns`):
+    times red checks run again before they count, so one flaky test does not send the work back; the re-runs asked for
+    on each head are kept in `out` between reads, and one counts once a failure newer than it shows."""
+    try:
+        pr = forge.pull_request(number)
+        seen = read(pr, None if pr.cross_repo else forge.pushed(pr.branch),
+                    forge.files(number) if not pr.checks else (), policy)
+    except ForgeError as e:
+        say(f"NOT KNOWN #{number}: the forge could not be read ({e}) (exit {TEMPFAIL}: run it again)")
+        return TEMPFAIL, ""
+    say(f"CHECKS #{number}" + (f" at {short(seen.head)}" if seen.head else "") + f": {seen.words}")
+    if seen.state is State.PASSED:
+        passed(seen)
+        return 0, pr.branch
+    if seen.state is State.GONE:
+        return 1, pr.branch
+    if seen.state is State.NONE:
         try:
-            pr = forge.pull_request(number)
-            seen = read(pr, None if pr.cross_repo else forge.pushed(pr.branch),
-                        forge.files(number) if not pr.checks else (), policy, clock.now())
-        except ForgeError as e:
-            seen = Reading(State.WAIT, f"the forge could not be read: {e}")
-        shown = f"CHECKS #{number}" + (f" at {short(seen.head)}" if seen.head else "") + f": {seen.words}"
-        if shown != last:
-            say(shown)
-            last = shown
-        if seen.state is State.PASSED:
-            passed(seen)
-            return 0
-        if seen.state is State.GONE:
-            return 1
-        waiting = seen.state is State.WAIT
-        if waiting:
-            rerunning.pop(seen.head, None)
-        showing = clock.now() - rerunning.get(seen.head, -RERUN_SHOWS) >= RERUN_SHOWS
-        answer = hold(seen.head) if seen.state is State.RED and showing else None
-        if seen.state is State.RED and not showing:
-            waiting = True  # the re-run was asked for; what shows is still the run before it
-        elif seen.state is State.RED and answer is None and red_reruns.get(seen.head, 0) < reruns:
-            red_reruns[seen.head] = red_reruns.get(seen.head, 0) + 1
-            try:
-                taken = forge.rerun_failed(seen.head)
-            except ForgeError:
-                taken = False
-            if taken:
-                say(f"CI: {seen.words}: running the failed jobs again ({red_reruns[seen.head]} of {reruns}) before "
-                    "it counts")
-                rerunning[seen.head] = clock.now()
-                waiting = True
-        if seen.state is State.RED and not waiting:
-            if answer and answer[1] != held:
-                say(f"CI SYSTEM: {answer[1]}")
-                held = answer[1]
-            if not (answer and answer[0]):
-                try:
-                    text = log(seen.head).strip()
-                except Exception as e:  # noqa: BLE001 — whatever the CI system's command does: said, never raised
-                    text = f"(the log could not be read: {str(e)[:200]})"
-                say(f"RED #{number} at {short(seen.head)}: fix it on this branch. The failed jobs' log:")
-                say(text or "(the CI system kept no log of the failed jobs)")
-                return 1
-            waiting = True
-        if seen.state is State.WORLD:
-            if seen.head in reran:
-                say(f"NOT KNOWN #{number}: the world, not the code, ended a CI job again (exit {TEMPFAIL}: run it again)")
-                return TEMPFAIL
-            reran.add(seen.head)
-            say(f"CI: the world ended a job, not the code: re-running {short(seen.head)}")
-            try:
-                waiting = forge.rerun_world_failures(seen.head)
-            except ForgeError:
-                waiting = False
-            if not waiting:
-                say(f"NOT KNOWN #{number}: the re-run was not taken (exit {TEMPFAIL}: run it again)")
-                return TEMPFAIL
-        if waiting and clock.now() >= deadline:
-            say(f"NOT KNOWN #{number}: still running after {wait_seconds / 60:.0f} min (exit {TEMPFAIL}: run it again)")
-            return TEMPFAIL
-        clock.sleep(POLL_SECONDS)
+            runs = configured()
+        except Exception as e:  # noqa: BLE001 — whatever the CI system's read raises: said, the world's
+            say(f"NOT KNOWN #{number}: whether CI runs here could not be read ({e}) (exit {TEMPFAIL}: run it again)")
+            return TEMPFAIL, pr.branch
+        if not runs:
+            if policy.gate_check:
+                say(f"NO CI #{number}: no CI is configured here, so '{policy.gate_check}' ([ci] gate) can never pass")
+                return 1, pr.branch
+            say(f"CHECKS #{number}: no CI is configured here: nothing to wait for")
+            passed(Reading(State.PASSED, "no CI configured", seen.head))
+            return 0, pr.branch
+    asked = _asked(out)
+    mine = asked.get(seen.head, {})
+    if mine.get("since") is not None:
+        if seen.state in (State.RED, State.WORLD) and mine["since"] and newest_failed(pr.checks) <= str(mine["since"]):
+            return None, pr.branch  # a re-run was asked for, and what shows is still the run before it (a CI system
+            # that gives no start time is taken at its word)
+        _ask(out, asked, seen.head, since=None)  # it showed
+        mine = asked[seen.head]
+    if seen.state in (State.WAIT, State.NONE):
+        return None, pr.branch
+    if seen.state is State.WORLD:
+        if mine.get("world"):
+            say(f"NOT KNOWN #{number}: the world, not the code, ended a CI job again (exit {TEMPFAIL}: run it again)")
+            return TEMPFAIL, pr.branch
+        say(f"CI: the world ended a job, not the code: re-running {short(seen.head)}")
+        try:
+            taken = forge.rerun_world_failures(seen.head)
+        except ForgeError:
+            taken = False
+        if not taken:
+            say(f"NOT KNOWN #{number}: the re-run was not taken (exit {TEMPFAIL}: run it again)")
+            return TEMPFAIL, pr.branch
+        _ask(out, asked, seen.head, world=True, since=newest_failed(pr.checks))
+        return None, pr.branch
+    answer = hold(seen.head)
+    red = int(str(mine.get("red", 0)))
+    if answer is None and red < reruns:
+        try:
+            taken = forge.rerun_failed(seen.head)
+        except ForgeError:
+            taken = False
+        if taken:
+            say(f"CI: {seen.words}: running the failed jobs again ({red + 1} of {reruns}) before it counts")
+            _ask(out, asked, seen.head, red=red + 1, since=newest_failed(pr.checks))
+            return None, pr.branch
+    if answer:
+        say(f"CI SYSTEM: {answer[1]}")
+        if answer[0]:
+            return None, pr.branch
+    try:
+        text = log(seen.head).strip()
+    except Exception as e:  # noqa: BLE001 — whatever the CI system's command does: said, never raised
+        text = f"(the log could not be read: {str(e)[:200]})"
+    say(f"RED #{number} at {short(seen.head)}: fix it on this branch. The failed jobs' log:")
+    say(text or "(the CI system kept no log of the failed jobs)")
+    return 1, pr.branch

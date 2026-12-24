@@ -49,7 +49,10 @@ Landing is one lane per project, so nothing else moves the default branch betwee
 (`sfactory/merge/lane.py`, its record `queue.py`, plain git in `gitrepo.py`). `factory pr queue N` is the yes: the
 change takes its place in the lane's own record at the head the yes was for, the hold comes off and the `landing`
 label goes on (a person labels a pull request made by hand the same way; `landing:first`, or a revert, jumps the
-line and may pass a held lane). `factory pr lane` lands what is queued, one after another; `factory pr queued` shows
+line and may pass a held lane). `factory pr lane` lands what is queued, one after another, in one pass: while a
+candidate's checks are not known its step waits, holding nothing, for CI to finish on that commit (`ci.branch_*`,
+which the event reader sends for the lane's `lane/` candidates too, and support leaves to the lane); a start of the
+landing flow meanwhile reads again. `factory pr queued` shows
 the lane with each reason.
 
 - **What was tested is what lands.** The lane builds a candidate, the default branch plus the change, as its own
