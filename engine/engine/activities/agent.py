@@ -72,14 +72,15 @@ def slept_in_budget(marker: Path, budget_minutes: int) -> bool:
 
 
 def slept_after_beat(marker: Path, beat: dict[str, Any], step: str, budget_minutes: int) -> bool:
-    """A lost session's marker says the machine slept after its last heartbeat (`beat`, {} when none arrived): the
-    marker is this step's and, read later than that beat, counts more sleep than the beat carried. A marker an earlier
-    step or attempt left, or a nap the beat already carried (a hang after it), is no evidence the sleep lost it."""
+    """A lost session's marker says the machine slept after its last heartbeat (`beat`): the marker is this step's
+    and, read later than that beat, counts more sleep than the beat carried. A marker an earlier step or session left,
+    or a nap the beat already carried (a hang after it), is no evidence the sleep lost it; nor is any marker when no
+    beat arrived, since nothing then ties it to this session (it stays the world's failure)."""
     try:
         seen = json.loads(marker.read_text())
-        if seen.get("step") != step:
+        if seen.get("step") != step or not beat:
             return False
-        if beat and not (float(seen["wall"]) >= float(beat["wall"]) and float(seen["slept"]) > float(beat["slept"])):
+        if not (float(seen["wall"]) >= float(beat["wall"]) and float(seen["slept"]) > float(beat["slept"])):
             return False
         return within_budget(seen, budget_minutes)
     except (OSError, ValueError, KeyError, TypeError, AttributeError):

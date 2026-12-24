@@ -487,7 +487,9 @@ class SleptAfterBeatTest(unittest.TestCase):
 
     def test_a_sleep_noticed_after_the_last_beat_is_the_evidence(self):
         self.assertTrue(self.says(self.beat))
-        self.assertTrue(self.says({}))  # no beat arrived: this step's marker alone
+
+    def test_with_no_beat_a_marker_is_not_tied_to_the_lost_session(self):
+        self.assertFalse(self.says({}))  # an earlier session of this step may have left it
 
     def test_an_earlier_steps_marker_an_older_attempts_or_a_nap_the_beat_carried_is_not(self):
         self.assertFalse(self.says(self.beat, step="other"))

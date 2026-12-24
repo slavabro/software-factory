@@ -73,7 +73,8 @@ route.
 | Which timeouts | any `TimeoutError` cause that is not `over_budget` | the class, not the heartbeat symptom |
 | Evidence | the marker, or the last heartbeat read against now | the marker can be written after the verdict; the heartbeat exists before it |
 | Rule | one `within_budget(seen, minutes)`; the marker and the heartbeat each build the `seen` record | one owner of "slept, and awake under the budget"; a hang after an early nap stays a failure; no new setting |
-| Other worker or no heartbeat | marker only | monotonic readings are not comparable across processes |
+| Other worker | marker only, and only for a sleep after the last beat (this step's marker, read later than the beat, more sleep than it carried) | monotonic readings are not comparable across processes; a stale marker or a nap the beat carried is not the cause (review gate) |
+| No heartbeat at all | the world's failure, as before | nothing ties the run's one marker to the lost session (review gate) |
 | Signalling "interrupted" back | `FlowStepResult.interrupted` | the workflow must not read the message text |
 
 ```python
@@ -295,3 +296,4 @@ function that calls the real one once.
 
 - [x] The race with the killed attempt's marker: closed from the last heartbeat (the worker's own wall/monotonic readings), not from the marker alone.
 - [ ] A step interrupted by sleep repeatedly: `sleep_retries` bounds it. Recommended: keep the existing bound, because it already governs the START_TO_CLOSE route.
+- [ ] A session lost before its first heartbeat while the machine slept stays a `world` failure (the review gate found the run's one marker could be an earlier session's). Recommended: keep it so; tying the marker to the session (the workflow passing the session's start) is a later change if it shows up in practice.
