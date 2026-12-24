@@ -51,10 +51,13 @@ def ancestor(sha, branch):
 
 
 def run_of(sha):
-    """The CI run of a commit, made the first time it is asked about: id, attempt, branch."""
+    """The CI run of a commit, made the first time it is asked about: id, attempt, branch (the one whose push carries
+    it: a pull request's, or a lane candidate's)."""
     runs = db.setdefault("runs", {})
     if sha not in runs:
-        branches = [b for b in db.get("branches_seen", []) if tip(b) == sha]
+        heads = git("for-each-ref", "--format=%(refname:short) %(objectname)", "refs/heads")[1].splitlines()
+        branches = [b for b in db.get("branches_seen", []) if tip(b) == sha] + [
+            h.split()[0] for h in heads if h.split()[1:] == [sha] and h.split()[0] != "main"]
         runs[sha] = {"id": zlib.crc32(sha.encode()) % 10**8, "attempt": 1, "branch": branches[0] if branches else ""}
         save()
     return runs[sha]
@@ -185,10 +188,24 @@ elif cmd == ["label", "create"]:
         sys.exit(1)
     labels.append(args[2])
     save()
-elif cmd == ["run", "list"]:
+elif cmd == ["run", "list"] and "--commit" in args:
     sha = opt("--commit")
     r = run_of(sha)
     print(json.dumps([{"databaseId": r["id"], "status": "completed", "conclusion": conclusion(sha)}]))
+elif cmd == ["run", "list"]:  # the event reader's list: a re-run shows running once, then finished, as CI goes on
+    listed = []
+    for sha, r in db.get("runs", {}).items():
+        if opt("--branch") not in (None, r["branch"]):
+            continue
+        running = bool(r.get("running"))
+        if running:
+            r["running"] -= 1
+        listed.append({"databaseId": r["id"], "status": "in_progress" if running else "completed",
+                       "conclusion": "" if running else conclusion(sha), "workflowName": "CI", "headSha": sha,
+                       "headBranch": r["branch"], "url": f"https://ci.example/runs/{r['id']}",
+                       "attempt": r["attempt"], "updatedAt": ""})
+    save()
+    print(json.dumps(listed))
 elif cmd == ["run", "rerun"]:
     sha = next(s for s, r in db.get("runs", {}).items() if str(r["id"]) == args[2])
     db["runs"][sha]["attempt"] += 1

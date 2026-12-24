@@ -31,7 +31,7 @@ from engine import ops
 from engine import settings as settings_mod
 from engine.activities import flows as flow_acts
 from engine.factory import ci_providers, config, flow as factory_flow, identity, runlog, stores, tasks_store
-from engine.factory import lane_queue
+from engine.factory import events as factory_events, lane_queue
 from engine.factory import limits as factory_limits
 from engine.models import EmitInput, FlowInput, FlowRef, SignalInput
 from engine.settings import TASK_QUEUE, EngineSettings
@@ -196,9 +196,12 @@ MODE_WORDS = {AUTO: "automatic", ASK: "asks you first", OFF: "off"}
 def signal_of(support: Any, event: str, data: dict[str, str], id: str, at: dt.datetime) -> Any | None:
     """The signal the event is for a project with these `[support]` settings, or None: support is off, it comes from
     support's own flows (no loops), or no kind takes it. The one rule, where an event is sent and where it is written.
-    Settings with a problem still take it: the sweep acts on nothing until they are fixed."""
+    Settings with a problem still take it: the sweep acts on nothing until they are fixed. CI on the lane's candidates
+    is the lane's own: it puts a change out with the log itself."""
     flow = data.get("flow")
     if not support.enabled or flow in catalog.OWN_FLOWS or flow in support.flows.values():
+        return None
+    if data.get("branch", "").startswith(factory_events.LANE_HEADS):  # a candidate's CI is the lane's: it puts it out
         return None
     return read(catalog.kinds(support), event, data, id, at)
 

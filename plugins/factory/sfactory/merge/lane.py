@@ -24,23 +24,27 @@ forward) may pass. The lane does not wait while a rollout soaks: it records whic
 landed (rollouts.py) and takes the next. `[landing] candidates` changes are tested at once: the
 second on the base plus the first, and so on.
 
-`run` loops until nothing is queued or the lane holds. Everything it knows is in the record, so a run that stopped in
-the middle of a landing goes on from where it was: a candidate still on the current base keeps its checks.
+`run` is one pass: it lands what it can until nothing is queued, the lane holds, or a candidate's checks are not known
+yet; then its flow step waits, holding nothing, for CI to finish on that commit, and runs again. Everything it knows is
+in the record, so a pass goes on from where the last one was: a candidate still on the current base keeps its checks.
 """
 
 from __future__ import annotations
 
+import json
 import re
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from enum import StrEnum
+from pathlib import Path
 from typing import Any
 
 from .. import config as config_mod
 from .. import runlog
+from ..events import LANE_HEADS, commit_of
 from . import queue
 from . import rollouts as rollouts_mod
-from .checks import POLL_SECONDS, RERUN_SHOWS, Clock, Say, State, judge
+from .checks import Say, State, judge, newest_failed
 from .decide import Policy, permits, short
 from .forge import Forge, ForgeError
 from .gitrepo import Git, GitError
@@ -52,16 +56,33 @@ OUT_EVENT = "lane.out"  # the lane's word that a change was put out, or closed o
 TOLD = (LANDED_EVENT, OUT_EVENT)
 LABEL = "landing"  # on a pull request in the lane: it shows the place, and a person labels one made by hand with it
 FIRST = "landing:first"  # marked to go first: it jumps the line, and may pass a held lane (keep it rare)
-BRANCH = "lane/"  # the lane's own branches, lane/<number>: a candidate's checks run there
+BRANCH = LANE_HEADS  # the lane's own branches, lane/<number>: a candidate's checks run there
 OUT_MARKER = "<!-- lane:out -->"
 OUTCOMES = ("conflict", "checks", "rules")  # why a change was put out: its resolve step, its build, a person
 LOG_SHOWN = 120  # lines of the failed jobs' log written on the pull request
 REVERTS = re.compile(r"^Reverts\s+(?:[\w.-]+/[\w.-]+)?#(\d+)\b", re.M)  # the body the forge writes for a revert
 
 
+RERUNNING = "lane-reruns.json"  # in the step's output folder: the candidates whose re-run was asked for
+
+
+def read_rerunning(path: Path | None) -> dict[str, str]:
+    try:
+        data = json.loads(path.read_text()) if path else {}
+    except (OSError, ValueError):
+        return {}
+    return {str(k): str(v) for k, v in data.items()} if isinstance(data, dict) else {}
+
+
+def keep_rerunning(path: Path | None, rerunning: dict[str, str]) -> None:
+    if path is not None:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps(rerunning))
+
+
 class Turn(StrEnum):
     AGAIN = "again"  # something changed: look again now
-    WAIT = "wait"  # a candidate's checks run, or the world could not be read: look again after a pause
+    WAIT = "wait"  # a candidate's checks are not known yet: look again once CI's word on it comes
     DONE = "done"  # nothing is queued
     HELD = "held"  # the lane holds, and nothing queued may pass it
 
@@ -81,10 +102,12 @@ class Lane:
     policy: Policy
     landing: config_mod.Landing
     log: Callable[[str], str]  # the failed jobs' log of a commit
-    clock: Clock
     say: Say
     rollouts: rollouts_mod.Read | None = None  # production's rollouts; None: the project ships nothing
-    rerunning: dict[str, float] = field(default_factory=dict)  # candidates whose re-run was asked for: when
+    # candidates whose re-run was asked for: the newest failure then (checks.newest_failed), kept by the step between
+    # its passes; a newer one is the re-run's
+    rerunning: dict[str, str] = field(default_factory=dict)
+    waits_on: str = ""  # the candidate whose checks the pass ended waiting for
 
     # ---- entry -------------------------------------------------------------------------------------------------
 
@@ -123,27 +146,26 @@ class Lane:
 
     # ---- the loop ----------------------------------------------------------------------------------------------
 
-    def run(self, wait_seconds: float) -> int:
-        """Land what is queued, one after another. Exit 0 when nothing is left or the lane holds (the record says
-        why); 75 when a candidate's checks are still not known at the deadline (the step runs again and goes on)."""
-        deadline, last = self.clock.now() + wait_seconds, ""
+    def run(self) -> tuple[int, dict[str, str] | None]:
+        """One pass: land what is queued, one after another, until the lane must wait. (0, None) nothing is left or
+        the lane holds (the record says why); (0, match) a candidate's checks are not known yet: the step waits for
+        CI to finish on that commit (`ci.branch_passed`, `ci.branch_failed` with this data) and runs again, going on
+        from the lane's record; (75, None) the world could not be read (the step runs again)."""
+        last = ""
         while True:
+            self.waits_on = ""
             try:
                 turn, words = self.turn()
             except (ForgeError, GitError) as e:
-                turn, words = Turn.WAIT, f"the world could not be read: {e}"
+                self.say(f"LANE: the world could not be read: {e} (exit {TEMPFAIL}: run it again, it goes on from here)")
+                return TEMPFAIL, None
             if words != last:
                 self.say(f"LANE: {words}")
                 last = words
             if turn in (Turn.DONE, Turn.HELD):
-                return 0
-            if turn is Turn.AGAIN:
-                continue
-            if self.clock.now() >= deadline:
-                self.say(f"LANE: still waiting after {wait_seconds / 60:.0f} min (exit {TEMPFAIL}: run it again, it "
-                         "goes on from here)")
-                return TEMPFAIL
-            self.clock.sleep(POLL_SECONDS)
+                return 0, None
+            if turn is not Turn.AGAIN:
+                return 0, {"commit": commit_of(self.waits_on)} if self.waits_on else {}
 
     def turn(self) -> tuple[Turn, str]:
         """One look at the lane, and the one thing it does next."""
@@ -222,20 +244,24 @@ class Lane:
         if not train:
             return Turn.WAIT, "waiting for the changes before it"
         entry = train[0]
-        seen = judge(self.forge.commit_checks(entry.candidate), self.policy, entry.candidate)
-        if seen.state is State.RED and self.clock.now() - self.rerunning.get(entry.candidate, -RERUN_SHOWS) < RERUN_SHOWS:
-            return Turn.WAIT, f"#{entry.pr}: waiting for the re-run to start"  # what shows is the run before it
+        self.waits_on = entry.candidate
+        found = self.forge.commit_checks(entry.candidate)
+        seen = judge(found, self.policy, entry.candidate)
+        asked = self.rerunning.get(entry.candidate)
+        if seen.state in (State.RED, State.WORLD) and asked is not None and newest_failed(found) <= asked:
+            return Turn.WAIT, f"#{entry.pr}: waiting for the re-run to show"  # what shows is the run before it
         self.rerunning.pop(entry.candidate, None)
         if seen.state in (State.WAIT, State.NONE):
             queue.put(entry, reason=f"testing {short(entry.candidate)}: {seen.words}")
             return Turn.WAIT, f"#{entry.pr} at {short(entry.candidate)}: {seen.words}"
         if seen.state is State.WORLD:  # the world ended a job, not the code: run it again, never at the change's cost
             self.forge.rerun_world_failures(entry.candidate)
+            self.rerunning[entry.candidate] = newest_failed(found)
             queue.put(entry, reason=f"checks {seen.words}: the world ended a job, running it again")
             return Turn.WAIT, f"#{entry.pr}: the world ended a job, running it again"
         if seen.state is State.RED:
             if entry.reruns < self.landing.reruns and self.forge.rerun_failed(entry.candidate):
-                self.rerunning[entry.candidate] = self.clock.now()
+                self.rerunning[entry.candidate] = newest_failed(found)
                 queue.put(entry, reruns=entry.reruns + 1, reason=f"checks {seen.words}: running them again "
                                                                  f"({entry.reruns + 1} of {self.landing.reruns})")
                 return Turn.WAIT, f"#{entry.pr}: checks {seen.words}, running them again"

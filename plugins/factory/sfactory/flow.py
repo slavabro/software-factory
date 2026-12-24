@@ -1303,7 +1303,8 @@ def _execute(project: sdlc.Project, run_id: str, step: str, act: Act | None,
             gave = runlog.await_event(run_id, entry["waits"], waits, said)
             return {"step": step, "ok": False, "result": "waiting", "hooks": results, "outputs": {},
                     "waits": {"events": list(entry["waits"]), "match": waits, "says": said}, "gave_place": gave,
-                    "announce": "", "events": [], "starts": [], "hands_over": entry.get("hands_over", [])}
+                    "announce": "", "events": outputs.read_events(outputs.folder(run.id, step, row.attempt)),
+                    "starts": [], "hands_over": entry.get("hands_over", [])}
         if (names := named_tiers(entry)) and not problem:
             from . import gate
 
@@ -2696,6 +2697,18 @@ def events_listened(processes: dict[str, dict[str, Any]]) -> set[str]:
     """Every event some flow (a project's `processes`) starts on."""
     return {t["event"] for proc in processes.values() for t in proc.get("triggers", [])
             if isinstance(t, dict) and isinstance(t.get("event"), str)}
+
+
+def events_waited(project: sdlc.Project) -> set[str]:
+    """Every event a step of the project's flows may wait on (its block's `waits`): read whether or not a flow starts
+    on it, so the run that waits hears it."""
+    out: set[str] = set()
+    for pid in project.processes:
+        try:
+            out |= {name for entry in plan(project, pid) for name in entry.get("waits", ())}
+        except FlowError:
+            continue  # a flow that cannot be planned runs no step: `factory sdlc check` says why
+    return out
 
 
 def schedule_triggers(triggers: Any) -> list[dict[str, Any]]:
