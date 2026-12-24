@@ -22,7 +22,7 @@ def read(env: Mapping[str, str], cwd: Path) -> dispatch.Queue:
     cfg = config_mod.governing(root, run.project, run.id)
     with flow.at_ref(root, config_mod.governing_ref(root, cfg.default_branch, run.id)) as project:
         project.cfg.project = run.project  # a worktree of a repo with no forge is named after its own folder
-        return dispatch.of_project(project, runlog.open_runs(), {i["run"] for i in brief.waiting()},
+        return dispatch.of_project(project, runlog.open_runs(), brief.waiting_runs(),
                                    int(engine.settings().get("max_parallel", 1)))
 
 

@@ -293,6 +293,15 @@ class OpsServerTest(unittest.IsolatedAsyncioTestCase, Isolated):
                 still = runlog.get(run.id)
                 assert still is not None and still.open_step is not None
                 self.assertEqual((still.ended, still.open_step.step, still.open_step.result), (None, "approve", None))
+        blind = mock.patch.object(ops.flow_acts, "merged", side_effect=OSError("the checkout is mid-update"))
+        with blind, started as start:  # its wait can't be read: listed as unknown, with why, and never answered
+            (item,) = [i for i in ops.inbox(self.settings) if i["run"] == run.id]
+            self.assertIn("the checkout is mid-update", item["unread"])
+            self.assertNotIn(run.id, ops.waiting_ids(self.settings))
+            with self.assertRaises(ops.OpError) as caught:
+                await ops.answer_flow(self.client, self.settings, run.id, "approve", "approved", ticked=True)
+            self.assertIn("is unknown: OSError: the checkout is mid-update", str(caught.exception))
+            start.assert_not_called()
         self.assertFalse([a for a in self.actions() if a.action == "flow-answer"])  # nothing was answered
         workflows = [w async for w in self.client.list_workflows()]
         self.assertEqual(workflows, [])  # and no flow reached Temporal
