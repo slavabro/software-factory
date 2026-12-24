@@ -36,33 +36,49 @@
       ]
     },
     {
-      "id": "open-pr",
-      "block": "factory:open-pr",
+      "id": "gate",
+      "block": "factory:review-code",
       "stage": "Land",
-      "description": "Open the PR, held for you: CI runs on it, and it waits for your yes",
+      "description": "Review gate",
+      "model": "sonnet",
+      "budget_minutes": 30,
+      "instructions": "Gate mode: review as `/review-code --gate` does (non-interactive, the branch against the default branch).",
       "inputs": {
-        "hold": "true"
+        "author": {
+          "from": "build",
+          "file": "build.md"
+        }
       }
     },
     {
-      "id": "checks",
-      "block": "factory:ci-checks",
-      "description": "Wait for the checks on this head: red goes back to the build with the failed jobs' log",
-      "inputs": {
-        "wait_minutes": "40"
-      },
+      "id": "bar",
+      "block": "factory:review-bar",
+      "description": "Hold the change to the review's bar: findings at it go back to the build, which fixes each or says why it stands",
       "on_fail": {
         "back_to": "build",
         "retries": 2
       }
     },
     {
-      "id": "gate",
-      "block": "factory:review-code",
-      "description": "Review gate",
-      "model": "sonnet",
-      "budget_minutes": 30,
-      "instructions": "Gate mode: review as `/review-code --gate` does (non-interactive, the branch against the default branch)."
+      "id": "open-pr",
+      "block": "factory:open-pr",
+      "description": "Push the reviewed work and open its PR with the review in it, held for you: CI runs on it, and it waits for your yes",
+      "inputs": {
+        "body": {
+          "from": "bar",
+          "file": "review-gate.md"
+        },
+        "hold": "true"
+      }
+    },
+    {
+      "id": "checks",
+      "block": "factory:ci-checks",
+      "description": "Wait for the checks on the head you are asked about: red goes back to the build with the failed jobs' log",
+      "on_fail": {
+        "back_to": "build",
+        "retries": 2
+      }
     },
     {
       "id": "evals",
@@ -80,40 +96,13 @@
       }
     },
     {
-      "id": "push",
-      "block": "factory:open-pr",
-      "description": "Push the reviewed work and put the review in the PR, still held",
-      "inputs": {
-        "body": {
-          "from": "gate",
-          "file": "review-gate.md"
-        },
-        "hold": "true"
-      }
-    },
-    {
-      "id": "checks-again",
-      "block": "factory:ci-checks",
-      "description": "Wait for the checks on the head you are asked about: the review's fixes and a merge of main were pushed after the first checks. Red goes back to the build with the failed jobs' log",
-      "inputs": {
-        "wait_minutes": "40"
-      },
-      "makes": [
-        "checks.md"
-      ],
-      "on_fail": {
-        "back_to": "build",
-        "retries": 2
-      }
-    },
-    {
       "id": "name-in-pr",
       "block": "factory:task-name-in-pr",
-      "description": "Name the task in the PR: it closes once its change lands and its rollout is healthy. What the review gate left below its bar is filed as one task and named there too",
+      "description": "Name the task in the PR: it closes once its change lands and its rollout is healthy. What the review left is filed as one task and named there too",
       "inputs": {
-        "review": {
-          "from": "gate",
-          "file": "review.json"
+        "left": {
+          "from": "bar",
+          "file": "left.json"
         }
       }
     },
@@ -126,7 +115,7 @@
       "budget_minutes": 60,
       "instructions": "The lane found the branch in conflict with main (git could not merge it). This step does one thing: resolve the open merge. Resolve the conflicts `git status` shows, keeping both sides' intent, and change nothing else: fix no other finding, tick nothing, and run no full test suite, by the factory's command or the suite's own: at most the tests of the files you resolved (CI runs on the merged work once it is pushed, and the lane tests the merged work again). This overrides the skill's section on a step that runs again. If no merge is open (a session run), merge origin/main first. Do not commit: the factory commits.",
       "exits": {
-        "ok": "push"
+        "ok": "gate"
       }
     },
     {
@@ -144,7 +133,13 @@
       "asks": "always",
       "shows": "the change, its checks and its review; approving is for the work as it is now, and puts it in the lane onto main",
       "review": {
-        "set": "code"
+        "set": "code",
+        "files": [
+          {
+            "from": "bar",
+            "file": "review-gate.md"
+          }
+        ]
       },
       "exits": {
         "revise": "revise-merge",
@@ -167,7 +162,7 @@
       "resume": "build",
       "instructions": "Change only what the person asked for: leave everything else as it is, and say in your summary what you changed.",
       "exits": {
-        "ok": "open-pr"
+        "ok": "gate"
       }
     },
     {

@@ -29,6 +29,7 @@ ticked, do not report done on paper. Read what failed or what the person asked f
 (`factory task show KEY`), the pull request's comments (`gh pr view --comments`) and the design's `## Open Questions`.
 When the checks on the pull request failed, read the `Full output` file the paragraph names (the failed jobs' log is at
 its end) and run each failing test by name.
+When the review's bar sent it back, the paragraph lists the findings at the bar: fix each, or, when you hold it stands, say so in `build.md` under `## Answers to the review`, one line per finding (its place, then why, with the file and line or the test that shows it). The next review reads your answers; the lens that raised a finding judges it.
 Fix that, tick or add nothing the design does not list, and run the named tests again.
 
 ## 2. Read the design in full

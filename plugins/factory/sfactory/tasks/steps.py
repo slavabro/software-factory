@@ -10,8 +10,8 @@ FACTORY_TARGET and FACTORY_SUBJECT (the run's task), and what the action was giv
     approved     the build's first action: the design's status line says it was approved (FACTORY_IN_DESIGN_DECISION,
                  the person's answer at the design gate), so the design lands saying so
     name-in-pr   the tracker's reference to the task added to the run's open PR (never a closing one: merging
-                 does not close the task); with the input `review` (the review gate's kept review.json), what
-                 the gate left (below its bar, or unresolved) filed as one task, once, and named there too
+                 does not close the task); with the input `left` (the bar step's kept left.json), what the
+                 review left filed as one task, once, and named there too
     file-tasks   the tasks an agent step kept in its `tasks.md` (the input `tasks`), each filed once, outside the box
     close        the run's task done, once the lane has landed the run's change and the rollout that carries it is
                  healthy (or the project ships nothing): the one step that closes a task
@@ -221,25 +221,25 @@ def scope(env: Mapping[str, str], cwd: Path) -> str:
 
 
 def file_left(run: runlog.Run, tracker: Tracker, key: str, path: str, env: Mapping[str, str]) -> Task | None:
-    """What the review gate left (the findings of its report, lenses.REPORT, the step's input `review`, that it neither
-    fixed nor rebutted), filed as one task the first time and kept current after: the gate is an agent step, whose box
-    cannot write the task store, so it keeps its report and this step, outside the box, files them. None when it left
-    nothing, or there is no report to read. Filing that fails fails the step, which says where the findings are kept:
-    they are never dropped in silence."""
-    report = lenses.read_report(Path(path))[0] if path else None
-    found = lenses.left(report) if report is not None else []
+    """What the review left for a later task (the bar step's kept `left.json`, the step's input `left`: the findings
+    below its bar, and those at it when its sends back were used up), filed as one task the first time and kept current
+    after: the review runs in an agent's box, which cannot write the task store, so this step, outside the box, files
+    them. None when nothing is left, or there is nothing to read. Filing that fails fails the step, which says where the
+    findings are kept: they are never dropped in silence."""
+    kept = lenses.read_report(Path(path))[0] if path else None
+    found = lenses.lines(kept.get("findings", [])) if kept is not None else []
     if not found:
         return None
-    body = "\n".join(found) + f"\n\nLeft by the review gate of run `{run.id}`.\n"
+    body = "\n".join(found) + f"\n\nLeft by the review of run `{run.id}`.\n"
     try:
         draft = Draft(title=f"Left by the review of {tracker.get(key).title} (#{key})", body=body,
                       marker=f"review-left:{run.id}")
         task = create_once(run, tracker, draft, env)
-        if task.body.strip() != body.strip():  # a later round of the gate: the task holds what is left now
+        if task.body.strip() != body.strip():  # a later round of the review: the task holds what is left now
             task = tracker.update(task.key, Change({"body": body}))
             TaskStore().apply(run.project, tracker.where(), [task])
     except TrackerError as e:
-        raise StepError(f"what the review gate left could not be filed ({e}); it is kept in {path}") from None
+        raise StepError(f"what the review left could not be filed ({e}); it is kept in {path}") from None
     return task
 
 
@@ -318,7 +318,7 @@ def name_in_pr(env: Mapping[str, str], cwd: Path, gh: str = "gh") -> str:
     key = run.on("task")
     if not key:
         raise StepError("the run has no task")
-    left = file_left(run, tracker, key, env.get("FACTORY_IN_REVIEW", ""), env)
+    left = file_left(run, tracker, key, env.get("FACTORY_IN_LEFT", ""), env)
     # the task closes when its rollout is healthy (`close`), not on merge
     lines = [tracker.reference(key, closing=False), *([f"Left by the review: {left.url or left.key}"] if left else [])]
     got = gh_mod.call(cwd, "pr", "view", "--json", "number,body", gh=gh, timeout=None)
