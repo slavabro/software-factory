@@ -16,7 +16,7 @@ import isolation  # noqa: F401,E402 — the user's state is never touched (tests
 sys.path.insert(0, str(ROOT / "plugins" / "factory"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from sfactory import config, lenses, practices  # noqa: E402
+from sfactory import config, lenses, manifests, practices  # noqa: E402
 
 DIGEST = ("- widgets.bounded: every widget call has a timeout.\n"
           "- widgets.named: a widget is created by name, never by id.\n")
@@ -304,6 +304,16 @@ class HostileManifests(unittest.TestCase):
             with self.subTest(marker=marker, files=list(files)):
                 cfg = repo_with(self, files=files, shipped=False)
                 self.assertTrue(practices.marker_hit(practices.Repo(cfg), marker))
+
+    def test_requirements_file_names_match_one_segment_at_a_time(self):
+        for hit in ("requirements.txt", "a/requirements-dev.in", "requirements/base.txt", "requirements/dev.in",
+                    "engine/requirements.lock"):
+            with self.subTest(hit=hit):
+                self.assertTrue(manifests.is_requirements_file(hit))
+        for miss in ("requirements/sub/x.in", "requirements-tools/x/y.in", "requirements/sub/x.txt", "docs/requirements.md",
+                     "requirements.lock.bak", "notrequirements/x.txt"):
+            with self.subTest(miss=miss):
+                self.assertFalse(manifests.is_requirements_file(miss))
 
     def test_a_content_marker_reads_the_files_it_names_not_the_first_five_thousand(self):
         files = {f"a{i:05d}.txt": "x" for i in range(40)}

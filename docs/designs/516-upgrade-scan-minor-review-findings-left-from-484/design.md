@@ -1,6 +1,6 @@
 # #516: Upgrade scan: minor review findings left from #484
 
-**Design:** awaiting review
+**Design:** approved
 
 ## Description
 
@@ -106,11 +106,11 @@ The module docstring's first line lists `requirements/*.txt` too. The playbook p
 
 ## Acceptance Criteria
 
-- [ ] `manifests.is_requirements_file` rejects `requirements/sub/x.in`, `requirements-tools/x/y.in`, `docs/requirements.md`, `requirements.lock.bak`, `notrequirements/x.txt` (test 1).
-- [ ] `manifests.detect` and `read` return the pins of `requirements/base.txt` (test 2).
-- [ ] `requirements/*.txt` is no longer in `REQUIREMENT_DECLARATIONS` and no comment calls it "never bumped".
-- [ ] `manifests.is_requirements` no longer exists and nothing references it.
-- [ ] The playbook pip row names `requirements/*.txt`.
+- [x] `manifests.is_requirements_file` rejects `requirements/sub/x.in`, `requirements-tools/x/y.in`, `docs/requirements.md`, `requirements.lock.bak`, `notrequirements/x.txt` (test 1).
+- [x] `manifests.detect` and `read` return the pins of `requirements/base.txt` (test 2).
+- [x] `requirements/*.txt` is no longer in `REQUIREMENT_DECLARATIONS` and no comment calls it "never bumped".
+- [x] `manifests.is_requirements` no longer exists and nothing references it.
+- [x] The playbook pip row names `requirements/*.txt`.
 
 ## Open Questions
 

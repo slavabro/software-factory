@@ -97,6 +97,14 @@ class ManifestTests(Repo):
         got = {(d.name, d.current, d.spec, d.floor) for d in manifests.read(self.root)}
         self.assertEqual(got, {("temporalio", "1.40.0", "==", False), ("nexus-rpc", "1.1.0", "==", False)})
 
+    def test_reads_requirements_folder_pins(self):
+        write(self.root, "requirements/base.txt", "requests==2.31.0\n")
+        write(self.root, "requirements/dev.in", "pytest\n")
+        self.track()
+        self.assertEqual(manifests.detect(self.root), ["requirements/base.txt"])
+        got = [(d.name, d.current, d.manifest) for d in manifests.read(self.root)]
+        self.assertEqual(got, [("requests", "2.31.0", "requirements/base.txt")])
+
     def test_listed_lock_is_read(self):
         write(self.root, "engine/requirements.lock", "protobuf==6.31.1\n")
         write(self.root, "requirements.txt", "requests==2.31.0\n")
