@@ -15,6 +15,7 @@ from engine import health, settings as settings_mod
 from engine.desk import pages
 from engine.desk.server import Desk
 from engine.factory import deploy_health, deploy_settings, install
+from engine.readings import Stamped
 from tests import STATE
 from tests.test_desk import Isolated, Served
 
@@ -23,12 +24,12 @@ POLLING = object()  # the default: the build's worker is polling
 
 
 def live(*, reachable: bool = True, build: str | None = "b1", server_current: bool = True,
-         pollers: Any = POLLING, pollers_error: str = "", snap: bool = True) -> pages.Live:
+         pollers: Any = POLLING, pollers_error: str = "", snap: bool = True, reading: bool = False) -> pages.Live:
     """What the Desk read from Temporal, as far as the vitals look at it."""
     builds = [SimpleNamespace(build_id="b1", server=SimpleNamespace(current=server_current))]
     shot = SimpleNamespace(current_build=build, builds=builds,
                            settings=SimpleNamespace(machine="home-mbp", repos=(), state=Path("/")))
-    return SimpleNamespace(snap=shot if snap else None, error="refused", reachable=reachable,  # type: ignore[return-value]
+    return SimpleNamespace(snap=shot if snap else None, error="refused", reachable=reachable, reading=reading,  # type: ignore[return-value]
                            pollers={"b1": 0} if pollers is POLLING else pollers, pollers_error=pollers_error)
 
 
@@ -51,6 +52,11 @@ class VitalsTest(unittest.TestCase):
             self.assertEqual((doc["status"], doc["services"]), (status, parts), name)
             self.assertEqual(bool(doc["says"]), status != "healthy", name)  # a reason whenever it is not healthy
 
+    def test_an_engine_being_read_is_neither_up_nor_degraded(self):
+        v = health.vitals(live(snap=False, reading=True))  # the Desk's first read is past its wait: nothing known yet
+        self.assertEqual((v.key, v.word, v.why), ("unknown", "Engine being read", ""))  # neutral, and no alert
+        self.assertEqual(health.document(v)["services"], {"temporal": "unknown", "build": "unknown", "worker": "unknown"})
+
     def test_the_desks_header_says_what_the_endpoint_says(self):
         for given in (live(), live(reachable=False), live(pollers={})):
             key, word, why = pages.health(given)
@@ -72,10 +78,10 @@ class HealthEndpointTest(unittest.TestCase, Isolated, Served):
 
     def test_a_probe_with_no_token_reads_the_engines_vitals_the_way_it_reads_any_products(self):
         assert self.probe is not None
-        with mock.patch.object(Desk, "_live_read", lambda desk, settings: live()):  # the probe reads now, never kept
+        with mock.patch.object(Desk, "_live_read", lambda desk, settings: Stamped(live(), 0.0)):  # the probe reads now, never kept
             got = deploy_health.probe(self.probe)
         self.assertEqual((got.state, got.parts), ("healthy", {"temporal": "healthy", "build": "healthy", "worker": "healthy"}))
-        with mock.patch.object(Desk, "_live_read", lambda desk, settings: live(pollers={})):
+        with mock.patch.object(Desk, "_live_read", lambda desk, settings: Stamped(live(pollers={}), 0.0)):
             got = deploy_health.probe(self.probe)
         self.assertEqual((got.state, got.parts["worker"]), ("degraded", "down"))  # which fact, in the probe's own words
         self.assertIn("worker: down", got.says)

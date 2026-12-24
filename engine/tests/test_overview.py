@@ -115,6 +115,14 @@ class FindingTest(unittest.TestCase):
         self.assertEqual(said, "Nothing waits for you. Nothing is broken. No run in the last 24 h. "
                                "Unattended runs are off.")
 
+    def test_nothing_is_broken_only_once_every_read_problems_uses_came_back(self):
+        for unread in (reads(costs=Reading()), reads(github={"/r/demo": repos.RepoGitHub(Reading(), Reading())}),
+                       reads(production=Reading())):
+            said = overview.finding(unread, SETTINGS, [])
+            self.assertIn("What is broken is being read.", said)
+            self.assertNotIn("Nothing is broken.", said)
+            self.assertIn(f"what is broken: {pages.FIRST_READ}", overview.vitals(unread, SETTINGS, []))
+
     def test_it_counts_what_waits_what_is_broken_the_runs_and_the_spend_against_a_usual_day(self):
         r = reads(waiting=[{"since": NOW.isoformat()}] * 2,
                   runs=[run("ok", 1), run("failed", 2), run(None, 3), run("ok", 30)],

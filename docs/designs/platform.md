@@ -93,10 +93,12 @@ A **reading** is a value plus where it came from, when it was read, and why the 
 - **On-demand readers** are everything else: read when a face asks, kept for `fresh` seconds, refreshed behind the
   page, as `Kept` does today. `desk/kept.py` becomes this, so there is one mechanism.
 - **What every reading guarantees:**
-  - a face never waits for a slow read it has made before (the CLI ends with its answer, so it waits for each read:
-    `Readings(background=False)`);
-  - only one read per key runs at a time;
+  - a face waits at most its reader's `first` (0.5 s unless the reader says otherwise) for any read, whether or not it
+    has read it before: past that it shows what is kept, and the next look shows the new value (the CLI ends with its
+    answer, so it waits for each read: `Readings(background=False)`);
+  - only one read per key runs at a time, and a change that lands while it runs makes it read again;
   - a failure keeps the last good value with the reason;
+  - a value not read yet is shown as being read, or as why it couldn't be: never as none, zero or a healthy state;
   - every value carries its source and age.
 - **Probes are readers.** The health probe is one generic reader configured by the product (URL, expected status,
   where in the JSON the parts are, timeout, which machine probes it). When the prober isn't the control plane, it is

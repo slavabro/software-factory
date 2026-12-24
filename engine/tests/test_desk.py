@@ -37,17 +37,17 @@ from factory_runtime.support.core.operations import Operation
 from factory_runtime.support.core.signals import stamp
 from factory_runtime.temporal import data_converter
 from factory_runtime.testing import local_env
-from engine import ops, production, schedules, settings as settings_mod
+from engine import ops, production, schedules, settings as settings_mod, tokens
 from engine.desk import inbox_pages, overview, pages, repos
 from engine import cli
 from engine.desk import server as desk_server
 from engine.desk.server import Desk, EngineDown, make_server
-from engine.readings import Kept, Reader, Readings
+from engine.readings import READERS, Kept, Reader, Readings
 from engine.factory import install, runlog
 from engine.settings import NAMESPACE, EngineSettings
 from engine.support import service
 from engine.worker import make_worker
-from tests import test_support as support_tests
+from tests import STATE, test_support as support_tests
 from tests.repo_fixture import PROJECT, QA_SCHEDULE, git, make_repo
 
 SCRIPT = "<script>alert(1)</script>"
@@ -957,15 +957,206 @@ class KeptReadsTest(unittest.TestCase, Isolated, Served):
         self.look("/engine")
         self.assertEqual(self.reads, ["engine", "engine"])
 
-    def test_a_failed_engine_read_is_shown_and_not_kept(self):
-        self.engine(pages.Live(None, "the engine said no"), pages.Live(snapshot(settings=self.settings)))
-        first = self.desk.live(self.settings)
-        self.assertEqual((first.snap, first.error), (None, "the engine said no"))  # shown with its reason
-        self.assertIsNone(self.desk.readings.of("engine.state").peek(self.settings.repos).value)  # and not kept
-        second = self.desk.live(self.settings)
-        self.assertIsNotNone(second.snap)  # asked again at once: the recovered engine shows
+    def test_a_down_engine_costs_one_read_and_pages_answer_at_once(self):
+        self.engine(pages.Live(None, "the engine is down", reachable=False), pages.Live(snapshot(settings=self.settings)))
+        for body in self.look("/", "/engine", "/projects", times=5):
+            self.assertIn("the engine is down", body)  # shown as down, with why
+        self.assertEqual(self.reads, ["engine"])  # kept for its retry window: no look waits for a connect again
+        kept = self.desk.readings.of("engine.state")
+        kept.retry = kept.fresh = 0  # the window is over
+        self.assertIsNotNone(self.desk.live(self.settings).snap)  # the recovered engine shows
         self.assertEqual(self.reads, ["engine", "engine"])
-        self.assertIsNotNone(self.desk.readings.of("engine.state").peek(self.settings.repos).value)
+
+    def test_a_healthy_engine_that_goes_down_shows_as_down_not_as_its_last_snapshot(self):
+        self.engine(pages.Live(snapshot(settings=self.settings)),
+                    pages.Live(None, "the engine is down", reachable=False))
+        for body in self.look("/", "/engine", times=1):
+            self.assertIn("<code>b1</code>", body)  # the healthy snapshot's build
+        kept = self.desk.readings.of("engine.state")
+        kept.fresh = 0  # its time is up: the next look reads it again
+        self.desk.live(self.settings)
+        kept.fresh = kept.retry = 60  # the down answer is kept now
+        for body in self.look("/", "/engine", times=2):
+            self.assertIn("Engine stopped", body)
+            self.assertIn("the engine is down", body)  # with why
+            self.assertNotIn("<code>b1</code>", body)  # not the snapshot from before it went down
+        self.assertEqual(self.reads, ["engine", "engine"])
+
+    def background(self) -> threading.Event:
+        """The Desk reads behind its pages, as the running Desk does; returns the event that lets blocked reads end."""
+        self.desk.readings = Readings()
+        go = threading.Event()
+        self.addCleanup(go.set)
+        return go
+
+    def settled(self, kind: str, key: Any) -> None:
+        self.desk.readings.of(kind)._wait(key, 10)
+
+    def test_an_engine_still_being_read_is_never_called_degraded(self):
+        go = self.background()
+
+        async def read(desk: Desk, settings: EngineSettings) -> pages.Live:
+            go.wait(10)  # a first read slower than the reader's `first`, as after a start or a rollout
+            return pages.Live(snapshot(settings=self.settings))
+        patch = mock.patch.object(Desk, "_read", read)
+        patch.start()
+        self.addCleanup(patch.stop)
+        for body in self.look("/", "/engine", times=1):
+            self.assertIn("Engine being read", body)
+            self.assertNotIn("Engine degraded", body)
+        self.assertIn('data-every="5"', self.look("/", times=1)[0])  # the Overview asks again soon, not at `fresh`
+        self.look("/inbox", times=1)  # the top bar's own read of the engine
+        self.settled("frame.health", "engine")
+        body = self.look("/inbox", times=1)[0]
+        self.assertIn("Engine being read", body)
+        self.assertNotIn("Engine degraded", body)
+        go.set()
+        self.settled("engine.state", self.settings.repos)
+        self.look("/inbox", times=1)  # being read was not kept: this look asks again
+        self.settled("frame.health", "engine")
+        self.assertNotIn("Engine being read", self.look("/inbox", times=1)[0])
+
+    def slow_engine(self, go: threading.Event) -> None:
+        """The engine's first read waits for `go`, as after a start or a rollout."""
+        async def read(desk: Desk, settings: EngineSettings) -> pages.Live:
+            go.wait(10)
+            return pages.Live(snapshot(settings=self.settings))
+        patch = mock.patch.object(Desk, "_read", read)
+        patch.start()
+        self.addCleanup(patch.stop)
+
+    def test_the_engine_page_never_calls_an_engine_being_read_reachable(self):
+        go = self.background()
+        self.slow_engine(go)
+        body = self.look("/engine", times=1)[0]
+        self.assertIn("its first read is under way", body)
+        for wrong in ("Reachable", "No build is installed", "build <code>"):
+            self.assertNotIn(wrong, body)  # nothing known yet: neither reachable nor without a build
+        go.set()
+        self.settled("engine.state", self.settings.repos)
+        self.assertIn("Reachable", self.look("/engine", times=1)[0])  # once read, it says so
+
+    def test_the_overview_never_says_nothing_is_broken_before_its_first_reads(self):
+        go = self.background()
+        self.slow_engine(go)
+        body = self.look("/", times=1)[0]
+        self.assertIn("What is broken is being read.", body)
+        self.assertIn("what is broken: its first read is under way", body)  # the Needs you figure
+        for wrong in ("Nothing is broken.", "nothing broken"):
+            self.assertNotIn(wrong, body)
+        go.set()
+        self.settled("engine.state", self.settings.repos)
+        self.settled("overview.record", self.settings.repos)
+        deadline = time.monotonic() + 10  # the other reads problems uses (CI, production, costs) land behind the page
+        while "Nothing is broken." not in (body := self.look("/", times=1)[0]) and time.monotonic() < deadline:
+            time.sleep(0.05)
+        self.assertIn("Nothing is broken.", body)  # once every read came back and nothing is
+
+    def test_the_overview_never_says_nothing_waits_before_the_queue_is_read(self):
+        self.engine(pages.Live(snapshot(settings=self.settings)))
+        go = self.background()
+        real = Desk._inbox_read
+
+        def slow(desk: Desk, settings: EngineSettings) -> Any:
+            go.wait(10)
+            return real(desk, settings)
+        with mock.patch.object(Desk, "_inbox_read", slow):
+            body = self.look("/", times=1)[0]
+            self.assertIn("What waits for you is being read.", body)
+            self.assertIn("the queue: its first read is under way", body)  # the Waiting for you figure
+            self.assertNotIn("Nothing waits for you.", body)
+            go.set()
+            self.settled("inbox", self.settings.repos)
+            self.assertIn("Nothing waits for you.", self.look("/", times=1)[0])  # read, and nothing waits
+
+    def test_the_overview_and_inbox_say_what_is_still_being_read(self):
+        self.engine(pages.Live(snapshot(settings=self.settings)))
+        go = self.background()
+
+        def blocked(value: Any) -> Any:
+            def read(*args: Any, **kwargs: Any) -> Any:
+                go.wait(10)
+                return value
+            return read
+        with mock.patch.object(runlog, "started_since", blocked([])), \
+                mock.patch.object(ops, "answered", blocked([])):
+            overview_page, inbox = self.look("/", "/inbox", times=1)
+            self.assertIn("The runs are being read.", overview_page)
+            self.assertIn('<div class="note">answers being read</div>', overview_page)  # the vitals' waiting figure
+            self.assertIn("the deploy plan", overview_page)
+            self.assertIn("the machine registry", overview_page)
+            for wrong in ("Up to date", "the run log couldn", "No run in the last 24 h"):
+                self.assertNotIn(wrong, overview_page)
+            self.assertIn("the action log: its first read is under way", inbox)
+            self.assertNotIn("Nothing answered", inbox)
+            go.set()
+            self.settled("overview.record", self.settings.repos)
+            self.settled("answered", ops.ANSWERED_DAYS)
+            self.settled("answered", 1)
+            overview_page, inbox = self.look("/", "/inbox", times=1)
+        self.assertIn("No run in the last 24 h", overview_page)
+        self.assertIn('<div class="value">0</div><div class="note">nothing to answer</div>', overview_page)
+        self.assertIn("Nothing answered", inbox)  # once it was read and came back empty
+
+    def test_answers_that_cannot_be_read_say_why_never_none(self):
+        self.engine(pages.Live(snapshot(settings=self.settings)))
+
+        def locked(*args: Any, **kwargs: Any) -> Any:
+            raise OSError("the action log is locked")
+        with mock.patch.object(ops, "answered", locked):
+            overview_page, inbox = self.look("/", "/inbox", times=1)
+        self.assertIn("answers couldn’t be read: the action log is locked", overview_page)
+        self.assertIn("could not be read: the action log is locked", inbox)
+        self.assertNotIn("Nothing answered", inbox)
+
+    def test_the_overview_makes_no_direct_read(self):
+        self.engine(pages.Live(snapshot(settings=self.settings)))
+        calls: dict[str, int] = {}
+
+        def counted(name: str, value: Any) -> Any:
+            def read(*args: Any, **kwargs: Any) -> Any:
+                calls[name] = calls.get(name, 0) + 1
+                return value
+            return read
+        answered: list[int] = []
+
+        def answered_in(settings: EngineSettings, days: int = ops.ANSWERED_DAYS) -> list[dict[str, Any]]:
+            answered.append(days)
+            return []
+        with mock.patch.object(runlog, "started_since", counted("runs", [])), \
+                mock.patch.object(ops, "fleet", counted("fleet", [])), \
+                mock.patch.object(ops, "deploy_plan", counted("plan", None)), \
+                mock.patch.object(ops, "answered", answered_in):
+            self.look("/", "/inbox", times=3)
+        self.assertEqual(calls, {"runs": 1, "fleet": 1, "plan": 1})
+        self.assertEqual(sorted(answered), [1, ops.ANSWERED_DAYS])  # one read for each look-back, shared
+
+    def test_an_api_change_does_not_make_a_page_wait(self):
+        self.engine(pages.Live(snapshot(settings=self.settings)))
+        os.environ["FACTORY_ENGINE_STATE"] = str(self.base / "state")
+        self.addCleanup(os.environ.__setitem__, "FACTORY_ENGINE_STATE", STATE)
+        act = tokens.make(settings_mod.load(), "script", "act", "script")  # in the state the Desk now reads
+        # behind the pages, as the running Desk reads; the inbox would wait long for a read, so a wait shows
+        self.desk.readings = Readings(readers={**READERS, "inbox": replace(READERS["inbox"], first=5)})
+        slow, said = threading.Event(), ["first"]
+        self.addCleanup(slow.set)
+
+        def inbox(settings: EngineSettings) -> list[dict[str, Any]]:
+            if said[0] == "slow":
+                slow.wait(5)
+            return [{"run": "r1", "project": "p", "process": "qa", "name": "QA", "target": "task", "subject": said[0],
+                     "step": "s1", "step_name": "Approve", "outcomes": ["approved"], "since": NOW.isoformat(),
+                     "executor": "engine"}]
+        with mock.patch.object(ops, "inbox", inbox), mock.patch.object(Desk, "support", lambda *a: []):
+            self.look("/inbox", times=2)  # every reading kept
+            status, _, _ = self.get("/api/v1/engine/spend/off", method="POST", cookie="", body=b"{}", headers={
+                "Authorization": f"Bearer {act}", "Content-Type": "application/json", "Idempotency-Key": "k-1"})
+            self.assertEqual(status, 200)
+            said[0] = "slow"
+            started = time.monotonic()
+            self.look("/inbox", times=1)
+            took = time.monotonic() - started
+        self.assertLess(took, 2)  # the page didn't wait for the flow's change to be read
 
     def test_the_inbox_and_support_are_read_once_for_every_page(self):
         self.engine(pages.Live(snapshot(settings=self.settings)))

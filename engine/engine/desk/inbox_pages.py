@@ -17,11 +17,12 @@ from datetime import datetime, timezone
 from factory_runtime.support.core import model
 
 from engine.factory import keptpage, ui, ui_detail, ui_form, ui_list
+from engine.readings import Reading
 from engine.settings import EngineSettings
 from engine.support import service
 
 from .pages import (INBOX, Col, OUTCOME_LABELS, alert, answered_html, confirm_button, decide_url, details, doc_url, e, has_report, hidden, info, kept_url, layout, lede, link, mark, note_field,
-                    notice, project_label, report_url, run_url_of, since_words, subject_html, table, trust_words, when)
+                    notice, project_label, report_url, run_url_of, since_words, subject_html, table, trust_words, unread as unread_html, being_read, when)
 
 FILTERS = (("project", "Project"), ("step_name", "Decision"))  # the address's keys: an answer keeps them (server.py)
 SEARCH_FROM = 8  # a list this long gets a box to search it
@@ -375,12 +376,24 @@ def support_html(boards: Sequence[service.Board], settings: EngineSettings, chos
             + (ui.reveal("What support may do", may) if may else "") + "</section>")
 
 
-def inbox_page(settings: EngineSettings, items: list[dict[str, Any]], answered: list[dict[str, Any]], form: str = "",
+def answered_part(got: Reading[list[dict[str, Any]]], settings: EngineSettings) -> str:
+    """What was answered lately, folded; before its first read comes back, being read or why it couldn't be."""
+    if got.value is not None:
+        return details("Answered lately", answered_html(got.value, settings), str(len(got.value)))
+    said = (unread_html(got.error) if got.error
+            else being_read("the action log"))
+    return details("Answered lately", f"<p>{said}</p>", "—")
+
+
+def inbox_page(settings: EngineSettings, items: list[dict[str, Any]],
+               answered: list[dict[str, Any]] | Reading[list[dict[str, Any]]], form: str = "",
                notice_html: str = "", chosen: dict[str, str] | None = None, open_: str = "",
                detail: dict[str, Any] | None = None, titles: dict[tuple[str, str], str] | None = None,
                support: Sequence[service.Board] = (), unread: str = "") -> str:
     """The finding, the queue (narrowed as asked), the open support cases, the open decision's panel, then what was
-    answered lately. `unread`: why what waits could not be read (no queue was ever read): unknown, never "nothing"."""
+    answered lately. `answered`: those decisions, or the kept read of them (with no value yet: being read, or why it
+    couldn't be; never "nothing answered"). `unread`: why what waits could not be read (no queue was ever read):
+    unknown, never "nothing"."""
     chosen, titles = chosen or {}, titles or {}
     items = [{"machine": settings.machine} | i for i in items]  # where a discussion opens: the engine's machine
     state = ui_list.State.read(inbox_list(items, chosen), chosen)
@@ -398,7 +411,7 @@ def inbox_page(settings: EngineSettings, items: list[dict[str, Any]], answered: 
     body = (notice_html + lede(f"{finding} {explain}") + tools
             + inbox_html(shown, linked=False, titles=titles, chosen=chosen, current=open_, form=form)
             + support_html(support, settings, chosen, form))
-    body += details("Answered lately", answered_html(answered, settings), str(len(answered)))
+    body += answered_part(answered if isinstance(answered, Reading) else Reading(answered, 0.0), settings)
     found = next((i for i in shown if key_of(i) == open_), None)
     if found is not None:
         body += panel(found, detail or {}, shown, chosen, titles, form)
