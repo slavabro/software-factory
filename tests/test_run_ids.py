@@ -61,7 +61,7 @@ class RunIds(unittest.TestCase):
             self.assertEqual(numbers, list(range(numbers[0], numbers[0] + len(numbers))))
             self.assertEqual(numbers[0], 0)
         other = runlog.start("p", "/", "land", target="task", subject="x", who="t", parallel=True).id
-        self.assertTrue(re.fullmatch(rf"land-\d{{8}}-\d{{6}}-{re.escape(self.machine)}-0000", other), other)  # its own count
+        self.assertTrue(re.fullmatch(rf"land-\d{{8}}-\d{{6}}-{re.escape(self.machine)}-0000", other), other)
 
     def test_many_first_opens_of_a_new_run_log_at_once_all_succeed(self):
         for k in range(20):  # each round a new file, opened by 16 threads released together

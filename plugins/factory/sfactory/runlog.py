@@ -41,7 +41,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from . import stores
+from . import engine, stores
 from .causes import (BUDGET as BUDGET, CHANGE as CHANGE, CONTRACT as CONTRACT, ENGINE as ENGINE,  # the run log's causes,
                      RESUMED as RESUMED, WORLD as WORLD, resume, resumed)  # read as runlog.WORLD
 
@@ -287,12 +287,7 @@ def take(run_id: str, slots: Slots) -> Place:
 
 
 def connect() -> sqlite3.Connection:
-    path = db_path()
-    path.parent.mkdir(parents=True, exist_ok=True)
-    con = sqlite3.connect(path, timeout=30)
-    con.execute("PRAGMA journal_mode=WAL")
-    con.executescript(SCHEMA)
-    return con
+    return stores.open_db(db_path(), SCHEMA, timeout=30)
 
 
 RUN_FIELDS = ("id", "project", "root", "process", "target", "subject", "who", "session", "executor", "billing",
@@ -413,11 +408,12 @@ def _new(project: str, root: str, process: str, **fields: Any) -> Run:
 
 
 def _named(con: sqlite3.Connection, run: Run) -> Run:
-    """The run with its id, `<flow>-<UTC second>-<n>`: n, in hex, is one more than the highest of that flow in that
-    second this store holds. The caller holds the write lock (BEGIN IMMEDIATE) from here to the insert, so no two runs
-    of one store share an id however many start at once: the store decides, not chance. The run's worktree, branch and
-    log are named after it (runner.run_place), so they are as unique as long as one store names a state folder's runs."""
-    prefix = f"{run.process}-{dt.datetime.now(dt.timezone.utc):%Y%m%d-%H%M%S}-"
+    """The run with its id, `<flow>-<UTC second>-<machine>-<n>`. The machine is this machine's fleet id, unique in the
+    fleet, so no two machines' runs share an id, though their branches meet in one origin (runner.run_place). n, in
+    hex, is one more than the highest of that flow in that second this run log holds: the caller holds the write lock
+    (BEGIN IMMEDIATE) from here to the insert, so no two runs of one machine share an id however many start at once.
+    n holds no hyphen, so an id's last part is its n and the rest its flow, second and machine: one id, one machine."""
+    prefix = f"{run.process}-{dt.datetime.now(dt.timezone.utc):%Y%m%d-%H%M%S}-{engine.machine_id()}-"
     taken = [row[0][len(prefix):] for row in
              con.execute("SELECT id FROM runs WHERE id >= ? AND id < ?", (prefix, prefix + "\x7f"))]
     numbers = [int(s, 16) for s in taken if re.fullmatch(r"[0-9a-f]+", s)]

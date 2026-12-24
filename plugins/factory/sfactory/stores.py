@@ -24,6 +24,7 @@ import os
 import re
 import shutil
 import sqlite3
+import tempfile
 from collections.abc import Iterable, Mapping
 from contextlib import closing
 from dataclasses import dataclass
@@ -66,6 +67,29 @@ def path(state: Path, name: str) -> Path:
     store = BY_NAME[name]
     named = os.environ.get(store.env) if store.env else None
     return Path(named).expanduser() if named else state / store.file
+
+
+def open_db(path: Path, schema: str, timeout: float) -> sqlite3.Connection:
+    """A connection to the SQLite store at `path`. A new file is made whole before anyone can open it: built under a
+    name of its own (WAL journal, then `schema`), then linked into place, which fails when another process got there
+    first, and theirs is kept. So no connection ever switches a file's journal mode while another holds it, the one
+    change SQLite refuses at once (database is locked) whatever the timeout, and a file in place never changes form."""
+    if not path.exists():
+        path.parent.mkdir(parents=True, exist_ok=True)
+        fd, made = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.", suffix=".new")
+        os.close(fd)
+        try:
+            with closing(sqlite3.connect(made)) as con:
+                con.execute("PRAGMA journal_mode=WAL")
+                con.executescript(schema)
+            try:
+                os.link(made, path)
+            except FileExistsError:
+                pass  # another process made it first: one file, whole either way
+        finally:
+            for name in (made, *(made + s for s in SIDECARS)):
+                Path(name).unlink(missing_ok=True)
+    return sqlite3.connect(path, timeout=timeout)
 
 
 def named(envs: Iterable[Mapping[str, str]]) -> dict[str, set[Path]]:
