@@ -125,7 +125,8 @@ def rescue(settings: EngineSettings) -> list[str]:
     if head is None or head == running:
         return []
     try:
-        passed = next((r.version for r in deploy_releases.merges(source.root, source.branch(), "", LOOK_BACK)
+        passed = next((r.version for r in deploy_releases.merges(source.root, source.branch(), deploy_releases.Policy(),
+                                                                    LOOK_BACK)
                        if r.ci == deploy_releases.PASSED), None)
     except Exception:  # noqa: BLE001 — GitHub unreachable or `gh` missing: the next read tries again
         return []

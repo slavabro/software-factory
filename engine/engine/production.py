@@ -18,7 +18,7 @@ from typing import Any
 from engine import ops, schedules
 from engine.factory import (config as config_mod, deploy_health, deploy_inventory, deploy_policy, deploy_model,
                             deploy_records, deploy_releases, deploy_settings, deploy_write, identity,
-                            install)
+                            install, merge_settings)
 from engine.readings import Reading, Readings
 from engine.recorded import recorded
 from engine.settings import EngineSettings
@@ -200,7 +200,7 @@ def read(settings: EngineSettings, readings: Readings, runs: Callable[[str, str]
         runs_of = ({env.name: readings.get("rollout.run", (project, env.name), partial(runs, project, env.name))
                     for env in deploy.environments} if runs and "request" in record.can else {})
         releases = (readings.get("deploy.releases", project, partial(deploy_releases.SOURCES[deploy.release], root,
-                                                                     repo.cfg.default_branch, repo.cfg.ci.gate))
+                                                                     repo.cfg.default_branch, merge_settings.policy(repo.cfg)))
                     if "request" in record.can else None)
         on = ({env.name: environment_flows(settings, readings, root, project, env.name) for env in deploy.environments}
               if flows else {})

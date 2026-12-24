@@ -1079,10 +1079,14 @@ class KeptReadsTest(unittest.TestCase, Isolated, Served):
         def blocked(value: Any) -> Any:
             def read(*args: Any, **kwargs: Any) -> Any:
                 go.wait(10)
-                return value
+                return value(*args, **kwargs) if callable(value) else value
             return read
+        # every read the page is asked to name as being read is held until `go`: none can finish inside the page's
+        # first wait on a fast runner
         with mock.patch.object(runlog, "started_since", blocked([])), \
-                mock.patch.object(ops, "answered", blocked([])):
+                mock.patch.object(ops, "answered", blocked([])), \
+                mock.patch.object(ops, "fleet", blocked(ops.fleet)), \
+                mock.patch.object(ops, "deploy_plan", blocked(ops.deploy_plan)):
             overview_page, inbox = self.look("/", "/inbox", times=1)
             self.assertIn("The runs are being read.", overview_page)
             self.assertIn('<div class="note">answers being read</div>', overview_page)  # the vitals' waiting figure
