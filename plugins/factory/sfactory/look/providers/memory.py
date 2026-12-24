@@ -7,7 +7,7 @@ from dataclasses import dataclass
 from urllib.parse import urlsplit
 from pathlib import Path
 
-from ..port import MAX_HEIGHT, DriverError, Shot, shot_for
+from ..port import MAX_HEIGHT, DriverError, Shot, kept_errors, shot_for
 from ..spec import Look
 
 PNG = bytes.fromhex("89504e470d0a1a0a0000000d4948445200000001000000010806000000"
@@ -21,7 +21,7 @@ class Page:
     selectors: frozenset[str] = frozenset()
     emulates: bool = True  # the browser applies the requested prefers-color-scheme
     min_width: int = 0  # narrower than this, the page overflows sideways
-    errors: int = 0
+    errors: tuple[str, ...] = ()  # what each console error says
     height: int = 900
     measurable: bool = True  # the page answers the measuring script
     lands: str = ""  # the path the browser ends on (a redirect); "" for the look's own
@@ -54,7 +54,8 @@ class MemoryDriver:
             shot.why = "the page could not be measured (its width, height and colour-scheme setting)"
             return shot
         shot.scheme_applied = page.emulates
-        shot.overflow_x, shot.errors, shot.height = width < page.min_width, page.errors, page.height
+        shot.overflow_x, shot.height = width < page.min_width, page.height
+        shot.errors, shot.messages = len(page.errors), kept_errors(page.errors)
         shot.cut_at = MAX_HEIGHT if page.height > MAX_HEIGHT else None
         dest.write_bytes(PNG)
         shot.ok = True

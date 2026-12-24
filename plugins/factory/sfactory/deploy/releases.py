@@ -1,8 +1,10 @@
 """What can ship: a product's releases, newest first, each with CI's verdict (docs/designs/deployments.md §4).
 
 One source per `release` option (policy.py): `SOURCES[deploy.release](root, branch, gate, limit)`. The first,
-"merges", is each commit on the default branch's first-parent line (each merge, never a PR's own commits inside it,
-from the checkout's last fetch); it is releasable once CI's gate passed on it ([ci] gate, the job merge and
+"merges", is each commit the default branch moved to, on its first-parent line from the checkout's last fetch: each
+merge, each change the lane landed by moving the branch to its head, each push by hand; never a PR's own commits
+before the one it merged as (`records.landed_as`), which a fast-forward puts on that line too. It is releasable once
+CI's gate passed on it ([ci] gate, the job merge and
 deploy wait for; without one, every check on the commit). A new option (release tags, say) is one more source here
 and one more option in policy.py; nothing that reads releases changes.
 """
@@ -17,10 +19,11 @@ from pathlib import Path
 from typing import Any, Callable
 
 from .. import gh
-from .records import pr_of
+from .records import landed_as, pr_of
 
 PASSED, FAILED, RUNNING, NONE = "passed", "failed", "running", "none"  # CI's verdict on a release
 GOOD = {"success", "neutral", "skipped"}
+SCAN = 10  # first-parent commits read per release asked for, at most: a landed branch's own commits are passed over
 
 
 @dataclass(frozen=True)
@@ -87,21 +90,27 @@ def _ci(root: Path, sha: str, gate: str) -> str:
 
 
 def merges(root: Path, branch: str, gate: str, limit: int = 15) -> list[Release]:
-    """The default branch's newest `limit` merges as releases, newest first; GhError when GitHub can't be read."""
-    shown = subprocess.run(["git", "log", "--first-parent", "--format=%H", "-n", str(limit), f"origin/{branch}"],
-                           cwd=root, capture_output=True, text=True)
-    if shown.returncode != 0:
-        raise gh.GhError(f"origin/{branch} can't be read in the checkout: {shown.stderr.strip()[:200]}")
-    commits = shown.stdout.split()
-
-    def one(sha: str) -> Release:
-        pr = pr_of(str(root), sha)
-        return Release(sha, _ci(root, sha, gate), pr[0] if pr else None, pr[1] if pr else "")
-
-    if not commits:
+    """The newest `limit` commits the default branch moved to, as releases, newest first; GhError when GitHub can't
+    be read. The first-parent line is read a page at a time until that many are found (at most SCAN pages)."""
+    if limit < 1:
         return []
-    with ThreadPoolExecutor(max_workers=min(8, len(commits))) as pool:
-        return list(pool.map(one, commits))
+    found: list[str] = []
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        for page in range(SCAN):
+            shown = subprocess.run(["git", "log", "--first-parent", "--format=%H", "-n", str(limit), "--skip",
+                                    str(page * limit), f"origin/{branch}"], cwd=root, capture_output=True, text=True)
+            if shown.returncode != 0:
+                raise gh.GhError(f"origin/{branch} can't be read in the checkout: {shown.stderr.strip()[:200]}")
+            commits = shown.stdout.split()
+            found += [sha for sha, kept in zip(commits, pool.map(lambda c: landed_as(str(root), c), commits)) if kept]
+            if len(found) >= limit or len(commits) < limit:  # enough, or the line ends here
+                break
+
+        def one(sha: str) -> Release:
+            pr = pr_of(str(root), sha)
+            return Release(sha, _ci(root, sha, gate), pr[0] if pr else None, pr[1] if pr else "")
+
+        return list(pool.map(one, found[:limit]))
 
 
 SOURCES: dict[str, Callable[..., list[Release]]] = {"merges": merges}  # one per policy.RELEASE option

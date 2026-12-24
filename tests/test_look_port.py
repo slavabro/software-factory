@@ -109,6 +109,7 @@ class Conformance:
         self.assertTrue(shot.ok, shot.why)
         self.assertTrue(shot.overflow_x)
         self.assertEqual(shot.errors, 2)
+        self.assertEqual(shot.messages, ["TypeError: boom", "404 favicon"])  # what each said, for the person to judge
         self.assertTrue(dest.is_file())
 
     def test_a_page_taller_than_the_image_is_cut_and_says_so(self):
@@ -124,7 +125,7 @@ class Conformance:
         shot, _ = self.shoot("ok")
         record = shot.record()
         self.assertEqual(set(record), {"id", "page", "width", "scheme", "file", "ok", "why", "status", "scheme_applied",
-                                       "overflow_x", "errors", "height", "cut_at"})
+                                       "overflow_x", "errors", "messages", "height", "cut_at"})
 
 
 PANEL = frozenset({".panel"})
@@ -135,11 +136,22 @@ MEMORY_PAGES = {
     "selector_missing": memory.Page(),
     "scheme_not_applied": memory.Page(selectors=PANEL, emulates=False),
     "unmeasurable": memory.Page(selectors=PANEL, measurable=False),
-    "overflow_and_errors": memory.Page(selectors=PANEL, min_width=600, errors=2),
+    "overflow_and_errors": memory.Page(selectors=PANEL, min_width=600,
+                                       errors=("TypeError: boom", "404 favicon")),
     "tall": memory.Page(selectors=PANEL, height=7200),
     "elsewhere": memory.Page(selectors=PANEL, lands="/login"),
     "query_kept": memory.Page(selectors=PANEL, lands="/?tab=all#top"),
 }
+
+
+class KeptErrorsTest(unittest.TestCase):
+    def test_a_shot_keeps_the_first_errors_each_cut_short(self):
+        said = [f"error {i}: " + "x" * 1000 for i in range(port.ERRORS_KEPT + 3)]
+        kept = port.kept_errors(said)
+        self.assertEqual(len(kept), port.ERRORS_KEPT)
+        self.assertTrue(all(k.startswith(f"error {i}: ") for i, k in enumerate(kept)))
+        self.assertTrue(all(len(k) <= port.ERROR_CHARS and k.endswith("…") for k in kept))
+        self.assertEqual(port.kept_errors(["  one line\n  at stack()  "]), ["one line / at stack()"])
 
 
 class MemoryDriverTest(Conformance, unittest.TestCase):
@@ -230,7 +242,8 @@ def edit(scenario: str, session: list[dict]) -> None:
         entry(session, "Runtime.evaluate", 2)["result"] = {"result": {"type": "undefined"}}
     elif scenario == "overflow_and_errors":
         measured(session)["w"] = 600
-        events += [{"method": "Runtime.exceptionThrown", "params": {"exceptionDetails": {"text": "Uncaught"}}},
+        events += [{"method": "Runtime.exceptionThrown", "params": {"exceptionDetails": {
+                       "text": "Uncaught", "exception": {"description": "TypeError: boom"}}}},
                    {"method": "Log.entryAdded", "params": {"entry": {"level": "error", "text": "404 favicon"}}},
                    {"method": "Log.entryAdded", "params": {"entry": {"level": "info", "text": "hello"}}}]
     elif scenario == "elsewhere":  # the server redirected: the browser ended on another page

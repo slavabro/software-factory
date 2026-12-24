@@ -1,7 +1,8 @@
 """Running a project's process step by step, the same way for every executor (docs/designs/flow-slice.md):
 
     plan(project, pid)                  the process's steps in order, each with its resolved settings and how it runs
-    advance(project, run)               what the run does next, from what it has recorded (on_fail, human exits)
+    advance(project, run)               what the run does next, from what it has recorded (on_fail, human exits);
+                                        the run's record in its PR kept up to date
     begin / end / execute / answer      record a step; the deterministic parts run here: an agent step's `before`
                                         and `after` actions, a script's commands
     spend(project, pid, records, runs)  tokens and cost per step: by recorded run first, by stage otherwise
@@ -303,9 +304,12 @@ def _recorded(run: runlog.Run, row: runlog.StepRow) -> dict[str, Any]:
 
 def advance(project: sdlc.Project, run: runlog.Run) -> dict[str, Any]:
     """What the run does next. A step still open is returned again (a run resumes where it stopped); a human step
-    that asks `never` passes on its own; the end of the process finishes the run."""
+    that asks `never` passes on its own; the end of the process finishes the run. Once the run has a PR, its record
+    there is brought up to date (`delivery.keep_record`): every executor asks this after every step ends."""
     with _one(run.id):
-        return _advance(project, _reload(run.id))
+        nxt = _advance(project, _reload(run.id))
+    delivery.keep_record(_reload(run.id))
+    return nxt
 
 
 def _advance(project: sdlc.Project, run: runlog.Run) -> dict[str, Any]:
