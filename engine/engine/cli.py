@@ -57,7 +57,8 @@ def run_line(run: runlog.Run, waits: frozenset[str] = frozenset()) -> str:
         state = status.text(key if key in status.STATUSES else "unknown", (run.result or "?").replace("ok", "done").capitalize())
     where = run.executor + (f" · {run.event}" if run.event else "")
     if run.ended is None and run.held:
-        state = status.text("paused", runlog.HOLDS.get(run.held, run.held).capitalize())
+        said = runlog.holds_words(run.held, run.data)
+        state = status.text("paused", said[:1].upper() + said[1:])
     return f"{run.project} · {run.process} · {run.subject or run.id}: {state} ({where}, started {run.started[:16]})"
 
 

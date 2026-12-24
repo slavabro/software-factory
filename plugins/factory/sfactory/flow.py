@@ -102,7 +102,7 @@ def _entry(project: sdlc.Project, step: dict[str, Any], group: str) -> dict[str,
         entry.update(commands=commands, run_from=block.run_from, on_fail=value.get("on_fail", "stop"), announce=value.get("announce", ""),
                      transient_exits=list(value.get("transient_exits", [])),
                      exits=dict(value.get("exits") or {}), outcomes=list(block.outcomes),
-                     hands_over=list(block.hands_over))
+                     hands_over=list(block.hands_over), waits=list(block.waits))
     elif block.kind == "human":
         entry.update(asks=value.get("asks", "always"), exits=value.get("exits", {}), shows=value.get("shows", ""),
                      outcomes=[o for o in project.catalog.human_outcomes
@@ -1186,17 +1186,21 @@ def run_action(root: Path, action: dict[str, Any], env: dict[str, str], log: Pat
 
 def _actions(run: runlog.Run, seq: int, attempt: int, step: str, phase: str,
              actions: list[dict[str, Any]], given: dict[str, str] | None = None,
-             started: Callable[[int], None] | None = None) -> tuple[bool, list[dict[str, Any]]]:
-    """Run the actions in order, each recorded; stop at the first blocking failure. (all blocking ones passed, results)
-    `started`: told each one's process group as it starts (run_action)."""
+             started: Callable[[int], None] | None = None, waits: bool = False) -> tuple[bool, list[dict[str, Any]]]:
+    """Run the actions in order, each recorded; stop at the first blocking failure, and (`waits`: a step whose block
+    may wait on an event) at a command that says the step waits (its result's `waits`: what comes after it runs once
+    the event came). (all blocking ones passed, results). `started`: told each one's process group as it starts."""
     results = []
-    log = outputs.folder(run.id, step, attempt) / "log.txt" if phase == "run" else None
+    out = outputs.folder(run.id, step, attempt)
+    log = out / "log.txt" if phase == "run" else None
     for action in actions:
         result = run_action(Path(run.root), action, _env(run, step, phase, attempt, given), log, started)
         runlog.hook(run.id, seq, phase, str(result["name"]), result["kind"], result["code"], result["seconds"])
         results.append(result)
         if result["code"] != 0 and result["blocking"]:
             return False, results
+        if waits and outputs.read_waits(out) is not None:
+            break
     return True, results
 
 
@@ -1391,7 +1395,10 @@ def execute(project: sdlc.Project, run_id: str, step: str, act: Act | None = Non
     `slept` (the engine's: whether the machine slept since the step began, by its record) makes a step that failed
     while the machine slept end interrupted: no verdict, it runs again. A failure that runs work again (`_runs_again`)
     whose cause the step already had in this run leaves the step open, asking a person (`asks`). `started` is
-    told each command's process group as it starts, so the engine can stop it (activities/flows.py)."""
+    told each command's process group as it starts, so the engine can stop it (activities/flows.py).
+    A step whose block `waits` on events and whose command says it waits (its result's `waits`: the data the event
+    must hold) stays open, result "waiting": the run is held for the event (runlog.await_event) and holds no place, and
+    the step runs again, reading the state once more, when the event comes. No time ends the wait."""
     with _one(run_id, step, attempt):
         run = _reload(run_id)
         if row := _ended(run, step, attempt):
@@ -1423,8 +1430,16 @@ def _execute(project: sdlc.Project, run_id: str, step: str, act: Act | None,
         outputs.result_path(outputs.folder(run.id, step, row.attempt)).write_text(json.dumps({"summary": said}))
     else:
         actions = [{"run": c, "name": c} for c in step_commands(project, run, entry)]
+        outputs.result_path(outputs.folder(run.id, step, row.attempt)).unlink(missing_ok=True)  # each read says anew
         ok, results = (False, []) if problem else _actions(run, row.seq, row.attempt, step, "run", actions, given,
-                                                                   started)
+                                                                   started, bool(entry.get("waits")))
+        waits = outputs.read_waits(outputs.folder(run.id, step, row.attempt)) if ok and entry.get("waits") else None
+        if waits is not None:  # not yet: the step stays open, the run held for the event and holding no place
+            said = outputs.read_result(outputs.folder(run.id, step, row.attempt))[0]
+            gave = runlog.await_event(run_id, entry["waits"], waits, said)
+            return {"step": step, "ok": False, "result": "waiting", "hooks": results, "outputs": {},
+                    "waits": {"events": list(entry["waits"]), "match": waits, "says": said}, "gave_place": gave,
+                    "announce": "", "events": [], "starts": [], "hands_over": entry.get("hands_over", [])}
         if (names := named_tiers(entry)) and not problem:
             from . import gate
 

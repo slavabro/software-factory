@@ -17,7 +17,7 @@ import isolation  # noqa: F401,E402 — the user's state is never touched (tests
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "plugins" / "factory"))
 
-from sfactory import config, engine, flow, sdlc  # noqa: E402
+from sfactory import config, engine, flow, runlog, sdlc  # noqa: E402
 from sfactory.merge import cli as merge_cli  # noqa: E402
 from sfactory.deploy.model import Rollout  # noqa: E402
 from sfactory.merge import gitrepo, lane, queue, rollouts, unasked  # noqa: E402
@@ -402,22 +402,27 @@ class RolloutTests(LaneCase):
 
 
 class WaitForTheLanding(LaneCase):
-    """`factory pr landed`: a delivery run's wait reads the lane's record only, and says where a change put out goes."""
+    """`factory pr landed`: a delivery run's wait reads the lane's record once, and says where a change put out goes;
+    not settled yet, the step waits for the lane's word on it, which a landing pass owes every run that waits."""
 
-    def wait(self, number, seconds=3600, between=None):
+    def read(self, number):
         words, said = [], []
-        clock = FakeClock()
-        if between:
-            clock.sleep = lambda s: (between(), FakeClock._sleep(clock, s))
-        code = lane.await_landing(self.project, number, clock, seconds, said.append,
-                                  lambda word, why: words.append(word))
+        code = lane.landing(self.project, number, said.append, lambda word, why: words.append(word))
         return code, words, said
 
-    def test_it_waits_for_the_lane_and_ends_when_it_landed(self):
+    def waiting_run(self, number):
+        """A delivery run whose `landed` step waits for the lane's word on #number."""
+        run = runlog.start(self.project, str(self.work), "quick-change", executor="engine")
+        runlog.begin(run.id, "landed")
+        runlog.await_event(run.id, lane.TOLD, {"pr": str(number)}, f"#{number} waits for the lane")
+        return run.id
+
+    def test_one_read_says_not_yet_and_the_next_after_the_landing_says_landed(self):
         self.queued(1, "one", "b.txt", "b\n")
-        code, words, said = self.wait(1, between=lambda: self.lane().run(3600))
+        self.assertEqual(self.read(1)[0], None)  # queued: not settled, the step waits (no clock, no sleep)
+        self.lane().run(3600)
+        code, words, said = self.read(1)
         self.assertEqual((code, words), (0, []))
-        self.assertIn("LANDING #1: queued: waiting its turn", said)
         self.assertTrue(said[-1].startswith("LANDING #1: landed as"), said)
 
     def test_put_out_it_says_the_word_its_flow_routes_and_the_log_last(self):
@@ -426,8 +431,8 @@ class WaitForTheLanding(LaneCase):
         self.queued(3, "three", "c.txt", "c\n")
         self.forge.scripts[3] = [RED]
         self.lane().run(3600)
-        self.assertEqual(self.wait(2)[:2], (1, ["conflict"]))
-        code, words, said = self.wait(3)
+        self.assertEqual(self.read(2)[:2], (1, ["conflict"]))
+        code, words, said = self.read(3)
         self.assertEqual((code, words), (1, ["checks"]))
         self.assertIn("FAILED tests/test_x.py::test_y", said[-1])  # the build it goes back to reads what broke
 
@@ -435,15 +440,44 @@ class WaitForTheLanding(LaneCase):
         seen = []
         self.queued(1, "one", "b.txt", "b\n")
         self.lane(ships=lambda: seen).run(3600)
-        self.assertEqual(self.wait(1, seconds=600)[0], TEMPFAIL)  # landed, its rollout not yet seen: the step runs again
+        self.assertEqual(self.read(1)[0], None)  # landed, its rollout not yet seen: still waiting
         seen[:] = [Rollout(version=self.main(), started="2026-12-23T10:01:00+00:00", outcome="failed", id="r1")]
         self.lane(ships=lambda: seen).run(3600)
-        self.assertEqual(self.wait(1)[:2], (1, ["rollout"]))
+        self.assertEqual(self.read(1)[:2], (1, ["rollout"]))
 
     def test_a_change_never_queued_is_said_and_fails(self):
-        code, _, said = self.wait(9)
+        code, _, said = self.read(9)
         self.assertEqual(code, 1)
         self.assertIn("NOT QUEUED #9", said[0])
+
+    def test_a_pass_owes_its_word_to_each_run_waiting_on_a_settled_change_until_it_ends(self):
+        self.queued(1, "one", "b.txt", "b\n")
+        self.queued(2, "two", "c.txt", "c\n")
+        run = self.waiting_run(1)
+        self.assertEqual(lane.owed(self.project), [])  # not settled: no word yet
+        self.lane().run(3600)
+        owed = lane.owed(self.project)
+        self.assertEqual([(w["event"], w["data"]["pr"]) for w in owed], [(lane.LANDED_EVENT, "1")])  # #2: nobody waits
+        self.assertIn("a run waits for the lane's word on #1", lane.pending(self.project, "main", self.forge))
+        runlog.end(run, "ok")  # the step read it and went on: nothing is owed any more
+        self.assertEqual((lane.owed(self.project), lane.pending(self.project, "main", self.forge)), ([], ""))
+
+    def test_a_change_put_out_is_owed_as_out(self):
+        self.queued(1, "one", "c.txt", "c\n")
+        self.forge.scripts[1] = [RED]
+        self.waiting_run(1)
+        self.lane().run(3600)
+        self.assertEqual([(w["event"], w["data"]) for w in lane.owed(self.project)],
+                         [(lane.OUT_EVENT, {"pr": "1", "outcome": "checks"})])
+
+    def test_by_hand_not_yet_exits_75_and_in_a_step_it_says_what_it_waits_for(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            result = Path(tmp) / "result.json"
+            for env, code in (({}, TEMPFAIL), ({"FACTORY_RESULT": str(result)}, 0)):
+                with self.subTest(env=env), contextlib.redirect_stdout(io.StringIO()), mock.patch.dict("os.environ", env):
+                    self.assertEqual(merge_cli.waits("#1 waits for the lane's word on it", {"pr": "1"}), code)
+            self.assertEqual(json.loads(result.read_text()), {"summary": "#1 waits for the lane's word on it",
+                                                              "waits": {"pr": "1"}})
 
 
 class TheYesAfterARepair(LaneCase):

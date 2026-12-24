@@ -22,13 +22,13 @@ from . import unasked as unasked_mod
 from .forge import ForgeError
 from .github import GitHubForge
 from .gitrepo import PlainGit
+from .model import TEMPFAIL
 from .settings import command_hold, policy
 
 trusted_config = config_mod.trusted  # the one reader: a pull request cannot change the rules it is judged by
 
 
 DEFAULT_WAIT_MINUTES = 45  # a full CI run, plus queueing
-DEFAULT_LANDING_MINUTES = 180  # the changes before it in the lane, its own candidate's checks, and its rollout
 IDLE = "idle"  # `queued`'s word in a flow step: the lane has nothing to do
 
 
@@ -56,11 +56,11 @@ def parser(repo: Path | None = None) -> argparse.ArgumentParser:
     lane = sub.add_parser("lane", help="land what is queued, one after another: exit 0 when nothing is left or the lane "
                           "holds, 75 when a candidate's checks are still running at the deadline")
     lane.add_argument("--wait-minutes", type=float, default=DEFAULT_WAIT_MINUTES)
-    landed = sub.add_parser("landed", help="wait for the lane to land the pull request and for the rollout that carries "
-                            "it: 0 landed and healthy, 1 put out (the reason, and the log last) or its rollout failed, "
-                            "75 still waiting at the deadline")
+    landed = sub.add_parser("landed", help="whether the lane landed the pull request and the rollout that carries it is "
+                            "final, read once: 0 landed and healthy, 1 put out (the reason, and the log last) or its "
+                            "rollout failed; not yet, a flow step waits for the lane's word on it (exit 0, its result "
+                            "says what it waits for), and by hand it says so and exits 75")
     landed.add_argument("number", type=int)
-    landed.add_argument("--wait-minutes", type=float, default=DEFAULT_LANDING_MINUTES)
     unasked = sub.add_parser("unasked", help="whether the change lands without asking the person again, by the "
                              "project's [landing] rules: keeps yes.md with the reason and reports `unasked` when it "
                              "does; always exit 0")
@@ -137,7 +137,10 @@ def lane_command(args: argparse.Namespace, cfg: config_mod.Config, pol, forge: G
         def outcome(word: str, summary: str) -> None:  # a flow step routes on the word (its `exits`)
             if result := os.environ.get("FACTORY_RESULT"):
                 Path(result).write_text(json.dumps({"summary": summary, "outcome": word}))
-        return lane_mod.await_landing(cfg.project, args.number, clock, args.wait_minutes * 60, print, outcome)
+        code = lane_mod.landing(cfg.project, args.number, print, outcome)
+        if code is not None:
+            return code
+        return waits(f"#{args.number} waits for the lane's word on it", {"pr": str(args.number)})
     lane = lane_mod.Lane(cfg.project, cfg.default_branch, forge, PlainGit(cfg.root), pol, cfg.landing, ci_log(cfg),
                          clock, print, rollouts.reader(cfg))
     if args.action in ("queue", "land"):
@@ -146,7 +149,23 @@ def lane_command(args: argparse.Namespace, cfg: config_mod.Config, pol, forge: G
             Path(result).write_text(json.dumps({"summary": f"#{args.number} is in the lane",
                                                 "events": [{"event": lane_mod.QUEUED, "data": {"pr": str(args.number)}}]}))
         return code
-    return lane.run(args.wait_minutes * 60)
+    code = lane.run(args.wait_minutes * 60)
+    if code == 0 and (result := os.environ.get("FACTORY_RESULT")):  # the runner delivers them: the waiting runs go on
+        owed = lane_mod.owed(cfg.project)
+        Path(result).write_text(json.dumps({"summary": "told " + ", ".join(f"#{w['data']['pr']}" for w in owed)
+                                            if owed else "nothing owed", "events": owed}))
+    return code
+
+
+def waits(says: str, match: dict[str, str]) -> int:
+    """Not yet: in a flow step, its result says what it waits for (the event its block names, with this data), the step
+    stays open and runs again when the event comes (exit 0). Run by hand, it says so and exits 75 (run it again)."""
+    if result := os.environ.get("FACTORY_RESULT"):
+        Path(result).write_text(json.dumps({"summary": says, "waits": match}))
+        print(f"WAITING: {says}")
+        return 0
+    print(f"NOT YET: {says} (exit {TEMPFAIL}: run it again)")
+    return TEMPFAIL
 
 
 if __name__ == "__main__":

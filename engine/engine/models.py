@@ -3,7 +3,7 @@ Pure (no I/O), so workflows import it through the sandbox as a passthrough modul
 
 from __future__ import annotations
 
-from typing import Literal
+from typing import Any, Literal
 
 from pydantic import BaseModel, Field
 
@@ -152,6 +152,9 @@ class FlowStepResult(BaseModel):
     message: str = ""
     discussed: bool = False  # flow_begin: a discussion already did this step's work, so no first session runs
     interrupted: bool = False  # flow_end: the machine slept through the step's session: it ended interrupted, no verdict
+    # flow_exec: the script step waits for an event (flow.execute's `waits`: events, match, says): the step stays open,
+    # the run holds nothing, and the workflow waits for the `event` signal, then runs the step again
+    waits: dict[str, Any] = Field(default_factory=dict)
 
 
 class FlowCheck(BaseModel):

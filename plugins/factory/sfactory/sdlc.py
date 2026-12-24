@@ -68,7 +68,7 @@ COMMON_KEYS = frozenset({"id", "block", "stage", "description", "when", "require
 PARALLEL_KEYS = frozenset({"id", "steps", "stage", "description"})
 BLOCK_KEYS = frozenset({"kind", "name", "does", "skill", "run", "run_from", "runs_in", "needs", "reads", "touches", "takes",
                         "defaults", "checkout", "production", "edits_rules", "read_only", "merges_main", "changes_code",
-                        "outcomes", "hands_over", "needs_after", "step_inputs"})
+                        "outcomes", "hands_over", "needs_after", "step_inputs", "waits"})
 INPUT = re.compile(r"[a-z][a-z0-9_]*")  # an input's name: $FACTORY_IN_<NAME> for a script
 # Words a script block may not report as an outcome: a step's results and the run log's own causes
 NOT_OUTCOMES = ("ok", "failed", *causes.CLASSES, causes.ENGINE, causes.RESUMED)
@@ -191,6 +191,8 @@ class Block:
     needs_after: list[str] = field(default_factory=list)  # the blocks that take up this one's work (land its change, file
     # the tasks it kept): a flow without a later step of each does not start
     step_inputs: list[str] = field(default_factory=list)  # its inputs that name an earlier step of the flow
+    waits: list[str] = field(default_factory=list)  # script: the events its step may wait on (its command says which
+    # data, flow.execute): the step stays open, the run holding no place, until one of them comes
 
 
 @dataclass
@@ -376,6 +378,7 @@ def load_block(path: Path, ref: str, catalog: Catalog) -> tuple[Block | None, li
     if "checkout" in raw and (not isinstance(raw["checkout"], bool) or (kind == "agent" and not raw["checkout"])):
         problems.append("`checkout` is true or false (false: its step needs no checkout; never an agent)")
     problems += _production_problems(raw, ref) + _outcomes_problems(raw) + _hands_over_problems(raw, catalog)
+    problems += _waits_problems(raw, catalog)
     defaults = raw.get("defaults", {})
     if not isinstance(defaults, dict):
         problems.append("`defaults` must be a table")
@@ -401,6 +404,7 @@ def load_block(path: Path, ref: str, catalog: Catalog) -> tuple[Block | None, li
         outcomes=list(raw.get("outcomes", [])) if kind == "script" and not _outcomes_problems(raw) else [],
         hands_over=list(raw.get("hands_over", [])) if kind == "script" and not _hands_over_problems(raw, catalog) else [],
         needs_after=_needs_after(raw), step_inputs=list(raw.get("step_inputs", [])),
+        waits=list(raw.get("waits", [])) if kind == "script" and not _waits_problems(raw, catalog) else [],
     )
     return block, [f"{path}: {p}" for p in problems]
 
@@ -432,6 +436,18 @@ def _not_a_default(kind: str, key: str) -> str:
     if kind == "script" and key == "exits":
         return "exits: a script's routes name its flow's steps, so they are the step's own (`exits` in the flow)"
     return ""
+
+
+def _waits_problems(raw: dict[str, Any], catalog: Catalog) -> list[str]:
+    """A script block's `waits`: the catalog's events its step may wait on, each once."""
+    if "waits" not in raw:
+        return []
+    if raw.get("kind") != "script":
+        return ["only a script block has `waits`"]
+    names = raw["waits"]
+    if not (isinstance(names, list) and names and all(isinstance(n, str) for n in names) and len(set(names)) == len(names)):
+        return ["`waits` must be a list of distinct event names, e.g. [\"lane.landed\"]"]
+    return [f"`waits`: unknown event `{n}` (the catalog's [events])" for n in names if n not in catalog.events]
 
 
 def _outcomes_problems(raw: dict[str, Any]) -> list[str]:
@@ -2686,7 +2702,7 @@ def _flow_main(args: argparse.Namespace, cfg: Config, project: Project) -> int:
             fresh = runlog.get(run.id)
             assert fresh is not None
             out(result | {"next": flow.session_next(merged, fresh)})
-            return 0 if result.get("ok") else 1
+            return 0 if result.get("ok") or result.get("waits") else 1  # waiting is no failure: the step stays open
     except (flow.FlowError, runlog.RunLogError, SdlcError) as e:
         print(f"factory sdlc: {e}", file=sys.stderr)
         return 1

@@ -822,9 +822,10 @@ def projects(settings: EngineSettings, live: Live, github: dict[str, RepoGitHub]
     return layout(title, "/projects", settings, live, body + adding, project=only, tab="setup")
 
 
-def runlog_holds(held: str) -> str:
-    """What holds a run, as a status label: "Waits for the spend switch"."""
-    said = str(runlog.HOLDS.get(held, held))
+def runlog_holds(held: str, data: dict[str, str] | None = None) -> str:
+    """What holds a run, as a status label: "Waits for the spend switch"; a wait for an event names it and since
+    when, with the run's `data` (runlog.holds_words)."""
+    said = str(runlog.holds_words(held, data))
     return said[:1].upper() + said[1:]
 
 
@@ -841,7 +842,7 @@ def run_took(r: Any) -> float | None:
 def logged_run_state(r: Any) -> str:
     """A logged run's state as the Runs list says it: how it ended, else what holds it, waits for or runs."""
     return result_mark(r.result) if r.ended else (
-        mark("paused", runlog_holds(r.held)) if r.held else
+        mark("paused", runlog_holds(r.held, r.data)) if r.held else
         mark("paused", "Waiting") if r.open_step is None else mark("running", "Running"))
 
 
@@ -1951,7 +1952,7 @@ def run_page(settings: EngineSettings, view: ops.FlowView, run: dict[str, Any], 
               if run["ended"] else "still running")
     on = f'{run["target"]} {run["subject"]}' if run["subject"] else "the project"
     if run.get("held") and not run["ended"]:
-        state = ui.pill("paused", runlog_holds(run["held"]))
+        state = ui.pill("paused", runlog_holds(run["held"], run.get("data")))
     elif not run["result"]:
         state = ui.pill("running", "Running")
     else:

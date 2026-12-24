@@ -57,6 +57,8 @@ production = "the run's environment, changed through its deploy record: only the
 "support.cleared" = "support: what was reported under `key` is over"
 "run.ended" = "the factory: a run on a task ended"
 "lane.queued" = "the factory: a pull request entered the lane onto the default branch (`factory pr queue`)"
+"lane.landed" = "the factory: the lane landed a pull request and the rollout that carries it is final (`pr`, `rollout`), told to the runs waiting on it"
+"lane.out" = "the factory: the lane put a pull request out, or it closed outside the lane (`pr`, `outcome`), told to the runs waiting on it"
 "run.waiting" = "the factory: a run on a task waits for a person"
 
 # Values a step takes when neither it nor its block sets them. An agent step's model applies in the engine; in a

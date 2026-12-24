@@ -73,22 +73,24 @@ the lane with each reason.
   for each change made by hand that it put out (a change a run queued goes back to that run).
 - **Rollouts.** The lane does not wait while a rollout soaks: it records which production rollout carries each change
   it landed and how it went (`rollouts.py`, from `[deploy]`'s record; a project that ships nothing is done when it
-  lands). `factory pr landed` waits on it.
+  lands). `factory pr landed` reads it.
 - **Seen and measured.** `factory engine get /projects/{project}/landing` (and `factory pr queued`) is the lane with
   each reason. The ruler counts each landing from the lane's record: its rollout, and whether a later revert (a
   revert's pull request names the one it reverts) undid it.
 - **The landing flow** (`plugins/factory/sdlc/flows/landing.json`, block `factory:lane`) runs `factory pr lane`, one
   run at a time per project, with no agent and no human step; its schedule is its switch. Its first step
   (`factory:lane-look`, `factory pr queued`) needs no checkout and ends the run when the lane has nothing to do
-  (`lane.pending`: nothing waits, every landed change's rollout is recorded, nothing holds, nothing labelled by hand),
+  (`lane.pending`: nothing waits, every landed change's rollout is recorded, no run waits for the lane's word on a
+  settled change, nothing holds, nothing labelled by hand),
   so an idle start makes no worktree and runs no setup. It starts on what changes what it reads: a change queued
   (`lane.queued`, which `factory pr queue` leaves for the runner), a rollout ending (`rollout.failed`, and
   `rollout.succeeded` for every healthy one, engine/watch.py); a red default branch is fixed through the lane too (a
   change marked to go first). Its hourly schedule only catches a missed event: a pull request labelled by hand, a
   default branch fixed outside the lane.
 - **The delivery flows' tail** is the lane's: after your yes, `queue` puts the change in the lane (`factory pr queue`;
-  `factory pr land` says the same) and `landed` waits for it to land and for its rollout (`factory pr landed`), reading
-  the lane's record only; then `factory task step close` closes the run's task, from the same record (the task is
+  `factory pr land` says the same) and `landed` reads the lane's record (`factory pr landed`); until the change is
+  landed with its rollout final, or put out, the step waits, holding nothing, for the lane's word on it (`lane.landed`,
+  `lane.out`), which each landing pass sends to the runs waiting on a settled change (`lane.owed`); then `factory task step close` closes the run's task, from the same record (the task is
   done when its rollout is healthy, never on merge: the PR only names it). Put out, the word sends it back to its owner: `conflict` to the sync step, `checks` to the
   build with the log, `rollout` ends the run (the lane holds and asks). Before the merge approval, `unasked`
   (`factory pr unasked`) applies the `[landing]` rules: after a sync whose resolution stayed within the conflicting

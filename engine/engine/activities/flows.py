@@ -615,6 +615,11 @@ class FlowActivities:
             raise
         done = task.result()
         await asyncio.to_thread(report_current, inp.ref, inp.run_id)
+        if waits := done.get("waits"):  # the step waits for an event, holding nothing: the runs waiting for a place go
+            if done.get("gave_place"):
+                await place_free(self.client)
+            return FlowStepResult(ok=False, message=f"waiting: {waits.get('says') or ', '.join(waits['events'])}",
+                                  waits=waits)
         message = str(done["result"])
         run = runlog.get(inp.run_id)
         assert run is not None
@@ -821,6 +826,31 @@ async def place_free(client: Client) -> None:
             activity.logger.warning("run %s was not told a place may be free: %s", run.id, str(e)[:200])
 
 
+async def wake(client: Client, settings: EngineSettings, inp: EmitInput) -> list[str]:
+    """Tell every open run whose script step waits for this event (runlog.waiting: its name, and data that holds the
+    wait's match) that it came: its workflow reads the state again (the `event` signal). Of the projects `inp.repo`
+    names, or of every repo. A signal that can't be sent raises, so whoever sent the event sends it again: a wait has
+    no time to make up for a lost one. Sent twice, it only makes the step read once more. Returns the runs told."""
+    def waiting() -> list[Any]:
+        projects = {name for _, name in repo_refs(settings, inp.repo)}
+        return [r for r in runlog.open_runs() if r.workflow and r.project in projects
+                and (w := runlog.waiting(r)) is not None and w.wakes(inp.event, inp.data)]
+
+    told = []
+    for run in await asyncio.to_thread(waiting):
+        try:
+            await client.get_workflow_handle(run.workflow).signal(EVENT_CAME)
+        except RPCError as e:
+            if e.status != RPCStatusCode.NOT_FOUND:  # its workflow is gone: a person stopped it, nothing waits
+                raise
+            continue
+        told.append(run.id)
+    return told
+
+
+EVENT_CAME = "event"  # the signal a run waiting for an event gets when it comes (workflows/flow.py)
+
+
 async def started(client: Client, workflow_id: str) -> str:
     """Wait until the run a face just started is in the run log, so the next read shows it. Returns "" once it is (or
     when it is still on its way), else why it made no run: the flow refused to start."""
@@ -844,6 +874,7 @@ async def emit(client: Client, settings: EngineSettings, inp: EmitInput) -> Emit
     from engine.support import service
 
     await service.signal(client, settings, inp)  # the case log takes it whether or not a flow listens, at any depth
+    await wake(client, settings, inp)
     if not inp.listeners:
         return EmitResult()
 
