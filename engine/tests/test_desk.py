@@ -1144,9 +1144,8 @@ class KeptReadsTest(unittest.TestCase, Isolated, Served):
         os.environ["FACTORY_ENGINE_STATE"] = str(self.base / "state")
         self.addCleanup(os.environ.__setitem__, "FACTORY_ENGINE_STATE", STATE)
         act = tokens.make(settings_mod.load(), "script", "act", "script")  # in the state the Desk now reads
-        # behind the pages, as the running Desk reads; the inbox would wait long for a read, so a wait shows
-        self.desk.readings = Readings(readers={**READERS, "inbox": replace(READERS["inbox"], first=5)})
-        slow, said = threading.Event(), ["first"]
+        self.background()  # behind the pages, as the running Desk reads
+        slow, said = threading.Event(), ["the subject kept"]
         self.addCleanup(slow.set)
 
         def inbox(settings: EngineSettings) -> list[dict[str, Any]]:
@@ -1156,15 +1155,14 @@ class KeptReadsTest(unittest.TestCase, Isolated, Served):
                      "step": "s1", "step_name": "Approve", "outcomes": ["approved"], "since": NOW.isoformat(),
                      "executor": "engine"}]
         with mock.patch.object(ops, "inbox", inbox), mock.patch.object(Desk, "support", lambda *a: []):
-            self.look("/inbox", times=2)  # every reading kept
+            self.look("/inbox", times=1)
+            self.settled("inbox", self.settings.repos)  # every reading kept
             status, _, _ = self.get("/api/v1/engine/spend/off", method="POST", cookie="", body=b"{}", headers={
                 "Authorization": f"Bearer {act}", "Content-Type": "application/json", "Idempotency-Key": "k-1"})
             self.assertEqual(status, 200)
-            said[0] = "slow"
-            started = time.monotonic()
-            self.look("/inbox", times=1)
-            took = time.monotonic() - started
-        self.assertLess(took, 2)  # the page didn't wait for the flow's change to be read
+            said[0] = "slow"  # held until the test lets it go: a page that waited for it could not answer
+            body = self.look("/inbox", times=1)[0]
+        self.assertIn("the subject kept", body)  # the page showed what was kept, and didn't wait for the flow's change to be read
 
     def test_the_inbox_and_support_are_read_once_for_every_page(self):
         self.engine(pages.Live(snapshot(settings=self.settings)))

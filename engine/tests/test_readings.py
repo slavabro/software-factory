@@ -99,13 +99,11 @@ class ReadingsTest(unittest.TestCase):
         """Wait for the read of `key` under way behind the page."""
         kept._wait(key, 5)
 
-    def test_a_cold_key_waits_at_most_first_and_is_read_behind(self):
+    def test_a_cold_key_is_never_waited_for_and_is_read_behind(self):
         go = threading.Event()
         self.addCleanup(go.set)
-        kept: Kept[str] = Kept(Reader("slow", "a slow source", fresh=60, stale=600, first=0.05))
-        started = time.monotonic()
-        got = kept.get("k", lambda: (go.wait(5), "value")[1])
-        self.assertLess(time.monotonic() - started, 0.5)
+        kept: Kept[str] = Kept(Reader("slow", "a slow source", fresh=60, stale=600))
+        got = kept.get("k", lambda: (go.wait(5), "value")[1])  # held: it cannot have come back, however fast the box
         self.assertEqual((got.value, got.read_at, got.error), (None, None, ""))  # being read
         go.set()
         self.settle(kept, "k")
@@ -123,23 +121,20 @@ class ReadingsTest(unittest.TestCase):
             got = kept.get("k", broken)
         self.assertEqual((got.value, got.error, len(reads)), (None, "the store is locked", 1))
 
-    def test_an_expired_key_shows_the_new_value_when_the_read_is_quick_the_old_when_slow(self):
-        quick: Kept[str] = Kept(Reader("t", "a source", fresh=60, stale=600, first=5.0))  # quick, however slow the box
-        self.assertEqual(quick.get("k", lambda: "old").value, "old")
-        quick.expire()
-        self.assertEqual(quick.get("k", lambda: "new").value, "new")  # a person sees what they did
-        kept: Kept[str] = Kept(Reader("t", "a source", fresh=60, stale=600, first=0.2))
-        self.assertEqual(kept.reread("k", lambda: "new").value, "new")  # seeded at once: only the slow read races `first`
+    def test_an_expired_key_is_read_before_it_is_shown_and_only_a_hung_read_is_given_up_on(self):
+        kept: Kept[str] = Kept(Reader("t", "a source", fresh=60, stale=600))
+        self.assertEqual(kept.reread("k", lambda: "old").value, "old")
+        kept.expire()
+        self.assertEqual(kept.get("k", lambda: "new").value, "new")  # a person sees what they did, whatever it took
+        hung: Kept[str] = Kept(Reader("t", "a source", fresh=60, stale=0.05))  # `stale`: the bound on a hung read
+        self.assertEqual(hung.reread("k", lambda: "new").value, "new")
         go = threading.Event()
         self.addCleanup(go.set)
-        kept.expire()
-        started = time.monotonic()
-        got = kept.get("k", lambda: (go.wait(5), "newer")[1])
-        self.assertLess(time.monotonic() - started, 1.0)
-        self.assertEqual(got.value, "new")  # the slow read goes on behind the page
+        hung.expire()
+        self.assertEqual(hung.get("k", lambda: (go.wait(5), "newer")[1]).value, "new")  # held past the bound: what is kept
         go.set()
-        self.settle(kept, "k")
-        self.assertEqual(kept.peek("k").value, "newer")
+        self.settle(hung, "k")
+        self.assertEqual(hung.peek("k").value, "newer")
 
     def test_a_change_without_waiting_refreshes_behind_the_next_look(self):
         readings = Readings(readers={"t": Reader("t", "a source", fresh=60, stale=600, local=True)})
@@ -149,6 +144,8 @@ class ReadingsTest(unittest.TestCase):
             reads.append("read")
             return f"value {len(reads)}"
 
+        readings.get("t", "k", read)
+        self.settle(readings.of("t"), "k")
         self.assertEqual(readings.get("t", "k", read).value, "value 1")
         readings.changed(wait=False)
         self.assertEqual(readings.get("t", "k", read).value, "value 1")  # the old value, at once
@@ -194,8 +191,8 @@ class ReadingsTest(unittest.TestCase):
     def test_a_change_during_a_read_is_read_again_not_lost(self):
         for wait in (True, False):
             with self.subTest(wait=wait):
-                kept: Kept[str] = Kept(Reader("t", "a source", fresh=60, stale=600, first=0.05))
-                self.assertEqual(kept.get("k", lambda: "before").value, "before")
+                kept: Kept[str] = Kept(Reader("t", "a source", fresh=60, stale=600))
+                self.assertEqual(kept.reread("k", lambda: "before").value, "before")
                 kept.expire(wait=False)  # old: the next look refreshes behind the page
                 begun, go, said = threading.Event(), threading.Event(), ["read before the change"]
                 self.addCleanup(go.set)
