@@ -249,8 +249,9 @@ async def run_agent_session(inp: StepInput) -> StepResult:
         with open(inp.paths.log, "a") as log:
             log.write(f"\nfactory engine: {said}" + ("; the step produced its work another way, so it goes on" if worked else "") + "\n")
         if wcfg.agent_on_denied == "fail" and not worked:
-            # nothing produced: failed with the reason, the box's (the world's), not the change's; a retry changes nothing
-            return StepResult(ok=False, message=said, cause=runlog.WORLD)
+            # nothing produced: failed naming what was refused. The step's setup refused it (its allowed tools), not
+            # the world: a retry changes nothing, so it is the contract's and goes to a person at once
+            return StepResult(ok=False, message=said, cause=runlog.CONTRACT)
     took = f"agent finished in {int(time.time() - started) // 60} min"
     if not kept:
         return StepResult(ok=True, message=took)

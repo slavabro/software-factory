@@ -96,7 +96,8 @@ def _entry(project: sdlc.Project, step: dict[str, Any], group: str) -> dict[str,
                      read_only=block.read_only, merges_main=block.merges_main,
                      changes_code=block.changes_code,
                      before=value.get("before", []), after=value.get("after", []),
-                     exits=dict(value.get("exits") or {}), resume=str(value.get("resume") or ""))
+                     exits=dict(value.get("exits") or {}), resume=str(value.get("resume") or ""),
+                     transient_retries=value.get("transient_retries", 0))
     elif block.kind == "script":
         commands = list(block.run) or list(getattr(project.cfg, block.run_from, None) or []) if block.run_from or block.run else []
         entry.update(commands=commands, run_from=block.run_from, on_fail=value.get("on_fail", "stop"), announce=value.get("announce", ""),
@@ -247,6 +248,9 @@ def _after(run: runlog.Run, by: dict[str, dict[str, Any]], order: list[str],
 
 
 WORLD_PAUSE = 60  # seconds a failure of the world waits before its step runs again (the engine's; a session goes on)
+# What an agent step's own session is told when it goes on after the world failed it (flow_next, `after_world`)
+WORLD_GO_ON = ("Your session was stopped by a failure outside the change (the machine slept, a network, the engine), "
+               "not by your work. Go on with the step from where you stopped.")
 
 
 def world_retry(run: runlog.Run, step: str) -> bool:

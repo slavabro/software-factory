@@ -98,6 +98,28 @@ class CauseTests(Cases):
         self.assertEqual((row.result, row.cause), ("failed", runlog.WORLD))
         self.assertEqual(runlog.get(run.id).transients("verify"), 3)  # the first try and the catalog's two again
 
+    def test_an_agent_step_the_world_failed_runs_again_as_often_as_the_catalog_says_then_ends_failed_saying_so(self):
+        # its session timed out (the machine slept through Temporal's own tries): the world's, not the change's
+        repo = self.project(process(), "true")
+        run = runlog.start(SHOP, str(repo), "feature")
+        retries = sdlc.load_catalog().defaults["agent"]["transient_retries"]
+        self.assertGreaterEqual(retries, 1)
+        with self.merged(repo) as p:
+            for _ in range(retries + 1):
+                flow.begin(p, run.id, "design")
+                flow.end(p, run.id, "design", "failed", problem="activity Heartbeat timeout", cause=runlog.WORLD)
+                nxt = flow.advance(p, runlog.get(run.id))
+                if nxt["state"] == "done":
+                    break
+                self.assertEqual(nxt["step"]["id"], "design")  # the same step, never earlier work
+                self.assertTrue(flow.world_retry(runlog.get(run.id), "design"))  # after a pause, in its own session
+            self.assertEqual((nxt["state"], nxt["result"]), ("done", "failed"))
+        ended = runlog.get(run.id)
+        self.assertEqual((ended.transients("design"), ended.failures("design")), (retries + 1, 0))
+        why = runlog.why(ended)
+        self.assertIn(f"failed outside the change {retries + 1} times", why)  # a person reads why it stopped for them
+        self.assertIn("activity Heartbeat timeout", why)
+
     def test_a_failure_of_the_work_still_goes_back(self):
         _, _, nxt = self.failing(1)
         self.assertEqual(nxt["step"]["id"], "build")

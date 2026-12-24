@@ -56,7 +56,8 @@ EXIT_TARGETS = ("next", "end")  # besides a step id
 # Settings a step of each kind may carry (and its block may default), besides COMMON_KEYS. An agent step that (or
 # whose block) names a model runs on its own context in a session; without one it runs in the conversation.
 KIND_SETTINGS: dict[str, frozenset[str]] = {
-    "agent": frozenset({"model", "budget_minutes", "instructions", "before", "after", "makes", "inputs", "exits", "resume"}),
+    "agent": frozenset({"model", "budget_minutes", "instructions", "before", "after", "makes", "inputs", "exits", "resume",
+                        "transient_retries"}),
     "script": frozenset({"on_fail", "announce", "env", "makes", "inputs", "transient_exits", "transient_retries", "exits"}),
     "human": frozenset({"asks", "shows", "exits", "trusted_since", "review", "binds", "preapproved"}),
     "flow": frozenset({"flow"}),
