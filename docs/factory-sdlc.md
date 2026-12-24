@@ -146,15 +146,14 @@ production as the Production page does and sends each change: an instance's heal
 degraded (not while it stays there, and not when it gets better), a rollout its deploy record says failed and that
 wasn't seen failed before (by the record's id, else its release and start), an instance's releases becoming paused
 (by a person, a flow or its deployer). It also sends `production.recovered` (healthy again) and `rollout.succeeded`
-(the first after a failed one), and reads a project whose [support](#support) is on. The rule that keeps a change one event, never a storm:
+(each rollout that went out healthy, once), and reads a project whose [support](#support) is on. The rule that keeps a change one event, never a storm, and never a clock:
 - each kind of reading (health, pause, rollouts) takes stock on its first good read for an instance, and is compared
   only after: a record unreadable at first sends none of its history once it can be read; a read that failed
   changes nothing;
 - a worse health counts once two reads in a row (two minutes) agree on it, so a flapping check sends nothing;
-- one event of a kind per instance per 30 minutes; a change within that is recorded, not sent;
 - no new event of a kind on an environment while a run an earlier one of that kind started there is open.
 
-A change the cool-down or the open-run hold kept quiet is never sent later: the design accepts that, as the
+A change the open-run hold kept quiet is never sent later: the design accepts that, as the
 Production page still shows it and the run already open is about it.
 
 What was seen, and each event not yet sent, is kept in the engine's state (`production-events.v<N>/<project>.json`,

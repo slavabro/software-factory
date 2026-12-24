@@ -81,8 +81,10 @@ the lane with each reason.
   run at a time per project, with no agent and no human step; its schedule is its switch. Its first step
   (`factory:lane-look`, `factory pr queued`) needs no checkout and ends the run when the lane has nothing to do
   (`lane.pending`: nothing waits, every landed change's rollout is recorded, nothing holds, nothing labelled by hand),
-  so an idle tick makes no worktree and runs no setup. A failed rollout, and the first healthy one after it
-  (`rollout.failed`, `rollout.succeeded`, engine/watch.py), start it at once.
+  so an idle start makes no worktree and runs no setup. It starts on what changes what it reads: a change queued
+  (`lane.queued`, which `factory pr queue` leaves for the runner), a rollout ending (`rollout.failed`, and
+  `rollout.succeeded` for every healthy one, engine/watch.py), the default branch going green (`ci.passed`, which may
+  lift a red-base hold). Its hourly schedule only catches a missed event, such as a pull request labelled by hand.
 - **The delivery flows' tail** is the lane's: after your yes, `queue` puts the change in the lane (`factory pr queue`;
   `factory pr land` says the same) and `landed` waits for it to land and for its rollout (`factory pr landed`), reading
   the lane's record only; then `factory task step close` closes the run's task, from the same record (the task is

@@ -4,7 +4,6 @@ and write their files; `start` leaves `starts` in the step's result for the engi
 from __future__ import annotations
 
 import dataclasses
-import datetime as dt
 import json
 import os
 import sys
@@ -14,9 +13,6 @@ from pathlib import Path
 from typing import Any
 
 from . import board, brief, config as config_mod, delivery, dispatch, engine, flow, runlog
-
-RECHECK = dt.timedelta(hours=1)  # an unchanged queue is put to the agent again after this
-
 
 def read(env: Mapping[str, str], cwd: Path) -> dispatch.Queue:
     run = runlog.get(env.get("FACTORY_RUN", ""))
@@ -41,13 +37,14 @@ def _open_prs(root: Path) -> tuple[int, ...] | None:
         return None
 
 
-def _unchanged(run: runlog.Run, queue: Mapping[str, Any], at: dt.datetime) -> bool:
-    """The last triage, less than RECHECK ago, ended ok on the same queue, and every task it chose has left it. A
-    choice that did not start (a slot taken meanwhile, the schedule paused) is tried once more, then hourly. A run a
-    person started always asks."""
+def _unchanged(run: runlog.Run, queue: Mapping[str, Any]) -> bool:
+    """The last triage ended ok on the same queue, and every task it chose has left it: the agent is asked again only
+    when the queue changes (a task approved, done or dropped, a place freed, a pull request opened or closed), never
+    because time passed. A choice that did not start (a place taken meanwhile, the schedule paused) is tried once
+    more. A run a person started always asks."""
     if run.trigger == "manual":
         return False
-    triaged = [p for p in reversed(runlog.runs(run.project, run.process, at - RECHECK))
+    triaged = [p for p in reversed(runlog.runs(run.project, run.process))
                if p.id != run.id and p.ended and dispatch.kept(p, "triage.json") is not None]
     alike = list(takewhile(lambda p: p.result == "ok" and dispatch.same(queue, dispatch.kept(p, "queue.json") or {}), triaged))
     if not alike:
@@ -56,9 +53,8 @@ def _unchanged(run: runlog.Run, queue: Mapping[str, Any], at: dt.datetime) -> bo
     return len(alike) > 1 or not chosen & {c["key"] for c in queue["ready"]}
 
 
-def look(env: Mapping[str, str], cwd: Path, at: dt.datetime | None = None) -> str:
-    """queue.json, and the outcome `idle` when nothing can start or nothing changed since the last triage. `at`: the time it
-    is (the clock's, unless a test says)."""
+def look(env: Mapping[str, str], cwd: Path) -> str:
+    """queue.json, and the outcome `idle` when nothing can start or nothing changed since the last triage."""
     try:
         now = read(env, cwd)
     except board.BoardError as e:
@@ -72,7 +68,7 @@ def look(env: Mapping[str, str], cwd: Path, at: dt.datetime | None = None) -> st
     if not idle:
         now = dataclasses.replace(now, prs=_open_prs(engine.checkout_of(run.project, cwd)))
     body = json.loads(json.dumps(dataclasses.asdict(now)))  # as the file holds it
-    if not idle and _unchanged(run, body, at or dt.datetime.now(dt.timezone.utc)):
+    if not idle and _unchanged(run, body):
         idle, said = True, f"{said}; unchanged since the last triage"
     Path(env["FACTORY_OUT"], "queue.json").write_text(json.dumps(body, indent=1))
     _result(env, {"summary": said, "outcome": "idle" if idle else ""})

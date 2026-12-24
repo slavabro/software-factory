@@ -17,7 +17,7 @@ import isolation  # noqa: F401,E402 — the user's state is never touched (tests
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "plugins" / "factory"))
 
-from sfactory import config, engine  # noqa: E402
+from sfactory import config, engine, flow, sdlc  # noqa: E402
 from sfactory.merge import cli as merge_cli  # noqa: E402
 from sfactory.deploy.model import Rollout  # noqa: E402
 from sfactory.merge import gitrepo, lane, queue, rollouts, unasked  # noqa: E402
@@ -565,6 +565,35 @@ class CliTests(unittest.TestCase):
             queue.queue(project, 4, "a" * 40, "four")
             self.assertEqual(look()["outcome"], "")
             self.assertIn("#4", look()["summary"])
+
+    def test_a_queued_change_wakes_the_landing_flow_at_once_by_an_event(self):
+        """Queueing leaves `lane.queued` for the runner to deliver (as a task step leaves task.*), and the landing flow
+        starts on it: a queued pull request starts landing at once, with no schedule tick involved."""
+        with tempfile.TemporaryDirectory() as tmp:
+            (Path(tmp) / ".factory.toml").write_text("")
+            result = Path(tmp, "result.json")
+            with contextlib.redirect_stdout(io.StringIO()), mock.patch.dict("os.environ", {"FACTORY_RESULT": str(result)}), \
+                    mock.patch.object(merge_cli, "GitHubForge", lambda *a, **k: None), \
+                    mock.patch.object(lane.Lane, "enter", lambda self, number, by, first=False: 0):
+                self.assertEqual(merge_cli.main(["queue", "7", "--repo", tmp]), 0)
+            said = json.loads(result.read_text())
+        self.assertEqual(said["events"], [{"event": lane.QUEUED, "data": {"pr": "7"}}])
+        self.assertIn(lane.QUEUED, flow.events_listened({"landing": sdlc.shipped("landing")}))
+
+
+class LandingWakesOnEvents(unittest.TestCase):
+    """The landing flow runs because something it reads changed, never because a clock ticked: each reason it has
+    work (lane.pending) has an event that starts it. Its schedule is only the net for a missed event."""
+
+    def test_each_reason_the_lane_has_work_is_an_event_the_landing_flow_starts_on(self):
+        listened = flow.events_listened({"landing": sdlc.shipped("landing")})
+        for event, why in ((lane.QUEUED, "a change was queued"),
+                           ("rollout.succeeded", "a landed change's rollout went out healthy"),
+                           ("rollout.failed", "a landed change's rollout failed"),
+                           ("ci.passed", "the default branch went green: a red-base hold may lift")):
+            with self.subTest(why):
+                self.assertIn(event, listened)
+
 
 if __name__ == "__main__":
     unittest.main()

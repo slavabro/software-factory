@@ -43,7 +43,7 @@ production = "the run's environment, changed through its deploy record: only the
 "rollout.failed" = "production: a rollout on an instance failed, as its deploy record says"
 "release.paused" = "production: releases into an instance were paused (by a person, a flow or its deployer)"
 "production.recovered" = "production: an instance is healthy again after it was degraded or down"
-"rollout.succeeded" = "production: a rollout on an instance succeeded after one that failed"
+"rollout.succeeded" = "production: a rollout on an instance went out healthy (each one, once)"
 "ci.branch_failed" = "GitHub: a CI run failed on one of the factory's own branches"
 "ci.branch_passed" = "GitHub: a CI run passed on one of the factory's own branches"
 "pr.conflicted" = "GitHub: a factory pull request conflicts with the default branch"
@@ -58,6 +58,7 @@ production = "the run's environment, changed through its deploy record: only the
 "support.reported" = "support: someone reported something wrong (`key` names the cause, `title` says it)"
 "support.cleared" = "support: what was reported under `key` is over"
 "run.ended" = "the factory: a run on a task ended"
+"lane.queued" = "the factory: a pull request entered the lane onto the default branch (`factory pr queue`)"
 "run.waiting" = "the factory: a run on a task waits for a person"
 
 # Values a step takes when neither it nor its block sets them. An agent step's model applies in the engine; in a

@@ -19,7 +19,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "plugins" / "factory"))
 sys.path.insert(0, str(ROOT / "tests"))
 
-from sfactory import board, dispatch, dispatch_steps, engine, outputs, runlog  # noqa: E402
+from sfactory import board, dispatch, dispatch_steps, engine, flow, outputs, runlog, sdlc  # noqa: E402
 from sfactory.config import Dispatch  # noqa: E402
 from sfactory.tasks.model import Task  # noqa: E402
 from sfactory.tasks.providers import memory  # noqa: E402
@@ -208,14 +208,14 @@ class TheSteps(Base):
                                                  for p in sorted(out.iterdir())])
         runlog.end(run.id, result)
 
-    def look(self, trigger: str = "schedule", late: int = 0, triage: dict[str, Any] | str | None = None,
+    def look(self, trigger: str = "schedule", triage: dict[str, Any] | str | None = None,
              result: str = "ok", refused: dict[str, str] | None = None) -> dict[str, Any]:
         """A dispatch run to its end: what `look` reported, with its queue; the triage, when it asked for one."""
         run = runlog.start(SHOP, "", dispatch.FLOW, executor="engine", trigger=trigger)
         env = self.step(run, "look")
         light = self.base / "light"  # where a light run's steps work: no checkout
         light.mkdir(exist_ok=True)
-        dispatch_steps.look(env, light, dt.datetime.now(dt.timezone.utc) + dt.timedelta(minutes=late))
+        dispatch_steps.look(env, light)
         said = json.loads(Path(env["FACTORY_RESULT"]).read_text())
         self.keep(run, "look")
         if not said["outcome"] and triage is not None:
@@ -251,15 +251,14 @@ class TheSteps(Base):
         got = self.look()
         self.assertEqual((got["outcome"], got["queue"]["prs"]), ("", None))
 
-    def test_the_same_queue_is_not_put_to_the_agent_twice_within_the_hour(self):
+    def test_the_same_queue_is_put_to_the_agent_again_only_when_it_changes_never_by_the_clock(self):
         none = {"starts": [], "skipped": [{"task": "1", "why": "its files are in PR 4"}]}
         self.assertEqual(self.look(triage=none)["outcome"], "")
         for trigger in ("schedule", "event"):
             got = self.look(trigger)
             self.assertEqual((got["outcome"], "unchanged since the last triage" in got["summary"]), ("idle", True))
         self.assertEqual(self.look("manual")["outcome"], "")  # a person who starts it is answered
-        self.assertEqual(self.look(late=61)["outcome"], "")  # just past the hour
-        self.assertEqual(self.look(late=58)["outcome"], "idle")
+        self.assertEqual(self.look()["outcome"], "idle")  # however long since: the same queue asks no question
         self.prs.write_text("[4]")
         self.assertEqual(self.look()["outcome"], "")  # a pull request closed: it may start now
 
@@ -313,6 +312,18 @@ class TheSteps(Base):
         self.assertEqual(sorted(self.passed_over()), ["2", "3"])  # it started: its failure is the board's to say
         self.look("manual", triage={"starts": []}, result="failed")
         self.assertEqual(self.passed_over(), {})
+
+
+class DispatchWakesOnEvents(unittest.TestCase):
+    """Dispatch starts because what it reads changed, never because a clock ticked: a task approved while a place is
+    free, and a run ending (its place freed), each start it at once; its schedule is only the net for a missed event."""
+
+    def test_an_approval_and_a_freed_place_each_start_dispatch_without_a_tick(self):
+        listened = flow.events_listened({dispatch.FLOW: sdlc.shipped(dispatch.FLOW)})
+        for event, why in (("task.approved", "a task was approved"), ("run.ended", "a run ended: its place is free"),
+                           ("run.waiting", "a run waits on a person: it holds no place")):
+            with self.subTest(why):
+                self.assertIn(event, listened)
 
 
 if __name__ == "__main__":

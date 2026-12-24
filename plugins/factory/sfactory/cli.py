@@ -22,7 +22,7 @@
     factory step open-pr [--branch B] [--title T] [--body-file F] [--draft] [--hold]
                                            push the branch and open its PR (or update the open one); the body is the
                                            run's record unless given. A flow's Open the PR step
-    factory step publish-release [--tag T] [--notes F] [--wait-minutes M]
+    factory step publish-release [--tag T] [--notes F]
                                            once the run's PR merged, create or update the release with the notes
     factory step add-to-file [--file F] [--to PATH] [--at top|bottom]
                                            put a kept file at the top (below the title) or bottom of a repo file
@@ -210,9 +210,7 @@ def step(cfg: config_mod.Config, args: argparse.Namespace) -> int:
             notes = args.notes or as_file(given("notes"))
             if notes is None:
                 raise delivery.DeliveryError("give the release notes: the input `notes` (a file), or --notes")
-            wait = args.wait_minutes if args.wait_minutes is not None else float(given("wait_minutes") or
-                                                                                   delivery.WAIT_MINUTES)
-            made = delivery.publish_release(cfg, run, args.tag or given("tag"), notes, wait_minutes=wait)  # else the run's data
+            made = delivery.publish_release(cfg, run, args.tag or given("tag"), notes)  # else the run's data
             summary = f"{'Updated' if made['updated'] else 'Published'} the release {made['tag']}"
             links = [{"label": f"Release {made['tag']}", "url": made["url"]}] if made["url"] else []
         elif args.action == "production-facts":
@@ -485,7 +483,6 @@ def main(argv: list[str] | None = None) -> int:
     sr = st.add_parser("publish-release")
     sr.add_argument("--tag", default="")
     sr.add_argument("--notes", type=Path)
-    sr.add_argument("--wait-minutes", type=float)
     sa = st.add_parser("add-to-file")
     sa.add_argument("--file", type=Path)
     sa.add_argument("--to", default="")
