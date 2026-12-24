@@ -954,15 +954,21 @@ class SleptTimeoutTest(EngineCase):
     async def asyncSetUp(self):
         real = agent_acts.activity.heartbeat
         sent: list[dict] = []
+        self.nap_after_beat = False  # the sleep comes after the beat that reaches the server, not under it
+        self.first = process.SleepWatch(since=(time.time() - 3600, time.monotonic()))
 
         def once(*details):  # the agent's first beat reaches the server, the rest are lost as in a sleep
             if details and isinstance(details[0], dict) and "worker" in details[0]:
                 if sent:
                     return
                 sent.append(details[0])
+                real(*details)
+                if self.nap_after_beat:
+                    self.first.wall -= 3600  # the machine sleeps an hour right after this beat
+                return
             real(*details)
 
-        old = iter([process.SleepWatch(since=(time.time() - 3600, time.monotonic()))])
+        old = iter([self.first])
         real_resume = agent_acts._resume_watch
         patches = (mock.patch.object(flow_wf, "HEARTBEAT_TIMEOUT", timedelta(seconds=10)),
                    mock.patch.object(flow_wf, "WORLD_TRIES", 1),
@@ -992,8 +998,20 @@ class SleptTimeoutTest(EngineCase):
         return run
 
     async def test_a_timeout_with_the_marker_ends_interrupted_and_runs_again(self):
+        self.first.wall, self.first.mono = time.time(), time.monotonic()  # the beat that reaches the server: no sleep
+        self.nap_after_beat = True  # so the marker, written on waking, is the only evidence
         run = await self.interrupted_then_ok()
         self.assertGreater(json.loads(self.marker(run.id).read_text())["slept"], 3000)  # the real one, as written
+
+    async def test_a_hang_after_a_nap_the_last_beat_carried_stays_a_world_failure(self):
+        """The beat that reaches the server already carries the hour's sleep (and the marker says it too): what lost
+        the session came after, so it is the world's failure, as for a hang."""
+        async with self.worker:
+            await self.current()
+            res = await self.result(await ops.run_flow(self.client, self.settings, str(self.repo), "hang"))
+        run = runlog.get(res["run_id"])
+        self.assertEqual([(s.step, s.result, s.cause) for s in run.steps][0], ("look", "failed", runlog.WORLD))
+        self.assertGreater(json.loads(self.marker(run.id).read_text())["slept"], 3000)  # a stale nap is not the cause
 
     async def test_a_timeout_with_no_marker_but_a_heartbeat_showing_the_sleep_ends_interrupted(self):
         with mock.patch.object(agent_acts, "_note_sleep", lambda *_: None):  # the killed attempt never woke to write it

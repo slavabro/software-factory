@@ -458,8 +458,8 @@ class SleptByHeartbeatTest(unittest.TestCase):
     def test_awake_past_the_budget_is_a_hang_not_the_nap(self):
         self.assertFalse(agent.slept_by_heartbeat(self.beat(awake=60 * 95), 90))
 
-    def test_a_sleep_the_beat_already_counted_is_read_by_the_same_rule(self):
-        self.assertTrue(agent.slept_by_heartbeat(self.beat(wall=time.time(), slept=1200, awake=60 * 80), 90))
+    def test_a_sleep_the_beat_already_carried_is_no_evidence_a_hang_after_an_early_nap_stays_a_failure(self):
+        self.assertFalse(agent.slept_by_heartbeat(self.beat(wall=time.time(), slept=1200, awake=60 * 10), 90))
 
     def test_another_worker_a_missing_field_or_no_sleep_is_no_evidence(self):
         self.assertFalse(agent.slept_by_heartbeat(self.beat(worker=os.getpid() + 1), 90))  # its monotonic clock is not ours
@@ -469,6 +469,32 @@ class SleptByHeartbeatTest(unittest.TestCase):
             self.assertFalse(agent.slept_by_heartbeat(beat, 90), field)
         self.assertFalse(agent.slept_by_heartbeat({}, 90))
         self.assertFalse(agent.slept_by_heartbeat(self.beat(wall=time.time()), 90))  # the clocks agree: no sleep
+
+
+class SleptAfterBeatTest(unittest.TestCase):
+    """A lost session's marker counts only for a sleep after its last heartbeat: this step's marker, read later than
+    the beat, with more sleep than the beat carried."""
+
+    def setUp(self):
+        tmp = tempfile.mkdtemp()
+        self.addCleanup(lambda: __import__("shutil").rmtree(tmp))
+        self.marker = Path(tmp) / "log.slept"
+        self.beat = {"worker": os.getpid(), "wall": 1000.0, "mono": 5.0, "slept": 0, "awake": 600}
+
+    def says(self, beat, **seen):
+        self.marker.write_text(json.dumps({"slept": 3600, "awake": 700, "step": "look", "wall": 1100.0, **seen}))
+        return agent.slept_after_beat(self.marker, beat, "look", 90)
+
+    def test_a_sleep_noticed_after_the_last_beat_is_the_evidence(self):
+        self.assertTrue(self.says(self.beat))
+        self.assertTrue(self.says({}))  # no beat arrived: this step's marker alone
+
+    def test_an_earlier_steps_marker_an_older_attempts_or_a_nap_the_beat_carried_is_not(self):
+        self.assertFalse(self.says(self.beat, step="other"))
+        self.assertFalse(self.says(self.beat, wall=900.0))  # read before the beat: an earlier attempt's
+        self.assertFalse(self.says({**self.beat, "slept": 3600}))  # the beat carried it: a hang after an early nap
+        self.assertFalse(self.says(self.beat, awake=60 * 95))  # awake past the budget
+        self.assertFalse(agent.slept_after_beat(self.marker.with_name("missing"), self.beat, "look", 90))
 
 
 class ProcessTest(unittest.TestCase):

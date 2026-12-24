@@ -48,8 +48,8 @@ SLEPT_SUFFIX = ".slept"
 
 
 def slept_marker(log: str) -> Path:
-    """Next to the run's log: {"slept": seconds, "awake": seconds, "step": its id} of the latest attempt that noticed a
-    sleep (the Desk's run page says it)."""
+    """Next to the run's log: {"slept": seconds, "awake": seconds, "step": its id, "wall": the watch's last wall-clock
+    reading} of the latest attempt that noticed a sleep (the Desk's run page says it)."""
     return Path(log + SLEPT_SUFFIX)
 
 
@@ -71,17 +71,32 @@ def slept_in_budget(marker: Path, budget_minutes: int) -> bool:
         return False
 
 
+def slept_after_beat(marker: Path, beat: dict[str, Any], step: str, budget_minutes: int) -> bool:
+    """A lost session's marker says the machine slept after its last heartbeat (`beat`, {} when none arrived): the
+    marker is this step's and, read later than that beat, counts more sleep than the beat carried. A marker an earlier
+    step or attempt left, or a nap the beat already carried (a hang after it), is no evidence the sleep lost it."""
+    try:
+        seen = json.loads(marker.read_text())
+        if seen.get("step") != step:
+            return False
+        if beat and not (float(seen["wall"]) >= float(beat["wall"]) and float(seen["slept"]) > float(beat["slept"])):
+            return False
+        return within_budget(seen, budget_minutes)
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        return False
+
+
 def slept_by_heartbeat(beat: dict[str, Any], budget_minutes: int) -> bool:
-    """The attempt's last heartbeat says it, read against now: what was asleep after that beat is the gap between the
-    wall clock and the monotonic one since it. Only on the worker that sent it (the monotonic clock is that process's)."""
+    """A lost session's last heartbeat says the machine slept after it, read against now (the watch's own arithmetic,
+    resumed from the beat's reading). Only a sleep after the beat counts: one it already carried did not stop it. Only
+    on the worker that sent it (the monotonic clock is that process's)."""
     try:
         if beat["worker"] != os.getpid():
             return False
-        gap = (time.time() - float(beat["wall"])) - (time.monotonic() - float(beat["mono"]))
-        unseen = gap if gap > process.SleepWatch().threshold else 0.0
-        return within_budget({"slept": float(beat["slept"]) + unseen,
-                              "awake": float(beat["awake"]) + (time.monotonic() - float(beat["mono"]))},
-                             budget_minutes)
+        unseen = process.SleepWatch(since=(float(beat["wall"]), float(beat["mono"]))).tick()
+        return unseen > 0 and within_budget(
+            {"slept": float(beat["slept"]) + unseen, "awake": float(beat["awake"]) + (time.monotonic() - float(beat["mono"]))},
+            budget_minutes)
     except (KeyError, TypeError, ValueError):
         return False
 
@@ -96,7 +111,8 @@ def _note_sleep(watch: process.SleepWatch, log: str, step: str = "") -> None:
             out.write(f"\nfactory engine: the machine slept {_minutes(gap)} during this step (its work waited; "
                       f"{_minutes(watch.slept)} asleep in this attempt so far)\n")
     if watch.slept:
-        slept_marker(log).write_text(json.dumps({"slept": int(watch.slept), "awake": int(watch.awake), "step": step}))
+        slept_marker(log).write_text(json.dumps({"slept": int(watch.slept), "awake": int(watch.awake), "step": step,
+                                                     "wall": watch.reading()[0]}))
 
 
 def _minutes(seconds: float) -> str:
