@@ -106,7 +106,8 @@ files (`flow.REENTRY_FILES`, named in its prompt: that paragraph, its last attem
 `flow.reentry_files` owns them). The design review (`factory:review-design`) and the review gate (`factory:review-code`)
 use them to re-check only what changed and carry the other lenses forward; the words “full review” in the note ask for
 a full pass. The gate fixes the findings at its bar, the step input `fix` (the block's default `blocking major`), in two
-rounds at most, the second reading only the fixes, and files what is left as one task its block names. Every design is
+rounds at most, the second reading only the fixes, then a check in which the lens that raised each of round 2's
+fixes re-reads only that fix, so no fix lands unread, and files what is left as one task its block names. Every design is
 also read against the `principles` practice, the principal's standing principles, which the design answers. A process with `"parallel": true` may start while another
 run of it is open (several drafts waiting for you); a task still takes one run at a time. `limits.budget_usd` caps what a run may spend
 (`limits.check_retries`: how often a failing `after` check is sent back to the agent, below); the
@@ -429,7 +430,10 @@ leaves its decision.
 - **Kept files:** whatever the step saved in its output folder, `$FACTORY_OUT`
   (`<state>/outputs/<run>/<step>-<attempt>/`, beside the run log, never in the repo). An agent is told the folder
   in its prompt; `begin` prints it as `context`. A step's `makes` names files it must keep, and ending ok without
-  one fails it; a file with no bytes is not made.
+  one fails it; a file with no bytes is not made. A made file that one of the step's `path` inputs names by its file
+  name (`makes: ["architecture.md"]` with `write_to: {"path": "docs/architecture.md"}`) is the factory's to keep: the
+  step writes the repo file, and after its commit the factory copies it in as the head holds it
+  (`sdlc.made_from_repo`), so the kept copy is always the committed one. An agent never copies a repo file there.
 
 Scripts and actions see `$FACTORY_OUT` and `$FACTORY_RESULT` besides `$FACTORY_RUN`, `$FACTORY_STEP` and the rest.
 `factory sdlc run outputs RUN` prints it all. The Desk shows it on the run page, in a block's Output part, and as
@@ -516,8 +520,10 @@ asked and was told. No result, or one that is not the schema's, is the contract'
 once more, then the step fails with the cause `contract` (`causes.CONTRACT`), which no block may report as an outcome.
 So does a review gate's `done` while a lens it chose has no report: its block (`review-gate.md`) lists each lens with
 its verdict, and one with none, or one `factory lenses --changed` chooses that the block leaves out, is the contract's
-failure, asked again the same way (`flow.gate_contract`). The merge question's Tests and CI view says how many of the
-gate's lenses reported. A step's session runs its subagents in the foreground, so its turn, and with it the step,
+failure, asked again the same way (`flow.gate_contract`). So is a fix of a finding at the bar that the lens which
+raised it did not read again (`lenses.bar_fixes`: each fixed item under Must change says `re-read: resolved`); a fix the
+re-read finds wrong is unresolved, filed with what is left. The merge question's Tests and CI view says how many of the
+gate's lenses reported and that the fixes were re-read. A step's session runs its subagents in the foreground, so its turn, and with it the step,
 cannot end while a lens still runs.
 A step past its time budget (`budget_minutes`) is never killed silently: the engine stops the agent where it is, keeps
 its session and asks the same way, "continue or stop" (`factory engine flow answer RUN STEP continue`). Continue goes
@@ -675,7 +681,8 @@ or `flow.attach` with a setting) is written by its kind too (`config.WRITABLE_FA
 
 **Ready-made steps:**
 - `factory:fill-template` (agent, the `fill-template` skill, takes `template`): writes the document from its sources,
-  into its kept file (its `makes`), or at the repo path its `write_to` input gives.
+  into its kept file (its `makes`), or at the repo path its `write_to` input gives (kept by the factory as committed,
+  when its `makes` names that file).
 - `factory:check-doc` (script, `factory doc check`, takes `document` and `template`): fails on each unanswered
   section and names it.
 

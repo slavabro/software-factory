@@ -31,7 +31,7 @@ import tempfile
 import tomllib
 import dataclasses
 from dataclasses import dataclass, field
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import Any
 from collections.abc import Container, Mapping, Sequence
 
@@ -86,6 +86,19 @@ def input_kind(item: Any) -> str:
     if len(kinds) != 1:
         raise ValueError(f"not an input: {item!r} (plain text, or one of {', '.join(INPUT_KINDS)})")
     return kinds[0]
+
+
+def made_from_repo(makes: list[str], inputs: dict[str, Any]) -> dict[str, str]:
+    """The files a step `makes` that the factory keeps itself, {name: repo path}: each one a `path` input of the step
+    names by its file name (`write_to: {"path": "docs/architecture.md"}` with `makes: ["architecture.md"]`). The step
+    writes the repo file; after its commit the factory copies it into the step's folder, so the kept copy is always the
+    committed one, never one the agent made by hand. The first such input wins."""
+    paths = [item["path"] for item in inputs.values() if isinstance(item, dict) and set(item) == {"path"}
+             and isinstance(item["path"], str)]
+    return {name: path for name in makes
+            if (path := next((p for p in paths if PurePosixPath(p).name == name), None)) is not None}
+
+
 # What a production block does through the deploy record (engine/production.py, the same code as the Production
 # page's): only the factory's blocks declare one, the engine runs it itself, and its block touches `production`.
 PRODUCTION_ACTS = {"pause": "pauses releases into the run's environment",

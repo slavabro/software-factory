@@ -222,5 +222,50 @@ class StepsLeave(unittest.TestCase):
         self.assertIn("notes.md", done.stdout)
 
 
+class KeptFromTheRepo(unittest.TestCase):
+    """A file the step `makes` that one of its `path` inputs names (by its file name) is the factory's to keep: copied
+    from the repo as the step's commit left it, so the kept copy is always the committed one (seen live, 24 Dec: an
+    agent's own copy, made before it finished editing, differed from the committed file)."""
+
+    tearDown, merged = StepsLeave.tearDown, StepsLeave.merged
+
+    def setUp(self):
+        StepsLeave.setUp(self)
+        doc = json.loads(json.dumps(PROCESS))
+        doc["steps"][0]["makes"] = ["architecture.md"]
+        doc["steps"][0]["inputs"] = {"write_to": {"path": "docs/architecture.md"}}
+        doc["steps"] = doc["steps"][:1]
+        (self.repo / ".factory/processes/notes.json").write_text(json.dumps(doc))
+        git("add", "-A", cwd=self.repo)
+        git("commit", "-qm", "write to a repo path", cwd=self.repo)
+        git("push", "-q", "origin", "main", cwd=self.repo)
+
+    def test_the_kept_copy_is_the_committed_file_not_the_agents(self):
+        run = runlog.start("shop", str(self.repo), "notes")
+        with self.merged() as p:
+            began = flow.begin(p, run.id, "write")
+            self.assertIn("docs/architecture.md", began["context"])
+            self.assertNotIn("must save there: architecture.md", began["context"])
+            self.assertIn("never save a copy of a repo file", began["context"])  # for every step, the design's too
+            (Path(began["out"]) / "architecture.md").write_text("an early copy\n")  # the agent's own, stale
+            (self.repo / "docs").mkdir(exist_ok=True)
+            (self.repo / "docs/architecture.md").write_text("# Architecture\n- final\n")
+            ended = flow.end(p, run.id, "write", "ok")
+        self.assertTrue(ended["ok"], ended)
+        kept = Path(ended["outputs"]["out"]) / "architecture.md"
+        committed = git("show", f"{ended['outputs']['commit']}:docs/architecture.md", cwd=self.repo)
+        self.assertEqual(kept.read_text().strip(), committed.strip())
+        self.assertEqual([k["name"] for k in ended["outputs"]["kept"]], ["architecture.md"])
+
+    def test_a_step_that_leaves_no_such_repo_file_has_not_made_it(self):
+        run = runlog.start("shop", str(self.repo), "notes")
+        with self.merged() as p:
+            flow.begin(p, run.id, "write")
+            ended = flow.end(p, run.id, "write", "ok")
+        self.assertFalse(ended["ok"])
+        self.assertIn("did not make architecture.md", ended["outputs"]["note"])
+        self.assertIn("docs/architecture.md", ended["outputs"]["note"])
+
+
 if __name__ == "__main__":
     unittest.main()

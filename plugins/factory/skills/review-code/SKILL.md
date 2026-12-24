@@ -151,7 +151,7 @@ Present the findings by severity, each as `[lens] place: finding. Fix: ...`, and
 with reasons. If nothing is blocking, say so in one line. Ask whether to fix now, fix later or go on as is. Apply the
 requested fixes, then run the tests that cover each fix, by name.
 
-## 7b. Gate mode: no questions, two rounds at most
+## 7b. Gate mode: no questions, two rounds at most, and no fix unread
 
 **Round 1.** Note the head the lenses read. For each finding at the bar, in order:
 
@@ -172,7 +172,19 @@ finding fixed, adding to its prompt: "This is the second round: the diff holds
 only the fixes of your findings <the findings>. Say whether each is resolved and whether the fix broke anything."
 Act on its findings at the bar as in round 1. There is no third round.
 
-**What is left is filed.** The findings below the bar, and those at it still unresolved after round 2, are kept for one
+**The check**, only when round 2 committed a fix: no fix at the bar lands unread. Save those fixes alone (`git diff
+<the head round 2 read>..HEAD > <OUT>/check.patch`) and run again, as in section 5 with `check.patch` in place of
+`diff.patch`, each lens whose round-2 finding was fixed, adding to its prompt: "This is the check of the last fixes:
+the diff holds only the fixes of your findings <the findings>. For each, say `resolved` or `not resolved: <why>`
+(a fix that breaks something counts as not resolved). Report nothing else." It is a bounded read, not a round: it
+raises no new findings and nothing is fixed after it. A fix it finds not resolved is `unresolved: the fix in <hash>
+did not resolve it (re-read: <why>)`, open at the bar like a finding still unresolved after round 2.
+
+Every fixed finding at the bar says who read the fix again: round 2 for round 1's fixes, the check for round 2's.
+In a flow a block with a `fixed in` that has no `re-read: resolved` has not kept the step's contract: the flow asks you
+once more, then fails the step (class `contract`).
+
+**What is left is filed.** The findings below the bar, and those at it still unresolved after round 2 or the check, are kept for one
 task: save `left.md` in the folder for kept files, each finding a list item (`- [lens, severity] place: finding. Fix:
 ...`), and a link to the task and its branch; with nothing left, the one line `Nothing left.` Rebutted findings are not
 in it. Do not run `factory task new`: your box cannot write the task store. The flow's step after you files `left.md` as
@@ -191,7 +203,8 @@ tests; the block keeps the reviewers at its head):
 ## Review gate
 
 Reviewed `<head>` against `<base branch>` at `<base>`: <N> files. <Full | Incremental>, because <the reason>.
-The bar: <the severities fixed>. Rounds: <1 | 2 (the second read only the fixes, `<from>..<to>`)>.
+The bar: <the severities fixed>. Rounds: <1 | 2 (the second read only the fixes, `<from>..<to>`)><; the check re-read
+round 2's fixes, `<from>..<to>`>.
 
 **Lenses:**
 - <lens>: ran at attempt <N> | carried forward from attempt <M, where it last ran>: <verdict>
@@ -213,7 +226,7 @@ is unresolved.
 <One such line for each other severity at the bar, e.g. **Major:** ...>
 
 - **[<lens>, <severity>]** `<place>`: <finding>
-  fixed in `<short hash>` | rebutted: <reason> | unresolved: <why>
+  fixed in `<short hash>`: <what changed>; re-read: resolved | rebutted: <reason> | unresolved: <why>
 
 (or: **Blocking:** none)
 
@@ -236,8 +249,9 @@ not filed>, holding:
 
 Each chosen lens has its line, named as `factory lenses` names it, and its verdict is what it reported: `no findings`,
 `<n> findings (<b> blocking, <m> major, <k> minor)` (`1 finding` for one), or `no report (<why>)`; a note may follow
-after `;`. The flow reads these lines: the merge question says how many lenses reported, and a lens with no verdict, or
-one `factory lenses` chose that the block leaves out, keeps the step from ending done.
+after `;`. The flow reads these lines: the merge question says how many lenses reported and that the fixes were re-read,
+and a lens with no verdict, one `factory lenses` chose that the block leaves out, or a fixed finding under Must change
+with no `re-read: resolved` keeps the step from ending done.
 Tick boxes honestly; a box is a state in words, never a colour. A lens carried forward keeps its findings in the block
 as they stood, so the latest block holds every lens and the next round can carry it forward.
 
