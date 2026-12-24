@@ -37,7 +37,7 @@ from factory_runtime.support.core.operations import Operation
 from factory_runtime.support.core.signals import stamp
 from factory_runtime.temporal import data_converter
 from factory_runtime.testing import local_env
-from engine import ops, production, schedules, settings as settings_mod
+from engine import ops, production, schedules, settings as settings_mod, tokens
 from engine.desk import inbox_pages, overview, pages, repos
 from engine import cli
 from engine.desk import server as desk_server
@@ -993,15 +993,18 @@ class KeptReadsTest(unittest.TestCase, Isolated, Served):
         self.engine(pages.Live(snapshot(settings=self.settings)))
         os.environ["FACTORY_ENGINE_STATE"] = str(self.base / "state")
         self.addCleanup(os.environ.__setitem__, "FACTORY_ENGINE_STATE", STATE)
-        act = tokens.make(self.settings, "script", "act", "script")
-        self.desk.readings = Readings()  # behind the pages, as the running Desk reads
+        act = tokens.make(settings_mod.load(), "script", "act", "script")  # in the state the Desk now reads
+        # behind the pages, as the running Desk reads; the inbox would wait long for a read, so a wait shows
+        self.desk.readings = Readings(readers={**READERS, "inbox": replace(READERS["inbox"], first=5)})
         slow, said = threading.Event(), ["first"]
         self.addCleanup(slow.set)
 
         def inbox(settings: EngineSettings) -> list[dict[str, Any]]:
             if said[0] == "slow":
                 slow.wait(5)
-            return [{"run": "r1", "step": "s1", "project": "p", "title": said[0]}]
+            return [{"run": "r1", "project": "p", "process": "qa", "name": "QA", "target": "task", "subject": said[0],
+                     "step": "s1", "step_name": "Approve", "outcomes": ["approved"], "since": NOW.isoformat(),
+                     "executor": "engine"}]
         with mock.patch.object(ops, "inbox", inbox), mock.patch.object(Desk, "support", lambda *a: []):
             self.look("/inbox", times=2)  # every reading kept
             status, _, _ = self.get("/api/v1/engine/spend/off", method="POST", cookie="", body=b"{}", headers={
@@ -1011,7 +1014,7 @@ class KeptReadsTest(unittest.TestCase, Isolated, Served):
             started = time.monotonic()
             self.look("/inbox", times=1)
             took = time.monotonic() - started
-        self.assertLess(took, READERS["inbox"].first + 0.5)  # the page didn't wait for the flow's change to be read
+        self.assertLess(took, 2)  # the page didn't wait for the flow's change to be read
 
     def test_the_inbox_and_support_are_read_once_for_every_page(self):
         self.engine(pages.Live(snapshot(settings=self.settings)))

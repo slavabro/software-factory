@@ -302,10 +302,10 @@ page = "/inbox"
 - [x] 1. Modify `engine/engine/readings.py`: add `Reader.first` and `Reader.heavy`, `HEAVY_WORKERS`, the two readers, `retry=15` on `engine.state`, `heavy=True` on the three transcript readers.
 - [x] 2. Modify `engine/engine/readings.py`: rewrite `Kept.__init__`, `_refresh`, `_wait`, `get`, `expire` and `Readings.__init__`/`changed` as in the examples.
 - [x] 3. Modify `engine/engine/desk/server.py`: `_live_read` and `live()`; `_record_read` and `answered`; `overview_reads` and `inbox` use them; the API's acting branch calls `changed(wait=False)`; `warm()` primes the new readers.
-4. Modify `engine/tests/test_readings.py`: tests 1 to 5.
-5. Modify `engine/tests/test_desk.py`: tests 6 to 8; remove #479's failure-not-kept test the new rule replaces.
-6. Modify `docs/designs/platform.md`: §5's guarantee, as in the Files table.
-7. Run the tests named in Testing Approach (`cd engine && python -m unittest tests.test_readings tests.test_desk`) and `cd engine && python -m mypy engine`, and fix what they report.
+- [x] 4. Modify `engine/tests/test_readings.py`: tests 1 to 5.
+- [x] 5. Modify `engine/tests/test_desk.py`: tests 6 to 8; remove #479's failure-not-kept test the new rule replaces.
+- [x] 6. Modify `docs/designs/platform.md`: §5's guarantee, as in the Files table.
+- [x] 7. Run the tests named in Testing Approach (`cd engine && python -m unittest tests.test_readings tests.test_desk`) and `cd engine && python -m mypy engine`, and fix what they report.
 
 ## Acceptance Criteria
 
@@ -325,3 +325,5 @@ page = "/inbox"
 - [ ] `HEAVY_WORKERS = 2` and `first = 0.5` as constants/defaults in `readings.py`. Recommended: keep them there, because they are the layer's own limits and every reader may override `first`; make them `engine.toml` settings only if a second value is ever wanted (principles.a-setting).
 - [ ] SIGTERM not ending `factory engine get` and the 13 to 34 minute hang (the issue's first comment). Recommended: a separate task; the second comment shows the hang was the laptop asleep, and PR #524 keeps it awake.
 - [ ] A restarted Desk starts cold. Recommended: leave it to the persisted store `platform.md` §5 plans; the bounded wait caps a cold start at 0.5 s per page for now.
+- [ ] `_live_read` now returns `Stamped[Live]`, so `engine/tests/test_health.py` (not in Scope) had to change: its two `_live_read` stubs return `Stamped(live(...), 0.0)`. Recommended: keep it; the stub follows the signature the design sets, and the test still checks the probe reads now, never kept. Done that way.
+- [ ] `Readings.get` is typed `Callable[[], T] -> Reading[T]`, so for a fetch returning `Stamped[Live]` mypy sees `Reading[Stamped[Live]]`, while `Kept._read` keeps the `Live` itself. Recommended: one `cast(Reading[pages.Live], ...)` in `Desk.live` with a comment, not a typing change to the layer the design leaves as is; if a second reader ever returns `Stamped`, type `fetch` as `Callable[[], T | Stamped[T]]` in `readings.py`. Done with the cast.

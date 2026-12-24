@@ -335,7 +335,9 @@ class Desk:
         """What the engine is now, kept behind the pages (`engine.state`): a look takes the last answer at once and a
         refresh runs behind it. A down engine is kept too, with why, and asked again after the reader's retry: a look
         never waits for a connect that is known to fail."""
-        got = self.readings.get("engine.state", settings.repos, partial(self._live_read, settings))
+        # the reading keeps the Stamped's value and time (Kept._read), so what it holds is the Live itself
+        got = cast(Reading[pages.Live], self.readings.get("engine.state", settings.repos,
+                                                          partial(self._live_read, settings)))
         live = got.value or pages.Live(None, got.error or "the engine is being read")
         return live if live.snap is None else replace(live, read=got)  # the pages say how old it is (pages.as_of)
 
