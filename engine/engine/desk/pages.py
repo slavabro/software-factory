@@ -1297,8 +1297,8 @@ def step_sentence(view: ops.FlowView, entry: dict[str, Any], names: dict[str, st
                 f"step of it. It touches production.{when}")
     commands = ", ".join(f"<code>{e(c)}</code>" for c in entry.get("commands", []))
     fail = entry.get("on_fail", "stop")
-    then = (f"; a failure goes back to {e(names.get(fail['back_to'], fail['back_to']))}, up to "
-            f"{e(fail.get('retries', 1))}×" if isinstance(fail, dict) else "; a failure is noted and the flow goes on"
+    then = (f"; a failure goes back to {e(names.get(fail['back_to'], fail['back_to']))}, once for each cause (the "
+            "same failure again asks you)" if isinstance(fail, dict) else "; a failure is noted and the flow goes on"
             if fail == "continue" else "; a failure stops the flow")
     ways = "".join(f'; {"a pass" if o == "ok" else e(o)} → {"the flow ends" if t == "end" else e(names.get(t, t))}'
                    for o, t in (entry.get("exits") or {}).items() if t != "next")

@@ -8,7 +8,7 @@ metadata:
 
 # Run a process
 
-You drive one run of the project's process. The order, each step's settings, what comes next (retries, a person's
+You drive one run of the project's process. The order, each step's settings, what comes next (the same step again, a person's
 answer, the end) and every deterministic part (a script step's commands, the actions before and after an agent) belong to
 `factory sdlc run …` (reference: docs/factory-sdlc.md in the solo repo). You do the agent work and ask the
 principal. Arguments: `$ARGUMENTS` = `PROCESS [--task ID]`; without a process, show `ls .factory/processes` and ask.
@@ -60,6 +60,9 @@ with `open: true` was already begun: finish it, never begin it again. Act on `ne
   `factory sdlc run answer RUN STEP <outcome>`. The wait is
   already recorded when `next` names this step: it stays in `factory inbox` and on the Desk until answered, from
   here or later with the command the inbox prints (docs/factory-sdlc.md, "Where a run executes").
+  On an agent or script step, `ask` carries `next.question`: the step failed the same way again, or used its budget.
+  Show the question as it is, ask with its `outcomes` (`continue`, `stop`), and answer with
+  `factory sdlc run answer RUN STEP <outcome>`.
 
 An `after` action that is not blocking may fail while the step stays ok: mention it, don't stop.
 

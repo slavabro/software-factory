@@ -45,7 +45,7 @@ FACTORY_DIR = Path(__file__).resolve().parents[1] / "sdlc"
 KNOWN_EXECUTORS = ("session", "engine")  # where a skill can run as an agent step (CI runs checks only)
 KINDS = ("agent", "script", "human", "flow")  # an AI runs a skill · code runs · a person decides (D-31) · a flow step runs
 # another flow's steps (callflow.py)
-ON_FAIL_WORDS = ("stop", "continue")  # a script's on_fail, besides going back: {"back_to": step, "retries": n}
+ON_FAIL_WORDS = ("stop", "continue")  # a script's on_fail, besides going back: {"back_to": step}
 PARALLEL = "parallel"  # the kind of a step that groups `steps`: they run one after another today
 ID = re.compile(r"[a-z][a-z0-9-]*")
 FILE_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")  # a file a step keeps (sfactory/outputs.py names it the same)
@@ -57,7 +57,7 @@ EXIT_TARGETS = ("next", "end")  # besides a step id
 # whose block) names a model runs on its own context in a session; without one it runs in the conversation.
 KIND_SETTINGS: dict[str, frozenset[str]] = {
     "agent": frozenset({"model", "budget_minutes", "instructions", "before", "after", "makes", "inputs", "exits", "resume",
-                        "transient_retries"}),
+                        "transient_retries"}),  # transient_retries: RETIRED_SETTINGS, accepted and not read
     "script": frozenset({"on_fail", "announce", "env", "makes", "inputs", "transient_exits", "transient_retries", "exits"}),
     "human": frozenset({"asks", "shows", "exits", "trusted_since", "review", "binds", "preapproved"}),
     "flow": frozenset({"flow"}),
@@ -121,8 +121,17 @@ ACTION_INPUT_TYPES = ("text", "long", "choice", "flag")  # flag: ticked ("yes") 
 ACTION_CHOICES = tuple(c.of for c in targets.CHOICES)  # where a choice's options come from
 ACTION_DATA = frozenset({"action", "target"}) | targets.DATA_NAMES  # what a run's data holds besides its inputs
 TRIGGER_KINDS = ("event", "schedule", "manual")
-LIMIT_KEYS = frozenset({"budget_minutes", "budget_usd", "check_retries"})
-CHECK_RETRIES_MAX = 5  # `limits.check_retries`: extra agent turns a failing `after` check may cause (flow.CHECK_RETRIES)
+LIMIT_KEYS = frozenset({"budget_minutes", "budget_usd", "check_retries"})  # check_retries: RETIRED_SETTINGS
+# Settings a flow may still carry that are no longer read, and what decides instead: `factory sdlc check` says so, and a
+# flow that has one still loads. Add a row when a setting is removed. One rule now decides whether work runs again: once
+# for each cause, a cause already seen in the run asks a person, and a step's budget covers all its attempts in the run.
+RETIRED_SETTINGS = {
+    "transient_retries": "a failure of the world runs the step again once for each cause; the same cause again asks you",
+    "on_fail.retries": "a failure goes back once for each cause; the same cause again asks you, and the budget of the "
+                       "agent step it goes back to covers all its attempts in the run",
+    "limits.check_retries": "a failing check goes back to the agent once for each cause; the same cause again asks you, "
+                            "and the step's budget covers all its turns",
+}
 CRON_RANGES = ((0, 59), (0, 23), (1, 31), (1, 12), (0, 7))
 # A deterministic action an agent step runs before or after its agent: a shell command (`run`) or a repo script.
 HOOK_KEYS = frozenset({"name", "run", "script", "args", "blocking", "timeout_seconds"})
@@ -143,8 +152,6 @@ class Catalog:
     binds: list[str]
     gated_resources: list[str]
     trust_after: int
-    max_retries: int
-    sleep_retries: int
     chain_depth: int
     call_depth: int
     resources: dict[str, str]
@@ -232,7 +239,7 @@ def load_catalog(directory: Path = FACTORY_DIR) -> Catalog:
     raw = _toml(path)
     lists = ("models", "asks", "executors", "human_outcomes", "binds", "gated_resources")
     tables = ("resources", "events")
-    ints = ("trust_after", "max_retries", "sleep_retries", "chain_depth", "call_depth")
+    ints = ("trust_after", "chain_depth", "call_depth")
     known = set(lists) | set(tables) | set(ints) | {"defaults", "views", "review_sets", "actions", "cheap_model", "unattended"}
     if unknown := sorted(set(raw) - known):
         raise SdlcError(f"{path}: unknown keys {unknown}")
@@ -268,7 +275,7 @@ def load_catalog(directory: Path = FACTORY_DIR) -> Catalog:
         problems += [f"[actions.{aid}]: {p}" for p in action_problems(action)]
     catalog = Catalog(
         models=raw["models"], cheap_model=raw["cheap_model"], asks=raw["asks"], executors=raw["executors"], human_outcomes=raw["human_outcomes"], binds=raw["binds"],
-        gated_resources=raw["gated_resources"], trust_after=raw["trust_after"], max_retries=raw["max_retries"], sleep_retries=raw["sleep_retries"], chain_depth=raw["chain_depth"],
+        gated_resources=raw["gated_resources"], trust_after=raw["trust_after"], chain_depth=raw["chain_depth"],
         call_depth=raw["call_depth"],
         resources=raw["resources"], events=raw["events"], defaults=defaults, views=views, review_sets=review_sets,
         actions=actions, unattended=str(raw.get("unattended", "")).strip(),
@@ -1013,9 +1020,8 @@ def _setting_problems(kind: str, key: str, value: Any, catalog: Catalog, step_id
         return one_of(catalog.asks)
     if key == "binds":
         return one_of(catalog.binds)
-    if key == "transient_retries":
-        ok = isinstance(value, int) and not isinstance(value, bool) and 0 <= value <= catalog.max_retries
-        return [] if ok else [f"transient_retries: 0 to {catalog.max_retries}"]
+    if key == "transient_retries":  # no longer read (RETIRED_SETTINGS): any value loads
+        return []
     if key == "transient_exits":
         ok = isinstance(value, list) and all(isinstance(v, int) and not isinstance(v, bool) and 1 <= v <= 255 for v in value)
         return [] if ok else ["transient_exits: a list of exit codes (1 to 255) that mean the world failed, not the work; [] for none"]
@@ -1061,11 +1067,8 @@ def _setting_problems(kind: str, key: str, value: Any, catalog: Catalog, step_id
         if value in ON_FAIL_WORDS:
             return []
         if not isinstance(value, dict) or set(value) - {"back_to", "retries"} or "back_to" not in value:
-            return ["on_fail: `stop`, `continue`, or {\"back_to\": an earlier step, \"retries\": n}"]
-        found = []
-        if "retries" in value and (not isinstance(value["retries"], int) or isinstance(value["retries"], bool)
-                                   or not 0 <= value["retries"] <= catalog.max_retries):
-            found.append(f"on_fail.retries: 0 to {catalog.max_retries}")
+            return ["on_fail: `stop`, `continue`, or {\"back_to\": an earlier step}"]
+        found = []  # `retries` is no longer read (RETIRED_SETTINGS)
         if step_ids is not None and value["back_to"] not in step_ids:
             found.append(f"on_fail.back_to: `{value.get('back_to')}` is not an earlier step")
         return found
@@ -1412,10 +1415,6 @@ def process_problems(process: Any, project: Project, known_events: set[str], pid
         problems += [f"limits.{k}: must be a whole number of at least 1" for k, v in limits.items()
                      if k in LIMIT_KEYS - {"budget_usd", "check_retries"}
                      and (not isinstance(v, int) or isinstance(v, bool) or v < 1)]
-        retries = limits.get("check_retries")
-        if "check_retries" in limits and (not isinstance(retries, int) or isinstance(retries, bool)
-                                          or not 0 <= retries <= CHECK_RETRIES_MAX):
-            problems.append(f"limits.check_retries: extra turns a failing check gives the agent, 0 to {CHECK_RETRIES_MAX}")
         usd = limits.get("budget_usd")
         if "budget_usd" in limits and (not isinstance(usd, (int, float)) or isinstance(usd, bool) or usd <= 0):
             problems.append("limits.budget_usd: dollars a run may spend, more than 0")
@@ -1512,7 +1511,8 @@ def preceding(ids: Sequence[Any], side: Container[Any], at: Any) -> list[Any]:
 def lap_problems(steps: list[Any], project: Project) -> list[str]:
     """A lap nothing bounds: steps that lead back round to themselves when each passes (an agent's or a script's next
     step, or its `exits.ok`), with no person in it (a human step that always asks and is never skipped). A failure's
-    way back is bounded (`on_fail.retries`, a reported word's `max_retries`) and a person's answer is theirs; a pass is
+    way back is bounded (it runs through an agent step, whose budget covers all its attempts in the run, or a person:
+    `back_problems`) and a person's answer is theirs; a pass is
     neither, so such a lap would run, and pay, without end. Any other step (a person who may not be asked, a call)
     passes on. Only a lap through what #365 added is checked (a side step, an `exits.ok`): a lap of a person's
     own routes (one who may be skipped, or asks until trusted) is the flow's author's, and passed before."""
@@ -1549,6 +1549,36 @@ def lap_problems(steps: list[Any], project: Project) -> list[str]:
             found.append(f"steps {' → '.join(f'`{s}`' for s in (*lap, at))} go round when each passes, with no person in "
                          "the lap, so nothing ends it: route one past the others (`exits`), or put a human step that "
                          "always asks in it")
+    return found
+
+
+def back_notes(steps: list[Any], project: Project) -> list[str]:
+    """A way back only its causes bound: a step's route to an earlier step (its `on_fail.back_to`, or a word its `exits`
+    route) with neither an agent step nor a person's step on the way round. No route counts its tries: a failure whose
+    cause came before goes to a person, and an agent step's budget covers all its attempts in the run, so a way back
+    through one ends at its budget question however each try fails. Scripts alone end only when a cause comes again,
+    which output that differs every time never does: said, so the flow's author knows."""
+    order: list[dict[str, Any]] = []
+    for step in steps:
+        if isinstance(step, dict):
+            order += [s for s in step["steps"] if isinstance(s, dict)] if isinstance(step.get("steps"), list) else [step]
+    ids = [s.get("id") for s in order]
+
+    def kind(step: dict[str, Any]) -> str:
+        block = project.blocks.get(step.get("block")) if isinstance(step.get("block"), str) else None
+        return block.kind if block is not None else "flow"  # a called flow: its own steps are checked where it is
+
+    found = []
+    for at, step in enumerate(order):
+        for target in _routes(step):
+            if target not in ids or ids.index(target) > at:
+                continue
+            way = order[ids.index(target):at + 1]
+            if not any(kind(s) in ("agent", "human", "flow") for s in way):
+                found.append(f"step `{step.get('id')}` goes back to `{target}` with no agent or person's step on the way "
+                             "round: it ends only when a failure comes again the same way (it asks you then). An agent "
+                             "step's budget, which covers all its attempts in the run, or a person's step ends it "
+                             "whatever the failures say")
     return found
 
 
@@ -1926,6 +1956,30 @@ RETIRED_ENV = {
 }
 
 
+def retired_settings(project: Project) -> list[str]:
+    """Where a flow or a block still sets what is no longer read (RETIRED_SETTINGS): one warning each, saying what
+    decides instead. The flow still loads."""
+    found = []
+    for pid, proc in project.processes.items():
+        if not isinstance(proc, dict):
+            continue
+        if isinstance(proc.get("limits"), dict) and "check_retries" in proc["limits"]:
+            found.append(f"{project.paths[pid]}: limits.check_retries is no longer read "
+                         f"({RETIRED_SETTINGS['limits.check_retries']}): delete it")
+        for step in _all_steps(proc):
+            on_fail = step.get("on_fail")
+            for key, there in (("transient_retries", "transient_retries" in step),
+                               ("on_fail.retries", isinstance(on_fail, dict) and "retries" in on_fail)):
+                if there:
+                    found.append(f"{project.paths[pid]}: step `{step.get('id')}`: {key} is no longer read "
+                                 f"({RETIRED_SETTINGS[key]}): delete it")
+    for block in project.blocks.values():
+        if "transient_retries" in block.defaults:
+            found.append(f"{block.path}: transient_retries is no longer read ({RETIRED_SETTINGS['transient_retries']}): "
+                         "delete it")
+    return found
+
+
 def retired_env(text: str) -> list[str]:
     """The retired variable names `text` (a script or a command line) uses, in the order of RETIRED_ENV."""
     return [name for name in RETIRED_ENV if re.search(rf"\b{name}\b", text)]
@@ -1954,6 +2008,9 @@ def check(cfg: Config) -> Report:
                         for note, pids in said.items()]
     report.warnings += [f"{cfg.root / CONFIG_NAME}: {key} is no longer read ({config_mod.RETIRED_KEYS[key]}): delete it"
                         for key in sorted(cfg.explicit & config_mod.RETIRED_KEYS.keys())]
+    report.warnings += retired_settings(project)
+    report.warnings += [f"{project.paths[pid]}: {note}" for pid, proc in project.processes.items() if isinstance(proc, dict)
+                        for note in back_notes(process_steps(project, pid, proc)["steps"], project)]
     own = {k: v for k, v in vars(cfg.review).items() if v}
     report.errors += [f"{cfg.root / CONFIG_NAME}: {p}" for p in review_shape_problems(own, project.catalog, "[review]")]
     report.errors += [f"{cfg.root / CONFIG_NAME}: [sdlc] runs_in: unknown executor `{x}` (one of "

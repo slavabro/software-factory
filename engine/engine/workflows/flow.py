@@ -1,6 +1,6 @@
 """FlowWorkflow: a project's SDLC process run by the engine (docs/designs/flow-slice.md; the session executor is
 /factory:run). A thin durable loop over the same state machine as a session (sfactory/flow.py `advance`, in the
-flow_next activity), so what runs next (retries, a person's answer, the end) has one owner:
+flow_next activity), so what runs next (the same step again, a person's answer, the end) has one owner:
 
     flow_start (budgets, one run per subject, a run in the run log) → loop:
         before a step that needs the code (in every workflow: a start, an answer, a resume, a step that needs no
@@ -12,8 +12,9 @@ flow_next activity), so what runs next (retries, a person's answer, the end) has
         agent step:  flow_hold (the spend switch: while it is off the run waits here, held in the run log, until the
                      `spend_on` signal or a recheck finds it on) → flow_begin (cost cap, `before` actions) →
                      run_agent_session (its prompt and model; a revision resumes the session of the step it revises)
-                     → flow_check (its `after` checks; a failing one goes back to the same session, by its ID, up to
-                     `limits.check_retries`, the cost cap and the step's budget) → flow_end (on the last check's
+                     → flow_check (its `after` checks; a failing one goes back to the same session, by its ID, once
+                     for each cause: one that failed the same way again asks the person, and the step's budget, which
+                     covers all its attempts in the run, and the cost cap bound the rest) → flow_end (on the last check's
                      result). A step a person's discussion already did (engine/discuss.py) runs no first session.
                      Every session returns the step's result: none, and the same session is asked once more, then the
                      step fails `contract`; blocked, and flow_wait opens the wait with the step still open and the
@@ -22,7 +23,7 @@ flow_next activity), so what runs next (retries, a person's answer, the end) has
                      session goes on with a fresh budget) or stop (the step fails `budget`). A session the world
                      failed is tried again after a pause (`agent_options`), and a step the world failed (those tries spent:
                      a hang, a worker that died) waits a pause and runs again in its own session (`after_world`,
-                     up to its `transient_retries`): neither counts against the change's tries.
+                     once for each cause: the same cause again asks the person): neither counts against the change.
         script step: flow_exec (its commands; then what it announces starts the flows listening)
         human step:  flow_wait, and the workflow ends — the run waits in the inbox, holding nothing open; the answer
                      starts a new FlowWorkflow on the same run (trigger "answer"), which goes on from there
@@ -298,8 +299,9 @@ class FlowWorkflow:
                 if unready:
                     return await self._unprepared(ref, paths, step_in, unready, permanent)
             self.state = f"{nxt.step} ({nxt.how})"
-            if nxt.how == "ask":
-                await self._state("flow_wait", this, FlowStepResult, WAIT)
+            if nxt.how == "ask":  # a person's step, or a step that failed the same way again (what it asks)
+                await self._state("flow_wait", this.model_copy(update={"note": nxt.question}) if nxt.question else this,
+                                  FlowStepResult, WAIT)
                 self.state = f"waiting for {nxt.step}"
                 return FlowResult(state="waiting", run_id=self.run_id, summary=f"waiting for an answer to {nxt.step}")
             failed = ""  # another step runs: the run no longer ends on the failed one
@@ -340,10 +342,16 @@ class FlowWorkflow:
             prompt, resume, fallback = nxt.prompt, nxt.resume, nxt.fallback_prompt  # a person's answer continues its session
             done = began.discussed  # a person's own session did this step's work
             began_at, turns, asked_again = workflow.now(), 0, False
+            # one rule for going again: a check that fails some new way goes back to the agent, one that fails the
+            # same way again asks the person (flow.check), and the step's budget, which covers all its attempts in the
+            # run, bounds the rest: once it is spent the person says continue or stop
+            once = workflow.patched("once-per-cause")
             while True:  # the agent works; its `after` checks run; a failing one goes back to it, within its bounds
                 left = budget - (workflow.now() - began_at)
                 result = "ok"
-                if not done:  # a discussion already did this step's first turn
+                if once and not done and left <= timedelta(0):  # nothing left of its budget in this run: ask first
+                    timed_out = True
+                elif not done:  # a discussion already did this step's first turn
                     try:
                         session = await workflow.execute_activity(
                             "run_agent_session",
@@ -365,15 +373,15 @@ class FlowWorkflow:
                         result, timed_out = "failed", over_budget(e)
                         lost = is_lost(e)  # a timeout that is not the budget: the machine may have slept through it
                         problem, cause = str(e.cause or e)[:500], WORLD
-                        if timed_out:  # stopped where it was, its session kept: the person says continue or stop
-                            asked = await self._state("flow_wait", this.model_copy(update={"timed_out": True}),
-                                                      FlowStepResult, WAIT)
-                            assert isinstance(asked, FlowStepResult)
-                            if asked.ok:
-                                self.state = f"waiting: {nxt.step} ran past its budget"
-                                return FlowResult(state="waiting", run_id=self.run_id,
-                                                  summary=f"{nxt.step} ran past its budget: continue or stop?")
-                            break  # the machine slept through it: no verdict, it ended interrupted and runs again
+                if timed_out:  # stopped where it was, its session kept: the person says continue or stop
+                    asked = await self._state("flow_wait", this.model_copy(update={"timed_out": True}),
+                                              FlowStepResult, WAIT)
+                    assert isinstance(asked, FlowStepResult)
+                    if asked.ok:
+                        self.state = f"waiting: {nxt.step} ran past its budget"
+                        return FlowResult(state="waiting", run_id=self.run_id,
+                                          summary=f"{nxt.step} ran past its budget: continue or stop?")
+                    break  # the machine slept through it: no verdict, it ended interrupted and runs again
                 done = False
                 if result != "ok" or asks:
                     break
@@ -381,6 +389,15 @@ class FlowWorkflow:
                 assert isinstance(checked, FlowCheck)
                 if checked.ok:
                     break
+                if once:
+                    if checked.capped:  # the run's cost cap: a person's limit, no more turns
+                        result, problem = "failed", f"{checked.why}\n(the run's cost cap is reached)"
+                        break
+                    if checked.asks:  # it failed the same way again: the person says continue or stop
+                        asks = checked.asks
+                        break
+                    prompt, fallback, resume = checked.feedback, f"{nxt.prompt}\n\n{checked.feedback}", True
+                    continue
                 turns += 1
                 spent_out = budget - (workflow.now() - began_at) < timedelta(minutes=1)
                 if turns > checked.retries or checked.capped or spent_out:

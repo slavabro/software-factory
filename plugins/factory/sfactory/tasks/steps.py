@@ -222,10 +222,10 @@ def scope(env: Mapping[str, str], cwd: Path) -> str:
 
 def file_left(run: runlog.Run, tracker: Tracker, key: str, path: str, env: Mapping[str, str]) -> Task | None:
     """What the review left for a later task (the bar step's kept `left.json`, the step's input `left`: the findings
-    below its bar, and those at it when its sends back were used up), filed as one task the first time and kept current
-    after: the review runs in an agent's box, which cannot write the task store, so this step, outside the box, files
-    them. None when nothing is left, or there is nothing to read. Filing that fails fails the step, which says where the
-    findings are kept: they are never dropped in silence."""
+    below its bar, and those at it that came back the same after a build), filed as one task the first time and kept
+    current after: the review runs in an agent's box, which cannot write the task store, so this step, outside the
+    box, files them. None when nothing is left, or there is nothing to read. Filing that fails fails the step, which
+    says where the findings are kept: they are never dropped in silence."""
     kept = lenses.read_report(Path(path))[0] if path else None
     found = lenses.lines(kept.get("findings", [])) if kept is not None else []
     if not found:

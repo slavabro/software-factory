@@ -285,6 +285,23 @@ def read_result(out: Path) -> tuple[str, list[dict[str, str]], str]:
                                     for x in links][:MAX_LINKS], problem
 
 
+def read_cause(out: Path) -> str:
+    """The words a script step's command left in its result file for why it failed (`cause`), when it names that itself
+    (a gate's open findings): what two of its tries are told apart by (flow.failure_text). "" when none."""
+    try:
+        data = json.loads(result_path(out).read_text())
+    except (OSError, ValueError):
+        return ""
+    said = data.get("cause", "") if isinstance(data, dict) else ""
+    return said if isinstance(said, str) else ""
+
+
+def causes_path(run_id: str, step: str) -> Path:
+    """What a step's failures were in a run, and each time a person said it goes on after one came again (flow.py,
+    `_failed_again`): one JSON line each, in the run's own folder beside its attempts' folders."""
+    return root() / run_id / f"{step}.causes.jsonl"
+
+
 def read_outcome(out: Path) -> str:
     """The outcome word a script step left in its result file ("" when none, or the file is not the agreed shape)."""
     try:

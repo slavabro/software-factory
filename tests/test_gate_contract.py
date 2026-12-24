@@ -2,8 +2,8 @@
 reported for every lens the factory chose for the branch (`factory lenses --changed`). The step's `after` check (`factory
 lenses --check-report`, the block's default) holds it, so a gate that falls short goes back to its own session as any
 failing check does, by any executor. The bar step after it (`factory step bar`) holds the report to the bar: findings at
-it go back to the build through its `on_fail`, and once those sends back are used up the person decides at the merge
-question. The factory renders the PR's block; no markdown an agent wrote is parsed. And the principle the order keeps:
+it go back to the build through its `on_fail`, and when the same findings come back after a build the person decides at
+the merge question. The factory renders the PR's block; no markdown an agent wrote is parsed. And the principle the order keeps:
 every head the merge question is asked about passed review and CI as it is. Seen live (24 Dec): the gate said done 146 s
 in, "before any lens reported"; the same day a blocking fix the gate made went to main unread.
 Run: python3 -m unittest discover -s tests -p 'test_gate_contract.py'"""
@@ -144,8 +144,8 @@ class GateStep(WithFactory):
 
 class Bar(WithFactory):
     """Through the real flow: the bar step holds the gate's report to the bar. Findings at it fail it, and its `on_fail`
-    sends them back to the build, listed; once those sends back are used up it passes with them open at the head of
-    the block, and the run goes on to the merge question. It renders the block and what is left, and changes nothing."""
+    sends them back to the build, listed; when the same come back after a build it passes with them open at the head
+    of the block, and the run goes on to the merge question. It renders the block and what is left, and changes nothing."""
 
     def reviewed(self, run_id: str, report: dict) -> dict:
         began = flow.begin(self.p, run_id, "gate")
@@ -168,10 +168,10 @@ class Bar(WithFactory):
         self.assertEqual(json.loads(self.kept(run_id, "left.json")), {"findings": [MINOR]})
         self.assertEqual(flow.advance(self.p, runlog.get(run_id))["step"]["id"], "approve-merge")
 
-    def test_findings_at_the_bar_go_back_to_the_build_then_to_the_person_once_its_sends_are_used_up(self):
+    def test_findings_at_the_bar_go_back_to_the_build_once_and_the_same_again_go_to_the_person(self):
         run_id = self.start("gate")
         self.agent(run_id, "build", **{"code.py": "x = 1\n"})
-        for n in (1, 2):  # the bar's `retries`: each send back names the findings for the build
+        for n in (1,):  # the first time: the send back names the findings for the build
             done = self.reviewed(run_id, REPORTED)
             self.assertFalse(done["ok"])
             said = "\n".join(done["hooks"][-1]["tail"])
@@ -180,7 +180,7 @@ class Bar(WithFactory):
             nxt = flow.advance(self.p, runlog.get(run_id))
             self.assertEqual(nxt["step"]["id"], "build", n)
             self.agent(run_id, "build", **{"code.py": f"x = {n + 1}\n"})
-        done = self.reviewed(run_id, REPORTED)  # still there: the person decides
+        done = self.reviewed(run_id, REPORTED)  # the same, after a build: the person decides at the merge question
         self.assertTrue(done["ok"], done)
         self.assertIn("still open", done["outputs"]["summary"])
         self.assertTrue(self.kept(run_id, "review-gate.md").startswith("## Review gate\n\n**Open at the bar:**"))

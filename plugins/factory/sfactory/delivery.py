@@ -28,7 +28,12 @@ TAG = re.compile(r"[A-Za-z0-9][A-Za-z0-9._/+-]*")
 
 
 class DeliveryError(RuntimeError):
-    """Why a delivery step could not do its job, in words for the run page."""
+    """Why a delivery step could not do its job, in words for the run page. `cause`: what failed, in the step's own
+    words, when the words for the page change between two tries of the same failure (the result file's `cause`)."""
+
+    def __init__(self, message: str, cause: str = "") -> None:
+        super().__init__(message)
+        self.cause = cause
 
 
 def _run(args: list[str], root: Path) -> subprocess.CompletedProcess[str]:
