@@ -509,7 +509,7 @@ class FlowEngineTest(EngineCase):
 
     async def test_schedule_triggers_become_temporal_schedules(self):
         report = await schedules.reconcile(self.client, self.settings)
-        sid = "schedule/local/demo/flow-after-1"
+        sid = "schedule/local/demo/flow-after-0"
         self.assertTrue(any(sid in line for line in report), report)
         desc = await self.client.get_schedule_handle(sid).describe()
         self.assertEqual(desc.schedule.action.workflow, "FlowWorkflow")
@@ -601,7 +601,7 @@ class FlowEngineTest(EngineCase):
 
     async def test_three_failed_runs_in_a_row_pause_the_flows_schedules(self):
         await schedules.reconcile(self.client, self.settings)
-        handle = self.client.get_schedule_handle("schedule/local/demo/flow-after-1")
+        handle = self.client.get_schedule_handle("schedule/local/demo/flow-after-0")
         await handle.unpause(note="resumed")
         async with self.worker:
             await self.current()
@@ -616,7 +616,7 @@ class FlowEngineTest(EngineCase):
     async def test_three_worktrees_in_a_row_that_cannot_be_made_pause_the_flows_schedules(self):
         self.commit({".factory.toml": (self.repo / ".factory.toml").read_text() + '\n[worktree]\nsetup = ["exit 7"]\n'})
         await schedules.reconcile(self.client, self.settings)
-        handle = self.client.get_schedule_handle("schedule/local/demo/flow-after-1")
+        handle = self.client.get_schedule_handle("schedule/local/demo/flow-after-0")
         await handle.unpause(note="resumed")
         async with self.worker:
             await self.current()
@@ -1005,7 +1005,7 @@ class OverBudgetTest(EngineCase):
 WATCHER = {"name": "Watcher", "runs_in": ["engine"], "coalesce": True,
            "triggers": [{"manual": True}, {"event": "demo.tick"}, {"schedule": "0 3 1 1 *"}],
            "steps": [{"id": "look", "block": "repo:look"}]}
-WATCHER_SCHEDULE = "schedule/local/demo/flow-watcher-2"
+WATCHER_SCHEDULE = "schedule/local/demo/flow-watcher-0"
 WATCHER_ID = "flow/local/demo/watcher/one"
 ASK = {"name": "Ask", "runs_in": ["engine"], "triggers": [{"manual": True, "on": "task"}],
        "steps": [{"id": "approve", "block": "factory:approve"}]}
@@ -1146,7 +1146,7 @@ class OneRunAtATime(EngineCase):
             await ops.resume(self.client, self.settings, WATCHER_SCHEDULE, "on")
             await self.until(lambda: self.runs() and self.runs()[-1].ended, "it looks at once")
             self.assertEqual(self.looked(), 1)
-            await ops.resume(self.client, self.settings, "schedule/local/demo/flow-after-1", "on")  # a plain flow waits
+            await ops.resume(self.client, self.settings, "schedule/local/demo/flow-after-0", "on")  # a plain flow waits
             self.assertEqual(self.runs("after"), [])
         failed = runlog.start("local/demo", str(self.repo), "watcher", executor="engine")
         runlog.finish(failed.id, "failed", says="it broke")
@@ -1360,7 +1360,7 @@ class Dispatching(EngineCase):
 
     async def test_a_step_hands_over_and_says_so_unless_its_schedule_was_paused_or_the_chain_is_at_its_end(self):
         await schedules.reconcile(self.client, self.settings)
-        schedule = self.client.get_schedule_handle("schedule/local/demo/flow-giver-2")
+        schedule = self.client.get_schedule_handle("schedule/local/demo/flow-giver-0")
         ref = FlowRef(repo=str(self.repo), project_id="local/demo", process="giver")
         async with self.worker:
             await self.current()
@@ -1595,7 +1595,7 @@ class StartsAndWaits(unittest.TestCase):
         self.assertEqual(runlog.open_runs(), [])
 
     def test_a_schedule_is_wanted_only_where_the_flow_runs_in_the_engine(self):
-        nightly, after = self.ref("nightly").schedule_id(0), self.ref("after").schedule_id(1)
+        nightly, after = self.ref("nightly").schedule_id(0), self.ref("after").schedule_id(0)
         self.assertLessEqual({nightly, after}, set(schedules.desired(self.settings).schedules))  # default ["engine"]
         toml = (self.repo / ".factory.toml").read_text()
         self.commit({".factory.toml": toml + '\n[sdlc]\nruns_in = ["session"]\n'})

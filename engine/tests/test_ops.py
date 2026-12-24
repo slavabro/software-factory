@@ -27,7 +27,8 @@ from engine.factory import flowstats as factory_flowstats
 from engine.factory import install, runlog
 from engine.settings import NAMESPACE, EngineSettings
 from engine.worker import make_worker
-from tests.repo_fixture import QA_SCHEDULE, git, make_repo
+from engine.models import FlowRef
+from tests.repo_fixture import PROJECT, QA_FLOW, QA_SCHEDULE, git, make_repo
 from tests.test_flows_desk import API, WEB, Fixture
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "tests"))
@@ -295,6 +296,77 @@ class OpsServerTest(unittest.IsolatedAsyncioTestCase, Isolated):
         self.assertFalse([a for a in self.actions() if a.action == "flow-answer"])  # nothing was answered
         workflows = [w async for w in self.client.list_workflows()]
         self.assertEqual(workflows, [])  # and no flow reached Temporal
+
+    def merge_flows(self, **flows: dict) -> None:
+        """Each flow given as .factory/processes/<id>.json on the default branch (QA_FLOW's steps unless it names its
+        own), pushed: what reconcile reads next."""
+        for pid, body in flows.items():
+            (self.repo / f".factory/processes/{pid}.json").write_text(json.dumps(
+                {"name": pid, "runs_in": ["engine"], "steps": QA_FLOW["steps"], **body}, indent=2))
+        git("add", ".", cwd=self.repo)
+        git("commit", "-qm", "flows", cwd=self.repo)
+        git("push", "-q", "origin", "main", cwd=self.repo)
+
+    async def flow_states(self, *flows: str) -> dict[str, tuple[bool, str]]:
+        """Each schedule of these flows (default qa): (paused, note)."""
+        snap = await ops.snapshot(self.client, self.settings)
+        return {s.schedule_id: (s.paused, s.note) for s in snap.schedules
+                if any(s.schedule_id.startswith(f"schedule/{PROJECT}/flow-{f}-") for f in flows or ("qa",))}
+
+    async def test_adding_removing_or_reordering_an_event_trigger_leaves_every_schedule_id_and_paused_state(self):
+        cron, events = {"schedule": "0 2 * * *"}, [{"event": "rollout.failed"}, {"event": "rollout.succeeded"}]
+        await ops.reconcile(self.client, self.settings)
+        await ops.resume(self.client, self.settings, SID, "on")
+        for triggers in ([*events, cron, {"manual": True}], [events[1], cron, events[0]], [{"manual": True}, cron],
+                         [cron]):
+            self.merge_flows(qa={"triggers": triggers})
+            report = await ops.reconcile(self.client, self.settings)
+            self.assertFalse([x for x in report if x.startswith(("created", "deleted"))], (triggers, report))
+            self.assertEqual(await self.flow_states(), {SID: (False, "on")}, triggers)
+
+    async def test_reconcile_never_changes_a_schedules_paused_state_except_a_flow_that_is_new(self):
+        await ops.reconcile(self.client, self.settings)
+        await ops.resume(self.client, self.settings, SID, "on")
+        # its cron edited, a second schedule added: the flow stays on, each of its schedules with it
+        self.merge_flows(qa={"triggers": [{"schedule": "0 3 * * *"}, {"manual": True}, {"schedule": "0 4 * * 1"}]})
+        await ops.reconcile(self.client, self.settings)
+        second = f"schedule/{PROJECT}/flow-qa-1"
+        self.assertEqual(await self.flow_states(), {SID: (False, "on"), second: (False, "on")})
+        # turned off by hand, then its first schedule removed: the one left is still off
+        for sid in (SID, second):
+            await ops.pause(self.client, self.settings, sid, "off for now")
+        self.merge_flows(qa={"triggers": [{"manual": True}, {"schedule": "0 4 * * 1"}]})
+        await ops.reconcile(self.client, self.settings)
+        self.assertEqual(await self.flow_states(), {SID: (True, "off for now")})
+        # only a flow that had no schedule before starts paused, waiting for a first run by hand
+        self.merge_flows(nightly={"triggers": [{"event": "rollout.failed"}, {"schedule": "0 1 * * *"}]})
+        await ops.reconcile(self.client, self.settings)
+        self.assertEqual(await self.flow_states("nightly"),
+                         {f"schedule/{PROJECT}/flow-nightly-0": (True, schedules.NEW_FLOW_NOTE)})
+
+    async def test_the_first_reconcile_moves_the_ids_numbered_among_all_triggers_with_their_state(self):
+        # as the engine had them on 24 Dec: numbered by place among all of a flow's triggers
+        before = {"landing": (3, True, schedules.NEW_FLOW_NOTE), "dispatch": (5, False, "first run was good"),
+                  "upgrade": (0, False, "")}
+        events = [{"event": "rollout.failed"}, {"event": "rollout.succeeded"}]
+        self.merge_flows(
+            landing={"triggers": [{"manual": True}, *events, {"schedule": "*/5 * * * *"}], "coalesce": True},
+            dispatch={"triggers": [{"manual": True}, *events, *events, {"schedule": "*/10 * * * *"}]},
+            upgrade={"triggers": [{"schedule": "0 6 * * 1"}, {"manual": True}]})
+        for pid, (index, paused, note) in before.items():
+            ref = FlowRef(repo=str(self.repo), project_id=PROJECT, process=pid)
+            await self.client.create_schedule(ref.schedule_id(index), schedules.build(
+                schedules.Desired(ref, index, "0 0 * * *"), paused=paused, note=note))
+        report = await ops.reconcile(self.client, self.settings)
+        self.assertEqual(await self.flow_states(*before), {
+            f"schedule/{PROJECT}/flow-landing-0": (True, schedules.NEW_FLOW_NOTE),
+            f"schedule/{PROJECT}/flow-dispatch-0": (False, "first run was good"),
+            f"schedule/{PROJECT}/flow-upgrade-0": (False, "")})
+        self.assertIn(f"deleted schedule/{PROJECT}/flow-landing-3 (no longer in config)", report)
+        self.assertIn(f"deleted schedule/{PROJECT}/flow-dispatch-5 (no longer in config)", report)
+        self.assertIn(f"updated schedule/{PROJECT}/flow-upgrade-0 (0 6 * * 1)", report)
+        again = await ops.reconcile(self.client, self.settings)
+        self.assertFalse([x for x in again if x.startswith(("created", "deleted", "updated"))], again)
 
     async def test_status_prints_one_line_per_schedule_and_run(self):
         await ops.reconcile(self.client, self.settings)

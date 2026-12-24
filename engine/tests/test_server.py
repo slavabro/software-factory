@@ -61,11 +61,25 @@ class ServerTest(unittest.IsolatedAsyncioTestCase):
         await schedules.reconcile(self.client, self.settings)  # an update keeps a person's pause and note
         self.assertEqual(await self.state(), (False, "first run was good"))
         desc = await self.client.get_schedule_handle(SID).describe()
-        nxt = desc.info.next_action_times[0]  # the server keeps cron as calendars; 02:00 UTC plus up to 5 min jitter
-        self.assertEqual((nxt.hour, nxt.minute < 6), (2, True))
+        nxt = desc.info.next_action_times[0]  # the server keeps cron as calendars: exactly 02:00 UTC, no random delay
+        self.assertEqual((nxt.hour, nxt.minute, nxt.second), (2, 0, 0))
         self.settings = EngineSettings(repos=())
         report = await schedules.reconcile(self.client, self.settings)
         self.assertIn(f"deleted {SID} (no longer in config)", report)
+
+    async def test_two_reconciles_give_identical_schedule_specs_with_no_random_delay(self):
+        async def specs() -> dict[str, tuple[object, ...]]:
+            out = {}
+            async for listed in await self.client.list_schedules():
+                if listed.id.startswith(schedules.PREFIX):
+                    desc = await self.client.get_schedule_handle(listed.id).describe()
+                    out[listed.id] = (desc.schedule.spec, tuple(desc.info.next_action_times))
+            return out
+        await schedules.reconcile(self.client, self.settings)
+        first = await specs()
+        await schedules.reconcile(self.client, self.settings)
+        self.assertEqual(await specs(), first)
+        self.assertEqual({spec.jitter for spec, _ in first.values()}, {None})
 
     async def test_an_unchanged_schedule_is_left_alone_and_a_changed_one_updated(self):
         await schedules.reconcile(self.client, self.settings)

@@ -58,9 +58,18 @@ class FlowRef(BaseModel):
     def workflow_prefix(self) -> str:
         return f"flow/{self.project_id}/{self.process}"
 
-    def schedule_id(self, index: int) -> str:
-        """The Temporal Schedule of the flow's `index`-th `schedule:` trigger."""
-        return f"schedule/{self.project_id}/flow-{self.process}-{index}"
+    def schedule_id(self, n: int) -> str:
+        """The Temporal Schedule of the flow's `n`-th `schedule:` trigger, counted among those alone
+        (sfactory/flow.py schedule_triggers): no other trigger renames it."""
+        return f"schedule/{self.project_id}/flow-{self.process}-{n}"
+
+
+def schedule_of(schedule_id: str) -> tuple[str, str, int] | None:
+    """(project, flow, n) a flow schedule's id names (FlowRef.schedule_id); None when it is not one."""
+    project, _, rest = schedule_id.removeprefix("schedule/").rpartition("/flow-")
+    process, _, n = rest.rpartition("-")
+    return (project, process, int(n)) if schedule_id.startswith("schedule/") and project and process and n.isdigit() \
+        else None
 
 
 class FlowInput(BaseModel):
