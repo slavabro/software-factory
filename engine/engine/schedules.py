@@ -300,9 +300,10 @@ EVENTS_SCHEDULE = "events/poll"
 EVENTS_EVERY = timedelta(minutes=2)
 
 
-async def ensure_event_poll(client: Client, wanted: bool) -> str:
-    """GitHub's events read every two minutes, while some flow listens for one (the flows it starts check the spend
-    switch themselves)."""
+async def ensure_event_poll(client: Client, wanted: bool | None) -> str:
+    """GitHub's events read every two minutes, while some flow listens for one or some step waits on one (the flows
+    it starts check the spend switch themselves); None: a repo could not be read, so it stays as it is (a waiting step
+    may need it)."""
     return await ensure_every(client, EVENTS_SCHEDULE, "EventPoll", EVENTS_EVERY, wanted,
                               f"GitHub events every {int(EVENTS_EVERY.total_seconds() // 60)} min",
                               "no flow listens for a GitHub event")
@@ -441,7 +442,7 @@ async def reconcile(client: Client, settings: EngineSettings) -> list[str]:
             continue  # its repo can't be read now (or which repo it is can't be told): it stays until it can
         await client.get_schedule_handle(sid).delete()
         report.append(f"deleted {sid} (no longer in config)")
-    if made := await ensure_event_poll(client, want.github):
+    if made := await ensure_event_poll(client, True if want.github else None if want.unreadable else False):
         report.append(made)
     if made := await ensure_ci_control(client, True if want.ci else None if want.unreadable else False):
         report.append(made)
