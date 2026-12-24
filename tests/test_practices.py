@@ -458,6 +458,9 @@ class ThePrinciples(unittest.TestCase):
         for lens in ("lens-code", "lens-architect"):
             with self.subTest(lens=lens):
                 self.assertIn("principles.no-magic-values", (practices.SKILLS_DIR / lens / "SKILL.md").read_text())
+        rules = (practices.SKILLS_DIR.parent / "rules" / "engineering.md").read_text()
+        self.assertIn("No magic values", rules)  # the one text; the principle and the repo's CLAUDE.md point at it
+        self.assertIn("engineering rules §6", dict(principles.digest)["principles.no-magic-values"])
         testing = dict(practices.shipped()["testing"].digest)
         self.assertIn("controlled clock", testing["testing.deterministic"])
 

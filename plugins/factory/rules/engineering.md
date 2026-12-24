@@ -65,3 +65,18 @@ every entry passes. Every other file calls it and never names an OS, its service
 tools. Installing a tool is data: the factory's tool catalog (`factory machine setup`) knows each package manager.
 `factory os check` holds it in CI: `[os]` in `.factory.toml` names the owner, and `[os.exempt]` names each file that
 targets one OS on purpose (a Docker image, a Linux-only server's installer), with why.
+
+## 6. No magic values
+
+Behaviour follows state and events. A number that decides behaviour (a time, a count, a retry limit, a size, a
+threshold, a percentage, a budget) is allowed only as one of three:
+
+- **A bound** that detects a failure where nothing signals it (a process that hangs): named for what it bounds,
+  declared in one place, and correctness never depends on its exact value. Meeting it is reported as a failure, never
+  taken as done.
+- **A policy the person chooses:** a setting with its reason, not a code constant.
+- **A fact of the domain,** such as a protocol or API limit: named, and its source cited.
+
+Never a measured or tuned guess standing in for a missing signal, and never the same value in two places: derive a
+value from state or from another declared value when you can. Tests drive time with events or a controlled clock,
+never sleeps. Designs answer it as `principles.no-magic-values`.

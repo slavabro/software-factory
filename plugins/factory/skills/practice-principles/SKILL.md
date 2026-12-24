@@ -26,7 +26,7 @@ restate them.
 - principles.one-owner: Every fact has one owner (a module, a file, the tracker); every other place reads or derives it, with a check where a copy cannot be avoided.
 - principles.one-pattern: What a person sees is drawn from the design system's parts; a problem with how something looks is fixed as a pattern there, never as a patch to one page.
 - principles.decision-first: What a person reads to decide shows the ask, the main considerations and the data behind them first, in few words; method and mechanics sit behind it.
-- principles.no-magic-values: Behaviour follows state and events; a number that decides behaviour (a time, a count, a retry limit, a size, a threshold, a percentage, a budget) is a bound that detects a failure nothing signals (named for what it bounds, declared once, correctness never resting on its exact value), a setting the person chooses with its reason, or a cited fact of the domain; never a measured or tuned guess standing in for a missing signal, never one value in two places, and tests drive time with events or a controlled clock, never sleeps.
+- principles.no-magic-values: Behaviour follows state and events; a number that decides behaviour is a named bound on a failure nothing signals, a setting the person chooses with its reason, or a cited fact of the domain, never a tuned guess standing in for a signal nor one value in two places, and tests drive time with events or a controlled clock (engineering rules §6 holds the rule).
 
 ## Why and how
 
@@ -50,12 +50,10 @@ overrides. Then cut every part no observed case needs: generic is not elaborate.
 **Prior art.** Information-dense pages, queues, engines and trackers are solved problems; the design says which systems
 were read (for example a workflow engine's own UI, an issue tracker's list views, a merge queue) and why ours differs.
 
-**No magic values.** A wait, a poll interval or a threshold read off one machine's timings is a guess that holds until
-the machine, the load or the project changes, and then fails in a way nobody can trace. Ask first what event or state
-would tell: the step that finished, the run that changed, the count derived from the data. Where nothing can signal (a
-process that hangs), a bound detects the failure: it says what it bounds, lives in one place, and a run that meets it is
-reported as stuck, never treated as done. A limit a person may want different is `principles.a-setting`; a protocol or
-API limit cites its source. A second copy of a number is `principles.one-owner`'s drift by another name.
+**No magic values.** The rule is engineering rules §6; the design answers it. A wait, a poll interval or a threshold
+read off one machine's timings holds until the machine, the load or the project changes, then fails in a way nobody can
+trace. Ask first what event or state would tell: the step that finished, the run that changed, the count derived from
+the data. A limit a person may want different is also `principles.a-setting`; a second copy is `principles.one-owner`.
 
 **The decision first.** `factory:data-presentation` owns how a page or report reads; this rule holds a design to it
 wherever a person decides from what the design shows.
