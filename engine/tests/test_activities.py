@@ -394,6 +394,16 @@ result = "claude-stream"
                 self.assertEqual("factory engine: on battery: it may sleep; this step waits while it sleeps" in said,
                                  bool(caveat))
 
+    async def test_the_power_note_is_said_once_per_run_and_again_only_when_the_power_source_changes(self):
+        await self.setup_repo("true")
+        note = "factory engine: on battery: it may sleep; this step waits while it sleeps"
+        for caveat in ("on battery: it may sleep", "on battery: it may sleep", "", "", "on battery: it may sleep"):
+            with mock.patch.object(process, "sleeps_anyway", return_value=caveat):
+                await self.env.run(agent.run_agent_session, self.step)
+        said = Path(self.step.paths.log).read_text()
+        self.assertEqual(said.count(note), 2)  # on battery at the first step, and again after it was plugged in
+        self.assertEqual(said.count(agent.HELD_AGAIN), 1)  # plugged in: said once, between the two
+
     async def test_a_stale_agent_from_a_dead_worker_is_stopped_first(self):
         worktree = await self.setup_repo("true")
         stale = subprocess.Popen(["sleep", "60"], start_new_session=True)

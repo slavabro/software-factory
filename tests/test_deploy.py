@@ -5,11 +5,14 @@ from __future__ import annotations
 
 import http.server
 import json
+import subprocess
 import sys
+import tempfile
 import threading
 import tomllib
 import unittest
 from pathlib import Path
+from unittest import mock
 
 import isolation  # noqa: F401,E402 — the user's state is never touched (tests/isolation.py)
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "plugins" / "factory"))
@@ -221,6 +224,46 @@ class ReleasesTest(unittest.TestCase):
         self.assertEqual(v([run("tests", conclusion="failure"), run("tests", "in_progress", None, 2)], ""),
                          "running")  # a re-run of a failed check: CI is still going
         self.assertEqual(v([run("tests"), run("engine", conclusion="failure")], ""), "failed")
+
+
+    def test_the_releases_are_the_commits_main_moved_to_never_a_landed_branchs_own(self):
+        # The lane lands a change already current with main by moving main to its head: that branch's own commits
+        # are then on main's first-parent line too, and are none of them a release. A commit is one when no merged
+        # pull request holds it, or it is the one its pull request merged as (a merge, a fast-forward, a squash).
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "repo"
+            subprocess.run(["git", "init", "-q", "-b", "main", str(root)], check=True)
+
+            def git(*args: str) -> str:
+                return subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@t", *args], cwd=root,
+                                      check=True, capture_output=True, text=True).stdout.strip()
+
+            def commit(what: str) -> str:
+                git("commit", "-q", "--allow-empty", "-m", what)
+                return git("rev-parse", "HEAD")
+
+            first = commit("first")
+            git("checkout", "-q", "-b", "one")
+            commit("one's own")
+            git("checkout", "-q", "main")
+            git("merge", "-q", "--no-ff", "-m", "Merge #1", "one")
+            merge = git("rev-parse", "HEAD")
+            build, fix = commit("#2 build"), commit("#2 review fix")  # #2 landed by moving main to its head
+            direct = commit("pushed by hand")
+            git("update-ref", "refs/remotes/origin/main", "HEAD")
+            pulls = {merge: [{"number": 1, "title": "One", "merged_at": "t", "merge_commit_sha": merge}],
+                     build: [{"number": 2, "title": "Two", "merged_at": "t", "merge_commit_sha": fix}],
+                     fix: [{"number": 2, "title": "Two", "merged_at": "t", "merge_commit_sha": fix}]}
+
+            def api(_root, path, **_):
+                if path.endswith("/pulls"):
+                    return pulls.get(path.split("/commits/")[1].split("/")[0], [])
+                return {"check_runs": []}
+
+            with mock.patch.object(releases.gh, "api", api), mock.patch.dict(records._PRS, clear=True):
+                got = releases.merges(root, "main", "", limit=15)
+                self.assertEqual([(r.version, r.pr) for r in got], [(direct, None), (fix, 2), (merge, 1), (first, None)])
+                self.assertEqual([r.version for r in releases.merges(root, "main", "", limit=2)], [direct, fix])
 
 
 class RecordTest(unittest.TestCase):

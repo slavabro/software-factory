@@ -172,12 +172,15 @@ class CliTest(Base):
         self.assertIn("2 of 2 looks taken", said)
 
     def test_a_page_that_draws_passes_whatever_it_looks_like(self):
-        page = memory.Page(emulates=False, min_width=2000, errors=3)
+        page = memory.Page(emulates=False, min_width=2000, errors=("TypeError: x is undefined", "404 /favicon.ico"))
         code, said, _ = self.main([self.design(self.BLOCK)], driver=memory.MemoryDriver({"/": page}))
         self.assertEqual(code, 0, said)
         text = (self.out / "looks.md").read_text()
         self.assertIn("colour scheme applied: no", text)
         self.assertIn("page wider than the screen: yes", text)
+        self.assertIn('console errors: 2 ("TypeError: x is undefined"; "404 /favicon.ico")', text)
+        facts = json.loads((self.out / "looks.json").read_text())["looks"][0]
+        self.assertEqual(facts["messages"], ["TypeError: x is undefined", "404 /favicon.ico"])
 
     def test_a_page_that_does_not_draw_is_exit_1_with_looks_md(self):
         code, said, _ = self.main([self.design(self.BLOCK)], driver=memory.MemoryDriver({"/": memory.Page(status=500)}))

@@ -111,7 +111,8 @@ class Starters(unittest.TestCase):
         self.assertTrue(changelog.startswith("# Changelog\n\nEvery release, newest first.\n\n# release-notes"))
         calls = [json.loads(line) for line in self.log.read_text().splitlines()]
         self.assertTrue(any(c[:2] == ["pr", "create"] for c in calls))
-        self.assertEqual(calls[-1][:3], ["release", "create", "v1.1.0"])
+        released = next(i for i, c in enumerate(calls) if c[:3] == ["release", "create", "v1.1.0"])
+        self.assertEqual([c[:2] for c in calls[released + 1:]], [["pr", "view"], ["pr", "edit"]])  # the PR's record, to the end
         self.assertEqual(git("rev-parse", "origin/release-notes-run", cwd=self.repo),
                          git("rev-parse", "HEAD", cwd=self.repo))
 

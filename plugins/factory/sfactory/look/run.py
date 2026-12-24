@@ -146,8 +146,12 @@ def line(r: dict[str, Any]) -> str:
     if not r["ok"]:
         return f"{what}: FAILED: {r['why']}; no image"
     cut = f"; image cut at {r['cut_at']} of {r['height']} px" if r["cut_at"] else ""
+    said = r.get("messages") or []
+    errors = f"{r['errors']}" + (f" ({'; '.join(json.dumps(m, ensure_ascii=False) for m in said)}"
+                                 + (f"; and {r['errors'] - len(said)} more" if r["errors"] > len(said) else "") + ")"
+                                 if said else "")
     return (f"{what}: taken; status {r['status']}; page wider than the screen: {'yes' if r['overflow_x'] else 'no'}; "
-            f"colour scheme applied: {'yes' if r['scheme_applied'] else 'no'}; console errors: {r['errors']}{cut}; "
+            f"colour scheme applied: {'yes' if r['scheme_applied'] else 'no'}; console errors: {errors}{cut}; "
             f"[image](looks/{r['file']})")
 
 

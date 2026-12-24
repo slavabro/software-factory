@@ -700,7 +700,8 @@ browser over the DevTools Protocol (`sfactory/look/`: a `Driver` port, its confo
 each page, width and scheme, and keeps in its folder:
 - `looks/<id>-<width>-<scheme>.png`: the image, at most 6000 px tall (a taller page is cut, and its line says where);
 - `looks.json`: the commit the pages were served from and, per shot, its status, whether the browser applied the scheme,
-  sideways overflow, console errors, the page's height and the cut;
+  sideways overflow, console errors (their count, and what the first five said, each cut short), the page's height
+  and the cut;
 - `looks.md` (the step's `makes`): the verdict line and the commit, then one `look:ID` line per shot linking its image;
 - `serve.log`: the app's output.
 
@@ -729,7 +730,7 @@ its result, so its link shows on the run page.
 
 | Block | What it does | Inputs |
 |---|---|---|
-| `factory:open-pr` (Open the PR) | pushes the run's branch and opens its PR on the default branch, or updates the open one. The body is the run's record: each step's result, its commits and files by kind. It refuses to push the default branch (every run has a branch of its own: Where a run executes) | `title`, `body` (text or a kept file, added below the record), `branch`, `draft` |
+| `factory:open-pr` (Open the PR) | pushes the run's branch and opens its PR on the default branch, or updates the open one. The body is the run's record: each step's result, its commits and files by kind; once the PR is open, the record there is brought up to date as each later step ends, to the run's end (`delivery.keep_record`), and what is below it stays. It refuses to push the default branch (every run has a branch of its own: Where a run executes) | `title`, `body` (text or a kept file, added below the record), `branch`, `draft` |
 | `factory:ci-checks` (Wait for the checks) | waits for CI on the pull request's exact head (`factory pr checks`): passes when every check passed; fails when one is red, printing the failed jobs' log last so the step it goes back to reads what broke; re-runs a job the world ended once, and exits 75 when it ends again or the checks are not known in time. Red checks run again `[landing] reruns` times (one by default) before they count, so one flaky test does not send the work back. Passed, it keeps `checks.md` naming the commit they passed on, for a report to cite. Holds, reviews and conflicts are the merge gate's | input `wait_minutes` (default 40) |
 | `factory:unasked` (Land without asking?) | whether the change lands without asking you again, by the project's `[landing]` rules (`factory pr unasked`): your yes stands when the branch gained only merges of the default branch resolved within the conflicting lines (`ask_after_repair`), or the flow is one of `unasked` (a clean review, green checks, no protected file). Keeps `yes.md`, which the merge approval's `preapproved` reads, and reports `unasked` so the report is skipped; else keeps nothing and you are asked | |
 | `factory:queue` (Put it in the lane) | puts the pull request in the lane at its head (`factory pr queue`) and takes the hold label off: the yes it `requires` is its place in line | |

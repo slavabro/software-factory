@@ -6,7 +6,8 @@
   waits: WAIT_CANCELLATION_COMPLETED).
 - Temporal's timeouts are server wall-clock timers; the worker keeps the machine awake meanwhile (engine/awake.py).
 - A heartbeat every 30 s with progress, which is also how a cancel arrives. If the machine slept anyway (lid closed
-  on battery), a marker next to the run's log says so, and the run is recorded as interrupted, not failed.
+  on battery), a marker next to the run's log says so, and the run is recorded as interrupted, not failed. Why the
+  machine may sleep anyway (on battery) is said in the run's log once, and again only when it changes (`power_note`).
 - The flow's budget is checked in that same loop, on a monotonic clock (a sleep does not spend it): past it the agent is
   stopped and the step fails `AgentOverBudget`, which is not retried. An agent that exits failed (`AgentFailed`) or
   is stopped by a signal (`AgentInterrupted`) is the world's failure, not the change's: Temporal tries it again after a
@@ -45,12 +46,30 @@ HEARTBEAT_EVERY = 30.0
 CLOCK = time.monotonic  # the budget's clock; a test stands in its own, so no test sleeps
 LOCK_WAIT = 120.0  # a previous attempt still unwinding on this machine
 SLEPT_SUFFIX = ".slept"
+POWER_SUFFIX = ".power"  # next to the run's log: why the machine may sleep anyway, as last said there ("" the hold holds)
+HELD_AGAIN = "the machine is held awake again: what let it sleep anyway has gone"
 
 
 def slept_marker(log: str) -> Path:
     """Next to the run's log: {"slept": seconds, "awake": seconds, "step": its id, "wall": the watch's last wall-clock
     reading} of the latest attempt that noticed a sleep (the Desk's run page says it)."""
     return Path(log + SLEPT_SUFFIX)
+
+
+def power_note(log: str, caveat: str) -> str:
+    """What the run's log says of the power as a step starts: why the machine may sleep anyway (on battery, a Mac) the
+    first time, and again only when it changes; that the hold holds again once it no longer does; else nothing."""
+    marker = Path(log + POWER_SUFFIX)
+    try:
+        was: str | None = marker.read_text()
+    except OSError:
+        was = None  # nothing said yet in this run
+    if caveat == (was or ""):
+        if was is None:
+            marker.write_text(caveat)
+        return ""
+    marker.write_text(caveat)
+    return f"\nfactory engine: {caveat}; this step waits while it sleeps" if caveat else f"\nfactory engine: {HELD_AGAIN}"
 
 
 def within_budget(seen: dict[str, Any], budget_minutes: int) -> bool:
@@ -215,7 +234,7 @@ async def run_agent_session(inp: StepInput) -> StepResult:
             with open(inp.paths.log, "a") as log:
                 log.write(f"\nfactory engine: attempt {attempt}"
                           + (f", stopped a stale agent (pid {stale})" if stale else "")
-                          + (f"\nfactory engine: {caveat}; this step waits while it sleeps" if caveat else "")
+                          + power_note(inp.paths.log, caveat)
                           + f"\n$ {' '.join(argv)}  (output → {out_path})\n")
             with open(out_path, "a") as out:
                 proc = await asyncio.create_subprocess_exec(

@@ -11,7 +11,7 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
-from ..port import MAX_HEIGHT, Shot, shot_for
+from ..port import MAX_HEIGHT, Shot, kept_errors, shot_for
 from ..spec import Look
 from . import browser as browser_mod
 from . import cdp as cdp_mod
@@ -76,8 +76,9 @@ class ChromeDriver:
             return shot
         shot.scheme_applied = measured["dark"] == (scheme == "dark")
         shot.overflow_x = measured["w"] > measured["c"]
-        shot.errors = len(cdp.seen("Runtime.exceptionThrown")) + len(
-            [e for e in cdp.seen("Log.entryAdded") if e.get("entry", {}).get("level") == "error"])
+        said = [_thrown(e) for e in cdp.seen("Runtime.exceptionThrown")] + [
+            str(e["entry"].get("text") or "") for e in cdp.seen("Log.entryAdded") if e.get("entry", {}).get("level") == "error"]
+        shot.errors, shot.messages = len(said), kept_errors(said)
         shot.height = max(int(measured["h"]), 1)
         shot.cut_at = MAX_HEIGHT if shot.height > MAX_HEIGHT else None
         self._metrics(width, min(shot.height, MAX_HEIGHT))
@@ -91,6 +92,12 @@ class ChromeDriver:
         finally:
             if self.process is not None:
                 self.process.stop()
+
+
+def _thrown(event: dict[str, Any]) -> str:
+    """What an uncaught exception says: its own description (the error and its message), else the protocol's text."""
+    details = event.get("exceptionDetails") or {}
+    return str((details.get("exception") or {}).get("description") or details.get("text") or "")
 
 
 def open(executable: str) -> ChromeDriver:  # noqa: A001 — the provider's constructor, as `providers.memory` has none

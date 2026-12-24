@@ -61,21 +61,38 @@ def rollout_of(deployment: dict[str, Any], statuses: list[dict[str, Any]], pr: t
                    url=str(last.get("log_url") or ""), id=str(deployment.get("id", "")))
 
 
-_PRS: dict[tuple[str, str], tuple[int, str]] = {}  # (checkout, commit) → its merged PR: a merged commit never changes
+Merged = tuple[tuple[int, str, str], ...]  # (number, title, the commit it merged as) of each merged PR holding a commit
+_PRS: dict[tuple[str, str], Merged] = {}  # (checkout, commit) → its merged PRs: a merged commit never changes
 
 
-def pr_of(root: str, sha: str) -> tuple[int, str] | None:
-    """The merged PR a commit came from; a failed lookup is tried again next time (only answers are kept)."""
+def merged_prs(root: str, sha: str) -> Merged | None:
+    """The merged PRs that hold a commit, the one it is the merge of first; None when GitHub could not say (tried
+    again next time: only answers with a merged PR are kept)."""
     if (root, sha) in _PRS:
         return _PRS[(root, sha)]
     try:
         pulls = gh.api(Path(root), f"repos/{{owner}}/{{repo}}/commits/{sha}/pulls") or []
     except gh.GhError:
         return None
-    merged = [p for p in pulls if p.get("merged_at")]
+    merged = tuple(sorted(((int(p["number"]), str(p["title"]), str(p.get("merge_commit_sha") or ""))
+                           for p in pulls if p.get("merged_at")), key=lambda p: p[2] != sha))
     if merged:
-        _PRS[(root, sha)] = (int(merged[0]["number"]), str(merged[0]["title"]))
-    return _PRS.get((root, sha))
+        _PRS[(root, sha)] = merged
+    return merged
+
+
+def pr_of(root: str, sha: str) -> tuple[int, str] | None:
+    """The merged PR a commit came from (the one it merged as, when it is a PR's merge); None when none is known."""
+    merged = merged_prs(root, sha)
+    return merged[0][:2] if merged else None
+
+
+def landed_as(root: str, sha: str) -> bool:
+    """The commit is one the default branch moved to: a PR merged as it (a merge, a fast-forward to the PR's head, a
+    squash), or no merged PR holds it (pushed by hand). A PR's own commits before its last are not, though a
+    fast-forward puts them on the branch's first-parent line. GitHub unread: it is (shown rather than lost)."""
+    merged = merged_prs(root, sha)
+    return not merged or merged[0][2] == sha
 
 
 def github_deployments(root: Path, record_name: str, limit: int = 8) -> list[Rollout]:

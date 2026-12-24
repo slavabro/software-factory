@@ -21,7 +21,7 @@ from sfactory import config, delivery, flow, runlog  # noqa: E402
 from test_flow import git, make_project  # noqa: E402
 
 # A stand-in gh: logs each call; `pr list` answers from $GH_PRS (a JSON file holding a list of answers, the last one
-# repeated); `release view` finds a release only when $GH_RELEASE exists.
+# repeated); `pr view` answers the body last written; `release view` finds a release only when $GH_RELEASE exists.
 FAKE_GH = """#!/usr/bin/env python3
 import json, os, sys
 args = sys.argv[1:]
@@ -36,6 +36,8 @@ elif args[:2] in (["pr", "create"], ["pr", "edit"]):
     open(os.environ["GH_LOG"] + ".body", "w").write(open(body).read())
     if args[1] == "create":
         print("https://github.com/o/shop/pull/12")
+elif args[:2] == ["pr", "view"]:
+    print(json.dumps({"body": open(os.environ["GH_LOG"] + ".body").read()}))
 elif args[:2] == ["release", "view"]:
     if not os.path.exists(os.environ.get("GH_RELEASE", "/nonexistent")):
         sys.exit("release not found")
@@ -71,6 +73,8 @@ class ABodyThatFitsTheForge(unittest.TestCase):
     def test_a_short_body_is_the_record_then_the_review_block_unchanged(self):
         self.assertEqual(delivery.fit_body("record\n", "## Review gate\nok"), "record\n\n## Review gate\nok\n")
         self.assertEqual(delivery.fit_body("record\n", ""), "record\n")
+        self.assertEqual(delivery.fit_body("record\n", "gate", marked=True),
+                         f"{delivery.RECORD_START}\nrecord\n{delivery.RECORD_END}\n\ngate\n")
 
     def test_a_record_too_long_gives_way_and_the_review_block_stays_whole(self):
         record = "".join(f"| step {i} | ok | kept file {i} |\n" for i in range(20_000))
@@ -80,6 +84,9 @@ class ABodyThatFitsTheForge(unittest.TestCase):
         self.assertIn(gate.strip(), body)  # what a merge bar reads is never the part that is cut
         self.assertIn("the Desk's run page has all of it", body)
         self.assertTrue(body.startswith("| step 0 | ok"))
+        marked = delivery.fit_body(record, gate, limit=60_000, marked=True)
+        self.assertLessEqual(len(marked), 60_000)
+        self.assertIn(f"has all of it)_\n{delivery.RECORD_END}\n\n## Review gate", marked)
 
     def test_a_review_block_that_alone_is_too_long_is_cut_and_says_so(self):
         body = delivery.fit_body("record\n", "## Review gate\n" + "x\n" * 40_000, limit=10_000)
@@ -177,6 +184,32 @@ class Delivery(unittest.TestCase):
         self.assertTrue(again["updated"])
         edit = self.calls()[-1]
         self.assertEqual((edit[:3], edit[-2:]), (["pr", "edit", "12"], ["--title", "Better title"]))
+
+    def test_every_step_after_the_pr_is_open_brings_its_record_there_up_to_date(self):
+        run = runlog.start("shop", str(self.repo), "notes", data={"tag": "v1.2.0"})
+        body = Path(str(self.log) + ".body")
+        with flow.at_ref(self.repo, "origin/main") as p:
+            began = flow.begin(p, run.id, "write")
+            (Path(began["out"]) / "notes.md").write_text("## 1.2\n")
+            flow.end(p, run.id, "write", "ok")
+            self.assertEqual(flow.advance(p, runlog.get(run.id))["step"]["id"], "add")
+            self.assertEqual(self.calls(), [])  # no PR yet: nothing is asked of the forge
+            flow.execute(p, run.id, "add")
+            flow.execute(p, run.id, "open-pr")
+            self.assertIn("| open-pr | open | — |", body.read_text())  # written while the step that opens it runs
+            body.write_text(body.read_text() + "\nCloses nothing: T-7\n")  # a later step's line under the record
+            flow.advance(p, runlog.get(run.id))
+            self.assertIn("| open-pr | ok | Opened PR #12 from notes-1.2 |", body.read_text())
+            asked = len(self.calls())
+            flow.advance(p, runlog.get(run.id))
+            self.assertEqual(len(self.calls()), asked)  # the record has not changed since: the forge is not asked
+            self.answer_prs([[{"number": 12, "url": "u", "state": "MERGED", "mergedAt": "2026-12-02T10:00:00Z"}]])
+            flow.execute(p, run.id, "release")
+            self.assertEqual(flow.advance(p, runlog.get(run.id))["state"], "done")
+        text = body.read_text()
+        self.assertIn("| release | ok | Published the release v1.2.0 |", text)  # the run's real state, to its end
+        self.assertEqual(text.count("Run `" + run.id), 1)
+        self.assertIn("Reviewed by the notes check.\n\nCloses nothing: T-7", text)  # what was below it stays
 
     def test_the_default_branch_is_never_pushed(self):
         git("checkout", "-q", "main", cwd=self.repo)

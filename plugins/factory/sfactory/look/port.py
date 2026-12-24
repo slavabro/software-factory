@@ -8,20 +8,25 @@ scheme, and keep the image and the facts. The rules every adapter keeps are prov
   that never appears, or a page that cannot be measured are a Shot with `ok` False, a `why`, and no file at `dest`.
 - `ok` True means the image is at `dest` and `status` is below 400. How the page looks is evidence for the person, never
   a failure: `scheme_applied` (whether the browser applied the requested `prefers-color-scheme`), sideways overflow and
-  console errors are facts on the Shot.
+  console errors are facts on the Shot: `errors` counts them, and `messages` keeps what the first ERRORS_KEPT said,
+  each on one line and cut at ERROR_CHARS (`kept_errors`), so the person can judge them.
 - An image is at most MAX_HEIGHT tall: a taller page is cut there, and `height` and `cut_at` say so.
 - `DriverError` is raised only when the browser itself fails, so the look could not be taken at all (the step's
   "not looked")."""
 
 from __future__ import annotations
 
-from dataclasses import asdict, dataclass
+import itertools
+from collections.abc import Iterable
+from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any, Protocol
 
 from .spec import Look
 
 MAX_HEIGHT = 6000  # the tallest image a shot keeps, in CSS pixels
+ERRORS_KEPT = 5  # console errors whose text a shot keeps (it counts them all)
+ERROR_CHARS = 300  # the longest a kept error's text is
 
 
 class DriverError(RuntimeError):
@@ -41,11 +46,21 @@ class Shot:
     scheme_applied: bool | None = None
     overflow_x: bool | None = None  # the page is wider than the viewport
     errors: int = 0  # uncaught exceptions and console errors while it loaded
+    messages: list[str] = field(default_factory=list)  # what the first of them said (kept_errors)
     height: int | None = None  # the page's full height
     cut_at: int | None = None  # the image's height when the page was taller than MAX_HEIGHT
 
     def record(self) -> dict[str, Any]:
         return asdict(self)
+
+
+def kept_errors(said: Iterable[str]) -> list[str]:
+    """The first ERRORS_KEPT errors' text, each on one line and at most ERROR_CHARS long."""
+    kept = []
+    for text in itertools.islice(said, ERRORS_KEPT):
+        line = " / ".join(part.strip() for part in str(text).splitlines() if part.strip())
+        kept.append(line if len(line) <= ERROR_CHARS else line[:ERROR_CHARS - 1].rstrip() + "…")
+    return kept
 
 
 def shot_for(look: Look, width: int, scheme: str, dest: Path) -> Shot:
