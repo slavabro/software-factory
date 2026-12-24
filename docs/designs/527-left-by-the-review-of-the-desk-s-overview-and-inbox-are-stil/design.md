@@ -547,17 +547,17 @@ its could-not-read branch already uses), and test 8 proves its words.
 
 ## Acceptance Criteria
 
-- [ ] `overview.broken_reading` and `overview.record_unread` no longer exist; a failed first read of the run log yields "What is broken couldn’t be fully read: the run log." with the reason in the vitals' note only, never "Nothing is broken."; under way beats failed (tests 6, 15).
-- [ ] `confirm_remove_repo` with `live.reading` says the state is still being read and prints no "()" (test 8).
-- [ ] A down `Live` from `Desk.live` carries `read`, and `readings.every` of a reading with an error is its `retry` (tests 1, 5).
-- [ ] `READERS` has `overview.runs`, `overview.fleet`, `overview.plan` and no `overview.record`; each part's failure is shown with its own reason, and the other two parts show their values (test 7).
-- [ ] `Desk.framed` has no `forget` and `Kept._read` handles `Unanswered`; a kept real answer is not dropped (tests 2, 10).
-- [ ] `Desk.live` has no `cast`, and `python -m mypy engine` passes.
-- [ ] `health.READING.key == "reading"`, `status.STATUSES` has a `reading` state, and the top bar, the Overview's Engine tile and `engine_window` draw it with that state, not `unknown` (tests 12, 13, 17).
-- [ ] The Inbox's answered fold is inside `live_region("answered", …)` and its page asks again at 5 s while being read (test 9).
-- [ ] `finding` and `vitals` choose the queue's sentence through `waits_sentence` and `still_reading` only; "under way" is tested only through `Reading.under_way` (tests 1, 14).
-- [ ] `Desk.overview_reads` reads the queue through `inbox_reading`, the same call `inboxed` uses: one failed read shows on both pages, and the queue is fetched once (test 16).
-- [ ] The two test findings are met: the quick half of the expiry test has `first=5.0`; the heavy-slot test keeps `addCleanup(go.set)`; the down-engine tests are renamed and a background one proves a look never waits for the connect (test 11).
+- [x] `overview.broken_reading` and `overview.record_unread` no longer exist; a failed first read of the run log yields "What is broken couldn’t be fully read: the run log." with the reason in the vitals' note only, never "Nothing is broken."; under way beats failed (tests 6, 15).
+- [x] `confirm_remove_repo` with `live.reading` says the state is still being read and prints no "()" (test 8).
+- [x] A down `Live` from `Desk.live` carries `read`, and `readings.every` of a reading with an error is its `retry` (tests 1, 5).
+- [x] `READERS` has `overview.runs`, `overview.fleet`, `overview.plan` and no `overview.record`; each part's failure is shown with its own reason, and the other two parts show their values (test 7).
+- [x] `Desk.framed` has no `forget` and `Kept._read` handles `Unanswered`; a kept real answer is not dropped (tests 2, 10).
+- [x] `Desk.live` has no `cast`, and `python -m mypy engine` passes.
+- [x] `health.READING.key == "reading"`, `status.STATUSES` has a `reading` state, and the top bar, the Overview's Engine tile and `engine_window` draw it with that state, not `unknown` (tests 12, 13, 17).
+- [x] The Inbox's answered fold is inside `live_region("answered", …)` and its page asks again at 5 s while being read (test 9).
+- [x] `finding` and `vitals` choose the queue's sentence through `waits_sentence` and `still_reading` only; "under way" is tested only through `Reading.under_way` (tests 1, 14).
+- [x] `Desk.overview_reads` reads the queue through `inbox_reading`, the same call `inboxed` uses: one failed read shows on both pages, and the queue is fetched once (test 16).
+- [x] The two test findings are met: the quick half of the expiry test has `first=5.0`; the heavy-slot test keeps `addCleanup(go.set)`; the down-engine tests are renamed and a background one proves a look never waits for the connect (test 11).
 - [ ] The Overview and the Inbox have no sideways scroll at phone width and read in both themes (look:overview, look:inbox).
 
 ## Open Questions
