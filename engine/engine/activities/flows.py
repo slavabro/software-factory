@@ -52,7 +52,8 @@ from temporalio.exceptions import ApplicationError, WorkflowAlreadyStartedError
 from temporalio.service import RPCError, RPCStatusCode
 
 from engine import discuss, factory
-from engine import sleeps
+from engine import process, sleeps
+from engine.activities.repo import HEARTBEAT_EVERY
 from engine import settings as settings_mod
 from engine.recorded import recorded
 from engine.factory import agentsession, config, identity, install
@@ -572,16 +573,41 @@ class FlowActivities:
             return production.step_act(self.settings, run.project, run.subject, entry["production"], given, who,
                                        roll_out)
 
+        run_now = runlog.get(inp.run_id)
+        worktree = Path(run_now.root) if run_now is not None and run_now.root else None
+        here = worktree is not None and worktree.is_dir()
+
+        def started(pid: int) -> None:
+            if here:
+                assert worktree is not None
+                process.write_pidfile(worktree, pid)  # a later attempt, or a cancel, finds and stops its group
+
         def go() -> dict[str, Any]:
             with merged(inp.ref, inp.run_id) as project:
                 try:
                     done: dict[str, Any] = factory_flow.execute(project, inp.run_id, inp.step, act,
-                                                                 attempt=inp.attempt, slept=self._slept_since)
+                                                                 attempt=inp.attempt, slept=self._slept_since,
+                                                                 started=started)
                     return done
                 except factory_flow.FlowError as e:
                     raise _flow_error(e) from None
 
-        done = await asyncio.to_thread(go)
+        if here:
+            assert worktree is not None
+            await asyncio.to_thread(process.kill_stale, worktree)  # a command a dead worker left running in it
+        # the commands run until they end: the activity says it is alive while they run, and a cancel (the run
+        # stopped, the worker shutting down) takes the running command's whole group
+        task = asyncio.ensure_future(asyncio.to_thread(go))
+        try:
+            while not task.done():
+                activity.heartbeat()
+                await asyncio.wait({task}, timeout=HEARTBEAT_EVERY)
+        except asyncio.CancelledError:
+            if here:
+                assert worktree is not None
+                await asyncio.to_thread(process.kill_stale, worktree)
+            raise
+        done = task.result()
         await asyncio.to_thread(report_current, inp.ref, inp.run_id)
         message = str(done["result"])
         run = runlog.get(inp.run_id)

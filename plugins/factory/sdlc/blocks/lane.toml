@@ -1,6 +1,6 @@
 kind = "script"
 name = "Land what is queued"
 does = "Lands the changes in the lane one after another (`factory pr lane`): each on a candidate of its own, the default branch plus the change, tested on that commit and landed as that commit. A change that conflicts (as git says), fails its checks after `[landing] reruns` re-runs, or no longer passes the merge gate's rules is put out with the reason and the log on its pull request, and the lane goes on. Holds while the default branch's checks are red or its newest rollout failed; only a change marked to go first passes. Records which rollout carries each landed change. Exits 75 when a candidate's checks are still running at the deadline: the step runs again and goes on from the lane's record."
-run = ["factory pr lane --wait-minutes \"${FACTORY_IN_WAIT_MINUTES:-40}\""]
+run = ["factory pr lane ${FACTORY_IN_WAIT_MINUTES:+--wait-minutes \"$FACTORY_IN_WAIT_MINUTES\"}"]
 runs_in = ["session", "engine"]
 reads = ["ci.gate", "ci.plumbing", "merge.hold_label", "merge.review_block", "merge.review_check", "merge.review_exempt", "merge.light_check", "merge.docs_only", "landing.candidates", "landing.reruns"]

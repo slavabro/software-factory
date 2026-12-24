@@ -1089,7 +1089,8 @@ def requires_problems(value: Any, catalog: Catalog, earlier: list[str]) -> list[
 
 def hook_problems(phase: str, value: Any) -> list[str]:
     """`before` / `after`: a list of actions, each a shell command (`run`) or a repo script (`script`, `args`), with an
-    optional `name`, `blocking` (default true: a failure fails the step) and `timeout_seconds` (default 600)."""
+    optional `name`, `blocking` (default true: a failure fails the step) and `timeout_seconds` (none by default: it runs until it
+    ends)."""
     if not isinstance(value, list):
         return [f"{phase}: a list of actions, each {{\"run\": \"a command\"}} or {{\"script\": \"path/in/repo\"}}"]
     found = []

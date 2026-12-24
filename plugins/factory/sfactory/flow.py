@@ -45,8 +45,6 @@ from . import agentsession, callflow, causes, closed, delivery, flowstats, locks
 from .config import Config
 from .merge import queue as lane_queue
 
-HOOK_TIMEOUT = 600  # seconds, unless an action sets timeout_seconds
-COMMAND_TIMEOUT = 3600  # a script step's own commands
 TAIL_LINES = 20  # of an action's output, shown to whoever runs the step; never stored
 CHECK_RETRIES = 2  # extra agent turns a failing `after` check may cause (`limits.check_retries`)
 WHY_LINES = 25  # lines of a failed check's output kept: a checker's explanation is a paragraph, not a line
@@ -1017,29 +1015,41 @@ def _close_outputs(project: sdlc.Project, run: runlog.Run, row: runlog.StepRow, 
                 "kept": kept, "summary": summary, "links": links, "note": found["note"]}
 
 
-def run_action(root: Path, action: dict[str, Any], env: dict[str, str], log: Path | None = None) -> dict[str, Any]:
+def run_action(root: Path, action: dict[str, Any], env: dict[str, str], log: Path | None = None,
+               started: Callable[[int], None] | None = None) -> dict[str, Any]:
     """One `before`/`after` action or command, in the repo's root: its name, kind, exit code, time and the tail of
     its output (for whoever runs the step; the run log keeps only the code and the time). `log`: where the full output
-    of one that failed is kept."""
+    of one that failed is kept. It runs until it ends: the factory gives it no time of its own (a step that waits ends
+    at its own declared wait), only a `timeout_seconds` its project declared stops it. It runs in its own process
+    group, and stopped (at that limit, or the step stopped under it: a cancel, a shutdown) the whole group goes with
+    it. `started` is told the group's id once it runs, so whoever runs the step can stop it."""
     if "run" in action:
         argv, kind = ["sh", "-c", action["run"]], "command"
     else:
         argv, kind = [str(root / action["script"]), *action.get("args", [])], "script"
     name = action.get("name") or action.get("run") or action.get("script")
-    timeout = action.get("timeout_seconds", HOOK_TIMEOUT)
-    started = time.monotonic()
+    timeout = action.get("timeout_seconds")
+    started_at = time.monotonic()
     try:
         # one stream, in the order it was written: what a command prints last (a test run's verdict) stays last
-        done = subprocess.run(argv, cwd=root, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
-                              timeout=timeout, stdin=subprocess.DEVNULL)
-        code, output = done.returncode, gh_mod.without_hints(done.stdout or "")
-    except subprocess.TimeoutExpired as exc:  # what it had written comes as bytes, or None
-        wrote = gh_mod.without_hints(exc.stdout.decode(errors="replace") if isinstance(exc.stdout, bytes)
-                                 else exc.stdout or "")
-        code, output = 124, wrote + ("\n" if wrote and not wrote.endswith("\n") else "") + f"timed out after {timeout} s"
+        proc = subprocess.Popen(argv, cwd=root, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
+                                stdin=subprocess.DEVNULL, start_new_session=True)
     except OSError as e:
-        code, output = 127, f"could not run: {e.strerror or e}"
-    result = {"name": name, "kind": kind, "code": code, "seconds": round(time.monotonic() - started, 3),
+        proc, code, output = None, 127, f"could not run: {e.strerror or e}"
+    if proc is not None:
+        try:
+            if started is not None:
+                started(proc.pid)
+            wrote, _ = proc.communicate(timeout=timeout)
+            code, output = proc.returncode, gh_mod.without_hints(wrote or "")
+        except subprocess.TimeoutExpired:
+            runner.stop_group(proc)
+            wrote = gh_mod.without_hints(proc.communicate()[0] or "")
+            code, output = 124, wrote + ("\n" if wrote and not wrote.endswith("\n") else "") + f"timed out after {timeout} s"
+        except BaseException:
+            runner.stop_group(proc)  # the step stopped under it: the command goes, with all it started
+            raise
+    result = {"name": name, "kind": kind, "code": code, "seconds": round(time.monotonic() - started_at, 3),
               "blocking": action.get("blocking", True), "tail": output.splitlines()[-TAIL_LINES:]}
     if log is not None and code != 0:
         with contextlib.suppress(OSError):
@@ -1050,12 +1060,14 @@ def run_action(root: Path, action: dict[str, Any], env: dict[str, str], log: Pat
 
 
 def _actions(run: runlog.Run, seq: int, attempt: int, step: str, phase: str,
-             actions: list[dict[str, Any]], given: dict[str, str] | None = None) -> tuple[bool, list[dict[str, Any]]]:
-    """Run the actions in order, each recorded; stop at the first blocking failure. (all blocking ones passed, results)"""
+             actions: list[dict[str, Any]], given: dict[str, str] | None = None,
+             started: Callable[[int], None] | None = None) -> tuple[bool, list[dict[str, Any]]]:
+    """Run the actions in order, each recorded; stop at the first blocking failure. (all blocking ones passed, results)
+    `started`: told each one's process group as it starts (run_action)."""
     results = []
     log = outputs.folder(run.id, step, attempt) / "log.txt" if phase == "run" else None
     for action in actions:
-        result = run_action(Path(run.root), action, _env(run, step, phase, attempt, given), log)
+        result = run_action(Path(run.root), action, _env(run, step, phase, attempt, given), log, started)
         runlog.hook(run.id, seq, phase, str(result["name"]), result["kind"], result["code"], result["seconds"])
         results.append(result)
         if result["code"] != 0 and result["blocking"]:
@@ -1234,14 +1246,16 @@ Act = Callable[[dict[str, Any], runlog.Run, dict[str, str]], tuple[bool, str]]  
 
 
 def execute(project: sdlc.Project, run_id: str, step: str, act: Act | None = None,
-            attempt: int = 0, slept: Callable[[str], bool] | None = None) -> dict[str, Any]:
+            attempt: int = 0, slept: Callable[[str], bool] | None = None,
+            started: Callable[[int], None] | None = None) -> dict[str, Any]:
     """A script step: its commands, in order, in the repo's root; ok when all pass. What it announces is the
     engine's to deliver (the entry's `announce`), once the step is ok. A production step runs no commands: `act`,
     the engine's, does it through the deploy record, once the safety rule lets it (`production_refusal`); with no
     `act` (a session) it fails, saying only the engine does that. Its summary is the step's result. `attempt` names
     the try that is meant (the engine's): run again, even while the first still runs, its commands run once.
     `slept` (the engine's: whether the machine slept since the step began, by its record) makes a step that failed
-    while the machine slept end interrupted: no verdict, it runs again (the catalog's `sleep_retries`)."""
+    while the machine slept end interrupted: no verdict, it runs again (the catalog's `sleep_retries`). `started` is
+    told each command's process group as it starts, so the engine can stop it (activities/flows.py)."""
     with _one(run_id, step, attempt):
         run = _reload(run_id)
         if row := _ended(run, step, attempt):
@@ -1251,11 +1265,11 @@ def execute(project: sdlc.Project, run_id: str, step: str, act: Act | None = Non
             return {**_recorded(run, row), "announce": entry.get("announce", "") if ok else "",
                     "events": outputs.read_events(out) if ok else [],
                     "starts": outputs.read_starts(out) if ok else [], "hands_over": entry.get("hands_over", [])}
-        return _execute(project, run_id, step, act, slept)
+        return _execute(project, run_id, step, act, slept, started)
 
 
 def _execute(project: sdlc.Project, run_id: str, step: str, act: Act | None,
-             slept: Callable[[str], bool] | None) -> dict[str, Any]:
+             slept: Callable[[str], bool] | None, started: Callable[[int], None] | None) -> dict[str, Any]:
     run = _reload(run_id)
     entry = _expect(project, run, step, ("script",))
     row = run.open_step
@@ -1272,8 +1286,9 @@ def _execute(project: sdlc.Project, run_id: str, step: str, act: Act | None,
         ok, said = (False, f"Not done: {problem}") if problem else _act_once(entry, _reload(run_id), row, given, act)
         outputs.result_path(outputs.folder(run.id, step, row.attempt)).write_text(json.dumps({"summary": said}))
     else:
-        actions = [{"run": c, "name": c, "timeout_seconds": COMMAND_TIMEOUT} for c in step_commands(project, run, entry)]
-        ok, results = (False, []) if problem else _actions(run, row.seq, row.attempt, step, "run", actions, given)
+        actions = [{"run": c, "name": c} for c in step_commands(project, run, entry)]
+        ok, results = (False, []) if problem else _actions(run, row.seq, row.attempt, step, "run", actions, given,
+                                                                   started)
         if (names := named_tiers(entry)) and not problem:
             from . import gate
 

@@ -4,19 +4,10 @@
 # what" in a flow); a line listed twice occurs twice.
 
 name = "Script steps' kill time and the CI and landing waits"
-mechanism = "A script step has no kill time: it ends when its command ends. A hang is caught by the step's own declared wait (one owner: the flow's step) or by the event it waits for; a kill takes the whole process group and is classed as the world's. The CI and landing waits then become the `ci.done` and landed events, the step ends and the run waits holding no place."
+mechanism = "A script step has no kill time: it ends when its command ends, in its own process group, and a stop takes the whole group (values-bounds). What is left is one owner per wait, `factory pr`'s: DEFAULT_LANDING_MINUTES goes when the landing waits on the lane's queued and rollout-healthy events (the landing work), DEFAULT_WAIT_MINUTES when the checks wait on a `ci.done` event for the head (the polls area); publish-release's wait and poll go when it follows `landed` (the landing work)."
 entries = [
-  "engine/engine/workflows/flow.py | const COMMANDS",
-  "plugins/factory/sdlc/blocks/landed.toml | 120 in 'ait-minutes \"${FACTORY_IN_WAIT_MINUTES:-120}\"'",
-  "plugins/factory/sdlc/blocks/lane.toml | 40 in 'ait-minutes \"${FACTORY_IN_WAIT_MINUTES:-40}\"'",
-  "plugins/factory/sdlc/flows/feature-delivery.json | landed | inputs.wait_minutes=120",
-  "plugins/factory/sdlc/flows/landing.json | land | inputs.wait_minutes=40",
-  "plugins/factory/sdlc/flows/quick-change.json | landed | inputs.wait_minutes=120",
-  "plugins/factory/sdlc/processes/upgrade.json | checks | inputs.wait_minutes=40",
   "plugins/factory/sfactory/delivery.py | const POLL_SECONDS",
   "plugins/factory/sfactory/delivery.py | const WAIT_MINUTES",
-  "plugins/factory/sfactory/flow.py | const COMMAND_TIMEOUT",
-  "plugins/factory/sfactory/flow.py | const HOOK_TIMEOUT",
   "plugins/factory/sfactory/merge/checks.py | const POLL_SECONDS",
   "plugins/factory/sfactory/merge/cli.py | const DEFAULT_LANDING_MINUTES",
   "plugins/factory/sfactory/merge/cli.py | const DEFAULT_WAIT_MINUTES",

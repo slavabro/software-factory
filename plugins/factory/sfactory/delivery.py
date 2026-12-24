@@ -25,7 +25,7 @@ from . import gh as gh_mod
 from . import outputs, runlog
 from .config import Config
 
-WAIT_MINUTES = 45  # how long Publish the release waits for the PR to merge by default (a script step has 60)
+WAIT_MINUTES = 45  # how long Publish the release waits for the PR to merge by default
 POLL_SECONDS = 30
 TAG = re.compile(r"[A-Za-z0-9][A-Za-z0-9._/+-]*")
 
