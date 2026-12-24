@@ -243,8 +243,8 @@ project binds a kind to it in `.factory/actions.toml`. It runs no looks step.
 One flow, and only a change you approved that landed closes a task, once the rollout that carries it is healthy (the
 landing wait's `factory task step close`; the PR only names the task, it never closes it on merge): an approval moves it
 to the next step, and Drop is the explicit way out. What the review gate leaves below its bar is filed the same way, by a task step:
-the gate is an agent step whose box cannot write the task store, so it keeps the findings as `left.md` (a list item each;
-`Nothing left.` when none are) and the PR's `name-in-pr` step, outside the box, files them as one task, kept current across rounds, and names it in
+the gate is an agent step whose box cannot write the task store, so it keeps its report (`review.json`) and the PR's
+`name-in-pr` step, outside the box, files the findings it neither fixed nor rebutted as one task, kept current across rounds, and names it in
 the PR; filing that fails fails that step, so the run stops there, saying where the findings are kept. Any other agent step that wants tasks made (the upgrade's, the efficiency review's) keeps them as `## <title>` sections in `tasks.md`, and the `file-tasks` step after it (`factory:task-file`) files each once, skipping a title already open, and fails naming the file when it cannot. A variant is a patch (`extends` + `patch`) of the project's main flow, so a step or stage a project adds there
 is in every variant; a step a variant skips may be gone already, and a variant that no longer fits (the project's main
 flow lacks a step it changes, or a step refers to one it leaves out) runs the main flow, with a warning from
@@ -518,12 +518,12 @@ agent step stays open, the question is in the inbox (the one answer is `answered
 ID (a client that cannot resume starts fresh with the step's whole prompt and the answer). The step's note keeps what it
 asked and was told. No result, or one that is not the schema's, is the contract's failure: the same session is asked
 once more, then the step fails with the cause `contract` (`causes.CONTRACT`), which no block may report as an outcome.
-So does a review gate's `done` while a lens it chose has no report: its block (`review-gate.md`) lists each lens with
-its verdict, and one with none, or one `factory lenses --changed` chooses that the block leaves out, is the contract's
-failure, asked again the same way (`flow.gate_contract`). So is a fix of a finding at the bar that the lens which
-raised it did not read again (`lenses.bar_fixes`: each fixed item under Must change says `re-read: resolved`); a fix the
-re-read finds wrong is unresolved, filed with what is left. The merge question's Tests and CI view says how many of the
-gate's lenses reported and that the fixes were re-read. A step's session runs its subagents in the foreground, so its turn, and with it the step,
+A review gate's contract is its report, `review.json`: the block's `after` check, `factory lenses --check-report`,
+fails while a lens `factory lenses --changed` chooses, or one a finding names, has not reported, or a fixed finding at
+the bar was not read again by a lens that raised it (`reread: resolved`; a fix the re-read finds wrong is unresolved,
+filed with what is left). Like any failing check it goes back to the same session, within `check_retries`. The merge
+question's Tests and CI view says, from the report, how many of the gate's lenses reported and that the fixes were
+re-read; the block in the PR (`review-gate.md`) is for people, and no step parses it. A step's session runs its subagents in the foreground, so its turn, and with it the step,
 cannot end while a lens still runs.
 A step past its time budget (`budget_minutes`) is never killed silently: the engine stops the agent where it is, keeps
 its session and asks the same way, "continue or stop" (`factory engine flow answer RUN STEP continue`). Continue goes

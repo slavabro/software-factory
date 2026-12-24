@@ -60,21 +60,21 @@ Your prompt has the paragraph "This step runs again" and names the folder that h
 `previous.md` and `changes.md`: read all three first. Review in full (sections 3 to 7 as written) when any of these
 holds, and say which:
 
-- `previous.md` lists no `review-gate.md` among its kept files, or says the last attempt did not end ok;
+- `previous.md` lists no `review.json` among its kept files, or says the last attempt did not end ok;
 - the person's words in `feedback.md` contain "full review" (in any case), or, when they gave no words, what they wrote
   where the paragraph points (the task's and the pull request's comments) does;
 - `changes.md` says the change could not be told;
 - `changes.md` shows more changed lines (added plus removed) than half of the branch's own diff.
 
-Otherwise review incrementally: read the earlier `review-gate.md` (in the folder `previous.md` names) and the patch
+Otherwise review incrementally: read the earlier `review.json` and `review-gate.md` (in the folder `previous.md` names) and the patch
 `changes.md`'s command shows, choose the lenses as in section 3, and run again only a lens that was not in the earlier
 block, that had a finding not fixed, or whose area the patch or the person's words touch (its skill's description says
 what it judges), or when the patch changes a `CLAUDE.md` or a file of the project's rules or SDLC folder; when unsure,
-run it. Carry every other lens forward: its findings stand as the earlier block has them. Say which lenses run and
+run it. Carry every other lens forward: its findings stand as the earlier report has them. Say which lenses run and
 which are carried forward, each with why, and add to each prompt of section 5:
 
 > This is a re-review. Since the last review the change moved as `<the command changes.md gives>` shows, and the person
-> said: <their words, or "nothing">. Your earlier findings: <the lens's findings from the earlier block>. Say for each
+> said: <their words, or "nothing">. Your earlier findings: <the lens's findings from the earlier report>. Say for each
 > whether the change still resolves it; then review what moved, and report on an untouched part only what the move
 > breaks.
 
@@ -103,8 +103,8 @@ ancestor of one. A lens reads its own skill for the rest.
 Launch the chosen lenses in the listed order with the subagent tool, each a general-purpose subagent. **Never a fork**:
 a fork inherits this conversation. Independent lenses may be launched in one message. Run each in the foreground and
 wait for every lens's report before you go on: never end your turn while a lens runs. In a flow, ending your turn ends
-the step, and a gate whose lenses did not all report has not kept its contract: the flow asks you once more, then fails
-the step (class `contract`). Each prompt is self-contained and
+the step, and a gate whose lenses did not all report has not kept its contract: the step's check (`factory lenses
+--check-report`) sends you back to run them. Each prompt is self-contained and
 says nothing about why the change was made beyond the commit messages. Fill the `<...>` values (`<practice>` only for a lens whose entry has a `practice`):
 
 > You are a reviewer of a pull request you did not write. Follow the skill `<lens skill>`<, for the practice `<practice>`,> in mode `code`; the input is
@@ -122,9 +122,9 @@ says nothing about why the change was made beyond the commit messages. Fill the 
 Severity: blocking means it breaks behaviour or violates an explicit rule of the project and must change before merge;
 major is real and worth fixing but can merge; minor is a nit or an improvement.
 
-A lens that returns no `Looked at:` line, or findings off the contract, is re-asked once; if it still fails, record its
-verdict as `no report`, with why, in the block. A silent lens is not a clean one: in a flow the step has not kept its
-contract while any lens it chose has no report.
+A lens that returns no `Looked at:` line, or findings off the contract, is re-asked once; if it still fails, record it
+as not reported, with why, in the report and the block. A silent lens is not a clean one: in a flow the step has not
+kept its contract while any lens it chose has no report.
 
 ## Capability specs (when the repo has them)
 
@@ -181,20 +181,39 @@ raises no new findings and nothing is fixed after it. A fix it finds not resolve
 did not resolve it (re-read: <why>)`, open at the bar like a finding still unresolved after round 2.
 
 Every fixed finding at the bar says who read the fix again: round 2 for round 1's fixes, the check for round 2's.
-In a flow a block with a `fixed in` that has no `re-read: resolved` has not kept the step's contract: the flow asks you
-once more, then fails the step (class `contract`).
 
-**What is left is filed.** The findings below the bar, and those at it still unresolved after round 2 or the check, are kept for one
-task: save `left.md` in the folder for kept files, each finding a list item (`- [lens, severity] place: finding. Fix:
-...`), and a link to the task and its branch; with nothing left, the one line `Nothing left.` Rebutted findings are not
-in it. Do not run `factory task new`: your box cannot write the task store. The flow's step after you files `left.md` as
-one task, "Left by the review of <task title> (#<task key>)", kept current if a later round leaves something else, and
-names it in the pull request; if it cannot, that step fails and the run stops there. The block's Left section lists the
-findings and says the flow files them under that title. Outside a flow there is no task to link: present them instead.
+**What is left is filed.** The findings below the bar, and those at it still unresolved after round 2 or the check, are
+left for one task. Do not run `factory task new`: your box cannot write the task store. In a flow the step after you
+files them from your report as one task, "Left by the review of <task title> (#<task key>)", kept current if a later
+round leaves something else, and names it in the pull request. The block's Left section lists them and says the flow
+files them under that title. Outside a flow there is no task to link: present them instead.
 
-Save the block as `review-gate.md` in the folder your prompt names for kept files ("Save any file worth keeping ...
-in <folder>"); the flow puts it in the pull request's body. Print it too. Outside a flow also write it to
-`<OUT>/review-gate.md`. The section heading is exactly `## Review gate`: a project's `[merge] review_block` or
+**The report** is what the factory reads: save it as `review.json` in the folder your prompt names for kept files
+("Save any file worth keeping ... in <folder>"), outside a flow in `<OUT>/review.json`. One entry per lens chosen in
+section 3, run or carried forward, and one per consolidated finding of section 6:
+
+```json
+{
+  "lenses": [
+    {"name": "code", "reported": true, "attempt": 2, "looked_at": "<its Looked at>"},
+    {"name": "architect", "reported": true, "attempt": 1, "carried": true},
+    {"name": "designer", "reported": false, "why": "<why it gave no report>"}
+  ],
+  "findings": [
+    {"lenses": ["code", "architect"], "severity": "major", "place": "<path or section>", "finding": "<what is wrong>",
+     "fix": "<what to do>", "outcome": "fixed", "note": "fixed in <short hash>: <what changed>", "reread": "resolved"}
+  ]
+}
+```
+
+`severity` is `blocking`, `major` or `minor`. A finding at the bar has an `outcome`: `fixed` (its `note` says `fixed in
+<short hash>` and what changed; `reread` is `resolved` once the lens that raised it read the fix again), `rebutted`
+(`note`: the reason) or `unresolved` (`note`: why). A finding below the bar has none: it is left. In a flow the step's
+check, `factory lenses --check-report review.json`, fails while a lens it chose, or one a finding names, is not
+`reported`, or a fixed finding is not `reread: resolved`, and sends you back to finish it.
+
+Save the block as `review-gate.md` beside it; the flow puts it in the pull request's body. Print it too. Outside a
+flow also write it to `<OUT>/review-gate.md`. The section heading is exactly `## Review gate`: a project's `[merge] review_block` or
 `review_check` may name it, and the project's merge bar may require it. The block follows
 the review template (`plugins/factory/templates/pr-review.md`: verdict, what it changes, must change, reviewers, left,
 tests; the block keeps the reviewers at its head):
@@ -249,11 +268,9 @@ not filed>, holding:
 
 Each chosen lens has its line, named as `factory lenses` names it, and its verdict is what it reported: `no findings`,
 `<n> findings (<b> blocking, <m> major, <k> minor)` (`1 finding` for one), or `no report (<why>)`; a note may follow
-after `;`. The flow reads these lines: the merge question says how many lenses reported and that the fixes were re-read,
-and a lens with no verdict, one `factory lenses` chose that the block leaves out, or a fixed finding under Must change
-with no `re-read: resolved` keeps the step from ending done.
-Tick boxes honestly; a box is a state in words, never a colour. A lens carried forward keeps its findings in the block
-as they stood, so the latest block holds every lens and the next round can carry it forward.
+after `;`. The block says what the report holds; the flow reads the report, never the block.
+Tick boxes honestly; a box is a state in words, never a colour. A lens carried forward keeps its findings in the report
+and the block as they stood, so the latest report holds every lens and the next round can carry it forward.
 
 ## When nobody can answer
 
