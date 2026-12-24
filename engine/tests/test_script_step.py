@@ -8,6 +8,7 @@ from __future__ import annotations
 import asyncio
 import os
 import subprocess
+import sys
 import tempfile
 import time
 from pathlib import Path
@@ -81,17 +82,20 @@ class ScriptStepTest(Base):
         asyncio.run(until(lambda: not alive(child), "gone: the command's child, after the cancel"))
 
     def test_a_command_a_dead_worker_left_is_stopped_before_the_step_runs_again(self):
-        stray = subprocess.Popen(["sleep", "60"], start_new_session=True)
-        self.addCleanup(lambda: alive(stray.pid) and process.kill_group(stray.pid, 0))
+        # the stray is an orphan in its own group, as a dead worker leaves it: not this test's child, so it is reaped by
+        # whoever adopts it once it is killed, and not left a zombie only this test could reap
+        spawn = "import subprocess; print(subprocess.Popen(['sleep', '60'], start_new_session=True).pid)"
+        stray = int(subprocess.run([sys.executable, "-c", spawn], capture_output=True, text=True, check=True).stdout)
+        self.addCleanup(lambda: alive(stray) and process.kill_group(stray, 0))
         inp = self.started()
-        process.write_pidfile(outputs.root() / inp.run_id, stray.pid)  # as an attempt on a worker that died left it
+        process.write_pidfile(outputs.root() / inp.run_id, stray)  # as an attempt on a worker that died left it
         self.child.write_text("")
 
         async def go() -> None:
             env = ActivityEnvironment()
             task = asyncio.create_task(env.run(self.acts.flow_exec, inp))
             await until(lambda: self.child.read_text().strip(), "started: the step's own command")
-            await until(lambda: stray.poll() is not None, "gone: the command the dead worker left")
+            await until(lambda: not alive(stray), "gone: the command the dead worker left")
             env.cancel()
             try:
                 await task
