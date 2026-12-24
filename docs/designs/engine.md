@@ -95,26 +95,31 @@ appends the time), `<event>-<8 hex>` from an event, `<run id>/<step>-<attempt>` 
 `~/.local/state/solo/worktrees/<repo>/flow-<process>/<run id>`, log and report under
 `logs/<repo>/flow-<process>/`. An answer continues in the same worktree.
 
-**The worker keeps the machine awake while it does work** (`engine/awake.py`; `caffeinate -s -i -w <pid>` on macOS,
+**The machine is held while some run has work in flight** (`engine/awake.py`; `caffeinate -s -i -w <pid>` on macOS,
 `systemd-inhibit` on Linux, both from `sfactory/hostos.py`): Temporal's timeouts are server wall-clock timers, so a
-laptop that sleeps mid-run would come back to timeouts that already fired. Every activity of every workflow that is
-not upkeep holds it, so agent sessions, script steps and whatever comes next are covered alike, and the hold outlives
-the last activity by 90 s so no gap between steps lets the machine sleep. A run waiting for a person has no activity
-and holds nothing. An upkeep pass holds it only when it says it is work (`awake.work`): delivery's read, while a
-release waits only for its CI to ship by itself (`delivery.on_its_way`). Its reads come every minute, inside the 90 s,
-so the hold lasts until it ships.
+laptop that sleeps mid-run would come back to timeouts that already fired. The hold is a function of state only; no
+constant of time decides it (a test pins that). The worker keeps one hold for the runs it has in flight. A run is in
+flight from its first activity until its turn ends, which its workflow module says (`turn_ended`): it is done, or it
+waits on a person (an answer, the spend switch, a wave's yes), on another run (a run place) or on the engine's build.
+The span between includes every wait the engine itself sets between two activities (a retry's backoff, a world
+pause, a rollout's look), so none needs a timer to bridge it. A wait on the engine's build is not held: the build comes
+from a deploy, which restarts the worker and so ends every hold anyway, and that wait can last hours. A run whose
+workflow ends without its turn's end (terminated or reset from outside) is dropped at the next activity's end, when
+the holder asks Temporal which of its idle runs are still open (one describe each). A worker that dies releases its
+hold, because the hold watches its pid. An upkeep pass holds only while it says it is work (`awake.work`): delivery,
+from the pass whose plan has a release on its way to ship by itself (`delivery.on_its_way`) to the first pass whose
+plan has none.
 
-- **No gap after a person's answer.** While a run waits for a person the machine's idle timer runs out, so the face
-  that takes the answer or a resume (`ops.answer_flow`, `ops.resume_run`) holds the machine itself (`awake.handing`)
-  from before the run's workflow starts until the record shows the worker took it; the worker's hold is on by then.
-  On 24 Dec the worker's hold came 4 s after the last one ended, and that was enough for the build step to sleep
-  for hours.
+- **No gap at a handover.** A run that waits on a person, or one not begun, holds nothing until the worker's first
+  activity. Every face's start and signal (an answer, a resume, a start by hand, an action, an event, the spend switch,
+  a rollout and its yes) waits for its record (`engine/recorded.py`, read your writes), and that wait holds the
+  machine; the record is written by the worker's activity, which holds it by then. A test pins that every such
+  service function waits there.
 - **Held through a dark wake, woken from one only where it may be.** A Mac that slept anyway wakes for maintenance
   every few minutes and goes straight back, and holding off idle sleep (`-i`) does not stop that. So a hold also asks
   for no system sleep (`-s`), which macOS honours on AC only; with no gap between holds, that keeps a Mac that is
   awake awake, and lights no display. The machine is brought to a full wake (`caffeinate -u`, `hostos.wake_up`, which
-  lights the display) only where it may be in a dark wake: as a person's answer is handed over, and when an agent step
-  notices it slept. No test starts either: `tests/isolation.py` records what reaches `hostos` instead.
+  lights the display) only where it may be in a dark wake: when an agent step notices it slept. No test starts either: `tests/isolation.py` records what reaches `hostos` instead.
 - **What no hold stops is said.** On battery (`hostos.sleeps_anyway`) an agent step's attempt says in the run's log
   that the machine may sleep anyway and the step waits while it does. A sleep the step notices is said in the run's
   log as it is seen, and kept next to it (`<log>.slept`: seconds asleep, seconds awake, the step); the Desk's run

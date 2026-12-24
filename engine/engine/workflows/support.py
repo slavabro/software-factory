@@ -20,6 +20,12 @@ WAIT_FOR_BUILD = timedelta(minutes=10)  # between looks for a build that reads t
 BUILD_DEADLINE = timedelta(days=2)  # a repo still ahead of the engine by then: the signal fails, and says why
 
 
+def turn_ended(activity: str, result: object) -> bool:
+    """After this activity the signal has no work in flight (engine/awake.py): it is in and looked at, or it waits
+    for the engine's build."""
+    return activity == "support_sweep" or activity == "support_take" and result == BEHIND
+
+
 @workflow.defn(name="SupportSignal", versioning_behavior=VersioningBehavior.PINNED)
 class SupportSignal:
     @workflow.run

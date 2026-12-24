@@ -32,6 +32,12 @@ READ_RETRY = RetryPolicy(maximum_interval=timedelta(minutes=1))  # until the rea
 ASK_ONCE = RetryPolicy(maximum_attempts=1)
 
 
+def turn_ended(activity: str, result: object) -> bool:
+    """After this activity the rollout has no work in flight (engine/awake.py): it is over, or a wave waits for a
+    person's yes."""
+    return activity in ("production_done", "production_waits")
+
+
 class Stop(Exception):
     """The rollout ends here: (outcome, why)."""
 
@@ -100,6 +106,10 @@ class RolloutWorkflow:
             self._p.wave = n
             if wave.asks and n > self._yes:
                 self._doing("waiting", f"wave {n} ({', '.join(wave.instances)}) waits for your yes")
+                if workflow.patched("rollout-says-it-waits"):  # in the action log; the machine is not held for it
+                    await workflow.execute_activity(
+                        "production_waits", args=[inp.project, inp.environment, self._p], start_to_close_timeout=READ_TIME,
+                        retry_policy=RetryPolicy(maximum_attempts=3), summary=f"log that wave {n} waits for a yes")
                 if not await self._waited(lambda: self._yes >= n, YES_WITHIN):
                     raise Stop("stopped", f"wave {n} had no yes within {YES_WITHIN.days} days")
             self._doing("asking")

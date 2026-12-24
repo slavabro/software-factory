@@ -4,6 +4,7 @@ in its prompt beside the paragraph that says why it runs again. Through the real
 repo (and, for the engine, a worktree, its origin and the real catch-up merge); no model is called.
 Run: python3 -m unittest discover -s tests"""
 
+import json
 import os
 import shutil
 import subprocess
@@ -55,7 +56,7 @@ GATE = {
     "triggers": [{"manual": True}],
     "steps": [
         {"id": "build", "block": "repo:build", "stage": "Build"},
-        {"id": "gate", "block": "factory:review-code", "description": "Review gate", "makes": ["review-gate.md"]},
+        {"id": "gate", "block": "factory:review-code", "description": "Review gate"},
         {"id": "approve-merge", "block": "factory:approve", "exits": {"changes": "build", "rejected": "end"}},
     ],
 }
@@ -435,11 +436,19 @@ class GateReview(Session):
     """#372: the shipped review gate, sent back from the merge approval with "changes", is handed what its skill's
     re-entry section reads, and the bar it fixes to. The wiring and the skill's text, not what a model chooses."""
 
+    def setUp(self):
+        super().setUp()
+        env = mock.patch.dict(os.environ, {"PATH": f"{ROOT / 'home' / 'bin'}{os.pathsep}{os.environ['PATH']}"})
+        env.start()  # the gate's check is `factory lenses`, from this checkout
+        self.addCleanup(env.stop)
+
     def gate(self, run_id: str, block: str) -> dict:
         began = flow.begin(self.p, run_id, "gate")
         self.assertTrue(began["ok"], began)
         (Path(began["out"]) / "review-gate.md").write_text(block)  # what the skill keeps, as it says to
-        flow.end(self.p, run_id, "gate", "ok")
+        (Path(began["out"]) / "review.json").write_text(json.dumps({"lenses": [
+            {"name": n, "reported": True, "attempt": 1} for n in ("code", "architect")], "findings": []}))
+        self.assertTrue(flow.end(self.p, run_id, "gate", "ok")["ok"])
         return began
 
     def test_the_gate_is_handed_its_bar_its_last_block_the_words_and_the_change(self):
@@ -460,11 +469,11 @@ class GateReview(Session):
         self.assertIn(f"Read also, in {flow.inputs_folder(run_id, 'gate', 2) / 'reentry'}: previous.md", began["context"])
         files = files_of(run_id, "gate", 2)
         self.assertEqual(sorted(files), sorted(flow.REENTRY_FILES))
-        self.assertIn(f"in {outputs.folder(run_id, 'gate', 1)}: review-gate.md.", files["previous.md"])
+        self.assertIn(f"in {outputs.folder(run_id, 'gate', 1)}: review-gate.md, review.json.", files["previous.md"])
         self.assertIn("in these words: Name the constant", files["feedback.md"])
         self.assertIn("- code.py: changed", files["changes.md"])
         skill = REVIEW_CODE.read_text()  # what the skill says to do with exactly these names
-        for name in ("feedback.md", "previous.md", "changes.md", "review-gate.md", "full review", "This step runs again",
+        for name in ("feedback.md", "previous.md", "changes.md", "review.json", "full review", "This step runs again",
                      "ran at attempt", "carried forward from attempt", "`fix`"):
             self.assertIn(name, skill)
 

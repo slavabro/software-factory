@@ -22,10 +22,11 @@ restate them.
 - principles.simple: Build the smallest design that meets the ask: each part is needed by a stated case, and nothing is machinery where a stage, a field or a setting will do.
 - principles.prior-art: Before designing a mechanism, a page or a pattern, read how established systems solve it; name them, and what is taken from each and what is left.
 - principles.scales: It works the same for one and for a hundred (flows, projects, steps, values of a filter, people): a new one is data or a registry entry, never new code or markup.
-- principles.a-setting: A value a person may want to tune is a setting with a default the factory ships and a project overrides, changed the way settings change; never a constant or a list in code.
+- principles.a-setting: A value a person may want to tune, once `principles.no-magic-values` finds no signal for it, is a setting with a default the factory ships and a project overrides, changed the way settings change; never a constant or a list in code.
 - principles.one-owner: Every fact has one owner (a module, a file, the tracker); every other place reads or derives it, with a check where a copy cannot be avoided.
 - principles.one-pattern: What a person sees is drawn from the design system's parts; a problem with how something looks is fixed as a pattern there, never as a patch to one page.
 - principles.decision-first: What a person reads to decide shows the ask, the main considerations and the data behind them first, in few words; method and mechanics sit behind it.
+- principles.no-magic-values: Behaviour follows state and events; for a value that decides behaviour, try in order state, status or event (not a poll, timer or timeout), a probe that asks the system, a value derived from facts it holds (one retry per distinct cause, the view choosing how much to show), and only then a chosen value with a written reason why none of those works, settings included; never a default or tuned guess nor the same value twice, and tests drive time with events or a controlled clock (engineering rules §6 holds the rule).
 
 ## Why and how
 
@@ -48,6 +49,13 @@ overrides. Then cut every part no observed case needs: generic is not elaborate.
 
 **Prior art.** Information-dense pages, queues, engines and trackers are solved problems; the design says which systems
 were read (for example a workflow engine's own UI, an issue tracker's list views, a merge queue) and why ours differs.
+
+**No magic values.** The rule is engineering rules §6; the design answers it. A wait, a poll interval or a threshold
+read off one machine's timings holds until the machine, the load or the next edge case changes it, then fails in a way
+nobody can trace. Each such number stands in for a signal: the step that finished, the process that exited, the run
+that changed, the cause already tried. The design names the signal, the probe or the derivation it uses; a chosen value
+stays only with its reason why none of them works, and a setting does not excuse it (`principles.a-setting` comes
+after), declared once (`principles.one-owner`).
 
 **The decision first.** `factory:data-presentation` owns how a page or report reads; this rule holds a design to it
 wherever a person decides from what the design shows.

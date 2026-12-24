@@ -220,7 +220,7 @@ class ConfigAndTaskTests(Repo):
         write(self.root, ".factory.toml", '[upgrade]\nriksy = ["postgres"]\n')
         with self.assertRaises(config.ConfigError):
             config.load(self.root)
-        write(self.root, ".factory.toml", '[upgrade]\nmax_prs = "3"\n')
+        write(self.root, ".factory.toml", '[dispatch]\nmax_parallel = "3"\n')
         with self.assertRaises(config.ConfigError):
             config.load(self.root)
 
@@ -276,7 +276,7 @@ class GuardTests(unittest.TestCase):
         self.assertEqual(proc.returncode, 2)
 
     def test_allows_the_normal_flow(self):
-        for cmd in ["git push -u origin factory/upgrade-20261031-deps", "gh pr create --base main --title x --body-file f",
+        for cmd in ["git push -u origin factory/upgrade-20261031-deps", "factory step open-pr --branch factory/x --body-file f",
                     "gh api repos/psf/requests/releases --paginate", "git merge origin/main", "git log origin/main..HEAD",
                     "gh pr checks 12 --watch", "git push origin factory/upgrade-1-maintenance-tasks"]:
             self.assertIsNone(guard.check(cmd, "main"), cmd)

@@ -47,7 +47,7 @@ from temporalio.client import Client
 from temporalio.common import WorkerDeploymentVersion
 from temporalio.service import RPCError, RPCStatusCode
 
-from engine import awake, discuss, feeds, registry, schedules
+from engine import discuss, feeds, registry, schedules
 from engine.recorded import recorded
 from engine import settings as settings_mod
 from engine.activities import flows as flow_acts
@@ -2328,17 +2328,16 @@ async def resume_run(client: Client, settings: EngineSettings, run_id: str, who:
     run = factory_runlog.get(run_id)
     assert run is not None
     ref = FlowRef(repo=str(flow_root(settings, run.project)), project_id=run.project, process=run.process)
-    with awake.handing():  # an ended run held nothing: held from here until the worker holds it
-        workflow_id = await flow_acts.start_flow(
-            client, FlowInput(ref=ref, run_id=run_id, target=run.target, subject=run.subject, who=who, person=True,
-                              trigger="resume"), f"{run_id}/resume-{len(run.steps)}")
-        log_action(settings, who, "flow-resume", f"{run.project}/{run.process}/{run_id}", "failed", "resumed")
+    workflow_id = await flow_acts.start_flow(
+        client, FlowInput(ref=ref, run_id=run_id, target=run.target, subject=run.subject, who=who, person=True,
+                          trigger="resume"), f"{run_id}/resume-{len(run.steps)}")
+    log_action(settings, who, "flow-resume", f"{run.project}/{run.process}/{run_id}", "failed", "resumed")
 
-        def reopened() -> bool:
-            now = factory_runlog.get(run_id)
-            return now is not None and now.workflow == workflow_id
+    def reopened() -> bool:
+        now = factory_runlog.get(run_id)
+        return now is not None and now.workflow == workflow_id
 
-        await recorded(reopened, client, workflow_id)
+    await recorded(reopened, client, workflow_id)
     return said
 
 
@@ -2428,13 +2427,12 @@ async def answer_flow(client: Client, settings: EngineSettings, run_id: str, ste
     ref = FlowRef(repo=str(flow_root(settings, run.project)), project_id=run.project, process=run.process)
     attempt = run.open_step.attempt if run.open_step else 1
     asked = str(item.get("question") or "")
-    with awake.handing():  # the run held nothing while it waited: held from here until the worker holds it
-        workflow_id = await flow_acts.start_flow(
-            client, FlowInput(ref=ref, run_id=run_id, target=run.target, subject=run.subject, who=who, person=person,
-                              trigger="answer", answer_step=step, answer=outcome, answer_note=note),
-            f"{run_id}/{step}-{attempt}")
-        log_action(settings, who, "flow-answer", f"{run.project}/{run.process}/{run_id}.{step}", None, outcome)
-        await recorded(lambda: _answered(run_id, step, attempt, asked), client, workflow_id)
+    workflow_id = await flow_acts.start_flow(
+        client, FlowInput(ref=ref, run_id=run_id, target=run.target, subject=run.subject, who=who, person=person,
+                          trigger="answer", answer_step=step, answer=outcome, answer_note=note),
+        f"{run_id}/{step}-{attempt}")
+    log_action(settings, who, "flow-answer", f"{run.project}/{run.process}/{run_id}.{step}", None, outcome)
+    await recorded(lambda: _answered(run_id, step, attempt, asked), client, workflow_id)
     return workflow_id
 
 
@@ -2446,6 +2444,7 @@ async def emit_event(client: Client, settings: EngineSettings, event: str, repo:
     result = await flow_acts.emit(client, settings, EmitInput(event=event, repo=root, data=data or {}, who=who,
                                                               person=person))
     log_action(settings, who, "emit", event, None, {"repo": root, "started": result.started})
+    await asyncio.gather(*(flow_acts.started(client, w) for w in result.started))  # each run in the record
     return result
 
 

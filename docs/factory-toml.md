@@ -119,10 +119,11 @@ review_block = "## Review gate"   # the heading a code PR's body must carry ("" 
 review_exempt = ["dependabot[bot]"]   # authors whose PRs need no review block
 light_check = "Settings only"     # a check whose success means "settings only": no review block needed
 docs_only = ["docs/**", "*.md"]   # a mirror of the paths CI skips: a PR touching only these needs its own checks, not the gate
-risky = ["infra/**", "**/migrations/**"]   # never block a merge: noted on the PR, and the deploy is watched
 ci_hold = "python3 scripts/ci_hold.py"     # asked about red CI (env MERGE_HEAD): exit 0 the CI system is re-running it, 2 it is not the code's
-watch_deploy = "make deploy-status"        # after the merge: exit 0 live, 1 failed, other not yet (env MERGE_SHA)
-# hold_label = "hold"; method = "merge" (or squash, rebase)
+# hold_label = "hold"
+# No longer read (config.RETIRED_KEYS; `factory sdlc check` names each one still set): watch_deploy and risky (the lane
+# waits for the rollout of every change it lands, through [deploy]), method (the lane lands the commit its checks passed
+# on), and [upgrade] max_prs (a run opens one pull request).
 
 [upgrade]                     # what an upgrade run works on; when it runs is a flow (factory sdlc new upgrade --from upgrade)
 ecosystems = ["pip", "npm", "docker"]
@@ -131,7 +132,6 @@ risky = []                    # package-name globs that become tasks, never PRs 
 ignore = []                   # package-name globs never touched
 install = []                  # install the changed manifests in the worktree (pip install -r …, npm ci)
 deprecation_check = []        # commands whose output shows deprecation warnings (tests with warnings on, a build)
-max_prs = 3                   # accepted and unused: a run opens one PR
 
 [specs]                       # capability specs: what each capability promises today, proven by tests
 dir = "specs"                 # repo-relative folder of <capability>.md files; keep it out of every workflow's paths-ignore

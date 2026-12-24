@@ -1,122 +1,169 @@
-"""The machine stays awake while the engine does work. One owner, the worker: every activity of every workflow that is
-not upkeep holds it (workflows.UPKEEP), so a new step kind or workflow is covered without asking. It follows what is
-executing, never a run's recorded state: a run left open by mistake, or one waiting for a person, holds nothing.
-An upkeep pass holds it only when it says it is work (`work`): delivery, while a release is on its way to ship by
-itself and waits only for its CI. Without that, a laptop that fell asleep during main's CI shipped the change only
-when someone woke it (40 minutes on 23 Dec). The one other holder is the face that hands the worker a person's answer
-(`handing`), until the worker holds it itself.
+"""The machine is held while some run has work in flight, and no longer, by state alone. One holder per worker
+process, keyed by run (its workflow id). A run is in flight from its first activity until its turn ends: each workflow
+module says after which activity that is (`turn_ended`: it is done, or it waits on a person, another run or the
+engine's build). Every activity of a workflow that is not upkeep (workflows.UPKEEP) puts its run in flight, so a new
+step kind or workflow is covered without asking, and so is every wait the engine itself sets between two of a run's
+activities (a retry's backoff, a world pause, a rollout's look): the run stays in flight through it. No time decides a
+hold.
 
-The hold outlives the last activity by LINGER. Without that, the gap between a run's steps is enough for a machine
-whose idle timer ran out long ago to fall asleep, and an assertion taken a moment later no longer stops it. A hold
-keeps a full wake one and holds through a dark wake where the OS allows it (a Mac on AC: sfactory/hostos.py); it
-lights no display. The machine is woken from a dark wake only where one may be: as a person's answer is handed over
-(`handing`), and when an agent step notices it slept (activities/agent.py). What no hold stops (a closed lid, a Mac on
-battery) is said in the run's log and recovered from: the step runs again (workflows/flow.py)."""
+A run whose workflow ends without its turn's end (terminated or reset from outside) is dropped by state too: at each
+activity's end the holder asks Temporal which of its runs with no activity executing are still open, and drops the
+closed ones. A worker that dies releases its hold with it (the hold watches its pid, sfactory/hostos.py).
+
+An upkeep pass holds only when it says it is work (`work`): delivery, while its plan has a release on its way to ship
+by itself (engine/delivery.py). Its run stays in flight between passes, until a pass that no longer says so.
+
+A face that starts or signals a run holds the machine itself until the record shows the worker took it
+(engine/recorded.py). A hold keeps a full wake one and holds through a dark wake where the OS allows it (a Mac on AC:
+sfactory/hostos.py); it lights no display. What no hold stops (a closed lid, a Mac on battery) is recovered from: the
+step runs again (workflows/flow.py)."""
 
 from __future__ import annotations
 
 import asyncio
-import contextlib
 import contextvars
 import os
 import subprocess
-from datetime import timedelta
-from typing import Any, Callable, Iterator
+import sys
+from collections.abc import Awaitable
+from dataclasses import dataclass
+from typing import Any, Callable
 
 from temporalio import activity
+from temporalio.client import Client, WorkflowExecutionStatus
+from temporalio.service import RPCError, RPCStatusCode
 from temporalio.worker import ActivityInboundInterceptor, ExecuteActivityInput, Interceptor
 
 from engine import process
-from engine.workflows import UPKEEP
-
-# longer than the gap between two looks of a wait that is work (a rollout's POLL), so it holds through the wait
-LINGER = timedelta(seconds=90)
+from engine.workflows import UPKEEP, WORKFLOWS
 
 Held = subprocess.Popen[bytes]
+IsOpen = Callable[[str], Awaitable[bool]]
 
-_SAYS: contextvars.ContextVar[Callable[[], None] | None] = contextvars.ContextVar("awake_says", default=None)
+# workflow type -> whether an activity (by name, with its result) ended its run's turn
+TURN_ENDED: dict[str, Callable[[str, object], bool]] = {
+    w.__name__: sys.modules[w.__module__].turn_ended for w in WORKFLOWS if w not in UPKEEP}
 
 
-@contextlib.contextmanager
-def handing() -> Iterator[None]:
-    """Held by the face that hands the worker a person's answer (or a resume), from before the run's workflow starts
-    until the record shows the worker took it: by then the worker holds the machine (the record is written by its
-    activity). A run waiting for a person holds nothing, so the machine's idle timer ran out long ago; without this,
-    the moment between the person's last activity and the worker's first is enough for it to sleep (24 Dec: an
-    answer given, the hold taken 4 s after the last one ended, the build slept for hours)."""
-    process.wake_up()  # it may be in a dark wake (the wait held nothing): a person's answer may light the display
-    held = process.keep_awake(os.getpid())  # looked up now, so a test stands in its own
-    try:
-        yield
-    finally:
-        process.stop(held)
+def still_open(client: Client) -> IsOpen:
+    """Temporal's own record of whether a workflow is open: one describe. A read that fails says open, so a hold is
+    never dropped on a guess; the next activity's end asks again."""
+    async def is_open(workflow_id: str) -> bool:
+        try:
+            described = await client.get_workflow_handle(workflow_id).describe()
+        except RPCError as e:
+            return e.status != RPCStatusCode.NOT_FOUND
+        return described.status == WorkflowExecutionStatus.RUNNING
+    return is_open
+
+
+@dataclass
+class _Pass:
+    awake: "Awake"
+    key: str
+    said: bool = False
+
+
+_PASS: contextvars.ContextVar[_Pass | None] = contextvars.ContextVar("awake_pass", default=None)
 
 
 def work() -> None:
-    """Said by an upkeep activity: this pass is work, so it holds the machine like any other activity, through the
-    linger after it. Outside an upkeep activity it does nothing (any other activity holds it already)."""
-    says = _SAYS.get()
-    if says is not None:
-        says()
+    """Said by an upkeep activity: its run has work in flight, now and until a pass of it that does not say so.
+    Outside an upkeep activity it does nothing (any other activity holds already)."""
+    now = _PASS.get()
+    if now is not None:
+        now.said = True
+        now.awake.flying.add(now.key)
+        now.awake.settle()
 
 
 class Awake(Interceptor):
-    def __init__(self, linger: timedelta = LINGER,
+    def __init__(self, is_open: IsOpen,
                  hold: Callable[[int], Held | None] = process.keep_awake,
                  release: Callable[[Held | None], None] = process.stop) -> None:
-        self.linger, self._hold, self._release = linger, hold, release
-        self.busy = 0
+        self._is_open, self._hold, self._release = is_open, hold, release
+        self.running: dict[str, int] = {}  # run -> its activities executing now
+        self.flying: set[str] = set()  # runs whose turn has not ended
         self.held: Held | None = None
-        self.later: asyncio.TimerHandle | None = None
-        self.upkeep = {w.__name__ for w in UPKEEP}
+        self._reconciling: asyncio.Task[None] | None = None
 
-    @contextlib.contextmanager
-    def working(self) -> Iterator[None]:
-        self._begin()
-        try:
-            yield
-        finally:
-            self._end()
+    def in_flight(self) -> set[str]:
+        return set(self.running) | self.flying
 
-    def _begin(self) -> None:
-        self.busy += 1
-        if self.later is not None:
-            self.later.cancel()
-            self.later = None
+    def begin(self, key: str) -> None:
+        self.running[key] = self.running.get(key, 0) + 1
+        self.flying.add(key)
+        self.settle()
+
+    def end(self, key: str, turn_ended: bool) -> None:
+        self.running[key] -= 1
+        if not self.running[key]:
+            del self.running[key]
+        if turn_ended:
+            self.flying.discard(key)
+        self.settle()
+        self.reconcile()
+
+    def drop(self, key: str) -> None:
+        self.flying.discard(key)
+        self.settle()
+        self.reconcile()
+
+    def settle(self) -> None:
+        """Hold while some run is in flight, release when none is."""
+        if not self.in_flight():
+            held, self.held = self.held, None
+            if held is not None:
+                self._release(held)
+            return
         if self.held is None or self.held.poll() is not None:  # none yet, or it was killed from outside
             self.held = self._hold(os.getpid())  # it ends with this worker, however the worker ends
 
-    def _end(self) -> None:
-        self.busy -= 1
-        if not self.busy:
-            self.later = asyncio.get_running_loop().call_later(self.linger.total_seconds(), self.close)
+    def reconcile(self) -> None:
+        """Ask Temporal about the runs in flight with no activity executing, and drop those that have closed. One at
+        a time: an end while one runs is covered by the next end."""
+        idle = self.flying - set(self.running)
+        if idle and (self._reconciling is None or self._reconciling.done()):
+            self._reconciling = asyncio.get_running_loop().create_task(self._drop_closed(idle))
 
-    def close(self) -> None:
-        held, self.held, self.later = self.held, None, None
-        self._release(held)
+    async def _drop_closed(self, idle: set[str]) -> None:
+        keys = sorted(idle)
+        still = await asyncio.gather(*(self._is_open(k) for k in keys))
+        for key, open_ in zip(keys, still):
+            if not open_ and key not in self.running:
+                self.flying.discard(key)
+        self.settle()
+
+    async def settled(self) -> None:
+        """Until the reconcile in progress, if any, is done."""
+        if self._reconciling is not None:
+            await self._reconciling
 
     def intercept_activity(self, next: ActivityInboundInterceptor) -> ActivityInboundInterceptor:
         awake = self
 
         class Inbound(ActivityInboundInterceptor):
             async def execute_activity(self, input: ExecuteActivityInput) -> Any:
-                if activity.info().workflow_type in awake.upkeep:  # periodic: it holds only a pass that is work
-                    began = False
-
-                    def says() -> None:
-                        nonlocal began
-                        if not began:
-                            began = True
-                            awake._begin()
-
-                    token = _SAYS.set(says)
+                info = activity.info()
+                key = info.workflow_id or info.activity_id
+                ended = TURN_ENDED.get(info.workflow_type or "")
+                if ended is None:  # upkeep: it holds only a pass that says it is work
+                    now = _Pass(awake, key)
+                    token = _PASS.set(now)
                     try:
                         return await self.next.execute_activity(input)
                     finally:
-                        _SAYS.reset(token)
-                        if began:
-                            awake._end()
-                with awake.working():
-                    return await self.next.execute_activity(input)
+                        _PASS.reset(token)
+                        if now.said:
+                            awake.reconcile()
+                        else:
+                            awake.drop(key)
+                awake.begin(key)
+                result: object = None
+                try:
+                    result = await self.next.execute_activity(input)
+                    return result
+                finally:
+                    awake.end(key, ended(info.activity_type, result))
 
         return Inbound(next)

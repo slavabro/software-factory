@@ -211,7 +211,8 @@ async def deliver(client: Any, settings: EngineSettings, readings: Readings) -> 
     Each project's default branch is fetched first (a merged policy applies at once). Only products with a gate that
     ships by itself are read; readings are kept between turns, each refreshed by its own reader, and a release about
     to start is decided again from fresh reads (a kept record may predate the rollout that just finished), with its
-    pause read fresh too (production.deploy). One product's failure is said and never stops the others."""
+    pause read fresh too (production.deploy). One product's failure is said and never stops the others. A turn with a
+    release on its way holds the machine (awake.work) until a turn with none."""
     async def fetch(root: Any) -> None:
         try:
             await asyncio.to_thread(schedules.fetch_default, root)

@@ -117,6 +117,17 @@ HOLD_RECHECK = timedelta(minutes=30)  # a run held for the spend switch reads it
 PLACE_RECHECK = timedelta(minutes=10)  # a run waiting for a run place reads again this often, signal or not
 
 
+def turn_ended(activity: str, result: object) -> bool:
+    """After this activity the run has no work in flight (engine/awake.py): it is done, it waits on a person (an
+    answer; the spend switch, flow_hold), on another run (a run place, flow_place) or on the engine's build (flow_start
+    behind). A flow_wait that did not open a wait (the machine slept through the budget) goes on."""
+    if activity in ("flow_close", "flow_fail"):
+        return True
+    if activity == "flow_wait":
+        return isinstance(result, FlowStepResult) and result.ok
+    return isinstance(result, FlowHold) and not result.go or isinstance(result, FlowStart) and result.behind
+
+
 @workflow.defn(name="FlowWorkflow", versioning_behavior=VersioningBehavior.PINNED)
 class FlowWorkflow:
     @workflow.init

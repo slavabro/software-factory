@@ -38,11 +38,10 @@ from enum import StrEnum
 from .. import config as config_mod
 from . import queue
 from . import rollouts as rollouts_mod
-from .checks import RERUN_SHOWS, State, judge
+from .checks import POLL_SECONDS, RERUN_SHOWS, Clock, Say, State, judge
 from .decide import Policy, permits, short
 from .forge import Forge, ForgeError
 from .gitrepo import Git, GitError
-from .land import POLL_SECONDS, Clock, Say
 from .model import TEMPFAIL
 
 LABEL = "landing"  # on a pull request in the lane: it shows the place, and a person labels one made by hand with it

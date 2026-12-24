@@ -74,10 +74,9 @@ def done():
 if skill == "review-code":
     if "review" in does and once("review"):
         Path("ci-red").write_text("a test the review's fix broke\n")
-    (out / "review-gate.md").write_text("## Review gate\n\n**Lenses:**\n- code: ran at attempt 1: no findings\n"
-                                        "- architect: ran at attempt 1: no findings\n\n"
-                                        "Nothing at the bar: no blocking or major finding.\n")
-    (out / "left.md").write_text("Nothing left.\n")  # no finding below the bar: nothing to file
+    (out / "review-gate.md").write_text("## Review gate\n\nNothing at the bar: no blocking or major finding.\n")
+    (out / "review.json").write_text(json.dumps({"lenses": [{"name": n, "reported": True, "attempt": 1}
+                                                            for n in ("code", "architect")], "findings": []}))
     done()
 if "resolve the open merge" in prompt:
     for path in Path(".").rglob("*.txt"):
@@ -121,11 +120,11 @@ done()
 FAST_POLL = """import os
 if os.environ.get("STANDIN_POLL_SECONDS"):
     try:
-        from sfactory.merge import land
+        from sfactory.merge import checks
     except ImportError:
         pass
     else:
-        land.POLL_SECONDS = float(os.environ["STANDIN_POLL_SECONDS"])
+        checks.POLL_SECONDS = float(os.environ["STANDIN_POLL_SECONDS"])
 """
 
 
