@@ -6,6 +6,7 @@ from __future__ import annotations
 import base64
 import json
 import time
+import urllib.parse
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
@@ -56,6 +57,10 @@ class ChromeDriver:
             return shot
         if shot.status >= 400:
             shot.why = f"the page answered {shot.status}"
+            return shot
+        landed = urllib.parse.urlsplit(str(self._value("location.href"))).path
+        if landed != urllib.parse.urlsplit(look.page).path:
+            shot.why = f"the page ended on {landed or 'no address'}, not the {look.page} the look names"
             return shot
         if look.wait:
             deadline = self.clock() + WAIT_SECONDS

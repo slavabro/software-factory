@@ -1,6 +1,6 @@
 # #528: The look step draws the sample page instead of the page the change touched
 
-**Design:** awaiting review
+**Design:** approved
 
 ## Description
 
@@ -182,16 +182,16 @@ page = "/"
 
 ## Implementation Checklist
 
-1. Add `ROUTES` and `UNSAMPLED` (completed from `Desk.page`'s branches) to `engine/engine/desk/samples.py`.
-2. Change `answer` in `engine/engine/desk/preview.py` to serve `ROUTES` and keep the design page only at `/design`.
-3. Add the landing-path check to `plugins/factory/sfactory/look/providers/chrome.py`.
-4. Mirror it in `plugins/factory/sfactory/look/providers/memory.py`.
-5. Update the contract text in `plugins/factory/sfactory/look/port.py`.
-6. Add the route test to `engine/tests/test_desk_samples.py`.
-7. Add the keep-in-step class to `engine/tests/test_desk_samples.py`.
-8. Add the landing and width conformance cases to `tests/test_look_port.py`.
-9. Add the sentence to `docs/factory-toml.md`.
-10. Run the tests named in Testing Approach and fix what they report.
+1. [x] Add `ROUTES` and `UNSAMPLED` (completed from `Desk.page`'s branches) to `engine/engine/desk/samples.py`.
+2. [x] Change `answer` in `engine/engine/desk/preview.py` to serve `ROUTES` and keep the design page only at `/design`.
+3. [x] Add the landing-path check to `plugins/factory/sfactory/look/providers/chrome.py`.
+4. [x] Mirror it in `plugins/factory/sfactory/look/providers/memory.py`.
+5. [x] Update the contract text in `plugins/factory/sfactory/look/port.py`.
+6. [x] Add the route test to `engine/tests/test_desk_samples.py`.
+7. [x] Add the keep-in-step class to `engine/tests/test_desk_samples.py`.
+8. [x] Add the landing and width conformance cases to `tests/test_look_port.py`.
+9. [x] Add the sentence to `docs/factory-toml.md`.
+10. [x] Run the tests named in Testing Approach and fix what they report.
 
 ## Acceptance Criteria
 
@@ -206,3 +206,17 @@ page = "/"
 
 - [ ] Should a page also say which page it is (a marker the driver compares), so a server answering the right path with the wrong page fails? Recommended: no for now, because the route test proves the preview and a marker is a new mechanism the task rules out; revisit if a project's server misroutes.
 - [ ] Pages needing a query (`/run`, `/flow`) are looked at only as `/sample/<key>`. Recommended: accept, because a look cannot carry a query-less real path for them.
+- [ ] Build: the recorded DevTools session (`tests/fixtures/look/session.json`, not in the file table) gains the
+  `location.href` read the driver now sends, so the replayed suite and CI's real-browser check of the recording agree.
+  Recommended and done: the recording must hold every command the driver sends.
+- [ ] Build: `engine/tests/test_desk_design.py` (not in the file table) asserted the old preview: the design page at `/`
+  and `/engine` a 404. Recommended and done: it now asks `/design` for the design page and an unknown path for the 404;
+  `/` is proved to be the Overview in `test_desk_samples`.
+- [ ] Build: `desk_branches` as written unions a nested branch's calls into its outer `path in (...)` branch, so
+  `/production` drawn with the one-product console (`production`) still passed. Recommended and done: each path takes
+  the calls of its most specific branch (fewest paths tested), which catches it; checked by mutating `ROUTES`.
+- [ ] Build: `/ci` and `/projects`, `/runs` need no query but have no sample of that page (the `ci` sample is one
+  project's `/ci/project`), so they sit in `UNSAMPLED` with that reason. Recommended: add their samples in a later task
+  if a change touches them.
+- [ ] Build: `.factory.toml`'s `[look]` comment still says the preview is "the Desk's design page"; the build leaves the
+  project's rules alone. Recommended: reword it to "the Desk's pages, with sample data" with the next change there.

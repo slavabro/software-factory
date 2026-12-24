@@ -4,10 +4,12 @@ shape. The looks (`/sample/<key>`, desk/preview.py) open the same samples."""
 
 from __future__ import annotations
 
+import ast
+import inspect
 import re
 import unittest
 
-from engine.desk import flows_pages, pages, preview, samples
+from engine.desk import flows_pages, pages, preview, samples, server
 from engine.factory import report_page
 
 KEYS = ("run", "run-going", "flow", "add-step", "skill", "setup", "templates", "overview", "flows", "ci", "ci-pipeline",
@@ -25,6 +27,18 @@ class EverySamplePageTest(unittest.TestCase):
                 self.assertIsNotNone(served)
                 self.assertEqual(served[1], "text/html")
         self.assertIsNone(preview.answer("/sample/no-such-page"))
+
+    def test_the_overview_is_at_its_own_path_and_each_route_serves_its_sample(self):
+        served = preview.answer("/")
+        self.assertIsNotNone(served)
+        self.assertEqual(served, (samples.PAGES["overview"](), "text/html"))
+        self.assertNotEqual(served, preview.answer("/design"))  # the design page stays at /design only
+        self.assertIn("Sample runs", preview.answer("/design")[0])
+        for path, key in samples.ROUTES.items():
+            with self.subTest(path):
+                self.assertIn(key, samples.PAGES)
+                self.assertEqual(preview.answer(path), (samples.PAGES[key](), "text/html"))
+        self.assertIsNone(preview.answer("/no-such-page"))
 
     def test_the_report_page_and_its_frame_are_sent_the_policy_the_desk_gives_them(self):
         for address in ("/sample/report", "/kept"):
@@ -102,6 +116,60 @@ class NoticesStayAnnouncedTest(unittest.TestCase):
         self.assertIn('role="status"', sent)
         self.assertIn("Sent", sent)
         self.assertIn('role="status"', pages.change_started("Tracker"))
+
+
+ASSETS = {"/desk.js", "/desk.css", "/design"}  # served by the Desk and the preview alike, not a sample
+PREVIEW_OWN = {"/inbox"}  # drawn by preview._inbox, not a PAGES sample
+
+
+def desk_branches() -> dict[str, set[str]]:
+    """Each path `Desk.page` answers, with the names of the `*page` functions its branch calls: the most specific
+    branch (`path == "/production"` inside `path in ("/production", "/production/project")`), so a path drawn with
+    its sibling's page does not pass on the sibling's calls."""
+    tree = ast.parse(inspect.getsource(server.Desk))
+    page = next(n for n in ast.walk(tree) if isinstance(n, ast.FunctionDef) and n.name == "page")
+    found: dict[str, set[str]] = {}
+    narrowest: dict[str, int] = {}  # how many paths the branch that set `found[path]` tests
+    for node in ast.walk(page):
+        if not (isinstance(node, ast.If) and isinstance(node.test, ast.Compare)):
+            continue
+        test = node.test
+        if not (isinstance(test.left, ast.Name) and test.left.id == "path"):
+            continue
+        literals = {c.value for c in ast.walk(test.comparators[0]) if isinstance(c, ast.Constant)
+                    and isinstance(c.value, str) and c.value.startswith("/")}
+        calls = {n.func.attr for b in node.body for n in ast.walk(b)
+                 if isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute) and n.func.attr.endswith("page")}
+        for path in literals:
+            if len(literals) < narrowest.get(path, len(literals) + 1):
+                found[path], narrowest[path] = set(), len(literals)
+            if len(literals) == narrowest[path]:
+                found[path] |= calls
+    return found
+
+
+class PreviewKeepsStepWithDeskTest(unittest.TestCase):
+    """The preview answers a Desk path with the page the Desk draws there: a new, renamed or re-drawn Desk page fails
+    here instead of a look drawing the wrong page (#512)."""
+
+    def test_the_walk_finds_the_desks_pages(self):
+        self.assertTrue({"/", "/flows", "/fleet", "/costs"} <= set(desk_branches()))  # a walk that finds nothing proves nothing
+
+    def test_every_route_is_a_path_the_desk_answers_with_the_same_page(self):
+        branches = desk_branches()
+        for path, key in samples.ROUTES.items():
+            with self.subTest(path):
+                self.assertIn(path, branches, "the Desk answers no such path")
+                drawn = {n.func.attr for n in ast.walk(ast.parse(inspect.getsource(samples.PAGES[key])))
+                         if isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute)}
+                self.assertTrue(branches[path] & drawn, f"{path} draws {sorted(branches[path])}, its sample {key} draws none of them")
+
+    def test_every_desk_page_is_a_route_or_named_with_its_reason(self):
+        covered = set(samples.ROUTES) | set(samples.UNSAMPLED) | ASSETS | PREVIEW_OWN
+        self.assertEqual(sorted(set(desk_branches()) - covered), [], "a Desk page with no ROUTES entry and no UNSAMPLED reason")
+        self.assertTrue(all(samples.UNSAMPLED.values()))
+        self.assertEqual(sorted((set(samples.UNSAMPLED) | set(samples.ROUTES)) - set(desk_branches())), [], "a path the Desk no longer answers")
+        self.assertEqual(sorted(set(samples.ROUTES) & set(samples.UNSAMPLED)), [])
 
 
 if __name__ == "__main__":

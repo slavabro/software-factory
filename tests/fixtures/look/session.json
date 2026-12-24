@@ -107,6 +107,20 @@
  {
   "method": "Runtime.evaluate",
   "params": {
+   "expression": "location.href",
+   "returnByValue": true
+  },
+  "result": {
+   "result": {
+    "type": "string",
+    "value": "http://127.0.0.1:8000/"
+   }
+  },
+  "events": []
+ },
+ {
+  "method": "Runtime.evaluate",
+  "params": {
    "expression": "!!document.querySelector(\".panel\")",
    "returnByValue": true
   },

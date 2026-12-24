@@ -538,6 +538,7 @@ A look names a page the look server serves; the plan tells you before the build.
 "Say what will be looked at, and what cannot be") starts `serve` as the look step does, requests each declared page and
 fails with exit 1, naming the look, its page and the status, when one does not answer with a success status in time. It
 opens no browser and takes no image; `--check` stays a test of the declaration's shape only.
+A look fails when the page ends on another path than the one it names.
 
 A project with a UI sets `serve`: with it empty no page can be looked at, so the look steps record "not taken: no [look]
 serve" and list the criteria left unverified, which the approvals show. `factory look --ready` (a step of the Health
