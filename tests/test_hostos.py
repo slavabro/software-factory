@@ -194,6 +194,26 @@ class EveryOsTest(unittest.TestCase):
             self.assertEqual(hostos.sleeps_anyway(run), "")
             self.assertEqual(run.calls, [])
 
+    def test_each_os_reads_its_own_record_of_the_last_sleep_and_one_with_none_says_so(self):
+        darwin = hostos.SLEEP_RECORD["darwin"]
+        said = ("{ sec = 1798142167, usec = 730408 } Thu Dec 24 21:56:07 2026\n"
+                "{ sec = 1798142409, usec = 852315 } Thu Dec 24 22:00:09 2026")
+        asked: list[list[str]] = []
+        got = darwin(lambda argv: (asked.append(argv), (0, said))[1])
+        self.assertEqual(asked, [["sysctl", "-n", "kern.sleeptime", "kern.waketime"]])
+        self.assertEqual((got.began, got.ended), (1798142167.730408, 1798142409.852315))
+        self.assertEqual(darwin(lambda argv: (0, said)).mark, got.mark)  # one sleep, one mark, whoever reads it
+        never = "{ sec = 0, usec = 0 } Thu Jan  1 01:00:00 1970\n{ sec = 0, usec = 0 } Thu Jan  1 01:00:00 1970"
+        self.assertIsNone(darwin(lambda argv: (0, never)))  # no sleep since boot
+        self.assertIsNone(darwin(lambda argv: (1, "unknown oid")))
+        linux = hostos.SLEEP_RECORD["linux"]
+        self.assertEqual(linux(lambda argv: (0, "b00t\n3")), hostos.LastSleep("b00t:3"))  # a count: no times kept
+        self.assertIsNone(linux(lambda argv: (0, "b00t\n0")))
+        self.assertIsNone(linux(lambda argv: (1, "No such file or directory")))
+        with mock.patch.object(hostos, "PLATFORM", "plan9"):
+            self.assertFalse(isolation._real_knows_sleep())
+            self.assertIsNone(isolation._real_last_sleep(Recorded()))  # unknown: never guessed from clocks
+
     def test_a_running_job_is_left_running_when_asked_not_to_restart_it(self):
         run = Recorded()
         hostos.Systemd().start("com.example.w", self.tmp, run, 1, restart=False)

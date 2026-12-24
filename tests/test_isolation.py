@@ -71,6 +71,19 @@ class Isolation(unittest.TestCase):
                 hostos.wake_up()
                 self.assertEqual(isolation.STARTED[0], hostos.KEEP_AWAKE[os_name](os.getpid()))
 
+    def test_no_test_reads_this_machines_own_record_of_its_sleep(self):
+        """A real nap during a test would change what it sees: the record a test reads is the one it sets."""
+        from sfactory import hostos
+        from unittest import mock
+        with mock.patch.object(hostos, "run_here", side_effect=AssertionError("a test read the machine's record")):
+            self.assertTrue(hostos.knows_sleep())
+            self.assertIsNone(hostos.last_sleep())  # never slept, until a test says so
+            isolation.slept(100.0, 200.0)
+            try:
+                self.assertEqual((hostos.last_sleep().began, hostos.last_sleep().ended), (100.0, 200.0))
+            finally:
+                isolation.SLEPT.clear()
+
     def test_every_test_module_takes_the_isolation_before_the_factory(self):
         for path in sorted((ROOT / "tests").glob("test_*.py")):
             text = path.read_text()

@@ -74,13 +74,3 @@ class LostRoute(unittest.TestCase):
                       ApplicationError("x", type="AgentInterrupted"), RuntimeError("x")):
             with self.subTest(cause=str(cause)):
                 self.assertFalse(flow.is_lost(error(cause)))
-
-    def test_the_last_beat_is_the_first_heartbeat_detail_when_it_is_ours(self):
-        beat = {"worker": 1, "wall": 2.0, "mono": 3.0, "slept": 0, "awake": 4}
-        lost = TimeoutError("x", type=TimeoutType.HEARTBEAT, last_heartbeat_details=[beat, "later"])
-        self.assertEqual(flow.last_beat(error(lost)), beat)
-        for details in ([], ["not a dict"], [None]):
-            with self.subTest(details=details):
-                self.assertEqual(flow.last_beat(error(TimeoutError("x", type=TimeoutType.HEARTBEAT,
-                                                                   last_heartbeat_details=details))), {})
-        self.assertEqual(flow.last_beat(error(ApplicationError("x", type="AgentFailed"))), {})

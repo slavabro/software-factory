@@ -5,9 +5,8 @@
 - Its own process group, killed as a group on cancel; the activity ends only once the group is gone (the workflow
   waits: WAIT_CANCELLATION_COMPLETED).
 - Temporal's timeouts are server wall-clock timers; the worker keeps the machine awake meanwhile (engine/awake.py).
-- A heartbeat every 30 s with progress, which is also how a cancel arrives. If the machine slept anyway (lid closed
-  on battery), a marker next to the run's log says so, and the run is recorded as interrupted, not failed. Why the
-  machine may sleep anyway (on battery) is said in the run's log once, and again only when it changes (`power_note`).
+- A heartbeat every 30 s with progress, which is also how a cancel arrives. A sleep is the machine's, not the
+  step's: the worker keeps its record (engine/sleeps.py) and the step's end reads it (activities/flows.py).
 - The flow's budget is checked in that same loop, on a monotonic clock (a sleep does not spend it): past it the agent is
   stopped and the step fails `AgentOverBudget`, which is not retried. An agent that exits failed (`AgentFailed`) or
   is stopped by a signal (`AgentInterrupted`) is the world's failure, not the change's: Temporal tries it again after a
@@ -25,8 +24,6 @@
 from __future__ import annotations
 
 import asyncio
-import json
-import os
 import subprocess
 import time
 from collections.abc import Callable
@@ -44,108 +41,6 @@ from engine.models import StepInput, StepResult
 HEARTBEAT_EVERY = 30.0
 CLOCK = time.monotonic  # the budget's clock; a test stands in its own, so no test sleeps
 LOCK_WAIT = 120.0  # a previous attempt still unwinding on this machine
-SLEPT_SUFFIX = ".slept"
-POWER_SUFFIX = ".power"  # next to the run's log: why the machine may sleep anyway, as last said there ("" the hold holds)
-HELD_AGAIN = "the machine is held awake again: what let it sleep anyway has gone"
-
-
-def slept_marker(log: str) -> Path:
-    """Next to the run's log: {"slept": seconds, "awake": seconds, "step": its id, "wall": the watch's last wall-clock
-    reading} of the latest attempt that noticed a sleep (the Desk's run page says it)."""
-    return Path(log + SLEPT_SUFFIX)
-
-
-def power_note(log: str, caveat: str) -> str:
-    """What the run's log says of the power as a step starts: why the machine may sleep anyway (on battery, a Mac) the
-    first time, and again only when it changes; that the hold holds again once it no longer does; else nothing."""
-    marker = Path(log + POWER_SUFFIX)
-    try:
-        was: str | None = marker.read_text()
-    except OSError:
-        was = None  # nothing said yet in this run
-    if caveat == (was or ""):
-        if was is None:
-            marker.write_text(caveat)
-        return ""
-    marker.write_text(caveat)
-    return f"\nfactory engine: {caveat}; this step waits while it sleeps" if caveat else f"\nfactory engine: {HELD_AGAIN}"
-
-
-def within_budget(seen: dict[str, Any], budget_minutes: int) -> bool:
-    """The machine slept during the attempt that timed out, and was awake for less than the budget: without the
-    sleep it would not have timed out. A hang after an early nap is still a failure. The one rule, for any record
-    of the attempt (its marker, its last heartbeat)."""
-    try:
-        return int(seen["slept"]) > 0 and int(seen["awake"]) < budget_minutes * 60
-    except (KeyError, TypeError, ValueError):
-        return False
-
-
-def slept_in_budget(marker: Path, budget_minutes: int) -> bool:
-    """The attempt's marker says it (written when the attempt noticed the sleep)."""
-    try:
-        return within_budget(json.loads(marker.read_text()), budget_minutes)
-    except (OSError, ValueError):
-        return False
-
-
-def slept_after_beat(marker: Path, beat: dict[str, Any], step: str, budget_minutes: int) -> bool:
-    """A lost session's marker says the machine slept after its last heartbeat (`beat`): the marker is this step's
-    and, read later than that beat, counts more sleep than the beat carried. A marker an earlier step or session left,
-    or a nap the beat already carried (a hang after it), is no evidence the sleep lost it; nor is any marker when no
-    beat arrived, since nothing then ties it to this session (it stays the world's failure)."""
-    try:
-        seen = json.loads(marker.read_text())
-        if seen.get("step") != step or not beat:
-            return False
-        if not (float(seen["wall"]) >= float(beat["wall"]) and float(seen["slept"]) > float(beat["slept"])):
-            return False
-        return within_budget(seen, budget_minutes)
-    except (OSError, ValueError, KeyError, TypeError, AttributeError):
-        return False
-
-
-def slept_by_heartbeat(beat: dict[str, Any], budget_minutes: int) -> bool:
-    """A lost session's last heartbeat says the machine slept after it, read against now (the watch's own arithmetic,
-    resumed from the beat's reading). Only a sleep after the beat counts: one it already carried did not stop it. Only
-    on the worker that sent it (the monotonic clock is that process's)."""
-    try:
-        if beat["worker"] != os.getpid():
-            return False
-        unseen = process.SleepWatch(since=(float(beat["wall"]), float(beat["mono"]))).tick()
-        return unseen > 0 and within_budget(
-            {"slept": float(beat["slept"]) + unseen, "awake": float(beat["awake"]) + (time.monotonic() - float(beat["mono"]))},
-            budget_minutes)
-    except (KeyError, TypeError, ValueError):
-        return False
-
-
-def _note_sleep(watch: process.SleepWatch, log: str, step: str = "") -> None:
-    """A sleep noticed: said in the run's log as it is seen, kept in the marker, and the machine, which may be only in
-    a dark wake (woken for a moment, about to sleep again), brought to a full wake, where its hold holds."""
-    gap = watch.tick()
-    if gap:
-        process.wake_up()
-        with open(log, "a") as out:
-            out.write(f"\nfactory engine: the machine slept {_minutes(gap)} during this step (its work waited; "
-                      f"{_minutes(watch.slept)} asleep in this attempt so far)\n")
-    if watch.slept:
-        slept_marker(log).write_text(json.dumps({"slept": int(watch.slept), "awake": int(watch.awake), "step": step,
-                                                     "wall": watch.reading()[0]}))
-
-
-def _minutes(seconds: float) -> str:
-    return f"{round(seconds / 60)} min" if seconds >= 90 else f"{int(seconds)} s"
-
-
-def _resume_watch() -> process.SleepWatch:
-    """A previous attempt in this same worker process left its last clock reading in its heartbeat: compare from
-    there, so a sleep that killed that attempt before it could notice is still seen."""
-    details = activity.info().heartbeat_details
-    last = details[0] if details else None
-    if isinstance(last, dict) and last.get("worker") == os.getpid() and "wall" in last and "mono" in last:
-        return process.SleepWatch(since=(float(last["wall"]), float(last["mono"])))
-    return process.SleepWatch()
 
 
 @activity.defn(name="run_agent_session")
@@ -229,18 +124,15 @@ async def run_agent_session(inp: StepInput) -> StepResult:
                 """A small file write, called straight (never awaited): a second cancel cannot skip it."""
                 return runner.settle_agent_output(wcfg, log_path, stop, began_at, attempt, inp.budget_minutes)
 
-            caveat = await asyncio.to_thread(process.sleeps_anyway)  # what keeping the machine awake can't do now
             with open(inp.paths.log, "a") as log:
                 log.write(f"\nfactory engine: attempt {attempt}"
                           + (f", stopped a stale agent (pid {stale})" if stale else "")
-                          + power_note(inp.paths.log, caveat)
                           + f"\n$ {' '.join(argv)}  (output → {out_path})\n")
             with open(out_path, "a") as out:
                 proc = await asyncio.create_subprocess_exec(
                     *argv, cwd=worktree, env=env, stdout=out, stderr=subprocess.STDOUT, start_new_session=True
                 )
             await asyncio.to_thread(process.write_pidfile, worktree, proc.pid)
-            watch = _resume_watch()
             try:
                 while True:
                     try:
@@ -248,27 +140,21 @@ async def run_agent_session(inp: StepInput) -> StepResult:
                         stop = "signal" if code < 0 else None  # killed from outside: a shutdown, a reboot, a stop
                         break
                     except asyncio.TimeoutError:
-                        _note_sleep(watch, inp.paths.log, inp.step)
                         if deadline is not None and CLOCK() >= deadline:
                             stop = "budget"
                             break
                         if kept and not reported:  # the client names its own session: kept once its output says it
                             reported = await asyncio.to_thread(_keep_reported, wcfg.agent_result, out_path, began_at, keep)
                         size = out_path.stat().st_size if out_path.exists() else 0
-                        wall, mono = watch.reading()
-                        activity.heartbeat({"pid": proc.pid, "output_bytes": size, "seconds": int(time.time() - started),
-                                            "worker": os.getpid(), "wall": wall, "mono": mono,
-                                            "slept": int(watch.slept), "awake": int(watch.awake)})
+                        activity.heartbeat({"pid": proc.pid, "output_bytes": size, "seconds": int(time.time() - started)})
             except asyncio.CancelledError:
                 # Temporal's own timeout (the flow's budget plus its grace) arrives here too: past this activity's own deadline
                 # it is the budget, else a person or the engine cancelled
                 stop = "budget" if deadline is not None and CLOCK() >= deadline else "cancelled"
-                _note_sleep(watch, inp.paths.log, inp.step)  # a cancel right after waking: still see the sleep
                 raise
             finally:
                 result = settle()  # first: nothing awaited before it can be cancelled away
                 keep(result.session or chosen.session)
-                _note_sleep(watch, inp.paths.log, inp.step)
                 # Background processes the agent left behind (a dev server, a watcher) go with the session.
                 await asyncio.to_thread(process.kill_group, proc.pid, 10.0 if stop is None else 0.0)
                 await asyncio.to_thread(process.clear_pidfile, worktree, proc.pid)
