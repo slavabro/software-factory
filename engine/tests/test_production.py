@@ -528,10 +528,11 @@ class ProductionActionsTest(unittest.TestCase, Isolated, Served):
 
     def test_delivery_control_starts_only_what_ships_by_itself_and_no_yes_is_assumed(self):
         from engine import delivery
+        from engine.models import RolloutProgress
         client = mock.AsyncMock()
 
-        async def none(c, project, env):
-            return None
+        async def none(c, project, env):  # none until it is started; then it has read its plan (production.deploy waits)
+            return RolloutProgress(version="", by="", doing="asking") if client.start_workflow.called else None
 
         decide = delivery.decide
         with mock.patch.object(production, "rollout_run", none):
