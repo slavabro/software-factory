@@ -1492,7 +1492,7 @@ class Faces(Department):
 class WatchClears(Department):
     """Production's changes, from what the watch sees to the case."""
 
-    async def test_a_second_fall_in_the_cool_down_reaches_the_case_and_starts_no_flow(self) -> None:
+    async def test_a_second_fall_reaches_the_case_and_starts_its_flow_like_the_first(self) -> None:
         from tests import test_production_flows as production_flows  # it reaches test_desk.py, which imports this file
 
         self.merge({".factory/processes/guard.json": json.dumps({**WORKS, "name": "Guard",
@@ -1515,7 +1515,7 @@ class WatchClears(Department):
                     states.append(ev["event"])
             await self.until(lambda: all(r.ended for r in runlog.recent()), "every run to end")
         self.assertEqual(states, ["production.down", "production.recovered", "production.down"])
-        self.assertEqual(len(runlog.runs(PROJECT, "guard")), 1)
+        self.assertEqual(len(runlog.runs(PROJECT, "guard")), 2)  # a change of state, each: no timer keeps one quiet
 
 
 class OpenRuns(unittest.IsolatedAsyncioTestCase):

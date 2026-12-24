@@ -214,33 +214,27 @@ class WatchTest(WithRecord):
         flaps = [[view(eu, s, "")] for s in ("healthy", "down", "degraded", "down", "degraded", "down")]
         self.assertEqual(self.turns(*flaps), [[]] * 6)
 
-    def test_one_event_of_a_kind_per_instance_per_cool_down(self):
+    def test_every_change_is_told_when_it_happens_and_no_timer_keeps_one_quiet(self):
+        # Events fire on a change of state (debounced by agreeing reads), never on a clock: a second fall after a
+        # recovery is a change like the first, and starts flows like it.
         eu = "production/eu"
         reads = [[view(eu, s, "")] for s in ("healthy", "down", "down", "healthy", "healthy", "down", "down")]
-        self.assertEqual(sum(self.turns(*reads), []), ["production.down", "production.recovered"])  # the second within 30 min: kept quiet
-        state: dict[str, Any] = {}
-        for i, s in enumerate(("healthy", "down", "down", "healthy", "healthy")):
-            _, state = watch.changes([view(eu, s, "")], state, minutes(i), lambda e, env: False)
-        _, state = watch.changes([view(eu, "down", "")], state, minutes(40), lambda e, env: False)
-        events, _ = watch.changes([view(eu, "down", "")], state, minutes(41), lambda e, env: False)
-        self.assertEqual([e["event"] for e in events], ["production.down"])  # past the cool-down: it counts again
+        self.assertEqual(sum(self.turns(*reads), []),
+                         ["production.down", "production.recovered", "production.down"])
 
-    def test_what_recovered_is_told_once_and_a_second_fall_in_the_cool_down_goes_to_support_alone(self):
-        eu, state, told = "production/eu", {}, []
-        for i, s in enumerate(("healthy", "down", "down", "unknown", "unknown", "healthy", "healthy", "healthy", "down",
-                               "down", "healthy", "healthy")):
-            events, state = watch.changes([view(eu, s, "")], state, minutes(i), lambda e, env: False)
-            told += [(e["event"], e.get("flows", True)) for e in events]
-        self.assertEqual(told, [("production.down", True), ("production.recovered", True), ("production.down", False),
-                                ("production.recovered", False)])
-
-    def test_a_rollout_that_succeeds_after_one_that_failed_is_told_once(self):
+    def test_every_healthy_rollout_is_told_once_whatever_came_before_it(self):
+        # The lane records a change's rollout on this event: each deployed rollout is news, not only the first after
+        # one that failed; one superseded before a turn saw it deployed is still told (it went out healthy).
         eu = "production/eu"
-        good = [deploy_model.Rollout("a" * 40, "2026-12-06T11:00:00+00:00", "deployed", id=str(n)) for n in (42, 43)]
-        self.assertEqual(self.turns([view(eu, rollouts=[])], [view(eu, rollouts=[failed("41")])],
-                                    [view(eu, rollouts=[good[0], failed("41")])],
-                                    [view(eu, rollouts=[good[1], good[0], failed("41")])]),
-                         [[], ["rollout.failed"], ["rollout.succeeded"], []])
+        good = [deploy_model.Rollout("a" * 40, "2026-12-06T11:00:00+00:00", "deployed", id=str(n)) for n in (42, 43, 44)]
+        gone = replace(good[0], outcome="superseded")
+        self.assertEqual(self.turns([view(eu, rollouts=[])], [view(eu, rollouts=[good[0]])],
+                                    [view(eu, rollouts=[good[1], gone])], [view(eu, rollouts=[good[1], gone])],
+                                    [view(eu, rollouts=[failed("45"), good[1], gone])],
+                                    [view(eu, rollouts=[good[2], failed("45"), good[1], gone])]),
+                         [[], ["rollout.succeeded"], ["rollout.succeeded"], [], ["rollout.failed"],
+                          ["rollout.succeeded"]])
+        self.assertEqual(self.turns([view(eu, rollouts=[good[0]])]), [[]])  # the first read takes stock
 
     def test_no_new_event_while_the_last_ones_run_is_open_there(self):
         eu = "production/eu"

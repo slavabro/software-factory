@@ -9,15 +9,15 @@ each instance against what it saw before:
     production.degraded   its health became degraded (from healthy or unknown), and stayed so for two reads
     production.recovered  its health is healthy again after it was degraded or down, for two reads (unknown is none)
     rollout.failed        a rollout its record says failed, not seen failed before
-    rollout.succeeded     the first rollout deployed after one that failed
+    rollout.succeeded     a rollout its record says went out healthy (deployed, or superseded since), not seen before
     release.paused        its releases became paused (by a person, a flow or its deployer)
 
-Once per change, never per read, and never a storm:
+Once per change, never per read, and never on a clock: an event is a change of state, so a flapping instance is
+held back by its debounce and by the open run, not by a timer:
 - **Take stock per kind of reading.** A kind (health, pause, rollouts) is compared only once it was read before for
   that instance; its first good read is only recorded. A record unreadable at first and readable later sends none of
   its history.
 - **Debounce.** A worse health counts once two reads in a row agree on it, so one bad read is no event.
-- **Cool-down.** One event of a kind per instance per COOL_DOWN starts flows.
 - **One at a time.** No event of a kind starts flows on an environment while a run an earlier one started there is open.
   A change either rule keeps from the flows is still sent to the project's support, whose case log joins it
   (`EmitInput.listeners`).
@@ -35,7 +35,7 @@ import asyncio
 import json
 import os
 from collections.abc import Callable, Iterable
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
@@ -49,8 +49,8 @@ from engine.support import catalog
 EVENTS = factory_events.PRODUCTION_EVENTS
 WORSE = {"degraded": 1, "down": 2}  # health, by how bad: an event fires on getting worse into one of these
 AGREE = 2  # reads in a row that must agree on a worse health before it counts
-COOL_DOWN = timedelta(minutes=30)  # per instance and kind of event
-FAILED_KEPT = 20  # failed rollouts remembered per instance (a record lists its newest 8)
+FAILED_KEPT = 20  # rollouts of each outcome remembered per instance (a record lists its newest 8)
+HEALTHY = ("deployed", "superseded")  # the outcomes of a rollout that went out healthy (merge/rollouts.py OUTCOMES)
 
 
 def listening(processes: dict[str, dict[str, Any]], support: Any) -> set[str]:
@@ -68,8 +68,8 @@ def state_path(settings: EngineSettings, project: str) -> Path:
     return seen_dir(settings) / f"{identity.slug(project)}.json"
 
 
-def _failed_key(r: Any) -> str:
-    """A failed rollout by the record's own id, else by its release and when it started."""
+def _key(r: Any) -> str:
+    """A rollout by the record's own id, else by its release and when it started."""
     return str(r.id) if r.id else f"{r.version}@{r.started}"
 
 
@@ -77,19 +77,16 @@ def changes(views: Iterable[Any], state: dict[str, Any], now: datetime,
             quiet: Callable[[str, str], bool] = lambda event, environment: False
             ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
     """(the events to send, each with its id, `"flows": False` on one that starts none; the state after) for a product's instances (production.InstanceView)
-    against the state before ({"seen": by instance key, "sent": instance key → event → when}). `quiet(event,
-    environment)`: an earlier event's run is still open there. Pure: nothing is read or written here."""
-    seen, sent = dict(state.get("seen", {})), {k: dict(v) for k, v in state.get("sent", {}).items()}
+    against the state before ({"seen": by instance key}). `quiet(event, environment)`: an earlier event's run is
+    still open there. Pure: nothing is read or written here."""
+    seen = dict(state.get("seen", {}))
     out: list[dict[str, Any]] = []
     at = now.isoformat(timespec="seconds")
 
     def send(key: str, name: str, discriminator: str, data: dict[str, str]) -> None:
-        last = sent.get(key, {}).get(name)
         ev: dict[str, Any] = {"id": f"{name}:{key}:{discriminator}", "event": name, "data": data, "at": at}
-        if last and now - datetime.fromisoformat(last) < COOL_DOWN or quiet(name, data["environment"]):
+        if quiet(name, data["environment"]):
             ev["flows"] = False
-        else:
-            sent.setdefault(key, {})[name] = at
         out.append(ev)
 
     for v in views:
@@ -124,20 +121,22 @@ def changes(views: Iterable[Any], state: dict[str, Any], now: datetime,
             failed = [r for r in rollouts if r.outcome == "failed"]
             if "failed" in mine:
                 for r in reversed(failed):
-                    if _failed_key(r) not in mine["failed"]:
-                        send(inst.key, "rollout.failed", _failed_key(r),
+                    if _key(r) not in mine["failed"]:
+                        send(inst.key, "rollout.failed", _key(r),
                              {**base, "release": r.release, "version": r.version, "says": r.says, "url": r.url})
-            ended = next((r for r in rollouts if r.outcome in ("failed", "deployed")), None)  # the newest first
-            last = _failed_key(failed[0]) if failed else next(iter(mine.get("failed", [])), "")
-            if ended is not None and ended.outcome == "deployed" and last and mine.get("succeeded") != last:
-                if "failed" in mine:
-                    send(inst.key, "rollout.succeeded", _failed_key(ended),
-                         {**base, "release": ended.release, "version": ended.version, "url": ended.url})
-                mine["succeeded"] = last  # the failed one it came after: said once
-            keys = [_failed_key(r) for r in failed]
+            healthy = [r for r in rollouts if r.outcome in HEALTHY]
+            if "healthy" in mine:
+                for r in reversed(healthy):
+                    if _key(r) not in mine["healthy"]:
+                        send(inst.key, "rollout.succeeded", _key(r),
+                             {**base, "release": r.release, "version": r.version, "url": r.url})
+            keys = [_key(r) for r in failed]
             mine["failed"] = (keys + [k for k in mine.get("failed", []) if k not in keys])[:FAILED_KEPT]
+            keys = [_key(r) for r in healthy]
+            mine["healthy"] = (keys + [k for k in mine.get("healthy", []) if k not in keys])[:FAILED_KEPT]
+            mine.pop("succeeded", None)  # the old "first after a failure" mark: every healthy rollout is told now
         seen[inst.key] = mine
-    return out, {"seen": seen, "sent": sent, "unsent": list(state.get("unsent", []))}
+    return out, {"seen": seen, "unsent": list(state.get("unsent", []))}
 
 
 def _write(path: Path, state: dict[str, Any]) -> None:

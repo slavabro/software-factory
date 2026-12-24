@@ -141,7 +141,11 @@ def lane_command(args: argparse.Namespace, cfg: config_mod.Config, pol, forge: G
     lane = lane_mod.Lane(cfg.project, cfg.default_branch, forge, PlainGit(cfg.root), pol, cfg.landing, ci_log(cfg),
                          clock, print, rollouts.reader(cfg))
     if args.action in ("queue", "land"):
-        return lane.enter(args.number, os.environ.get("FACTORY_RUN") or "cli", args.first)
+        code = lane.enter(args.number, os.environ.get("FACTORY_RUN") or "cli", args.first)
+        if code == 0 and (result := os.environ.get("FACTORY_RESULT")):  # the runner delivers it: landing starts now
+            Path(result).write_text(json.dumps({"summary": f"#{args.number} is in the lane",
+                                                "events": [{"event": lane_mod.QUEUED, "data": {"pr": str(args.number)}}]}))
+        return code
     return lane.run(args.wait_minutes * 60)
 
 
