@@ -8,10 +8,10 @@ when someone woke it (40 minutes on 23 Dec). The one other holder is the face th
 
 The hold outlives the last activity by LINGER. Without that, the gap between a run's steps is enough for a machine
 whose idle timer ran out long ago to fall asleep, and an assertion taken a moment later no longer stops it. A hold
-begins by bringing the machine to a full wake (work may begin in a dark wake, when a Mac woke for a moment for
-something else) and holds through a dark wake where the OS allows it (a Mac on AC: sfactory/hostos.py). What no
-hold stops (a closed lid, a Mac on battery) is said in the run's log (activities/agent.py) and recovered from: the
-step runs again (workflows/flow.py)."""
+keeps a full wake one and holds through a dark wake where the OS allows it (a Mac on AC: sfactory/hostos.py); it
+lights no display. The machine is woken from a dark wake only where one may be: as a person's answer is handed over
+(`handing`), and when an agent step notices it slept (activities/agent.py). What no hold stops (a closed lid, a Mac on
+battery) is said in the run's log and recovered from: the step runs again (workflows/flow.py)."""
 
 from __future__ import annotations
 
@@ -44,6 +44,7 @@ def handing() -> Iterator[None]:
     activity). A run waiting for a person holds nothing, so the machine's idle timer ran out long ago; without this,
     the moment between the person's last activity and the worker's first is enough for it to sleep (24 Dec: an
     answer given, the hold taken 4 s after the last one ended, the build slept for hours)."""
+    process.wake_up()  # it may be in a dark wake (the wait held nothing): a person's answer may light the display
     held = process.keep_awake(os.getpid())  # looked up now, so a test stands in its own
     try:
         yield

@@ -109,10 +109,12 @@ so the hold lasts until it ships.
   from before the run's workflow starts until the record shows the worker took it; the worker's hold is on by then.
   On 24 Dec the worker's hold came 4 s after the last one ended, and that was enough for the build step to sleep
   for hours.
-- **Out of a dark wake, and held through one.** A Mac that slept anyway wakes for maintenance every few minutes and
-  goes straight back, and holding off idle sleep (`-i`) does not stop that. So a hold begins by bringing the machine
-  to a full wake (`caffeinate -u`, `hostos.WAKE_UP`), and asks for no system sleep (`-s`) as well, which macOS honours
-  on AC only. An agent step that notices a sleep brings the machine to a full wake again.
+- **Held through a dark wake, woken from one only where it may be.** A Mac that slept anyway wakes for maintenance
+  every few minutes and goes straight back, and holding off idle sleep (`-i`) does not stop that. So a hold also asks
+  for no system sleep (`-s`), which macOS honours on AC only; with no gap between holds, that keeps a Mac that is
+  awake awake, and lights no display. The machine is brought to a full wake (`caffeinate -u`, `hostos.wake_up`, which
+  lights the display) only where it may be in a dark wake: as a person's answer is handed over, and when an agent step
+  notices it slept. No test starts either: `tests/isolation.py` records what reaches `hostos` instead.
 - **What no hold stops is said.** On battery (`hostos.sleeps_anyway`) an agent step's attempt says in the run's log
   that the machine may sleep anyway and the step waits while it does. A sleep the step notices is said in the run's
   log as it is seen, and kept next to it (`<log>.slept`: seconds asleep, seconds awake, the step); the Desk's run

@@ -161,24 +161,17 @@ class EveryOsTest(unittest.TestCase):
                     self.assertFalse(hostos.notify("T", "m", Recorded({(call[0],): 1})))  # it failed: printed
                 self.assertIn("T: m", out.getvalue())
 
-    def test_a_hold_first_brings_a_mac_to_a_full_wake_then_holds_it_even_from_a_dark_wake(self):
-        started = []
-
-        class Started:
-            def __init__(self, argv, **kw):
-                started.append(argv)
-
-            def wait(self):
-                return 0
-
+    def test_a_hold_only_holds_and_waking_a_mac_from_a_dark_wake_is_asked_for_apart(self):
         for os_name in hostos.KEEP_AWAKE:
-            started.clear()
             with self.subTest(os_name), mock.patch.object(hostos, "PLATFORM", os_name), \
-                    mock.patch.object(hostos.shutil, "which", lambda t: "/bin/" + t), \
-                    mock.patch.object(hostos.subprocess, "Popen", Started):
-                self.assertIsInstance(hostos.keep_awake(42), Started)
+                    mock.patch.object(hostos.shutil, "which", lambda t: "/bin/" + t):
+                isolation.STARTED.clear()  # what a test asks hostos to start is recorded, never started
+                hostos.keep_awake(42)
+                self.assertEqual(isolation.STARTED, [hostos.KEEP_AWAKE[os_name](42)])  # no wake: the display stays off
+                isolation.STARTED.clear()
+                hostos.wake_up()
                 wake = hostos.WAKE_UP[os_name]
-                self.assertEqual(started, [*([wake] if wake else []), hostos.KEEP_AWAKE[os_name](42)])
+                self.assertEqual(isolation.STARTED, [wake] if wake else [])
         # macOS: -u ends a dark wake; -s holds through one (AC), -i holds off idle sleep from a full wake
         self.assertEqual(hostos.WAKE_UP["darwin"][:2], ["caffeinate", "-u"])
         self.assertEqual(hostos.KEEP_AWAKE["darwin"](42), ["caffeinate", "-s", "-i", "-w", "42"])

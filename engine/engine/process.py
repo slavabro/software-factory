@@ -127,8 +127,7 @@ class WorktreeLock:
 
 
 def keep_awake(pid: int) -> subprocess.Popen[bytes] | None:
-    """Bring the machine to a full wake and hold off sleep while `pid` lives; None where this OS has no way
-    (sfactory/hostos.py)."""
+    """Hold off sleep while `pid` lives; None where this OS has no way (sfactory/hostos.py). It wakes nothing."""
     held: subprocess.Popen[bytes] | None = hostos.keep_awake(pid)
     return held
 

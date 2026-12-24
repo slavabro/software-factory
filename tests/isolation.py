@@ -8,6 +8,7 @@ from __future__ import annotations
 import atexit
 import os
 import shutil
+import sys
 import tempfile
 import unittest
 
@@ -38,6 +39,17 @@ os.environ["FACTORY_ENGINE_CONFIG_DIR"] = os.path.join(STATE, "config")
 os.environ["FACTORY_ENGINE_CONFIG"] = os.path.join(STATE, "config", "engine.toml")
 os.environ["FACTORY_ENGINE_HOME"] = os.path.join(STATE, "share")
 os.environ["FACTORY_USER_CONFIG"] = os.path.join(STATE, "config", "factory.toml")
+
+
+# No test starts a hold on this machine: caffeinate lights a Mac's display and keeps it awake, systemd-inhibit holds a
+# session. What a test asks sfactory/hostos.py to start to keep the machine awake or wake it is recorded here instead,
+# and nothing starts (hostos has no state to read, so it is imported now; tests/test_isolation.py checks it).
+STARTED: list[list[str]] = []
+if _OWN not in sys.path:
+    sys.path.insert(0, _OWN)
+from sfactory import hostos as _hostos  # noqa: E402
+
+_hostos._start = lambda cmd: STARTED.append(list(cmd))  # type: ignore[assignment]  # recorded; None: nothing held
 
 
 def need_node() -> None:

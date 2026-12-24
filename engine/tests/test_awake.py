@@ -86,10 +86,14 @@ class TestAwake(unittest.IsolatedAsyncioTestCase):
     def test_a_face_handing_over_a_persons_answer_holds_until_it_is_done_and_lets_go_after(self) -> None:
         from engine import process
         held = Held()
+        order = mock.Mock()
         with mock.patch.object(process, "keep_awake", return_value=held) as hold, \
-                mock.patch.object(process, "stop") as stop:
+                mock.patch.object(process, "wake_up") as wake_up, mock.patch.object(process, "stop") as stop:
+            order.attach_mock(wake_up, "wake_up")
+            order.attach_mock(hold, "keep_awake")
             with self.assertRaises(RuntimeError), awake.handing():
-                hold.assert_called_once()  # taken before the hand-over begins
+                # the run's wait held nothing, so the machine may be in a dark wake: woken first, then held
+                self.assertEqual([c[0] for c in order.mock_calls], ["wake_up", "keep_awake"])
                 stop.assert_not_called()
                 raise RuntimeError("the answer was refused")
             stop.assert_called_once_with(held)  # however the hand-over ended

@@ -376,27 +376,32 @@ AWAKE_WRAPPERS: dict[str, dict[str, tuple[str, ...]]] = {
 
 
 def keep_awake(pid: int) -> subprocess.Popen[bytes] | None:
-    """Hold off sleep while `pid` lives, after bringing the machine to a full wake (it may be in a dark wake: work
-    that starts there was woken for something else, and goes back to sleep in seconds); None where this OS has no
-    way here."""
+    """Hold off sleep while `pid` lives (a full wake stays one; on a Mac on AC, a dark wake too); None where this OS
+    has no way here. It wakes nothing: a machine that was taken to sleep anyway is woken apart (`wake_up`)."""
     make = KEEP_AWAKE.get(PLATFORM)
     cmd = make(pid) if make else None
     if not cmd or not shutil.which(cmd[0]):
         return None
-    wake_up()
-    return subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    return _start(cmd)
 
 
 def wake_up() -> None:
-    """From a dark wake to a full wake, where this OS has the difference; it returns at once."""
+    """From a dark wake to a full wake, where this OS has the difference (it lights a Mac's display); it returns at
+    once."""
     cmd = WAKE_UP.get(PLATFORM)
     if not cmd or not shutil.which(cmd[0]):
         return
+    child = _start(cmd)
+    if child is not None:
+        threading.Thread(target=child.wait, name="reap-wake-up", daemon=True).start()
+
+
+def _start(cmd: list[str]) -> subprocess.Popen[bytes] | None:
+    """The one door through which a hold or a wake starts (tests/isolation.py records what reaches it instead)."""
     try:
-        child = subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        return subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     except OSError:
-        return
-    threading.Thread(target=child.wait, name="reap-wake-up", daemon=True).start()
+        return None
 
 
 def sleeps_anyway(run: Runner = run_here) -> str:
