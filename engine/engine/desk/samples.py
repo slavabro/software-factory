@@ -630,12 +630,15 @@ UNSAMPLED: dict[str, str] = {
     "/ci/project": "needs ?project: under /sample/ci",
     "/ci/pipeline": "needs ?project and ?id: under /sample/ci-pipeline",
     "/runs": "no sample yet: the page reads the run log",
+    "/backlog": "no sample yet: with no ?project the index of every repo's backlog, with one its board",
+    "/backlog/new": "needs ?project: under /sample/new-task",
+    "/backlog/settings": "needs ?project: under /sample/settings",
     "/deploy": "answers 404 without ?id=: a sample is of one run, under /sample/deploy",
     "/confirm": "needs ?action: one confirm step, under /sample/confirm",
     "/log": "needs ?run: an engine run's log as text, not a page",
     "/kept": "needs ?run, ?seq and ?name: a kept file; the preview answers it with the sample report a decide frames",
     "/changed": "needs ?run and ?path: a file a run wrote, not a page",
 }
-"""Every other path the Desk answers with a page (`Desk.page`'s `path ==` branches that are not an asset or
-`/design`), and why a look cannot name it as a bare path. A page that needs no query and has a sample belongs in
+"""Every other path the Desk answers with a page (`Desk.page`'s path branches, and those of the Desk methods it hands
+`path` to, that are not an asset, `/design` or `/inbox`), and why a look cannot name it as a bare path. A page that needs no query and has a sample belongs in
 `ROUTES`, not here."""
