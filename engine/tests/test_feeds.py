@@ -385,7 +385,7 @@ class DeliveryKindTest(unittest.IsolatedAsyncioTestCase):
             self.assertEqual([s.id for s in got], subjects, (wants, unreadable))
 
     async def test_a_read_is_one_turn_of_delivery_and_what_watch_saw_and_fires_no_event_of_its_own(self):
-        async def deliver(client: Any, settings: Any, readings: Any, until_next: Any) -> list[str]:
+        async def deliver(client: Any, settings: Any, readings: Any) -> list[str]:
             return ["slavabro/x/production: started #323"]
 
         async def watch(client: Any, settings: Any, readings: Any) -> list[str]:

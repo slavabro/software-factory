@@ -7,7 +7,7 @@ import html
 import re
 import time
 import unittest
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timezone
 from unittest import mock
 from urllib.parse import urlencode
 
@@ -107,11 +107,10 @@ class ProductionTest(unittest.TestCase, Isolated, Served):
         said = []
         with mock.patch.object(delivery, "on_its_way", lambda p, nexts: True), \
                 mock.patch.object(delivery, "ships_alone", lambda d: True), \
-                mock.patch.object(awake, "work", lambda for_: said.append(for_)), \
+                mock.patch.object(awake, "work", lambda: said.append("work")), \
                 mock.patch.object(production, "rollout_run", mock.AsyncMock(return_value=None)):
-            asyncio.run(delivery.deliver(mock.AsyncMock(), self.settings, Readings(background=False),
-                                         timedelta(minutes=7)))
-        self.assertEqual(said, [timedelta(minutes=7)])  # until the next read the feed asks for
+            asyncio.run(delivery.deliver(mock.AsyncMock(), self.settings, Readings(background=False)))
+        self.assertEqual(said, ["work"])
 
     def test_a_product_shows_where_it_runs_what_it_runs_and_its_rollouts(self):
         prod = production.read(self.settings, Readings(background=False))
@@ -508,7 +507,7 @@ class ProductionActionsTest(unittest.TestCase, Isolated, Served):
 
         with mock.patch.object(production, "rollout_run", none), mock.patch.object(delivery, "decide", decide), \
                 mock.patch.object(delivery, "ships_alone", lambda d: True):
-            said = asyncio.run(delivery.deliver(client, self.settings, Readings(background=False), timedelta(0)))
+            said = asyncio.run(delivery.deliver(client, self.settings, Readings(background=False)))
         self.assertEqual((said, len(calls)), ([], 2))
         client.start_workflow.assert_not_called()
 
@@ -524,7 +523,7 @@ class ProductionActionsTest(unittest.TestCase, Isolated, Served):
         with mock.patch.object(production, "rollout_run", none), \
                 mock.patch.object(delivery, "decide", lambda p: decide(self.product("auto"))), \
                 mock.patch.object(delivery, "ships_alone", lambda d: True):
-            said = asyncio.run(delivery.deliver(client, self.settings, Readings(background=False), timedelta(0)))
+            said = asyncio.run(delivery.deliver(client, self.settings, Readings(background=False)))
         self.assertEqual(said, ["local/demo/production: #44 not started: GitHub: 502"])
 
     def test_delivery_control_starts_only_what_ships_by_itself_and_no_yes_is_assumed(self):
@@ -536,11 +535,11 @@ class ProductionActionsTest(unittest.TestCase, Isolated, Served):
 
         decide = delivery.decide
         with mock.patch.object(production, "rollout_run", none):
-            self.assertEqual(asyncio.run(delivery.deliver(client, self.settings, Readings(background=False), timedelta(0))), [])
+            self.assertEqual(asyncio.run(delivery.deliver(client, self.settings, Readings(background=False))), [])
             client.start_workflow.assert_not_called()  # gate ask: nothing ships by itself
             with mock.patch.object(delivery, "decide", lambda p: decide(self.product("auto"))), \
                     mock.patch.object(delivery, "ships_alone", lambda d: True):
-                said = asyncio.run(delivery.deliver(client, self.settings, Readings(background=False), timedelta(0)))
+                said = asyncio.run(delivery.deliver(client, self.settings, Readings(background=False)))
         self.assertEqual(said, ["local/demo/production: started #44"])
         inp = client.start_workflow.call_args.args[1]
         self.assertEqual((inp.version, inp.by, inp.yes), ("4444444" * 6, delivery.FACTORY, 0))
