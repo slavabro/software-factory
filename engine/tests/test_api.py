@@ -317,8 +317,8 @@ class FlowsReadTest(Fixture, unittest.TestCase):
         self.assertEqual([(w["project"], w["run"], w["text"]) for w in step["whys"]], [("local/web", "w1", "it broke")])
         for read in (listed, flow):
             text = json.dumps(read)
-            for sample in ('"walls"', '"waits"', '"took": ['):
-                self.assertNotIn(sample, text)
+            for sample in (r'"walls"', r'"waits": \[[\d.]', r'"took": \['):  # a step's `waits` names events
+                self.assertNotRegex(text, sample)
 
     def test_the_ruler_read_is_the_command_lines_ruler(self):
         """Plan item 1: the read and `factory sdlc ruler` call the one function over the flows as merged, so the Desk,
