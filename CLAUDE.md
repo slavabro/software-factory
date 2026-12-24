@@ -24,11 +24,10 @@ never name a project's domain, paths or people (docs may cite a consumer as an e
 9. **Every change is a flow run in Temporal.** A face never changes state itself: the service checks and previews,
    then starts the flow bound to the action; reads come from projections flows keep current. The business logic is
    in the flows departments write; code supplies the parts (engineering rules §4).
-10. **No magic values.** Behaviour follows state and events: a number that decides behaviour is replaced by the
-   mechanism it stands in for (the event, the process ending, the outside system's own end state, one retry per
-   distinct cause, the view choosing how much to show). Only the person's policies, as settings with their reason, and
-   cited facts of the outside world remain; never a tuned guess, never the same value twice; tests never sleep
-   (engineering rules §6).
+10. **No magic values.** Behaviour follows state and events. For a value that decides behaviour, try in order: state,
+   status or event; a probe that asks the system; a value derived from facts it holds; only then a chosen value, with
+   a written reason why none of those works. Settings too: never a default guess, a tuned guess or the same value
+   twice; tests never sleep (engineering rules §6).
 
 ## Check before you push
 

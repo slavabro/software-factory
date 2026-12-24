@@ -61,16 +61,17 @@ Use a file and line (`path:line`) for code, a section heading for a design. Word
 - Security: injection, secrets in code or logs, unsafe input, missing authorisation.
 - Tests: would a test in this change fail if the behaviour regressed? New behaviour without a test is a finding.
 - Simplicity: duplication of something the repo already has, dead code, an abstraction nothing needs.
-- Magic values (`principles.no-magic-values`, engineering rules §6): a number that decides behaviour (a wait, a poll
-  interval, a timeout, a retry limit, a size, a threshold) where the code could use what it stands in for: the event,
-  the process ending, the outside system's own end state, one retry per distinct cause, the view choosing how much to
-  show. Also the same value set in two places, a measured or tuned guess, and a test that sleeps. A person's policy
-  read from a setting with its reason, and a cited outside fact (an API limit, an exit code), are fine.
+- Magic values (`principles.no-magic-values`, engineering rules §6): a value that decides behaviour (a wait, a poll
+  interval, a timeout, a retry limit, a size, a threshold) taken before the code tried, in order, the state, status or
+  event (the process ending, the outside system's own end state), a probe of the system, or a value derived from facts
+  it holds (one retry per distinct cause, the view choosing how much to show). A chosen value, a setting included,
+  with no written reason why those cannot work is a finding; so are the same value in two places, a measured or tuned
+  guess, and a test that sleeps. A cited outside fact (an API limit, an exit code) is fine.
 - Hygiene the project's rules ask of a change: for example no AI attribution lines in files or in the commit
   messages (`git log BASE..HEAD`), if the rules say so.
 
 **In a design (mode `design`):** the same questions about what the design specifies. Is each code example correct and
 complete? Is every error case handled and named? Is each acceptance criterion checkable, and is there a test for
-each behaviour? Is every number that decides behaviour replaced by its signal, or else a setting or a cited fact, and does each test
+each behaviour? Does every value that decides behaviour come from a signal, a probe or a derivation, or else carry its reason, and does each test
 that involves time say which event or clock drives it? Does the checklist cover every file in the Files table? Does a step depend on something a later step
 creates?

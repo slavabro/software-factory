@@ -68,15 +68,18 @@ targets one OS on purpose (a Docker image, a Linux-only server's installer), wit
 
 ## 6. No magic values
 
-Behaviour follows state and events. Before adding a number that decides behaviour (a time, a count, a retry limit, a
-size, a threshold, a percentage), replace it with the mechanism it stands in for:
+Behaviour follows state and events. For any value that decides behaviour (a time, a count, a retry limit, a size, a
+threshold, a percentage), try in order:
 
-- wait on the event itself, not a poll or a timer;
-- detect a crash by the process ending, not a timeout;
-- wait on an outside system's own end state, under that system's own limit;
-- retry once per distinct cause, and the same cause twice goes to a person;
-- keep everything and let the view decide how much to show.
+1. **State, status or event:** wait on the event itself, not a poll or a timer; detect a crash by the process ending,
+   not a timeout; wait on an outside system's own end state, under that system's own limit.
+2. **A probe** that asks the system directly.
+3. **Derive it** from facts the system already holds: retry once per distinct cause, and the same cause twice goes to
+   a person; keep everything and let the view decide how much to show.
+4. **Only then a chosen value,** with a written reason why 1 to 3 can't work.
 
-The only numbers left are the person's policies, read from a setting with its reason, and cited facts of the outside
-world, such as an API limit or an exit code. Never a tuned or measured guess, and never the same value twice. Tests
-drive time with events or a controlled clock, never sleeps. Designs answer it as `principles.no-magic-values`.
+This applies to settings too: a setting is not a way around the order. A timeout, a retry count or a threshold is
+chosen with that care, never as a default guess. The only numbers left are the person's policies, read from a setting
+with that reason, and cited facts of the outside world, such as an API limit or an exit code. Never a tuned or measured
+guess, and never the same value twice. Tests drive time with events or a controlled clock, never sleeps. Designs
+answer it as `principles.no-magic-values`.
