@@ -83,8 +83,9 @@ the lane with each reason.
   (`lane.pending`: nothing waits, every landed change's rollout is recorded, nothing holds, nothing labelled by hand),
   so an idle start makes no worktree and runs no setup. It starts on what changes what it reads: a change queued
   (`lane.queued`, which `factory pr queue` leaves for the runner), a rollout ending (`rollout.failed`, and
-  `rollout.succeeded` for every healthy one, engine/watch.py), the default branch going green (`ci.passed`, which may
-  lift a red-base hold). Its hourly schedule only catches a missed event, such as a pull request labelled by hand.
+  `rollout.succeeded` for every healthy one, engine/watch.py); a red default branch is fixed through the lane too (a
+  change marked to go first). Its hourly schedule only catches a missed event: a pull request labelled by hand, a
+  default branch fixed outside the lane.
 - **The delivery flows' tail** is the lane's: after your yes, `queue` puts the change in the lane (`factory pr queue`;
   `factory pr land` says the same) and `landed` waits for it to land and for its rollout (`factory pr landed`), reading
   the lane's record only; then `factory task step close` closes the run's task, from the same record (the task is

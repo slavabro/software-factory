@@ -22,6 +22,12 @@ from test_delivery import FAKE_GH  # noqa: E402
 from test_flow import git  # noqa: E402
 
 FACTORY = str(ROOT / "home/bin/factory")
+# The lane stands in: `factory pr queue` takes the change and `factory pr landed` finds it landed (the landing flow's
+# own work, tests/test_lane.py); every other `factory` command is the real one.
+LANE = f"""#!/bin/sh
+case "$1 $2" in "pr queue"|"pr landed") exit 0 ;; esac
+exec {FACTORY} "$@"
+"""
 
 
 def answered(name: str, extra: str = "") -> str:
@@ -38,8 +44,10 @@ class Starters(unittest.TestCase):
         bin_dir.mkdir()
         (bin_dir / "gh").write_text(FAKE_GH)
         (bin_dir / "gh").chmod(0o755)
+        (bin_dir / "factory").write_text(LANE)
+        (bin_dir / "factory").chmod(0o755)
         self.log, prs = self.base / "gh.log", self.base / "prs.json"
-        # gh pr list answers, in order: the merged-PRs source, Open the PR (none open yet), the release's wait
+        # gh pr list answers, in order: the merged-PRs source, Open the PR (none open yet), the landed PR the release reads
         prs.write_text(json.dumps([[], [], [{"number": 12, "url": "u", "state": "MERGED",
                                          "mergedAt": "2026-12-02T10:00:00Z"}]]))
         env = mock.patch.dict(os.environ, {"FACTORY_RUNS_DB": str(self.base / "state" / "runs.db"),
@@ -106,7 +114,7 @@ class Starters(unittest.TestCase):
 
         run = self.drive("release-notes", {"tag": "v1.1.0"}, write)
         self.assertEqual((run.result, [s.step for s in run.steps]),
-                         ("ok", ["write", "check", "approve", "changelog", "open-pr", "release"]))
+                         ("ok", ["write", "check", "approve", "changelog", "open-pr", "queue", "landed", "release"]))
         changelog = (self.repo / "CHANGELOG.md").read_text()
         self.assertTrue(changelog.startswith("# Changelog\n\nEvery release, newest first.\n\n# release-notes"))
         calls = [json.loads(line) for line in self.log.read_text().splitlines()]

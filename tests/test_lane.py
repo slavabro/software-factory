@@ -583,14 +583,14 @@ class CliTests(unittest.TestCase):
 
 class LandingWakesOnEvents(unittest.TestCase):
     """The landing flow runs because something it reads changed, never because a clock ticked: each reason it has
-    work (lane.pending) has an event that starts it. Its schedule is only the net for a missed event."""
+    work (lane.pending) has an event that starts it. A red default branch is fixed through the lane (a change marked
+    to go first is queued like any other); its schedule is only the net for a missed event."""
 
     def test_each_reason_the_lane_has_work_is_an_event_the_landing_flow_starts_on(self):
         listened = flow.events_listened({"landing": sdlc.shipped("landing")})
         for event, why in ((lane.QUEUED, "a change was queued"),
                            ("rollout.succeeded", "a landed change's rollout went out healthy"),
-                           ("rollout.failed", "a landed change's rollout failed"),
-                           ("ci.passed", "the default branch went green: a red-base hold may lift")):
+                           ("rollout.failed", "a landed change's rollout failed")):
             with self.subTest(why):
                 self.assertIn(event, listened)
 

@@ -53,7 +53,7 @@ PROCESS = {
          "inputs": {"file": {"from": "write", "file": "notes.md"}, "to": {"path": "CHANGELOG.md"}}},
         {"id": "open-pr", "block": "factory:open-pr", "inputs": {"body": "Reviewed by the notes check."}},
         {"id": "release", "block": "factory:publish-release",
-         "inputs": {"notes": {"from": "write", "file": "notes.md"}, "wait_minutes": "0"}},
+         "inputs": {"notes": {"from": "write", "file": "notes.md"}}},
     ],
 }
 

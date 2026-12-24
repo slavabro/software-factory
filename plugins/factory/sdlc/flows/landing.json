@@ -1,6 +1,6 @@
 {
   "name": "Landing",
-  "description": "The one lane onto the default branch: lands the approved changes in the order of their yes, each tested on its own candidate (the default branch plus the change) and landed as that commit. One run at a time; a change put out goes back to its own run. It starts when something it reads changes: a change queued, a rollout ending, the default branch going green; its hourly schedule only catches a missed event (a pull request labelled by hand). Resume its schedule to turn it on.",
+  "description": "The one lane onto the default branch: lands the approved changes in the order of their yes, each tested on its own candidate (the default branch plus the change) and landed as that commit. One run at a time; a change put out goes back to its own run. It starts when something it reads changes: a change queued (a fix for a red default branch too, marked to go first), a rollout ending; its hourly schedule only catches a missed event (a pull request labelled by hand, a default branch fixed outside the lane). Resume its schedule to turn it on.",
   "department": "release",
   "runs_in": ["engine", "session"],
   "coalesce": true,
@@ -9,7 +9,6 @@
     {"event": "lane.queued"},
     {"event": "rollout.failed"},
     {"event": "rollout.succeeded"},
-    {"event": "ci.passed"},
     {"schedule": "0 * * * *"}
   ],
   "steps": [
