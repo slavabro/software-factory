@@ -255,6 +255,8 @@ class Wait:
     match: dict[str, str]
     says: str = ""  # the step's own words on what it waits for
     since: str = ""  # when the wait began (ISO, UTC)
+    about: str = ""  # what it is about, when its forge can stream that one's events (a pull request's url): the
+    # engine listens to it while a run waits on it (engine/prlisten.py); never part of the match
 
     def wakes(self, event: str, data: dict[str, str]) -> bool:
         """Whether the event is one this wait is for: its name is one of `events` and its data holds `match`."""
@@ -278,7 +280,8 @@ def wait_of(held: str, data: dict[str, str]) -> Wait | None:
         return None
     try:
         raw = json.loads(data.get(WAITS, ""))
-        return Wait(tuple(raw["events"]), dict(raw["match"]), str(raw.get("says", "")), str(raw.get("since", "")))
+        return Wait(tuple(raw["events"]), dict(raw["match"]), str(raw.get("says", "")), str(raw.get("since", "")),
+                    str(raw.get("about", "")))
     except (ValueError, KeyError, TypeError):
         return None
 
@@ -290,7 +293,13 @@ def holds_words(held: str, data: dict[str, str] | None = None) -> str:
     return wait.words if wait else HOLDS.get(held, held)
 
 
-def await_event(run_id: str, events: Iterable[str], match: dict[str, str], says: str = "") -> bool:
+def listened(project: str) -> set[str]:
+    """What the project's open runs wait on that can be listened to (each wait's `about`): the engine holds one
+    stream for each while any run waits on it, and none once none does."""
+    return {w.about for r in open_runs() if r.project == project and (w := waiting(r)) and w.about}
+
+
+def await_event(run_id: str, events: Iterable[str], match: dict[str, str], says: str = "", about: str = "") -> bool:
     """The run's open step waits for one of `events` whose data holds `match`: the run is held EVENT and gives its run
     place back (as `step_away` does) until a step that needs the code takes one again. The same wait again keeps when
     it began. Whether it gave a place back. Safe to run twice: the second finds the same wait and changes nothing."""
@@ -300,7 +309,8 @@ def await_event(run_id: str, events: Iterable[str], match: dict[str, str], says:
     was = waiting(run)
     events = tuple(events)
     since = was.since if was and (was.events, was.match) == (events, match) else now()
-    data = {**run.data, WAITS: json.dumps({"events": list(events), "match": match, "says": says, "since": since})}
+    data = {**run.data, WAITS: json.dumps({"events": list(events), "match": match, "says": says, "since": since,
+                                           **({"about": about} if about else {})})}
     gave = bool(run.data.get(SLOT)) and run.data[SLOT] != AWAY and run.held != PLACE
     if gave:
         data[SLOT] = AWAY

@@ -99,12 +99,12 @@ def main(argv: list[str], repo: Path | None = None) -> int:
         return unasked_command(args, cfg, pol, forge)
     if args.action == "checks":
         out = Path(os.environ["FACTORY_OUT"]) if os.environ.get("FACTORY_OUT") else None
-        code, branch = head_checks.check_once(forge, args.number, pol, print, ci_log(cfg), hold, cfg.landing.reruns,
+        code, branch, url = head_checks.check_once(forge, args.number, pol, print, ci_log(cfg), hold, cfg.landing.reruns,
                                               lambda seen: head_checks.keep(out, seen, args.number), out,
                                               ci_configured(cfg))
         if code is not None:
             return code
-        return waits(f"#{args.number} waits for CI to finish on {branch}", {"branch": branch})
+        return waits(f"#{args.number} waits for CI to finish on {branch}", {"branch": branch}, about=url)
     return 2
 
 
@@ -168,18 +168,19 @@ def lane_command(args: argparse.Namespace, cfg: config_mod.Config, pol, forge: G
     owed = lane_mod.owed(cfg.project)
     told = "told " + ", ".join(f"#{w['data']['pr']}" for w in owed) if owed else "nothing owed"
     if on is not None:
-        return waits(f"the lane waits for CI on {on.get('commit') or 'its candidate'} ({told})", on, owed)
+        return waits(f"the lane waits for CI on {on.get('commit') or 'its candidate'} ({told})", on, owed, lane.about)
     if result := os.environ.get("FACTORY_RESULT"):  # the runner delivers them: the waiting runs go on
         Path(result).write_text(json.dumps({"summary": told, "events": owed}))
     return 0
 
 
-def waits(says: str, match: dict[str, str], events: list[dict] | None = None) -> int:
+def waits(says: str, match: dict[str, str], events: list[dict] | None = None, about: str = "") -> int:
     """Not yet: in a flow step, its result says what it waits for (the event its block names, with this data), the step
-    stays open and runs again when the event comes (exit 0); `events` are sent meanwhile. Run by hand, it says so and
-    exits 75 (run it again)."""
+    stays open and runs again when the event comes (exit 0); `events` are sent meanwhile; `about`, the pull request it
+    is about, which the engine listens to while it waits. Run by hand, it says so and exits 75 (run it again)."""
     if result := os.environ.get("FACTORY_RESULT"):
-        Path(result).write_text(json.dumps({"summary": says, "waits": match, **({"events": events} if events else {})}))
+        Path(result).write_text(json.dumps({"summary": says, "waits": match, **({"events": events} if events else {}),
+                                            **({"about": about} if about else {})}))
         print(f"WAITING: {says}")
         return 0
     print(f"NOT YET: {says} (exit {TEMPFAIL}: run it again)")

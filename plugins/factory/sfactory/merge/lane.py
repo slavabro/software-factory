@@ -108,6 +108,7 @@ class Lane:
     # its passes; a newer one is the re-run's
     rerunning: dict[str, str] = field(default_factory=dict)
     waits_on: str = ""  # the candidate whose checks the pass ended waiting for
+    about: str = ""  # its pull request's url when the candidate is that pull request's own head (its CI is the PR's)
 
     # ---- entry -------------------------------------------------------------------------------------------------
 
@@ -153,7 +154,7 @@ class Lane:
         from the lane's record; (75, None) the world could not be read (the step runs again)."""
         last = ""
         while True:
-            self.waits_on = ""
+            self.waits_on = self.about = ""
             try:
                 turn, words = self.turn()
             except (ForgeError, GitError) as e:
@@ -245,6 +246,8 @@ class Lane:
             return Turn.WAIT, "waiting for the changes before it"
         entry = train[0]
         self.waits_on = entry.candidate
+        if entry.candidate == entry.head:  # current with the base: its checks run on the pull request, which can be heard
+            self.about = self.forge.pull_request(entry.pr).url
         found = self.forge.commit_checks(entry.candidate)
         seen = judge(found, self.policy, entry.candidate)
         asked = self.rerunning.get(entry.candidate)

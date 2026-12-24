@@ -1300,9 +1300,11 @@ def _execute(project: sdlc.Project, run_id: str, step: str, act: Act | None,
         waits = outputs.read_waits(outputs.folder(run.id, step, row.attempt)) if ok and entry.get("waits") else None
         if waits is not None:  # not yet: the step stays open, the run held for the event and holding no place
             said = outputs.read_result(outputs.folder(run.id, step, row.attempt))[0]
-            gave = runlog.await_event(run_id, entry["waits"], waits, said)
+            about = outputs.read_about(outputs.folder(run.id, step, row.attempt))
+            gave = runlog.await_event(run_id, entry["waits"], waits, said, about)
             return {"step": step, "ok": False, "result": "waiting", "hooks": results, "outputs": {},
-                    "waits": {"events": list(entry["waits"]), "match": waits, "says": said}, "gave_place": gave,
+                    "waits": {"events": list(entry["waits"]), "match": waits, "says": said,
+                              **({"about": about} if about else {})}, "gave_place": gave,
                     "announce": "", "events": outputs.read_events(outputs.folder(run.id, step, row.attempt)),
                     "starts": [], "hands_over": entry.get("hands_over", [])}
         if (names := named_tiers(entry)) and not problem:
