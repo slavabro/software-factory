@@ -825,7 +825,7 @@ def projects(settings: EngineSettings, live: Live, github: dict[str, RepoGitHub]
 def runlog_holds(held: str, data: dict[str, str] | None = None) -> str:
     """What holds a run, as a status label: "Waits for the spend switch"; a wait for an event names it and since
     when, with the run's `data` (runlog.holds_words)."""
-    said = runlog.holds_words(held, data)
+    said = str(runlog.holds_words(held, data))
     return said[:1].upper() + said[1:]
 
 

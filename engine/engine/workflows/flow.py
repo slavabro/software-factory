@@ -250,7 +250,7 @@ class FlowWorkflow:
         waits for the `event` signal (activities/flows.py `wake`), with no timer, and the step runs again, reading
         the state anew. A signal twice only reads it once more: what the step does next is the state's. A step that
         needs the code takes a place again before it reads. Whether the run holds a place afterwards."""
-        recorded: dict = {}
+        recorded: dict[str, Any] = {}
         while True:
             self.woken = False  # before each read: an event that comes while it reads is kept, not lost
             done = await self._exec(this)
