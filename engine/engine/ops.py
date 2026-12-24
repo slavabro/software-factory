@@ -2096,7 +2096,8 @@ def _resolver(settings: EngineSettings) -> Callable[[factory_runlog.Run], Any]:
 
 def inbox(settings: EngineSettings) -> list[dict[str, Any]]:
     """Every person's decision a flow run waits for, oldest first: what it is, where it runs, how to answer. The same
-    reader as `factory inbox` (brief.waiting); the engine only says where a project's checkout is."""
+    reader as `factory inbox` (brief.waiting); the engine only says where a project's checkout is. A run whose wait
+    can't be read is listed as unknown (`unread`: why), with nothing to answer."""
     def extra(project: Any, run: factory_runlog.Run, item: dict[str, Any]) -> None:
         item["boxes"] = factory_brief.form_boxes(project, run.process, item["step"])
         item["case"] = factory_brief.case(run, factory_brief.load(run.id, item["step"]))
@@ -2111,7 +2112,7 @@ def inbox(settings: EngineSettings) -> list[dict[str, Any]]:
 def waiting_ids(settings: EngineSettings) -> frozenset[str]:
     """The runs that wait for a person, by the same reader as the inbox, without what a face shows: a kept brief
     answers without opening a checkout. What `run_line` and `open_flow_runs` mark "Waits for you" from."""
-    return frozenset(i["run"] for i in factory_brief.waiting(resolve=_resolver(settings)))
+    return frozenset(factory_brief.waiting_runs(resolve=_resolver(settings)))
 
 
 @dataclass(frozen=True)
@@ -2433,6 +2434,8 @@ async def answer_flow(client: Client, settings: EngineSettings, run_id: str, ste
     item = next((i for i in inbox(settings) if i["run"] == run_id), None)
     if item is None or item["step"] != step:
         raise OpError(f"run {run_id} is not waiting for {step}")
+    if item.get("unread"):
+        raise OpError(f"whether run {run_id} waits for {step} is unknown: {item['unread']}")
     if said := factory_flow.answer_refusal(item["outcomes"], item["approve_note"], outcome, person, note):
         raise OpError(said)
     if outcome == "approved" and ticked is not True:
