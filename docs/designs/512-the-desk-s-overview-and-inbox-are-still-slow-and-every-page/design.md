@@ -309,14 +309,14 @@ page = "/inbox"
 
 ## Acceptance Criteria
 
-- [ ] `engine/engine/readings.py`: `Kept.get` returns within `reader.first` plus thread start for a cold, expired or failed key (tests 1, 3).
-- [ ] A failed read of a cold key is not tried again before `retry or fresh` (test 2); `engine.state` has `retry=15`.
-- [ ] `Readings.changed(wait=False)` refreshes behind the next look; the API's acting calls use it and the Desk's POST does not (tests 4, 8).
-- [ ] The three transcript readers are `heavy` and at most `HEAVY_WORKERS` run at once (test 5).
-- [ ] `Desk.live` does not forget a failed read; five looks at a down engine make one read (test 7).
-- [ ] The Overview and `/inbox` make no direct read of the action log, run log, fleet or deploy plan (test 6).
+- [x] `engine/engine/readings.py`: `Kept.get` returns within `reader.first` plus thread start for a cold, expired or failed key (tests 1, 3).
+- [x] A failed read of a cold key is not tried again before `retry or fresh` (test 2); `engine.state` has `retry=15`.
+- [x] `Readings.changed(wait=False)` refreshes behind the next look; the API's acting calls use it and the Desk's POST does not (tests 4, 8).
+- [x] The three transcript readers are `heavy` and at most `HEAVY_WORKERS` run at once (test 5).
+- [x] `Desk.live` does not forget a failed read; five looks at a down engine make one read (test 7).
+- [x] The Overview and `/inbox` make no direct read of the action log, run log, fleet or deploy plan (test 6).
 - [ ] The PR body has live before/after tables for `/`, `/inbox`, a rollout window and the Desk's RSS, each cause confirmed or struck with its number; the Overview and `/inbox` under 0.1 s warm and no page over 1 s in a rollout, or the shortfall said with its cause.
-- [ ] `docs/designs/platform.md` §5 states the bounded wait.
+- [x] `docs/designs/platform.md` §5 states the bounded wait.
 - [ ] The Overview and the Inbox render with no sideways scroll at phone width and read in both themes (look:overview, look:inbox)
 
 ## Open Questions
