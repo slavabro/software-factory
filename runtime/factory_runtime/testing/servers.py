@@ -36,6 +36,7 @@ from typing import Any, Awaitable, Callable, Iterable
 
 from factory_runtime import host
 
+from temporalio.api.enums.v1 import IndexedValueType
 from temporalio.api.operatorservice.v1 import AddSearchAttributesRequest
 from temporalio.common import SearchAttributeKey
 from temporalio.testing import WorkflowEnvironment
@@ -266,7 +267,7 @@ async def time_skipping_env(search_attributes: Iterable[SearchAttributeKey[Any]]
     kwargs.setdefault("download_dest_dir", _binaries())
     kwargs.setdefault("test_server_startup_timeout", START_WAIT)
     env = await guarded(lambda: WorkflowEnvironment.start_time_skipping(**kwargs))
-    if keys := {k.name: k.indexed_value_type for k in search_attributes}:
+    if keys := {k.name: IndexedValueType.ValueType(k.indexed_value_type) for k in search_attributes}:  # the API's enum
         await env.client.operator_service.add_search_attributes(
             AddSearchAttributesRequest(namespace=env.client.namespace, search_attributes=keys))
     return env

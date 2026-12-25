@@ -1125,9 +1125,8 @@ async def trigger_reads_figure(client: Client, project_id: str, process: str, da
     since = window_since(days)
     where = f"{attributes.PROJECT.name} = {_quoted(project_id)} AND {attributes.PROCESS.name} = {_quoted(process)}" + (
         f" AND StartTime >= {_quoted(since.isoformat())}" if since else "")
-    ends = await asyncio.gather(*(client.count_workflows(f"{where} AND {attributes.READ.name} = {_quoted(end)}")
-                                  for end in attributes.READ_ENDS))
-    counted = dict(zip(attributes.READ_ENDS, (c.count for c in ends)))
+    counted = {end: (await client.count_workflows(f"{where} AND {attributes.READ.name} = {_quoted(end)}")).count
+               for end in attributes.READ_ENDS}  # one count per way a read ends
     last_at, last_said = "", ""
     async for found in client.list_workflows(f"{where} AND {attributes.READ.name} = 'idle'", limit=1):
         last_at, last_said = found.start_time.isoformat(), str(await found.memo_value("read", ""))
