@@ -2409,10 +2409,11 @@ async def resume_run(client: Client, settings: EngineSettings, run_id: str, who:
 
 async def stop_run(client: Client, settings: EngineSettings, run_id: str, who: Who = "cli") -> dict[str, Any]:
     """End an open run where it is (`factory engine flow stop`, the run page's Stop…): its workflow ends, an agent
-    still in its worktree is stopped, its open step and the run end `stopped`, and its worktree goes unless a commit
-    would be lost; logged."""
+    still in its worktree is stopped, the run ends `stopped` by the one end of every run (sfactory/flow.py `close`:
+    its open step too) and the engine does what it owes an end (`after_end`: its end told, its place freed), and its
+    worktree goes unless a commit would be lost; logged."""
     from engine.activities import repo as repo_acts
-    from engine.models import StepInput
+    from engine.models import FlowStepInput, StepInput
 
     said = stop_preview(settings, run_id)
     run = factory_runlog.get(run_id)
@@ -2423,33 +2424,22 @@ async def stop_run(client: Client, settings: EngineSettings, run_id: str, who: W
         except RPCError as e:
             if e.status != RPCStatusCode.NOT_FOUND:  # a run that waits for a person has no workflow running
                 raise
-    if (row := run.open_step) is not None:
-        factory_agentsession.settle(run.id, row.step, row.seq)  # a question it still waited on was the person's wait
-        factory_runlog.end(run.id, "stopped")
-    factory_runlog.hold(run.id, "")
-    factory_runlog.finish(run.id, "stopped")
-    if run.data.get(factory_runlog.SLOT):  # it held a place, or waited for one: the runs waiting for one are told
-        await flow_acts.place_free(client)
+    try:
+        repo = str(flow_root(settings, run.project))
+    except OpError:
+        repo = ""  # its repo left the engine: the run ends read at its own root, and its worktree stays where it is
+    ref = FlowRef(repo=repo or run.root, project_id=run.project, process=run.process)
+    with flow_acts.merged(ref, run.id) as project:
+        await asyncio.to_thread(factory_flow.close, project, run.id, "stopped", who=who)
+    await flow_acts.FlowActivities(client, settings).after_end(FlowStepInput(ref=ref, run_id=run.id))
     if (wait := factory_runlog.waiting(run)) and wait.about:  # it waited on a pull request: its stream may go
         from engine import prlisten
 
         await prlisten.look(client, run.project)
-    if run.root:
-        with contextlib.suppress(OSError):
-            factory_flow.unpin_run(flow_root(settings, run.project), run.id)  # a stopped run keeps no pin
-    try:
-        repo_root_of = str(flow_root(settings, run.project)) if run.executor == "engine" and run.root else ""
-    except OpError:
-        repo_root_of = ""  # its repo left the engine: its worktree stays where it is
-    if repo_root_of:
-        ref = FlowRef(repo=repo_root_of, project_id=run.project, process=run.process)
+    if repo and run.executor == "engine" and run.root:
         paths = flow_acts.flow_paths(settings, ref, run.id)
-        root = Path(paths.worktree)
-        if (root / ".git").exists():
+        if (Path(paths.worktree) / ".git").exists():
             await repo_acts.remove_worktree(StepInput(repo=ref.repo, paths=paths))
-        elif root.is_dir() and not any(root.iterdir()):
-            root.rmdir()  # a light run's own folder, left empty
-    factory_agentsession.forget(run.id)  # a stopped run is never resumed: its sessions' records go
     log_action(settings, who, "flow-stop", f"{run.project}/{run.process}/{run.id}", said["at"], "stopped")
     return said
 
