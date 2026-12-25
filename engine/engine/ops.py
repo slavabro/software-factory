@@ -1098,6 +1098,20 @@ def ruler(settings: EngineSettings, project_id: str, since: datetime, until: dat
         raise OpError(str(e)) from e
 
 
+def run_lost(settings: EngineSettings, run: Any) -> dict[str, Any] | None:
+    """Where a run's machine time was lost (sfactory/flow.py `run_account`) over its project's flow as merged; None
+    when its project or flow can't be read here (the run's page and read then say nothing of it)."""
+    try:
+        root, cfg = _sdlc_repo(settings, run.project)
+        with factory_flow.at_ref(root, f"origin/{cfg.default_branch}") as project:
+            if run.process not in project.processes:
+                return None
+            found: dict[str, Any] = factory_flow.run_account(project, run)
+            return found
+    except (OpError, factory_flow.FlowError):
+        return None
+
+
 def limits(settings: EngineSettings, project_id: str) -> Any:
     """The line's limits now (sfactory/limits.py `read`, what dispatch holds by and support reports): each of the
     ruler's numbers over the window against its limit, and which are crossed."""

@@ -585,6 +585,8 @@ Left out, since the record can't decide them without guessing: a wait whose even
 agent's report rewritten in other words with nothing new. `factory sdlc ruler` prints the finding per flow and per
 task ("6 min of 41 min lost: 3 min 53 s to a round sent back by bar (cause: …), 30 s no-op at docs"); its `--json`,
 the engine's `/projects/{project}/ruler` and `/projects/{project}/limits` carry `lost`, `lost_parts` and `value`.
+On the Desk a run's page opens with its finding and marks each lost attempt beside its step, and a flow's "Time and
+rework" says where its runs lost time over the window; `/runs/{id}` and the flow read carry the same accounts.
 
 **A revise step `resume`s the step that wrote the work.** `"resume": "design"` on an agent step (`side: true`, with an
 `exits.ok` saying where the run goes on) makes it that step again: it takes the resumed step's `model`,

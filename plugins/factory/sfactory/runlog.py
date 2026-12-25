@@ -1058,6 +1058,17 @@ def reasons_of(run_ids: Iterable[str]) -> dict[tuple[str, int], str]:
         con.close()
 
 
+def runs_on(project: str, target: str, subject: str) -> list[Run]:
+    """Every run of a project on one subject (a task), oldest first: one indexed read (runs_subject)."""
+    con = connect()
+    try:
+        return [_load(con, row) for row in con.execute(
+            f"SELECT {RUN_COLUMNS} FROM runs WHERE project=? AND target=? AND subject=? ORDER BY started",
+            (project, target, subject)).fetchall()]
+    finally:
+        con.close()
+
+
 def reasons(project: str, since: dt.datetime | None = None) -> dict[tuple[str, int], str]:
     """The words kept with each step attempt of a project's runs (a failed step's problem, a person's note with an
     answer): (run id, step seq) → text, only where there are some. One query, so a window of runs is read at once."""
