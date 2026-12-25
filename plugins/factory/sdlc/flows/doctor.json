@@ -4,7 +4,6 @@
   "department": "upkeep",
   "runs_in": ["engine", "session"],
   "triggers": [{"manual": true, "on": "project"}],
-  "limits": {"budget_minutes": 30},
   "steps": [
     {"id": "gate", "block": "factory:verify", "description": "The project's own gate, every slow tier too", "inputs": {"tiers": "all"}, "on_fail": "continue"},
     {"id": "commands", "block": "factory:check-commands", "description": "Every flow's commands are found", "on_fail": "continue"},

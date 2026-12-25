@@ -446,7 +446,7 @@ class QuickChange(unittest.TestCase):
                 self.assertEqual({k: v for k, v in by[sid].items() if k != "stage"},
                                  {k: v for k, v in main[sid].items() if k != "stage"})
         keep = lambda step: {k: v for k, v in step.items()
-                             if k not in ("inputs", "instructions", "shows", "review", "model", "budget_minutes", "stage")}
+                             if k not in ("inputs", "instructions", "shows", "review", "model", "stage")}
         for sid in ("gate", "approve-merge"):
             with self.subTest(looks_only=sid):
                 self.assertEqual(keep(by[sid]), keep(main[sid]))
@@ -1082,11 +1082,12 @@ class TheShippedFlow(unittest.TestCase):
         project = self.project("")
         self.assertEqual(sdlc.unmet_needs(project, "feature-delivery"), [])  # CI proves the change: no local gate to state
 
-    def test_every_agent_step_has_a_model_and_a_budget_and_the_human_gates_ask_always(self):
+    def test_every_agent_step_has_a_model_and_none_a_time_budget_and_the_human_gates_ask_always(self):
         project = self.project()
         for entry in flow.plan(project, "feature-delivery"):
             if entry["kind"] == "agent":
-                self.assertTrue(entry["model"] and entry["settings"]["budget_minutes"]["value"], entry["id"])
+                self.assertTrue(entry["model"], entry["id"])
+                self.assertNotIn("budget_minutes", entry["settings"], entry["id"])
         steps = {s["id"]: s for s in project.processes["feature-delivery"]["steps"]}
         for gate in ("approve", "approve-merge"):
             self.assertEqual(steps[gate]["asks"], "always")
@@ -1095,10 +1096,6 @@ class TheShippedFlow(unittest.TestCase):
         self.assertEqual(steps["queue"]["requires"], yes)
         self.assertEqual(steps["landed"]["requires"], yes)
         self.assertEqual(steps["build"]["requires"], {"approve": "approved"})
-
-    def test_the_review_gate_gets_at_least_the_budget_of_the_build(self):
-        steps = {s["id"]: s for s in self.project().processes["feature-delivery"]["steps"]}
-        self.assertGreaterEqual(steps["gate"]["budget_minutes"], steps["build"]["budget_minutes"])
 
     def test_the_pr_opens_held_and_nothing_holds_it_afterwards(self):
         steps = {s["id"]: s for s in self.project().processes["feature-delivery"]["steps"]}

@@ -9,7 +9,8 @@ entries = [
   "engine/engine/activities/agent.py | const LOCK_WAIT",
   "engine/engine/activities/flows.py | minutes = 30",
   "engine/engine/readings.py | const FIRST_READ_SECONDS",
-  "engine/engine/workflows/flow.py | timedelta(minutes=1)",
+
+
   "engine/engine/workflows/rollout.py | const DEPLOY_WITHIN",
   "engine/engine/workflows/rollout.py | const POLL",
   "engine/engine/workflows/rollout.py | const READ_TIME",

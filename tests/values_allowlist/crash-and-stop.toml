@@ -21,7 +21,6 @@ entries = [
   "engine/engine/process.py | timeout=5",
   "engine/engine/worker.py | graceful_shutdown_timeout=timedelta(seconds=10)",
   "engine/engine/workflows/flow.py | const HEARTBEAT_TIMEOUT",
-  "engine/engine/workflows/flow.py | const SETTLE_GRACE",
   "engine/engine/workflows/flow.py | const STATE",
   "engine/engine/workflows/flow.py | const WAIT",
   "engine/engine/workflows/flow.py | start_to_close_timeout=timedelta(minutes=35)",

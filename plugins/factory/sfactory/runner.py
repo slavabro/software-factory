@@ -377,14 +377,13 @@ def agent_raw_path(log_path: Path) -> Path:
     return log_path.with_suffix(".agent.raw")
 
 
-STOPS = {"budget": "it ran past its {minutes}-minute budget and was stopped",
-         "cancelled": "the step was cancelled before the agent finished",
+STOPS = {"cancelled": "the step was cancelled before the agent finished",
          "signal": "the agent was stopped by a signal (a shutdown or a restart)",
          "stuck": "it made a failing call again with nothing changed between, and was stopped"}
 
 
-def settle_agent_output(cfg: Config, log_path: Path, stop: str | None = None, since: int = 0, attempt: int = 0,
-                        minutes: int = 0) -> agentresult.AgentResult:
+def settle_agent_output(cfg: Config, log_path: Path, stop: str | None = None, since: int = 0,
+                        attempt: int = 0) -> agentresult.AgentResult:
     """The agent has ended or been stopped: read what it printed from `since` (the size of the raw file when this
     attempt began: one file holds every step's output), keep its message as the digest and, when the box refused
     commands, say so once. `stop` is why the engine stopped it (a key of STOPS, or None when it ended on its own); this
@@ -401,7 +400,7 @@ def settle_agent_output(cfg: Config, log_path: Path, stop: str | None = None, si
     if note := agentresult.boxed_note(result.boxed):
         parts.append(f"Blocked by the box: {note}")
     if stop:
-        why = STOPS[stop].format(minutes=minutes)
+        why = STOPS[stop]
         parts.append(f"Stopped: {why}." + (f"\n{trail}" if (trail := agentresult.trail_note(result.trail)) else ""))
     with open(agent_output_path(log_path), "a") as out:
         if attempt:

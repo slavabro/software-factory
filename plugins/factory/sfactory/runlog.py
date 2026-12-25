@@ -732,9 +732,8 @@ def woke(run_id: str, seq: int, event: str, at: str = "") -> None:
 
 
 WAITED = "waited"  # a hook phase: inside an agent step, a person's answer to its question was waited for (`seconds`)
-GRANTED = "granted"  # a hook phase: a person gave the step one more time budget in this run (flow.budget_left)
 WOKE = "woke"  # a hook phase: the event a step waited for came; its time is the event's own, its seconds the lag to hear it
-NOT_CHECKS = (WAITED, GRANTED, WOKE)  # hook phases that record a step's time, not a command it ran
+NOT_CHECKS = (WAITED, WOKE)  # hook phases that record a step's time, not a command it ran
 
 
 def checks(hooks: list[dict]) -> list[dict]:

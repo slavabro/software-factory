@@ -1021,7 +1021,7 @@ class FlowView:
     triggers: tuple[dict[str, Any], ...] = ()  # what starts it: {"manual": …}, {"schedule": cron}, {"event": name}
     engine: bool = False  # it may run in the engine (starts.allowed: its runs_in, else the project's)
     session: bool = True  # it may run in a developer's session (starts.allowed): only there does a step share a conversation
-    limits: dict[str, Any] = field(default_factory=dict)  # the flow's own: budget_usd, budget_minutes
+    limits: dict[str, Any] = field(default_factory=dict)  # the flow's own: budget_usd
     tools: tuple[tuple[str, ...], tuple[str, ...]] = ((), ())  # what its agents may and may not use ([agent])
     time_zone: str = "UTC"  # what its schedules mean
     draft: tuple[Any, ...] = ()  # flow.Done: the unpublished changes, shown applied
@@ -1364,9 +1364,6 @@ def step_fields(view: FlowView, entry: dict[str, Any]) -> list[Field]:
                          ("Your conversation keeps what came before; a model runs it as a fresh subagent. "
                           if view.session else "") + MODEL_HELP,
                          options=(("", unset), *((m, m.capitalize()) for m in view.models))))
-        if view.engine:
-            out.append(Field("budget_minutes", "Time budget", "number",
-                             "An engine run stops the session after this long.", "min"))
         out.append(Field("description", "Name", "text"))
         out.append(Field("instructions", "Extra instructions", "longtext",
                          "Added after what the skill is asked, e.g. “keep the PR under 400 lines”."))
@@ -1395,8 +1392,6 @@ def flow_fields(view: FlowView) -> list[Field]:
     if view.engine:
         out.append(Field("limits.budget_usd", "Cost cap per run", "number",
                          "An engine run stops before its next agent step once it has spent this much.", "$"))
-        out.append(Field("limits.budget_minutes", "Time budget per agent step", "number",
-                         "Unless a step sets its own.", "min"))
     out.append(Field("runs_in", "Runs in", "choice", options=(
         ("default", f"Project default ({' and '.join(view.default_runs_in)})"), ("both", "The engine or your session"),
         ("engine", "The engine only"), ("session", "Your session only"))))
@@ -1661,10 +1656,9 @@ def preview_change(settings: EngineSettings, project_id: str, process: str, step
 
 
 CHANGE_LABELS = {"before": "Checks before it", "after": "Checks after it", "on_fail": "On failure", "stage": "Stage",
-                 "model": "Runs on", "budget_minutes": "Time budget", "instructions": "Extra instructions",
+                 "model": "Runs on", "instructions": "Extra instructions",
                  "description": "Name", "asks": "Asks you", "announce": "Announces", "makes": "Must make", "inputs": "Inputs", "review": "What you see", "trusted_since": "Trusted since",
-                 "runs_in": "Runs in", "limits.budget_usd": "Cost cap per run",
-                 "limits.budget_minutes": "Time budget per agent step"}
+                 "runs_in": "Runs in", "limits.budget_usd": "Cost cap per run"}
 
 
 def change_preview(view: FlowView, done: list[Any], labels: dict[str, str] | None = None) -> ChangePreview:

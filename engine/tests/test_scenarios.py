@@ -15,7 +15,6 @@ import os
 import signal
 import subprocess
 import sys
-import time
 from pathlib import Path
 from unittest import mock
 
@@ -23,7 +22,6 @@ from factory_runtime import host
 from temporalio.client import WorkflowExecutionStatus
 
 from engine import ops
-from engine.activities import agent as agent_acts
 from engine.factory import flow as factory_flow
 from engine.factory import outputs, runlog, tasks_model, tasks_store
 from engine.factory import lane_queue
@@ -42,7 +40,6 @@ TRACKER_OPS = ("tasks", "get", "create", "update", "changes", "buckets", "setup"
 # is the scenario's ($STANDIN_SCENARIO: {"T-1": ["ask", "red", ...]}), each behaviour once:
 #   ask    the build stops to ask a question first; the answer goes on in the same session
 #   crash  the build's agent crashes once (an API error: the world's)
-#   slow   the build runs past its budget once
 #   red    the build leaves a failing test (`ci-red`); sent back with the log, it fixes it
 #   flaky  the build's change has a flaky test (`ci-flaky`): its first CI run fails, a re-run passes
 #   world  the build's change has a CI job the world ends once (a runner lost): a re-run passes (`ci-world`)
@@ -50,7 +47,11 @@ TRACKER_OPS = ("tasks", "get", "create", "update", "changes", "buckets", "setup"
 #   wait   the build waits for the file `go-<task>` beside the repo
 #   skill  the build changes a skill (skills/<task>.md), a path the project's `evals` tier covers
 #   review the review gate reports a major finding once: the bar sends it back to the build
-# Every build writes work/<task>.txt; the sync resolves a merge by keeping both sides.
+#   same   sent back, the build changes nothing
+#   answer sent back, the build changes no code and answers in its build.md why the finding stands
+# Every build writes work/<task>.txt, and a build sent back adds a line to work/<task>.rounds: it acts on what sent
+# it back (the run asks a person when a step comes back to the work unchanged: flow._no_progress); the sync resolves a
+# merge by keeping both sides.
 AGENT = r'''
 import json, os, re, subprocess, sys, time
 from pathlib import Path
@@ -92,8 +93,6 @@ if "ask" in does and "The person answered" not in prompt and once("ask"):
     sys.exit(0)
 if "crash" in does and once("crash"):
     sys.exit(1)
-if "slow" in does and once("slow"):
-    time.sleep(10)
 if "wait" in does:
     for _ in range(600):
         if (base / f"go-{task}").exists():
@@ -101,6 +100,12 @@ if "wait" in does:
         time.sleep(0.1)
 Path("work").mkdir(exist_ok=True)
 Path("work", f"{task}.txt").write_text(f"the work of {task}\n")
+if "answer" in does and "the work is unnamed" in prompt:
+    (out / "build.md").write_text("Built T-1. The finding stands: the work is named by its task.\n")
+    done()
+if not once("build") and "The person answered" not in prompt and "same" not in does:  # sent back: it acts on what it was told, as a build does
+    with open(Path("work", f"{task}.rounds"), "a") as f:
+        f.write("acted on what sent it back\n")
 if "shared" in does:
     with open("shared.txt", "a") as f:
         f.write(f"{task} was here\n")
@@ -397,27 +402,6 @@ class Scenario(EngineCase):
         self.assertEqual([(s.result, s.cause) for s in run.steps if s.step == "build"],
                          [("failed", runlog.WORLD), ("ok", "")])  # no lap through the build: the world's, then done
 
-    async def test_a_step_over_its_budget_is_parked_and_goes_on_when_continued(self):
-        self.behave(T_1=["slow"])
-        for patch in (mock.patch.object(agent_acts, "CLOCK", lambda: time.monotonic() * 1000),  # a fast agent clock
-                      mock.patch.object(agent_acts, "HEARTBEAT_EVERY", 0.2)):
-            patch.start()
-            self.addCleanup(patch.stop)
-        async with self.worker:
-            await self.current()
-            run_id = await self.start("T-1")
-            await self.watch(lambda: self.waits_at(run_id) == "build", "the build is parked", run_id)
-            [item] = [i for i in ops.inbox(self.settings) if i["run"] == run_id]
-            self.assertEqual(item["outcomes"], ["continue", "stop"])
-            await self.answer(run_id, "build", "continue")
-            await self.answer(run_id, "approve-merge")
-            await self.land(run_id)
-            await self.ended(run_id)
-        run = self.assert_landed(run_id, "T-1")
-        stopped, went_on = self.calls_of("T-1")[0], next(c for c in self.prompts() if c.startswith("You ran past"))
-        self.assertEqual(self.session(went_on), ("resume", self.session(stopped)[1]))
-        self.assertEqual((run.failures("build"), self.ran(run_id).count("build")), (0, 1))
-
     async def test_red_checks_go_back_to_the_build_with_the_log_and_then_land(self):
         self.behave(T_1=["red"])
         async with self.worker:
@@ -445,6 +429,32 @@ class Scenario(EngineCase):
         self.assertEqual(self.ran(run_id)[:7], ["start", "build", "gate", "bar", "build", "gate", "bar"])
         self.assertIn("`work/x.txt`: the work is unnamed. Fix: name it.", self.calls_of("T-1")[1])  # to the build
         self.assertEqual((run.failures("bar"), run.failures("checks")), (1, 0))
+
+    async def test_a_build_sent_back_that_changes_nothing_asks_a_person_before_the_review_runs_again(self):
+        self.behave(T_1=["review", "same"])
+        async with self.worker:
+            await self.current()
+            run_id = await self.start("T-1")
+            await self.watch(lambda: factory_flow.asks_again(runlog.get(run_id)) == "gate", "it asks at the gate", run_id)
+            self.assertEqual(self.ran(run_id)[-4:], ["gate", "bar", "build", "gate"])
+            self.assertEqual(len(self.calls_of("T-1", "review-code")), 1)  # the same tree is not reviewed again
+            await self.result(await ops.answer_flow(self.client, self.settings, run_id, "gate", factory_flow.STOP))
+            await self.ended(run_id)
+
+    async def test_a_build_that_answers_a_finding_in_its_build_md_has_the_review_judge_the_answer(self):
+        """No code changed, but what the gate reads did (the author's answer): it reviews again, and nobody is asked."""
+        self.behave(T_1=["review", "answer"])
+        async with self.worker:
+            await self.current()
+            run_id = await self.start("T-1")
+            await self.answer(run_id, "approve-merge")
+            await self.land(run_id)
+            await self.ended(run_id)
+        self.assert_landed(run_id, "T-1")
+        self.assertEqual(self.ran(run_id)[:7], ["start", "build", "gate", "bar", "build", "gate", "bar"])
+        self.assertEqual(len(self.calls_of("T-1", "review-code")), 2)
+        self.assertIn("The finding stands", (outputs.folder(run_id, "build", 2) / "build.md").read_text())
+        self.assertIn(str(outputs.folder(run_id, "build", 2) / "build.md"), self.calls_of("T-1", "review-code")[1])
 
     async def test_a_flaky_check_passes_on_its_re_run_with_no_lap_through_the_build(self):
         self.behave(T_1=["flaky"])
