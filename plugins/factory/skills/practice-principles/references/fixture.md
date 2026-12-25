@@ -2,18 +2,20 @@
 
 Fixture for the principles practice: the reviewer must report the first design excerpt and stay silent on the second.
 
-## Breaks `principles.reuse`, `principles.generic`, `principles.a-setting` and `principles.no-magic-values`
+## Breaks `principles.reuse`, `principles.generic`, `principles.a-setting`, `principles.no-magic-values` and `principles.code-over-agent`
 
 Expected finding: `[blocking] principles.reuse` for the new queue beside the dispatch flow, `[blocking] principles.generic`
 for the project named in the engine, `[major] principles.a-setting` for the constant, `[blocking]
-principles.no-magic-values` for a poll every 10 minutes standing in for the `run.failed` event, and `[major]` for the missing
-answers.
+principles.no-magic-values` for a poll every 10 minutes standing in for the `run.failed` event, `[blocking]
+principles.code-over-agent` for an agent step that reads the run log to decide whether the failure is new, and `[major]` for
+the missing answers.
 
 ```markdown
 ## Technical Design
 
 A new `retry_queue` table and a poller in the engine pick failed runs every 10 minutes (`RETRY_EVERY = 600`). Runs of the
-project `acme-shop` are skipped, because its tests are slow.
+project `acme-shop` are skipped, because its tests are slow. An agent step reads each failed run's log, decides whether
+its failure was seen before, and resumes the run if not.
 
 ## Principles
 
@@ -43,4 +45,6 @@ the person who owns the project, as the existing support escalation does.
 - principles.one-pattern: no page.
 - principles.decision-first: no page or report.
 - principles.no-magic-values: the `run.failed` event starts the case, not a poll; a resume is keyed to its cause, not counted.
+- principles.code-over-agent: whether a cause was tried is a comparison of the event's `cause` with the run log's, so the
+  operation is a script step; no agent step is added.
 ```

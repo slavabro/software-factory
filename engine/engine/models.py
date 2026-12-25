@@ -94,6 +94,7 @@ class FlowStart(BaseModel):
     ok: bool
     reason: str = ""  # why it didn't start
     behind: bool = False  # not started because the repo is ahead of this build (a deploy puts it right): ask again
+    idle: bool = False  # not started because the flow's trigger read found nothing to do (sdlc.trigger_read)
     run_id: str = ""
     paths: RunPaths | None = None
 
@@ -140,6 +141,9 @@ class FlowStepInput(BaseModel):
     # an agent step's session was lost to a timeout that is not its budget (a heartbeat that stopped, a retry window
     # spent): flow_end ends it interrupted when the machine's record shows it slept through it, else it is the world's
     lost: bool = False
+    # with `lost` or `timed_out`: when the server gave the session up (the workflow's clock at its failure). Only a sleep
+    # before it can be why; one after it, before the step ends, is not ("" from an older build: until the step ends)
+    gave_up: str = ""
     problem: str = ""  # why an agent step failed, in words: kept with the step's outputs, where a person reads it
     cause: str = ""  # the failure's class where it happened (causes.py: world, contract); none is the change's
     checked: bool = False  # the step's `after` checks already ran (`flow_check`): end it on their result

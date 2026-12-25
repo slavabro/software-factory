@@ -83,7 +83,7 @@ from engine.factory import tasks_store as factory_tasks_store
 from engine.factory import sources as factory_sources
 from engine.factory import starts as factory_starts
 from engine.factory import templates as factory_templates
-from engine.factory import install
+from engine.factory import install, ui_fmt
 from engine.models import MACHINE, EmitInput, EmitResult, FlowInput, FlowRef, schedule_of
 from engine.settings import DEPLOYMENT, NAMESPACE, TASK_QUEUE, EngineSettings
 
@@ -910,6 +910,26 @@ FIGURES_DAYS = FLOW_WINDOW_DAYS  # the Flows page's figures: the same window as 
 
 
 @dataclass(frozen=True)
+class TriggerReads:
+    """A flow that decides at its trigger, over a window: how often it read, how many reads started a run, how many
+    found nothing to do (the rest were refused at the start), and the last that found nothing."""
+    looked: int = 0
+    started: int = 0
+    idle: int = 0
+    last_at: str = ""
+    last_said: str = ""
+
+
+def trigger_reads_figure(project_id: str, process: str, days: int = FLOW_WINDOW_DAYS) -> TriggerReads:
+    """The window's reads at the trigger (runlog.trigger_reads), counted: what the flow page shows."""
+    since = (datetime.now(timezone.utc) - timedelta(days=days)).isoformat()
+    reads = factory_runlog.trigger_reads(project_id, process, since)
+    idle = [r for r in reads if r.idle]
+    return TriggerReads(len(reads), sum(1 for r in reads if r.run), len(idle),
+                        idle[-1].at if idle else "", idle[-1].said if idle else "")
+
+
+@dataclass(frozen=True)
 class FlowView:
     project_id: str
     root: str
@@ -942,6 +962,8 @@ class FlowView:
     editable: bool = True  # the service's answer: may this scope be changed here (false for the base, for now)
     runs_in_own: bool = True  # the flow names its own runs_in; False: it runs where [sdlc] runs_in says
     default_runs_in: tuple[str, ...] = ()  # the project's [sdlc] runs_in: where a flow that does not say may run
+    trigger_read: str = ""  # the step a flow that decides at its trigger reads first (sdlc.trigger_read), "" none
+    trigger_reads: TriggerReads | None = None  # what those reads found over the window; None: it reads none
 
     def title_of(self, flow_id: str) -> str:
         return self.calls.get(flow_id, flow_id)
@@ -1085,6 +1107,7 @@ def flow_view(settings: EngineSettings, project_id: str, process: str, with_draf
             review_sets = tuple((sid, r["name"], tuple(r["views"]), r["detail"])
                                 for sid, r in project.catalog.review_sets.items())
             review = {k: v for k, v in vars(project.cfg.review).items() if v}
+            trigger_read = str((factory_sdlc.trigger_read(project, process) or {}).get("id", ""))
     except factory_flow.FlowError as e:
         raise OpError(str(e)) from e
     marks: dict[str, str] = {}
@@ -1098,7 +1121,9 @@ def flow_view(settings: EngineSettings, project_id: str, process: str, with_draf
     return FlowView("" if base else project_id, str(root), process, name, ref, plan, spend, models, stages, triggers,
                     engine_ok, session_ok, limits, tools, settings.time_zone, draft_done, draft_error, marks, templates,
                     tuple((n, src.does) for n, src in factory_sources.SOURCES.items()), views, review_sets, review,
-                    calls, department, editable=not base, runs_in_own=runs_in_own, default_runs_in=default_runs_in)
+                    calls, department, editable=not base, runs_in_own=runs_in_own, default_runs_in=default_runs_in,
+                    trigger_read=trigger_read,
+                    trigger_reads=trigger_reads_figure(project_id, process) if trigger_read and not base else None)
 
 
 def base_flow_view(settings: EngineSettings, view: FlowsView, entry: factory_flowlib.Entry) -> FlowView:
@@ -2568,7 +2593,7 @@ def costs_view(settings: EngineSettings, days: int = 30) -> CostsView:
     now = datetime.now(settings.zone)  # a day is the engine's day, as everywhere on its pages
     since = (now - timedelta(days=days - 1)).replace(hour=0, minute=0, second=0, microsecond=0)
     cs = cost.load()
-    week = timedelta(days=7)
+    week = timedelta(seconds=ui_fmt.WEEK)
     read = [r for r in cost.session_records(cs, since=min(since, now - 2 * week)) if r.source == "session"]
     records = [r for r in read if r.ts >= since]
     _, found = cost.evaluate(cs, now)

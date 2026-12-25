@@ -10,7 +10,7 @@ from pathlib import Path
 import isolation  # noqa: F401,E402 — the user's state is never touched (tests/isolation.py)
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "plugins" / "factory"))
 
-from sfactory import agentresult, config  # noqa: E402
+from sfactory import agentresult, config, runner  # noqa: E402
 
 REPLY = {"result": "I could not read the task.", "is_error": False, "permission_denials": [
     {"tool_name": "Bash", "tool_input": {"command": "scripts/factory task show 221"}},
@@ -388,6 +388,67 @@ class PartsTest(unittest.TestCase):
         said = agentresult.blocked((agentresult.Denial("Bash", "a one; b two"),))
         self.assertIn("Bash(a one)", said)
         self.assertIn("Bash(b two)", said)
+
+
+def refused(command: str) -> bool:
+    """What the client makes of a command line under the factory's own deny list: a part it matches refuses it."""
+    return any(agentresult.covered(part, runner.FLOW_DENIED) for part in agentresult.simple_commands(command))
+
+
+class TheMarkerStays(unittest.TestCase):
+    """Every flow agent is denied what clears or shows the variable that marks a flow step, and nothing wider: setting a
+    variable of its own is no part of that."""
+
+    def test_setting_a_variable_runs_and_clearing_or_showing_the_environment_does_not(self):
+        for line in ("export FOO=1", "export FACTORY_OUT=/x/report-1", "export PYTHONPATH=plugins/factory; make ci"):
+            self.assertFalse(refused(line), line)
+        for line in ("export -n FACTORY_FLOW_RUN", "export -n X", "export", "export -p", "env", "env | head",
+                     "env -i factory pr queue 7", "env -u X sh", "printenv", "unset X", "echo $FACTORY_FLOW_RUN"):
+            self.assertTrue(refused(line), line)
+
+
+class GivenRulesTest(unittest.TestCase):
+    """A refusal is read against the rules the session was given: a sandboxed session may run the whole shell, so only a
+    deny rule (the factory's own, or the project's) or the client's own reach refuses it."""
+
+    def rules(self, **over) -> tuple[list[str], list[str]]:
+        cfg = config.Config(root=Path("/r"), project="p", default_branch="main")
+        for k, v in over.items():
+            setattr(cfg, k, v)
+        return runner.given(cfg, sandboxed=True)
+
+    def said(self, command: str, worked: bool = False, **over) -> str:
+        allowed, denied = self.rules(**over)
+        return agentresult.blocked((agentresult.Denial("Bash", command),), allowed, denied, runner.FLOW_DENIED, worked)
+
+    def test_a_part_the_factory_denies_is_named_with_its_cause_and_no_setting_is_offered(self):
+        said = self.said("env | head")
+        self.assertIn("`env`", said)
+        self.assertIn("denied to every flow agent", said)
+        self.assertNotIn("head", said)  # the shell is allowed whole: `head` was never refused
+        self.assertNotIn("extra_allowed_tools", said)
+
+    def test_a_part_the_project_denies_names_its_setting(self):
+        said = self.said("sudo make install")
+        self.assertIn("`sudo make install`", said)
+        self.assertIn("`[agent] disallowed_tools`", said)
+        self.assertNotIn("extra_allowed_tools", said)
+
+    def test_needed_is_said_only_when_the_step_failed_for_it(self):
+        failed, went_on = self.said("env"), self.said("env", worked=True)
+        self.assertIn("it needed, so the step cannot have done its work", failed)
+        self.assertNotIn("needed", went_on)
+        self.assertNotIn("cannot have done", went_on)
+        self.assertIn("the step produced its work another way, so it goes on", went_on)
+
+    def test_the_rules_given_are_the_sessions_own(self):
+        allowed, denied = self.rules()
+        self.assertEqual(allowed[-1], "Bash")  # sandboxed: the shell whole
+        self.assertIn("Bash(git push* main)", denied)  # the default branch filled in, as the session gets it
+        self.assertTrue(set(runner.FLOW_DENIED) <= set(denied))
+        argv = runner.agent_argv(config.Config(root=Path("/r"), project="p", default_branch="main"), "x")
+        self.assertIn(",".join(runner.given(config.Config(root=Path("/r"), project="p", default_branch="main"))[1]),
+                      argv)
 
 
 class DirArgsTest(unittest.TestCase):

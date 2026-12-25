@@ -79,6 +79,11 @@ class CiRenderTest(unittest.TestCase):
         self.assertNotIn('value="ci-use"', blocked)
         self.assertIn("no workflow calls the router", blocked)
         self.assertNotIn('value="ci-use"', self.project(snap(), form=""))  # read-only without the form token
+        old = self.project(snap(superseded=(".github/workflows/ci.yml runs on pull requests without the factory's "
+                                            "concurrency: a new push leaves its older runs going.\nconcurrency: …",)))
+        self.assertIn("Old runs keep going", old)  # factory ci check's problem, on the page
+        self.assertIn("ci.yml runs on pull requests without the factory&#x27;s concurrency", old)
+        self.assertIn('value="ci-use"', old)  # it moves CI all the same
 
     def test_the_settings_form_shows_the_project_ci_and_saves_through_a_review(self):
         html = self.project(snap())
