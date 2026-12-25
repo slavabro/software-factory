@@ -27,14 +27,14 @@ from datetime import timedelta
 from pathlib import Path
 from unittest import mock
 
-from temporalio.client import Client
+from temporalio.client import Client, WorkflowExecutionStatus
 from temporalio.testing import ActivityEnvironment
 from temporalio.worker import UnsandboxedWorkflowRunner
 
 from factory_runtime.temporal import data_converter
 from factory_runtime.testing import local_env
 import isolation
-from engine import actions, handover, ops, process, schedules
+from engine import actions, behind, handover, ops, process, schedules
 from engine import worker as worker_mod
 from engine.activities import flows as flow_acts
 from engine.activities import repo as repo_acts
@@ -425,12 +425,12 @@ class FlowEngineTest(EngineCase):
                         subject="T-9", who="cli")
         acts = FlowActivities(None, self.settings)  # type: ignore[arg-type]
         with mock.patch("engine.activities.flows.install.newer_reads", return_value=True):
-            got = await acts.flow_start(inp)
+            got = await as_workflow("w").run(acts.flow_start, inp)
         self.assertEqual((got.ok, got.behind), (False, True))
         self.assertIsNone(runlog.busy("local/demo", "demo", "task", "T-9"))  # no run was opened: nothing to fail
         with mock.patch("engine.activities.flows.install.newer_reads", return_value=False):
             with self.assertRaises(Exception):  # the repo's own mistake: refused, as before
-                await acts.flow_start(inp)
+                await as_workflow("w").run(acts.flow_start, inp)
 
     async def test_a_human_rejection_ends_the_run_and_events_reach_listeners_by_hand(self):
         async with self.worker:
@@ -1654,8 +1654,8 @@ class StartsAndWaits(unittest.TestCase):
     def test_every_engine_starter_refuses_a_session_only_flow_in_the_same_words(self):
         said = ("flow `solo` doesn't run in the engine (runs_in: session); start it with "
                 "factory sdlc run start solo (a Claude session: /factory:run solo)")
-        got = asyncio.run(flow_acts.FlowActivities(None, self.settings).flow_start(  # type: ignore[arg-type]
-            FlowInput(ref=self.ref("solo"), who="cli", person=True)))
+        got = self.in_workflow("", flow_acts.FlowActivities(None, self.settings).flow_start,  # type: ignore[arg-type]
+                               FlowInput(ref=self.ref("solo"), who="cli", person=True))
         self.assertEqual((got.ok, got.reason), (False, said))
         self.assertEqual(actions.plan(self.settings, "local/demo", "project.doctor", flow="solo").refused, said)
         with self.assertRaises(ops.OpError) as refused:
@@ -1675,6 +1675,29 @@ class StartsAndWaits(unittest.TestCase):
     @staticmethod
     def in_workflow(workflow_id: str, act: Any, inp: Any) -> Any:
         return asyncio.run(as_workflow(workflow_id).run(act, inp))
+
+    def test_a_start_the_engine_s_build_cannot_read_waits_once_per_work_and_forgets_its_wait_once_it_starts(self):
+        """A start the build is too old for records its wait before it waits (engine/behind.py), so the deploy that
+        makes a new build current tells it; a second start of the same work joins that waiter, and does not wait
+        beside it; the waiter that starts on the new build is no longer one."""
+        class Open:  # the server says every waiter it is asked about is still running
+            def get_workflow_handle(self, workflow_id: str) -> Any:
+                async def describe() -> Any:
+                    return types.SimpleNamespace(status=WorkflowExecutionStatus.RUNNING)
+                return types.SimpleNamespace(describe=describe)
+
+        acts = flow_acts.FlowActivities(Open(), self.settings)  # type: ignore[arg-type]
+        start = FlowInput(ref=self.ref(), target="task", subject="T-1", who="cli", person=True)
+        with mock.patch.object(flow_acts, "merged", side_effect=RuntimeError("a key this build predates")), \
+                mock.patch.object(flow_acts.install, "newer_reads", return_value=True):
+            first = self.in_workflow("w1", acts.flow_start, start)
+            second = self.in_workflow("w2", acts.flow_start, start)
+            other = self.in_workflow("w3", acts.flow_start, start.model_copy(update={"subject": "T-2"}))
+        self.assertEqual((first.behind, second.behind, second.ok, other.behind), (True, False, False, True))
+        self.assertIn("w1", second.reason)
+        self.assertEqual(sorted(behind.waiters(self.settings)), ["w1", "w3"])
+        self.assertTrue(self.in_workflow("w1", acts.flow_start, start).ok)  # on the new build, it reads the repo
+        self.assertEqual(behind.waiters(self.settings), ["w3"])
 
     def test_a_workflow_still_cleaning_up_after_its_run_leaves_the_run_a_resume_took_over_be(self):
         """The run ended, and a resume took it over while the workflow that ran it was still cleaning up: that one's
