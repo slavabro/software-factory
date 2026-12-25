@@ -283,6 +283,24 @@ class TheSteps(Base):
         self.prs.write_text("[4]")
         self.assertEqual(self.look()["outcome"], "")  # a pull request closed: it may start now
 
+    def test_at_the_trigger_before_a_run_is_recorded_it_reads_the_same(self):
+        """flow.read_at_trigger runs `look` with no run yet: the step's environment names the project and the flow, and an
+        event's or a schedule's read answers as the step would in its run."""
+        def ahead() -> dict[str, Any]:
+            out = self.base / "trigger" / "look-1"
+            out.mkdir(parents=True, exist_ok=True)
+            env = {"FACTORY_RUN": "", "FACTORY_PROJECT": SHOP, "FACTORY_PROCESS": dispatch.FLOW, "FACTORY_OUT": str(out),
+                   "FACTORY_RESULT": str(outputs.result_path(out))}
+            dispatch_steps.look(env, self.base)
+            return json.loads(Path(env["FACTORY_RESULT"]).read_text())
+
+        self.assertEqual(ahead()["outcome"], "")  # work: the run is recorded
+        self.look(triage={"starts": [], "skipped": [{"task": "1", "why": "its files are in PR 4"}]})
+        read, ran = ahead(), self.look("event")
+        self.assertEqual((read["outcome"], read["summary"]), (ran["outcome"], ran["summary"]))
+        self.assertEqual(read["outcome"], "idle")  # unchanged since the last triage: no run
+        self.assertEqual(len(runlog.runs(SHOP, dispatch.FLOW)), 2)  # the reads recorded none
+
     def test_a_failed_triage_is_asked_again(self):
         self.look(triage={"starts": []}, result="failed")
         self.assertEqual(self.look()["outcome"], "")

@@ -20,7 +20,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable
 
-from . import agentresult, agentsandbox, envcache, identity, outputs, pin, runenv
+from . import agentresult, agentsandbox, causes, envcache, identity, outputs, pin, runenv
 from . import config as config_mod
 from .config import CONFIG_NAME, Config
 from .runenv import REPORT_REL, RUN_DIR, SCRUB
@@ -36,13 +36,13 @@ PROMPTS = {
 # git ignores it there, and the runner copies it out before cleanup.
 
 NOT_OPTED_IN = "not opted in"  # how a run in a repo with no .factory.toml on its default branch ends
-# The runner's own ends, told apart from every code a command ends with: an exit status is 0 to 255, and a command a
-# signal ended is minus the signal's number (subprocess), so each of these is below minus every signal's. _OVER_BUDGET:
-# the run's hard per-run cap ([[budgets]] run_spend_usd) was passed; _BLOCKED: the agent was refused commands it
-# needed (`[agent] on_denied = "fail"`).
-_NOT_CREATED, _NOT_OPTED_IN, _INVALID_CONFIG, _SETUP_FAILED, _TIMED_OUT, _OVER_BUDGET, _BLOCKED = range(
-    -signal.NSIG - 1, -signal.NSIG - 8, -1)
-_ENDED = {_TIMED_OUT: "timed out", _OVER_BUDGET: "stopped at its spend cap", _BLOCKED: "refused commands it needed"}
+# The runner's own ends, after causes.TIMED_OUT and below it, so no command can end with one either. _OVER_BUDGET: the
+# run's hard per-run cap ([[budgets]] run_spend_usd) was passed; _BLOCKED: the agent was refused commands it needed
+# (`[agent] on_denied = "fail"`).
+_TIMED_OUT = causes.TIMED_OUT
+_NOT_CREATED, _NOT_OPTED_IN, _INVALID_CONFIG, _SETUP_FAILED, _OVER_BUDGET, _BLOCKED = range(
+    causes.TIMED_OUT - 1, causes.TIMED_OUT - 7, -1)
+_ENDED = {_TIMED_OUT: causes.said(_TIMED_OUT), _OVER_BUDGET: "stopped at its spend cap", _BLOCKED: "refused commands it needed"}
 RESULT_SCHEMA_NAME = "result-schema.json"  # in the run's folder: agentresult.SCHEMA, for a client that reads it from a file
 
 
@@ -95,13 +95,16 @@ def stop_group(proc: subprocess.Popen, grace: float | None = None) -> None:
 
 # Denied to every agent the factory runs, whatever a project's [agent] allows (a deny wins over an allow, so
 # `Bash(factory *)` doesn't reach them): answering a decision, changing production, and reading or clearing the
-# variable that marks a flow step (flow.IN_FLOW). A guard against a step acting by accident or by a prompt injection,
+# variable that marks a flow step (flow.IN_FLOW): showing the environment (`env`, `printenv`, a bare `export`),
+# un-exporting or unsetting (`export -n`, `unset`), running a command in a changed one (`env …`, which also slips a
+# command past the rules here), and naming it. Setting a variable of the agent's own (`export NAME=value`) is none of
+# those, and runs. A guard against a step acting by accident or by a prompt injection,
 # not a sandbox: the agent runs as the user (docs/factory-sdlc.md, "Who counts as a person").
 FLOW_DENIED = (
     "Bash(factory engine flow answer*)", "Bash(factory sdlc run answer*)", "Bash(factory engine do answer*)",
     "Bash(factory engine flow discuss*)", "Bash(factory engine do discuss*)",  # a person's session, never an agent's
     "Bash(factory engine do production-*)", "Bash(factory engine do flow-*)", "Bash(env *)", "Bash(env)",
-    "Bash(printenv*)", "Bash(unset *)", "Bash(export *)", "Bash(*FACTORY_FLOW_RUN*)",
+    "Bash(printenv*)", "Bash(unset *)", "Bash(export)", "Bash(export -*)", "Bash(*FACTORY_FLOW_RUN*)",
     # the refs and objects are the factory's to move: git plumbing that rewrites them would let a step change what judges
     # it without touching a file. What lands (the lane's CLI, a pull request's labels and state) is the guard's
     # (sfactory/guard.py LANDS), which reads a command's global options a pattern here would miss
@@ -136,6 +139,19 @@ def _allowed(cfg: Config, tools: list[str] | None, sandboxed: bool) -> list[str]
     return [*[t for t in cfg.agent_allowed_tools if not t.startswith("Bash(")], "Bash"]
 
 
+def given(cfg: Config, tools: list[str] | None = None, sandboxed: bool = False,
+          deny: tuple[str, ...] = ()) -> tuple[list[str], list[str]]:
+    """The allow and deny rules an agent session is given (agent_argv's `--allowedTools` and `--disallowedTools`, the
+    default branch filled in): what it runs under, and what a refusal of it is read against (agentresult.blocked)."""
+    denied = dict.fromkeys([*cfg.agent_disallowed_tools, *FLOW_DENIED, *deny])
+    return _allowed(cfg, tools, sandboxed), [rule.replace("{default_branch}", cfg.default_branch) for rule in denied]
+
+
+def session_rules(wcfg: Config, read_only: bool = False) -> tuple[list[str], list[str]]:
+    """The rules a session agent_invocation starts is given: a read-only step's tools, the box when it is on."""
+    return given(wcfg, list(READ_ONLY_TOOLS) if read_only else None, wcfg.agent_isolation == "sandbox")
+
+
 def _placed(command: list[str], extra: list[str], resume: list[str]) -> list[str]:
     """`command` with `{args}` and `{resume}` put where it names them, else at its end."""
     out: list[str] = []
@@ -157,11 +173,8 @@ def agent_argv(cfg: Config, prompt: str, model: str = "", tools: list[str] | Non
     client confines itself. In a tree pinned to factory code (pin.py), `[agent] plugin_args` loads that code's plugin,
     so the session's skills and hooks are the engine's build's, not the installed copy's. `result_schema`: a flow step's
     result is asked for (`[agent] result_args`), the file holding agentresult.SCHEMA."""
-    fill = {
-        "{prompt}": prompt,
-        "{allowed_tools}": ",".join(_allowed(cfg, tools, settings is not None)),
-        "{disallowed_tools}": ",".join(dict.fromkeys([*cfg.agent_disallowed_tools, *FLOW_DENIED, *deny])),
-    }
+    allowed, denied = given(cfg, tools, settings is not None, deny)
+    fill = {"{prompt}": prompt, "{allowed_tools}": ",".join(allowed), "{disallowed_tools}": ",".join(denied)}
 
     def filled(part: str) -> str:
         for k, v in fill.items():
@@ -366,7 +379,8 @@ def agent_raw_path(log_path: Path) -> Path:
 
 STOPS = {"budget": "it ran past its {minutes}-minute budget and was stopped",
          "cancelled": "the step was cancelled before the agent finished",
-         "signal": "the agent was stopped by a signal (a shutdown or a restart)"}
+         "signal": "the agent was stopped by a signal (a shutdown or a restart)",
+         "stuck": "it made a failing call again with nothing changed between, and was stopped"}
 
 
 def settle_agent_output(cfg: Config, log_path: Path, stop: str | None = None, since: int = 0, attempt: int = 0,
@@ -587,9 +601,9 @@ def _prepare_and_run(cfg: Config, capability: str, worktree: Path, branch: str, 
                    every=float(os.environ.get("FACTORY_BUDGET_POLL", 60)))
     result = settle_agent_output(wcfg, log_path)
     if code == 0 and result.denials:
-        said = agentresult.blocked(result.denials, wcfg.agent_allowed_tools)
         worked = did_work(worktree, before, [], started)
-        log.write(f"\nfactory: {said}" + ("; the run produced its work another way, so it goes on" if worked else "") + "\n")
+        said = agentresult.blocked(result.denials, *session_rules(wcfg), FLOW_DENIED, worked, "run")
+        log.write(f"\nfactory: {said}\n")
         if wcfg.agent_on_denied == "fail" and not worked:
             print(f"factory: {capability} run: {said} — see {log_path}")
             code = _BLOCKED

@@ -61,10 +61,6 @@ class OneRouteToTimedOut(unittest.TestCase):
                 self.assertFalse(flow.over_budget(error(cause)))
 
 
-if __name__ == "__main__":
-    unittest.main()
-
-
 class LostRoute(unittest.TestCase):
     def test_only_a_timeout_that_is_not_the_budget_is_lost(self):
         for kind in (TimeoutType.HEARTBEAT, TimeoutType.SCHEDULE_TO_CLOSE):  # the machine may have slept through these
@@ -98,3 +94,7 @@ class WorldPause(unittest.TestCase):
         self.assertFalse(hasattr(factory_flow, "WORLD_PAUSE"))
         self.assertEqual(FlowNext(state="done").world_pause, 0)
         self.assertNotIn("pause", inspect.signature(flow.agent_options).parameters)
+
+
+if __name__ == "__main__":
+    unittest.main()

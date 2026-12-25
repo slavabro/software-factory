@@ -10,7 +10,7 @@ from pathlib import Path
 import isolation  # noqa: F401,E402 — the user's state is never touched (tests/isolation.py)
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "plugins" / "factory"))
 
-from sfactory import agentresult, config  # noqa: E402
+from sfactory import agentresult, config, runner  # noqa: E402
 
 REPLY = {"result": "I could not read the task.", "is_error": False, "permission_denials": [
     {"tool_name": "Bash", "tool_input": {"command": "scripts/factory task show 221"}},
@@ -148,6 +148,51 @@ class ClaudeStreamTest(unittest.TestCase):
 SESSIONS = FIXTURES / "agent-sessions"
 
 
+def use(id_: str, tool: str, **given: str) -> str:
+    return json.dumps({"type": "assistant", "message": {"content": [
+        {"type": "tool_use", "id": id_, "name": tool, "input": given}]}})
+
+
+def failed(id_: str, text: str) -> str:
+    return json.dumps({"type": "user", "message": {"content": [
+        {"type": "tool_result", "tool_use_id": id_, "is_error": True, "content": text}]}})
+
+
+class RepeatsTest(unittest.TestCase):
+    """A failing call made again, failing the same way, with nothing that could change the work between: a cause the
+    session's own record tells without guessing (agentresult.Repeats). Only a format that declares its read-only tools
+    tells it at all."""
+
+    def seen(self, *lines: str, fmt: str = "claude-stream", chunks: int = 1) -> str:
+        text = "".join(line + "\n" for line in lines)
+        repeats = agentresult.Repeats(fmt)
+        size = max(1, len(text) // chunks + 1)
+        found = ""
+        for start in range(0, len(text), size):  # fed as the heartbeat reads it: lines cut anywhere
+            found = repeats.feed(text[start:start + size]) or found
+        return found
+
+    def test_the_same_failure_with_only_reads_between_is_seen(self):
+        fact = self.seen(use("1", "Bash", command="pytest -x"), failed("1", "1 failed: test_a"),
+                         use("2", "Read", file_path="a.py"),
+                         use("3", "Bash", command="pytest -x"), failed("3", "1 failed: test_a"), chunks=7)
+        self.assertIn("pytest -x", fact)
+        self.assertIn("failed the same way twice with nothing changed between", fact)
+        self.assertIn("1 failed: test_a", fact)
+
+    def test_a_change_between_or_another_failure_is_not(self):
+        for between, second in (([use("2", "Edit", file_path="a.py")], "1 failed: test_a"),
+                                ([use("2", "Bash", command="sed -i s/a/b/ a.py")], "1 failed: test_a"),
+                                ([], "2 failed: test_a, test_b")):
+            with self.subTest(between=between, second=second):
+                self.assertEqual(self.seen(use("1", "Bash", command="pytest -x"), failed("1", "1 failed: test_a"),
+                                           *between, use("3", "Bash", command="pytest -x"), failed("3", second)), "")
+
+    def test_a_format_that_declares_no_read_only_tools_tells_nothing(self):
+        self.assertEqual(self.seen(use("1", "Bash", command="x"), failed("1", "e"), use("2", "Bash", command="x"),
+                                   failed("2", "e"), fmt="codex-json"), "")
+
+
 class SessionTest(unittest.TestCase):
     """T3: the session a client's output names, from the kept samples (`claude -p --session-id`, then `--resume`;
     `codex exec --json`)."""
@@ -274,7 +319,7 @@ class SettleTest(unittest.TestCase):
 
     def test_every_stop_has_its_words_and_an_agent_that_said_nothing_is_still_a_digest(self):
         from sfactory import runner
-        self.assertEqual(sorted(runner.STOPS), ["budget", "cancelled", "signal"])
+        self.assertEqual(sorted(runner.STOPS), ["budget", "cancelled", "signal", "stuck"])
         self.settle(stop="cancelled", attempt=1)
         self.assertIn("Stopped: the step was cancelled", self.digest.read_text())
 
@@ -304,6 +349,67 @@ class PartsTest(unittest.TestCase):
         said = agentresult.blocked((agentresult.Denial("Bash", "a one; b two"),))
         self.assertIn("Bash(a one)", said)
         self.assertIn("Bash(b two)", said)
+
+
+def refused(command: str) -> bool:
+    """What the client makes of a command line under the factory's own deny list: a part it matches refuses it."""
+    return any(agentresult.covered(part, runner.FLOW_DENIED) for part in agentresult.simple_commands(command))
+
+
+class TheMarkerStays(unittest.TestCase):
+    """Every flow agent is denied what clears or shows the variable that marks a flow step, and nothing wider: setting a
+    variable of its own is no part of that."""
+
+    def test_setting_a_variable_runs_and_clearing_or_showing_the_environment_does_not(self):
+        for line in ("export FOO=1", "export FACTORY_OUT=/x/report-1", "export PYTHONPATH=plugins/factory; make ci"):
+            self.assertFalse(refused(line), line)
+        for line in ("export -n FACTORY_FLOW_RUN", "export -n X", "export", "export -p", "env", "env | head",
+                     "env -i factory pr queue 7", "env -u X sh", "printenv", "unset X", "echo $FACTORY_FLOW_RUN"):
+            self.assertTrue(refused(line), line)
+
+
+class GivenRulesTest(unittest.TestCase):
+    """A refusal is read against the rules the session was given: a sandboxed session may run the whole shell, so only a
+    deny rule (the factory's own, or the project's) or the client's own reach refuses it."""
+
+    def rules(self, **over) -> tuple[list[str], list[str]]:
+        cfg = config.Config(root=Path("/r"), project="p", default_branch="main")
+        for k, v in over.items():
+            setattr(cfg, k, v)
+        return runner.given(cfg, sandboxed=True)
+
+    def said(self, command: str, worked: bool = False, **over) -> str:
+        allowed, denied = self.rules(**over)
+        return agentresult.blocked((agentresult.Denial("Bash", command),), allowed, denied, runner.FLOW_DENIED, worked)
+
+    def test_a_part_the_factory_denies_is_named_with_its_cause_and_no_setting_is_offered(self):
+        said = self.said("env | head")
+        self.assertIn("`env`", said)
+        self.assertIn("denied to every flow agent", said)
+        self.assertNotIn("head", said)  # the shell is allowed whole: `head` was never refused
+        self.assertNotIn("extra_allowed_tools", said)
+
+    def test_a_part_the_project_denies_names_its_setting(self):
+        said = self.said("sudo make install")
+        self.assertIn("`sudo make install`", said)
+        self.assertIn("`[agent] disallowed_tools`", said)
+        self.assertNotIn("extra_allowed_tools", said)
+
+    def test_needed_is_said_only_when_the_step_failed_for_it(self):
+        failed, went_on = self.said("env"), self.said("env", worked=True)
+        self.assertIn("it needed, so the step cannot have done its work", failed)
+        self.assertNotIn("needed", went_on)
+        self.assertNotIn("cannot have done", went_on)
+        self.assertIn("the step produced its work another way, so it goes on", went_on)
+
+    def test_the_rules_given_are_the_sessions_own(self):
+        allowed, denied = self.rules()
+        self.assertEqual(allowed[-1], "Bash")  # sandboxed: the shell whole
+        self.assertIn("Bash(git push* main)", denied)  # the default branch filled in, as the session gets it
+        self.assertTrue(set(runner.FLOW_DENIED) <= set(denied))
+        argv = runner.agent_argv(config.Config(root=Path("/r"), project="p", default_branch="main"), "x")
+        self.assertIn(",".join(runner.given(config.Config(root=Path("/r"), project="p", default_branch="main"))[1]),
+                      argv)
 
 
 class DirArgsTest(unittest.TestCase):

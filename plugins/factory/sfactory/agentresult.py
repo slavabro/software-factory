@@ -63,11 +63,16 @@ def simple_commands(command: str) -> list[str]:
 
 
 def covered(command: str, allowed: tuple[str, ...] | list[str]) -> bool:
-    """Whether an allow list (`Bash(pattern)` rules) already permits this simple command."""
-    for rule in allowed:
-        if rule.startswith("Bash(") and rule.endswith(")") and fnmatch.fnmatchcase(command, rule[5:-1]):
-            return True
-    return False
+    """Whether a list of rules (`Bash(pattern)`, or `Bash` for the whole shell) matches this simple command."""
+    return matching(command, allowed) is not None
+
+
+def matching(command: str, rules: tuple[str, ...] | list[str]) -> str | None:
+    """The first rule of `rules` that matches this simple command, or None."""
+    for rule in rules:
+        if rule == "Bash" or (rule.startswith("Bash(") and rule.endswith(")") and fnmatch.fnmatchcase(command, rule[5:-1])):
+            return rule
+    return None
 
 
 @dataclass(frozen=True)
@@ -245,6 +250,76 @@ def _claude_stream(raw: str) -> AgentResult:
                        answer=found)
 
 
+# The tools of a format's record that read and never write: a call of any other may have changed the work. Keyed by
+# format, as BOX_SIGNATURES is: a format with no row tells no repeated call (`Repeats`), and only its own test adds one.
+# source: Claude Code 2.1.352's tools reference (code.claude.com/docs/en/tools-reference): each of these reads files
+# or the web and modifies nothing.
+READ_ONLY_TOOLS: dict[str, frozenset[str]] = {
+    "claude-stream": frozenset({"Read", "Glob", "Grep", "WebFetch", "WebSearch"}),
+}
+
+
+class Repeats:
+    """A session's record, read as it grows: a failing call made again, failing the same way (the same tool, the same
+    input, the same error), with no call between that could have changed the work. The fact, in words, the first
+    time it holds; else "". Nothing is guessed: a format that declares no read-only tools tells nothing."""
+
+    def __init__(self, fmt: str) -> None:
+        self.read_only = READ_ONLY_TOOLS.get(fmt)
+        self.calls: dict[str, tuple[str, str]] = {}  # tool_use id -> (tool, its input)
+        self.writes = 0  # calls so far that may have changed the work
+        self.failed: dict[tuple[str, str, str], int] = {}  # (tool, input, error) -> `writes` just after that call
+        self.rest = ""
+
+    def feed(self, text: str) -> str:
+        if self.read_only is None:
+            return ""
+        lines = (self.rest + text).split("\n")
+        self.rest = lines.pop()
+        for line in lines:
+            if found := self._line(line.strip()):
+                return found
+        return ""
+
+    def _line(self, line: str) -> str:
+        if not line.startswith("{"):
+            return ""
+        try:
+            event = json.loads(line)
+        except ValueError:
+            return ""
+        body = event.get("message") if isinstance(event, dict) else None
+        items = body.get("content") if isinstance(body, dict) else None
+        if not isinstance(items, list):
+            return ""
+        for item in (i for i in items if isinstance(i, dict)):
+            if item.get("type") == "tool_use":
+                tool = str(item.get("name", ""))
+                self.calls[str(item.get("id", ""))] = (tool, json.dumps(item.get("input"), sort_keys=True))
+                assert self.read_only is not None
+                self.writes += tool not in self.read_only
+            elif item.get("type") == "tool_result" and item.get("is_error"):
+                call = self.calls.get(str(item.get("tool_use_id", "")))
+                if call is None:
+                    continue
+                key = (*call, _result_text(item.get("content")).strip())
+                own = int(call[0] not in self.read_only)  # the call itself, made again
+                if key in self.failed and self.writes - self.failed[key] - own == 0:
+                    return _repeated(*key)
+                self.failed[key] = self.writes
+        return ""
+
+
+def _repeated(tool: str, given: str, error: str) -> str:
+    try:
+        shown = json.loads(given)
+    except ValueError:
+        shown = given
+    what = shown.get("command") if isinstance(shown, dict) and isinstance(shown.get("command"), str) else given
+    first = next((ln.strip() for ln in error.splitlines() if ln.strip()), "")
+    return f"`{tool} {str(what)[:200]}` failed the same way twice with nothing changed between: {first[:300]}"
+
+
 def _codex_json(raw: str) -> AgentResult:
     """`codex exec --json`: one JSON event per line. `thread.started` names the session (`thread_id`); the last
     `agent_message` item is the message; `turn.failed` is the client's own failure. With `--output-schema` the last
@@ -285,26 +360,47 @@ def read(fmt: str, raw: str) -> AgentResult:
         return AgentResult(message=raw)
 
 
-def blocked(denials: tuple[Denial, ...], allowed: tuple[str, ...] | list[str] = ()) -> str:
-    """Why a step that was refused commands did not do its work, and the line that fixes it. With the allow list, only
-    the parts of a command it does not permit are named; when it permits every part, the refusal was about where the
-    command reached (a folder the agent was not given), and saying so is the fix."""
+def blocked(denials: tuple[Denial, ...], allowed: tuple[str, ...] | list[str] = (),
+            denied: tuple[str, ...] | list[str] = (), fixed: tuple[str, ...] | list[str] = (), worked: bool = False,
+            what: str = "step") -> str:
+    """What the agent was refused and why, read against the rules its session was given (runner.given): `allowed`,
+    `denied` (all its deny rules) and `fixed` (those the factory denies every flow agent, which no setting lifts). A
+    part a deny rule matches is named with its rule's owner; one the allow list misses gets the rule that allows it; a
+    refusal no rule explains reached where the agent was not given. "Needed" only when the `what` (a step, a run)
+    failed for it: with `worked` it produced its work another way and goes on."""
     count = f"{len(denials)} command{'s' if len(denials) != 1 else ''}"
+    ours: list[str] = []
+    theirs: list[str] = []
     rules: list[str] = []
     for denial in denials:
         if denial.tool != "Bash" or not denial.what.strip():
             rules.append(denial.tool)
             continue
-        parts = [part for part in simple_commands(denial.what) if not covered(part, allowed)]
-        rules += [Denial("Bash", part).rule() for part in parts]
-    rules = list(dict.fromkeys(rules))
-    if not rules:
-        return (f"the agent was refused {count} although the allow list permits every command in them, so they reached "
-                "a folder the agent was not given (its worktree and the run's folders are given); grant the folder "
-                "with `[agent] dir_args`, or keep the command inside the worktree")
-    shown = ", ".join(rules[:8]) + (f" and {len(rules) - 8} more" if len(rules) > 8 else "")
-    return (f"the agent was refused {count} it needed, so the step cannot have done its work; "
-            f"to allow them add to `[agent] extra_allowed_tools`: {shown}")
+        for part in simple_commands(denial.what):
+            shown = f"`{part[:80]}`"
+            if matching(part, fixed):
+                ours.append(shown)
+            elif matching(part, denied):
+                theirs.append(shown)
+            elif not allowed or not covered(part, allowed):
+                rules.append(Denial("Bash", part).rule())
+    reasons = []
+    if ours := list(dict.fromkeys(ours)):
+        reasons.append(f"{', '.join(ours)} denied to every flow agent (it shows or clears the variable that marks a "
+                       "flow step, or acts for a person), which no setting allows")
+    if theirs := list(dict.fromkeys(theirs)):
+        reasons.append(f"{', '.join(theirs)} denied by `[agent] disallowed_tools`")
+    if rules := list(dict.fromkeys(rules)):
+        shown = ", ".join(rules[:8]) + (f" and {len(rules) - 8} more" if len(rules) > 8 else "")
+        reasons.append(f"to allow them add to `[agent] extra_allowed_tools`: {shown}")
+    if not reasons:
+        reasons.append("the allow list permits every command in them, so they reached a folder the agent was not "
+                       "given (its worktree and the run's folders are given); grant the folder with `[agent] dir_args`, "
+                       "or keep the command inside the worktree")
+    why = "; ".join(reasons)
+    if worked:
+        return f"the agent was refused {count} ({why}); the {what} produced its work another way, so it goes on"
+    return f"the agent was refused {count} it needed, so the {what} cannot have done its work: {why}"
 
 
 def boxed_note(boxed: tuple[Boxed, ...]) -> str:

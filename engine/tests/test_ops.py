@@ -500,10 +500,6 @@ class SettingsKeysTest(unittest.TestCase):
         self.assertEqual([c.who for c in ops.read_actions(settings)], ["cli", "desk"])
 
 
-if __name__ == "__main__":
-    unittest.main()
-
-
 class FlowFiguresOpsTest(unittest.TestCase):
     """#450 test 23: the settings a figure names are ones the Settings form offers."""
 
@@ -559,3 +555,7 @@ class RunsBehindTest(Fixture, unittest.TestCase):
                                                          now=now))):
             with self.subTest(why), self.assertRaises(ops.OpError):
                 call()
+
+
+if __name__ == "__main__":
+    unittest.main()

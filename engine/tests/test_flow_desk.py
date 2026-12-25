@@ -211,6 +211,20 @@ class OnePageTest(unittest.TestCase):
             self.assertIsNone(importlib.util.find_spec(gone), gone)
 
 
+class TriggerReadTest(unittest.TestCase):
+    """A flow that decides at its trigger says so on its page, with what its reads found; any other flow says nothing."""
+
+    def test_the_page_says_it_decides_at_its_trigger_and_what_its_reads_found(self):
+        settings = settings_mod.EngineSettings(time_zone="UTC")
+        self.assertNotIn("Decides at its trigger", pages.flow_page(settings, view(), None))
+        reads = ops.TriggerReads(looked=5, started=1, idle=4, last_at="2026-01-01T00:00:00+00:00",
+                                 last_said="nothing is approved")
+        html = pages.flow_page(settings, replace(view(), trigger_read="look", trigger_reads=reads), None)
+        self.assertIn("<strong>Decides at its trigger.</strong> Its step <code>look</code> reads first", html)
+        self.assertIn("looked 5 times: 1 started a run, 4 found nothing to do (last ", html)
+        self.assertIn(": nothing is approved).", html)
+
+
 class ScriptFieldsTest(unittest.TestCase):
     """A script step's settings on the Desk (D-31): if it fails (stop, go on, or back to an earlier step) and what it
     announces, as fields and back as changes."""

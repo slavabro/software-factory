@@ -211,6 +211,14 @@ class FlowActivities:
                 # need: a schedule's or an event's start too, before any spend
                 if said := factory_starts.check(project, ref.process, "engine", inp.target, inp.subject, kinds):
                     return FlowStart(ok=False, reason=said)
+                # a flow that decides at its trigger (sdlc.trigger_read): an event's or a schedule's start that its first
+                # step's own read finds idle records no run; any other answer, or a failed read, records it as before
+                if inp.trigger in ("event", "schedule") and (answer := factory_flow.read_at_trigger(
+                        project, ref.process, target=inp.target, subject=inp.subject, data=inp.data, who=inp.who,
+                        trigger=inp.trigger, event=inp.event)) is not None:
+                    read.append(answer)
+                    if answer.idle:
+                        return FlowStart(ok=False, idle=True, reason=f"nothing to do: {answer.said}")
                 light = not factory_flow.needs_checkout(project, ref.process)
                 if factory_flow.start_ref(project, ref.process, inp.data) is None:
                     named = project.processes[ref.process]["starts_at"]
@@ -249,7 +257,18 @@ class FlowActivities:
             report_current(ref, run.id)
             return FlowStart(ok=True, run_id=run.id, paths=paths)
 
-        return await asyncio.to_thread(go)
+        read: list[factory_flow.TriggerAnswer] = []  # the read at the trigger, when the flow decides there
+
+        def recorded() -> FlowStart:
+            """The start, and the trigger's read with how it ended: every read is recorded (runlog.read_at_trigger)."""
+            started = go()
+            if read:
+                said = read[0].said if started.ok or read[0].idle else f"{read[0].said}; not started: {started.reason}"
+                runlog.read_at_trigger(inp.ref.project_id, inp.ref.process, inp.trigger, inp.event, read[0].idle, said,
+                                       started.run_id)
+            return started
+
+        return await asyncio.to_thread(recorded)
 
     @activity.defn(name="flow_next")
     async def flow_next(self, inp: FlowStepInput) -> FlowNext:
@@ -297,6 +316,9 @@ class FlowActivities:
                     prompt, fallback = answered, f"{prompt}\n\n{answered}"
                 elif after_world:  # the world failed its last try, not the work: its own session goes on from there
                     prompt, fallback = factory_flow.WORLD_GO_ON, prompt
+                elif not nxt["open"] and (going_on := factory_flow.goes_on(project, run, entry)):
+                    # back with nothing sent back (a wider scope a person approved): its session does what is left
+                    prompt, fallback = going_on, prompt
             return FlowNext(state="step", step=entry["id"], kind=entry["kind"], how=nxt["how"], prompt=prompt,
                             resume=bool(fallback), fallback_prompt=fallback,
                             world_pause=world_pause(self.settings, factory_flow.world_retry_after(run, entry["id"]),
@@ -408,8 +430,9 @@ class FlowActivities:
         return sleeps.Record(self.settings.state).slept(_wall(begun), _wall(ended))
 
     def _slept_through(self, inp: FlowStepInput) -> tuple[bool, int]:
-        """Whether the machine slept through this step's open attempt while its budget, counted awake across all its
-        attempts in the run (flow.budget_left), is not used up: without the sleep it would not have run out of time.
+        """Whether the machine slept through this step's open attempt, from its start until the server gave its session
+        up (`gave_up`), while its budget, counted awake across all its attempts in the run (flow.budget_left), is not
+        used up: without the sleep it would not have run out of time. A sleep after the loss is not why it was lost.
         By the machine's record (engine/sleeps.py); where the OS keeps none, it did not, as far as anyone can say. And
         the step's budget in minutes."""
         with merged(inp.ref, inp.run_id) as project:
@@ -420,7 +443,7 @@ class FlowActivities:
         row = run.open_step if run is not None else None
         if run is None or row is None or row.step != inp.step:
             return False, minutes
-        slept = self._asleep(row.begun, runlog.now()) > 0
+        slept = self._asleep(row.begun, inp.gave_up or runlog.now()) > 0
         return slept and factory_flow.budget_left(run, entry, process, self._asleep) > 0, minutes
 
     def _slept_since(self, begun: str) -> bool:

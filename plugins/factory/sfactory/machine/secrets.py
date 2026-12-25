@@ -24,6 +24,8 @@ from .core import Host, MachineError, Part, Step, StepFailed, must, strings, tex
 ITEM = "{project}:{role}/{file}"  # an item's name in the store, by default
 COMMON = {"kind": "which store", "item": f"an item's name, from {{project}} {{role}} {{file}} (default {ITEM})"}
 
+SECURE_NOTE = 2  # source: Bitwarden CLI, item types: 1 login, 2 secure note, 3 card, 4 identity
+
 
 class SecretStore(Protocol):
     name: str
@@ -86,7 +88,7 @@ class Bitwarden:
     def _find(self, s: dict[str, Any], item: str, host: Host) -> dict[str, Any] | None:
         env = self._env(s, host)
         listed = json.loads(must(host.run(["bw", "list", "items", "--search", item], env=env), "bw list items").out)
-        named = [i for i in listed if i.get("name") == item and i.get("type") == 2
+        named = [i for i in listed if i.get("name") == item and i.get("type") == SECURE_NOTE
                  and (not s["organization"] or i.get("organizationId") == s["organization"])]
         if len(named) > 1:
             raise StepFailed(f"{len(named)} Bitwarden notes are named {item}: keep one")

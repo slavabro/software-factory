@@ -3,8 +3,8 @@ mode = "design"
 when = []
 when_text = []
 when_added = []
-version = "1.1"
-reviewed = "2026-12-24"
+version = "1.2"
+reviewed = "2026-12-25"
 fixed = ["principles.reuse", "principles.a-flow", "principles.generic", "principles.root-cause", "principles.simple",
          "principles.prior-art", "principles.scales", "principles.a-setting", "principles.one-owner", "principles.one-pattern",
-         "principles.decision-first", "principles.no-magic-values"]
+         "principles.decision-first", "principles.no-magic-values", "principles.code-over-agent"]

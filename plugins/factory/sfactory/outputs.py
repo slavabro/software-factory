@@ -142,6 +142,19 @@ def snapshot(root: Path) -> str:
         return _git(root, "write-tree", env=env).strip()
 
 
+def branch_paths(root: Path, commit: str, tree: str, default_branch: str, *, timeout: float) -> set[str] | None:
+    """The paths the branch changes as of `commit` (its work as `tree`, a tree or that commit): its diff from where it
+    meets the default branch, so what a merge of that branch brought in is not the branch's own. None when git cannot
+    tell (`commit` is no commit, no common ancestor)."""
+    for ref in (f"origin/{default_branch}", default_branch):
+        found = subprocess.run(["git", "merge-base", commit, ref], cwd=root, capture_output=True, text=True,
+                               timeout=timeout, stdin=subprocess.DEVNULL)
+        if found.returncode == 0 and found.stdout.strip():
+            names = _git(root, "diff", "--name-only", "-z", "--no-renames", found.stdout.strip(), tree, timeout=timeout)
+            return {n for n in names.split("\0") if n}
+    return None
+
+
 def changes(root: Path, before: str, after: str, rules: list[tuple[str, tuple[str, ...]]],
             timeout: float = 300) -> list[dict[str, Any]]:
     """Each path that differs between two snapshots: {path, change (added, changed, deleted, renamed), added,
