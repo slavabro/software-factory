@@ -70,7 +70,7 @@ class ThePlan(unittest.TestCase):
         text = (ROOT / "plugins/factory/skills/review-code/SKILL.md").read_text()
         for gone in ("half of", "more changed lines", "Review in full (sections 3 to 7 as written) when any of these"):
             self.assertNotIn(gone, text)
-        self.assertIn('"review"', text)  # it reads the plan `factory lenses --changed --json` gives
+        self.assertIn("lens-plan.json", text)  # it launches the plan `factory lenses --plan` wrote
 
 
 class ChangesAfterACatchUp(unittest.TestCase):

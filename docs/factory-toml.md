@@ -522,6 +522,21 @@ Conventional takes its type from the task's kind: `feature` is `feat` and `bug` 
 run with no task takes its flow's id (`upgrade: Upgrade dependencies`). The task as its scope, the task's title as the
 description; the body names the files, the step and run it came from, and ends with the reference ("Part of #12").
 
+## How much of a long output is told (`[logs]`)
+
+A step's failed command, a stopped agent's commands, a failed CI log and what support reads about a case are each told
+as an excerpt (`sfactory/excerpt.py`, the one owner): the lines that name a failure first (a test runner's `FAIL:` or
+`FAILED` line, a compiler's `path:line: error`, GitHub's `##[error]`), then the end, where a run says how it ended. A
+note heads it: how many lines there were and where the whole is, a file the reader can open or a CI run's link. An
+output that fits is told whole.
+
+```toml
+[logs]
+excerpt_lines = 150   # the lines of an excerpt
+```
+
+What a cause is (whether a step failed the same way twice) never depends on this number.
+
 ## Merged branches (`[branches]`)
 
 `factory branches tidy` deletes branches fully merged into the default branch, in this clone and on the remote, and
@@ -594,7 +609,6 @@ max_handling = 1         # cases taken at once
 verify_minutes = 30      # how long an operation must hold when nothing says it worked
 reopen_hours = 24        # the same cause within this time is the same case again
 stuck_minutes = 240      # an open run with no change for this long is stuck
-log_lines = 150          # the end of a failed log an agent is given
 operations = { sync-branch = "auto", rerun-ci = "off" }   # auto | ask | off
 
 [support.flows]               # another flow for every step of one kind of case

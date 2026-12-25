@@ -99,8 +99,8 @@ def read_ci(root: Path) -> CI:
 
 
 def read_prs(root: Path) -> tuple[PR, ...]:
-    rows = run_gh(root, "pr", "list", "--state", "open", "--limit", "100",
-                  "--json", "number,title,url,headRefName,isDraft,createdAt")
+    rows = factory_gh.every(lambda limit: run_gh(root, "pr", "list", "--state", "open", "--limit", str(limit),
+                                             "--json", "number,title,url,headRefName,isDraft,createdAt") or [])
     if not isinstance(rows, list):
         raise GhError("gh returned no list of PRs")
     return tuple(PR(int(r["number"]), str(r.get("title", "")), str(r.get("url", "")), str(r["headRefName"]),

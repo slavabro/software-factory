@@ -4,6 +4,7 @@ provider against a fake `gh`, the router workflow, and CI control's ticks. Stand
 from __future__ import annotations
 
 import json
+from datetime import datetime, timezone
 import os
 import subprocess
 import sys
@@ -298,9 +299,9 @@ class FakeGh:
         fields = dict(cmd[i + 1].split("=", 1) for i, a in enumerate(cmd) if a == "-f")
         self.calls.append((method, path, fields))
         name = path.rsplit("/", 1)[-1]
-        if method in ("PATCH", "DELETE") and name in self.missing:
+        if method in ("PATCH", "DELETE", "GET") and name in self.missing:
             return subprocess.CompletedProcess(cmd, 1, "", "gh: Not Found (HTTP 404)")
-        for (m, prefix), answer in self.routes.items():
+        for (m, prefix), answer in sorted(self.routes.items(), key=lambda r: -len(r[0][1])):  # the closest route
             if m == method and path.startswith(prefix):
                 out = answer(path) if callable(answer) else answer
                 return subprocess.CompletedProcess(cmd, 0, json.dumps(out) if out is not None else "", "")
@@ -365,6 +366,33 @@ class GitHubTest(unittest.TestCase):
         self.assertEqual([(r.name, r.online, r.busy) for r in p.runners()], [("minipc-1", True, True),
                                                                              ("minipc-2", False, False)])
 
+    def test_one_run_is_read_by_its_id_and_a_gone_one_is_none(self):
+        p, fake = self.provider(gh_routes({("GET", "repos/{owner}/{repo}/actions/runs/7"): RUNS["workflow_runs"][0]}),
+                                missing={"404"})
+        self.assertEqual((p.pipeline("7").id, p.pipeline("7").state), ("7", State.FAILED))
+        self.assertEqual(fake.calls[0][1], "repos/{owner}/{repo}/actions/runs/7")
+        self.assertIsNone(p.pipeline("404"))  # GitHub says it is not there
+
+    def test_the_runs_asked_for_are_read_page_by_page_to_the_last(self):
+        one = dict(RUNS["workflow_runs"][0])
+        pages = {1: [{**one, "id": n} for n in range(100)], 2: [{**one, "id": n} for n in range(100, 130)]}
+
+        def page(path):
+            return {"workflow_runs": pages[int(path.rsplit("page=", 1)[1])]}
+        p, fake = self.provider(gh_routes({("GET", "repos/{owner}/{repo}/actions/runs?head_sha=abc123&"): page}))
+        got = p.pipelines_where(commit="abc123")
+        self.assertEqual(len(got), 130)
+        self.assertEqual([c[1] for c in fake.calls], [
+            "repos/{owner}/{repo}/actions/runs?head_sha=abc123&per_page=100&page=1",
+            "repos/{owner}/{repo}/actions/runs?head_sha=abc123&per_page=100&page=2"])
+
+    def test_runs_of_a_branch_since_a_time_ask_github_for_just_those(self):
+        p, fake = self.provider(gh_routes({("GET", "repos/{owner}/{repo}/actions/runs?branch="): RUNS}))
+        p.pipelines_where(branch="main", since=NOW)
+        stamp = datetime.fromtimestamp(NOW, timezone.utc).strftime("%Y-%m-%dT%H%%3A%M%%3A%SZ")
+        self.assertEqual(fake.calls[0][1], f"repos/{{owner}}/{{repo}}/actions/runs?branch=main&created=%3E%3D{stamp}"
+                                           "&per_page=100&page=1")
+
     def test_a_finished_runs_jobs_are_read_once(self):
         p, fake = self.provider()
         run = p.pipelines(10)[0]
@@ -372,6 +400,27 @@ class GitHubTest(unittest.TestCase):
         again, fake2 = self.provider()
         again.jobs(run)
         self.assertFalse(any("runs/7/jobs" in c[1] for c in fake2.calls))
+
+    def test_lists_are_read_to_the_last_page_routing_runners_and_jobs_alike(self):
+        many = [{"name": f"OTHER_{n}", "value": "x"} for n in range(100)]
+        pages = {1: many, 2: [{"name": github.VAR_TARGET, "value": "pool"}]}
+        runner = RUNNERS["runners"][0]
+        runners = {1: [{**runner, "name": f"r{n}"} for n in range(100)], 2: [{**runner, "name": "last"}]}
+
+        def page(of, key):
+            return lambda path: {key: of[int(path.rsplit("page=", 1)[1])]}
+        p, _ = self.provider(gh_routes({("GET", "repos/{owner}/{repo}/actions/variables"): page(pages, "variables"),
+                                        ("GET", "repos/{owner}/{repo}/actions/runners"): page(runners, "runners")}))
+        self.assertEqual(p.live()["target"], "pool")  # past GitHub's first page of variables
+        self.assertEqual(len(p.runners()), 101)
+
+    def test_kept_jobs_are_those_of_the_runs_the_last_list_read_shows(self):
+        p, _ = self.provider()
+        run = p.pipelines(10)[0]
+        p.jobs(run)
+        github._finished[(".", "gone", 1)] = ()  # a run no list shows any more
+        self.provider()[0].pipelines(10)  # the next list read: what it shows is what is worth keeping
+        self.assertEqual(sorted(k[1] for k in github._finished), ["7"])
 
     def test_a_pool_is_healthy_while_a_runner_of_its_label_is_online(self):
         p, _ = self.provider()
@@ -412,7 +461,7 @@ class GitHubTest(unittest.TestCase):
         p.set_order(None)  # absent already: nothing to clear, no error
         self.assertEqual([c[0] for c in fake.changes()], ["PATCH", "POST", "DELETE"])
 
-    def test_the_failed_jobs_log_is_its_last_lines_and_an_unreadable_one_says_why(self):
+    def test_the_failed_jobs_log_is_read_whole_and_an_unreadable_one_says_why(self):
         asked = []
 
         def run(answer):
@@ -422,12 +471,12 @@ class GitHubTest(unittest.TestCase):
                     raise answer
                 return subprocess.CompletedProcess(cmd, *answer)
             return github.GitHubActions(Path("."), settings(), run=go)
-        self.assertEqual(run((0, "one\ntwo\nthree\n", "")).failed_log("7", 2), "two\nthree")
+        self.assertEqual(run((0, "one\ntwo\nthree\n", "")).failed_log("7"), "one\ntwo\nthree\n")
         self.assertEqual(asked, [["gh", "run", "view", "7", "--log-failed"]])
-        self.assertEqual(run((0, "", "")).failed_log("7", 2), "")
+        self.assertEqual(run((0, "", "")).failed_log("7"), "")
         for answer in ((1, "", "log not found"), subprocess.TimeoutExpired("gh", 120), FileNotFoundError("no gh")):
             with self.subTest(str(answer)), self.assertRaisesRegex(providers.ProviderError, "gh run view failed: "):
-                run(answer).failed_log("7", 2)
+                run(answer).failed_log("7")
 
     def test_a_rerun_cancels_a_run_still_waiting_first(self):
         states = iter(["queued", "in_progress", "completed"])
@@ -540,6 +589,14 @@ class FakeProvider(Provider):
     def pipelines(self, limit):
         return [replace(p, jobs=None) for p in self._pipelines][:limit]
 
+    def pipeline(self, pipeline_id):
+        return next((replace(p, jobs=None) for p in self._pipelines if p.id == pipeline_id), None)
+
+    def pipelines_where(self, commit="", branch="", since=None, failed=False, enough=None):
+        return [replace(p, jobs=None) for p in self._pipelines
+                if (not commit or p.commit == commit) and (not branch or p.branch == branch)
+                and (since is None or (p.created or 0) >= since) and (not failed or p.state is State.FAILED)]
+
     def jobs(self, p):
         return next(x.jobs for x in self._pipelines if x.id == p.id)
 
@@ -566,7 +623,7 @@ class FakeProvider(Provider):
     def rerun(self, p):
         self.reran.append(p.id)
 
-    def failed_log(self, pipeline_id, lines):
+    def failed_log(self, pipeline_id):
         return ""
 
     def plumbing(self):
@@ -588,15 +645,25 @@ class FakeProvider(Provider):
 class FailedLogsTest(unittest.TestCase):
     def test_a_commits_failed_pipelines_hand_back_their_logs_under_their_names(self):
         class Logged(FakeProvider):
-            def failed_log(self, pipeline_id, lines):
-                return f"log of {pipeline_id}, {lines} lines"
+            def failed_log(self, pipeline_id):
+                return f"log of {pipeline_id}"
 
         p = Logged(settings(), {}, pipelines=[
             pipe("1", State.FAILED, workflow="Tests", url="https://ci/1"), pipe("2", State.PASSED, workflow="Lint"),
             pipe("3", State.FAILED, workflow="Engine"), replace(pipe("4", State.FAILED), commit="other")])
-        self.assertEqual(p.failed_logs("abc", 50),
-                         "Tests (https://ci/1):\nlog of 1, 50 lines\n\nEngine (3):\nlog of 3, 50 lines")
+        self.assertEqual(p.failed_logs("abc", 50), "Tests (https://ci/1):\nlog of 1\n\nEngine (3):\nlog of 3")
         self.assertEqual(p.failed_logs("nothing-failed", 50), "")
+
+    def test_a_long_failed_log_is_its_excerpt_naming_the_run_where_the_whole_is(self):
+        class Logged(FakeProvider):
+            def failed_log(self, pipeline_id):
+                return "\n".join(["FAILED tests/test_a.py::test_x - boom", *(f"n{i}" for i in range(99))])
+
+        p = Logged(settings(), {}, pipelines=[pipe("1", State.FAILED, workflow="Tests", url="https://ci/1")])
+        got = p.failed_logs("abc", 3).splitlines()
+        self.assertEqual(got[:3], ["Tests (https://ci/1):", "(3 of 100 lines: the 1 that name a failure, then the "
+                                   "last 2; whole: https://ci/1)", "FAILED tests/test_a.py::test_x - boom"])
+        self.assertEqual(got[3:], ["…", "n97", "n98"])
 
 
 class ControlTest(unittest.TestCase):

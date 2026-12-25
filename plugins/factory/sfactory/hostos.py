@@ -66,8 +66,7 @@ class Service:
     cwd: Path
     log: Path  # stdout and stderr, appended
     env: dict[str, str] = field(default_factory=dict)
-    restart: Restart = Restart.ALWAYS
-    restart_delay: int = 10  # seconds before it is brought back
+    restart: Restart = Restart.ALWAYS  # brought back at the manager's own pace, which throttles a crash loop
     stop_timeout: int | None = None  # seconds it gets to stop before it is killed (None: the manager's default)
     stop_main_only: bool = False  # the stop signal reaches the main process alone, which stops its children itself
     background: bool = False  # a low-priority helper the OS may throttle
@@ -83,7 +82,7 @@ class ServiceManager(Protocol):
 
     def render(self, svc: Service) -> dict[str, bytes]: ...  # file name -> content
 
-    def start(self, label: str, folder: Path, run: Runner, stop_wait: float, restart: bool = True) -> str: ...
+    def start(self, label: str, folder: Path, run: Runner, restart: bool = True) -> str: ...
     # "" when up, else why; restart=False leaves one already running alone where the manager can tell
 
     def stop_commands(self, label: str, suffix: str) -> list[list[str]]: ...  # stop the job of one of its files
@@ -102,11 +101,12 @@ class ServiceManager(Protocol):
     def main_pid(self, unit: str, run: Runner) -> int: ...  # the process of a unit `detached` started; 0: none runs
 
 
-def _until(deadline: float, done: Callable[[], bool]) -> bool:
-    """Ask `done` until it says yes or `deadline` (time.monotonic) passes: whether it said yes. Looks again every half
-    second, the one pace of the service manager's asynchronous answers."""
+def until(deadline: float | None, done: Callable[[], bool]) -> bool:
+    """Ask `done` until it says yes or `deadline` (time.monotonic; None: none) passes: whether it said yes. For an
+    answer no event gives (a service manager's, Temporal's registering a worker): looks again every half second, the
+    one pace of those asynchronous answers."""
     while not done():
-        if time.monotonic() >= deadline:
+        if deadline is not None and time.monotonic() >= deadline:
             return False
         time.sleep(0.5)
     return True
@@ -133,7 +133,6 @@ class Launchd:
             # launchd starts with a bare PATH: the service gets the installing shell's
             "EnvironmentVariables": dict(svc.env), "RunAtLoad": True,
             "KeepAlive": True if svc.restart is Restart.ALWAYS else {"SuccessfulExit": False},
-            "ThrottleInterval": svc.restart_delay,
             # Background would throttle the agents and test suites a worker starts
             "ProcessType": "Background" if svc.background else "Standard",
             "StandardOutPath": str(svc.log), "StandardErrorPath": str(svc.log),
@@ -142,20 +141,19 @@ class Launchd:
             spec["ExitTimeOut"] = svc.stop_timeout
         return {f"{svc.label}.plist": plistlib.dumps(spec)}
 
-    def start(self, label: str, folder: Path, run: Runner, stop_wait: float, restart: bool = True) -> str:
-        """Boot the job out, wait (at most `stop_wait` s) until launchd no longer has it, then bootstrap it. bootout
-        returns before the job is gone, and launchd answers a bootstrap meanwhile that it is still tearing it down
-        (`tearing_down`): that answer, and only it, is waited out, within the same `stop_wait`."""
+    def start(self, label: str, folder: Path, run: Runner, restart: bool = True) -> str:
+        """Boot the job out, wait until launchd no longer has it, then bootstrap it. bootout returns before the job is
+        gone, and launchd answers a bootstrap meanwhile that it is still tearing it down (`tearing_down`): that
+        answer, and only it, is waited out. No time of ours bounds either: the job's own ExitTimeOut is launchd's
+        bound on its stop."""
         run(["launchctl", "bootout", f"{_domain()}/{label}"])
-        deadline = time.monotonic() + stop_wait
-        if not _until(deadline, lambda: not self.running(label, run)):
-            return f"launchd still had {label} {stop_wait:.0f} s after it was told to stop"
+        until(None, lambda: not self.running(label, run))
         said: list[tuple[int, str]] = []
 
         def started() -> bool:
             said.append(run(["launchctl", "bootstrap", _domain(), str(folder / f"{label}.plist")]))
             return said[-1][0] != self.tearing_down  # it took, or it failed for another reason: no use waiting
-        _until(deadline, started)
+        until(None, started)
         code, out = said[-1]
         if code == 0:
             return ""
@@ -206,7 +204,7 @@ class Systemd:
     def render(self, svc: Service) -> dict[str, bytes]:
         env = " ".join(_sd_quote(f"{k}={v}") for k, v in svc.env.items())
         log = str(svc.log).replace("%", "%%")
-        policy = f"Restart={svc.restart.value}\nRestartSec={svc.restart_delay}\n"
+        policy = f"Restart={svc.restart.value}\n"
         if svc.stop_main_only:  # the stop signal to the main process alone; what is left after the timeout is killed
             policy = "KillMode=mixed\n" + policy
         if svc.stop_timeout is not None:
@@ -219,7 +217,7 @@ class Systemd:
         )
         return {f"{svc.label}.service": unit.encode()}
 
-    def start(self, label: str, folder: Path, run: Runner, stop_wait: float, restart: bool = True) -> str:
+    def start(self, label: str, folder: Path, run: Runner, restart: bool = True) -> str:
         last = ["restart", f"{label}.service"] if restart else ["start", f"{label}.service"]  # start: a running one stays
         for step in (["daemon-reload"], ["enable", f"{label}.service"], last):
             code, said = run(["systemctl", "--user", *step])
@@ -278,7 +276,7 @@ def manager() -> ServiceManager | None:
     return found if found is not None and shutil.which(_NEEDS[found.name]) else None
 
 
-def install(svc: Service, run: Runner = run_here, *, home: Path | None = None, stop_wait: float = 10,
+def install(svc: Service, run: Runner = run_here, *, home: Path | None = None,
             unchanged_ok: bool = False, restart: bool = True) -> str | None:
     """Write `svc`'s files and (re)start it. Returns how it runs, in words; None when `unchanged_ok` and it already
     runs exactly this. `restart=False`: one already running is left running where the manager can tell (a worker
@@ -296,7 +294,7 @@ def install(svc: Service, run: Runner = run_here, *, home: Path | None = None, s
     folder.mkdir(parents=True, exist_ok=True)
     for name, content in files.items():
         (folder / name).write_bytes(content)
-    error = sm.start(svc.label, folder, run, stop_wait, restart)
+    error = sm.start(svc.label, folder, run, restart)
     if error:
         raise RuntimeError(error)
     lingering = sm.keep_after_logout(run)
@@ -415,14 +413,15 @@ def boot_time() -> float:
 
 
 class Exit:
-    """A process's exit, watched by the OS: `wait` returns once it has exited, with no look again and no time."""
+    """A process's exit, watched by the OS: `wait` returns once it has exited, with no look again. Given `within`
+    seconds, it says whether the exit came in that time. Either way the watch is over: one wait per watch."""
 
-    def __init__(self, wait: Callable[[], None], close: Callable[[], None]) -> None:
+    def __init__(self, wait: Callable[[float | None], bool], close: Callable[[], None]) -> None:
         self._wait, self.close = wait, close
 
-    def wait(self) -> None:
+    def wait(self, within: float | None = None) -> bool:
         try:
-            self._wait()
+            return self._wait(within)
         finally:
             self.close()
 
@@ -438,7 +437,7 @@ def _darwin_exit(pid: int) -> Exit | None:
     except OSError:  # no such process: it has ended
         kq.close()
         return None
-    return Exit(lambda: kq.control(None, 1, None), kq.close)
+    return Exit(lambda within: bool(kq.control(None, 1, within)), kq.close)
 
 
 def _linux_exit(pid: int) -> Exit | None:
@@ -448,7 +447,7 @@ def _linux_exit(pid: int) -> Exit | None:
         fd = os.pidfd_open(pid)
     except OSError:  # no such process: it has ended
         return None
-    return Exit(lambda: select.select([fd], [], []) and None, lambda: os.close(fd))
+    return Exit(lambda within: bool(select.select([fd], [], [], within)[0]), lambda: os.close(fd))
 
 
 EXIT_WATCHES: dict[str, Callable[[int], Exit | None]] = {"darwin": _darwin_exit, "linux": _linux_exit}
@@ -659,32 +658,49 @@ def _applescript(text: str) -> str:
     return '"' + text.replace("\\", "\\\\").replace('"', '\\"') + '"'
 
 
-def start_here(argv: list[str], settle: float = 2.0) -> tuple[int, str]:
-    """A Runner for a command that lives as long as its window: started in a session of its own and never waited for,
-    past the moment it takes to fail (`settle` seconds)."""
-    try:
-        child = subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                                 start_new_session=True)
-    except OSError as exc:
-        return 127, str(exc)
-    try:
-        return child.wait(timeout=settle), ""
-    except subprocess.TimeoutExpired:
-        threading.Thread(target=child.wait, name="reap-terminal", daemon=True).start()
-        return 0, ""
-
-
 @dataclass(frozen=True)
 class Terminal:
     argv: Callable[[str], list[str]]  # a shell line -> the command that runs it in a new window
-    run: Runner  # `run_here` for a command that returns at once, `start_here` for one that is the window
+    window: bool = False  # the command is the window, living as long as it (else it returns once the window opens)
 
 
 TERMINALS: dict[str, Terminal] = {
     "darwin": Terminal(lambda line: ["osascript", "-e", f'tell application "Terminal" to do script {_applescript(line)}',
-                                     "-e", 'tell application "Terminal" to activate'], run_here),
-    "linux": Terminal(lambda line: ["x-terminal-emulator", "-e", "sh", "-c", line], start_here),
+                                     "-e", 'tell application "Terminal" to activate']),
+    "linux": Terminal(lambda line: ["x-terminal-emulator", "-e", "sh", "-c", line], window=True),
 }
+
+
+def _in_window(terminal: Terminal, line: str) -> bool:
+    """Start a window's command in a session of its own and return once the line has begun (it writes to a pipe this
+    reads: the event) or the command has ended (well: it handed the line on; else it failed), never waiting it out."""
+    import select
+    import tempfile
+
+    with tempfile.TemporaryDirectory(prefix="factory-window-") as tmp:
+        began = Path(tmp) / "began"
+        os.mkfifo(began)
+        reader = os.open(began, os.O_RDONLY | os.O_NONBLOCK)
+        holder = os.open(began, os.O_WRONLY | os.O_NONBLOCK)  # a writer of ours: the pipe is never at its end
+        ended_r, ended_w = os.pipe()
+        try:
+            try:
+                child = subprocess.Popen(terminal.argv(f"printf . > {shlex.quote(str(began))}; {line}"),
+                                         stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                                         stderr=subprocess.DEVNULL, start_new_session=True)
+            except OSError:
+                os.close(ended_w)
+                return False
+
+            def reap() -> None:
+                child.wait()
+                os.close(ended_w)  # its end: the pipe below is at its end, the event that the command ended
+            threading.Thread(target=reap, name="reap-terminal", daemon=True).start()
+            ready = select.select([reader, ended_r], [], [])[0]
+            return reader in ready or child.returncode == 0
+        finally:
+            for fd in (reader, holder, ended_r):
+                os.close(fd)
 
 
 def open_terminal(line: str, run: Runner | None = None) -> bool:
@@ -693,7 +709,11 @@ def open_terminal(line: str, run: Runner | None = None) -> bool:
     if terminal is None:
         return False
     cmd = terminal.argv(line)
-    return shutil.which(cmd[0]) is not None and (run or terminal.run)(cmd)[0] == 0
+    if shutil.which(cmd[0]) is None:
+        return False
+    if run is None and terminal.window:
+        return _in_window(terminal, line)
+    return (run or run_here)(cmd)[0] == 0
 
 
 # Where apps put their command-line tools without every shell's PATH naming the folder (a service manager's PATH is

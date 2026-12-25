@@ -78,7 +78,7 @@ def serving(cfg: config_mod.Config, log: Path, clock: Callable[[], float] = time
             sleep(0.3)
         yield base
     finally:
-        runner.stop_group(process, grace=10)
+        runner.stop_group(process)  # the project's app: the engine's stop_grace, as any work it stops
 
 
 PAGE_SECONDS = 10

@@ -17,7 +17,7 @@ import isolation  # noqa: F401,E402 — the user's state is never touched (tests
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "plugins" / "factory"))
 
-from sfactory import config, engine, flow, runlog, sdlc  # noqa: E402
+from sfactory import config, engine, flow, gh as gh_mod, runlog, sdlc  # noqa: E402
 from sfactory.merge import cli as merge_cli  # noqa: E402
 from sfactory.deploy.model import Rollout  # noqa: E402
 from sfactory.merge import gitrepo, lane, queue, rollouts, unasked  # noqa: E402
@@ -234,6 +234,19 @@ class LaneTests(LaneCase):
         self.assertIn("FAILED tests/test_x.py::test_y", self.entry(1).log)
         self.assertIn("FAILED tests/test_x.py::test_y", self.forge.comments[1][0])
         self.assertEqual(self.landed_files(), {"a.txt", "c.txt"})
+
+    def test_the_put_out_comment_carries_the_log_as_kept_and_fits_what_the_forge_takes(self):
+        self.queued(1, "one", "b.txt", "b\n")
+        log = "".join(f"line {n}\n" for n in range(300))  # the excerpt the CI read made: told as it is
+        self.lane().put_out(self.entry(1), "checks", "checks failed", log=log)
+        self.assertIn("line 0\n", self.forge.comments[1][-1])
+        self.assertIn("line 299", self.forge.comments[1][-1])
+        self.queued(2, "two", "c.txt", "c\n")
+        self.lane().put_out(self.entry(2), "checks", "checks failed", log="x" * 100 + "\n" + "y" * 70_000 + "\nthe end")
+        said = self.forge.comments[2][-1]
+        self.assertLessEqual(len(said), gh_mod.BODY_CHARS)
+        self.assertIn("the end", said)
+        self.assertIn("the lane's record has all of it", said)
 
     def test_a_flaky_check_passes_on_its_re_run_and_lands(self):
         self.queued(1, "one", "b.txt", "b\n")

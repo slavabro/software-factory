@@ -224,6 +224,24 @@ class GitHubIssues(Contract, unittest.TestCase):
         t.setup()
         self.assertIn("status:approved", self.fake.labels)
 
+    def test_every_list_of_an_issue_and_of_the_repo_is_read_whole(self):
+        t = self.make()
+        key = t.create(Draft(title="x", kind="bug")).key
+        issue = self.fake.issues[int(key)]
+        issue["labels"] += [f"area:{n}" for n in range(5)]
+        issue["assignees"] = [f"dev{n}" for n in range(3)]
+        issue["prs"] = [{"number": n, "url": f"u{n}", "state": "MERGED", "title": f"t{n}"} for n in range(3)]
+        got = t.get(key)
+        self.assertEqual(got.extra["labels"], [f"area:{n}" for n in range(5)])
+        self.assertEqual((got.extra["assignees"], [p["number"] for p in got.prs]), ([f"dev{n}" for n in range(3)],
+                                                                                    [0, 1, 2]))
+        for n in range(150):  # more labels than GitHub's first page: none of the wanted ones is made twice
+            self.fake.labels[f"other {n}"] = {"name": f"other {n}"}
+        t.setup()
+        made = len([c for c in self.fake.calls if c == ("POST", "repos/o/r/labels")])
+        t.setup()
+        self.assertEqual(len([c for c in self.fake.calls if c == ("POST", "repos/o/r/labels")]), made)
+
     def test_labels_it_does_not_map_are_kept_and_shown(self):
         t = self.make()
         key = t.create(Draft(title="x", kind="bug")).key

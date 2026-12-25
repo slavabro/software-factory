@@ -12,7 +12,7 @@ from typing import Any
 from urllib.parse import urlencode
 
 from engine import ops
-from engine.factory import flowstats, goals, ui, ui_fmt
+from engine.factory import flowstats, goals, ui, ui_fmt, ui_list
 
 KIND_WORDS = {"agent": "an agent step", "script": "a script step", "human": "a person's step",
               "flow": "a step that runs another flow"}
@@ -36,11 +36,14 @@ def number(metric: flowstats.Metric, value: float | None) -> str:
     return str(ui_fmt.duration(value) if metric.unit == "seconds" else ui_fmt.share(value, 1))
 
 
-def behind_url(process: str, key: str, step: str = "", project: str = "", home: str = "") -> str:
+def behind_url(process: str, key: str, step: str = "", project: str = "", home: str = "",
+               days: int | None = None) -> str:
     """Where the runs behind a figure are listed (`ops.runs_behind`): `project` for one project's figure (the flow page,
-    a step's panel), `home` for a Flows list row (every project the catalogue flow is used by). Exactly one is given."""
+    a step's panel), `home` for a Flows list row (every project the catalogue flow is used by). Exactly one is given.
+    `days`: the window the figure counted, as the person picked it (none: every run)."""
     where = {"project": project} if project else {"home": home}
-    return "/runs?" + urlencode({**where, "process": process, "figure": key, **({"step": step} if step else {})})
+    return "/runs?" + urlencode({**where, "process": process, "figure": key, **({"step": step} if step else {}),
+                                 **({"days": str(days)} if days else {})})
 
 
 def cell(metric: flowstats.Metric, times: Any, link_to: str = "") -> str:
@@ -54,17 +57,17 @@ def cell(metric: flowstats.Metric, times: Any, link_to: str = "") -> str:
 
 
 def finding_words(times: flowstats.FlowTimes, kinds: Mapping[str, str], names: Mapping[str, str],
-                  window: int) -> str:
+                  window: int | None) -> str:
     """One plain sentence on where the time goes; says how few runs there are instead of guessing."""
     found = flowstats.finding(times, kinds)
     if found is None:
         if times.finished < flowstats.MIN_RUNS:
-            return (f"Only {ui_fmt.plural(times.finished, 'run')} finished in the last {window} days; "
+            return (f"Only {ui_fmt.plural(times.finished, 'run')} finished {ui_list.window_words(window)}; "
                     f"{flowstats.MIN_RUNS} are needed to say where the time goes.")
-        return f"No step time was recorded in the last {window} days."
+        return f"No step time was recorded {ui_list.window_words(window)}."
     said = (f"{names.get(found.step, found.step)}, {KIND_WORDS.get(found.kind, 'a step')}, takes "
-            f"{ui_fmt.share(found.share, 1)} of the time spent in steps over {ui_fmt.plural(found.runs, 'run')} in "
-            f"the last {window} days.")
+            f"{ui_fmt.share(found.share, 1)} of the time spent in steps over {ui_fmt.plural(found.runs, 'run')} "
+            f"{ui_list.window_words(window)}.")
     if found.kind != "human" and found.waiting >= 0.25:
         said += f" People's waiting is {ui_fmt.share(found.waiting, 1)} of all step time."
     return said
@@ -81,14 +84,14 @@ def reason_html(why: flowstats.Why, run_href: RunHref) -> str:
 
 
 def step_section(entry: dict[str, Any], times: flowstats.StepTimes, fields: Sequence[ops.Field],
-                 href: Href, run_href: RunHref, window: int) -> str:
+                 href: Href, run_href: RunHref, window: int | None) -> str:
     """The step's panel part, closed: the figures beside Spend, each linked to its runs, what was said about the bad
     ones, and the settings that move them. `fields`: `ops.step_fields` of the step. `href`: a metric key → its runs
     for this step (the panel passes `behind_url(process, key, step, project=...)`; `/design` passes its own URL).
     Which figures show is `Metric.kinds`. The closed fact is the step's first time and first share (median and
     failed; wait and sent back), so a failing step says so without opening."""
     if not times.runs:
-        return str(ui.details("Time and rework", f'<p class="note">This step has not run in the last {window} days.</p>',
+        return str(ui.details("Time and rework", f'<p class="note">This step has not run {ui_list.window_words(window)}.</p>',
                               "no runs"))
     shown = flowstats.of_kind(entry["kind"])
     rows = [(m.label, cell(m, times, href(m.key))) for m in shown]
@@ -147,14 +150,14 @@ LOST_WORDS = {flowstats.FAILED: "Lost, failed", flowstats.ROUTE: "Lost, wrong ro
 
 
 def flow_section(times: flowstats.FlowTimes, kinds: Mapping[str, str], names: Mapping[str, str],
-                 rows: Sequence[ops.GoalView], unusable: Sequence[str], href: Href, window: int,
+                 rows: Sequence[ops.GoalView], unusable: Sequence[str], href: Href, window: int | None,
                  lost: Mapping[str, Any] | None = None) -> str:
     """The flow page's "Time and rework" part: where the time goes, where machine time was lost (`lost`: the flow's
-    `account` over the window, flow.runs_lost), the flow's figures, and the goals tracking it.
+    `account` over the window, flow.runs_lost; `window` None: every run), the flow's figures, and the goals tracking it.
     `href`: a metric key → its runs (the flow page passes `behind_url(process, key, project=...)`)."""
     body = f"<p>{ui.e(finding_words(times, kinds, names, window))}</p>"
     if said := lost_words(lost):
-        body += f"<p>In the last {window} days: {ui.e(said)}</p>"
+        body += f"<p>{f'In the last {window} days' if window else 'Over every run'}: {ui.e(said)}</p>"
     body += str(ui.facts([(m.label, c) for m, c in flow_cells(times, href)]))
     if rows or unusable:
         body += "<h3>Tracked by</h3>" + goals_html(rows) + "".join(

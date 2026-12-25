@@ -40,7 +40,6 @@ KEYS = {"blocked_by"}
 TASK_KEY = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")  # tasks/model.py KEY
 DESIGN_SET = "design"  # the review set of the decision that approves a design (catalog [review_sets.design])
 APPROVED = "approved"
-PR_LIMIT = 100
 
 
 @dataclass(frozen=True)
@@ -272,12 +271,15 @@ def open_prs(root: Path, gh: str = "gh") -> tuple[list[dict[str, Any]], str]:
     read)."""
     from . import gh as gh_mod
 
-    try:
-        got = gh_mod.call(root, "pr", "list", "--state", "open", "--limit", str(PR_LIMIT), "--json",
+    def read(limit: int) -> list[Any]:
+        got = gh_mod.call(root, "pr", "list", "--state", "open", "--limit", str(limit), "--json",
                           "number,title,headRefName,files", gh=gh, timeout=60)
         if got.returncode:
-            return [], got.stderr.strip()[:200] or f"gh exited {got.returncode}"
-        return json.loads(got.stdout), ""
+            raise OSError(got.stderr.strip()[:200] or f"gh exited {got.returncode}")
+        return list(json.loads(got.stdout))
+
+    try:
+        return gh_mod.every(read), ""
     except (OSError, ValueError, subprocess.TimeoutExpired) as e:
         return [], str(e)
 
