@@ -421,6 +421,24 @@ class Steps(unittest.TestCase):
         self.assertFalse(Path(env["FACTORY_RESULT"]).exists())  # the design step's result is its agent's
         self.assertEqual(steps.scope(env, self.repo), "1 files declared")  # a rerun changes nothing
 
+    def test_scope_refuses_a_cited_look_with_no_looks_section_in_look_plans_own_words(self):
+        key = self.tracker.create(Draft(title="Six")).key
+        run = runlog.start(self.project, str(self.repo), "feature-delivery", target="task", subject=key)
+        self.design(key, 'files = ["app.py"]')
+        path = next((self.repo / "docs/designs").glob(f"{key}-*/design.md"))
+        path.write_text(path.read_text() + "\n## Acceptance Criteria\n\n- [ ] the home page reads (look:home)\n")
+        with self.assertRaisesRegex(steps.StepError, "`look:home` is cited but the design has no `## Looks` section"):
+            steps.scope(self.env(run), self.repo)
+
+    def test_scope_has_nothing_to_check_where_the_design_is_no_tasks(self):
+        run = runlog.start(self.project, str(self.repo), "feature-delivery")  # on no task
+        self.assertEqual(steps.scope(self.env(run), self.repo), steps.NO_TASK_DESIGN)
+        git("rm", "-q", ".factory/tasks.toml", cwd=self.repo)  # a project whose tasks live in no tracker
+        git("commit", "-qm", "no tracker", cwd=self.repo)
+        git("push", "-q", "origin", "main", cwd=self.repo)
+        run = runlog.start(self.project, str(self.repo), "feature-delivery", target="task", subject="T-1")
+        self.assertEqual(steps.scope(self.env(run), self.repo), "not a task's design: nothing to check")
+
     def test_scope_refuses_a_design_without_a_valid_block(self):
         key = self.tracker.create(Draft(title="Four")).key
         run = runlog.start(self.project, str(self.repo), "feature-delivery", target="task", subject=key)
@@ -598,6 +616,22 @@ class Steps(unittest.TestCase):
         ended = runlog.get(run.id)
         self.assertEqual(ended.result, "stopped")
         self.assertRegex(ended.says, "could not be filed .*the tracker is down.*kept in .*tasks.json")
+
+    def test_a_leftover_of_a_leftover_is_named_after_the_work_it_came_from(self):
+        # #579 was titled "Left by the review of Left by the review of ...": the title comes from the first subject,
+        # found through the run that filed each leftover (its marker), and names the task it was left by
+        made = self.tracker.create(Draft(title="Export to CSV", kind="feature"))
+        TaskStore().apply(self.project, self.tracker.where(), [made])
+        key = made.key
+        first = runlog.start(self.project, str(self.repo), "upgrade", target="task", subject=key)
+        cfg = config.load(self.repo)
+        title = steps.left_title(cfg, first)
+        self.assertEqual(title, f"Left by the review of Export to CSV (#{key})")
+        steps.file_tasks(self.kept(first, "upgrade", [{"title": title, "body": "- one"}]), self.repo)
+        left = next(t for t in self.tracker.tasks() if t.title == title)
+        TaskStore().apply(self.project, self.tracker.where(), [left])
+        second = runlog.start(self.project, str(self.repo), "upgrade", target="task", subject=left.key)
+        self.assertEqual(steps.left_title(cfg, second), f"Left by the review of Export to CSV (#{left.key})")
 
     def test_nothing_kept_files_nothing(self):
         run = runlog.start(self.project, str(self.repo), "efficiency")

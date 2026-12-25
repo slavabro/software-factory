@@ -1069,6 +1069,12 @@ class TheShippedStageSkills(unittest.TestCase):
             if name != "sync-docs":
                 self.assertNotIn("edits_rules", (ROOT / f"plugins/factory/sdlc/blocks/{name}.toml").read_text(), name)
 
+    def test_the_docs_step_brings_the_tasks_own_design_and_review_to_what_was_built(self):
+        # FD535 (round 2): build changed the design and design.md and REVIEW.md still described the earlier one
+        text = skill_text("sync-docs")
+        self.assertIn("**The task's design and its REVIEW.md.**", text)
+        self.assertIn("design-path", text)
+
     def test_every_stage_has_a_block_that_names_only_its_skill(self):
         for name in STAGE_SKILLS:
             raw = (ROOT / f"plugins/factory/sdlc/blocks/{name}.toml").read_text()
