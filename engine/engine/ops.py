@@ -1032,7 +1032,6 @@ def limits(settings: EngineSettings, project_id: str) -> Any:
 
 
 LANE_RECENT = 20  # changes that left the lane shown after the ones in it
-LANE_LOG_LINES = 40  # of a put-out change's failed jobs' log
 
 
 def landing(settings: EngineSettings, project_id: str) -> dict[str, Any]:
@@ -1042,8 +1041,8 @@ def landing(settings: EngineSettings, project_id: str) -> dict[str, Any]:
     _sdlc_repo(settings, project_id)  # one of the engine's projects
     held, since = lane_queue.held(project_id)
 
-    def shown(e: Any) -> dict[str, Any]:
-        return {**asdict(e), "log": "\n".join(e.log.splitlines()[-LANE_LOG_LINES:])}
+    def shown(e: Any) -> dict[str, Any]:  # a put-out change's log is kept as its excerpt (`[logs] excerpt_lines`)
+        return asdict(e)
 
     every = lane_queue.entries(project_id)
     left = sorted((e for e in every if e.state not in lane_queue.WAITING), key=lambda e: e.updated, reverse=True)

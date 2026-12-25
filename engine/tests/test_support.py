@@ -804,6 +804,21 @@ class Guards(Department):
         self.assertEqual(sorted(sent), ["ci.branch_failed", "ci.failed"])
 
 
+class WhatIsRead(unittest.TestCase):
+    def test_a_long_ci_log_is_its_excerpt_naming_the_run_where_the_whole_is(self) -> None:
+        cfg = config.Config(Path("."))
+        cfg.logs.excerpt_lines = 3
+        case = model.Case(id=1, project="p", key="k", kind="ci", summary="CI failed", opened="", updated="",
+                          data={"run": "77", "url": "https://ci/77"})
+        log = "\n".join(["FAIL: test_x (t.T)", *(f"n{i}" for i in range(50))])
+        provider = mock.Mock(failed_log=mock.Mock(return_value=log))
+        with mock.patch.object(service.ci_providers, "for_project", return_value=provider):
+            said = service._log_text(EngineSettings(), Path("."), cfg, case, [])
+        provider.failed_log.assert_called_once_with("77")
+        self.assertEqual(said.splitlines(), ["(3 of 51 lines: the 1 that name a failure, then the last 2; whole: "
+                                             "https://ci/77)", "FAIL: test_x (t.T)", "…", "n48", "n49"])
+
+
 class Catalog(unittest.TestCase):
     """The factory's kinds and operations, and a project's own beside them."""
 

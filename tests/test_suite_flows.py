@@ -422,7 +422,7 @@ class FailedLog(Suite):
         self.assertTrue(log.read_text().endswith("the last line\n"))
         entry = next(e for e in flow.plan(self.p, "proved") if e["id"] == "build")
         told = flow.feedback(self.p, runlog.get(self.run_id), entry)
-        self.assertIn(f"Full output: {log}", told)
+        self.assertIn(f"(last 150 of 3001 lines; whole: {log})", told)
         self.assertIn("the last line", told)
         self.assertIn("run the tests you name", told)
 

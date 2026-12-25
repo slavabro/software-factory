@@ -412,7 +412,7 @@ class GitHubTest(unittest.TestCase):
         p.set_order(None)  # absent already: nothing to clear, no error
         self.assertEqual([c[0] for c in fake.changes()], ["PATCH", "POST", "DELETE"])
 
-    def test_the_failed_jobs_log_is_its_last_lines_and_an_unreadable_one_says_why(self):
+    def test_the_failed_jobs_log_is_read_whole_and_an_unreadable_one_says_why(self):
         asked = []
 
         def run(answer):
@@ -422,12 +422,12 @@ class GitHubTest(unittest.TestCase):
                     raise answer
                 return subprocess.CompletedProcess(cmd, *answer)
             return github.GitHubActions(Path("."), settings(), run=go)
-        self.assertEqual(run((0, "one\ntwo\nthree\n", "")).failed_log("7", 2), "two\nthree")
+        self.assertEqual(run((0, "one\ntwo\nthree\n", "")).failed_log("7"), "one\ntwo\nthree\n")
         self.assertEqual(asked, [["gh", "run", "view", "7", "--log-failed"]])
-        self.assertEqual(run((0, "", "")).failed_log("7", 2), "")
+        self.assertEqual(run((0, "", "")).failed_log("7"), "")
         for answer in ((1, "", "log not found"), subprocess.TimeoutExpired("gh", 120), FileNotFoundError("no gh")):
             with self.subTest(str(answer)), self.assertRaisesRegex(providers.ProviderError, "gh run view failed: "):
-                run(answer).failed_log("7", 2)
+                run(answer).failed_log("7")
 
     def test_a_rerun_cancels_a_run_still_waiting_first(self):
         states = iter(["queued", "in_progress", "completed"])
@@ -533,7 +533,7 @@ class FakeProvider(Provider):
     def rerun(self, p):
         self.reran.append(p.id)
 
-    def failed_log(self, pipeline_id, lines):
+    def failed_log(self, pipeline_id):
         return ""
 
     def plumbing(self):
@@ -555,15 +555,25 @@ class FakeProvider(Provider):
 class FailedLogsTest(unittest.TestCase):
     def test_a_commits_failed_pipelines_hand_back_their_logs_under_their_names(self):
         class Logged(FakeProvider):
-            def failed_log(self, pipeline_id, lines):
-                return f"log of {pipeline_id}, {lines} lines"
+            def failed_log(self, pipeline_id):
+                return f"log of {pipeline_id}"
 
         p = Logged(settings(), {}, pipelines=[
             pipe("1", State.FAILED, workflow="Tests", url="https://ci/1"), pipe("2", State.PASSED, workflow="Lint"),
             pipe("3", State.FAILED, workflow="Engine"), replace(pipe("4", State.FAILED), commit="other")])
-        self.assertEqual(p.failed_logs("abc", 50),
-                         "Tests (https://ci/1):\nlog of 1, 50 lines\n\nEngine (3):\nlog of 3, 50 lines")
+        self.assertEqual(p.failed_logs("abc", 50), "Tests (https://ci/1):\nlog of 1\n\nEngine (3):\nlog of 3")
         self.assertEqual(p.failed_logs("nothing-failed", 50), "")
+
+    def test_a_long_failed_log_is_its_excerpt_naming_the_run_where_the_whole_is(self):
+        class Logged(FakeProvider):
+            def failed_log(self, pipeline_id):
+                return "\n".join(["FAILED tests/test_a.py::test_x - boom", *(f"n{i}" for i in range(99))])
+
+        p = Logged(settings(), {}, pipelines=[pipe("1", State.FAILED, workflow="Tests", url="https://ci/1")])
+        got = p.failed_logs("abc", 3).splitlines()
+        self.assertEqual(got[:3], ["Tests (https://ci/1):", "(3 of 100 lines: the 1 that name a failure, then the "
+                                   "last 2; whole: https://ci/1)", "FAILED tests/test_a.py::test_x - boom"])
+        self.assertEqual(got[3:], ["…", "n97", "n98"])
 
 
 class ControlTest(unittest.TestCase):

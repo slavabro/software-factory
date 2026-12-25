@@ -112,7 +112,7 @@ class Settings(unittest.TestCase):
             ('[support]\nenabled = "yes"', "support.enabled must be true or false"),
             ('[support]\nmax_handling = 0', "support.max_handling must be a whole number above 0"),
             ('[support]\nmax_handling = true', "support.max_handling must be a whole number above 0"),
-            ('[support]\nlog_lines = "many"', "support.log_lines must be a whole number above 0"),
+            ('[support]\nmax_handling = "many"', "support.max_handling must be a whole number above 0"),
             ('[support]\noperations = { rerun-ci = "maybe" }', "support.operations is"),
             ('[support]\noperations = "auto"', "support.operations is"),
             ('[support]\nflows = { ci = 1 }', "[support.flows] is"),

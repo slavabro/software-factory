@@ -402,7 +402,7 @@ def settle_agent_output(cfg: Config, log_path: Path, stop: str | None = None, si
         parts.append(f"Blocked by the box: {note}")
     if stop:
         why = STOPS[stop].format(minutes=minutes)
-        parts.append(f"Stopped: {why}." + (f"\n{trail}" if (trail := agentresult.trail_note(result.trail)) else ""))
+        parts.append(f"Stopped: {why}." + (f"\n{trail}" if (trail := agentresult.trail_note(result.trail, cfg.logs.excerpt_lines, str(raw))) else ""))
     with open(agent_output_path(log_path), "a") as out:
         if attempt:
             out.write(f"## attempt {attempt}\n\n")

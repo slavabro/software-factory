@@ -108,7 +108,7 @@ entries = [
   ".factory.toml:specs.dir | read and change",
   ".factory.toml:specs.resolver | read and change",
   ".factory.toml:support.enabled | read and change",
-  ".factory.toml:support.log_lines | read and change",
+  ".factory.toml:logs.excerpt_lines | read and change",
   ".factory.toml:support.max_handling | read and change",
   ".factory.toml:support.operations | read and change",
   ".factory.toml:support.reopen_hours | read and change",
