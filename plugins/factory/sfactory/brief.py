@@ -705,5 +705,6 @@ def _unread(run: runlog.Run, step: str, why: str) -> dict[str, Any]:
 
 
 def waiting_runs(resolve: Callable[[runlog.Run], Any] | None = None) -> set[str]:
-    """The runs known to wait for a person: a run whose wait can't be read is not one (it holds its place)."""
-    return {i["run"] for i in waiting(resolve, handled=True) if not i.get("unread")}
+    """The runs known to wait for a person: a run whose wait can't be read is not one (it holds its place), nor one whose
+    session works on while it asks (`working`: overdue)."""
+    return {i["run"] for i in waiting(resolve, handled=True) if not i.get("unread") and not i.get("working")}

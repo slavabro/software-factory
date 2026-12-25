@@ -156,13 +156,12 @@ MEMORY_PAGES = {
 
 
 class KeptErrorsTest(unittest.TestCase):
-    def test_a_shot_keeps_the_first_errors_each_cut_short(self):
-        said = [f"error {i}: " + "x" * 1000 for i in range(port.ERRORS_KEPT + 3)]
-        kept = port.kept_errors(said)
-        self.assertEqual(len(kept), port.ERRORS_KEPT)
-        self.assertTrue(all(k.startswith(f"error {i}: ") for i, k in enumerate(kept)))
-        self.assertTrue(all(len(k) <= port.ERROR_CHARS and k.endswith("…") for k in kept))
+    def test_a_shot_keeps_every_error_whole_each_on_one_line(self):
+        """The record keeps what each error said, all of it: the person judges them, and nothing is cut by a count."""
+        said = [f"error {i}: " + "x" * 1000 for i in range(30)]
+        self.assertEqual(port.kept_errors(said), said)
         self.assertEqual(port.kept_errors(["  one line\n  at stack()  "]), ["one line / at stack()"])
+        self.assertFalse(hasattr(port, "ERRORS_KEPT") or hasattr(port, "ERROR_CHARS"))
 
 
 class MemoryDriverTest(Conformance, unittest.TestCase):

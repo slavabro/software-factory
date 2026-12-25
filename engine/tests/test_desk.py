@@ -540,7 +540,10 @@ class CasesOnTheInbox(support_tests.Department, Served):
             self.assertEqual(status, 409)  # no reason given
             self.assertEqual(self.case().state, model.WAITING)
             page = await asyncio.to_thread(partial(self.follow, "act", **fields, **{"in.reason": "paid by hand"}))
+            self.assertIn("Close a support case runs now.", page)  # the page never waits on the run: it says it runs
             self.assertIn("paid by hand", (await self.closed()).closed_why)
+            self.desk.readings.changed(wait=False)  # the run's write: the next look past its freshness reads it again
+            _, _, page = await asyncio.to_thread(self.get, "/inbox")
             self.assertIn("No open support cases.", page)
 
 
@@ -868,6 +871,23 @@ class SafetyTest(unittest.TestCase, Isolated, Served):
             self.assertEqual(self.get(path)[1]["referrer-policy"], "same-origin", path)
         self.assertEqual(self.post("spend-off", origin="null")[0], 403)
         self.assertEqual(self.post("spend-off")[0], 303)
+
+    def test_the_engines_settings_are_changed_from_the_system_page_after_a_review(self):
+        self.sign_in()
+        page = self.get("/engine")[2]
+        self.assertIn('action="/act/engine-set"', page)
+        self.assertIn('name="max_parallel"', page)
+        self.assertNotIn('name="machine"', page)  # the fleet's identity: shown, never changed here
+        status, headers, _ = self.post("engine-set", max_parallel="4")
+        self.assertTrue(headers["location"].startswith("/confirm?action=engine-set"))
+        confirm = self.get(headers["location"])[2]
+        self.assertIn("Change this machine&#x27;s engine settings?", confirm)
+        self.assertEqual(settings_mod.load().max_parallel, EngineSettings().max_parallel)  # nothing yet
+        status, headers, _ = self.post("engine-set", confirmed="yes", max_parallel="4")
+        self.assertEqual((status, headers["location"]), (303, "/engine?done=engine-set"))
+        self.assertEqual(settings_mod.load().max_parallel, 4)
+        (change,) = [c for c in ops.read_actions(self.settings) if c.action == "engine-setting"]
+        self.assertEqual(change.who, "desk")
 
     def test_the_deploy_source_is_changed_from_the_desk_after_a_review_and_logged_as_the_desks(self):
         self.sign_in()

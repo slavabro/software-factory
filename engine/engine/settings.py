@@ -40,10 +40,11 @@ import tomllib
 from urllib.parse import urlsplit
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import Any
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from factory_runtime.temporal import TemporalSettings
-from engine.factory import display, install, terminals, ui_tokens
+from engine.factory import install, terminals, ui_tokens
 
 
 
@@ -68,6 +69,8 @@ KEYS = {
     "network_encrypts", "feeds", "control_plane_url", "max_parallel", "discuss_in", "world_pause_seconds", "glance",
 }
 FEED_KEYS = {"pull_seconds", "reconcile_seconds"}
+OWN_ACTIONS = {"repos": "add-repo and remove-repo", "unattended": "spend-on and spend-off", "feeds": "feed-set"}
+AT_START = frozenset({"listen", "server_host", "server_port", "ui_port"})  # read once, when the engine's processes start
 MACHINE_ID = re.compile(r"[a-z0-9](?:[a-z0-9-]{0,38}[a-z0-9])?")
 
 
@@ -183,7 +186,12 @@ def load(path: Path | None = None) -> EngineSettings:
     path = path or config_path()
     if not path.is_file():
         return EngineSettings()
-    raw = tomllib.loads(path.read_text())
+    return parse(tomllib.loads(path.read_text()), path)
+
+
+def parse(raw: dict[str, Any], path: Path | str = "engine.toml") -> EngineSettings:
+    """engine.toml's values, checked: what `load` reads, and what a change is checked by before it is written."""
+    raw = dict(raw)
     unknown = set(raw) - KEYS
     if unknown:
         raise ValueError(f"{path}: unknown key(s) {', '.join(sorted(unknown))} (known: {', '.join(sorted(KEYS))})")
@@ -207,11 +215,8 @@ def load(path: Path | None = None) -> EngineSettings:
         raise ValueError(f"{path}: discuss_in = {raw['discuss_in']!r}: one of {', '.join(terminals.OPENERS)}")
     if "max_parallel" in raw and (type(raw["max_parallel"]) is not int or raw["max_parallel"] < 1):
         raise ValueError(f"{path}: max_parallel is a whole number of at least 1")
-    if display.KEY in raw:
-        try:
-            display.changed({}, str(raw[display.KEY]) if type(raw[display.KEY]) is int else "-")
-        except ValueError as e:
-            raise ValueError(f"{path}: {e}") from None
+    if "glance" in raw and (type(raw["glance"]) is not int or raw["glance"] < 1):
+        raise ValueError(f"{path}: glance is a whole number of at least 1")
     if "world_pause_seconds" in raw and (type(raw["world_pause_seconds"]) is not int or raw["world_pause_seconds"] < 0):
         raise ValueError(f"{path}: world_pause_seconds is a whole number of seconds, 0 or more")
     return EngineSettings(**raw)

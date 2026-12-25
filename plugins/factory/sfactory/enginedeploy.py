@@ -21,16 +21,14 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Literal
 
-from . import enginesource
+from . import enginesource, hostos
 from . import engine as install
 
 DEPLOYS = "deploys"  # <state>/deploys/<ID>.log, and <ID>.json for what it was started with
 DEPLOY_ID = re.compile(r"\d{8}T\d{6}Z")  # its UTC start time; the desk serves a deploy's log by this, never a path
 EXIT_MARK = "factory desk: the upgrade exited with "  # the log's last line once the upgrade has ended
 # The upgrade runs under sh so its log ends with its exit status although nothing waits for it (the desk restarts).
-SPAWN_GRACE = 60  # seconds a just-started deploy counts as running before its upgrade holds the deploy lock
 DEPLOY_SCRIPT = f'"$1" engine upgrade; code=$?; printf "\\n{EXIT_MARK}%s\\n" "$code"; exit "$code"'
-BUSY_POLL = 2.0  # seconds between looks while a request waits for a running deploy
 _starting = threading.Lock()  # one start at a time in this process (the desk's request threads, the worker's activities)
 
 
@@ -116,13 +114,12 @@ def read(state: Path, deploy_id: str) -> Run | None:
     code = last[len(EXIT_MARK):].strip() if last.startswith(EXIT_MARK) else ""
     if code.isdigit():
         return Run(deploy_id, text, "done" if code == "0" else "failed", int(code), meta)
-    # No exit status yet. Running is decided by the deploy lock (never a stored pid, which a reboot can hand to
-    # another process): the newest deploy runs while the lock is held, or in its first SPAWN_GRACE seconds, before
-    # the upgrade has taken the lock. Anything else ended without saying how (killed, or the machine went down).
-    started = meta.get("started")
-    fresh = isinstance(started, (int, float)) and 0 <= time.time() - started < SPAWN_GRACE
+    # No exit status yet. The newest deploy runs while what was started for it does (its unit, or its process in
+    # the boot it started in: hostos.spawned_pid), or the deploy lock is held. Anything else ended without saying how
+    # (killed, or the machine went down). No time decides it.
     newest = ids(state)[:1] == [deploy_id]
-    running = newest and (fresh or install.deploy_running() is not None)
+    running = newest and (bool(hostos.spawned_pid(hostos.Spawned.from_json(meta.get("spawned"))))
+                          or install.deploy_running() is not None)
     return Run(deploy_id, text, "running" if running else "unknown", None, meta)
 
 
@@ -152,17 +149,30 @@ def plan(state: Path) -> Plan | None:
     return Plan(where, head, branch, build, install.build_commit(build) if build else None, busy)
 
 
-def start(state: Path, commit: str | None = None, wait: float = 0.0) -> Run:
+def start(state: Path, commit: str | None = None, wait: bool = False) -> Run:
     """Deploy the deploy source's `commit` (its newest when none is named). A deploy-only clone is fetched first and
-    put at the commit; a person's checkout only deploys its own HEAD. With `wait`, a deploy that runs now is waited for
-    that many seconds (a release asked for while another deploys), else refused at once. DeployError says why not.
-    One at a time in this process, so two requests at once can't both pass the check; the upgrade also takes the
-    deploy lock itself."""
+    put at the commit; a person's checkout only deploys its own HEAD. With `wait` (a release asked for while another
+    deploys), a deploy that runs now is waited for until it ends, by its process's exit; else it is refused at once.
+    DeployError says why not. One at a time in this process, so two requests at once can't both pass the check; the
+    upgrade also takes the deploy lock itself."""
     with _starting:
-        deadline = time.monotonic() + wait
-        while (busy := plan(state)) is not None and busy.busy and time.monotonic() < deadline:
-            time.sleep(BUSY_POLL)
+        while wait and (running := _end_of_running(state)) is not None:
+            running.wait()
         return _start(state, commit)
+
+
+def _end_of_running(state: Path) -> hostos.Exit | None:
+    """The exit of what keeps a deploy running now, watched: the newest deploy's own process (until its upgrade ends),
+    else the deploy lock's holder (a person's own upgrade); None when none runs."""
+    for run in recent(state, 1):
+        spawned = hostos.Spawned.from_json(run.meta.get("spawned"))
+        if run.exit_code is None and (pid := hostos.spawned_pid(spawned)):
+            watch = hostos.watch_exit(pid)
+            if watch is not None:
+                if hostos.spawned_pid(spawned) == pid:  # registered while it ran: its exit
+                    return watch
+                watch.close()
+    return install.holder_exit()
 
 
 def _start(state: Path, commit: str | None) -> Run:
@@ -205,7 +215,8 @@ def _start(state: Path, commit: str | None) -> Run:
     install.write_atomic(where / f"{deploy_id}.json", json.dumps(meta) + "\n", mode=0o600)
     argv = ["sh", "-c", DEPLOY_SCRIPT, "factory-deploy", str(factory)]
     try:
-        meta["how"] = install.spawn_detached(f"factory-deploy-{deploy_id}", argv, checkout, log)
+        spawned = install.spawn_detached(f"factory-deploy-{deploy_id}", argv, checkout, log)
+        meta["how"], meta["spawned"] = spawned.how, spawned.to_json()
     except (OSError, RuntimeError, subprocess.SubprocessError) as e:
         with open(log, "a") as out:
             out.write(f"\n{EXIT_MARK}127\n")  # it never ran: the page says failed, not running

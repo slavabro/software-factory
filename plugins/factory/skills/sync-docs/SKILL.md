@@ -46,8 +46,8 @@ existing shape without a new pattern; or is cosmetic (formatting, renaming, reor
 
 ## 1. Find the task and the change
 
-`factory task show KEY --json` gives the task; `factory task design-path KEY` prints its design file (never build the
-path). No key: stop; an interactive run asks for one. From the design take the files touched, what was built and why,
+The task and its design file are in the task file your step's context names (a flow run: code wrote it; by hand, `factory task show KEY --json` and `factory task design-path KEY`) (never build the path). No key: stop; an interactive run asks
+for one. From the design take the files touched, what was built and why,
 and the architecture decisions. Then read the **actual** files and `git diff` against the default branch from
 `factory config`: the code is the truth, not the plan.
 
@@ -58,7 +58,7 @@ repo's CLAUDE.md says).
 
 ## 2. Decide the targets
 
-**The task's design and its REVIEW.md.** These are the files `factory task design-path KEY` names, and the REVIEW.md
+**The task's design and its REVIEW.md.** These are the design file the task file names, and the REVIEW.md
 beside it. They are always a target. Where the code that was built departs from them (a decision changed in build, a
 file or a name that is not what the design says), make them say what was built. Mark each departure as one, with its
 reason from build.md or the commit. Where they still hold, change nothing, and say so under "Skipped" in your result.
@@ -103,7 +103,8 @@ does not, do nothing about specs and do not mention them in your output.
 
 For each target: read the current file; make the smallest precise edit; match its style and indentation; add one row to
 a table rather than rewriting it; add no timestamps and no "updated by" marks, so it reads as if it was always so.
-The full suite is CI's, never yours, here or in a subagent. Run `factory skillcheck . --strict` before you finish, and fix what it reports.
+The full suite is CI's, never yours, here or in a subagent. In a flow, the step's after action runs the skills check and
+hands you what it reports.
 
 ## When nobody can answer
 

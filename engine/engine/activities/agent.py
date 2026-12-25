@@ -130,6 +130,8 @@ async def run_agent_session(inp: StepInput) -> StepResult:
             await asyncio.to_thread(tell, chosen.said)
             reported = bool(chosen.session)
             repeats, read_to = agentresult.Repeats(wcfg.agent_result), began_at
+            heard, heard_at, heard_ts = agentresult.Heard(wcfg.agent_result, env), time.monotonic(), runlog.now()
+            asked_for: set[str] = set()  # the overdue states asked about, once each in this session
             decode = codecs.getincrementaldecoder("utf-8")(errors="replace").decode  # a character cut between reads
 
             def settle() -> agentresult.AgentResult:
@@ -157,9 +159,17 @@ async def run_agent_session(inp: StepInput) -> StepResult:
                             break
                         if kept and not reported:  # the client names its own session: kept once its output says it
                             reported = await asyncio.to_thread(_keep_reported, wcfg.agent_result, out_path, began_at, keep)
-                        if watch:
+                        if heard.reads:
                             grown, read_to = await asyncio.to_thread(_grown, out_path, read_to)
-                            if fact := repeats.feed(decode(grown)):
+                            text = decode(grown)
+                            if heard.feed(text):
+                                heard_at, heard_ts = time.monotonic(), runlog.now()
+                                await asyncio.to_thread(_heard, inp.run_id, inp.step, heard.doing, heard_ts, False)
+                            elif heard.doing.bound_ms is not None and heard.doing.key not in asked_for \
+                                    and (time.monotonic() - heard_at) * 1000 > heard.doing.bound_ms:
+                                asked_for.add(heard.doing.key)  # once per session per overdue state
+                                await asyncio.to_thread(_heard, inp.run_id, inp.step, heard.doing, heard_ts, True)
+                            if watch and (fact := repeats.feed(text)):
                                 stop = "stuck"
                                 break
                         size = out_path.stat().st_size if out_path.exists() else 0
@@ -171,6 +181,7 @@ async def run_agent_session(inp: StepInput) -> StepResult:
                 raise
             finally:
                 result = settle()  # first: nothing awaited before it can be cancelled away
+                agentsession.withdraw(inp.run_id, inp.step, agentsession.OVERDUE)  # the session is over: none stands
                 keep(result.session or chosen.session)
                 # Background processes the agent left behind (a dev server, a watcher) go with the session.
                 await asyncio.to_thread(process.kill_group, proc.pid, 10.0 if stop is None else 0.0)
@@ -239,6 +250,24 @@ async def run_agent_session(inp: StepInput) -> StepResult:
         with open(inp.paths.log, "a") as log:
             log.write(f"\nfactory engine: the agent is blocked and asks: {result.answer.question}\n")
     return StepResult(ok=True, message=took, status=result.answer.status, question=result.answer.question)
+
+
+def _heard(run_id: str, step: str, doing: agentresult.Doing, at: str, overdue: bool) -> None:
+    """What the session was last heard doing, kept for the faces. Heard again, an overdue question goes (the state it
+    asked about has moved on); overdue, the bound its own call declared has passed with nothing since: the person is
+    asked to stop the run or keep waiting (its session works on meanwhile)."""
+    agentsession.hear(run_id, step, doing.what, at, overdue)
+    if not overdue:
+        agentsession.withdraw(run_id, step, agentsession.OVERDUE)
+        return
+    if not agentsession.asked(run_id, step):  # a question already waiting is the one the person answers
+        agentsession.ask(run_id, step, overdue_question(doing, at), agentsession.OVERDUE)
+
+
+def overdue_question(doing: agentresult.Doing, at: str) -> str:
+    bound = f"{(doing.bound_ms or 0) / 1000:g} s"
+    return (f"Nothing heard from its session since {at}: {doing.what}, which declared it would end within {bound}. "
+            "Stop the run, or keep waiting?")
 
 
 def _grown(path: Path, since: int) -> tuple[bytes, int]:
