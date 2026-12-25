@@ -30,8 +30,10 @@ class Provider(ABC):
     # ---- reads -------------------------------------------------------------------------------------------------
 
     @abstractmethod
-    def pipelines(self, limit: int) -> list[Pipeline]:
-        """The newest pipelines, newest first, without their jobs."""
+    def pipelines(self, since: float) -> list[Pipeline]:
+        """The pipelines now, newest first, without their jobs: every one not finished, whenever it started, and every
+        one started at or after `since` or after the oldest unfinished one, whichever is earlier (so the newest of each
+        workflow on its branch is among them)."""
 
     @abstractmethod
     def pipeline(self, pipeline_id: str) -> Pipeline | None:

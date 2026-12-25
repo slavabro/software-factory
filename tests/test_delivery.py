@@ -175,6 +175,17 @@ class Delivery(unittest.TestCase):
     def calls(self):
         return [json.loads(line) for line in self.log.read_text().splitlines()] if self.log.exists() else []
 
+    def test_a_branchs_pr_is_its_newest_asked_for_as_one_and_publishing_reads_it_the_same_way(self):
+        newest = {"number": 9, "url": "https://github.com/o/shop/pull/9", "state": "OPEN", "title": "Again"}
+        self.answer_prs([[newest]])
+        self.assertEqual(delivery.pr_for(self.repo, "notes-1.2", "gh", "all"), newest)
+        made = flow.publish_change(self.cfg, "factory/settings", lambda tree: ([], "t", "b"), "k")
+        self.assertEqual((made["url"], made["title"]), (newest["url"], "Again"))  # the open PR, as it is
+        lists = [c for c in self.calls() if c[:2] == ["pr", "list"]]
+        self.assertEqual(len(lists), 2)
+        for asked in lists:  # one lookup of a branch's PR, the newest: GitHub lists the newest first
+            self.assertEqual(asked[asked.index("--limit") + 1], "1")
+
     def test_a_flow_adds_its_notes_opens_its_pr_and_publishes_the_release(self):
         run = runlog.start("shop", str(self.repo), "notes", data={"tag": "v1.2.0"})  # the release's tag: run data
         with flow.at_ref(self.repo, "origin/main") as p:

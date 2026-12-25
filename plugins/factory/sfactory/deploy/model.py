@@ -9,6 +9,8 @@ States are words with a shape each (sfactory/status.py), never a colour alone:
 
 from __future__ import annotations
 
+from collections.abc import Sequence
+
 from dataclasses import dataclass, field
 from datetime import datetime
 
@@ -56,3 +58,34 @@ class Health:
 def running(rollouts: tuple[Rollout, ...] | list[Rollout]) -> Rollout | None:
     """The release the instance runs now: its newest deployed rollout (newest first)."""
     return next((r for r in rollouts if r.outcome == "deployed"), None)
+
+
+def previous(rollouts: Sequence[Rollout]) -> Rollout | None:
+    """The release an instance ran before the current one came (newest first): what a rollback goes back to. Found
+    before the current release's first rollout, so a second rollback goes further back, never forward to what was
+    rolled back."""
+    current = running(list(rollouts))
+    if current is None:
+        return None
+    first = max(i for i, r in enumerate(rollouts) if r.version == current.version)
+    return next((r for r in rollouts[first + 1:] if r.outcome in ("deployed", "superseded")
+                 and r.version != current.version), None)
+
+
+def through_running(found: Sequence[Rollout]) -> bool:
+    """Whether a read of rollouts, newest first, has reached the one that runs: what a reader of what runs reads down
+    to (every newer one, and it), however many came after it."""
+    return running(list(found)) is not None
+
+
+def through_previous(found: Sequence[Rollout]) -> bool:
+    """Whether a read of rollouts, newest first, has reached the release before the current one came (`previous`) and
+    one rollout past it that is not the current release's: what a reader of an instance's history and its rollback
+    reads down to. The rollout past it settles a rollback rolled back again: the current release came earlier still,
+    and the read goes on to before that."""
+    back = previous(found)
+    if back is None:
+        return False
+    at = next(i for i, r in enumerate(found) if r is back)
+    current = running(list(found))
+    return at + 1 < len(found) and current is not None and found[at + 1].version != current.version

@@ -33,8 +33,6 @@ from .model import Health, Pipeline, Snapshot, State
 from .providers import Provider, ProviderError, for_project
 from .settings import CiSettings, CiSettingsError
 
-PIPELINES = 12  # read per snapshot
-JOBS_FOR = PIPELINES  # finished pipelines whose jobs are read (every unfinished one's are; finished ones are kept)
 REFUSED_LOOKBACK = 24 * 3600.0
 
 
@@ -152,19 +150,19 @@ class Read:
     refused_at: dict[str, float] = field(default_factory=dict)  # targets GitHub refused on billing, and when last seen (kept by tick)
 
 
-def read(proj: Project, provider: Provider, now: float, limit: int = PIPELINES, jobs_for: int = JOBS_FOR) -> Read:
+def read(proj: Project, provider: Provider, now: float) -> Read:
+    """CI now: the live routing, each target's health, and the pipelines (provider.pipelines): every one still going
+    and every one of the last REFUSED_LOOKBACK, each with its jobs (a finished one's are kept, read once), and any
+    older one the newest of its workflow on its branch is told from, without them."""
     live = provider.live()
     order, source, note = order_in_force(proj.settings, live)
     runners = provider.runners()
     health = {name: provider.health(t, runners, now) for name, t in proj.settings.targets.items()}
     remembered = {k: float(v) for k, v in read_memory(proj.name).get("refused_at", {}).items() if isinstance(v, (int, float))}
     health, refused_at = policy.hold_refused(health, remembered, now)
-    listed = provider.pipelines(limit)
-    pipelines = []
-    for i, p in enumerate(listed):
-        wanted = not p.state.finished or i < jobs_for or (
-            p.state is State.FAILED and p.created is not None and now - p.created < REFUSED_LOOKBACK)
-        pipelines.append(_with_jobs(provider, p) if wanted else p)
+    since = now - REFUSED_LOOKBACK
+    pipelines = [_with_jobs(provider, p) if not p.state.finished or (p.created or 0.0) >= since else p
+                 for p in provider.pipelines(since)]
     return Read(live, order, source, health, runners, pipelines, note, refused_at)
 
 

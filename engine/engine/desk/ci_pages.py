@@ -20,6 +20,8 @@ from engine.readings import Reading
 from engine.desk.pages import shown as with_age
 from engine.desk.pages import (Col, actions, ago, alert, as_of, change_started, live_region, project_label, project_url, tab_back, confirm_button, confirm_page, details, e, empty, info, layout, lede,
                                link, mark, mechanics, notice, part, plural, post_form, table)
+from engine.factory import display as display_mod
+from engine.factory import ui_list
 from engine.factory import ci_model, ci_providers, ci_view, ci_words, flowgraph, ui, ui_detail, ui_fmt, ui_form, ui_frame, ci, install
 from engine.settings import EngineSettings
 
@@ -31,7 +33,9 @@ Snapshot: TypeAlias = Any
 Stuck: TypeAlias = Any
 View: TypeAlias = Any
 STATE_KEY = ci_words.STATE_KEY
-PIPELINES_INFO = ("The newest runs across projects. Each row is one workflow run on one commit; the shapes are its "
+PIPELINES_INFO = ("Every run still going, and the last day's, across projects, newest first: each one going or failed "
+                  "is shown, a few of the others, and the rest fold below. Each row is one workflow run on one "
+                  "commit; the shapes are its "
                   "stages left to right, ◆ the gate merge and deploy wait for. Plumbing (the router, a retry) is left "
                   "out.")
 TIMELINE_INFO = "From the first job ready to the last one done. Dashed: waiting for a free runner. Solid: running."
@@ -141,6 +145,15 @@ def ci_page(settings: EngineSettings, rows: list[tuple[str, Reading[Snapshot]]],
 
 
 def pipelines_table(rows: list[tuple[str, Snapshot, Pipeline]], now: float, with_project: bool = False) -> str:
+    """The runs, newest first: every one still going or failed, however many, and a glance of the rest; the others
+    fold behind "N more runs", every one kept."""
+    shown_, rest = ui_list.fold(rows, lambda r: not r[2].state.finished or r[2].state is State.FAILED,
+                                display_mod.glance())
+    return _runs(shown_, now, with_project) + (details(plural(len(rest), "more run"), _runs(rest, now, with_project))
+                                               if rest else "")
+
+
+def _runs(rows: list[tuple[str, Snapshot, Pipeline]], now: float, with_project: bool) -> str:
     out = []
     for name, snap, p in rows:
         cells = [link(ci_url(name), project_label(name))] if with_project else []

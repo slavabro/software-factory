@@ -197,7 +197,7 @@ def _start_release(cfg: config_mod.Config, project: str, checkout: Path, env: An
         version = ""
         try:
             others = [i for i in deploy_inventory.instances(cfg.deploy, checkout, rec, env.name) if i.name != name]
-            running = [r.version for i in others if (r := deploy_model.running(rec.rollouts(checkout, i.record_name, 8)))]
+            running = [r.version for i in others if (r := deploy_model.running(rec.rollouts(checkout, i.record_name, deploy_model.through_running)))]
             if running:
                 version = max(set(running), key=running.count)
             elif cfg.deploy.environments and env.name == cfg.deploy.environments[0].name:

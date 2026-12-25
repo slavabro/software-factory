@@ -19,7 +19,7 @@ import isolation  # noqa: F401,E402 — the user's state is never touched (tests
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "plugins" / "factory"))
 
 from sfactory import engine, enginedeploy, hostos  # noqa: E402
-from sfactory.deploy import records  # noqa: E402
+from sfactory.deploy import model, records  # noqa: E402
 
 RECORD = records.RECORDS["factory-engine"]
 ROOT = Path("/nowhere")  # the product's checkout: the record never reads it for the engine's own deploys
@@ -65,7 +65,7 @@ class EngineRecordTest(unittest.TestCase):
         return deploy_id
 
     def outcomes(self) -> list[tuple[str, str]]:
-        return [(r.version, r.outcome) for r in RECORD.rollouts(ROOT, "production/engine", 20)]
+        return [(r.version, r.outcome) for r in RECORD.rollouts(ROOT, "production/engine")]
 
     def test_a_record_a_product_may_name_is_exactly_what_the_registry_has(self):
         from sfactory.deploy import settings as deploy_settings
@@ -147,7 +147,7 @@ class EngineRecordTest(unittest.TestCase):
         running = self.deploy("rrr", None, pid=alive.pid)  # however long ago it started: its process runs
         got = dict(self.outcomes())
         self.assertEqual((got["fff"], got["kkk"], got["rrr"]), ("failed", "failed", "running"))
-        [one] = [r for r in RECORD.rollouts(ROOT, "production/engine", 20) if r.id == running]
+        [one] = [r for r in RECORD.rollouts(ROOT, "production/engine") if r.id == running]
         self.assertIsNone(one.ended)  # a running one has not ended
         self.assertFalse(hasattr(enginedeploy, "SPAWN_GRACE"))
         alive.kill()
@@ -180,23 +180,41 @@ class EngineRecordTest(unittest.TestCase):
         self.build("b1", "aaa", current=True)  # a person ran `factory engine upgrade` themselves
         self.assertEqual(self.outcomes(), [("aaa", "deployed")])
 
+    def test_a_read_of_what_runs_stops_at_it_however_many_deploys_came_before(self):
+        self.build("b1", "aaa", current=True)
+        for n in range(60):  # older than any count the record once read
+            self.deploy(f"old{n}", "0")
+        self.deploy("aaa", "0")
+        self.deploy("ccc", "1")  # failed after it
+        read = enginedeploy.read
+        opened = []
+
+        def counted(state, deploy_id):
+            opened.append(deploy_id)
+            return read(state, deploy_id)
+        with mock.patch.object(enginedeploy, "read", counted):
+            got = RECORD.rollouts(ROOT, "production/engine", model.through_running)
+        self.assertEqual([(r.version, r.outcome) for r in got], [("ccc", "failed"), ("aaa", "deployed")])
+        self.assertEqual(len(opened), 2)  # no deploy older than what runs is opened
+        self.assertEqual(len(RECORD.rollouts(ROOT, "production/engine")), 62)  # with no bound, every one
+
     def test_a_deploy_that_starts_during_a_read_is_never_also_a_build_no_deploy_started(self):
         self.build("b1", "aaa", current=True)
         self.deploy("aaa", "0")
-        read = enginedeploy.recent
+        listed = enginedeploy.ids
 
         alive = subprocess.Popen(["sh", "-c", "read line"], stdin=subprocess.PIPE)
         self.addCleanup(alive.wait)
         self.addCleanup(alive.kill)
 
-        def starts_meanwhile(state, limit=5):  # the deploys are read, then a deploy starts and makes its build
-            runs = read(state, limit)
+        def starts_meanwhile(state):  # the deploys are listed, then a deploy starts and makes its build
+            ids = listed(state)
             self.deploy("bbb", None, pid=alive.pid)
             self.build("b2", "bbb")
-            return runs
+            return ids
 
-        with mock.patch.object(enginedeploy, "recent", starts_meanwhile):
-            got = RECORD.rollouts(ROOT, "production/engine", 20)
+        with mock.patch.object(enginedeploy, "ids", starts_meanwhile):
+            got = RECORD.rollouts(ROOT, "production/engine")
         self.assertEqual([(r.version, r.outcome) for r in got], [("aaa", "deployed")])  # the new one: next read
         self.assertEqual(self.outcomes(), [("bbb", "running"), ("aaa", "deployed")])
 

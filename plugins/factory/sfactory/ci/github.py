@@ -30,6 +30,7 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import quote
 
+from .. import atonce
 from .. import gh as gh_mod
 from .model import Health, Job, Kind, Pipeline, Runner, State, Target
 from .providers import Provider, ProviderError
@@ -67,8 +68,12 @@ def iso(stamp: object) -> float | None:
         return None
 
 
+# source: GitHub REST API, "List workflow runs for a repository": the `status` values of a run that has not completed
+UNFINISHED = ("queued", "waiting", "pending", "requested", "action_required", "in_progress")
+
+
 def state_of(status: object, conclusion: object) -> State:
-    if status in ("queued", "waiting", "pending", "requested", "action_required"):
+    if status in UNFINISHED and status != "in_progress":
         return State.QUEUED
     if status == "in_progress":
         return State.RUNNING
@@ -123,7 +128,7 @@ class GitHubActions(Provider):
                  status: Callable[[], str] = actions_status, sleep: Callable[[float], None] = time.sleep) -> None:
         super().__init__(root, settings)
         self._run, self._status, self._sleep = run, status, sleep
-        self._pipelines: list[Pipeline] | None = None
+        self._pipelines: dict[float, list[Pipeline]] = {}
         self._jobs: dict[tuple[str, int, float | None], tuple[Job, ...]] = {}
 
     # ---- gh ----------------------------------------------------------------------------------------------------
@@ -144,17 +149,20 @@ class GitHubActions(Provider):
 
     # ---- reads -------------------------------------------------------------------------------------------------
 
-    def pipelines(self, limit: int) -> list[Pipeline]:
-        if self._pipelines is not None and len(self._pipelines) >= limit:
-            return self._pipelines[:limit]
-        data = self.gh(f"repos/{{owner}}/{{repo}}/actions/runs?per_page={min(gh_mod.PER_PAGE, max(1, limit))}") or {}
-        out = [_pipeline(r) for r in data.get("workflow_runs", [])]
-        self._pipelines = out
+    def pipelines(self, since: float) -> list[Pipeline]:
+        if since in self._pipelines:
+            return self._pipelines[since]
+        going = [p for by in atonce.run(lambda status: self._where(f"status={status}"), UNFINISHED,
+                                         atonce.machine().remote) for p in by]  # each status asked, side by side
+        start = min([since, *(p.created for p in going if p.created is not None)])
+        found = {p.id: p for p in [*going, *self.pipelines_where(since=start)]}  # a run's newest word wins
+        out = sorted(found.values(), key=lambda p: p.created or 0.0, reverse=True)
+        self._pipelines[since] = out
         shown = {p.id for p in out}
         with _finished_lock:  # what the list shows is what is worth keeping: a run gone from it is not read again
             for key in [k for k in _finished if k[0] == str(self.root) and k[1] not in shown]:
                 del _finished[key]
-        return out[:limit]
+        return out
 
     def pipeline(self, pipeline_id: str) -> Pipeline | None:
         try:
@@ -169,7 +177,11 @@ class GitHubActions(Provider):
         query = [("head_sha", commit), ("branch", branch), ("status", "failure" if failed else "")]
         if since is not None:
             query.append(("created", ">=" + datetime.fromtimestamp(since, timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")))
-        asked = "&".join(f"{k}={quote(v, safe='')}" for k, v in query if v)
+        return self._where("&".join(f"{k}={quote(v, safe='')}" for k, v in query if v), enough)
+
+    def _where(self, asked: str, enough: Callable[[list[Pipeline]], bool] | None = None) -> list[Pipeline]:
+        """The runs a query (`asked`) lists, a page at a time, newest first; with `enough`, to the page it says is
+        enough."""
         out: list[Pipeline] = []
         try:
             for page in gh_mod.pages(self.root, f"repos/{{owner}}/{{repo}}/actions/runs?{asked}", "workflow_runs",

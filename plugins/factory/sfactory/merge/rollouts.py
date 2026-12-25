@@ -16,7 +16,7 @@ from __future__ import annotations
 from collections.abc import Callable
 
 from ..config import Config
-from ..deploy.model import Rollout
+from ..deploy.model import Rollout, through_previous
 
 HEALTHY, FAILED, RUNNING, WAITING, NONE = "healthy", "failed", "running", "waiting", "none"
 FINAL = (HEALTHY, FAILED, NONE)
@@ -39,7 +39,7 @@ def reader(cfg: Config) -> Read | None:
 
     def read() -> list[Rollout]:
         found = [r for inst in inventory.instances(deploy, cfg.root, record, production)
-                 for r in record.rollouts(cfg.root, inst.record_name, 20)]
+                 for r in record.rollouts(cfg.root, inst.record_name, through_previous)]
         return sorted(found, key=lambda r: r.started, reverse=True)
     return read
 

@@ -14,7 +14,6 @@ from ..config import Config
 from . import health as health_mod
 from . import inventory, model, records
 
-ROLLOUTS = 8  # recent rollouts per instance
 
 
 class FactsError(ValueError):
@@ -76,7 +75,7 @@ def gather(cfg: Config, environment: str, now: datetime | None = None) -> str:
         except (gh.GhError, OSError) as e:
             lines.append(f"- Releases: whether paused can't be read ({str(e)[:200]})")
         try:
-            rollouts = record.rollouts(cfg.root, inst.record_name, ROLLOUTS)
+            rollouts = record.rollouts(cfg.root, inst.record_name, model.through_previous)
         except (gh.GhError, OSError) as e:
             lines.append(f"- Rollouts: can't be read ({str(e)[:200]})")
             continue
