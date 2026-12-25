@@ -122,11 +122,12 @@ def markdown(result: ScanResult) -> str:
 
 
 ADVISORY_ECOSYSTEMS = {"pip": "pip", "npm": "npm"}  # ours -> GitHub's advisory database's; an image has none there
-OPEN_PRS = 200  # the open pull requests read for packages already moving: a page of gh's, far above a repo's open PRs
 
 
 def open_prs(root) -> list[dict]:
-    return gh.run(root, "pr", "list", "--state", "open", "--limit", str(OPEN_PRS), "--json", "number,title,body") or []
+    """Every open pull request, each page of them (`--paginate --slurp`: no count to guess)."""
+    pages = gh.api(root, "--paginate", "--slurp", "repos/{owner}/{repo}/pulls?state=open") or []
+    return [pr for page in pages for pr in page]
 
 
 def advisories(root, ecosystem: str, pins: list[str]) -> list[dict]:
