@@ -675,7 +675,7 @@ class CliTests(unittest.TestCase):
             def look():
                 env = {"FACTORY_PROJECT": project, "FACTORY_RESULT": str(result)}
                 with contextlib.redirect_stdout(io.StringIO()), mock.patch.dict("os.environ", env), \
-                        mock.patch.object(engine, "settings", lambda: {"repos": [str(repo)]}), \
+                        mock.patch.object(engine, "settings", lambda path=None: {"repos": [str(repo)]}), \
                         mock.patch.object(merge_cli, "GitHubForge", lambda *a, **k: Forge(repo, repo)):
                     self.assertEqual(merge_cli.main(["queued", "--repo", str(light)]), 0)
                 return json.loads(result.read_text())

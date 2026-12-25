@@ -15,7 +15,7 @@ from unittest import mock
 import isolation  # noqa: F401,E402 — the user's state is never touched (tests/isolation.py)
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "plugins" / "factory"))
 
-from sfactory import runlog, stores  # noqa: E402
+from sfactory import runlog, runner, stores  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
 VERSIONED = re.compile(r"\.v\{|[\w-]\.v\d+(?:\.db|['\"/])")  # a store's file name with its version in it
@@ -128,6 +128,18 @@ class StoresTest(unittest.TestCase):
         self.outputs("r-gone")
         self.touch(f"runs.v{runs - 1}.db-wal")  # only a companion left behind
         self.assertEqual([p.name for p in stores.prune(self.state, set(), {})], [f"runs.v{runs - 1}.db-wal"])
+
+
+class BusyWaitTest(unittest.TestCase):
+    """A store's busy lock is waited on for the one liveness bound (heartbeat_timeout_seconds): a writer that holds it
+    longer is taken as gone. No store names a wait of its own."""
+
+    def test_a_store_waits_on_a_busy_lock_for_the_liveness_bound(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        with mock.patch.object(runner, "liveness_bound", return_value=7.0):
+            with closing(stores.open_db(Path(tmp.name) / "a.db", "CREATE TABLE t(x);")) as con:
+                self.assertEqual(con.execute("PRAGMA busy_timeout").fetchone()[0], 7000)
 
 
 class IndexesTest(unittest.TestCase):

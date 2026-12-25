@@ -82,11 +82,20 @@ def path(state: Path, name: str) -> Path:
 _INDEXED: set[tuple[str, int, str]] = set()  # (file, its inode, its indexes) this process made sure of
 
 
-def open_db(path: Path, schema: str, timeout: float, indexes: str = "") -> sqlite3.Connection:
+def busy() -> float:
+    """How long a store waits on another's write lock: the one liveness bound (runner.liveness_bound), as no writer
+    holds it longer while alive. Read at each open."""
+    from . import runner
+
+    return runner.liveness_bound()
+
+
+def open_db(path: Path, schema: str, indexes: str = "") -> sqlite3.Connection:
     """A connection to the SQLite store at `path`. A new file is made whole before anyone can open it: built under a
     name of its own (WAL journal, then `schema`), then linked into place, which fails when another process got there
     first, and theirs is kept. So no connection ever switches a file's journal mode while another holds it, the one
-    change SQLite refuses at once (database is locked) whatever the timeout, and a file in place never changes form.
+    change SQLite refuses at once (database is locked) whatever the wait, and a file in place never changes form. A
+    busy lock is waited on for the liveness bound (`busy`): a writer that holds it longer is taken as gone.
     `schema` is the store's format, its tables (and any index that is a rule, a UNIQUE one): a change to it is a new
     version. `indexes` are access aids (`CREATE INDEX IF NOT EXISTS`): made in place the first time this process opens
     the file, with no new version, so an older file gains them and keeps every row, and an older build neither sees nor
@@ -106,7 +115,7 @@ def open_db(path: Path, schema: str, timeout: float, indexes: str = "") -> sqlit
         finally:
             for name in (made, *(made + s for s in SIDECARS)):
                 Path(name).unlink(missing_ok=True)
-    con = sqlite3.connect(path, timeout=timeout)
+    con = sqlite3.connect(path, timeout=busy())
     if indexes and (key := (str(path), os.stat(path).st_ino, indexes)) not in _INDEXED:
         con.executescript(indexes)
         _INDEXED.add(key)
@@ -132,7 +141,7 @@ def _family(store: Store) -> re.Pattern[str]:
 
 def _ids(db: Path, sql: str) -> set[str] | None:
     try:
-        with closing(sqlite3.connect(f"file:{db}?mode=ro", uri=True, timeout=10)) as con:
+        with closing(sqlite3.connect(f"file:{db}?mode=ro", uri=True, timeout=busy())) as con:
             return {str(row[0]) for row in con.execute(sql)}
     except sqlite3.Error:
         return None

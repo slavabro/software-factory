@@ -12,6 +12,7 @@ from typing import Any
 from unittest import mock
 
 from engine import health, settings as settings_mod
+from engine.settings import EngineSettings
 from engine.desk import pages
 from engine.desk.server import Desk
 from engine.factory import deploy_health, deploy_settings, install
@@ -28,7 +29,8 @@ def live(*, reachable: bool = True, build: str | None = "b1", server_current: bo
     """What the Desk read from Temporal, as far as the vitals look at it."""
     builds = [SimpleNamespace(build_id="b1", server=SimpleNamespace(current=server_current))]
     shot = SimpleNamespace(current_build=build, builds=builds,
-                           settings=SimpleNamespace(machine="home-mbp", repos=(), state=Path("/")))
+                           settings=SimpleNamespace(machine="home-mbp", repos=(), state=Path("/"),
+                                                    heartbeat_timeout_seconds=EngineSettings.heartbeat_timeout_seconds))
     return SimpleNamespace(snap=shot if snap else None, error="refused", reachable=reachable, reading=reading,  # type: ignore[return-value]
                            pollers={"b1": 0} if pollers is POLLING else pollers, pollers_error=pollers_error)
 

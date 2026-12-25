@@ -48,7 +48,7 @@ def now() -> dt.datetime:
 
 
 def case_log(settings: EngineSettings) -> SqliteCaseLog:
-    return SqliteCaseLog(stores.path(settings.state, "support"))
+    return SqliteCaseLog(stores.path(settings.state, "support"), settings.heartbeat_timeout_seconds)
 
 
 def compose(client: Client, settings: EngineSettings, root: Path, cfg: Any) -> Support:

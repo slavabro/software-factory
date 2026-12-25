@@ -683,7 +683,7 @@ class Guards(Department):
             await self.current()
             with mock.patch.object(service, "case_log", locked):
                 await self.send("support.reported", key="bill", title="The bill bounced")
-                await self.until(lambda: SqliteCaseLog(path).get(1), "the case")
+                await self.until(lambda: SqliteCaseLog(path, self.settings.heartbeat_timeout_seconds).get(1), "the case")
 
     async def test_a_failed_preparation_opens_a_case_that_knows_whether_trying_again_can_help(self) -> None:
         self.merge({".factory.toml": (self.repo / ".factory.toml").read_text()

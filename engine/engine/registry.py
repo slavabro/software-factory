@@ -70,7 +70,8 @@ def _db(settings: EngineSettings) -> Iterator[sqlite3.Connection]:
     """One connection holding the registry's write lock from its first read (BEGIN IMMEDIATE): a read that decides
     a write (registering itself, moving a role) never acts on what another thread changed meanwhile."""
     settings.state.mkdir(parents=True, exist_ok=True)
-    con = sqlite3.connect(settings.state / "registry.db", timeout=10, isolation_level=None)
+    con = sqlite3.connect(settings.state / "registry.db", timeout=settings.heartbeat_timeout_seconds,
+                          isolation_level=None)  # a writer holding the lock past the liveness bound is gone
     try:
         con.executescript(SCHEMA)
         con.execute("BEGIN IMMEDIATE")

@@ -35,7 +35,6 @@ CREATE TABLE IF NOT EXISTS attempts(
 """
 # access aids, made in place (open_db): a project's cases by key, open or closed, and a project's cases in order
 INDEXES = "CREATE INDEX IF NOT EXISTS cases_by_key ON cases(project, key);"
-BUSY_SECONDS = 30  # how long a change waits for the one before it
 CASE_FIELDS = frozenset(f.name for f in fields(model.Case))
 ATTEMPT_FIELDS = frozenset(f.name for f in fields(model.Attempt))
 
@@ -86,12 +85,15 @@ def open_db(path: Path, schema: str, timeout: float, indexes: str = "") -> sqlit
 
 
 class SqliteCaseLog:
-    def __init__(self, path: Path) -> None:
-        self.path = path
+    """`busy`: how long a change waits on another's write lock, its caller's liveness bound (the engine's
+    heartbeat_timeout_seconds): a writer that holds it longer is taken as gone."""
+
+    def __init__(self, path: Path, busy: float) -> None:
+        self.path, self.busy = path, busy
 
     @contextmanager
     def _open(self) -> Iterator[sqlite3.Connection]:
-        con = open_db(self.path, SCHEMA, BUSY_SECONDS, INDEXES)
+        con = open_db(self.path, SCHEMA, self.busy, INDEXES)
         try:
             yield con
         finally:
