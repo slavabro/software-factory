@@ -562,8 +562,6 @@ def done_notice(args: Mapping[str, str], project_id: str) -> str:
         return notice(*said)
     if args.get("done") == "act":
         flow, what = args.get("flow_name", ""), args.get("what", "")
-        if args.get("finished"):
-            return notice("active", "Done", f"{what}: {flow} finished.")
         if args.get("asks"):
             return notice("running", "Started", f"{what}: {flow} runs now. It asks you in the Inbox when it needs you.")
         return notice("running", "Started", f"{what}: {flow} runs now. The board shows it as it moves.")
