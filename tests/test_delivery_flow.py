@@ -174,6 +174,19 @@ class WhatALensCallsFor(unittest.TestCase):
         self.assertNotIn("designer", self.names(design))
         self.assertIn("designer", self.names(lenses.calls_for(cfg, "design", paths=["src/a.py"], text="a new screen for it")))
 
+    def test_a_design_with_a_scope_is_matched_by_its_files_and_not_its_words(self):
+        """The design's `## Scope` is what it touches, checked and approved: words that only mention a page (a sample
+        page a test draws) call no designer. Words decide only for a design that declares no Scope."""
+        cfg = repo_with(self, self.CFG)
+        scoped = ("# A design\n\nThe look step draws the sample page.\n\n## Scope\n\n```toml\n"
+                  'files = ["plugins/look/cli.py", "db/schema.sql"]\n```\n')
+        found = lenses.for_design(cfg, scoped)
+        self.assertNotIn("designer", self.names(found))
+        self.assertEqual(next(x["why"] for x in found["lenses"] if x["name"] == "data"), "covers db/schema.sql")
+        self.assertTrue(found["complete"])
+        unscoped = lenses.for_design(cfg, "# A design\n\nWe change the Schema in `other/x.py`.\n")
+        self.assertIn("data", self.names(unscoped))  # no Scope: its words still decide
+
     def test_a_design_is_matched_by_its_words_too(self):
         cfg = repo_with(self, self.CFG)
         found = lenses.calls_for(cfg, "design", paths=["other/x.py"], text="We change the Schema of the ledger.")
