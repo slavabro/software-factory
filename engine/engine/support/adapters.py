@@ -148,7 +148,8 @@ class EngineOperator:
     def _start(self, process: str, target: str, subject: str, data: dict[str, str]) -> str:
         workflow_id = self._wait(ops.run_flow(self.client, self.settings, str(self.repo), process, target, subject,
                                               data, who=WHO, person=False))
-        return str(runlog.find(self.cfg.project, process=process, workflow=workflow_id, limit=1)[0].id)
+        # the run it started is the workflow's to say (its `status` query); run_flow returned once it was recorded
+        return str(self._wait(self.client.get_workflow_handle(workflow_id).query("status"))["run"])
 
     def _fast_forward(self, run: Any) -> str:
         """Bring the run's worktree to its branch on origin, when that is there; why it could not be, or ""."""
