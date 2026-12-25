@@ -63,7 +63,7 @@ with `open: true` was already begun: finish it, never begin it again. Act on `ne
   already recorded when `next` names this step: it stays in `factory inbox` and on the Desk until answered, from
   here or later with the command the inbox prints (docs/factory-sdlc.md, "Where a run executes").
   On an agent or script step, `ask` carries `next.question`: the step failed the same way again, or the run came
-  back to it with nothing changed since its last attempt.
+  back to it with nothing it reads (the work, its inputs) changed since its last attempt.
   Show the question as it is, ask with its `outcomes` (`continue`, `stop`), and answer with
   `factory sdlc run answer RUN STEP <outcome>`.
 
