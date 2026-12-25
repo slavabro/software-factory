@@ -273,7 +273,7 @@ class Evidence(unittest.TestCase):
         self.assertEqual(page.count("\n````\n"), 2)  # longer than any fence in the log
 
     def test_the_page_holds_all_it_is_given_and_says_when_there_is_nothing(self):
-        """The log comes already bounded by the project's `[support] log_lines`; the page cuts nothing more, and the
+        """The log comes already bounded by the project's `[logs] excerpt_lines`; the page cuts nothing more, and the
         person's note is whole."""
         page = evidence.page(case(note="n" * 9_000), [], [], [], "START" + "x" * 100_000 + "END")
         for words in ("START", "END", "n" * 9_000, "Nothing yet.", "None applies to this case.", "Seen: 1 time,"):

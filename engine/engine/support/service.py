@@ -31,7 +31,7 @@ from factory_runtime.support.events import CLEARED, REPORTED
 from engine import ops
 from engine import settings as settings_mod
 from engine.activities import flows as flow_acts
-from engine.factory import agentsession, ci_providers, config, flow as factory_flow, identity, runlog, stores, tasks_store
+from engine.factory import agentsession, ci_providers, config, excerpt, flow as factory_flow, identity, runlog, stores, tasks_store
 from engine.factory import events as factory_events, lane_queue
 from engine.factory import limits as factory_limits
 from engine.models import EmitInput, FlowInput, FlowRef, SignalInput
@@ -66,19 +66,20 @@ def _run_says(settings: EngineSettings, run_id: str, lines: int) -> str:
         return f"(run {run_id} is not on record)"
     log = Path(flow_acts.flow_paths(settings, FlowRef(repo="", project_id=run.project, process=run.process), run_id).log)
     try:
-        tail = log.read_text(errors="replace").splitlines()[-lines:]
+        said = excerpt.excerpt(log.read_text(errors="replace").rstrip("\n"), lines, str(log))
     except OSError:
-        tail = ["(it left no engine log)"]
-    return "\n".join([f"run {run_id}: {runlog.why(run) or run.result or 'open'} (its whole log: {log})", *tail])
+        said = "(it left no engine log)"
+    return f"run {run_id}: {runlog.why(run) or run.result or 'open'}\n{said}"
 
 
 def _log_text(settings: EngineSettings, root: Path, cfg: Any, case: model.Case, attempts: list[model.Attempt]) -> str:
     """What failed, in its own words, then the newest run an operation started for it. A log that cannot be read is
     said, never raised."""
-    parts, lines, about = [], cfg.support.log_lines, case.data.get("run", "")
+    parts, lines, about = [], cfg.logs.excerpt_lines, case.data.get("run", "")
     if case.kind == "ci" and about:
         try:
-            parts.append(ci_providers.for_project(root, cfg.ci).failed_log(about, lines))
+            whole = ci_providers.for_project(root, cfg.ci).failed_log(about)
+            parts.append(excerpt.excerpt(whole, lines, case.data.get("url") or f"CI run {about}"))
         except Exception as e:  # noqa: BLE001 — whatever the provider's command does
             parts.append(f"(the CI log could not be read: {str(e)[:200]})")
     elif case.kind == "run" and about:
@@ -265,22 +266,22 @@ def _after(value: str | None, since: str) -> bool:
     return bool(value) and dt.datetime.fromisoformat(str(value)) > dt.datetime.fromisoformat(since)
 
 
-def _watched_ended(case: model.Case, project: str, pipelines: Callable[[], list[Any]]) -> bool:
+def _watched_ended(case: model.Case, project: str, provider: Any) -> bool:
     """Whether what a verify wait watches has ended."""
     if case.watch.startswith(RUN):
         run = runlog.get(case.watch.removeprefix(RUN))
         return run is None or bool(run.ended)
     if case.watch.startswith(PIPELINE):
         id = case.watch.removeprefix(PIPELINE)
-        return all(p.state.finished for p in pipelines() if p.id == id)  # none: no longer listed
+        return (found := provider.pipeline(id)) is None or found.state.finished  # none: gone
     if case.watch == model.NEXT and case.kind == "run":
         return any(r.ended and _after(r.started, case.since)
                    for r in runlog.find(project, process=case.data.get("flow", ""),
                                         subject=case.data.get("subject", ""), since=case.since))
     if case.watch == model.NEXT and case.kind == "ci":
         since = dt.datetime.fromisoformat(case.since).timestamp()
-        return any(p.state.finished and p.workflow == case.data.get("workflow") and p.branch == case.data.get("branch")
-                   and (p.created or 0) > since for p in pipelines())
+        return any(p.state.finished and p.workflow == case.data.get("workflow") and (p.created or 0) > since
+                   for p in provider.pipelines_where(branch=case.data.get("branch", ""), since=since))
     return False
 
 
@@ -301,7 +302,7 @@ async def facts(client: Client, settings: EngineSettings, support: Support, repo
         for case in cases:
             if case.state == model.WAITING and case.watch:
                 try:
-                    if _watched_ended(case, cfg.project, lambda: provider.pipelines(100)):
+                    if _watched_ended(case, cfg.project, provider):
                         ended.add((case.id, case.watch))
                 except ci_providers.ProviderError:
                     pass  # not known: it goes on waiting

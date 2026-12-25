@@ -29,7 +29,6 @@ from engine.settings import EngineSettings
 WHO = "support"
 SYNC_FLOW = "support-sync"
 RUN, PIPELINE = "run/", "pipeline/"  # what an `Outcome.watch` names
-PIPELINES_READ = 50
 T = TypeVar("T")
 
 
@@ -171,9 +170,9 @@ class EngineOperator:
     def _rerun_ci(self, operation: Operation, case: Case) -> Outcome:
         provider = ci_providers.for_project(self.repo, self.cfg.ci)
         id = case.data["run"]
-        found = next((p for p in provider.pipelines(PIPELINES_READ) if p.id == id), None)
+        found = provider.pipeline(id)
         if found is None:
-            return Outcome(False, f"CI run {id} is no longer among the newest {PIPELINES_READ}")
+            return Outcome(False, f"CI run {id} is not there any more")
         if found.state.finished:
             provider.rerun(found)
         return Outcome(True, f"CI run {id} {'runs again' if found.state.finished else 'is going on already'}",

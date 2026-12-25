@@ -166,6 +166,9 @@ class IndexesTest(unittest.TestCase):
             "a handover's run": ("SELECT * FROM runs WHERE project=? AND json_extract(data, '$.handover')=? "
                                  "ORDER BY started", ("p", "h")),
             "the steps of runs": ("SELECT * FROM steps WHERE run IN (?, ?) ORDER BY run, seq", ("a", "b")),
+            "a board's runs": ("SELECT * FROM runs WHERE project=? AND target=? ORDER BY started", ("p", "task")),
+            "a flow's runs newest first": ("SELECT * FROM runs WHERE project=? AND process=? ORDER BY started DESC",
+                                           ("p", "f")),
         }
         with closing(sqlite3.connect(self.db)) as con:
             for name, (sql, args) in hot.items():

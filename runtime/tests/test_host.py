@@ -30,6 +30,7 @@ class RealReader(unittest.TestCase):
         info = host.reader().one(child.pid)
         assert info is not None
         self.assertEqual((info.pid, info.ppid, info.uid, info.zombie), (child.pid, os.getpid(), os.getuid(), False))
+        self.assertEqual(info.pgid, os.getpgid(child.pid))
         self.assertTrue(info.command, "a command")
         # an independent bound: the clock around the spawn, widened by no more than what the reader can tell apart
         margin = host.reader().resolution

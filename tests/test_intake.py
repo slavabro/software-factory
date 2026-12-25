@@ -2,6 +2,7 @@
 and the page the person decides on."""
 
 import sys
+from dataclasses import replace
 import unittest
 from pathlib import Path
 
@@ -25,6 +26,17 @@ class Intake(unittest.TestCase):
         for said in ("let me filter", "feature, quality", "Now, Later", "## 7: Search the backlog",
                      "Find a task by its words.", "- 3 (done): The slice", "PR 12: Pages", "another draft"):
             self.assertIn(said, text)
+
+    def test_the_agent_reads_every_task_whole(self):
+        """backlog.md is a file the agent reads: every closed task and every body, whole."""
+        long = "a body " * 300
+        tasks = [*TASKS, *(replace(TASKS[0], key=f"C{i}", status="done", title=f"Closed {i}", updated=f"2026-01-{i % 28 + 1:02}")
+                           for i in range(60))]
+        tasks[0] = replace(tasks[0], body=long)
+        text = intake.backlog_text("let me filter", tasks, KINDS, PLANS, "", ["w " * 300])
+        self.assertIn(" ".join(long.split()), text)
+        self.assertEqual(sum(1 for i in range(60) if f"- C{i} (done): Closed {i}\n" in text), 60)
+        self.assertIn(" ".join(("w " * 300).split()), text)
 
     def test_a_draft_that_fits_passes(self):
         self.assertEqual(intake.check(GOOD, TASKS, KINDS, PLANS), [])
