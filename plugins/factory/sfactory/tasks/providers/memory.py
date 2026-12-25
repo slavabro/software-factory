@@ -120,13 +120,6 @@ class MemoryTracker:
         return f"Closes {key}" if closing else f"Part of {key}"
 
     # for tests: the tracker changed by someone else
-    def outside_edit(self, key: str, **values: object) -> Task:
-        with self.board.lock:
-            task = replace(self.board.tasks[key], **values, updated=_now())  # type: ignore[arg-type]
-            self.board.tasks[key] = task
-            self.board.log.append(key)
-            return task
-
     def outside_comment(self, key: str, author: str, body: str) -> Task:
         with self.board.lock:
             now = _now()

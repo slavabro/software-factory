@@ -34,9 +34,9 @@ Key design decisions:
 """
 
 from temporalio import workflow
-from temporalio.common import RetryPolicy
 from temporalio.exceptions import ApplicationError, is_cancelled_exception
 
+from factory_runtime.process import STEP_RETRY
 from factory_runtime.process.once import once_per_cause
 from datetime import timedelta
 from typing import Callable, Optional, Dict, Any, List, Set
@@ -90,7 +90,6 @@ _STATE_DESCRIPTIONS = {
 # (process/once.py). The same cause twice takes the decision's own path: one it can do without is logged; one it
 # cannot, such as the row a topic decision's no-repeat gate reads, fails the decision and the process step that
 # started it, whose own failure decides what next. No count of tries guesses how long a blip lasts.
-_ONCE = RetryPolicy(maximum_attempts=1)
 
 
 @workflow.defn(name="DecisionWorkflow")
@@ -223,7 +222,7 @@ class DecisionWorkflow:
                     "severity": NEEDS_YOU,
                 },
                 start_to_close_timeout=self._activity_timeout,  # the decision's own (host settings), as its others
-                retry_policy=_ONCE,
+                retry_policy=STEP_RETRY,
                 summary="Send decision notification",
             )
         except Exception:
@@ -283,7 +282,7 @@ class DecisionWorkflow:
         defaults = await self._call(
             "resolve_decision_defaults_activity",
             start_to_close_timeout=timedelta(seconds=10),
-            retry_policy=_ONCE,
+            retry_policy=STEP_RETRY,
             summary="Resolve decision defaults",
         )
         timeout_days = self._input.timeout_days or defaults["timeout_days"]
@@ -302,7 +301,7 @@ class DecisionWorkflow:
                 "find_refusal_activity",
                 RefusalCheckInput(origin=self._input.origin, actions=self._actions),
                 start_to_close_timeout=self._activity_timeout,
-                retry_policy=_ONCE,  # its failure fails the decision, as the persist's does
+                retry_policy=STEP_RETRY,  # its failure fails the decision, as the persist's does
                 summary="Check the person's refusals",
             )
             if refused and not self._signal_history:
@@ -330,7 +329,7 @@ class DecisionWorkflow:
                     "withheld_by_id": self._withheld_by_id,
                 },
                 start_to_close_timeout=self._activity_timeout,
-                retry_policy=_ONCE,
+                retry_policy=STEP_RETRY,
                 summary="Persist decision",
             )
             self._persisted = True
@@ -779,7 +778,7 @@ class DecisionWorkflow:
             },
             start_to_close_timeout=self._activity_timeout * len(pending),  # type: ignore[operator]
             heartbeat_timeout=self._activity_timeout,
-            retry_policy=_ONCE,
+            retry_policy=STEP_RETRY,
             summary=f"Apply side effects for {len(pending)} executed actions",
         )
 
@@ -958,7 +957,7 @@ class DecisionWorkflow:
                     InternalActionsBatchInput(actions=internal_actions, origin=self._input.origin),
                     start_to_close_timeout=self._internal_action_timeout * len(internal_actions),  # type: ignore[operator]
                     heartbeat_timeout=self._internal_action_timeout,
-                    retry_policy=_ONCE,
+                    retry_policy=STEP_RETRY,
                     summary=f"Execute {len(internal_actions)} internal actions",
                 )
                 # Map results back to action statuses
@@ -987,7 +986,7 @@ class DecisionWorkflow:
                         "changes"
                     ],  # dict; the data converter decodes it into ChangeNotice
                     start_to_close_timeout=self._activity_timeout,  # the decision's own (host settings), as its others
-                    retry_policy=_ONCE,
+                    retry_policy=STEP_RETRY,
                     summary="Tell subscribers what the approved actions changed",
                 )
             except Exception:  # a lost notice is caught by the subscribers' nightly backstop
@@ -1011,7 +1010,7 @@ class DecisionWorkflow:
                 "execution_result": signal.result,
             },
             start_to_close_timeout=self._activity_timeout,
-            retry_policy=_ONCE,
+            retry_policy=STEP_RETRY,
             summary=f"Apply side effects for {action.action_type}",
         )
 
@@ -1045,7 +1044,7 @@ class DecisionWorkflow:
                     ),
                 },
                 start_to_close_timeout=self._activity_timeout,
-                retry_policy=_ONCE,
+                retry_policy=STEP_RETRY,
                 summary=f"Persist decision status {self._status.value}",
             )
         except Exception as e:

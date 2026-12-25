@@ -81,7 +81,6 @@ entries = [
   "plugins/factory/sfactory/ci/control.py | const REFUSED_LOOKBACK",
   "plugins/factory/sfactory/ci/github.py | const REFUSED_WITHIN",
   "plugins/factory/sfactory/ci/github.py | const STATUS_FRESH",
-  "plugins/factory/sfactory/ci/graph.py | compare 60",
   "plugins/factory/sfactory/ci/graph.py | const GAP",
   "plugins/factory/sfactory/ci/policy.py | const REFUSAL_HOLD",
   "plugins/factory/sfactory/ci/settings.py | setting fail_over_minutes=10 has no `# chosen:` reason",

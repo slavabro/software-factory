@@ -912,7 +912,7 @@ class FailureClassTest(EngineCase):
         run = runlog.get(res["run_id"])  # Temporal tried it once: the world's failure, and the rule's one rerun
         self.assertEqual([(s.step, s.result, s.cause) for s in run.steps],
                          [("look", "failed", runlog.WORLD), ("look", "ok", "")])
-        self.assertEqual((run.failures("look"), run.transients("look")), (0, 1))  # no try of the change
+        self.assertEqual((run.failures("look"), run.caused("look", runlog.WORLD)), (0, 1))  # no try of the change
 
     async def test_a_script_step_the_world_failed_runs_again_after_a_pause_and_counts_no_failure(self):
         flaky = f"test -e {self.base}/flaked || {{ touch {self.base}/flaked; exit 75; }}"
@@ -926,7 +926,7 @@ class FailureClassTest(EngineCase):
         self.assertEqual(res["state"], "ok")
         run = runlog.get(res["run_id"])
         self.assertEqual([(s.result, s.cause) for s in run.steps], [("failed", runlog.WORLD), ("ok", "")])
-        self.assertEqual((run.failures("check"), run.transients("check")), (0, 1))
+        self.assertEqual((run.failures("check"), run.caused("check", runlog.WORLD)), (0, 1))
         waited = (runlog.parse_ts(run.steps[1].begun) - runlog.parse_ts(run.steps[0].ended)).total_seconds()
         self.assertGreaterEqual(waited, 1)  # the pause
 
@@ -1030,7 +1030,7 @@ class WorldTimeoutTest(EngineCase):
         run = runlog.get(res["run_id"])
         self.assertEqual([(s.step, s.result, s.cause) for s in run.steps],
                          [("look", "failed", runlog.WORLD), ("look", "ok", "")])
-        self.assertEqual((run.failures("look"), run.transients("look")), (0, 1))  # no try of the change
+        self.assertEqual((run.failures("look"), run.caused("look", runlog.WORLD)), (0, 1))  # no try of the change
         hung, again = self.prompts()
         self.assertEqual(self.session(again), ("resume", self.session(hung)[1]))  # its own session, by its ID
         self.assertIn(factory_flow.WORLD_GO_ON, again)
@@ -1078,7 +1078,7 @@ class SleptTimeoutTest(EngineCase):
     async def test_a_session_lost_while_the_machine_slept_ends_interrupted_and_runs_again(self):
         run = await self.ran()
         self.assertEqual([(s.step, s.result) for s in run.steps], [("look", "interrupted"), ("look", "ok")])
-        self.assertEqual((run.failures("look"), run.transients("look")), (0, 0))  # no failure of any class
+        self.assertEqual((run.failures("look"), run.caused("look", runlog.WORLD)), (0, 0))  # no failure of any class
         slept = ops.run_slept(self.settings, run.id)
         self.assertEqual(slept.step if slept else None, "look")  # the run page says it, from the same record
         lost, again = self.prompts()

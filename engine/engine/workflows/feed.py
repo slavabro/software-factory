@@ -22,10 +22,11 @@ import asyncio
 from datetime import timedelta
 
 from temporalio import workflow
-from temporalio.common import RetryPolicy, VersioningBehavior
+from temporalio.common import VersioningBehavior
 from temporalio.exceptions import ActivityError
 
 with workflow.unsafe.imports_passed_through():
+    from factory_runtime.process import STEP_RETRY
     from engine.models import FeedRef, FeedResult, FeedState
 
 MOVE = "move"  # the signal that moves it to the current build
@@ -102,7 +103,7 @@ class FeedWorkflow:
                 self.last = await workflow.execute_activity(
                     "feed_read", FeedState(ref=self.ref, reconciled_at=0.0 if full else reconciled, stale=stale),
                     result_type=FeedResult,
-                    retry_policy=RetryPolicy(maximum_attempts=1),
+                    retry_policy=STEP_RETRY,
                     summary="read everything" if full else "read what changed")
             except ActivityError as e:  # e.g. a config this build can't read: said, and tried again next turn
                 self.last = FeedResult(ok=False, message=str(e.cause or e))

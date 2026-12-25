@@ -5,9 +5,10 @@ from __future__ import annotations
 
 
 from temporalio import workflow
-from temporalio.common import RetryPolicy, VersioningBehavior
+from temporalio.common import VersioningBehavior
 
 with workflow.unsafe.imports_passed_through():
+    from factory_runtime.process import STEP_RETRY
     from engine.models import EmitResult
 
 
@@ -17,5 +18,5 @@ class EventPoll:
     async def run(self) -> EmitResult:
         result: EmitResult = await workflow.execute_activity(
             "poll_events", result_type=EmitResult,
-            retry_policy=RetryPolicy(maximum_attempts=1), summary="GitHub events for the flows listening")
+            retry_policy=STEP_RETRY, summary="GitHub events for the flows listening")
         return result

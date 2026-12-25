@@ -45,10 +45,11 @@ from collections.abc import Callable
 from typing import Any
 
 from temporalio import workflow
-from temporalio.common import RetryPolicy, VersioningBehavior
+from temporalio.common import VersioningBehavior
 from temporalio.exceptions import ActivityError, ApplicationError, CancelledError, TimeoutError
 
 with workflow.unsafe.imports_passed_through():
+    from factory_runtime.process import STEP_RETRY
     from engine import attributes
     from engine.models import (
         FlowCheck,
@@ -67,7 +68,6 @@ with workflow.unsafe.imports_passed_through():
 
 # Temporal tries each of the flow's activities once: a failure is the flow's to decide (a step's failure by the one rule,
 # once for each cause, sfactory/flow.py `_failed_again`; one outside a step ends the run failed by the world, `_fail`)
-ONCE = RetryPolicy(maximum_attempts=1)
 
 
 WORLD = "world"  # the failure class the workflow sets (sfactory/causes.py; a test keeps them equal); `budget` is a person's
@@ -85,7 +85,7 @@ def is_lost(e: ActivityError) -> bool:
 # world's class, and the flow's rule runs it again once for each cause, in its own session (sfactory/flow.py
 # `_failed_again`, `world_retry`).
 AGENT_OPTIONS: dict[str, Any] = {
-    "retry_policy": ONCE,
+    "retry_policy": STEP_RETRY,
     "cancellation_type": workflow.ActivityCancellationType.WAIT_CANCELLATION_COMPLETED,
 }
 
@@ -186,7 +186,7 @@ class FlowWorkflow:
 
     async def _state(self, name: str, arg: object, result_type: type) -> object:
         try:
-            return await workflow.execute_activity(name, arg, result_type=result_type, retry_policy=ONCE,
+            return await workflow.execute_activity(name, arg, result_type=result_type, retry_policy=STEP_RETRY,
                                                    summary=name.replace("_", " "))
         finally:
             self.reading = False
@@ -280,7 +280,7 @@ class FlowWorkflow:
     async def _exec(self, this: FlowStepInput) -> FlowStepResult:
         self.reading = False  # the step takes up what woke it: its work is not what a face waits for
         done: FlowStepResult = await workflow.execute_activity(
-            "flow_exec", this, result_type=FlowStepResult, retry_policy=ONCE,
+            "flow_exec", this, result_type=FlowStepResult, retry_policy=STEP_RETRY,
             cancellation_type=workflow.ActivityCancellationType.WAIT_CANCELLATION_COMPLETED,
             summary="flow exec")
         return done
@@ -343,7 +343,7 @@ class FlowWorkflow:
                         await workflow.execute_activity(
                             "deliver_report", StepInput(repo=ref.repo, paths=paths, run_id=self.run_id),
                             result_type=StepResult,
-                            retry_policy=ONCE,
+                            retry_policy=STEP_RETRY,
                             summary="collect and send the run's report")
                     except ActivityError:
                         pass  # a report that couldn't be sent never changes the run's result
@@ -351,7 +351,7 @@ class FlowWorkflow:
                     await workflow.execute_activity(
                         "remove_worktree", StepInput(repo=ref.repo, paths=paths, run_id=self.run_id),
                         result_type=StepResult,
-                        retry_policy=ONCE,
+                        retry_policy=STEP_RETRY,
                         summary="remove the run's worktree (keeps unpushed work)")
                 await self._state("flow_close", step_in, FlowStepResult)
                 self.state = nxt.result
@@ -371,7 +371,7 @@ class FlowWorkflow:
                     prepared = await workflow.execute_activity(
                         "prepare_worktree",
                         StepInput(repo=ref.repo, paths=paths, process=ref.process, start_ref=nxt.start_ref),
-                        result_type=StepResult, retry_policy=ONCE,
+                        result_type=StepResult, retry_policy=STEP_RETRY,
                         cancellation_type=workflow.ActivityCancellationType.WAIT_CANCELLATION_COMPLETED,
                         summary="fresh worktree and the repo's setup")
                     unready = "" if prepared.ok else prepared.message or "the worktree could not be prepared"

@@ -6,9 +6,10 @@ from __future__ import annotations
 
 
 from temporalio import workflow
-from temporalio.common import RetryPolicy, VersioningBehavior
+from temporalio.common import VersioningBehavior
 
 with workflow.unsafe.imports_passed_through():
+    from factory_runtime.process import STEP_RETRY
     from engine.models import CiControlResult
 
 
@@ -18,5 +19,5 @@ class CiControl:
     async def run(self) -> CiControlResult:
         result: CiControlResult = await workflow.execute_activity(
             "ci_control", result_type=CiControlResult,
-            retry_policy=RetryPolicy(maximum_attempts=1), summary="CI: route by each project's order, re-run stuck")
+            retry_policy=STEP_RETRY, summary="CI: route by each project's order, re-run stuck")
         return result

@@ -1945,15 +1945,6 @@ def read_at_trigger(project: sdlc.Project, pid: str, *, executor: str = "engine"
         return TriggerAnswer(idle, said or ("nothing to do" if idle else "work to do"))
 
 
-def changed_paths(root: str, default_branch: str) -> list[str]:
-    """What the run's work changed against the default branch, as repo-relative paths ([] when it cannot be told)."""
-    for base in (f"origin/{default_branch}", default_branch):
-        done = subprocess.run(["git", "diff", "--name-only", f"{base}...HEAD"], cwd=root, capture_output=True, text=True)
-        if done.returncode == 0:
-            return done.stdout.split()
-    return []
-
-
 def changed_since_tests(project: sdlc.Project, run: runlog.Run, step: str, own: str) -> tuple[bool, str]:
     """(whether `step` changed files since a test step last passed in the run, its name). `step` is named as the flow
     of the asking step (`own`) names it. An attempt whose tree could not be read counts as a change; a step the flow
