@@ -19,6 +19,9 @@ from test_flow import FEATURE, SHOP, Base, make_project  # noqa: E402
 from sfactory import config, flow, outputs, runlog, sdlc  # noqa: E402
 
 
+EVAL_RESULT = Path(__file__).parent / "fixtures" / "plugin-eval-result.json"  # what `claude plugin eval` wrote, recorded once
+
+
 def process(**changes) -> dict:
     """The feature flow with settings changed per step id: {"verify": {"on_fail": …}} or {"approve": {"binds": …}}."""
     proc = json.loads(json.dumps(FEATURE))
@@ -279,6 +282,60 @@ class TierTests(Cases):
         self.run_id = run.id
         self.assertIn("evals: not run, the project has no tier of that name", self.kept(done))
 
+    def ran_tier(self, tier: str) -> tuple[dict, Path]:
+        """The verify step asked for the tier `slow` by name, on a change it touches: its result and its folder."""
+        repo = self.project(process(verify={"inputs": {"tiers": "slow"}}), "exit 7", tier)
+        run = runlog.start(SHOP, str(repo), "feature")
+        with self.merged(repo) as p:
+            self.to_verify(p, run, "one.sql")
+            done = flow.execute(p, run.id, "verify")
+        runlog.finish(run.id, "ok")
+        self.run_id = run.id
+        return done, outputs.folder(run.id, "verify", 1)
+
+    def test_each_command_keeps_its_whole_output_and_the_record_shows_the_first_failure_first(self):
+        tier = ('[[verify.tier]]\nname = "slow"\nwhen = ["*.sql"]\ncommands = [\'echo fine\', '
+                '\'seq 1 300; echo "FAIL: test_a"; seq 301 400; echo "FAIL: test_b"; echo "2 failed"; exit 1\']\n')
+        done, out = self.ran_tier(tier)
+        self.assertFalse(done["ok"])
+        kept = sorted(k["name"] for k in done["outputs"]["kept"] if k["name"].startswith("output-"))
+        self.assertEqual(kept, ["output-1.txt", "output-2.txt"])  # a passing command's too
+        whole = (out / "output-2.txt").read_text()
+        for line in ("1", "150", "300", "FAIL: test_a", "400", "FAIL: test_b", "2 failed"):
+            self.assertIn(f"\n{line}\n", whole)  # nothing cut
+        said = self.kept(done)
+        self.assertIn("output-2.txt", said)
+        self.assertLess(said.index("FAIL: test_a"), said.index("2 failed"))  # the first failure first, then the verdict
+        self.assertNotIn("\n    150\n", said)  # the view shows part: the rest is in the file
+
+    def test_a_tier_that_declares_its_result_keeps_it_whole_and_the_record_shows_every_case(self):
+        got = json.loads(EVAL_RESULT.read_text())
+        case = got["cases"][0]
+        missed = json.loads(json.dumps(case))
+        missed["name"], missed["aggregates"] = "missed-case", {"score": 0.67, "passRate": 0}
+        missed["arms"]["with"][0]["graders"][0].update(passed=False, explanation="no match for limits\\.py")
+        got["cases"] = [{**case, "name": f"case-{i:02}"} for i in range(12)] + [missed]
+        got["aggregates"] = {"casesTotal": 13, "casesPassed": 12, "overallScore": 0.97, "overallPassRate": 0.92}
+        source = self.base / "result.json"
+        source.write_text(json.dumps(got, indent=2))
+        tier = ('[[verify.tier]]\nname = "slow"\nwhen = ["*.sql"]\nresult = "aggregate-result.json"\n'
+                f'commands = [\'cp {source} "$FACTORY_OUT/aggregate-result.json"\']\n')
+        done, out = self.ran_tier(tier)
+        self.assertTrue(done["ok"], done)
+        self.assertEqual((out / "aggregate-result.json").read_bytes(), source.read_bytes())  # kept whole
+        said = self.kept(done)
+        for i in range(12):
+            self.assertIn(f"| case-{i:02} | 1.00 | 100% | 1 | $0.05 |", said)
+        self.assertIn("| missed-case | 0.67 | 0% | 1 | $0.05 |", said)
+        self.assertIn("missed-case: names-file: no match for limits", said)
+        self.assertIn("13 cases, 12 passed", said)
+
+    def test_a_tier_whose_declared_result_was_not_written_fails_the_step(self):
+        tier = '[[verify.tier]]\nname = "slow"\nwhen = ["*.sql"]\nresult = "aggregate-result.json"\ncommands = ["true"]\n'
+        done, _ = self.ran_tier(tier)
+        self.assertFalse(done["ok"])
+        self.assertIn("aggregate-result.json was not written", self.kept(done))
+
     def test_a_change_to_a_path_nobody_declared_runs_every_tier(self):
         done = self.verified("other.txt")
         self.assertFalse(done["ok"])
@@ -300,6 +357,8 @@ class TierTests(Cases):
                              ('[[verify.tier]]\nname = "a"\nwhen = ["a"]\ncommands = [""]\n', "commands must be a list of text"),
                              ('[[verify.tier]]\nname = "a"\nwhen = ["a"]\n', "commands must be a list of text"),
                              ('[[verify.tier]]\nname = "a"\nwhen = ["a"]\ncommands = ["x"]\nextra = 1\n', "unknown key extra"),
+                             ('[[verify.tier]]\nname = "a"\nwhen = ["a"]\ncommands = ["x"]\nresult = "a/b.json"\n',
+                              "result must be a file name"),
                              (TIER + TIER, "must be distinct")):
             with self.assertRaisesRegex(config.ConfigError, needle):
                 config.parse(root, text, root / ".factory.toml", "p")

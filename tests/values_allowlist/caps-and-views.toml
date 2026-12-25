@@ -92,7 +92,6 @@ entries = [
   "plugins/factory/sfactory/flow.py | const WHY_LINES",
   "plugins/factory/sfactory/flow.py | param limit=700",
   "plugins/factory/sfactory/flowstats.py | const SHOWN_REASONS",
-  "plugins/factory/sfactory/gate.py | const TAIL",
   "plugins/factory/sfactory/keptpage.py | const LIMIT",
   "plugins/factory/sfactory/look/port.py | const ERRORS_KEPT",
   "plugins/factory/sfactory/look/port.py | const ERROR_CHARS",

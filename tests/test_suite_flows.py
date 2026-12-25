@@ -475,9 +475,9 @@ class Commands(Suite):
         self.agent("build", **{"a.txt": "x\n"})
         given, real = [], flow.run_action
 
-        def spy(root, action, env, log=None, started=None):
+        def spy(root, action, env, log=None, started=None, always=False):
             given.append(action)
-            return real(root, action, env, log, started)
+            return real(root, action, env, log, started, always)
 
         with mock.patch.object(flow, "run_action", spy):
             self.assertTrue(self.script("verify.run")["ok"])
