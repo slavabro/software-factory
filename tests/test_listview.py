@@ -399,7 +399,7 @@ class AWindowIsThePersonsAndEveryRecordUntilTheyPickOne(unittest.TestCase):
         self.assertEqual([listview.window(raw) for raw in (None, "", "all", "0", "-3", "soon", "30", "40000")],
                          [None, None, None, None, None, None, 30, 40000])
         self.assertEqual([listview.window_words(d) for d in (None, 1, 30)],
-                         ["ever", "in the last day", "in the last 30 days"])
+                         ["so far", "in the last day", "in the last 30 days"])
 
     def test_the_control_offers_each_window_and_all_and_keeps_the_rest_of_the_address(self):
         out = ui.windows("/costs", {"project": "a/b", "days": "30"}, 30)

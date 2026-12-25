@@ -110,7 +110,7 @@ class RenderTest(unittest.TestCase):
         self.assertIn("/run?project=owner%2Fdemo&amp;process=qa&amp;id=qa-1", page)  # what was answered, and its run
         empty = inbox_pages.inbox_page(self.settings, [], [])
         self.assertIn("Nothing waits for you.", empty)
-        self.assertIn("Nothing answered here ever.", empty)  # every answer by default: no window counted for the person
+        self.assertIn("Nothing answered here so far.", empty)  # every answer by default: no window counted for the person
         self.assertIn('<a href="/inbox?days=30">30 days</a>', empty)  # the window is the person's to pick
         picked = inbox_pages.inbox_page(self.settings, [], [], answered_days=30)
         self.assertIn("Nothing answered here in the last 30 days.", picked)

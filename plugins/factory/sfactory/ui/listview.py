@@ -28,8 +28,8 @@ def window(raw: str | None) -> int | None:
 
 
 def window_words(days: int | None) -> str:
-    """A window as a page says it after what it counts: "in the last 30 days", or "ever"."""
-    return "ever" if days is None else "in the last day" if days == 1 else f"in the last {days} days"
+    """A window as a page says it after what it counts: "in the last 30 days", or "so far"."""
+    return "so far" if days is None else "in the last day" if days == 1 else f"in the last {days} days"
 
 
 @dataclass(frozen=True)
