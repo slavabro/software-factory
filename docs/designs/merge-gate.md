@@ -103,8 +103,10 @@ the lane with each reason.
 - **The delivery flows' tail** is the lane's: after your yes, `queue` puts the change in the lane (`factory pr queue`;
   `factory pr land` says the same) and `landed` reads the lane's record (`factory pr landed`); until the change is
   landed with its rollout final, or put out, the step waits, holding nothing, for the lane's word on it (`lane.landed`,
-  `lane.out`), which each landing pass sends to the runs waiting on a settled change (`lane.owed`); then `factory task step close` closes the run's task, from the same record (the task is
-  done when its rollout is healthy, never on merge: the PR only names it). Put out, the word sends it back to its owner: `conflict` to the sync step, `checks` to the
+  `lane.out`), which each landing pass sends to the runs waiting on a settled change (`lane.owed`); then `factory task
+  step close` closes the run's task, from the same record (the task is done when its rollout is healthy, never on
+  merge: the PR only names it). A tracker that fails to close it is the world's, not the change's (exit 75): the step
+  runs again, and a landed change never goes back to its build. Put out, the word sends it back to its owner: `conflict` to the sync step, `checks` to the
   build with the log, `rollout` ends the run (the lane holds and asks). Before the merge approval, `unasked`
   (`factory pr unasked`) applies the `[landing]` rules: after a sync whose resolution stayed within the conflicting
   lines (`gitrepo.within`) your yes stands (`ask_after_repair`), and a flow named in `unasked` lands without asking

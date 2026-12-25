@@ -3,6 +3,7 @@ settings a run would get are what the config asks, each probe is evaluated from 
 must be able to say every way a box can be wrong and have its own verifier refuse each, and the agent session runs only
 when the client or the config moved (the fingerprint)."""
 
+import json
 import os
 import subprocess
 import sys
@@ -46,6 +47,26 @@ class Repo(unittest.TestCase):
     def with_box(self, **changes) -> config.Config:
         return replace(self.cfg, agent_sandbox=replace(self.cfg.agent_sandbox, **changes))
 
+
+class TheProofIsWrittenWhole(unittest.TestCase):
+    """What the probe last proved, by project (one file for every project: the store `agent-proof`): two projects
+    probed at once each keep theirs, and a reader meanwhile reads the file before the write, never a half-written
+    one."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        env = mock.patch.dict(os.environ, {"FACTORY_ENGINE_STATE": tmp.name})
+        env.start()
+        self.addCleanup(env.stop)
+
+    def test_a_write_replaces_the_file_whole_and_keeps_the_other_projects(self):
+        agentprobe.record("acme/app", "one")
+        with agentprobe.proof_path().open() as before:  # opened as a reader is, before the write
+            agentprobe.record("acme/site", "two")
+            self.assertEqual(list(json.loads(before.read())), ["acme/app"])
+        self.assertEqual((agentprobe.proven("acme/app")["fingerprint"], agentprobe.proven("acme/site")["fingerprint"]),
+                         ("one", "two"))
 
 class FormatConformanceTests(Repo):
     """Every client's format passes the same suite: a new client is one more entry, and these run for it."""
