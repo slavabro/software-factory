@@ -273,8 +273,9 @@ def _watched_ended(case: model.Case, project: str, pipelines: Callable[[], list[
         id = case.watch.removeprefix(PIPELINE)
         return all(p.state.finished for p in pipelines() if p.id == id)  # none: no longer listed
     if case.watch == model.NEXT and case.kind == "run":
-        return any(r.ended and r.subject == case.data.get("subject", "") and _after(r.started, case.since)
-                   for r in runlog.runs(project, case.data.get("flow", "")))
+        return any(r.ended and _after(r.started, case.since)
+                   for r in runlog.find(project, process=case.data.get("flow", ""),
+                                        subject=case.data.get("subject", ""), since=case.since))
     if case.watch == model.NEXT and case.kind == "ci":
         since = dt.datetime.fromisoformat(case.since).timestamp()
         return any(p.state.finished and p.workflow == case.data.get("workflow") and p.branch == case.data.get("branch")

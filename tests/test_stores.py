@@ -127,3 +127,109 @@ class StoresTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class IndexesTest(unittest.TestCase):
+    """A store's tables are its format (part of its version); its indexes are access aids, made in place when it opens,
+    with no new version: an older file gains them and keeps every row, and an older build neither sees nor needs them.
+    Each hot query of the run log seeks through an index, so its work scales with what it reads, not with history."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.db = Path(tmp.name) / "runs.db"
+        self.enterContext(mock.patch.dict(os.environ, {"FACTORY_RUNS_DB": str(self.db)}))
+
+    def indexes(self) -> set[str]:
+        with closing(sqlite3.connect(self.db)) as con:
+            return {n for (n,) in con.execute("SELECT name FROM sqlite_master WHERE type='index' AND sql IS NOT NULL")}
+
+    def test_an_older_file_opens_gains_the_indexes_and_keeps_its_rows(self):
+        with closing(sqlite3.connect(self.db)) as con:  # a file as a build before the indexes made it: tables only
+            con.executescript(runlog.SCHEMA)
+            con.execute("INSERT INTO hooks VALUES('r1', 1, 'run', 'check', 'command', 0, 1.0, 't')")
+            con.commit()
+        self.assertNotIn("hooks_run", self.indexes())
+        self.assertEqual(runlog.hooks("r1")[0]["name"], "check")  # opened by the new code: the row is there
+        self.assertLessEqual({"hooks_run", "runs_execution", "runs_open", "runs_started", "runs_recent",
+                              "runs_workflow", "runs_handover"},
+                             self.indexes())
+
+    def test_the_run_logs_hot_queries_seek_through_an_index(self):
+        runlog.connect().close()
+        hot = {
+            "a run's hooks": ("SELECT * FROM hooks WHERE run=? ORDER BY ts", ("r",)),
+            "a wake's check": ("SELECT 1 FROM hooks WHERE run=? AND seq=? AND phase=? AND name=? AND ts=?",
+                               ("r", 1, "woke", "e", "t")),
+            "the open runs": ("SELECT * FROM runs WHERE ended IS NULL ORDER BY started", ()),
+            "a run by its execution": ("SELECT * FROM runs WHERE execution=?", ("x",)),
+            "the latest runs": ("SELECT * FROM runs ORDER BY started DESC LIMIT ?", (20,)),
+            "a project's latest runs": ("SELECT * FROM runs WHERE project=? ORDER BY started DESC LIMIT ?", ("p", 20)),
+            "runs since": ("SELECT * FROM runs WHERE started >= ? ORDER BY started DESC", ("t",)),
+            "a flow's runs": ("SELECT * FROM runs WHERE project=? AND process=? ORDER BY started", ("p", "f")),
+            "a workflow's run": ("SELECT * FROM runs WHERE project=? AND workflow=? ORDER BY started DESC LIMIT ?",
+                                 ("p", "w", 1)),
+            "a handover's run": ("SELECT * FROM runs WHERE project=? AND json_extract(data, '$.handover')=? "
+                                 "ORDER BY started", ("p", "h")),
+            "the steps of runs": ("SELECT * FROM steps WHERE run IN (?, ?) ORDER BY run, seq", ("a", "b")),
+        }
+        with closing(sqlite3.connect(self.db)) as con:
+            for name, (sql, args) in hot.items():
+                plan = " ".join(row[-1] for row in con.execute("EXPLAIN QUERY PLAN " + sql, args))
+                with self.subTest(name):
+                    self.assertNotRegex(plan, r"SCAN (hooks|runs|steps)(?! USING)", plan)
+
+
+class OtherStoresIndexesTest(unittest.TestCase):
+    """The lane's and support's hot reads seek too: a project's waiting entries past every one it landed, and a
+    project's cases by key, open or closed."""
+
+    def plan(self, schema: str, indexes: str, sql: str, args: tuple) -> str:
+        with closing(sqlite3.connect(":memory:")) as con:
+            con.executescript(schema + indexes)
+            return " ".join(row[-1] for row in con.execute("EXPLAIN QUERY PLAN " + sql, args))
+
+    def test_the_lane_and_support_seek(self):
+        from sfactory.merge import queue
+        sys.path.insert(0, str(ROOT / "runtime"))
+        from factory_runtime.support.bindings.sqlite import store as support
+        lane = {"entries_state": ("SELECT * FROM entries WHERE project=? AND state IN (?, ?)", ("p", "queued", "testing")),
+                "entries_by": ("SELECT * FROM entries WHERE project=? AND state IN (?) AND by=?", ("p", "landed", "r")),
+                "entries_updated": ("SELECT * FROM entries WHERE project=? AND state IN (?, ?) ORDER BY updated DESC "
+                                    "LIMIT ?", ("p", "out", "gone", 5))}
+        for index, (sql, args) in lane.items():
+            with self.subTest(index):
+                self.assertNotIn("SCAN entries", self.plan(queue.SCHEMA, queue.INDEXES, sql, args))
+        landed = self.plan(queue.SCHEMA, queue.INDEXES, "SELECT * FROM entries WHERE project=? AND state IN (?) AND "
+                           "landed_at >= ?", ("p", "landed", "t"))
+        self.assertIn("entries_state (project=? AND state=? AND landed_at>?)", landed)
+        for sql in ("SELECT id, body FROM cases WHERE project=? AND key=? ORDER BY id",
+                    "SELECT id, body FROM cases WHERE project=? ORDER BY id"):
+            with self.subTest(sql):
+                self.assertIn("cases_by_key", self.plan(support.SCHEMA, support.INDEXES, sql,
+                                                        ("p", "k") if "key" in sql else ("p",)))
+
+
+class TriggerReadCountsTest(unittest.TestCase):
+    """A flow's reads at its trigger over a window, counted by one indexed SQL read: as many as it holds, read in
+    the database, not loaded."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.enterContext(mock.patch.dict(os.environ, {"FACTORY_ENGINE_STATE": tmp.name}))
+
+    def test_the_window_is_counted_with_its_last_idle_read(self):
+        with mock.patch.object(runlog, "now", side_effect=["2026-01-01T00:00:00+00:00", "2026-01-02T00:00:00+00:00",
+                                                           "2026-01-03T00:00:00+00:00", "2026-01-04T00:00:00+00:00"]):
+            runlog.read_at_trigger("p", "f", "schedule", "", True, "nothing old")
+            runlog.read_at_trigger("p", "f", "schedule", "", True, "nothing here")
+            runlog.read_at_trigger("p", "f", "event", "e.x", False, "work to do", "run-1")
+            runlog.read_at_trigger("p", "g", "schedule", "", True, "another flow")
+        self.assertEqual(runlog.trigger_read_counts("p", "f", "2026-01-02T00:00:00+00:00"),
+                         (2, 1, 1, "2026-01-02T00:00:00+00:00", "nothing here"))
+        self.assertEqual(runlog.trigger_read_counts("p", "none", ""), (0, 0, 0, "", ""))
+        with closing(sqlite3.connect(stores.path(Path(os.environ["FACTORY_ENGINE_STATE"]), "trigger-reads"))) as con:
+            for sql in runlog.TRIGGER_COUNTS:
+                plan = " ".join(r[-1] for r in con.execute("EXPLAIN QUERY PLAN " + sql, ("p", "f", "")))
+                self.assertIn("reads_flow", plan)

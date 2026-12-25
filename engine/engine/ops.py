@@ -923,12 +923,10 @@ class TriggerReads:
 
 
 def trigger_reads_figure(project_id: str, process: str, days: int = FLOW_WINDOW_DAYS) -> TriggerReads:
-    """The window's reads at the trigger (runlog.trigger_reads), counted: what the flow page shows."""
+    """The window's reads at the trigger, counted in the database (runlog.trigger_read_counts): what the flow page
+    shows, at a cost that doesn't grow with how many there were."""
     since = (datetime.now(timezone.utc) - timedelta(days=days)).isoformat()
-    reads = factory_runlog.trigger_reads(project_id, process, since)
-    idle = [r for r in reads if r.idle]
-    return TriggerReads(len(reads), sum(1 for r in reads if r.run), len(idle),
-                        idle[-1].at if idle else "", idle[-1].said if idle else "")
+    return TriggerReads(*factory_runlog.trigger_read_counts(project_id, process, since))
 
 
 @dataclass(frozen=True)
@@ -1047,10 +1045,9 @@ def landing(settings: EngineSettings, project_id: str) -> dict[str, Any]:
     def shown(e: Any) -> dict[str, Any]:
         return {**asdict(e), "log": "\n".join(e.log.splitlines()[-LANE_LOG_LINES:])}
 
-    every = lane_queue.entries(project_id)
-    left = sorted((e for e in every if e.state not in lane_queue.WAITING), key=lambda e: e.updated, reverse=True)
-    return {"held": held, "since": since, "queue": [shown(e) for e in every if e.state in lane_queue.WAITING],
-            "recent": [shown(e) for e in left[:LANE_RECENT]]}
+    done = tuple(s for s in lane_queue.STATES if s not in lane_queue.WAITING)
+    return {"held": held, "since": since, "queue": [shown(e) for e in lane_queue.waiting(project_id)],
+            "recent": [shown(e) for e in lane_queue.entries(project_id, done, newest_first=True, limit=LANE_RECENT)]}
 
 
 def flow_view(settings: EngineSettings, project_id: str, process: str, with_draft: bool = True,
