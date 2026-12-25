@@ -241,6 +241,66 @@ def scope(env: Mapping[str, str], cwd: Path) -> str:
     return said
 
 
+REVIEW_KEPT = ("review.json", "flags.json")  # what the design review keeps: its typed findings, the red flags it named
+
+
+def _review_kept(review: Path, flags: Path) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """The design review's findings and red flags, as it kept them: the gate's report shape (lenses.report_problems), each
+    finding saying whether it was `applied` to the design, and `flags.json` naming only the triage's red flags
+    (dispatch.FLAGS), each with why. StepError says what is out of shape."""
+    from .. import dispatch, lenses
+
+    problems: list[str] = []
+    report, why = lenses.read_report(review)
+    if report is None:
+        raise StepError(why)
+    problems += lenses.report_problems(report, [])
+    findings = [f for f in report.get("findings", []) if isinstance(f, dict)]
+    problems += [f"finding {n}: `applied` is true or false (was it applied to the design)"
+                 for n, f in enumerate(findings, 1) if not isinstance(f.get("applied"), bool)]
+    said, why = lenses.read_report(flags)
+    if said is None:
+        raise StepError(why)
+    named = said.get("flags")
+    if not isinstance(named, list) or not all(isinstance(f, dict) for f in named):
+        problems.append("`flags` is a list of objects, each a `flag` and its `why`")
+        named = []
+    for item in named:
+        if item.get("flag") not in dispatch.FLAGS:
+            problems.append(f"`{item.get('flag')}` is not a red flag ({', '.join(dispatch.FLAGS)})")
+        elif not (isinstance(item.get("why"), str) and item["why"].strip()):
+            problems.append(f"red flag `{item['flag']}`: `why` says how the design has it")
+    if problems:
+        raise StepError(f"{review.parent}: " + "; ".join(problems))
+    return findings, named
+
+
+def review_kept(env: Mapping[str, str], cwd: Path) -> str:
+    """The design review's check: what it keeps for the rule after it (`design-unasked`) is there and in shape. Writes
+    no result."""
+    out = Path(env.get("FACTORY_OUT", "."))
+    findings, flags = _review_kept(*(out / name for name in REVIEW_KEPT))
+    return f"{len(findings)} findings, {len(flags)} red flags kept"
+
+
+def design_unasked(env: Mapping[str, str], cwd: Path) -> str:
+    """After the design review: may the design be built unseen? Only when no blocking finding is left unapplied and no
+    red flag applies to the design as it now reads (the review names the flags; this rule decides). Keeps `auto-ok.md`
+    with the reason when it may, which the approval's `preapproved` reads together with the run's data; otherwise keeps
+    nothing, and the person is asked."""
+    findings, flags = _review_kept(Path(env.get("FACTORY_IN_REVIEW", "")), Path(env.get("FACTORY_IN_FLAGS", "")))
+    left = [f for f in findings if f.get("severity") == "blocking" and not f.get("applied")]
+    reasons = ([f"a blocking finding is left: {f['place']}: {f['finding']}" for f in left]
+               + [f"red flag {f['flag']}: {f['why']}" for f in flags])
+    if reasons:
+        said = "the person sees the design: " + "; ".join(reasons)
+    else:
+        said = "it may be built unseen: no blocking finding is left and no red flag applies"
+        (Path(env.get("FACTORY_OUT", ".")) / "auto-ok.md").write_text(said + "\n")
+    _result(env, {"summary": said})
+    return said
+
+
 def widened(env: Mapping[str, str], cwd: Path) -> str:
     """After the build: the rules files the design's `## Scope` lists now and the approved design did not (the build
     found it needs them, and the guard holds them until a person approves). Reports `widened`, naming them: the flow
@@ -558,7 +618,8 @@ def intake_create(env: Mapping[str, str], cwd: Path) -> str:
 
 
 MOVE_PACE = 1.0  # seconds between writes: trackers rate-limit creation (GitHub's secondary limits)
-STEPS = {"apply": apply, "start": start, "scope": scope, "widened": widened, "approved": approved, "file-tasks": file_tasks,
+STEPS = {"apply": apply, "start": start, "scope": scope, "widened": widened, "review-kept": review_kept,
+         "design-unasked": design_unasked, "approved": approved, "file-tasks": file_tasks,
          "close": close, "move-check": move_check, "move": move, "intake-context": intake_context,
          "intake-check": intake_check, "intake-create": intake_create}
 
