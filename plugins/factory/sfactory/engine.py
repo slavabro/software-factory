@@ -61,6 +61,7 @@ SOURCE = SHARE / "source"  # the checkout the current build was deployed from (`
 DEPLOY_SOURCE = SHARE / "deploy-source.toml"  # where the engine's code comes from and what ships (enginesource.py)
 DEPLOY_CLONE = SHARE / "deploy-clone"  # the deploy-only clone of origin the default source deploys from
 DEPLOY_LOCK = SHARE / "deploy.lock"  # held by whoever deploys, starts or stops: the desk runs upgrade
+DEPLOY_GATE = SHARE / "deploy.gate"  # held for an instant by whoever takes or asks about DEPLOY_LOCK, one at a time
 ENV_FILE = CONFIG_DIR / "engine.env"
 DESK_TOKEN = CONFIG_DIR / "desk.token"  # the Solo Desk's access token (0600); `factory engine desk` prints the sign-in link
 # engine.toml: the one owner of its path. FACTORY_ENGINE_CONFIG names the file (the worker and the engine's CLI get
@@ -78,7 +79,6 @@ PROJECT = os.environ.get("FACTORY_ENGINE_PROJECT", "solo")  # Docker Compose pro
 SNAPSHOT = ("engine", "runtime", "plugins/factory")  # what a build needs at run time
 COMMIT = "COMMIT"  # in each build: the commit it was snapshotted from (not an input of the Build ID)
 DESK_STOP_WAIT = 20.0  # seconds the service manager may take to let the desk go
-LOCK_PATIENCE = 2.0  # seconds a deploy, start or stop waits for the deploy lock before it is refused
 SHUTDOWN_ALLOWANCE = 90  # seconds a stopping worker gets: 10 s graceful + 30 s agent kill grace + margin
 
 # Build ID: everything the build contains (docs/designs/engine.md, section 6). It is computed over the same paths the
@@ -506,12 +506,13 @@ def deploy_source_commit() -> str:
         return ""
 
 
-def newer_reads(root: Path, ref: str, timeout: float = 30) -> bool:
+def newer_reads(root: Path, ref: str) -> bool:
     """True when the deploy source's code (what a deploy would build) reads `ref` of the repo at `root` without a
     refusal while the running build does not: the repo moved ahead of the engine (a key, a section, a flow field this
     build predates), which is not the repo's mistake and is put right by a deploy. It asks the code, never reads the
     error's words, so it holds for any change the factory makes to what it reads. False when nothing can be said (no
-    deploy source, none on disk, a source already at this build's commit, the check failing)."""
+    deploy source, none on disk, a source already at this build's commit, the check failing). A read of our own code:
+    the activity that asks it bounds how long."""
     try:
         source = deploy_source()
     except enginesource.SourceError:
@@ -527,8 +528,8 @@ def newer_reads(root: Path, ref: str, timeout: float = 30) -> bool:
         pass
     try:
         done = subprocess.run([sys.executable, "-c", READS_CODE, str(plugin), str(root), ref],
-                              capture_output=True, text=True, timeout=timeout)
-    except (OSError, subprocess.TimeoutExpired):
+                              capture_output=True, text=True)
+    except OSError:
         return False
     return done.returncode == 0
 
@@ -862,19 +863,15 @@ def prune_stores(keep: str) -> list[str]:
 def deploy_lock(what: str) -> Iterator[None]:
     """One change to the engine's builds and services at a time on this machine (install, upgrade, start, stop; the
     desk runs upgrade): a second is refused, not queued. The lock goes with its process, so one that crashed never
-    blocks the next. While held, the lock file names the holder (`deploy_running` reads it). It waits LOCK_PATIENCE
-    for a lock that is only being probed (`deploy_running` holds a shared lock for an instant) before refusing."""
-    deadline = time.monotonic() + LOCK_PATIENCE
+    blocks the next. While held, the lock file names the holder (`deploy_running` reads it). It is tried once, inside
+    the gate (DEPLOY_GATE), where no one asking about it can be: so it is refused only when a deploy holds it."""
     with ExitStack() as held:
-        while True:
+        with locks.held(DEPLOY_GATE):  # an instant: whoever is in it only tries or probes the lock
             try:
                 fd = held.enter_context(locks.held(DEPLOY_LOCK, blocking=False))
-                break
             except BlockingIOError:
-                if time.monotonic() >= deadline:
-                    raise SystemExit(f"factory engine: {deploy_running() or 'another engine change'} is running; "
-                                     "try again when it has finished") from None
-                time.sleep(0.05)
+                raise SystemExit(f"factory engine: {_holder() or 'another engine change'} is running; "
+                                 "try again when it has finished") from None
         os.ftruncate(fd, 0)
         os.write(fd, f"{what} (pid {os.getpid()}) since {time.strftime('%Y-%m-%d %H:%M:%S')}\n".encode())
         try:
@@ -886,8 +883,14 @@ def deploy_lock(what: str) -> Iterator[None]:
 def deploy_running() -> str | None:
     """Who holds the deploy lock ("upgrade (pid N) since T"), or None. Decided by the lock itself, never by the line
     or its pid (a holder that died, a pid reused after a reboot): a shared lock that can't be had means an exclusive
-    holder. The probe holds its shared lock only for an instant, and `deploy_lock` waits that out, so asking never
-    makes a real deploy fail. Advisory: the deploy that is started still takes the lock itself."""
+    holder. Probed inside the gate (DEPLOY_GATE), so asking never makes a real deploy fail. Advisory: the deploy that is
+    started still takes the lock itself."""
+    with locks.held(DEPLOY_GATE):
+        return _holder()
+
+
+def _holder() -> str | None:
+    """deploy_running, for one already in the gate."""
     try:
         fd = os.open(DEPLOY_LOCK, os.O_RDONLY)
     except OSError:

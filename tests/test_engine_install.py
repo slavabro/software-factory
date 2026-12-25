@@ -688,7 +688,7 @@ class EngineInstallTest(unittest.TestCase):
 
     def test_a_check_that_cannot_run_says_nothing(self):
         self.stub_source(reads=True)
-        with mock.patch.object(engine.subprocess, "run", side_effect=subprocess.TimeoutExpired("x", 1)):
+        with mock.patch.object(engine.subprocess, "run", side_effect=OSError("python is gone")):
             self.assertFalse(engine.newer_reads(self.tmp, "origin/main"))
 
     def test_the_build_id_of_a_commit_is_what_deploying_it_would_make(self):
