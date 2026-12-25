@@ -212,6 +212,21 @@ class RuleTests(Base):
         loose = sdlc.validate_process(project, "caller", flow_of(approve, call))
         self.assertTrue(any("ship.push" in p and "touches deploy" in p for p in loose), loose)
 
+    def test_a_called_steps_alternatives_are_renamed_and_a_calls_requirement_holds_in_each(self):
+        land = flow_of({"id": "approve", "block": "factory:approve"}, {"id": "check", "block": "repo:make"},
+                       {"id": "use", "block": "repo:make",
+                        "requires": {"any": [{"approve": "approved"}, {"check": ["ok"]}]}})
+        project = self.project(land=land)
+        made = callflow.expand(project, "caller", flow_of({"id": "land", "block": "factory:flow", "flow": "land"}))
+        self.assertEqual(made.problems, [])
+        self.assertEqual(made.steps[2]["requires"], {"any": [{"land.approve": "approved"}, {"land.check": ["ok"]}]})
+        gate = {"id": "gate", "block": "factory:approve"}
+        gated = flow_of(gate, {"id": "land", "block": "factory:flow", "flow": "land", "requires": {"gate": "approved"}})
+        steps = callflow.expand(project, "caller", gated).steps
+        self.assertEqual(steps[1]["requires"], {"gate": "approved"})
+        self.assertEqual(steps[3]["requires"], {"any": [{"land.approve": "approved", "gate": "approved"},
+                                                        {"land.check": ["ok"], "gate": "approved"}]})
+
     def test_an_authored_dotted_id_is_refused(self):
         project = self.project(land=LAND)
         said = sdlc.validate_process(project, "caller", flow_of({"id": "a.b", "block": "repo:make"}))

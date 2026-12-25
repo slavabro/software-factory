@@ -493,6 +493,11 @@ step) is checked when the step starts, and a step that has none, or another, fai
 at that step counts, so a design sent back and approved again passes. A step is also given the outcome as an input
 (`{"decision": "approve"}`, above). No project script reads a file to learn what a person decided, and a file that
 shows the decision to people (a ticked box in a design) is a view of the record, never the record.
+A requirement may name alternatives, any one of which meets it: `"requires": {"any": [{"approve-merge": "approved"},
+{"checks": "merged"}]}`. An alternative may name a script step's word (one of its block's `outcomes`, as the step
+reported it), and `factory sdlc check` checks each alternative's step and outcome. A step that touches a gated
+resource needs every way to it to hold a person's decision, or a person's own act at the forge (the catalog's
+`person_acts`: `merged`, a pull request they merged by hand, which stands for their yes).
 
 **A decision is of a version of the work (`binds`).** A human step with `binds: "head"` records, with the outcome, the head
 commit the run's work was at when it was given (the run log's outputs: what each step left). A step that `requires` it
@@ -604,7 +609,10 @@ runs the same step; one `on_fail` sends back; a word `exits` routes to a step, f
 check, which goes back to the agent) is kept with its cause: its class and its words (the command's result file's
 `cause` when it gives one, else the failed command's exit code and the end of what it printed, else the reason it
 failed), with what differs between two tries of one failure masked (a clock time, a temporary path, a number on its
-own: `flow.normal`; a commit stays, so a conflict with a main that moved is another cause). A cause the step did not
+own: `flow.normal`), and the facts the step knows about it as they are, never masked (the result file's `facts`:
+`{"against": "<commit>"}`). The state a step failed against is a fact, not words: `factory:landed` names the base the
+lane put the change out against, and `factory:ci-checks` the head CI was red on, so a conflict with a main that moved
+is another cause whatever its commit's characters. A cause the step did not
 have before in the run runs the work again. A cause it already had asks you on the step itself (the Inbox, the Desk,
 `factory sdlc run answer RUN STEP continue|stop`), naming both tries, their attempts and why: continue forgives that
 cause and the run goes on as the failure routes; stop stops the run there. A step the machine slept through never

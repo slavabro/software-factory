@@ -174,6 +174,19 @@ class CliTests(unittest.TestCase):
             self.assertEqual(self.run_cli(FakeForge(cancelled), "checks", "7")[0], TEMPFAIL)
             self.assertEqual(self.run_cli(FakeForge(again), "checks", "7")[0], TEMPFAIL)
 
+    def test_a_merged_pull_request_is_the_goal_the_step_hands_it_to_the_landing(self):
+        # merged by a person: never red, never back to the build; the step says `merged`, which its flow routes on
+        result = self.repo / "result.json"
+        with mock.patch.dict("os.environ", {"FACTORY_RESULT": str(result)}):
+            code, text = self.run_cli(FakeForge(pr(state="MERGED", checks=())), "checks", "7")
+        self.assertEqual(code, 0)
+        self.assertEqual(json.loads(result.read_text())["outcome"], "merged")
+        self.assertIn("merged", text)
+        result.unlink()
+        with mock.patch.dict("os.environ", {"FACTORY_RESULT": str(result)}):
+            self.assertEqual(self.run_cli(FakeForge(pr(state="CLOSED", checks=())), "checks", "7")[0], 1)
+        self.assertFalse(result.exists())  # closed without merging: it ends red, by state
+
     def test_not_yet_a_step_waits_for_ci_to_finish_on_the_branch_and_by_hand_it_says_run_it_again(self):
         running = FakeForge(pr(checks=(ok("Tests"), Check("CI OK", False))))
         code, text = self.run_cli(running, "checks", "7")
@@ -195,6 +208,15 @@ class CliTests(unittest.TestCase):
             self.assertEqual(self.run_cli(FakeForge(red), "checks", "7")[0], TEMPFAIL)  # its re-run asked: not yet
             self.assertEqual(self.run_cli(FakeForge(again), "checks", "7")[0], 1)
             self.assertFalse((out / "checks.md").exists())  # only a pass is kept: red goes back to the build
+
+    def test_red_checks_name_the_head_they_failed_on_as_a_fact_for_the_steps_cause(self):
+        red, again = (pr(checks=(Check("Tests", True, "failure", at),)) for at in ("t1", "t2"))
+        result = self.repo / "result.json"
+        with mock.patch.dict("os.environ", {"FACTORY_OUT": str(self.repo / "out"), "FACTORY_RESULT": str(result)}):
+            self.assertEqual(self.run_cli(FakeForge(red), "checks", "7")[0], 0)  # its re-run asked: the step waits
+            self.assertNotIn("facts", json.loads(result.read_text()))
+            self.assertEqual(self.run_cli(FakeForge(again), "checks", "7")[0], 1)
+        self.assertEqual(json.loads(result.read_text())["facts"], {"head": HEAD})
 
 
 def run_checks(forge, reads=None, log=lambda head: "FAILED tests/test_x.py::test_y - assert 1 == 2", out=None,
@@ -307,7 +329,6 @@ class ChecksTests(unittest.TestCase):
 
         forge = Pushed(pr(), pr(), at=["b" * 40, HEAD])
         self.assertEqual(run_checks(forge)[0], 0)
-        self.assertEqual(run_checks(FakeForge(pr(state="MERGED")))[0], 1)
         self.assertEqual(run_checks(FakeForge(pr(state="CLOSED", checks=())))[0], 1)  # closed: ends by state
 
     def test_a_forge_that_cannot_be_read_is_the_worlds(self):

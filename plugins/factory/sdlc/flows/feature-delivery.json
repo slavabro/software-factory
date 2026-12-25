@@ -209,9 +209,12 @@
     {
       "id": "checks",
       "block": "factory:ci-checks",
-      "description": "Wait for the checks on the head you are asked about: red goes back to the build with the failed jobs' log",
+      "description": "Wait for the checks on the head you are asked about: red goes back to the build with the failed jobs' log; merged by you, it goes to the lane",
       "on_fail": {
         "back_to": "build"
+      },
+      "exits": {
+        "merged": "queue"
       }
     },
     {
@@ -347,9 +350,16 @@
     {
       "id": "queue",
       "block": "factory:queue",
-      "description": "Put it in the lane: you said yes, and the yes is its place in line",
+      "description": "Put it in the lane: you said yes (or merged it yourself), and the yes is its place in line",
       "requires": {
-        "approve-merge": "approved"
+        "any": [
+          {
+            "approve-merge": "approved"
+          },
+          {
+            "checks": "merged"
+          }
+        ]
       }
     },
     {
@@ -362,7 +372,14 @@
         "rollout": "end"
       },
       "requires": {
-        "approve-merge": "approved"
+        "any": [
+          {
+            "approve-merge": "approved"
+          },
+          {
+            "checks": "merged"
+          }
+        ]
       },
       "on_fail": {
         "back_to": "build"

@@ -470,7 +470,8 @@ PROBE = """[ -n "$PROBE_FAILS" ] && { echo "the gate is red"; exit 1; }
 git fetch -q origin main
 if git merge -q --no-commit --no-ff origin/main > /dev/null 2>&1; then git merge --abort 2> /dev/null; exit 0; fi
 git merge --abort 2> /dev/null
-printf '{"summary": "merge conflict with main", "outcome": "conflict"}' > "$FACTORY_RESULT"
+printf '{"summary": "merge conflict with main", "outcome": "conflict", "facts": {"against": "%s"}}' \
+    "$(git rev-parse origin/main)" > "$FACTORY_RESULT"
 echo "merge conflict with main at $(git rev-parse --short origin/main)"
 exit 1
 """
@@ -578,7 +579,7 @@ class RealConflict(Base):
         done = self.script("check")
         self.assertFalse(done["ok"])
         row = runlog.get(self.run_id).steps[-1]
-        self.assertEqual((row.step, row.result, row.cause), ("check", "failed", "conflict"))
+        self.assertEqual((row.step, row.result, row.cause), ("check", "failed", "conflict"), done)  # what it said
         self.assertEqual(self.next(), "sync")
         began = flow.begin(self.p, self.run_id, "sync")
         self.assertTrue(began["ok"], began)
@@ -865,7 +866,20 @@ class ConsumerPatches(Base):
                       "set": {"report-merge": {"inputs": {"looks": {"from": "look", "file": "looks.md"}}}}})
         self.clean()
         self.assertIn("sync", self.order())  # its way back is the review, which this patch keeps
+        plan = {e["id"]: e for e in flow.plan(self.p, "feature-delivery")}
+        self.assertEqual(plan["queue"]["requires"], {"approve-merge": ["approved"]})  # the way through checks is left out
         self.starts()
+
+    def test_a_patch_that_skips_every_way_to_the_lane_is_refused_and_the_lane_stays_guarded(self):
+        self.project({"skip": ["approve-merge", "checks"]})
+        for sid in ("queue", "landed"):
+            self.assertTrue([e for e in self.report.errors if f"`{sid}`" in e and "requires" in e
+                             and "`approve-merge` is not an earlier step" in e], (sid, self.report.errors))
+        plan = {e["id"]: e for e in flow.plan(self.p, "feature-delivery")}
+        self.assertEqual(plan["queue"]["requires"], {"any": [{"approve-merge": ["approved"]}, {"checks": ["merged"]}]})
+        nothing = runlog.Run(id="r", project="x", root=str(self.repo), process="feature-delivery", target="project",
+                             subject="", who="", session="", executor="engine", billing="plan", started="t")
+        self.assertNotEqual(flow.unmet(self.p, nothing, plan["queue"]), "")  # it never runs unasked
 
     def test_a_patch_without_the_naming_step_goes_on_past_the_side_path(self):  # (c)
         self.project({"skip": ["name-in-pr"]})

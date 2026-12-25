@@ -33,7 +33,7 @@ import dataclasses
 from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
 from typing import Any
-from collections.abc import Container, Mapping, Sequence
+from collections.abc import Callable, Container, Mapping, Sequence
 
 from . import causes
 from . import config as config_mod
@@ -151,6 +151,7 @@ class Catalog:
     human_outcomes: list[str]
     binds: list[str]
     gated_resources: list[str]
+    person_acts: list[str]  # a step's word for what a person did themselves at the forge: it may stand for their yes
     trust_after: int
     chain_depth: int
     call_depth: int
@@ -239,7 +240,7 @@ def _strs(value: Any) -> bool:
 def load_catalog(directory: Path = FACTORY_DIR) -> Catalog:
     path = directory / "catalog.toml"
     raw = _toml(path)
-    lists = ("models", "asks", "executors", "human_outcomes", "binds", "gated_resources")
+    lists = ("models", "asks", "executors", "human_outcomes", "binds", "gated_resources", "person_acts")
     tables = ("resources", "events")
     ints = ("trust_after", "chain_depth", "call_depth")
     known = set(lists) | set(tables) | set(ints) | {"defaults", "views", "review_sets", "actions", "cheap_model", "unattended"}
@@ -277,7 +278,8 @@ def load_catalog(directory: Path = FACTORY_DIR) -> Catalog:
         problems += [f"[actions.{aid}]: {p}" for p in action_problems(action)]
     catalog = Catalog(
         models=raw["models"], cheap_model=raw["cheap_model"], asks=raw["asks"], executors=raw["executors"], human_outcomes=raw["human_outcomes"], binds=raw["binds"],
-        gated_resources=raw["gated_resources"], trust_after=raw["trust_after"], chain_depth=raw["chain_depth"],
+        gated_resources=raw["gated_resources"], person_acts=raw["person_acts"], trust_after=raw["trust_after"],
+        chain_depth=raw["chain_depth"],
         call_depth=raw["call_depth"],
         resources=raw["resources"], events=raw["events"], defaults=defaults, views=views, review_sets=review_sets,
         actions=actions, unattended=str(raw.get("unattended", "")).strip(),
@@ -666,6 +668,24 @@ def _drop_routes_to(steps: list[Any], gone: set[str]) -> list[tuple[Any, str, st
     return dropped
 
 
+def _drop_ways_to(steps: list[Any], gone: set[str]) -> list[tuple[Any, str]]:
+    """Drop, in place, each `requires` alternative that names a step in `gone`: it can never be met. This only narrows
+    the ways: one left is the requirement as a single form, and with none left the requirement stays whole, so the check
+    refuses the patch and the step never runs unguarded. (step, the skipped step) for each dropped."""
+    dropped = []
+    for group in _step_lists(steps):
+        for step in group:
+            if not (isinstance(step, dict) and isinstance(step.get("requires"), dict) and ANY in step["requires"]):
+                continue
+            ways = requirement_ways(step["requires"])
+            kept = [w for w in ways if not set(w) & gone]
+            if len(kept) == len(ways) or not kept:
+                continue
+            dropped += [(step.get("id"), sid) for w in ways if w not in kept for sid in sorted(set(w) & gone)]
+            step["requires"] = requirement_of(kept)
+    return dropped
+
+
 def apply_patch(base: dict[str, Any], top: dict[str, Any], label: str,
                 gone_ok: bool = False, notes: list[str] | None = None) -> tuple[dict[str, Any], list[str]]:
     """A shipped (or other) flow with a patch applied: `set` changes the named step's settings (a setting's value is replaced as
@@ -727,6 +747,10 @@ def apply_patch(base: dict[str, Any], top: dict[str, Any], label: str,
         if notes is not None:
             notes.append(f"`{sid}` exits.{word} → `{target}` is left out, and the route with it (patch.skip drops side "
                          f"step `{target}`): a `{word}` there takes the step's other route, as before the side path")
+    for sid, target in _drop_ways_to(steps, set(skips)):
+        if notes is not None:
+            notes.append(f"`{sid}` requires: the way through `{target}` is left out (patch.skip drops it): the others "
+                         "still meet it")
     for n, ins in enumerate(inserts, 1):
         if not (isinstance(ins, dict) and isinstance(ins.get("step"), dict) and isinstance(ins["step"].get("id"), str)
                 and ("after" in ins) != ("before" in ins)):
@@ -777,7 +801,8 @@ def _dangling(flow: Mapping[str, Any]) -> list[tuple[str, str]]:
             continue
         on_fail, inputs = step.get("on_fail"), step.get("inputs")
         refs = [on_fail.get("back_to")] if isinstance(on_fail, dict) else []
-        refs += list((step.get("exits") or {}).values()) + list(step.get("requires") or {})
+        refs += list((step.get("exits") or {}).values()) + [k for w in requirement_ways(step.get("requires"))
+                                                             for k in w]
         for given in (inputs or {}).values() if isinstance(inputs, dict) else []:
             if isinstance(given, dict):
                 refs += [given.get("from"), given.get("decision")]
@@ -1091,18 +1116,60 @@ def _setting_problems(kind: str, key: str, value: Any, catalog: Catalog, step_id
     return []
 
 
-def requires_problems(value: Any, catalog: Catalog, earlier: list[str]) -> list[str]:
-    """`requires`: {an earlier step's id: the outcome, or a list of outcomes, a person's decision there must have}. The
-    flow checks it when the step starts, in the run's own record of who decided what: no file to tick or to edit."""
+ANY = "any"  # `requires: {"any": [...]}`: alternatives, any one of which meets it
+
+
+def requirement_ways(value: Any) -> list[dict[str, Any]]:
+    """The ways a `requires` is met: its one {step: outcome(s)}, or each of its `any` alternatives."""
+    if isinstance(value, dict) and set(value) == {ANY} and isinstance(value[ANY], list):
+        return [w for w in value[ANY] if isinstance(w, dict)]
+    return [value] if isinstance(value, dict) else []
+
+
+def requirement_of(ways: list[dict[str, Any]]) -> dict[str, Any]:
+    """A `requires` written from its ways: the one form for a single way, `any` for several."""
+    return ways[0] if len(ways) == 1 else {ANY: ways}
+
+
+def rename_requirement(value: Any, to: Callable[[str], str]) -> Any:
+    """`value` with each step it names renamed by `to`, in its own form; not a requirement, as it is."""
+    ways = requirement_ways(value)
+    return requirement_of([{to(k): v for k, v in w.items()} for w in ways]) if ways else value
+
+
+def both_requirements(first: Any, then: Any) -> Any:
+    """A requirement met when `first` and `then` both are: each way of one with each way of the other."""
+    if not requirement_ways(first):
+        return then
+    return requirement_of([{**a, **b} for a in requirement_ways(first) for b in requirement_ways(then)])
+
+
+def requires_problems(value: Any, catalog: Catalog, earlier: list[str],
+                      outcomes_of: dict[str, list[str]] | None = None) -> list[str]:
+    """`requires`: {an earlier step's id: the outcome, or a list of outcomes, it must have ended with}: a person's
+    decision at a human step, or a word a script step reports (its block's `outcomes`). `{"any": [{...}, {...}]}` is
+    met by any one of them. The flow checks it when the step starts, in the run's own record of who decided what and
+    what each step reported: no file to tick or to edit. `outcomes_of`: what each earlier step can end with (checked
+    where the steps' blocks are known)."""
+    shape = ["requires: {\"approve\": \"approved\"}, or {\"any\": [{...}, {...}]}: earlier steps and the outcomes "
+             "they must have"]
     if not isinstance(value, dict) or not value:
-        return ["requires: {\"approve\": \"approved\"}: an earlier human step and the outcome it must have"]
+        return shape
+    if ANY in value and (set(value) != {ANY} or not isinstance(value[ANY], list) or not value[ANY]
+                         or not all(isinstance(w, dict) and w for w in value[ANY])):
+        return ["requires.any: a list of one or more {step: outcome} alternatives"]
     found = []
-    for step_id, wanted in value.items():
-        if step_id not in earlier:
-            found.append(f"requires: `{step_id}` is not an earlier step")
-        options = [wanted] if isinstance(wanted, str) else wanted
-        if not isinstance(options, list) or not options or not all(o in catalog.human_outcomes for o in options):
-            found.append(f"requires.{step_id}: one or more of {', '.join(catalog.human_outcomes)}")
+    for way in requirement_ways(value):
+        for step_id, wanted in way.items():
+            if step_id not in earlier:
+                found.append(f"requires: `{step_id}` is not an earlier step")
+                continue
+            options = [wanted] if isinstance(wanted, str) else wanted
+            can = None if outcomes_of is None else outcomes_of.get(step_id, [])
+            if not isinstance(options, list) or not options or not all(isinstance(o, str) for o in options):
+                found.append(f"requires.{step_id}: one or more outcomes")
+            elif can is not None and not all(o in can for o in options):
+                found.append(f"requires.{step_id}: one or more of {', '.join(can) or 'none: it reports none'}")
     return found
 
 
@@ -1248,6 +1315,7 @@ def input_problems(process: dict[str, Any], project: "Project") -> list[str]:
     found: list[str] = []
     made: dict[str, list[str]] = {}  # earlier steps' files, in run order
     decidable: set[str] = set()  # earlier human steps: where a person's decision can be read
+    reports: dict[str, list[str]] = {}  # earlier steps a `requires` can read: a person's decisions, a script's words
     scripts: dict[str, bool] = {}  # earlier steps: whether each is a script
     names = set(templates.available(project.dir))
     order = [s for s in _all_steps(process) if isinstance(s.get("id"), str)]
@@ -1262,8 +1330,15 @@ def input_problems(process: dict[str, Any], project: "Project") -> list[str]:
         label = f"step `{step.get('id')}`"
         required = step.get("requires")
         if isinstance(required, dict):
-            found += [f"{label}: requires: `{sid}` is not an earlier human step" for sid in required
-                      if sid not in decidable]
+            ways = requirement_ways(required)
+            found += [f"{label}: requires: `{sid}` is not an earlier human step, nor one that reports an outcome"
+                      for sid in dict.fromkeys(k for w in ways for k in w) if sid not in reports]
+            for way in ways:
+                for sid, wanted in way.items():
+                    options = [wanted] if isinstance(wanted, str) else wanted
+                    if sid in reports and isinstance(options, list) and not all(o in reports[sid] for o in options):
+                        found.append(f"{label}: requires.{sid}: one or more of "
+                                     f"{', '.join(reports[sid]) or 'none: it reports none'}")
         if isinstance(given, dict):
             for name, item in given.items():
                 if not isinstance(item, dict):
@@ -1314,6 +1389,9 @@ def input_problems(process: dict[str, Any], project: "Project") -> list[str]:
             made[step["id"]] = list(makes) if isinstance(makes, list) else []
             if block.kind == "human":
                 decidable.add(step["id"])
+                reports[step["id"]] = list(project.catalog.human_outcomes)
+            elif block.kind == "script" and block.outcomes:
+                reports[step["id"]] = list(block.outcomes)
     steps = process.get("steps")
     return found + step_input_problems(steps if isinstance(steps, list) else [], project)
 
@@ -1708,22 +1786,26 @@ def unmet_needs(project: Project, pid: str) -> list[str]:
 
 def gate_problems(process: dict[str, Any], project: Project) -> list[str]:
     """A gate nothing requires is decoration. In a flow with a human step, a step that touches a gated resource (the
-    catalog's `gated_resources`, e.g. a deploy) comes after it and `requires` one: the flow checks the decision, in the
-    run's own record, when the step starts, so a flow that goes back (a failure, a retry) and comes forward again cannot
-    reach it on a decision it never got for that work."""
+    catalog's `gated_resources`, e.g. a deploy) comes after it and every way to it `requires` one, or a person's own act
+    at the forge (the catalog's `person_acts`: a merge they made by hand): the flow checks it, in the run's own record,
+    when the step starts, so a flow that goes back (a failure, a retry) and comes forward again cannot reach it on a
+    decision it never got for that work."""
     found: list[str] = []
     decisions: list[str] = []
+    acts = set(project.catalog.person_acts)
     for step in _all_steps(process):
         block = project.blocks.get(step.get("block", ""))
         if block is None or "steps" in step:
             continue
         if block.kind == "human":
             decisions.append(str(step.get("id")))
-        elif decisions and block.touches in project.catalog.gated_resources \
-                and not set(step.get("requires") or ()) & set(decisions):
+        elif decisions and block.touches in project.catalog.gated_resources and not all(
+                set(way) & set(decisions) or any(acts & set([w] if isinstance(w, str) else w) for w in way.values())
+                for way in requirement_ways(step.get("requires")) or [{}]):
+            one = "" if len(requirement_ways(step.get("requires"))) < 2 else " in one of its ways"
             found.append(f"step `{step.get('id')}`: it touches {block.touches} after the decision at "
-                         f"{', '.join(f'`{d}`' for d in decisions)} but requires none of them: add "
-                         f"`requires` ({{\"{decisions[-1]}\": \"approved\"}})")
+                         f"{', '.join(f'`{d}`' for d in decisions)} but requires none of them{one} (nor a person's own "
+                         f"act): add `requires` ({{\"{decisions[-1]}\": \"approved\"}})")
     return found
 
 
@@ -2583,7 +2665,9 @@ def _flow_main(args: argparse.Namespace, cfg: Config, project: Project) -> int:
                         how = ", ".join(e.get("commands", []))
                     hooks = "".join(f"  · {ph}: {', '.join(h.get('name') or h.get('run') or h.get('script') for h in e[ph])}"
                                     for ph in HOOK_PHASES if e.get(ph))
-                    hooks += "".join(f"  · needs {k} = {' or '.join(v)}" for k, v in e.get("requires", {}).items())
+                    ways = [", ".join(f"{k} = {' or '.join(v)}" for k, v in w.items())
+                            for w in requirement_ways(e.get("requires"))]
+                    hooks += f"  · needs {' or '.join(ways)}" if ways else ""
                     hooks += "".join(f"  · {w} → {to}" for w, to in (e.get("exits") or {}).items() if to != "next")
                     if e.get("side"):  # off the normal pass: say how the run gets there
                         hooks += "  · side: " + _entered(entries, e)

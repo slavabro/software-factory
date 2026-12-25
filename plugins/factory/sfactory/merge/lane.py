@@ -48,7 +48,7 @@ from .checks import Say, State, judge, newest_failed
 from .decide import Policy, permits, short
 from .forge import Forge, ForgeError
 from .gitrepo import Git, GitError
-from .model import TEMPFAIL
+from .model import MERGED, TEMPFAIL, PullRequest
 
 QUEUED = "lane.queued"  # the event a change entering the lane leaves: the landing flow starts on it
 LANDED_EVENT = "lane.landed"  # the lane's word that a change landed and its rollout is final: a run waiting on it goes on
@@ -116,6 +116,9 @@ class Lane:
         person's release), the lane's label goes on. 0 queued; 1 not open, or the forge refused."""
         try:
             pr = self.forge.pull_request(number)
+            if pr.state == MERGED:  # the person merged it themselves: it has landed, and the run's wait reads so
+                self.merged(queue.queue(self.project, number, pr.head, pr.title, by), pr)
+                return 0
             if pr.state != "OPEN":
                 self.say(f"#{number} is {pr.state.lower()}: nothing to land")
                 return 1
@@ -210,6 +213,9 @@ class Lane:
             else:
                 if self.git.contains(tip, entry.candidate):
                     return self.landed(entry, pr.branch, pr.cross_repo)  # moved before the lane stopped: recorded now
+        if pr.state == MERGED:  # merged outside the lane: the goal, reached by the person's own hand
+            self.merged(entry, pr)
+            return Turn.AGAIN
         if pr.state != "OPEN":
             queue.put(entry, state=queue.GONE, reason=f"{pr.state.lower()} outside the lane")
             return Turn.AGAIN
@@ -230,7 +236,8 @@ class Lane:
                 if not first:
                     return Turn.WAIT
                 return self.put_out(entry, "conflict", f"conflicts with {self.base} at {short(tip)} in "
-                                    + ", ".join(built.conflicts[:8]) + (" …" if len(built.conflicts) > 8 else ""))
+                                    + ", ".join(built.conflicts[:8]) + (" …" if len(built.conflicts) > 8 else ""),
+                                    against=tip)
             candidate = built.sha
             refused = self.git.push(candidate, f"{BRANCH}{entry.pr}", force=True)
             if refused:
@@ -321,9 +328,21 @@ class Lane:
             self.forge.delete_branch(branch)
         return Turn.AGAIN
 
-    def put_out(self, entry: queue.Entry, outcome: str, reason: str, log: str = "") -> Turn:
-        """Out of the lane, with the reason (and the log) on the pull request and in the record; its run takes it back."""
-        queue.put(entry, state=queue.OUT, outcome=outcome, reason=reason, log=log, candidate="", base="")
+    def merged(self, entry: queue.Entry, pr: PullRequest) -> None:
+        """A pull request the person merged outside the lane has landed, as the forge merged it (its merge commit,
+        else its head): recorded as the lane records its own landings, so its rollout is followed and its run told."""
+        at = pr.merge_commit or pr.head
+        queue.put(entry, state=queue.LANDED, landed=at, landed_at=queue.now(), candidate="", base="",
+                  rollout_state=rollouts_mod.WAITING if self.rollouts else rollouts_mod.NONE,
+                  reason=f"merged by hand on {self.base} as {short(at)}")
+        self.say(f"LANDED #{entry.pr} as {short(at)}: merged by hand  {entry.title}")
+
+    def put_out(self, entry: queue.Entry, outcome: str, reason: str, log: str = "", against: str | None = None) -> Turn:
+        """Out of the lane, with the reason (and the log) on the pull request and in the record; its run takes it back.
+        The record keeps the base it failed against (`against`: the tip it conflicts with; else the base its candidate
+        was built on), which its run's cause names (`landing`)."""
+        queue.put(entry, state=queue.OUT, outcome=outcome, reason=reason, log=log, candidate="",
+                  base=entry.base if against is None else against)
         self.say(f"PUT OUT #{entry.pr}: {reason}")
         body = f"{OUT_MARKER}\n**Put out of the lane:** {reason}."
         if log:
@@ -370,11 +389,11 @@ def pending(project: str, base: str, forge: Forge) -> str:
 
 
 def landing(project: str, number: int, say: Say,
-            outcome: Callable[[str, str], None] = lambda word, summary: None) -> int | None:
+            outcome: Callable[[str, str, dict[str, str]], None] = lambda word, summary, facts: None) -> int | None:
     """One read of the lane's record for the pull request: the delivery run's "wait for the landing". The landing flow
     writes the record; this only reads it. 0 landed and its rollout healthy (or the project ships nothing); 1 put out
-    (`outcome(word, why)`: conflict, checks or rules, the failed jobs' log said last, so the step it goes back to reads
-    it), its rollout failed (`rollout`), closed outside the lane, or not in the lane; None while it is not settled: the
+    (`outcome(word, why, facts)`: conflict, checks or rules, the failed jobs' log said last, so the step it goes back
+    to reads it; `facts`, the base it failed against, which the step's cause names), its rollout failed (`rollout`), closed outside the lane, or not in the lane; None while it is not settled: the
     step waits for the lane's word on it (TOLD), which the landing flow sends once it is."""
     entry = queue.get(project, number)
     if entry is None:
@@ -387,7 +406,7 @@ def landing(project: str, number: int, say: Say,
         words = f"landed as {short(entry.landed)}; its rollout: {entry.rollout_state or rollouts_mod.WAITING}"
     say(f"LANDING #{number}: {words}")
     if entry.state == queue.OUT:
-        outcome(entry.outcome, entry.reason)
+        outcome(entry.outcome, entry.reason, {"against": entry.base} if entry.base else {})
         if entry.log:
             say("The failed jobs' log:")
             say(entry.log)
@@ -396,7 +415,8 @@ def landing(project: str, number: int, say: Say,
         return 1
     if entry.state == queue.LANDED and entry.rollout_state in rollouts_mod.FINAL:
         if entry.rollout_state == rollouts_mod.FAILED:
-            outcome("rollout", f"the rollout that carries it failed ({entry.rollout}): revert it, or fix forward")
+            outcome("rollout", f"the rollout that carries it failed ({entry.rollout}): revert it, or fix forward",
+                    {"landed": entry.landed})
             return 1
         return 0
     return None

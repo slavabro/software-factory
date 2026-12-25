@@ -170,6 +170,43 @@ class LaneTests(LaneCase):
         self.assertEqual(self.main(), self.forge.prs[1].head)
         self.assertEqual(git(self.here, "ls-remote", "origin", "refs/heads/lane/*"), "")  # no candidate branch was made
 
+    def merged_by_hand(self, number):
+        """A person merges the pull request outside the lane (a merge commit on main), as the forge then says."""
+        git(self.work, "fetch", "-q")
+        git(self.work, "checkout", "-q", "-B", "main", "origin/main")
+        git(self.work, "merge", "-q", "--no-ff", "-m", f"Merge #{number}", f"origin/{self.forge.prs[number].branch}")
+        git(self.work, "push", "-q", "origin", "main")
+        merge = git(self.work, "rev-parse", "HEAD")
+        self.forge.prs[number] = replace(self.forge.prs[number], state="MERGED", merge_commit=merge)
+        return merge
+
+    def test_a_change_merged_by_hand_while_it_waits_has_landed_and_one_closed_is_gone(self):
+        # a merged pull request is the goal: never put out, never back to its build; landing() reads it as landed
+        self.queued(1, "one", "b.txt", "b\n")
+        self.queued(2, "two", "c.txt", "c\n")
+        merge = self.merged_by_hand(1)
+        self.forge.prs[2] = replace(self.forge.prs[2], state="CLOSED")
+        self.assertEqual(self.landing(self.lane()), 0)
+        one, two = self.entry(1), self.entry(2)
+        self.assertEqual((one.state, one.landed, one.by), (queue.LANDED, merge, "test"))
+        self.assertEqual(two.state, queue.GONE)
+        self.assertEqual(lane.landing(self.project, 1, self.said.append), 0)
+        self.assertEqual(lane.landing(self.project, 2, self.said.append), 1)
+
+    def test_the_yes_for_a_change_already_merged_records_it_landed(self):
+        # the run's queue step finds it merged by hand: the lane records it landed, and the run's wait reads that
+        self.branch("one", "b.txt", "b\n")
+        self.forge.add(1, "one")
+        merge = self.merged_by_hand(1)
+        self.assertEqual(self.lane().enter(1, "run-1"), 0)
+        one = self.entry(1)
+        self.assertEqual((one.state, one.landed, one.by), (queue.LANDED, merge, "run-1"))
+        self.assertEqual(lane.landing(self.project, 1, self.said.append), 0)
+        self.branch("two", "c.txt", "c\n")
+        self.forge.add(2, "two", state="CLOSED")
+        self.assertEqual(self.lane().enter(2, "run-2"), 1)  # closed without merging: nothing landed
+        self.assertIsNone(self.entry(2))
+
     def test_a_conflict_is_put_out_and_the_lane_goes_on(self):
         self.queued(1, "one", "a.txt", "one\nTWO\nthree\n")
         self.queued(2, "two", "a.txt", "one\nZWEI\nthree\n")
@@ -179,6 +216,7 @@ class LaneTests(LaneCase):
         out = self.entry(2)
         self.assertEqual(out.outcome, "conflict")
         self.assertIn("a.txt", out.reason)
+        self.assertEqual(out.base, self.entry(1).landed)  # the commit it conflicts with: its run's cause names it
         self.assertIn("Put out of the lane", self.forge.comments[2][0])
         self.assertNotIn(lane.LABEL, self.forge.labels[2])
 
@@ -186,9 +224,11 @@ class LaneTests(LaneCase):
         self.queued(1, "one", "b.txt", "b\n")
         self.queued(2, "two", "c.txt", "c\n")
         self.forge.scripts[1] = [RED, RUNNING, RED]
+        before = self.main()
         self.assertEqual(self.landing(self.lane()), 0)
         self.assertEqual((self.entry(1).state, self.entry(1).outcome, self.entry(2).state),
                          (queue.OUT, "checks", queue.LANDED))
+        self.assertEqual(self.entry(1).base, before)  # the base its red candidate was built on
         self.assertEqual(self.forge.calls.count(("rerun", 1)), 1)
         self.assertIn("FAILED tests/test_x.py::test_y", self.entry(1).log)
         self.assertIn("FAILED tests/test_x.py::test_y", self.forge.comments[1][0])
@@ -409,8 +449,9 @@ class WaitForTheLanding(LaneCase):
     not settled yet, the step waits for the lane's word on it, which a landing pass owes every run that waits."""
 
     def read(self, number):
-        words, said = [], []
-        code = lane.landing(self.project, number, said.append, lambda word, why: words.append(word))
+        words, said, self.facts = [], [], []
+        code = lane.landing(self.project, number, said.append,
+                            lambda word, why, facts: (words.append(word), self.facts.append(facts)))
         return code, words, said
 
     def waiting_run(self, number):
@@ -435,6 +476,7 @@ class WaitForTheLanding(LaneCase):
         self.forge.scripts[3] = [RED]
         self.landing(self.lane())
         self.assertEqual(self.read(2)[:2], (1, ["conflict"]))
+        self.assertEqual(self.facts, [{"against": self.entry(1).landed}])  # the step's cause names the commit
         code, words, said = self.read(3)
         self.assertEqual((code, words), (1, ["checks"]))
         self.assertIn("FAILED tests/test_x.py::test_y", said[-1])  # the build it goes back to reads what broke

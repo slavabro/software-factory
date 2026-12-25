@@ -21,12 +21,13 @@ from pathlib import Path
 
 from .decide import Policy, ci_words, gate_green, short, standing, world_failed
 from .forge import Forge, ForgeError
-from .model import FAILED_CONCLUSIONS, TEMPFAIL, Check, PullRequest
+from .model import FAILED_CONCLUSIONS, MERGED, TEMPFAIL, Check, PullRequest
 
 Say = Callable[[str], None]
 
 LOG_LINES = 200  # of each failed run's log: the end of a test run is where it says what broke
 
+MERGED_WORD = "merged"  # the step's outcome for a pull request the person merged (blocks/ci-checks.toml `outcomes`)
 KEPT = "checks.md"  # what a step that waited keeps: CI passed on the pull request, and the commit it passed on
 
 
@@ -36,7 +37,8 @@ class State(StrEnum):
     WORLD = "world"  # every red check was ended by the world (cancelled, timed out, never started)
     WAIT = "wait"  # not known yet
     NONE = "none"  # no checks on the commit (yet, or CI skipped it)
-    GONE = "gone"  # the pull request is not open
+    GONE = "gone"  # the pull request closed without merging
+    MERGED = "merged"  # the person merged it: the goal, which the landing takes from here
 
 
 @dataclass(frozen=True)
@@ -49,6 +51,8 @@ class Reading:
 def read(pr: PullRequest, pushed: str | None, files: tuple[str, ...], policy: Policy) -> Reading:
     """The checks of the pull request's head, judged once none of them runs; a docs-only change (the paths CI skips)
     with none passes. Pure."""
+    if pr.state == MERGED:
+        return Reading(State.MERGED, "the pull request is merged: the landing takes it from here", pr.head)
     if pr.state != "OPEN":
         return Reading(State.GONE, f"the pull request is {pr.state.lower()}", pr.head)
     if pushed and pushed != pr.head:
@@ -111,17 +115,21 @@ def newest_failed(checks: tuple[Check, ...]) -> str:
 def check_once(forge: Forge, number: int, policy: Policy, say: Say, log: Callable[[str], str],
                hold: Callable[[str], tuple[bool, str] | None] = lambda head: None,
                passed: Callable[[Reading], None] = lambda seen: None, out: Path | None = None,
-               configured: Callable[[], bool] = lambda: True) -> tuple[int | None, str]:
-    """One read of the checks on the pull request's head: (exit, its branch). 0 passed; 1 red, with `log(head)` said
-    last (where a step's tail shows it), not open, or no CI that could ever judge it; 75 the forge could not be read, or
-    the world ended a job again after one re-run (the step runs again: never the work before it); None not known yet,
+               configured: Callable[[], bool] = lambda: True,
+               failed_on: Callable[[str], None] = lambda head: None,
+               outcome: Callable[[str], None] = lambda word: None) -> tuple[int | None, str]:
+    """One read of the checks on the pull request's head: (exit, its branch). 0 passed, or merged by the person (the
+    goal: `outcome(MERGED_WORD)`, which the step's flow routes to the landing, never back to the build); 1 red, with
+    `log(head)` said last (where a step's tail shows it), closed without merging, or no CI that could ever judge it; 75
+    the forge could not be read, or the world ended a job again after one re-run (the step runs again: never the work
+    before it); None not known yet,
     a re-run asked for, or the CI system re-running it itself (`hold(head)`, as the merge gate reads it): the step
     waits for the next CI run to finish on the branch. A head with no checks is read once more for whether CI could
     run at all: docs-only (`[merge] docs_only`, the paths CI skips) passes, and a repo with no CI configured
     (`configured`, the CI system's own answer) passes unless a gate check is named that can never be green. Red
     checks run again once before they count, so one flaky test does not send the work back, and checks red on their
     own re-run count; the re-run asked for on each head is kept in `out` between reads, and counts once a failure
-    newer than it shows."""
+    newer than it shows. Red, `failed_on(head)` is told the commit it failed on: the step's cause names it."""
     try:
         pr = forge.pull_request(number)
         seen = read(pr, None if pr.cross_repo else forge.pushed(pr.branch),
@@ -132,6 +140,9 @@ def check_once(forge: Forge, number: int, policy: Policy, say: Say, log: Callabl
     say(f"CHECKS #{number}" + (f" at {short(seen.head)}" if seen.head else "") + f": {seen.words}")
     if seen.state is State.PASSED:
         passed(seen)
+        return 0, pr.branch
+    if seen.state is State.MERGED:
+        outcome(MERGED_WORD)
         return 0, pr.branch
     if seen.state is State.GONE:
         return 1, pr.branch
@@ -191,6 +202,7 @@ def check_once(forge: Forge, number: int, policy: Policy, say: Say, log: Callabl
         text = log(seen.head).strip()
     except Exception as e:  # noqa: BLE001 — whatever the CI system's command does: said, never raised
         text = f"(the log could not be read: {str(e)[:200]})"
+    failed_on(seen.head)
     say(f"RED #{number} at {short(seen.head)}: fix it on this branch. The failed jobs' log:")
     say(text or "(the CI system kept no log of the failed jobs)")
     return 1, pr.branch
