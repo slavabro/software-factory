@@ -11,6 +11,8 @@ max_parallel = 10         # run places: task runs working at once on this machin
                           # max_parallel: a project's own)
 world_pause_seconds = 60  # how long a step the outside world failed waits before its one rerun (its own Retry-After wins)
 stop_grace = 30           # seconds stopped work (an agent session, a setup command) gets to save before it is killed
+retention_days = 30       # how long Temporal keeps a closed run's history (the namespace's retention): how far back
+                          # a read of it (a flow's trigger figure) can look
 heartbeat_timeout_seconds = 180  # how long a running step's worker may go unheard before Temporal takes it as lost
                           # (engine/liveness.py): the one bound on any activity. A step itself takes what it takes.
 time_zone = "Asia/Jerusalem"  # the company's zone: flows' cron schedules, "today" on the Desk; default: the system's
@@ -78,6 +80,7 @@ KEYS = {
     "network_encrypts", "feeds", "control_plane_url", "max_parallel", "discuss_in", "world_pause_seconds", "at_once",
     "readings",
     "stop_grace",
+    "retention_days",
     "heartbeat_timeout_seconds",
 }
 FEED_KEYS = {"pull_seconds", "reconcile_seconds"}
@@ -122,6 +125,10 @@ class EngineSettings:
     # chosen: how soon a service, a network or a tool outside the factory comes back can't be seen from here
     world_pause_seconds: int = 60
     stop_grace: int = install.Shared.stop_grace  # seconds stopped work gets to save before it is killed (runner)
+    # how long Temporal keeps a closed workflow's history, the namespace's retention (ops.ensure_namespace sets it),
+    # and so how far back a reader of history may look; 30 days is what the namespace kept before it was a setting
+    # chosen: how long Temporal keeps what it ran is the operator's policy, its disk against how far back it reads
+    retention_days: int = 30
     # how long a running activity's worker may go unheard before Temporal takes it as lost and its run goes on without
     # it (engine/liveness.py: the one bound on any activity; what a step takes is its own). A person weighs a lost
     # worker noticed sooner against a busy machine's pause taken for one.
@@ -275,6 +282,8 @@ def parse(raw: dict[str, Any], path: Path | str = "engine.toml") -> EngineSettin
     if "max_parallel" in raw and (type(raw["max_parallel"]) is not int or raw["max_parallel"] < 1):
         raise ValueError(f"{path}: max_parallel is a whole number of at least 1")
     raw["at_once"] = atonce.parse(raw.get("at_once"), str(path))
+    if "retention_days" in raw and (type(raw["retention_days"]) is not int or raw["retention_days"] < 1):
+        raise ValueError(f"{path}: retention_days is a whole number of days, at least 1")
     if "world_pause_seconds" in raw and (type(raw["world_pause_seconds"]) is not int or raw["world_pause_seconds"] < 0):
         raise ValueError(f"{path}: world_pause_seconds is a whole number of seconds, 0 or more")
     if "stop_grace" in raw and (type(raw["stop_grace"]) is not int or raw["stop_grace"] < 0):

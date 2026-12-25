@@ -16,6 +16,7 @@ from temporalio.common import VersioningBehavior
 
 from factory_runtime.temporal import data_converter
 from factory_runtime.testing import local_env
+from engine import attributes
 from engine import schedules
 from engine import ops
 from engine.cli import COMMANDS, parser
@@ -29,7 +30,7 @@ SID = QA_SCHEDULE
 
 class ServerTest(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
-        self.env = await local_env(
+        self.env = await local_env(search_attributes=attributes.KEYS,
             namespace=NAMESPACE, data_converter=data_converter())
         self.addAsyncCleanup(self.env.shutdown)
         self.client: Client = self.env.client

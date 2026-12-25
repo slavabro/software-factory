@@ -94,6 +94,7 @@ class FlowStart(BaseModel):
     reason: str = ""  # why it didn't start
     behind: bool = False  # not started because the repo is ahead of this build (a deploy puts it right): ask again
     idle: bool = False  # not started because the flow's trigger read found nothing to do (sdlc.trigger_read)
+    said: str = ""  # what the flow's read at its trigger said, and why no run started after it; "" no read was made
     run_id: str = ""
     paths: RunPaths | None = None
 
@@ -154,6 +155,8 @@ class FlowStepResult(BaseModel):
     # flow_exec: the script step waits for an event (flow.execute's `waits`: events, match, says): the step stays open,
     # the run holds nothing, and the workflow waits for the `event` signal, then runs the step again
     waits: dict[str, Any] = Field(default_factory=dict)
+    # flow_end: the links the step's result gave ({label, url}), so the run's history holds what the step made
+    links: list[dict[str, str]] = Field(default_factory=list)
 
 
 class FlowCheck(BaseModel):

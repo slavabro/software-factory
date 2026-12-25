@@ -16,6 +16,7 @@ from temporalio import activity
 from temporalio.worker import Worker
 
 from factory_runtime.testing import time_skipping_env
+from engine import attributes
 from engine.activities import flows as flow_acts
 from engine.factory import runlog
 from engine.models import EmitInput, FlowInput, FlowNext, FlowRef, FlowStepInput, FlowStepResult
@@ -54,7 +55,7 @@ class Lane(World):
 
 class StepWaitsTest(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
-        self.env = await time_skipping_env()
+        self.env = await time_skipping_env(search_attributes=attributes.KEYS)
         self.addAsyncCleanup(self.env.shutdown)
 
     async def start(self, world: World) -> Any:
@@ -140,12 +141,14 @@ class Signals(Engine):
     def __init__(self) -> None:
         super().__init__()
         self.signals: list[tuple[str, str]] = []
+        self.came: list[Any] = []
 
     def get_workflow_handle(self, workflow_id: str) -> Any:
-        handle, signals = super().get_workflow_handle(workflow_id), self.signals
+        handle, signals, came = super().get_workflow_handle(workflow_id), self.signals, self.came
 
-        async def signal(name: str) -> None:
+        async def signal(name: str, arg: Any = None) -> None:
             signals.append((workflow_id, name))
+            came.append(arg)
         handle.signal = signal
         return handle
 
@@ -170,20 +173,20 @@ class WakeTest(Base):
         asyncio.run(flow_acts.wake(client, settings, EmitInput(event="lane.queued", data={"pr": "8"})))  # type: ignore[arg-type]
         self.assertEqual(len(client.signals), 1)  # not an event the wait is for
 
-    def test_a_wake_keeps_the_events_own_time_on_the_waiting_step(self):
-        """The `woke` hook: when the event happened (its source's time), on the step that waited, and how long after it
-        the engine heard it. The same event sent again adds nothing; an event the wait is not for adds nothing."""
+    def test_a_wake_tells_the_run_the_event_its_own_time_and_the_step_that_waited(self):
+        """The signal carries them, so the run's history holds when it happened and when it was heard (ops.run_woke);
+        the run log keeps no copy."""
         settings = self.settings()
         run = self.waiting_run("7")
         seq = runlog.get(run).open_step.seq
         happened = (datetime.now(timezone.utc) - timedelta(minutes=5)).isoformat(timespec="microseconds")
-        landed = EmitInput(event="lane.landed", repo=settings.repos[0], data={"pr": "7"}, at=happened)
-        asyncio.run(flow_acts.wake(Signals(), settings, landed))  # type: ignore[arg-type]
-        asyncio.run(flow_acts.wake(Signals(), settings, landed))  # type: ignore[arg-type]
-        asyncio.run(flow_acts.wake(Signals(), settings, EmitInput(event="lane.queued", data={"pr": "7"})))  # type: ignore[arg-type]
-        [woke] = [h for h in runlog.hooks(run) if h["phase"] == runlog.WOKE]
-        self.assertEqual((woke["seq"], woke["name"], woke["kind"], woke["ts"]), (seq, "lane.landed", "event", happened))
-        self.assertGreaterEqual(woke["seconds"], 300)  # heard five minutes after it happened
+        client = Signals()
+        asyncio.run(flow_acts.wake(client, settings, EmitInput(  # type: ignore[arg-type]
+            event="lane.landed", repo=settings.repos[0], data={"pr": "7"}, at=happened)))
+        self.assertEqual(client.came, [{"event": "lane.landed", "at": happened, "seq": seq}])
+        asyncio.run(flow_acts.wake(client, settings, EmitInput(event="lane.landed", data={"pr": "7"})))  # type: ignore[arg-type]
+        self.assertTrue(client.came[1]["at"])  # no time from its source: when it was heard
+        self.assertEqual([h["phase"] for h in runlog.hooks(run)], [])
 
     def test_a_run_whose_step_ended_is_no_longer_woken(self):
         settings = self.settings()

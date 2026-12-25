@@ -21,7 +21,7 @@ history. The factory changes a product only through pull requests; it never talk
 | Temporal server 1.32 (≥ 1.29.1 for Worker Versioning) | Docker Compose project `solo` | home machine (F-06 setting); host port 7243 → container 7233 |
 | Postgres 16 | same project, named volume `solo-temporal-db` | history survives restarts |
 | Temporal UI 2.60 | same project | host port 8243 → container 8080 |
-| Setup (one-shot) | same project, `temporalio/admin-tools` | creates namespace `factory` (retention 30 days) |
+| Setup (one-shot) | same project, `temporalio/admin-tools` | creates namespace `factory`; the worker then sets its retention (`retention_days`) and the engine's search attributes (`ops.ensure_namespace`) |
 | Worker | host process, launchd (macOS) / systemd user service (Linux) | needs git, `gh`, agent CLIs, Orca on the host |
 | Solo Desk | host process, service `com.solo.engine.desk`, on the current build | 127.0.0.1:8245 ([desk.md](desk.md)); log `~/.local/state/solo/desk.log` |
 
@@ -81,6 +81,9 @@ appends the time), `<event>-<8 hex>` from an event, `<run id>/<step>-<attempt>` 
 
 ### The steps of one run
 
+Temporal tries each of these activities once (`ONCE`, workflows/flow.py). A failure is the flow's to decide: a step's
+by the one rule, once for each cause (`_failed_again`); one outside a step ends the run failed by the world (`_fail`).
+
 | Step | Activity | Timeouts / retries | Safe to repeat because |
 |------|----------|--------------------|------------------------|
 | start | `flow_start` | once | fetches the default branch; ends the run `skipped` with the reason when the repo isn't opted in, the flow doesn't run in the engine or doesn't take the subject (`targets.check`), a schedule's or an event's run has agent steps and the spend switch is off (recorded in the run log with why), a hard budget is over, or an open run keeps it back (`runlog.busy`, checked with the insert); otherwise opens the run in the run log with its target, subject, who, trigger and workflow |
@@ -88,7 +91,7 @@ appends the time), `<event>-<8 hex>` from an event, `<run id>/<step>-<attempt>` 
 | next | `flow_next` | once | read only: the next step (with an agent step's prompt and model) or `done` |
 | spend switch | `flow_hold` | once | before every agent step: reads the switch; off, the run log marks the run held (`held = "spend"`) and the workflow waits for the `spend_on` signal (`ops.release_held`, sent when the switch turns on; a missed one is sent again by the upkeep pass, `ops.tell_waiters`), with no timer; on, the hold is cleared |
 | agent step | `flow_begin` → `run_agent_session` → `flow_end` | begin/end once; the session: no wall time, one attempt (the world failed: `AgentFailed`, the agent exited non-zero; `AgentInterrupted`, a signal; a heartbeat that stopped): the step fails `world` and runs again once for each cause, in its own session; a call past the timeout it declared asks the person; `WAIT_CANCELLATION_COMPLETED`; non-retryable: `AgentMissing` | begin checks the run's cost cap (`limits.budget_usd`) and runs `before` actions; end runs `after` actions and records the result in the run log; one session per worktree (an exclusive lock); the pidfile records pid and start time, so a stale agent is stopped and a reused pid never is |
-| check / command | `flow_exec` | 2 h, 3 attempts | each command has its own timeout; a production block runs no command: the activity checks the safety rule, then asks the deploy record through engine/production.py (a release starts its rollout on this engine, whose gates still ask); that it is acting is recorded first, so a retried attempt never acts twice, and a failure is said in the step's result |
+| check / command | `flow_exec` | once | each command has its own timeout; a production block runs no command: the activity checks the safety rule, then asks the deploy record through engine/production.py (a release starts its rollout on this engine, whose gates still ask); that it is acting is recorded first, so a retried attempt never acts twice, and a failure is said in the step's result |
 | event step | `flow_emit` | once | starts every flow listening for the event, one level deeper (section 5) |
 | human step | `flow_wait` | once | opens the step in the run log and the workflow ends (below); asking again changes nothing |
 | deliver | `deliver_report` | once | once, when the run had an agent step: collects the run's digest and sends it (`[report] with`); a report that can't be sent never changes the run's result. PRs are opened by the agent's skill through the repo's own landing |

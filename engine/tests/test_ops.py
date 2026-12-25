@@ -21,6 +21,7 @@ from temporalio.service import RPCError
 
 from factory_runtime.temporal import data_converter
 from factory_runtime.testing import local_env
+from engine import attributes
 from engine import cli, ops, schedules, settings as settings_mod
 from engine.activities import upkeep
 from engine.desk import overview, pages
@@ -58,7 +59,7 @@ class Isolated:
 
 class OpsServerTest(unittest.IsolatedAsyncioTestCase, Isolated):
     async def asyncSetUp(self):
-        self.env = await local_env(
+        self.env = await local_env(search_attributes=attributes.KEYS,
             namespace=NAMESPACE, data_converter=data_converter())
         self.addAsyncCleanup(self.env.shutdown)
         self.client: Client = self.env.client
@@ -70,6 +71,24 @@ class OpsServerTest(unittest.IsolatedAsyncioTestCase, Isolated):
 
     def actions(self) -> list[ops.Change]:
         return ops.read_actions(self.settings)
+
+    async def test_the_namespace_keeps_history_as_the_setting_says_and_has_the_engines_search_attributes(self):
+        from dataclasses import replace
+
+        from temporalio.api.operatorservice.v1 import ListSearchAttributesRequest
+        from temporalio.api.workflowservice.v1 import DescribeNamespaceRequest
+
+        async def kept() -> int:
+            got = await self.client.workflow_service.describe_namespace(DescribeNamespaceRequest(namespace=NAMESPACE))
+            return got.config.workflow_execution_retention_ttl.ToTimedelta().days
+        said = await ops.ensure_namespace(self.client, replace(self.settings, retention_days=12))
+        self.assertEqual((await kept(), len(said)), (12, 1))  # set; the attributes the env declared stand
+        self.assertEqual(await ops.ensure_namespace(self.client, replace(self.settings, retention_days=12)), [])
+        self.assertEqual(await ops.ensure_namespace(self.client, replace(self.settings, retention_days=7)),
+                         [f"updated namespace {NAMESPACE}: history kept 7 days (was 12)"])
+        listed = await self.client.operator_service.list_search_attributes(
+            ListSearchAttributesRequest(namespace=NAMESPACE))
+        self.assertLessEqual({k.name for k in attributes.KEYS}, set(listed.custom_attributes))
 
     async def test_a_checkout_that_is_gone_keeps_its_schedules_and_needs_you(self):
         await ops.reconcile(self.client, self.settings)

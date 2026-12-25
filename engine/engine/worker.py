@@ -79,6 +79,10 @@ async def main() -> None:
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
     settings = settings_mod.load()
     client = await get_client(settings.temporal)
+    from engine import ops  # the operator's module: the worker's own code never needs it
+
+    for line in await ops.ensure_namespace(client, settings):  # before any start sets the engine's search attributes
+        logging.info(f"factory engine worker: {line}")
     build = args.build_id or build_id()
     logging.info(f"factory engine worker: deployment {DEPLOYMENT}, build {build}, queue {TASK_QUEUE}")
     stop = asyncio.Event()
