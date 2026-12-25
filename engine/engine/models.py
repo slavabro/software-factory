@@ -239,6 +239,8 @@ class FeedState(BaseModel):
     """What a feed carries over when it continues as new."""
     ref: FeedRef
     reconciled_at: float = 0.0  # workflow time of the last full read
+    # the readings pushed events said changed since the last read, [reading kind, subject]: read again by the next one
+    stale: list[list[str]] = []
 
 
 class FeedResult(BaseModel):
@@ -279,16 +281,6 @@ class SweepResult(BaseModel):
     told: list[str] = Field(default_factory=list)
 
 
-class RolloutInput(BaseModel):
-    """A release to roll out through one environment of a project, wave by wave (workflows/rollout.py)."""
-
-    project: str
-    environment: str
-    version: str  # a commit or a tag the record's deployer can check out
-    by: str  # who asked: the action log's principal
-    yes: int = 1  # the waves a person said yes to by starting it: 1 when a person did, 0 when delivery control did
-
-
 class RolloutWave(BaseModel):
     instances: list[str]  # each instance's key, environment/instance
     asks: bool = False  # an instance in it has a gate that asks: a later wave waits for a person's yes
@@ -297,6 +289,17 @@ class RolloutWave(BaseModel):
 class RolloutPlan(BaseModel):
     waves: list[RolloutWave]
     soak_minutes: int
+
+
+class RolloutInput(BaseModel):
+    """A release to roll out through one environment of a project, wave by wave (workflows/rollout.py)."""
+
+    project: str
+    environment: str
+    version: str  # a commit or a tag the record's deployer can check out
+    by: str  # who asked: the action log's principal
+    plan: RolloutPlan  # read with the request (production.rollout_plan): fixed for the rollout's life
+    yes: int = 1  # the waves a person said yes to by starting it: 1 when a person did, 0 when delivery control did
 
 
 class RolloutCheck(BaseModel):

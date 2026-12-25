@@ -172,8 +172,9 @@ class WebhookTest(unittest.IsolatedAsyncioTestCase):
         client = RecordingClient({f"feed/{MACHINE}/delivery"})
         got = await self.receive(self.push, {**sign(self.secret, self.push), "x-github-event": "push"}, client)
         self.assertEqual((got.status, got.body["data"]["told"]), (202, [f"{MACHINE}/delivery"]))
-        self.assertEqual([wid for wid, _ in client.told], [f"feed/{MACHINE}/delivery"])
-        self.assertEqual(client.told[0][1], "poke")  # a read now, never a full one: it only says look
+        self.assertEqual({wid for wid, _ in client.told}, {f"feed/{MACHINE}/delivery"})
+        self.assertEqual([name for _, name in client.told], ["stale", "poke"])  # a read now, never a full one
+        self.assertEqual(client.args[0], ([["deploy.releases", "owner/repo"]],))  # what a merge changed: what ships
 
     async def test_a_deployment_status_tells_the_feed_what_it_made_stale_then_to_read_now(self):
         body = json.dumps({"repository": {"full_name": "owner/repo", "default_branch": "main"},

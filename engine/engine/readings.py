@@ -261,16 +261,16 @@ class Kept(Generic[T]):
         with self._lock:
             return list(self._reads)
 
-    def expire(self, wait: bool = True) -> None:
-        """Changed: `wait`, the next look reads again and waits `first` for it (a person sees what they did); not, the
-        reads count as old, and the next look refreshes them behind the page. A read under way reads again once it
-        ends, either way."""
+    def expire(self, wait: bool = True, of: Callable[[Hashable], bool] = lambda key: True) -> None:
+        """Changed (the keys `of` picks; every key by default): `wait`, the next look reads again and waits `first`
+        for it (a person sees what they did); not, the reads count as old, and the next look refreshes them behind the
+        page. A read under way reads again once it ends, either way."""
         with self._lock:
-            self._dirty.update(self._refreshing)
+            self._dirty.update(k for k in self._refreshing if of(k))
             if wait:
-                self._expired.update(self._reads)
+                self._expired.update(k for k in self._reads if of(k))
             else:
-                self._reads = {k: replace(r, tried_at=0.0) for k, r in self._reads.items()}
+                self._reads = {k: replace(r, tried_at=0.0) if of(k) else r for k, r in self._reads.items()}
 
     def forget(self, key: Hashable) -> None:
         with self._lock:
@@ -290,6 +290,16 @@ class Readings:
         for kept in self._kept.values():
             if kept.reader.local:
                 kept.expire(wait)
+
+    def stale(self, kind: str = "", subject: str = "") -> None:
+        """An event said these changed: each key of `kind` whose subject is `subject` (the key itself, or a tuple's
+        first part) is read again before it is next used. No subject: every key of the kind; no kind: every key kept
+        (a full read)."""
+        def of(key: Hashable) -> bool:
+            return not subject or key == subject or (isinstance(key, tuple) and bool(key) and key[0] == subject)
+        for name, kept in self._kept.items():
+            if not kind or name == kind:
+                kept.expire(True, of)
 
     def of(self, kind: str) -> Kept[Any]:
         return self._kept[kind]

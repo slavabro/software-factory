@@ -1,5 +1,5 @@
-"""What the rollout workflow asks of the world (workflows/rollout.py): its plan from the project's merged [deploy], a
-request to an instance's record, and how an instance is doing as the delivery feed holds it (watch.py)."""
+"""What the rollout workflow asks of the world (workflows/rollout.py): a request to an instance's record, and how an
+instance is doing as the delivery feed holds it (watch.py). Its plan comes in its input (production.rollout_plan)."""
 
 from __future__ import annotations
 
@@ -13,8 +13,7 @@ from temporalio.exceptions import ApplicationError
 
 from engine import ops, production, watch
 from engine import settings as settings_mod
-from engine.factory import deploy_policy, deploy_settings
-from engine.models import RolloutCheck, RolloutPlan, RolloutProgress, RolloutWave
+from engine.models import RolloutCheck, RolloutProgress
 from engine.settings import EngineSettings
 
 
@@ -36,22 +35,6 @@ def _instance(root: Path, deploy: Any, record: Any, key: str) -> Any:
 class ProductionActivities:
     def __init__(self, load: Callable[[], EngineSettings] = settings_mod.load) -> None:
         self.load = load
-
-    @activity.defn(name="production_plan")
-    async def plan(self, project: str, environment: str) -> RolloutPlan:
-        def read() -> RolloutPlan:
-            root, deploy, record = _setup(self.load(), project)
-            env = deploy.environment(environment)
-            if env is None:
-                raise ApplicationError(f"{project} has no environment {environment}", non_retryable=True)
-            waves = deploy_settings.waves(env, production.live(root, deploy, record, environment))
-            if not waves:
-                raise ApplicationError(f"{environment} has no instances: `factory machine setup` on a machine joins "
-                                       "one", non_retryable=True)
-            return RolloutPlan(waves=[RolloutWave(instances=[i.key for i in wave],
-                                                  asks=not all(deploy_policy.alone(i.gate) for i in wave))
-                                      for wave in waves], soak_minutes=env.soak_minutes)
-        return await asyncio.to_thread(read)
 
     @activity.defn(name="production_request")
     async def request(self, project: str, key: str, version: str, by: str) -> str:

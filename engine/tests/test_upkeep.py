@@ -191,7 +191,7 @@ class UpkeepMovesTest(unittest.IsolatedAsyncioTestCase):
                 return (await handle.query(FeedWorkflow.status))["ok"] is True
 
             await eventually(read_again, "the next read")
-            await handle.signal(FeedWorkflow.stale, [["deploy.record", "o/f"]])  # a pushed event: what it changed
+            await handle.signal("stale", [["deploy.record", "o/f"]])  # a pushed event: what it changed
             await handle.signal(FeedWorkflow.poke)
 
             async def read_stale() -> bool:

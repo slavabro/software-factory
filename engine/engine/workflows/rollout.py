@@ -11,8 +11,9 @@ deploys: it asks, then follows. It reads nothing from the record itself: what th
 (engine/watch.py `held`), at the start of each wait and at each `look` the feed sends when that changes. No clock of its
 own decides anything but the soak's minutes (the environment's policy): a deploy ends when its record reports it, and
 until then the rollout says who hasn't reported, since when, and a person stops it. A read that fails is the feed's,
-said in its status and tried at its next turn. A request is asked once: a retried POST could ask twice; so is the plan,
-which the next turn of delivery control, or the person, starts again.
+said in its status and tried at its next turn. Its plan (waves, gates, soak) comes in its input, read with the request
+(production.rollout_plan), so a started rollout never fails on a read and a plan edited meanwhile doesn't change it. A
+request is asked once: a retried POST could ask twice.
 
 Its shape changed with `look` (no poll, no deadline); it is PINNED, so a rollout started on an older build ends there.
 
@@ -28,7 +29,7 @@ from temporalio.common import RetryPolicy, VersioningBehavior
 from temporalio.exceptions import ActivityError
 
 with workflow.unsafe.imports_passed_through():
-    from engine.models import RolloutCheck, RolloutInput, RolloutPlan, RolloutProgress
+    from engine.models import RolloutCheck, RolloutInput, RolloutProgress
 
 YES_WITHIN = timedelta(days=7)  # a wave waiting for a person's yes this long: the rollout stops
 READ_TIME = timedelta(minutes=2)
@@ -111,12 +112,7 @@ class RolloutWorkflow:
         return self._p
 
     async def _roll(self, inp: RolloutInput) -> None:
-        try:
-            plan: RolloutPlan = await workflow.execute_activity(
-                "production_plan", args=[inp.project, inp.environment], result_type=RolloutPlan,
-                start_to_close_timeout=READ_TIME, retry_policy=ASK_ONCE, summary=f"plan {inp.environment}'s waves")
-        except ActivityError as e:
-            raise Stop("stopped", f"its plan can't be read: {_why(e)}") from None
+        plan = inp.plan  # read with the request: fixed for this rollout's life
         self._p.waves, self._p.soak_minutes = len(plan.waves), plan.soak_minutes
         for n, wave in enumerate(plan.waves, 1):
             self._p.wave = n

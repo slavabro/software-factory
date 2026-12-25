@@ -6,7 +6,8 @@ schedules; what it reads is its kind's (engine/feedkinds.py):
           a push (the `poke` signal: the webhook route (hooks.py), a task step's own write, `factory task sync`) or the pull
           interval → … ; continue as new every TURNS reads, so its history stays small
 
-`configure` brings new intervals to a running feed; `reconcile` asks for a full read now. A read that fails is said
+`configure` brings new intervals to a running feed; `reconcile` asks for a full read now; `stale` names the readings a
+pushed event changed, which the next read reads again (a full read reads everything again). A read that fails is said
 (`status`) and the next turn tries again: the feed never ends on its own.
 
 It is the engine's own upkeep (engine/workflows/__init__.py, UPKEEP), Pinned like every workflow, and moves to a new
@@ -39,6 +40,7 @@ class FeedWorkflow:
         self.ref = state.ref
         self.poked = False
         self.full = False
+        self.stale: list[list[str]] = list(state.stale)  # [reading kind, subject] pushed events said changed
         self.moving = False
         self.last: FeedResult | None = None
         self.read_at: float | None = None  # workflow time (epoch s) of the last read that ended
@@ -47,6 +49,11 @@ class FeedWorkflow:
     @workflow.signal
     def poke(self) -> None:
         self.poked = True
+
+    @workflow.signal(name="stale")
+    def told_stale(self, names: list[list[str]]) -> None:
+        """A pushed event: the readings it changed, read again by the next read (`poke` follows it)."""
+        self.stale += [n for n in names if n not in self.stale]
 
     @workflow.signal
     def reconcile(self) -> None:
@@ -75,14 +82,16 @@ class FeedWorkflow:
             now = workflow.time()
             full = self.full or not reconciled or now - reconciled >= self.ref.reconcile_seconds
             self.poked = self.full = False
+            stale, self.stale = self.stale, []
             try:
                 self.last = await workflow.execute_activity(
-                    "feed_read", FeedState(ref=self.ref, reconciled_at=0.0 if full else reconciled),
+                    "feed_read", FeedState(ref=self.ref, reconciled_at=0.0 if full else reconciled, stale=stale),
                     result_type=FeedResult, start_to_close_timeout=READ,
                     retry_policy=RetryPolicy(maximum_attempts=1),
                     summary="read everything" if full else "read what changed")
             except ActivityError as e:  # e.g. a config this build can't read: said, and tried again next turn
                 self.last = FeedResult(ok=False, message=str(e.cause or e))
+                self.stale += [n for n in stale if n not in self.stale]  # still stale: the next read reads them
             self.read_at = workflow.time()
             if self.last.ok and self.last.changed:
                 self.changed_at = self.read_at
@@ -97,5 +106,6 @@ class FeedWorkflow:
                 break
         # The next run's first task goes to the current build (and is pinned there): how a feed moves to a new build.
         # A full read asked for (`reconcile`) and not yet done goes with it.
-        workflow.continue_as_new(FeedState(ref=self.ref, reconciled_at=0.0 if self.full else reconciled),
+        workflow.continue_as_new(FeedState(ref=self.ref, reconciled_at=0.0 if self.full else reconciled,
+                                           stale=self.stale),
                                  initial_versioning_behavior=workflow.ContinueAsNewVersioningBehavior.AUTO_UPGRADE)
