@@ -16,12 +16,13 @@ from typing import Any
 
 from skillcheck import checks, cli as skillcheck_cli
 
-TOKEN_BYTES = 4  # bytes of English text per token: a domain estimate, the cost column's unit, not a measured count
+from . import efficiency
+
 LOADS = ("skill", "command", "agent", "claude_md")  # what loads by itself; a reference loads only when its skill reads it
 
 
 def _tokens(text: str) -> int:
-    return len(text.encode()) // TOKEN_BYTES
+    return efficiency._tokens(len(text.encode()))  # its one estimate, the one skillcheck uses
 
 
 def _names(text: str, name: str) -> bool:
@@ -49,7 +50,7 @@ def inventory(root: Path) -> tuple[str, dict[str, Any]]:
     total = sum(r["tokens"] for r in rows)
     lines = ["# Skills inventory", "",
              f"{len(rows)} files load into an agent's context here ({total} tokens by themselves; references load when "
-             f"their skill reads them). Tokens are bytes / {TOKEN_BYTES}.", "",
+             f"their skill reads them). Tokens are estimated from bytes, as skillcheck does.", "",
              "| File | Kind | Tokens | References | Named by |", "|---|---|---|---|---|"]
     lines += [f"| `{r['path']}` | {r['kind']} | {r['tokens']} | {r['reference_tokens'] or '—'} | "
               f"{', '.join(f'`{p}`' for p in r['named_by']) or '—'} |" for r in rows]
