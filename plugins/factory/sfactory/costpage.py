@@ -3,9 +3,10 @@
 Drawn by the design system (sfactory/ui): its sheets `ui.CSS + detail.DETAIL_CSS` go into the file whole, and the
 page's own sheet holds only its grid (`GRID_CSS`). A strip of four figures with the provenance line under it, the
 budgets as meters (`detail.meter`: the state as a word and a shape, the bar, the unclamped figure), daily spend as
-bars from zero (`ui.bars`), then the department × project grid, what a landed task costs each department, ranked tables that fold the tail into "Other"
-and state their finding in the title, the costliest sessions, the product's own runtime spend ("Run") and the
-cache. Red-green safe: no state is shown by colour alone (CLAUDE.md rule 6). Only metrics and names reach the
+bars from zero (`ui.bars`), then the department × project grid, what a landed task costs each department, ranked
+tables that state their finding in the title, the costliest sessions, the product's own runtime spend ("Run") and the
+cache. A table or the grid shows a glance of its rows (display.glance, the one display setting) and folds the rest,
+each by name, under "N more"; nothing is merged into an "Other" row. Red-green safe: no state is shown by colour alone (CLAUDE.md rule 6). Only metrics and names reach the
 page, never transcript text.
 """
 
@@ -20,14 +21,10 @@ from .cost import (
     APPROACHING, LANDED, NEAR, OVER, WITHIN, LandedRow, Meter, Period, Settings, Totals, agent_words, cost_per_landed_task,
     days_in_month, fmt_tokens, fmt_usd, group, local_midnight, month_start, total,
 )
-from . import identity, status
+from . import display, identity, status
 from .engine import machine_id
 from .ui import detail, html as ui
 from .usage import UsageRecord
-
-ROW_LIMIT = 6  # more rows fold into one "Other" row, so the breakdown tables stay short
-GRID_PROJECTS = 5  # project columns in the department × project grid before "Other"
-TOP_SESSIONS = 12
 
 
 
@@ -39,25 +36,15 @@ def cost_dp(values) -> int:
     return 2 if max((abs(v) for v in values), default=0) >= 1 else 4
 
 
-def fold(rows: list[tuple[str, Totals]], limit: int = ROW_LIMIT) -> list[dict]:
-    """Largest `limit - 1` rows, then one "Other (n)" row; each with its share of the total."""
+def shares(rows: list[tuple[str, Totals]]) -> list[dict]:
+    """Every row of a cut, in its order, each with its share of the total. The page shows a glance of them and folds
+    the rest under "N more" (`table`); none is merged into another."""
     all_cost = sum(t.cost for _, t in rows)
-    out = [{"name": n, "t": t, "other": 0} for n, t in rows]
-    if len(out) > limit:
-        tail = out[limit - 1:]
-        merged = Totals()
-        for r in tail:
-            merged.cost += r["t"].cost
-            merged.calls += r["t"].calls
-            merged.tokens += r["t"].tokens
-        out = out[: limit - 1] + [{"name": "Other", "t": merged, "other": len(tail)}]
-    for r in out:
-        r["pct"] = r["t"].cost / all_cost * 100 if all_cost else 0
-    return out
+    return [{"name": n, "t": t, "pct": t.cost / all_cost * 100 if all_cost else 0} for n, t in rows]
 
 
 def share_title(rows: list[dict], fallback: str) -> str:
-    named = [r for r in rows if not r["other"] and r["t"].cost > 0]
+    named = [r for r in rows if r["t"].cost > 0]
     if not named:
         return fallback
     if len([r for r in rows if r["t"].cost > 0]) == 1:
@@ -93,6 +80,7 @@ class Model:
     unpriced: list[str]
     plan_monthly: float | None
     notes: list[str] = field(default_factory=list)
+    glance: int = field(default_factory=display.glance)  # the rows a cut shows before "N more" (the one display setting)
 
     def dept(self, dept_id: str) -> str:
         return self.dept_names.get(dept_id, dept_id)
@@ -100,7 +88,7 @@ class Model:
     @classmethod
     def build(cls, rows: list[UsageRecord], runtime: list[UsageRecord], found: list[Meter], settings: Settings,
               p: Period, now: dt.datetime, status: dict[tuple[str, str], str] | None = None,
-              landed: bool = True) -> "Model":
+              landed: bool = True, glance: int | None = None) -> "Model":
         cur = [r for r in rows if p.since <= r.ts < p.until]
         prior = [r for r in rows if p.prior_since <= r.ts < p.since]
         month = [r for r in rows if r.ts >= month_start(now)]
@@ -128,22 +116,21 @@ class Model:
                             + r.cache_write_1h * (price.cache_write_1h - price.input)) / 1e6
         org = settings.org
         names = {d.id: d.name or d.id for d in org.departments}
-        # Department × project: departments in the org's order, projects by spend.
-        by_project = [name for name, _ in group(cur, "project")]
-        shown = by_project if len(by_project) <= GRID_PROJECTS + 1 else by_project[:GRID_PROJECTS]
-        other = [x for x in by_project if x not in shown]
-        cols = shown + (["Other"] if other else [])
+        # Department × project: departments in the org's order, projects by spend (the page folds past a glance).
+        cols = [name for name, _ in group(cur, "project")]
         cells: dict[str, dict[str, float]] = {}
         for r in cur:
-            col = r.project if r.project in shown else "Other"
-            cells.setdefault(r.department, {}).setdefault(col, 0.0)
-            cells[r.department][col] += r.cost_usd
+            cells.setdefault(r.department, {}).setdefault(r.project, 0.0)
+            cells[r.department][r.project] += r.cost_usd
         order = [d.id for d in org.departments] + sorted(set(cells) - {d.id for d in org.departments})
         grid_rows = [(dept, cells[dept], sum(cells[dept].values())) for dept in order if dept in cells]
         col_totals = {c: sum(row[1].get(c, 0.0) for row in grid_rows) for c in cols}
         sessions = []
-        for sid, t in group(cur, "session")[:TOP_SESSIONS]:
-            mine = [r for r in cur if r.session_id == sid]
+        of_session: dict[str, list[UsageRecord]] = {}
+        for r in cur:
+            of_session.setdefault(r.session_id, []).append(r)
+        for sid, t in group(cur, "session"):  # every session, costliest first: the page folds past a glance
+            mine = of_session.get(sid, [])
             main = [r for r in mine if not r.is_subagent] or mine
             sub_cost = sum(r.cost_usd for r in mine if r.is_subagent)
             top = lambda f, pool=main: Counter(f(r) for r in pool).most_common(1)[0][0]  # noqa: E731
@@ -155,10 +142,10 @@ class Model:
                 "sub_pct": sub_cost / t.cost * 100 if t.cost else 0,
             })
         breakdowns = [
-            ("Agent", "Spend by agent", fold(group(cur, lambda r: agent_words(r.agent)))),
-            ("Process", "Spend by process", fold(group(cur, lambda r: r.process or "—"))),
-            ("Task", "Spend by task", fold(group(cur, "task"))),
-            ("Model", "Spend by model", fold(group(cur, "model"))),
+            ("Agent", "Spend by agent", shares(group(cur, lambda r: agent_words(r.agent)))),
+            ("Process", "Spend by process", shares(group(cur, lambda r: r.process or "—"))),
+            ("Task", "Spend by task", shares(group(cur, "task"))),
+            ("Model", "Spend by model", shares(group(cur, "model"))),
         ]
         rt = [r for r in runtime if p.since <= r.ts < p.until]
         configured = sorted(pr for pr, c in settings.projects.items() if c.runtime_usage)
@@ -166,8 +153,8 @@ class Model:
         if configured or rt:
             runtime_view = {
                 "total": total(rt), "configured": configured,
-                "departments": fold(group(rt, lambda r: r.department or "—"), limit=8),
-                "projects": fold(group(rt, "project"), limit=8),
+                "departments": shares(group(rt, lambda r: r.department or "—")),
+                "projects": shares(group(rt, "project")),
             }
         return cls(
             period=p, now=now, spend=total(cur), prior_cost=sum(r.cost_usd for r in prior) if prior else None,
@@ -182,7 +169,7 @@ class Model:
                               if (status or {}).get((r.project, r.task)) == LANDED}),
             breakdowns=breakdowns, sessions=sessions, runtime=runtime_view, cache_saved=saved, cache_premium=premium,
             unpriced=sorted({r.model for r in cur if not r.priced}), plan_monthly=settings.plan_monthly_usd or None,
-            notes=list(settings.notes),
+            notes=list(settings.notes), glance=display.glance() if glance is None else glance,
         )
 
 
@@ -271,8 +258,7 @@ def budgets_section(m: Model) -> str:
         shown = [x for x in m.meters if not x.each or x.state != WITHIN]
         folded = Counter((", ".join(x.scope), x.window) for x in m.meters if x.each and x.state == WITHIN)
         for x in shown:
-            kind = ("hard limit: stops factory runs" if x.hard and not x.runtime and x.window != "latest run"
-                    else "hard limit: stops the run" if x.hard and x.window == "latest run"
+            kind = ("hard limit: stops factory runs" if x.hard and not x.runtime
                     else "hard limit: the product enforces it" if x.hard else "alert only")
             rows.append(f'<strong>{esc(x.label)}</strong> <span class="note">{esc(x.window)} · {kind}</span><br>'
                         f'{meter(x)} <span class="note">{esc(x.figure(x.used))} of {esc(x.figure(x.limit))}</span>')
@@ -290,20 +276,29 @@ def budgets_section(m: Model) -> str:
 </section>"""
 
 
-def table(noun: str, rows: list[dict], dp: int, extra: str = "", calls: str = "Turns") -> str:
+def more(n: int, noun: str, body: str) -> str:
+    """The rows past a glance, by name, one click away (an exported page has no script: plain `<details>`)."""
+    return ui.details(f"{n:,} more {noun}{'' if n == 1 else 's'}", body) if n else ""
+
+
+def table(noun: str, rows: list[dict], dp: int, extra: str = "", calls: str = "Turns", glance: int | None = None) -> str:
+    """A cut's rows, largest first: a glance of them, the rest under "N more"; the total is of every row."""
     all_cost = sum(r["t"].cost for r in rows)
-    body = []
-    for r in rows:
-        name = f'<span class="note">{esc(r["name"])} ({r["other"]})</span>' if r["other"] else esc(r["name"])
-        body.append([name, f'{r["t"].calls:,}', fmt_tokens(r["t"].tokens), fmt_usd(r["t"].cost, dp),
-                     share_cell(r["t"].cost, all_cost)])
+    glance = display.glance() if glance is None else glance
+    cols = [ui.Col(noun, phone=False), ui.Col(calls, num=True), ui.Col("Tokens", num=True), ui.Col("Cost ($)", num=True),
+            ui.Col("Share")]
+
+    def body(of: list[dict]) -> list[list[str]]:
+        return [[esc(r["name"]), f'{r["t"].calls:,}', fmt_tokens(r["t"].tokens), fmt_usd(r["t"].cost, dp),
+                 share_cell(r["t"].cost, all_cost)] for r in of]
+
     foot = None
     if len(rows) > 1:
         foot = ["Total", f'{sum(r["t"].calls for r in rows):,}', fmt_tokens(sum(r["t"].tokens for r in rows)),
                 fmt_usd(sum(r["t"].cost for r in rows), dp), ""]
-    cols = [ui.Col(noun, phone=False), ui.Col(calls, num=True), ui.Col("Tokens", num=True), ui.Col("Cost ($)", num=True),
-            ui.Col("Share")]
-    return ui.table(cols, body, foot=foot) + extra
+    rest = rows[glance:]
+    return (ui.table(cols, body(rows[:glance]), foot=foot)
+            + more(len(rest), noun.lower(), ui.table(cols, body(rest))) + extra)
 
 
 def grid_section(m: Model) -> str:
@@ -316,21 +311,27 @@ def grid_section(m: Model) -> str:
     top_project = max(g["totals"].items(), key=lambda kv: kv[1]) if g["totals"] else ("—", 0)
     title = (f"{esc(m.dept(top[0]))} took {top[2] / total_cost * 100:.0f}% of spend; "
              f"{esc(identity.label(top_project[0]))} {top_project[1] / total_cost * 100:.0f}%") if total_cost else "Department × project"
-    body = []
-    for dept, cells, row_total in g["rows"]:
-        inferred = ' <span class="note">inferred</span>' if dept == m.direct else ""
-        body.append([f"{esc(m.dept(dept))}{inferred}", *(fmt_usd(cells[c], dp) if cells.get(c) else "—"
-                                                          for c in g["projects"]),
-                     fmt_usd(row_total, dp), share_cell(row_total, total_cost)])
-    cols = [ui.Col("Department", phone=False), *(ui.Col(identity.label(c), num=True) for c in g["projects"]),
-            ui.Col("Total", num=True), ui.Col("Share")]
-    foot = ["Total", *(fmt_usd(g["totals"][c], dp) for c in g["projects"]), fmt_usd(total_cost, dp), ""]
+    shown, rest = g["projects"][:m.glance], g["projects"][m.glance:]  # the costliest projects, then "N more"
+
+    def grid(projects: list[str], totals: bool) -> str:
+        body = []
+        for dept, cells, row_total in g["rows"]:
+            inferred = ' <span class="note">inferred</span>' if dept == m.direct else ""
+            body.append([f"{esc(m.dept(dept))}{inferred}", *(fmt_usd(cells[c], dp) if cells.get(c) else "—"
+                                                              for c in projects),
+                         *([fmt_usd(row_total, dp), share_cell(row_total, total_cost)] if totals else [])])
+        cols = [ui.Col("Department", phone=False), *(ui.Col(identity.label(c), num=True) for c in projects),
+                *([ui.Col("All projects", num=True), ui.Col("Share")] if totals else [])]
+        foot = ["Total", *(fmt_usd(g["totals"][c], dp) for c in projects),
+                *([fmt_usd(total_cost, dp), ""] if totals else [])]
+        return ui.table(cols, body, foot=foot)
+
     return f"""
 <section class="part">
   <h2>{title}</h2>
   <p class="note">Departments are functions, projects are repos: each cell is one department's spend in one
   project · {esc(m.dept(m.direct))} is the principal's own sessions outside any pipeline skill (the only inferred row)</p>
-  {ui.table(cols, body, foot=foot)}
+  {grid(shown, True)}{more(len(rest), "project", grid(rest, False))}
 </section>"""
 
 
@@ -375,7 +376,8 @@ def breakdowns(m: Model) -> str:
         if noun == "Model" and m.unpriced:
             extra = (f'<p class="note">{status_mark(APPROACHING, "No price")} {esc(", ".join(m.unpriced))}: counted at '
                      "$0 — add them under <code>[cost.prices]</code></p>")
-        cells.append(f'<section><h3>{esc(share_title(rows, fallback))}</h3>{table(noun, rows, dp, extra)}</section>')
+        cells.append(f'<section><h3>{esc(share_title(rows, fallback))}</h3>{table(noun, rows, dp, extra, glance=m.glance)}'
+                     '</section>')
     return f"""
 <section class="part">
   <h2>Where the spend went</h2>
@@ -389,22 +391,28 @@ def sessions_section(m: Model) -> str:
     if not m.sessions:
         return ""
     dp = cost_dp([s["t"].cost for s in m.sessions])
-    rows = []
-    for s in m.sessions:
-        t = s["t"]
-        when = t.first.astimezone(m.now.tzinfo).strftime("%-d %b %H:%M") if t.first else "—"
-        rows.append([f'<code>{esc(s["id"][:8])}</code>', esc(s["project"]), esc(s["branch"] or "—"),
-                     esc(m.dept(s["department"])), esc(agent_words(s["agent"])), esc(s["task"]), esc(when),
-                     f"{t.calls:,}", fmt_tokens(t.tokens), f'{s["sub_pct"]:.0f}%', fmt_usd(t.cost, dp)])
-    share = sum(s["t"].cost for s in m.sessions) / m.spend.cost * 100 if m.spend.cost else 0
+
+    def rows(of: list[dict]) -> list[list[str]]:
+        out = []
+        for s in of:
+            t = s["t"]
+            when = t.first.astimezone(m.now.tzinfo).strftime("%-d %b %H:%M") if t.first else "—"
+            out.append([f'<code>{esc(s["id"][:8])}</code>', esc(s["project"]), esc(s["branch"] or "—"),
+                        esc(m.dept(s["department"])), esc(agent_words(s["agent"])), esc(s["task"]), esc(when),
+                        f"{t.calls:,}", fmt_tokens(t.tokens), f'{s["sub_pct"]:.0f}%', fmt_usd(t.cost, dp)])
+        return out
+
+    cols = [ui.Col("Session", phone=False), ui.Col("Project"), ui.Col("Branch"), ui.Col("Department"),
+            ui.Col("Agent"), ui.Col("Task"), ui.Col("Started", num=True), ui.Col("Turns", num=True),
+            ui.Col("Tokens", num=True), ui.Col("Subagents", num=True), ui.Col("Cost ($)", num=True)]
+    top, rest = m.sessions[:m.glance], m.sessions[m.glance:]
+    share = sum(s["t"].cost for s in top) / m.spend.cost * 100 if m.spend.cost else 0
     return f"""
 <section class="part">
-  <h2>The {len(m.sessions)} costliest sessions took {share:.0f}% of spend</h2>
+  <h2>The {len(top)} costliest sessions took {share:.0f}% of spend</h2>
   <p class="note">A session with its subagents · department: where most of its spend went · ids are Claude Code
   session ids (the transcript's file name)</p>
-  {ui.table([ui.Col("Session", phone=False), ui.Col("Project"), ui.Col("Branch"), ui.Col("Department"),
-             ui.Col("Agent"), ui.Col("Task"), ui.Col("Started", num=True), ui.Col("Turns", num=True),
-             ui.Col("Tokens", num=True), ui.Col("Subagents", num=True), ui.Col("Cost ($)", num=True)], rows)}
+  {ui.table(cols, rows(top))}{more(len(rest), "session", ui.table(cols, rows(rest)))}
 </section>"""
 
 
@@ -420,9 +428,9 @@ def runtime_section(m: Model) -> str:
         dp_d = cost_dp([r["t"].cost for r in rt["departments"]])
         dp_p = cost_dp([r["t"].cost for r in rt["projects"]])
         body = (f'<div class="cost-grid"><section><h3>{esc(share_title(rt["departments"], "By the app’s department"))}</h3>'
-                f'{table("Department", rt["departments"], dp_d, calls="Calls")}</section>'
+                f'{table("Department", rt["departments"], dp_d, calls="Calls", glance=m.glance)}</section>'
                 f'<section><h3>{esc(share_title(rt["projects"], "By project"))}</h3>'
-                f'{table("Project", rt["projects"], dp_p, calls="Calls")}</section></div>')
+                f'{table("Project", rt["projects"], dp_p, calls="Calls", glance=m.glance)}</section></div>')
         title = f"Run: the products spent {fmt_usd(t.cost)} on their own model calls"
     return f"""
 <section class="part">

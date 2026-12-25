@@ -24,7 +24,7 @@ import types
 import unittest
 from typing import Any
 from collections.abc import Callable
-from datetime import timedelta
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from unittest import mock
 
@@ -35,6 +35,7 @@ from temporalio.worker import UnsandboxedWorkflowRunner
 from factory_runtime.temporal import data_converter
 from factory_runtime.testing import local_env
 import isolation
+from engine import attributes
 from engine import actions, backlog, behind, handover, ops, process, schedules
 from engine import worker as worker_mod
 from engine.activities import flows as flow_acts
@@ -44,6 +45,7 @@ from engine.activities import agent as agent_acts
 from engine.factory import agentsession, brief, dispatch, flowstats, install, outputs, runlog, tasks_model, tasks_store
 from engine.factory import config as factory_config
 from engine.factory import flow as factory_flow
+from engine.factory import locks as factory_locks
 from engine.factory import sdlc as factory_sdlc
 from engine.factory import starts as factory_starts
 from engine.models import CiControlResult, EmitInput, EmitResult, FlowInput, FlowRef, FlowStepInput, StepInput, SweepResult
@@ -185,11 +187,13 @@ def make_flow_repo(base: Path) -> Path:
 class EngineCase(unittest.IsolatedAsyncioTestCase):
     """A real local Temporal server, the real worker and activities, and a repo of flows."""
 
+    engine_settings: dict[str, Any] = {}  # a case's own engine.toml values
+
     def make_repo(self) -> Path:
         return make_flow_repo(self.base)
 
     async def asyncSetUp(self):
-        self.env = await local_env(
+        self.env = await local_env(search_attributes=attributes.KEYS,
             namespace=NAMESPACE, data_converter=data_converter())
         self.addAsyncCleanup(self.env.shutdown)
         self.client: Client = self.env.client
@@ -205,7 +209,8 @@ class EngineCase(unittest.IsolatedAsyncioTestCase):
             patch.start()
             self.addCleanup(patch.stop)
         # the world's pause: a second, not a minute
-        self.settings = EngineSettings(repos=(str(self.repo),), time_zone="UTC", world_pause_seconds=1)
+        self.settings = EngineSettings(repos=(str(self.repo),), time_zone="UTC", world_pause_seconds=1,
+                                       **self.engine_settings)
         tasks_store.TaskStore().apply("local/demo", "memory", [  # the tasks its runs are on (targets.check finds them)
             tasks_model.Task(key=f"T-{n}", title=f"Task {n}", updated="2026-12-01T00:00:00Z") for n in range(1, 5)])
         self.build = f"test-{uuid.uuid4().hex[:8]}"
@@ -591,8 +596,14 @@ class FlowEngineTest(EngineCase):
         shown = pages.sweeps_html(sweeps, self.settings)
         self.assertIn("Stopped 1 test server, left behind", shown)  # every one stopped: no window counted for you
         self.assertIn("(latest <time datetime=", shown)  # a time, not its markup escaped as text
-        with mock.patch.object(upkeep.servers, "sweep", return_value=([], [])):  # a quiet sweep logs nothing
+        # the lock files of step attempts a crash left go, never one held
+        folder = factory_flow.held_folder()
+        folder.mkdir(parents=True, exist_ok=True)
+        (folder / "run-9.build.1").touch()
+        with factory_locks.held(folder / "run-8.build.1"), \
+                mock.patch.object(upkeep.servers, "sweep", return_value=([], [])):  # a quiet sweep logs nothing
             self.assertEqual(await upkeep.sweep_test_servers(), SweepResult())
+            self.assertEqual(sorted(p.name for p in folder.iterdir()), ["run-8.build.1"])
         self.assertEqual(ops.test_server_sweeps(self.settings), sweeps)
         with mock.patch.object(upkeep.servers, "sweep", return_value=([], ["Temporal dev server (pid 9): did not stop"])):
             await upkeep.sweep_test_servers()
@@ -742,6 +753,39 @@ class FlowEngineTest(EngineCase):
         self.assertEqual(self.session(going_on), ("resume", self.session(built)[1]))  # its own session, by its ID
         self.assertIn("Scope reported widened: the Scope now lists `.factory.toml`", going_on)
         self.assertNotIn("/build-note", going_on)  # what is left, not the whole step again
+
+    async def test_temporal_holds_what_finds_a_run_what_it_is_doing_and_what_its_steps_made(self):
+        """Its search attributes (project, flow, trigger at start; its run once made), a memo of its state and run read
+        with no worker, and each step's links in the step's completed activity: the record is Temporal's to give."""
+        made = "printf '%s' '{\"summary\": \"made\", \"links\": [{\"label\": \"PR\", \"url\": \"https://x.example/1\"}]}' > \"$FACTORY_RESULT\""
+        self.commit({".factory/blocks/make.toml": 'kind = "script"\nname = "Make"\ndoes = "Makes a thing."\n'
+                                                 f'run = [{json.dumps(made)}]\nruns_in = ["engine"]\n',
+                     ".factory/processes/make.json": json.dumps({
+                         "name": "Make", "runs_in": ["engine"], "triggers": [{"manual": True, "on": "task"}],
+                         "steps": [{"id": "make", "block": "repo:make"}]})})
+        async with self.worker:
+            await self.current()
+            wid = await ops.run_flow(self.client, self.settings, str(self.repo), "make", "task", "T-1")
+            done = await self.result(wid)
+            handle = self.client.get_workflow_handle(wid)
+            described = await handle.describe()
+            history = await handle.fetch_history()
+        self.assertEqual(done["state"], "ok")
+        found = described.typed_search_attributes
+        self.assertEqual((found.get(attributes.PROJECT), found.get(attributes.PROCESS), found.get(attributes.TRIGGER),
+                          found.get(attributes.RUN)), ("local/demo", "make", "manual", done["run_id"]))
+        self.assertEqual(await described.memo_value("run"), done["run_id"])
+        self.assertTrue(await described.memo_value("state"))
+        listed = [w.id async for w in self.client.list_workflows(f"FactoryRun = '{done['run_id']}'")]
+        self.assertEqual(listed, [wid])  # found by its run, as visibility indexes it
+        links = []
+        for event in history.events:
+            if event.HasField("activity_task_completed_event_attributes"):
+                payloads = event.activity_task_completed_event_attributes.result.payloads
+                if payloads:
+                    got = (await self.client.data_converter.decode(payloads))[0]
+                    links += list(getattr(got, "links", None) or (got.get("links", []) if isinstance(got, dict) else []))
+        self.assertIn({"label": "PR", "url": "https://x.example/1"}, links)
 
     def step_note(self, run: runlog.Run, step: str) -> str:
         return next(o["note"] for o in runlog.outputs(run.id) if o["step"] == step)
@@ -926,11 +970,19 @@ class FailureClassTest(EngineCase):
                     return False
             await self.until(serves, "the listener serves the pull request the step waits on")
             (self.base / "merged").touch()
+            happened = (datetime.now(timezone.utc) - timedelta(minutes=5)).isoformat(timespec="microseconds")
             await flow_acts.emit(self.client, self.settings, EmitInput(event="pr.merged", repo=str(self.repo),
-                                                                       data={"pr": "7"}, id="pr.merged:#7"))
+                                                                       data={"pr": "7"}, id="pr.merged:#7", at=happened))
             res = await self.result(started)
             await asyncio.wait_for(listener.result(), timeout=60)  # no run waits on a pull request: it ended
+            # the event that woke the wait is in the run's history: when it happened, and how long until it was heard
+            woke = await ops.run_woke(self.client, res["run_id"])
         self.assertEqual(res["state"], "ok")
+        [row] = woke
+        waited = runlog.get(res["run_id"]).steps[0]
+        self.assertEqual((row["seq"], row["phase"], row["name"], row["ts"]), (waited.seq, ops.WOKE, "pr.merged", happened))
+        self.assertGreaterEqual(row["seconds"], 300)
+        self.assertIn(row, ops.run_actions(res["run_id"], woke))
 
     async def test_a_failure_of_the_change_counts_against_its_tries(self):
         self.commit({".factory/blocks/broken.toml": light("exit 1"),
@@ -946,13 +998,25 @@ class FailureClassTest(EngineCase):
 
 
 class WorldTimeoutTest(EngineCase):
-    """An agent step whose session timed out (a hang with no sleep: its heartbeat never reached the server) on
-    Temporal's one try failed because of the world. The step runs again by itself after a pause, in its own session, and no person is asked."""
+    """An agent step whose session timed out (its worker lost: its beats stopped reaching the server, with no sleep) on
+    Temporal's one try failed because of the world. The step runs again by itself after a pause, in its own session,
+    and no person is asked."""
+
+    engine_settings = {"heartbeat_timeout_seconds": 10}  # a lost worker noticed in seconds, not minutes
 
     async def asyncSetUp(self):
-        short = (mock.patch.dict(flow_wf.AGENT_OPTIONS, {"heartbeat_timeout": timedelta(seconds=10)}),
-                 # the workflow's own numbers, read as it runs: outside the sandbox, which imports its own copy
-                 mock.patch.object(worker_mod, "build_workflow_runner", lambda *_: UnsandboxedWorkflowRunner()))
+        real, sent = agent_acts.activity.heartbeat, []
+
+        def lost(*details):  # the session's first beat reaches the server; the rest are lost, as a dead worker's
+            if details and isinstance(details[0], dict) and "pid" in details[0]:  # the session's own word
+                if sent:
+                    return
+                sent.append(details)
+            real(*details)
+
+        short = (  # the workflow's own numbers, read as it runs: outside the sandbox, which imports its own copy
+                 mock.patch.object(worker_mod, "build_workflow_runner", lambda *_: UnsandboxedWorkflowRunner()),
+                 mock.patch.object(agent_acts.activity, "heartbeat", lost))
         for patch in short:
             patch.start()
             self.addCleanup(patch.stop)
@@ -978,6 +1042,8 @@ class SleptTimeoutTest(EngineCase):
     `interrupted`: no verdict, no failure counted, and it runs again. The evidence is the machine's own record of its
     sleep (engine/sleeps.py), read when the step ends; the attempt keeps none of its own."""
 
+    engine_settings = {"heartbeat_timeout_seconds": 10}  # a lost worker noticed in seconds, not minutes
+
     async def asyncSetUp(self):
         real = agent_acts.activity.heartbeat
         sent: list[tuple] = []
@@ -985,7 +1051,7 @@ class SleptTimeoutTest(EngineCase):
         self.addCleanup(isolation.SLEPT.clear)
 
         def once(*details):  # the agent's first beat reaches the server, the rest are lost as in a sleep
-            if details and isinstance(details[0], dict) and "output_bytes" in details[0]:
+            if details and isinstance(details[0], dict) and "pid" in details[0]:  # the session's own word
                 if sent:
                     return
                 sent.append(details)
@@ -996,9 +1062,7 @@ class SleptTimeoutTest(EngineCase):
                 return
             real(*details)
 
-        patches = (mock.patch.dict(flow_wf.AGENT_OPTIONS, {"heartbeat_timeout": timedelta(seconds=10)}),
-                   mock.patch.object(worker_mod, "build_workflow_runner", lambda *_: UnsandboxedWorkflowRunner()),
-                   mock.patch.object(agent_acts, "HEARTBEAT_EVERY", 0.5),
+        patches = (mock.patch.object(worker_mod, "build_workflow_runner", lambda *_: UnsandboxedWorkflowRunner()),
                    mock.patch.object(agent_acts.activity, "heartbeat", once))
         for patch in patches:
             patch.start()
@@ -1143,10 +1207,20 @@ class OneRunAtATime(EngineCase):
             await ops.run_flow(self.client, self.settings, str(self.repo), "idler")
             self.assertEqual((await self.result(idler))["state"], "ok")
             self.assertEqual(len(self.runs("idler")), 2)  # a person's start is always recorded
-        reads = runlog.trigger_reads("local/demo", "idler")  # every read at the trigger is kept, and what it started
-        self.assertEqual([(r.said, r.run) for r in reads], [("nothing here", ""), ("work to do", run.id)])
-        self.assertEqual(ops.trigger_reads_figure("local/demo", "idler"),
-                         ops.TriggerReads(looked=2, started=1, idle=1, last_at=reads[0].at, last_said="nothing here"))
+            # every read at the trigger is in Temporal: how it ended, found in visibility, and its words in the memo
+            got_reads = None
+            for _ in range(100):  # visibility indexes a little after the upsert
+                got_reads = await ops.trigger_reads_figure(self.client, "local/demo", "idler")  # no window: every one
+                if got_reads.looked == 2:
+                    break
+                await asyncio.sleep(0.1)
+            assert got_reads is not None
+            self.assertEqual((got_reads.looked, got_reads.started, got_reads.idle, got_reads.last_said),
+                             (2, 1, 1, "nothing here"))
+            self.assertTrue(got_reads.last_at)
+            self.assertEqual(await ops.trigger_reads_figure(self.client, "local/demo", "idler", 1), got_reads)  # a day
+            view = await ops.with_reads(self.client, ops.flow_view(self.settings, "local/demo", "idler"))
+            self.assertEqual(view.trigger_reads, got_reads)
 
     async def test_an_event_that_comes_while_the_trigger_reads_idle_is_read_again(self):
         idler = "flow/local/demo/idler/one"
@@ -1912,17 +1986,15 @@ class StartsAndWaits(unittest.TestCase):
             run = factory_starts.begin(project, "demo", "engine", target="task", subject="T-1", root=str(self.repo),
                                        who="cli", workflow="first")
         runlog.begin(run.id, "plan")
-        agentsession.hear(run.id, "plan", "a Bash call in flight: make all", runlog.now(), overdue=True)
         agentsession.ask(run.id, "plan", "Nothing heard from its session. Stop the run, or keep waiting?",
                          agentsession.OVERDUE)
         item = next(i for i in ops.inbox(self.settings) if i["run"] == run.id)
         self.assertEqual((item["working"], item["outcomes"]), (True, ["continue", "stop"]))
         self.assertNotIn(run.id, ops.waiting_ids(self.settings))
-        line = run_line(runlog.get(run.id), ops.waits(self.settings))
+        heard = ops.Heard("plan", "a Bash call in flight: make all", runlog.now(), 120, overdue=True)  # ops.run_heard's
+        line = run_line(runlog.get(run.id), ops.waits(self.settings), heard)
         self.assertIn("Running", line)
         self.assertIn("ago: a Bash call in flight: make all (overdue: asked whether to stop it)", line)
-        heard = ops.run_heard(runlog.get(run.id))
-        self.assertEqual((heard.step, heard.overdue), ("plan", True))
         no_engine: Any = None  # keep waiting starts no workflow: the engine is never called
         asyncio.run(ops.answer_flow(no_engine, self.settings, run.id, "plan", "continue"))
         self.assertEqual(agentsession.asked(run.id, "plan"), "")

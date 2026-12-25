@@ -115,7 +115,7 @@ class Brief(unittest.TestCase):
         self.assertEqual(brief.first_sentence(text), "Two documents only.")
         self.assertEqual(brief.first_sentence("```\ncode\n```\nNot applicable."), "")
         long = "Saving opens the pull request itself, which breaks the rule. " + "word " * 100
-        self.assertEqual(brief.first_sentence(long), "Saving opens the pull request itself, which breaks the rule.")
+        self.assertEqual(brief.first_sentence(long), long.strip())  # whole: the screen clamps it, never a count
 
     def test_with_no_report_or_summary_the_case_leads_with_the_file_under_review(self):
         files = [{"name": "draft.md", "text": "# Show all flows\n\nThe task."}]

@@ -52,7 +52,6 @@ entries = [
   "plugins/factory/sfactory/registries.py | timeout=20",
   "plugins/factory/sfactory/rulesguard.py | timeout=120",
   "plugins/factory/sfactory/runlog.py | timeout=30",
-  "plugins/factory/sfactory/runner.py | timeout=120",
   "plugins/factory/sfactory/sources.py | timeout=120",
   "plugins/factory/sfactory/sources.py | timeout=120",
   "plugins/factory/sfactory/stores.py | timeout=10",

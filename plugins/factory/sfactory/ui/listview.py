@@ -32,6 +32,23 @@ def window_words(days: int | None) -> str:
     return "so far" if days is None else "in the last day" if days == 1 else f"in the last {days} days"
 
 
+def fold(items: Sequence[T], needs: Callable[[T], bool], glance: int) -> tuple[list[T], list[T]]:
+    """(shown, folded): every item that needs the person (waiting on them, failing, held, overdue) is shown however
+    many there are, and `glance` of the rest, in the items' order; the others fold behind "N more"."""
+    shown: list[T] = []
+    rest: list[T] = []
+    others = 0
+    for x in items:
+        if needs(x):
+            shown.append(x)
+        elif others < glance:
+            shown.append(x)
+            others += 1
+        else:
+            rest.append(x)
+    return shown, rest
+
+
 @dataclass(frozen=True)
 class Choice:
     key: str

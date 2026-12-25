@@ -22,7 +22,7 @@ from pathlib import Path
 from typing import Any
 
 from . import gh as gh_mod
-from . import outputs, runlog, targets
+from . import display, outputs, runlog, targets
 from .config import Config
 
 TAG = re.compile(r"[A-Za-z0-9][A-Za-z0-9._/+-]*")
@@ -77,7 +77,6 @@ def _branch(cfg: Config, branch: str) -> str:
 
 # ---- the run's record ---------------------------------------------------------------------------------------------
 
-KEPT_SHOWN = 6  # kept files named per step in the record: a step that kept a folder's worth is said so, not listed
 
 PR_LINK = re.compile(r"PR #\d+$")  # the label of the link Open the PR leaves: the run's PR
 TASK_LINK = re.compile(r"Task (\S+)$")  # the label of the link a task step leaves (`tasks.steps.record`)
@@ -120,8 +119,8 @@ def record_body(run: runlog.Run) -> str:
                         + (f" in {o['commit_sha'][:10]}" if o.get("commit_sha") else ""))
             files.update({f["path"]: f for f in o["files"]})
         if o.get("kept"):
-            names = [k["name"] for k in o["kept"]]
-            left.append("kept " + ", ".join(names[:KEPT_SHOWN]) + (f" and {len(names) - KEPT_SHOWN} more" if len(names) > KEPT_SHOWN else ""))
+            names, glance = [k["name"] for k in o["kept"]], display.glance()  # the Desk's run page names every one
+            left.append("kept " + ", ".join(names[:glance]) + (f" and {len(names) - glance} more" if len(names) > glance else ""))
         attempt = f" (attempt {s.attempt})" if s.attempt > 1 else ""
         rows.append(f"| {s.step}{attempt} | {s.result or 'open'} | {'; '.join(left).replace('|', '/') or '—'} |")
     lines = [f"Run `{run.id}` of **{run.process}**" + (f" for {run.subject}" if run.subject else "") + ".", "",

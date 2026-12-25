@@ -1,6 +1,6 @@
 ---
 name: review-design
-description: Reviews a design file through every applicable reviewer lens, fresh-context subagents run at once, applies each lens's findings to the design, then makes it coherent and syncs REVIEW.md and the mockup. Use after design-task when a design needs review, or when a flow's design review step runs.
+description: Reviews a design file through the lenses the factory plans for it, run as parallel subagents, applies the report's findings to the design, then makes it coherent and syncs REVIEW.md and the mockup. Use after design-task when a design needs review, or when a flow's design review step runs.
 argument-hint: <task key or design file path>
 metadata:
   department: design
@@ -9,13 +9,16 @@ metadata:
 
 # Review a design
 
-Run every applicable reviewer on a design file, all at once. Each reviewer is a **lens**: a fresh-context
-subagent that reads the design and **reports findings; it never edits**. You orchestrate: you apply each lens's
-findings to the design yourself, then make the whole coherent. The task key is the first word of `$ARGUMENTS`; the rest of the prompt is context.
+Run the design's reviewers and apply what they find. Each reviewer is a **lens**: a skill run as a fresh-context
+subagent that reads the design and **answers with findings; it never edits**. Everything that can be decided is the
+factory's code, as in the review gate: which lenses run, what each is told, which run again on a re-review and which
+are carried forward, how many run at once, and the report built from their answers. You launch the lenses, apply the
+report's findings to the design, and make the whole coherent. The task key is the first word of `$ARGUMENTS`; the rest
+of the prompt is context.
 
 **Review only.** Write no implementation code and create no source file. You write the design file, `REVIEW.md` and
-`mockup.html` in the design folder and, in a flow, `review-findings.md` in the folder your prompt names for kept
-files, with `tasks.json` there for a `The bar:` task, nothing else.
+`mockup.html` in the design folder and, in a flow, the marks in `review.json` and `flags.json` in the folder your
+prompt names for kept files, nothing else.
 
 Follow the repo's rules (root `CLAUDE.md` and those of the folders the design touches) and the project's guidance for
 this stage if it is given below or in `<sdlc dir>/guidance/review-design.md`.
@@ -34,125 +37,46 @@ the design files named above.
 If there is no such file, say so and stop. A parent overview (a sub-task table and no checklist of its own) gets the
 architect lens only; say which sub-task designs remain to be reviewed.
 
-## 2. Choose the lenses
+## 2. The plan
 
-Run `factory lenses --design FILE --json`. It lists the lenses that apply to this design, in order, and why each
-applies or is skipped. That order is the order you apply their findings in. Do not choose by your own judgement.
+In a flow the step's `before` action has already run `factory lenses --plan "$FACTORY_OUT" --design <the design>`:
+the plan, `lens-plan.json`, is in the folder your prompt names for kept files. Outside a flow run
+`factory lenses --plan --design FILE` and use the folder it prints. The plan holds the lenses the design's Files
+table calls for, each with `rerun` and why, the `batches` to launch (how many at once is the project's `[review]
+lenses_at_once`), and for each lens that runs its whole `prompt` file and the `answer` file it writes. A re-review is planned by the same code
+as the gate's: full when no earlier review ended ok, when the person's words ask for a "full review", or when what
+moved cannot be told; otherwise incremental, and a re-run lens's prompt already holds its earlier findings and what
+moved. Never re-decide any of it, and do not choose lenses yourself.
 
-- If the output says the answer is incomplete (it could not tell which apply, for example because the design names no
-  paths), run **every lens of the design mode** the command lists, as it says.
-- Before the first lens, say which will run and which are skipped, with the reasons the command printed.
+When the step runs again with the person's reasons, the plan runs the lens that owns the bar habit and hands it their
+words: the factory files what it judges. Nothing of the habit is yours.
 
-## 2b. When this step runs again: review what changed
+## 3. Launch the lenses
 
-Your prompt has the paragraph "This step runs again" and names the folder that holds `feedback.md` (that paragraph),
-`previous.md` and `changes.md`: read all three first. When `changes.md` names fewer paths than its count line says,
-list them all with the `git diff --stat` command it gives.
-Review in full (sections 3 to 5 as written) when any of these holds, and say which:
+Launch them exactly as the review gate does: [review-code's "Launch the lenses"](../review-code/SKILL.md), batch by
+batch, each lens's prompt file as is, never a fork, no model passed, and `factory lenses --check-lens <the plan's
+folder>` until every lens has answered. Do not read the design for a lens or touch an answer file.
 
-- `previous.md` lists no `review-findings.md` among its kept files, or says the last attempt did not end ok: there is
-  nothing whole to carry forward;
-- the person's words in `feedback.md` contain "full review" (in any case) or, when they gave no words, what they wrote
-  where the paragraph points (the task's and the pull request's comments) does: they asked for a full pass;
-- `changes.md` says the change could not be told;
-- `changes.md` shows the design file with more changed lines (added plus removed) than half of its lines now.
+## 4. Apply the report
 
-Otherwise review incrementally, as a reviewer of a new push does (below).
+Run `factory lenses --report <the plan's folder>`. It writes `review.json`: every lens's findings merged by place and
+problem, the carried lenses' findings as the earlier report has them, each finding with its `id`. Then:
 
-In a full review and an incremental one alike, the person's reasons are a lesson for the bar: record each as the
-`principles` practice's habit says (`factory practices show principles`, "The habit"). A reason one of its rules covers
-runs the `principles` lens again; one none covers is filed, or raised when given twice, as a `The bar:` task.
-
-The incremental review:
-
-1. Read the earlier `review-findings.md` (in the folder `previous.md` names) and the design's patch: the `git diff`
-   command `changes.md` gives, for the design folder. That command compares with the work as it is now, so once you
-   apply findings it includes your own edits so far.
-2. Choose the lenses with `factory lenses --design FILE --json`, as in section 2. Run a lens again when it was not in
-   the earlier findings, when it had a finding that was not applied, or when the patch or the person's words touch
-   what it judges (its skill's description says what that is); when unsure, run it. Run it again too when the ground
-   it judged against moved: `changes.md` lists a path outside the design folder that the design names, a `CLAUDE.md`,
-   or a file of the project's rules or SDLC folder (a catch-up merge can bring these in). When the person gave no
-   words, read what they asked where the paragraph points (the task's and the pull request's comments) and judge from
-   that. Carry every other lens forward: its earlier findings stand as they are.
-3. Before the first lens, say which lenses run and which are carried forward, each with why.
-4. Run each chosen lens as in section 3, adding to its prompt:
-
-   > This is a re-review. Since the last review the design changed as `<the git diff command>` shows, and the person
-   > said: <their words, or "nothing">. Your earlier findings: <the lens's findings from review-findings.md>. For each
-   > earlier finding say whether the design still resolves it. Then review what changed and what the person asked;
-   > report a finding on an untouched part only when the change breaks it.
-
-5. Do the coherence pass (section 4) in full. Sync `REVIEW.md` and the mockup (section 5) only when the design changed
-   in this round, by the design step or by findings you applied.
-
-When `changes.md` says nothing in the work changed and `feedback.md` holds neither the person's words nor a pointer to
-their comments (the run simply came round to this step), no lens runs: every lens is carried forward, and a finding
-that was not applied is carried forward as it is, not run again. Do the coherence pass and say so.
-
-## Keep the findings
-
-In a flow (your prompt names a folder for files worth keeping), save `review-findings.md` there on every run, full or
-incremental, so the next round can carry it forward. Attempt N is the number your prompt's folder name ends with.
-Write it last, after `REVIEW.md` is synced, so a review cut off midway leaves none and the next one is full. A lens
-carried forward keeps its findings copied under its heading, so the latest file always holds every lens.
-
-    # Review findings
-
-    Attempt <N>: <full | incremental>, because <the reason>. Design at <short head>.
-
-    ## <lens>: ran at attempt <N> | carried forward from attempt <M, where it last ran>
-
-    - [<severity>] <place>: <finding>. Applied | Not applied: <why>.
-
-    (or: No findings.)
-
-Beside it keep the same findings as data, `review.json`, in the review gate's report shape, each finding saying
-whether you applied it to the design; and `flags.json`, the red flags of the `factory:triage-tasks` table the
-design has as it now reads, each with why (`[]` when none). The step after you decides from these two, by a rule,
-whether the person sees the design: you only report.
-
-    {"lenses": [{"name": "<lens>", "reported": true}],
-     "findings": [{"lenses": ["<lens>"], "severity": "blocking|major|minor", "place": "<section>",
-                   "finding": "<what>", "applied": true, "why": "<why not, when not applied>"}]}
-
-    {"flags": [{"flag": "interface", "why": "<how the design has it>"}]}
-
-The step's check (`factory task step review-kept`) refuses either out of shape and sends you back.
-
-Outside a flow there is no next round: write no findings file.
-
-## 3. Run the lenses, all at once
-
-Launch every chosen lens in one message and wait for all of them: each judges the design as it stands, and none
-needs another's findings applied first. Where two lenses' findings touch the same part, you reconcile them as you
-apply them and in the coherence pass.
-
-1. Launch one subagent per lens (a fresh general-purpose one; never a fork, which would inherit this conversation, and
-   the lens must judge the file, not your reasoning). Its skill is the lens's: a factory lens is `factory:<name>` (for
-   example `factory:lens-architect`); a project lens is the repo skill the command names. The prompt gives the
-   mode and the input, and nothing else about why the design is as it is:
-
-   > Run the skill `<lens skill>` in mode `design` on the design file `<path>`. You are a fresh reviewer: do not edit
-   > any file. Read the repo's CLAUDE.md files for the folders the design touches<, and first the lens's guidance file
-   > `<guidance path>`>. Return your findings in the skill's output format; give each its place (section and the
-   > words it is about) so it can be applied without looking again.
-
-   A lens entry with a `practice` is a practice lens: say "for the practice `<practice>`" after the skill's name.
-
-   `factory lenses --design FILE --json` gives each lens a `guidance` path ('' when none). When it is not empty, put
-   the bracketed part in the prompt: a project's own lens skill does not read guidance itself. The stage's own
-   guidance (`review-design.md`) is yours to apply, not the lens's.
-
-2. Read the findings, lens by lens in the listed order. Apply each to the design yourself, in the lens's own domain:
-   the lens read the code it cites, so act on its place and evidence instead of researching it again; open a file
-   only when the finding contradicts what the design says of it. Keep the title and `**Design:**`
-   line untouched; keep every row of the Files table and every checklist item unless a finding says to remove it, and
-   then say why. If you disagree with a finding, do not apply it: record the disagreement and the reason in your
-   summary. Do not undo a decision an earlier lens's finding settled unless a finding of this lens shows it breaks a
-   rule of this lens's domain; say when you do.
+1. Apply each finding to the design, in the report's order, in the lens's own domain. The lens read what it cites, so
+   act on its place and evidence: **do not research it again**, and open a file only when the finding contradicts
+   what the design says of it. Keep the title and `**Design:**` line untouched; keep every row of the Files table and
+   every checklist item unless a finding says to remove it, and then say why. Where two findings touch the same part,
+   reconcile them as you apply them.
+2. Mark each finding in `review.json`, by its `id`: `applied` true, or false with `why` (you disagree, or only the
+   task's owner can decide). Change nothing else in the file: the step's check builds the report again from the
+   answers, keeping only these marks by id, and sends you back when yours differs.
 3. A question only the task's owner can answer goes in the design under `## Open Questions` as `- [ ]`.
-4. Announce: "Lens N, name: k findings applied, j not applied", then one line each for the changes.
+4. Keep `flags.json` beside it: the red flags of the `factory:triage-tasks` table the design has as it now reads,
+   each with why, `{"flags": [{"flag": "interface", "why": "<how the design has it>"}]}` (`[]` when none). The step
+   after you decides from the report and the flags, by a rule, whether the person sees the design: you only report.
+
+The step's check (`factory task step review-kept`) refuses a finding left unmarked or flags out of shape and sends
+you back.
 
 ## When nobody can answer
 
@@ -174,7 +98,7 @@ does not, do nothing about specs and do not mention them in your output.
   owner. The architect lens checks the same in design mode.
 - The `REVIEW.md` "Promises that change" section matches the design's section.
 
-## 4. Coherence pass (you, in this context)
+## 5. Coherence pass (you, in this context)
 
 Re-read the whole design and make it consistent end to end:
 
@@ -193,7 +117,7 @@ Re-read the whole design and make it consistent end to end:
   only an acceptance criterion cites a `look:ID` and each cited look is declared, its Scope holds; `factory look
   --check DESIGN` gives the looks part alone). It runs after this step too, and a failure comes back to you.
 
-## 5. Sync REVIEW.md and the mockup
+## 6. Sync REVIEW.md and the mockup
 
 - Regenerate `REVIEW.md` in the design folder, following the template of the `design-task` skill
   ([references/review-template.md](../design-task/references/review-template.md)), so it reflects what the lenses
@@ -202,7 +126,7 @@ Re-read the whole design and make it consistent end to end:
   regenerate `mockup.html` following [references/mockup-spec.md](../design-task/references/mockup-spec.md).
   Otherwise leave it.
 
-## 6. Finish
+## 7. Finish
 
 Leave the status line as it is: the approval writes it. Run `factory task design-check DESIGN` and fix what it
 reports. Report:

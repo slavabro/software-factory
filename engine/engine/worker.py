@@ -20,6 +20,7 @@ from factory_runtime.temporal import build_workflow_runner, get_client
 from engine import settings as settings_mod
 from engine.activities import all_activities
 from engine import sleeps
+from engine.liveness import Liveness
 from engine.awake import Awake, still_open
 from engine.factory import install
 from engine.settings import DEPLOYMENT, TASK_QUEUE, EngineSettings
@@ -61,7 +62,10 @@ def make_worker(
         max_concurrent_workflow_tasks=settings.at_once.workflow_tasks,
         max_concurrent_local_activities=settings.at_once.local_activities,
         deployment_config=deployment,
-        interceptors=[Awake(still_open(client), sleeps.Record(settings.state), at_once=settings.at_once.temporal)],  # the machine is held while a run has work in flight (engine/awake.py)
+        # every activity: the one liveness bound and no time of its own, beaten for while it runs (engine/liveness.py)
+        interceptors=[Liveness(timedelta(seconds=settings.heartbeat_timeout_seconds)),
+                      # the machine is held while a run has work in flight (engine/awake.py)
+                      Awake(still_open(client), sleeps.Record(settings.state), at_once=settings.at_once.temporal)],
         # On stop: stop_grace for activities to finish, then they are cancelled and each stops what it started (up to
         # stop_grace again); the service manager allows both (sfactory/engine.py stop_allowance).
         graceful_shutdown_timeout=timedelta(seconds=settings.stop_grace),
@@ -75,6 +79,10 @@ async def main() -> None:
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
     settings = settings_mod.load()
     client = await get_client(settings.temporal)
+    from engine import ops  # the operator's module: the worker's own code never needs it
+
+    for line in await ops.ensure_namespace(client, settings):  # before any start sets the engine's search attributes
+        logging.info(f"factory engine worker: {line}")
     build = args.build_id or build_id()
     logging.info(f"factory engine worker: deployment {DEPLOYMENT}, build {build}, queue {TASK_QUEUE}")
     stop = asyncio.Event()

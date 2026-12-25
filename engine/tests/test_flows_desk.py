@@ -29,12 +29,13 @@ from temporalio.client import Client
 
 from factory_runtime.temporal import data_converter
 from factory_runtime.testing import local_env
+from engine import attributes
 from engine import actions, api, ops, schedules
 from engine.cli import COMMANDS, cmd_table, parser
 from engine.desk import flows_pages, pages, repos
 from engine.desk.server import Desk
 from engine.factory import flow as factory_flow
-from engine.factory import flowlib, flowstats, flowsteps, install, runlog, sdlc, ui_fmt
+from engine.factory import display, flowlib, flowstats, flowsteps, install, runlog, sdlc, ui_fmt
 from engine.readings import READERS, Reading
 from engine.settings import NAMESPACE, EngineSettings
 from engine.worker import make_worker
@@ -168,7 +169,7 @@ class Fixture(Isolated, Served):
         return body
 
 
-UPGRADE = ["upgrade", "file-tasks", "moved", "deprecations.run", "open-pr", "checks"]  # the shipped flow's plan
+UPGRADE = ["plan", "upgrade", "file-tasks", "moved", "deprecations.run", "open-pr", "checks"]  # the shipped flow's plan
 
 
 def text(page: str) -> str:
@@ -797,7 +798,9 @@ class FlowsFiguresPageTest(Fixture, unittest.TestCase):
 
         self.assertEqual([shown(n) for n in (0, 1, 2)], ["No project", "a", "a · b"])
         self.assertIn("5 of 5", shown(5).replace("All 5 projects", "5 of 5"))
-        self.assertTrue(shown(4).startswith("4 of 5 projects for Upgrade"))
+        glance = display.glance()  # by name up to a glance (the one display setting), a count past it
+        self.assertEqual(shown(glance), " · ".join("abcde"[:glance]))
+        self.assertRegex(shown(glance + 1), rf"^(All {glance + 1}|{glance + 1} of 5) projects for Upgrade")
         self.assertEqual(shown(2, flowlib.CHANGED), "a (changed here) · b")
         for missing, said in (("ab", "a, b not counted"), ("abc", "3 projects not counted")):
             cell = flows_pages.name_cell(upgrade, replace(SEEN, missing=tuple(f"local/{p}" for p in missing)))
@@ -914,12 +917,18 @@ class FlowsFiguresServedTest(Fixture, unittest.TestCase):
         self.assertNotIn("<tfoot>", self.page("/flows?view=table"))  # no sum over flows
 
     def test_the_reads_at_the_trigger_are_counted_in_each_project_and_summed(self):
-        """A flow that decides at its trigger (sdlc.trigger_read) in web and api: its reads in each, and the sum."""
+        """A flow that decides at its trigger (sdlc.trigger_read) in web and api: the figures name it, and its reads,
+        counted by the engine after them (`flows_with_reads`), are in each and summed."""
         got = ops.TriggerReads(looked=2, started=1, idle=1, last_at="2026-12-01T00:00:00+00:00", last_said="idle")
+
+        async def fake_reads(client: Any, project: str, pid: str, days: int | None) -> ops.TriggerReads:
+            return got
         with mock.patch.object(ops.factory_sdlc, "trigger_read", lambda project, pid: {"id": "look"}
                                if pid == "upgrade" else None), \
-                mock.patch.object(ops, "trigger_reads_figure", lambda project, pid, days: got):
-            figures = ops.flows_figures(self.settings, ops.flows_view(self.settings))
+                mock.patch.object(ops, "trigger_reads_figure", fake_reads):
+            plain = ops.flows_figures(self.settings, ops.flows_view(self.settings))
+            figures = asyncio.run(ops.flows_with_reads(None, plain))  # type: ignore[arg-type]  # the count is faked
+        self.assertEqual((plain.reads, set(plain.deciding)), ({}, {(WEB, "", "upgrade"), (API, "", "upgrade")}))
         self.assertEqual(set(figures.reads), {("", "upgrade")})
         self.assertEqual(figures.reads["", "upgrade"].looked, 4)
         self.assertEqual(figures.reads_by_project[WEB, "", "upgrade"], got)
@@ -1252,7 +1261,8 @@ class EngineFlowsTest(unittest.IsolatedAsyncioTestCase, Isolated, Served):
 
     async def asyncSetUp(self) -> None:
         self.base = self.isolate(self).resolve()
-        self.env = await local_env(namespace=NAMESPACE, data_converter=data_converter())
+        self.env = await local_env(search_attributes=attributes.KEYS,
+                                   namespace=NAMESPACE, data_converter=data_converter())
         self.addAsyncCleanup(self.env.shutdown)
         self.client: Client = self.env.client
         self.web = make_project(self.base, "web", {flow_file("upgrade"): {"extends": "factory:upgrade"},

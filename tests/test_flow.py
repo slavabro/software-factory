@@ -1102,6 +1102,13 @@ class InitTests(Base):
         with contextlib.redirect_stdout(out):
             self.assertEqual(sdlc.main(["init", "--steps", "design-task,verify", "--process", "quick"], cfg), 0)
         self.assertIn("quick.json", out.getvalue())
+        # with no id, the flow the project starts a task with: its `task.start` binding, else the catalog's
+        (repo / ".factory").mkdir(exist_ok=True)
+        (repo / ".factory/actions.toml").write_text('["task.start"]\n"*" = "ship"\n')
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            self.assertEqual(sdlc.main(["init", "--steps", "design-task"], config.load(repo)), 0)
+        self.assertIn("ship.json", out.getvalue())
 
 
 class TimelineTests(Base):

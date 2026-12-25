@@ -27,7 +27,6 @@ from temporalio.client import WorkflowFailureError, WorkflowHistory
 from temporalio.exceptions import ActivityError, ApplicationError, CancelledError
 from temporalio.testing import ActivityEnvironment
 from temporalio.worker import Replayer
-
 from factory_runtime.support.bindings.sqlite.store import SqliteCaseLog
 from factory_runtime.support.core import model
 from factory_runtime.support.core.operations import Operation, Outcome, applies
@@ -36,6 +35,7 @@ from factory_runtime.support.testing.cases import NotifierCases, OperatorCases, 
 from factory_runtime.temporal import build_workflow_runner, data_converter
 from factory_runtime.testing import make_worker as make_test_worker, time_skipping_env
 
+from engine import attributes
 from engine import api, behind, feeds, ops, schedules, steps, watch
 from engine.activities import flows as flow_acts
 from engine.activities.flows import FlowActivities
@@ -44,6 +44,7 @@ from engine.factory import (config, flow, hostos, identity, install, outputs, ru
                             tasks_store)
 from engine.models import (BEHIND, EmitInput, EmitResult, FeedRef, FlowRef, FlowStepInput, RunPaths, SignalInput,
                            SweepInput)
+from engine.liveness import Liveness
 from engine.settings import EngineSettings
 from engine.cli import parser
 from engine.support import adapters, catalog, cli as support_cli, service
@@ -662,7 +663,7 @@ class Guards(Department):
         self.switch(False)
         async with self.worker:
             await self.current()
-            for flow_id in (*sorted(catalog.OWN_FLOWS), "mine", "broken"):
+            for flow_id in (*sorted(supportsettings.OWN_FLOWS), "mine", "broken"):
                 await self.send("run.failed", id=flow_id, flow=flow_id, run="r", cause="work")
             await self.until(lambda: self.log.get(1), "the one case")
             self.assertEqual([c.data["flow"] for c in self.log.cases(PROJECT)], ["broken"])
@@ -1055,10 +1056,13 @@ class Sweeps(Department):
 
     async def test_a_run_that_stands_still_is_signalled_once(self) -> None:
         self.merge({".factory/processes/asks.json": json.dumps(
-            {**WORKS, "name": "Asks", "steps": [{"id": "approve", "block": "factory:approve"}]})})
-        stuck, held, asks = (runlog.start(PROJECT, str(self.repo), p, executor="engine")
-                             for p in ("broken", "flaky", "asks"))
+            {**WORKS, "name": "Asks", "steps": [{"id": "approve", "block": "factory:approve"}]}),
+            ".factory/processes/mine.json": json.dumps({**WORKS, "name": "Mine"}),
+            ".factory.toml": (self.repo / ".factory.toml").read_text() + '\n[support.flows]\nrun = "mine"\n'})
+        stuck, held, asks, mine = (runlog.start(PROJECT, str(self.repo), p, executor="engine")
+                                   for p in ("broken", "flaky", "asks", "mine"))
         runlog.begin(stuck.id, "check")
+        runlog.begin(mine.id, "check")  # support's own flow, by the project's [support.flows]: support takes none of it
         runlog.begin(asks.id, "approve")  # it waits for a person: never stuck, however long
         runlog.hold(held.id, "spend")
         sent: list[EmitInput] = []
@@ -1380,7 +1384,7 @@ class Signal(unittest.IsolatedAsyncioTestCase):
                 raise sweep
             return []
         given = SignalInput(repo="/r", project=PROJECT, event="e", id="i", at="2026-03-02T13:31:00+00:00")
-        async with await time_skipping_env() as env:
+        async with await time_skipping_env(search_attributes=attributes.KEYS) as env:
             async with make_test_worker(env.client, task_queue="t", workflows=[SupportSignal],
                                         activities=[support_take, support_sweep]):
                 handle = await env.client.start_workflow(SupportSignal.run, given, id="s", task_queue="t")
@@ -1605,7 +1609,9 @@ class OpenRuns(unittest.IsolatedAsyncioTestCase):
         kept = json.loads((Path(__file__).parent / "histories" / "flow-417.json").read_text())
         history = WorkflowHistory.from_json(kept["workflow_id"], {"events": kept["events"]})
         replayer = Replayer(workflows=[FlowWorkflow], data_converter=data_converter(),
-                            workflow_runner=build_workflow_runner(PASSTHROUGH))
+                            workflow_runner=build_workflow_runner(PASSTHROUGH),
+                            # as the worker runs it: its activities' times are the one rule's now, not the history's
+                            interceptors=[Liveness(dt.timedelta(seconds=EngineSettings().heartbeat_timeout_seconds))])
         got = await replayer.replay_workflow(history, raise_on_replay_failure=False)
         self.assertIsNone(got.replay_failure)
 

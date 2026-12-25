@@ -287,7 +287,7 @@ class Meter:
     """One limit of one budget (for a glob scope, of one matching value) over its window."""
 
     label: str
-    window: str  # "today" | "this month" | "latest run"
+    window: str  # "today" | "this month"
     unit: str  # "usd" | "tokens" | "calls"
     used: float
     limit: float
@@ -377,11 +377,6 @@ def meters(month: list[UsageRecord], budgets: Iterable[Budget], now: dt.datetime
                 ("this month", items, "calls", b.monthly_call_count), ("this month", items, "tokens", b.monthly_tokens),
                 ("today", today, "tokens", b.daily_tokens),
             ]
-            if b.run_spend_usd:
-                runs = group(items, "session")
-                latest = max(runs, key=lambda kv: kv[1].last or now, default=None)
-                limits.append(("latest run", [r for r in items if latest and r.session_id == latest[0]], "usd",
-                               b.run_spend_usd))
             for window, rows, unit, limit in limits:
                 if not limit:
                     continue
@@ -406,7 +401,7 @@ class Probe:
 
 
 def covers(m: Meter, probe: Probe) -> bool:
-    if m.runtime or m.window == "latest run":  # a run's own cap is enforced while it runs
+    if m.runtime:
         return False
     return all(getattr(probe, k) == v for k, v in m.scope.items())
 
@@ -420,14 +415,6 @@ def run_probe(settings: Settings, project: str, capability: str) -> Probe:
 def blockers(found: Iterable[Meter], probe: Probe) -> list[Meter]:
     """Hard budgets over their limit that cover the run."""
     return [m for m in found if m.hard and m.state == OVER and covers(m, probe)]
-
-
-def run_cap(settings: Settings, project: str, capability: str) -> tuple[float, str] | None:
-    """The lowest hard per-run cap ($) on this repo's runs of `capability`, with where it is set."""
-    caps = [(b.run_spend_usd, b.source) for b in settings.budgets()
-            if b.hard and b.run_spend_usd and usage.matches(capability, [b.capability or ""])
-            and (b.project is None or b.project == project)]
-    return min(caps) if caps else None
 
 
 # ── Saved state: what the SessionStart hook reads ────────────────────────────────────────────────────────────────
@@ -646,7 +633,7 @@ def _budgets(args, settings: Settings, now: dt.datetime) -> int:
     else:
         for m in found:
             kind = ("alert only" if not m.hard else "hard: the product enforces it" if m.runtime
-                    else "hard: stops the run" if m.window == "latest run" else "hard: stops factory runs")
+                    else "hard: stops factory runs")
             print(f"{m.sentence()} · {kind}")
     return 1 if any(m.state == OVER for m in found) else 0
 

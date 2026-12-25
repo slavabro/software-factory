@@ -1,0 +1,9 @@
+kind = "script"
+name = "Plan the upgrade"
+does = "Scans what can move and plans the run: leaves to an open PR what it already moves, classes each package from the facts (an advisory on our version: security; a major bump or a runtime image: breaking; the `[upgrade] risky` glob: a task; else safe) and picks this run's one PR (the security and safe moves together, else one breaking move alone). Writes plan.json and plan.md; reports `nothing` when nothing is left for the agent."
+run = ["factory step upgrade-plan"]
+runs_in = ["session", "engine"]
+outcomes = ["planned", "nothing"]
+
+[defaults]
+makes = ["plan.json", "plan.md"]

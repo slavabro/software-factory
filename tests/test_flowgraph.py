@@ -69,10 +69,14 @@ class NodesTests(unittest.TestCase):
         self.assertEqual(known["land.ship"], (4, "Push"))
         self.assertEqual(known["both"], (6, "Left"))
 
-    def test_a_long_name_becomes_its_ids_words_with_the_whole_kept(self):
+    def test_a_long_name_is_kept_whole_and_the_box_clamps_it(self):
+        """No count of characters decides what a box says: the name is whole, the box's width clamps it to two lines
+        on screen, and its title holds all of it."""
+        from sfactory.ui import html as ui
         last = self.top[2].inside[1]
-        self.assertEqual((last.title, last.full), ("Done it", "A step whose name is far too long for its box"))
-        self.assertEqual(self.top[0].inside[0].full, "")
+        self.assertEqual(last.title, "A step whose name is far too long for its box")
+        self.assertFalse(hasattr(flowgraph, "TITLE"))
+        self.assertRegex(ui.CSS, r"\.fc-title\{[^}]*-webkit-line-clamp:2")
 
     def test_steps_before_the_first_stage_stand_alone(self):
         top = flowgraph.nodes([entry("a"), entry("b")], [("", ["a", "b"])], str)

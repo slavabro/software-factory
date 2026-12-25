@@ -27,14 +27,13 @@ from engine.desk import figures
 from engine.desk.repos import CI, PR, RepoGitHub
 from engine import readings
 from engine.readings import Reading
+from engine.factory import display as display_mod
 from engine.factory import deploy_policy, enginesource, flowgraph, flowlib, flowstats, identity, install, outputs, report_model, runlog, sdlc, status, ui, ui_detail, ui_fmt, ui_form, ui_frame
 from engine.factory import flow as factory_flow
 from engine.factory import targets as factory_targets
 from engine.factory import ui_list
 from engine.settings import NAMESPACE, EngineSettings, config_path
 
-RECENT_RUNS = 20  # on the runs page
-TEXT_CHARS = 512 * 1024  # a deploy's log shows its last this many characters
 NAV = (
     ui_frame.NavSection((ui_frame.NavItem("/", "Overview", "overview"), ui_frame.NavItem("/inbox", "Inbox", "inbox"))),
     ui_frame.NavSection((ui_frame.NavItem("/backlog", "Backlog", "backlog"),
@@ -46,8 +45,8 @@ NAV = (
                          ui_frame.NavItem("/engine", "System", "system")), "Factory"))
 PROJECT_TABS = (("backlog", "Backlog", "/backlog"), ("runs", "Runs", "/runs"), ("flows", "Flows", "/flows"),
                 ("ci", "CI", "/ci/project"), ("production", "Production", "/production/project"),
-                ("settings", "Settings", "/settings"), ("setup", "Setup", "/projects"))  # the first is where the sidebar's project leads
-SYSTEM_TABS = (("Engine", "/engine"), ("Machines", "/fleet"))
+                ("review", "Review", "/review"), ("settings", "Settings", "/settings"), ("setup", "Setup", "/projects"))  # the first is where the sidebar's project leads
+SYSTEM_TABS = (("Engine", "/engine"), ("Machines", "/fleet"), ("Rules", "/rules"))
 DAYS = ("Sundays", "Mondays", "Tuesdays", "Wednesdays", "Thursdays", "Fridays", "Saturdays")
 
 
@@ -250,11 +249,11 @@ ACTIONS = ("production-deploy", "production-approve", "production-rollback", "pr
            "draft-add", "draft-undo", "draft-discard", "draft-publish",
            "sdlc-init", "answer", "discuss", "trust-stop", "flow-run", "flow-stop", "flow-resume", "template-override", "ci-use", "ci-tick", "ci-settings",
             "act", "flow-projects", "task-sync", "tasks-settings", "reading-set", "reading-again", "settings-set",
-            "engine-set", "feed-set")
+            "engine-set", "feed-set", "user-set", "practice-set")
 CONFIRM = ("production-deploy", "production-approve", "production-rollback", "production-pause", "production-retire",
            "production-resume", "production-settings", "deploy-source-set", "at-once-set", "fleet-remove", "spend-on", "remove-repo", "deploy", "flow-change", "sdlc-init", "flow-run", "flow-stop", "flow-resume",
            "draft-publish", "template-override", "ci-use", "ci-settings", "act", "flow-projects", "tasks-settings",
-           "settings-set", "engine-set", "feed-set")
+           "settings-set", "engine-set", "feed-set", "user-set", "practice-set")
 
 
 def hidden(fields: dict[str, str]) -> str:
@@ -931,8 +930,7 @@ def runs_columns(settings: EngineSettings, step: str = "",
                        + (f" · {e(r.event)}" if r.event else "")),
             ui.ListCol("Took", took_cell, num=True, sort="took")]
     if reasons is not None:
-        cols.append(ui.ListCol("Reason", lambda r: e(ui_fmt.clip(reasons[r.id], figures.REASON_CHARS))
-                               if reasons.get(r.id) else "—"))
+        cols.append(ui.ListCol("Reason", lambda r: ui.clamp(reasons[r.id]) if reasons.get(r.id) else "—"))
     return cols
 
 
@@ -971,10 +969,10 @@ def runs_page(settings: EngineSettings, flow_runs: list[Any], project: str = "",
         body += part("Runs", flow_runs_html(flow_runs, settings, project, None, step, reasons,
                                             "No run counts in this figure.", True))
         return layout(f"Runs behind {metric.label.lower()}", "/runs", settings, None, body, project=project, tab="runs")
-    older = info(f"The latest {RECENT_RUNS}, newest first. Each run's steps, spend and log are on its page.")
+    older = info("Every run, newest first, a page at a time. Each run's steps, spend and log are on its page.")
     said = tally_words(run_tally(flow_runs))
-    finding = ((f"{plural(len(flow_runs), 'recent run')}: " + ", ".join(said) if said
-                else f"{plural(len(flow_runs), 'recent run')}, all finished well") if flow_runs else "")
+    finding = ((f"{plural(len(flow_runs), 'run')}: " + ", ".join(said) if said
+                else f"{plural(len(flow_runs), 'run')}, all finished well") if flow_runs else "")
     body = ((lede(e(finding.rstrip(": ")) + ".") if finding else "")
             + part("Flow runs", flow_runs_html(flow_runs, settings, project, args), older))
     return layout(f"{project_label(project)} runs" if project else "Runs", "/runs", settings, None, body,
@@ -1029,7 +1027,8 @@ def deploy_url(deploy_id: str) -> str:
     return "/deploy?" + urlencode({"id": deploy_id})
 
 
-def source_section(plan: ops.DeployPlan | None, deploys: list[ops.DeployRun], form: str) -> str:
+def source_section(plan: ops.DeployPlan | None, deploys: list[ops.DeployRun], form: str,
+                   glance: int | None = None) -> str:
     if plan is None:
         return ('<p class="note">No deploy source to read yet: for a checkout, the next <code>factory engine upgrade</code> '
                 'records it; otherwise see <code>factory engine deploy-source</code>.</p>')
@@ -1047,9 +1046,15 @@ def source_section(plan: ops.DeployPlan | None, deploys: list[ops.DeployRun], fo
                 '<code>factory engine upgrade</code> on it, exactly as the CLI would (a deploy-only clone is fetched '
                 'first; a checkout of yours is never pulled or switched).</p>'
                 + actions(confirm_button("deploy", {}, "Deploy the newest commit…")))
-    if deploys:
-        out += "<h3>Deploys from the desk</h3>" + ui_detail.plain_list(
-            f"{deploy_mark(d)} {link(deploy_url(d.deploy_id), d.deploy_id)}" for d in deploys)
+    if deploys:  # newest first: one still running, or the newest when it failed, needs you; then a glance of the rest
+        shown, rest = ui_list.fold(deploys, lambda d: d.state == "running" or (d is deploys[0] and d.state == "failed"),
+                                   display_mod.glance() if glance is None else glance)
+
+        def lines(of: list[ops.DeployRun]) -> str:
+            return str(ui_detail.plain_list(f"{deploy_mark(d)} {link(deploy_url(d.deploy_id), d.deploy_id)}" for d in of))
+
+        out += "<h3>Deploys from the desk</h3>" + lines(shown) + (
+            ui.details(f"{plural(len(rest), 'more deploy', 'more deploys')}", lines(rest)) if rest else "")
     return out
 
 
@@ -1230,7 +1235,7 @@ def engine_page(settings: EngineSettings, live: Live, plan: ops.DeployPlan | Non
         feeds_part = part("Feeds", f"<p>{unread(feeds_read.error or 'the engine did not answer')}</p>")
     else:
         feeds_part = ""
-    body = (system_tabs("/engine") + notice_html + lede(finding) + (as_of(*kept) if kept else "") + part("Builds", build_rows(live)) + part("Deploying new code", source_section(plan, deploys, form))
+    body = (system_tabs("/engine") + notice_html + lede(finding) + (as_of(*kept) if kept else "") + part("Builds", build_rows(live)) + part("Deploying new code", source_section(plan, deploys, form, settings.glance))
             + feeds_part + (part("Readings", readings_html(readers, form)) if readers else "")
             + part("Upkeep", upkeep) + part("How many at once", at_once_html(ops.at_once(settings), form), anchor="at-once")
             + part("Settings", settings_facts + engine_settings_form(settings, changeable, form) + plumbing))
@@ -1674,8 +1679,12 @@ def output_html(run_id: str, step: dict[str, Any]) -> str:
     parts = []
     if o["summary"]:
         parts.append(f'<p>{e(o["summary"])}</p>')
-    if o["links"]:
-        parts.append("<p>" + " · ".join(link(x["url"], x["label"], external=True) for x in o["links"]) + "</p>")
+    if o["links"]:  # a glance of them in the line, the rest one click away
+        glance = display_mod.glance()
+        shown, rest = o["links"][:glance], o["links"][glance:]
+        parts.append("<p>" + " · ".join(link(x["url"], x["label"], external=True) for x in shown) + "</p>"
+                     + (ui.details(plural(len(rest), "more link"), "<p>" + " · ".join(
+                         link(x["url"], x["label"], external=True) for x in rest) + "</p>") if rest else ""))
     if o["files"]:
         groups: dict[str, list[dict[str, Any]]] = {}
         for f in o["files"]:
@@ -2087,8 +2096,8 @@ def run_picture(plan: ops.EntryPlan, steps: list[dict[str, Any]]) -> str:
 
 def hook_line(a: dict[str, Any], settings: EngineSettings) -> str:
     """One row of what a step did around its work: a command and its exit, or the event its wait was for, when it
-    happened and how long after the engine heard it (runlog.WOKE)."""
-    if a["phase"] == runlog.WOKE:
+    happened and how long after the engine heard it (ops.run_woke)."""
+    if a["phase"] == ops.WOKE:
         return (f'<li>woke: <code>{e(a["name"])}</code> came {when(datetime.fromisoformat(a["ts"]), settings)} · '
                 f'heard {took(a["seconds"])} later</li>')
     return f'<li>{e(a["phase"])}: {e(a["name"])} · exit {e(a["code"])} · {took(a["seconds"])}</li>'
@@ -2698,7 +2707,7 @@ def budget_line(m: Mapping[str, Any]) -> str:
 
 
 def costs_page(settings: EngineSettings, view: ops.CostsView, read: Reading[Any] | None = None,
-               args: Mapping[str, str] | None = None) -> str:
+               args: Mapping[str, str] | None = None, yours: str = "") -> str:
     """Agent spend over the window: the finding, the figures, per day, the budgets, then where it went as one list,
     grouped and sorted through its toolbar (`args`: the address's choices)."""
     total = view.total
@@ -2737,7 +2746,7 @@ def costs_page(settings: EngineSettings, view: ops.CostsView, read: Reading[Any]
                                                      headings_sort=True))
                      + (str(ui.list_table(state, page.bands, costs_columns(whole), "row", page)) if page.bands
                         else empty("Nothing matches.", link(state.cleared_url(), "Show all"))))
-    return layout("Costs", "/costs", settings, None, body)
+    return layout("Costs", "/costs", settings, None, body + yours)
 
 
 def text_page(settings: EngineSettings, title: str, back: str, text: str, note: str = "",
@@ -2896,9 +2905,7 @@ def deploy_page(settings: EngineSettings, run: ops.DeployRun) -> str:
                 "reload may fail for a few seconds.</p>")
     elif run.state == "unknown":
         note = '<p class="note">The upgrade is gone without its exit status: it was stopped. Its log is below.</p>'
-    text = run.log[-TEXT_CHARS:]
-    cut = f'<p class="note">The last {TEXT_CHARS // 1024} K characters.</p>' if len(run.log) > TEXT_CHARS else ""
-    body = f'{facts(rows)}{note}{cut}{ui_detail.codeblock(text)}<p>{link("/engine", "Back to the engine")}</p>'
+    body = f'{facts(rows)}{note}{ui_detail.codeblock(run.log)}<p>{link("/engine", "Back to the engine")}</p>'
     return layout(f"Deploy {run.deploy_id}", "/engine", settings, None, body, back=("Engine", "/engine"))
 
 
@@ -2958,7 +2965,7 @@ def change_machine(m: Any, form: str) -> str:
 
 
 def fleet_page(settings: EngineSettings, machines: list[Any], form: str, now: float, code: dict[str, Any] | None = None,
-               notice_html: str = "") -> str:
+               notice_html: str = "", yours: str = "") -> str:
     """Every machine: what it is for (its roles), what it says about itself and how long ago; silent ones say so."""
     rows, silent = [], []
     for m in machines:
@@ -3000,7 +3007,7 @@ def fleet_page(settings: EngineSettings, machines: list[Any], form: str, now: fl
                                                                                   form, css="secondary")))
     body += mechanics([("Registry", f"<code>{e(install.home_form(settings.state / 'registry.db'))}</code>"),
                        ("Machines report", f"every minute; silent after {ui_fmt.duration(readings.READERS['machine.report'].stale)}")])
-    return layout("System", "/engine", settings, None, body)
+    return layout("System", "/engine", settings, None, body + yours)
 
 
 # ---- production: every product's environments, instances, releases and health (docs/designs/deployments.md) -------
@@ -3688,9 +3695,12 @@ CONFIRM_TITLES = {  # the question a confirm page asks, from its fields; the act
     "settings-set": "Open a PR for this change?",
     "engine-set": "Change this machine's engine settings?",
     "feed-set": "Change {feed}'s intervals?",
+    "user-set": "Change your settings?",
+    "practice-set": "Open a PR for this change to {name}?",
 }
-CONFIRM_LABELS = {"production-settings": "Open the PR", "settings-set": "Open the PR",
-                  "deploy-source-set": "Change it", "at-once-set": "Change it", "engine-set": "Change it", "feed-set": "Change it",
+CONFIRM_LABELS = {"production-settings": "Open the PR", "settings-set": "Open the PR", "user-set": "Change them",
+                  "practice-set": "Open the PR", "deploy-source-set": "Change it", "at-once-set": "Change it",
+                  "engine-set": "Change it", "feed-set": "Change it",
                   "flow-projects": "Open the PRs"}  # the yes button, when "Yes, do it" says too little
 
 

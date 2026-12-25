@@ -32,10 +32,8 @@ from temporalio.exceptions import ActivityError
 
 with workflow.unsafe.imports_passed_through():
     from engine.models import RolloutCheck, RolloutInput, RolloutProgress
-    from engine.workflows.flow import HEARTBEAT_TIMEOUT, UNTIL_IT_ENDS
 
 YES_WITHIN = timedelta(days=7)  # a wave waiting for a person's yes this long: the rollout stops
-READ_TIME = timedelta(minutes=2)
 ASK_ONCE = RetryPolicy(maximum_attempts=1)
 FALLEN = ("degraded", "down")  # a debounced health that fails a soak (watch.py WORSE)
 
@@ -124,7 +122,7 @@ class RolloutWorkflow:
         self._doing("ended", says)
         try:
             await workflow.execute_activity(
-                "production_done", args=[inp.project, inp.environment, self._p], start_to_close_timeout=READ_TIME,
+                "production_done", args=[inp.project, inp.environment, self._p],
                 retry_policy=ASK_ONCE, summary="log how it ended")
         except ActivityError:
             pass  # the action log is a record of it, not part of it: the result says the same
@@ -140,7 +138,7 @@ class RolloutWorkflow:
                 self._doing("waiting", f"wave {n} ({', '.join(wave.instances)}) waits for your yes")
                 if workflow.patched("rollout-says-it-waits"):  # in the action log; the machine is not held for it
                     await workflow.execute_activity(
-                        "production_waits", args=[inp.project, inp.environment, self._p], start_to_close_timeout=READ_TIME,
+                        "production_waits", args=[inp.project, inp.environment, self._p],
                         retry_policy=ASK_ONCE, summary=f"log that wave {n} waits for a yes")
                 if not await self._waited(lambda: self._yes >= n, YES_WITHIN):
                     raise Stop("stopped", f"wave {n} had no yes within {YES_WITHIN.days} days")
@@ -150,7 +148,7 @@ class RolloutWorkflow:
                 try:
                     asked[key] = await workflow.execute_activity(
                         "production_request", args=[inp.project, key, inp.version, inp.by], result_type=str,
-                        start_to_close_timeout=UNTIL_IT_ENDS, heartbeat_timeout=HEARTBEAT_TIMEOUT, retry_policy=ASK_ONCE,
+                        retry_policy=ASK_ONCE,
                         summary=f"ask {key} for {inp.version[:7]}")
                 except ActivityError as e:
                     raise Stop("stopped", f"wave {n}: {key} couldn't be asked: {_why(e)}") from None
@@ -175,7 +173,7 @@ class RolloutWorkflow:
         for key, rollout in asked.items():
             got: RolloutCheck = await workflow.execute_activity(
                 "production_held", args=[inp.project, key, rollout], result_type=RolloutCheck,
-                start_to_close_timeout=READ_TIME, summary=f"read what is held of {key}")
+                summary=f"read what is held of {key}")
             if got.paused:
                 raise Stop("stopped", f"wave {n}: {key} was paused ({got.paused})")
             checks[key] = got

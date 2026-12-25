@@ -20,6 +20,7 @@ class Operation:
     events: tuple[str, ...] = ()  # raising events it fits; () any of its kinds'
     when: Mapping[str, str] = field(default_factory=dict)  # data that must have these values
     default: str = AUTO
+    flow: str = ""  # the flow it starts, when it starts one
 
 
 @dataclass(frozen=True)

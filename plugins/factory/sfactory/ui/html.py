@@ -24,7 +24,7 @@ from dataclasses import dataclass
 from typing import Generic, TypeVar
 from urllib.parse import parse_qsl, urlencode
 
-from .. import status
+from .. import display, status
 from . import flowgraph, fmt, listview, tokens
 
 T = TypeVar("T")
@@ -33,6 +33,12 @@ T = TypeVar("T")
 def e(value: object) -> str:
     """Escape for HTML text and quoted attributes."""
     return _html.escape(str(value), quote=True)
+
+
+def clamp(text: str) -> str:
+    """Words that may run long, whole: the screen clamps them to a couple of lines, and a hover (its title) or a tap
+    (it takes focus) shows all of it. Never cut at a count of characters."""
+    return f'<span class="clamp" title="{e(text)}" tabindex="0">{e(text)}</span>'
 
 
 def mark(key: str, word: str | None = None) -> str:
@@ -262,7 +268,7 @@ def queue(rows: Sequence[QueueRow], search: str = "", search_from: int = 8) -> s
         here = ' aria-current="true"' if r.current else ""
         under = " · ".join(e(m) for m in [*r.meta, r.age] if m)
         items += (f'<li{here}><a class="queue-row" href="{e(r.href)}"><span class="q-title">{e(r.title)}</span>'
-                  f'<span class="q-lead">{e(r.lead)}</span><span class="q-meta">{under}</span></a>'
+                  f'<span class="q-lead" title="{e(r.lead)}">{e(r.lead)}</span><span class="q-meta">{under}</span></a>'
                   + (f'<div class="q-acts">{r.actions}</div>' if r.actions else "") + "</li>")
     box = (f'<input type="search" class="filter" data-filter=".queue li" placeholder="{e(search)}" '
            f'aria-label="{e(search)}" hidden>' if search and len(rows) >= search_from else "")
@@ -359,13 +365,10 @@ class ProjectLink:
     note: str = ""  # plain text: "changed here"
 
 
-PROJECTS_INLINE = 3  # more than this is a count that opens the list
-
-
 def projects(links: Sequence[ProjectLink], key: str, what: str, total: int | None = None,
              search_from: int = 8) -> str:
-    """The projects a flow or step is connected to, the one way: none said in words; a few by name, in the line of
-    text they sit in; more as a count that opens a list which scrolls, with a box to search it from `search_from`.
+    """The projects a flow or step is connected to, the one way: none said in words; a glance of them (display.glance)
+    by name, in the line of text they sit in; more as a count that opens a list which scrolls, with a box to search it from `search_from`.
     `total`: how many projects there are, so the count says "3 of 9" or "All 9". `key` names this one on its page;
     `what` is what they are connected to, said to a screen reader after the count."""
     if not links:
@@ -375,7 +378,7 @@ def projects(links: Sequence[ProjectLink], key: str, what: str, total: int | Non
         note = f' <span class="note">({e(x.note)})</span>' if x.note else ""
         return f'<a href="{e(x.href)}">{e(x.name)}</a>{note}'
 
-    if len(links) <= PROJECTS_INLINE:
+    if len(links) <= display.glance():
         dot = ' <span aria-hidden="true">·</span> '
         return f'<span class="projects">{dot.join(f"<span>{one(x)}</span>" for x in links)}</span>'
     n = len(links)
@@ -693,8 +696,9 @@ def flowchart(level: Sequence[flowgraph.Node], face_of: Callable[[flowgraph.Node
         inside = (f'<span class="fc-face"><span class="fc-title">{number}{e(node.title)}</span>'
                   f'<span class="fc-kind">{e(NODE_WORDS.get(node.kind, node.kind))}{sub}</span></span>')
         attrs = f'class="fc-node kind-{e(node.kind)}" data-state="{e(face.state)}"'
-        attrs += f' title="{e(node.full)}"' if node.full else ""
-        box = f'<a {attrs} href="{e(face.href)}">{inside}</a>' if face.href else f'<div {attrs}>{inside}</div>'
+        said = f' title="{e(node.title)}"'  # the box's width clamps the name (.fc-title); all of it is here
+        box = (f'<a {attrs} href="{e(face.href)}"{said}>{inside}</a>' if face.href
+               else f'<div {attrs}{said}>{inside}</div>')
         return box + state + exits(node, at or node.number) + notes
 
     def item(node: flowgraph.Node) -> str:
@@ -845,6 +849,8 @@ code{font:var(--size-note) var(--mono);overflow-wrap:anywhere}
 
 CSS: str = tokens.css_vars() + BASE_CSS + """
 html{scrollbar-gutter:stable}
+.clamp{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;line-clamp:2;overflow:hidden}
+.clamp:focus{display:inline;-webkit-line-clamp:unset;line-clamp:none;overflow:visible}
 .wrap{padding:var(--space-m) var(--space-l)}
 h1{font-size:var(--size-title);font-weight:600;margin:12px 0 8px;text-wrap:balance}
 h2{font-size:var(--size-body);margin:0 0 8px;display:flex;flex-wrap:wrap;align-items:center;gap:8px}
@@ -1145,7 +1151,8 @@ ol.fc>li.fc-end{min-height:58px;justify-content:center;font-size:var(--size-labe
 --fill:var(--tint,var(--card))}
 .fc-face{flex:1;display:flex;flex-direction:column;justify-content:center;min-width:0;padding:6px 14px;
 border:1px solid var(--edge);border-radius:var(--radius);background:var(--fill);overflow-wrap:anywhere}
-.fc-title{font-size:var(--size-note);font-weight:600;line-height:1.3}
+.fc-title{font-size:var(--size-note);font-weight:600;line-height:1.3;display:-webkit-box;-webkit-box-orient:vertical;
+-webkit-line-clamp:2;line-clamp:2;overflow:hidden}
 .fc-n,.fc-kind,.fc-exit{color:var(--muted);font-weight:400}
 .fc-kind,.fc-exit,.fc-state{font-size:var(--size-label);line-height:1.4}
 .fc-exit,.fc-state{max-width:148px}
@@ -1182,7 +1189,6 @@ CSS += "".join(f".kind-{kind}{{--tint:var(--{token})}}\n" for kind, token in NOD
 
 # ---- a list page (its model: listview.py) --------------------------------------------------------------------------
 
-FACET_FOLD = 7  # a dimension with more values than this ("more than a handful") is folded and gets a box to find one
 ARROWS = {"ascending": "↑", "descending": "↓"}
 
 
@@ -1283,7 +1289,7 @@ def _facet(state: listview.State[T], facet: listview.Facet[T], items: Sequence[T
                                             len(state.shown(items, skip=facet.key)))
     rows += "".join(_option(v.label, state.url(**{facet.key: v.key}), v.key == chosen, counts.get(v.key, 0))
                     for v in found)
-    long = len(found) > FACET_FOLD
+    long = len(found) > display.glance()  # more than a glance: folded, with a box to find one
     find = (f'<input type="search" class="filter" data-filter="[data-facet={e(facet.key)}] li" placeholder="Find" '
             f'aria-label="Find in {e(facet.label)}" hidden>' if long else "")
     said = e(facet.word(chosen)) if chosen else "All"

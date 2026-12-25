@@ -12,14 +12,13 @@ from typing import Any
 from urllib.parse import urlencode
 
 from engine import ops
-from engine.factory import flowstats, goals, ui, ui_fmt, ui_list
+from engine.factory import display, flowstats, goals, ui, ui_fmt, ui_list
 
 KIND_WORDS = {"agent": "an agent step", "script": "a script step", "human": "a person's step",
               "flow": "a step that runs another flow"}
 ANSWER_WORDS = {"approved": "Approved", "changes": "Changes asked", "rejected": "Rejected"}
 PROGRESS_WORDS = {"unknown": "No figure yet", "reached": "Target reached", "unchanged": "Not moved",
                   "worse": "Moved the other way"}
-REASON_CHARS = 160
 RunHref = Callable[[flowstats.Why], str]  # a reason's run, at its step (pages.run_url_of + "#step-N")
 Href = Callable[[str], str]  # a metric key → the page of its runs; every figure link comes from the caller, so a
 # sample on /design links to /design and no function here builds a live URL itself (the crawl opens every link)
@@ -77,10 +76,8 @@ def reason_html(why: flowstats.Why, run_href: RunHref) -> str:
     """One attempt that went badly, with its words, or the plain fact that none were recorded."""
     word = {"failed": ("failed", "Failed"), "changes": ("degraded", "Changes asked"),
             "rejected": ("stopped", "Rejected")}[why.result]
-    text = (ui.e(ui_fmt.clip(why.text, REASON_CHARS)) if why.text else '<span class="note">no reason recorded</span>')
-    full = (f'<details><summary class="note">all of it</summary><pre class="text">{ui.e(why.text)}</pre></details>'
-            if len(why.text) > REASON_CHARS else "")
-    return f'<li>{ui.mark(*word)} {_a(run_href(why), f"<code>{ui.e(why.run)}</code>")}: {text}{full}</li>'
+    text = ui.clamp(why.text) if why.text else '<span class="note">no reason recorded</span>'
+    return f'<li>{ui.mark(*word)} {_a(run_href(why), f"<code>{ui.e(why.run)}</code>")}: {text}</li>'
 
 
 def step_section(entry: dict[str, Any], times: flowstats.StepTimes, fields: Sequence[ops.Field],
@@ -105,9 +102,10 @@ def step_section(entry: dict[str, Any], times: flowstats.StepTimes, fields: Sequ
     fact = " · ".join(f"{m.label.lower()} {number(m, m.value(times))}" for m in lead)
     body = str(ui.facts(rows))
     if times.whys:
-        items = "".join(reason_html(w, run_href) for w in times.whys[:flowstats.SHOWN_REASONS])
-        more = (f'<p class="note">The latest {flowstats.SHOWN_REASONS} of {len(times.whys)}.</p>'
-                if len(times.whys) > flowstats.SHOWN_REASONS else "")
+        glance = display.glance()  # a reason is history, not a wait on you: a glance, the rest one click away
+        items = "".join(reason_html(w, run_href) for w in times.whys[:glance])
+        rest = "".join(reason_html(w, run_href) for w in times.whys[glance:])
+        more = str(ui.details(f"{len(times.whys) - glance} more", f'<ul class="plain">{rest}</ul>')) if rest else ""
         body += f'<h3>Why</h3><ul class="plain">{items}</ul>{more}'
     keys = {k for m in shown for k in m.moves}
     labels = [f.label.lower() for f in fields if f.key in keys]

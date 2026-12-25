@@ -298,7 +298,7 @@ def _scope(rec: dict[str, Any], run: runlog.Run, root: Path, project: sdlc.Proje
 
 FACTS: dict[str, Callable[..., dict[str, Any] | None]] = {
     "blast_radius": _blast_radius, "code_diff": _code_diff, "stored_data": _stored_data, "tests_ci": _tests_ci,
-    "mockup": _mockup, "documents": _documents, "cost": _cost, "scope": _scope,
+    "mockup": _mockup, "documents": _documents, "cost": _cost, designscope.VIEW: _scope,
 }
 
 
@@ -587,14 +587,13 @@ def deliverables(project: sdlc.Project, run: runlog.Run) -> dict[str, Any]:
 # ---- the case: what a list and a panel lead with ------------------------------------------------------------------
 
 CASE_FILES = {"finding.txt": "headline", "words.txt": "words", "decisions.json": "asks", "unknown.json": "unknown"}
-HEADLINE_LIMIT = 280
 _PREAMBLE = re.compile(r"\A(task \S+.*in plain words\.?|not applicable\b.*|summary:?)\Z", re.I)
 _LABEL = re.compile(r"\A(what (the run )?changed|why|status):\s*", re.I)
 
 
 def first_sentence(body: str) -> str:
     """The first thing a written text actually says: its first line that is prose, past headings, preambles and
-    fences; a long one is cut at a sentence's end."""
+    fences, whole (a page clamps a long one to its lines, and shows all of it on a tap)."""
     fenced = False
     for line in body.splitlines():
         if line.lstrip().startswith("```"):
@@ -606,10 +605,6 @@ def first_sentence(body: str) -> str:
         text = _LABEL.sub("", text.lstrip("-*> ").replace("**", "")).strip()
         if not text or _PREAMBLE.match(text):
             continue
-        if len(text) > HEADLINE_LIMIT:
-            cut = text[:HEADLINE_LIMIT]
-            end = cut.rfind(". ")
-            return cut[:end + 1] if end > 40 else cut.rsplit(" ", 1)[0] + "…"
         return text[:1].upper() + text[1:]
     return ""
 

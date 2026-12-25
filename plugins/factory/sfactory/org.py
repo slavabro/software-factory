@@ -3,7 +3,7 @@ Upkeep, Direct), and a project (repo) is a second dimension that cuts across the
 
 The shape follows a product's org registry: a department has an id, a name, a description, who it reports to, and
 the processes and agents it owns: skills (as invoked, "factory:upgrade" or "fleet"), subagent types and factory
-capabilities (`factory run` / engine teams). Who says what:
+capabilities (engine teams). Who says what:
 
     sfactory/org.toml                    the default org (generic)
     SKILL.md `metadata: department: x`   a factory skill declares its own department
@@ -25,12 +25,13 @@ import json
 import tomllib
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import Any
 
 PACKAGE = Path(__file__).resolve().parent
 DEFAULT_ORG = PACKAGE / "org.toml"
 PLUGIN_ROOT = PACKAGE.parent  # plugins/factory
 FACTORY_ROOT = PLUGIN_ROOT.parent.parent
-DEPARTMENT_KEYS = ("id", "name", "description", "reports_to", "skills", "agents", "capabilities")
+DEPARTMENT_KEYS = ("id", "name", "description", "reports_to", "skills", "agents", "capabilities", "fixes_line")
 MAP_KEYS = ("skills", "agents", "capabilities")  # [org.skills] etc.: name -> department id
 
 
@@ -47,6 +48,7 @@ class Department:
     skills: list[str] = field(default_factory=list)
     agents: list[str] = field(default_factory=list)  # subagent types
     capabilities: list[str] = field(default_factory=list)
+    fixes_line: bool | None = None  # a task of a kind it owns fixes the line: it starts over a limit (limits.fixers)
 
 
 @dataclass
@@ -89,7 +91,8 @@ class Org:
             for name, dept in sorted(names.items()):
                 owned.setdefault(dept, {k: [] for k in MAP_KEYS})[kind].append(name)
         return {"organization": {"name": self.name, "direct": self.direct, "departments": [
-            {"id": d.id, "name": d.name, "description": d.description, "reports_to": d.reports_to, **owned[d.id]}
+            {"id": d.id, "name": d.name, "description": d.description, "reports_to": d.reports_to,
+             "fixes_line": bool(d.fixes_line), **owned[d.id]}
             for d in self.departments]}, "projects": self.project_maps}
 
     # ── Building ──
@@ -103,6 +106,8 @@ class Org:
             for key in ("name", "description", "reports_to"):
                 if getattr(d, key):
                     setattr(existing, key, getattr(d, key))
+            if d.fixes_line is not None:
+                existing.fixes_line = d.fixes_line
         for kind in MAP_KEYS:
             for name in getattr(d, kind):
                 self.maps[kind][name] = d.id
@@ -141,7 +146,9 @@ def parse_departments(raw: list, where: str) -> list[Department]:
                            f"(known: {', '.join(DEPARTMENT_KEYS)})")
         kw = {k: str(body[k]) for k in ("name", "description", "reports_to") if k in body}
         kw.update({k: _strings(body[k], f"{where}: department {body['id']}.{k}") for k in MAP_KEYS if k in body})
-        out.append(Department(body["id"], **kw))
+        if "fixes_line" in body and not isinstance(body["fixes_line"], bool):
+            raise OrgError(f"{where}: department {body['id']}.fixes_line is true or false")
+        out.append(Department(body["id"], **kw, fixes_line=body.get("fixes_line")))
     return out
 
 
@@ -158,6 +165,7 @@ def parse_maps(raw: dict, where: str) -> dict[str, dict[str, str]]:
 
 
 ORG_KEYS = {"name", "direct", "departments", *MAP_KEYS}
+TABLE_KEYS = {"departments", *MAP_KEYS}  # the keys of [org] that are tables ([[org.departments]], [org.skills], …)
 
 
 def check_section(raw: dict, where: str, repo: bool) -> None:
@@ -170,16 +178,27 @@ def check_section(raw: dict, where: str, repo: bool) -> None:
         raise OrgError(f"{where}: unknown org.{', org.'.join(sorted(bad))}{hint} (known: {', '.join(sorted(allowed))})")
 
 
+def manifest() -> dict[str, Any]:
+    """The factory plugin's own manifest (.claude-plugin/plugin.json); {} when it can't be read."""
+    try:
+        found = json.loads((PLUGIN_ROOT / ".claude-plugin" / "plugin.json").read_text())
+    except (OSError, ValueError):
+        return {}
+    return found if isinstance(found, dict) else {}
+
+
+def factory_repository() -> str:
+    """The factory's own repository, as its manifest names it (`repository`); "" when it names none."""
+    return str(manifest().get("repository") or "")
+
+
 def skill_declarations(roots: list[tuple[Path, str]] | None = None) -> dict[str, tuple[str, str]]:
     """skill as invoked -> (department, SKILL.md path), from `metadata: department:` in the factory's own skills.
     `roots` is a list of (skills dir, prefix): the plugin's skills are invoked as "<plugin>:<name>"."""
     from skillcheck import frontmatter  # the same parser skillcheck uses for SKILL.md files
 
     if roots is None:
-        try:
-            plugin = json.loads((PLUGIN_ROOT / ".claude-plugin" / "plugin.json").read_text())["name"]
-        except (OSError, ValueError, KeyError):
-            plugin = PLUGIN_ROOT.name
+        plugin = str(manifest().get("name") or PLUGIN_ROOT.name)
         roots = [(PLUGIN_ROOT / "skills", f"{plugin}:"), (FACTORY_ROOT / "home" / "skills", "")]
     out = {}
     for base, prefix in roots:

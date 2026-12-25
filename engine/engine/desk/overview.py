@@ -26,20 +26,15 @@ from engine.desk.pages import (Col, actions, anchor, as_of, ci_mark, confirm_but
                                info, layout, lede, link, live_region, mark, part, plural, post_form, prs_html, shown,
                                table, usd, when)
 from engine.desk.repos import RepoGitHub
-from engine.factory import ci_model, install, runlog, ui, ui_detail, ui_fmt
+from engine.factory import ci_model, install, runlog, ui, ui_detail, ui_fmt, ui_list, ui_tokens
 from engine.readings import Reading
 from engine.settings import EngineSettings
 
-WAITING_SHOWN = 3  # decisions answered on the Overview itself; the rest are on the Inbox
-RUNS_SHOWN = 4  # the latest runs in the Runs window
-COMING_SHOWN = 5  # scheduled runs in Coming up
 USUAL_DAYS = 14  # a usual day's spend: the median of this many days before today
 TREND_DAYS = 14  # the trends' window, and the history a step's usual is taken from
 SLOW = 2.0  # a run is slow in a step past this many times the step's usual
 FEW = 3  # a usual needs this many samples; a chart from fewer says how few
 SPEND_DAYS = max(TREND_DAYS, USUAL_DAYS + 1)  # the spend the Overview reads: its trend's days, and a usual day's
-CI_SHOWN = 20  # CI runs in the trend: the newest across projects
-STEPS_SHOWN = 6  # steps in Time per step: the ones that took the most
 RELEASE_KEYS = ("ships", "waits", "rolling", "held", "paused")  # an environment with something on its way
 
 # What is not built yet, the window it will fill and the backlog item that owns it (the factory's own tasks).
@@ -90,10 +85,11 @@ class Reads:
     machines: list[Any] = field(default_factory=list)  # registry.Machine
     plan: ops.DeployPlan | None = None
     now: float = 0.0  # seconds since the epoch, as the page was read
+    glance: int = ui_tokens.GLANCE  # items a list shows besides what needs you (engine.toml glance, display.py)
     # the kept reads some of these came from (None: given as they are, as in tests): with no value yet, what they
     # hold is unknown (being read, or couldn't be read and why), never none
     runs_read: Reading[Any] | None = None  # the run log's runs (overview.runs); its error: the runs are unknown
-    machines_read: Reading[Any] | None = None  # registry.Machine list (overview.fleet)
+    machines_read: Reading[Any] | None = None  # registry.Machine list (the `fleet` reading)
     plan_read: Reading[Any] | None = None  # ops.DeployPlan or None (overview.plan)
     answered: Reading[Any] | None = None  # answered_today (answered)
     inbox: Reading[Any] | None = None  # waiting (inbox)
@@ -758,12 +754,10 @@ def quick_actions(r: Reads, settings: EngineSettings, form: str) -> str:
 
 
 def waiting_part(r: Reads, settings: EngineSettings, form: str) -> str:
-    """The oldest decisions, answered here with one click; the rest are one link away, on the Inbox."""
+    """Every decision that waits for you, oldest first, answered here with one click: each needs you, so none folds."""
     if not r.waiting:
         return ""
-    more = len(r.waiting) - WAITING_SHOWN
-    rest = f'<p>{link(pages.INBOX, plural(more, "more decision") + " in the Inbox")}</p>' if more > 0 else ""
-    return inbox_html(r.waiting[:WAITING_SHOWN], titles=task_titles(r), total=len(r.waiting), form=form) + rest
+    return inbox_html(r.waiting, titles=task_titles(r), total=len(r.waiting), form=form)
 
 
 def needs_html(broken: list[Problem]) -> str:
@@ -982,10 +976,21 @@ def runs_trend(r: Reads, settings: EngineSettings) -> str:
                         dashed=[parts["didnt_start"][d] for d in days], wide=True, now=False))
     key = str(ui.legend(("now", "finished or still open"), ("hollow", "didn’t finish"),
                         *((("dashed", "didn’t start"),) if tally["didnt_start"] else ())))
+    waits = {str(w.get("run")) for w in r.waiting}
+    latest_of: dict[tuple[str, str], str] = {}  # each flow's latest run: one that didn't finish is that flow failing now
+    for x in r.runs:  # newest first
+        latest_of.setdefault((x.project, x.process), x.id)
+
+    def needs(x: Any) -> bool:
+        return x.id in waits or (latest_of[(x.project, x.process)] == x.id and pages.run_outcome(x) == "didnt_finish")
+    shown, folded = ui_list.fold(r.runs, needs, r.glance)
     latest = ui_detail.plain_list(f'{mark(*run_mark(x))} '
                                   f'{link(pages.run_url_of(x.project, x.process, x.id), subject_words(r, x))} '
                                   f'<span class="note">{e(flow_name(r, x.project, x.process))} · '
-                                  f'{e(pages.since_words(x.started))}</span>' for x in r.runs[:RUNS_SHOWN - 1])
+                                  f'{e(pages.since_words(x.started))}</span>' for x in shown)
+    if folded:
+        latest += f'<p class="note">{link("/runs", plural(len(folded), "more run"))}</p>'
+
     said = ", ".join(pages.tally_words(tally)) or "all finished"
     return tile("Runs per day", "/runs", chart + key + latest,
                 fact=f'{total} <span class="note">in {TREND_DAYS} days · {said}</span>')
@@ -1027,7 +1032,8 @@ def ci_trend(r: Reads) -> str:
         return tile("CI minutes per run", "/ci", f"<p>{got[0]} <span class=\"note\">{got[1]}</span></p>"
                     if got[1] else as_of(*reads, now=r.now))
     pipes = sorted((p for snap in snapshots(r) for p in snap.pipelines if p.state in ("passed", "failed")
-                    and p.took() is not None), key=lambda p: p.created or 0)[-CI_SHOWN:]
+                    and p.took() is not None and (p.created or 0) >= r.now - timedelta(days=TREND_DAYS).total_seconds()),
+                   key=lambda p: p.created or 0)  # the trend's days, as every trend on the page
     if len(pipes) < FEW:
         return tile("CI minutes per run", "/ci", empty(f"{plural(len(pipes), 'finished run')} so far: too few to "
                                                        "draw."))
@@ -1077,8 +1083,10 @@ def steps_trend(r: Reads) -> str:
     few = (f'<p class="note">From {plural(len(r.runs), "run")}: too few to say what is usual.</p>'
            if len(r.runs) < FEW else "")
     names = names_note(r, sorted({p for p, _, _ in spent}))
-    return tile("Time per step", "/runs", str(ui.shares(rows[:STEPS_SHOWN], f"Share of flow time per step, the last "
-                                                        f"{TREND_DAYS} days")) + names + few, fact=fact)
+    rest = (f'<p class="note">{plural(len(rows) - r.glance, "more step")} took less</p>' if len(rows) > r.glance
+            else "")
+    return tile("Time per step", "/runs", str(ui.shares(rows[:r.glance], f"Share of flow time per step, the last "
+                                                        f"{TREND_DAYS} days")) + rest + names + few, fact=fact)
 
 
 # ---- the windows --------------------------------------------------------------------------------------------------
@@ -1124,7 +1132,9 @@ def coming_html(r: Reads, settings: EngineSettings) -> str:
     paused = [(repo, fs) for repo, fs in flows if fs.schedule.paused and not off_by_choice(fs.schedule)]
     items = [f'{when(fs.schedule.next_run, settings)} '
              f'{link(flow_url(repo.project, fs.process), f"{repo.label} · {fs.process}")}'
-             for repo, fs in upcoming[:COMING_SHOWN]]
+             for repo, fs in upcoming[:r.glance]]  # none needs you: a glance, the rest counted
+    if len(upcoming) > r.glance:
+        items.append(f'<span class="note">{plural(len(upcoming) - r.glance, "more scheduled run")}</span>')
     items += [f'{mark("paused")} {link(flow_url(repo.project, fs.process), f"{repo.label} · {fs.process}")}'
               for repo, fs in paused]
     body = (ui_detail.plain_list(items) if items

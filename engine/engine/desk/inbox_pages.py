@@ -177,7 +177,7 @@ def _revised(case: dict[str, Any]) -> str:
 def case_html(case: dict[str, Any], shows: str) -> str:
     """What a decision leads with, on its panel and its page: the finding, the question, what each answer does."""
     lead = case.get("headline") or shows
-    body = _revised(case) + (f'<p class="finding">{e(lead)}</p>' if lead else "")
+    body = _revised(case) + (f'<p class="finding">{ui.clamp(lead)}</p>' if lead else "")
     body += str(ui.prose(case.get("words", "")))
     if case.get("question"):
         body += f'<h3>You are deciding</h3><p><strong>{e(case["question"])}</strong></p>'

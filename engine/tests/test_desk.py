@@ -37,6 +37,7 @@ from factory_runtime.support.core.operations import Operation
 from factory_runtime.support.core.signals import stamp
 from factory_runtime.temporal import data_converter
 from factory_runtime.testing import local_env
+from engine import attributes
 from engine import ops, production, registry, schedules, settings as settings_mod, tokens
 from engine.desk import inbox_pages, overview, pages, repos
 from engine import cli
@@ -186,6 +187,21 @@ class RenderTest(unittest.TestCase):
         self.assertIn('data-state="failed"><svg', pages.deploy_page(self.settings, deploy))
         self.assertIn("<span>Failed (exit 2)</span>", pages.deploy_page(self.settings, deploy))
 
+    def test_deploys_show_what_needs_you_then_a_glance_and_fold_the_rest(self):
+        """The newest deploy, failed, always shows; a deploy still running too; then a glance of the rest, newest
+        first, and every other one under "N more"."""
+        def deploy(n: int, state: str = "done") -> ops.DeployRun:
+            return ops.DeployRun(f"202611{n:02}T090000Z", "", state, 2 if state == "failed" else 0, {})
+        deploys = [deploy(20, "failed"), *(deploy(n) for n in range(19, 9, -1))]
+        plan = ops.DeployPlan("~/src", "a" * 40, "main", "b1", "a" * 40, None)
+        html = pages.source_section(plan, deploys, "f", glance=3)
+        shown, rest = html.split("<details", 1)
+        self.assertEqual(re.findall(r"id=(2026\d+)T", shown), ["20261120", "20261119", "20261118", "20261117"])
+        self.assertIn("7 more deploys", rest)
+        self.assertEqual(len(re.findall(r"id=2026\d+T", rest)), 7)
+        older_failure = [deploy(20), deploy(19, "failed"), *(deploy(n) for n in range(18, 9, -1))]
+        self.assertNotIn("20261119", pages.source_section(plan, older_failure, "f", glance=1).split("<details")[0])
+
     def test_a_gh_failure_reads_unknown_with_the_reason_and_the_last_value(self):
         never = pages.ci_mark(repos.Reading(error="gh failed: no network"))
         self.assertIn('data-state="unknown"', never)
@@ -300,6 +316,25 @@ class GitHubReadTest(unittest.TestCase):
         for t in threads:
             t.join()
         self.assertEqual(len(calls), 1)
+
+    def test_the_pins_read_are_of_the_repository_the_factorys_manifest_names(self):
+        """What a repo pins the factory by is the factory's own repository, as its plugin.json says: no name in code."""
+        from engine.factory import org
+
+        def git(*args: str) -> None:
+            subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@t", *args], cwd=self.root, check=True,
+                           capture_output=True)
+        git("init", "-q", "-b", "main")
+        (self.root / "requirements.txt").write_text("x @ git+https://github.com/o/plant@1234567abc\n"
+                                                    "y @ git+https://github.com/o/solo@7654321abc\n")
+        git("add", "-A")
+        git("commit", "-qm", "pins")
+        git("update-ref", "refs/remotes/origin/main", "HEAD")
+        self.assertEqual(org.factory_repository().rsplit("/", 1)[-1], "solo")
+        with mock.patch.object(repos, "default_branch", return_value="main"):
+            self.assertEqual(repos.factory_pins(self.root), ("7654321abc",))
+            with mock.patch.object(org, "factory_repository", return_value="https://github.com/o/plant"):
+                self.assertEqual(repos.factory_pins(self.root), ("1234567abc",))
 
     def test_only_factory_branches_are_factory_prs(self):
         rows = [{"number": 1, "title": "t", "url": "u", "headRefName": "factory/upgrade-1", "isDraft": False,
@@ -1101,7 +1136,7 @@ class KeptReadsTest(unittest.TestCase, Isolated, Served):
             self.assertNotIn(wrong, body)
         go.set()
         self.settled("engine.state", self.settings.repos)
-        for kind in ("overview.runs", "overview.fleet", "overview.plan"):
+        for kind in ("overview.runs", "fleet", "overview.plan"):
             self.settled(kind, self.settings.repos)
         deadline = time.monotonic() + 10  # the other reads problems uses (CI, production, costs) land behind the page
         while "What is broken is being read." in (body := self.look("/", times=1)[0]) and time.monotonic() < deadline:
@@ -1153,7 +1188,7 @@ class KeptReadsTest(unittest.TestCase, Isolated, Served):
             self.assertIn("the action log: its first read is under way", inbox)
             self.assertNotIn("Nothing answered", inbox)
             go.set()
-            for kind in ("overview.runs", "overview.fleet", "overview.plan"):
+            for kind in ("overview.runs", "fleet", "overview.plan"):
                 self.settled(kind, self.settings.repos)
             self.settled("answered", None)
             self.settled("answered", 1)
@@ -1543,7 +1578,7 @@ class DeskServerTest(unittest.IsolatedAsyncioTestCase, Isolated, Served):
     """The pages against a real local Temporal server (the SDK's dev server, as test_ops uses)."""
 
     async def asyncSetUp(self):
-        self.env = await local_env(
+        self.env = await local_env(search_attributes=attributes.KEYS,
             namespace=NAMESPACE, data_converter=data_converter())
         self.addAsyncCleanup(self.env.shutdown)
         self.client: Client = self.env.client

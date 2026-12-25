@@ -125,7 +125,7 @@ class Conformance:
     def test_a_page_taller_than_the_image_is_cut_and_says_so(self):
         shot, dest = self.shoot("tall")
         self.assertTrue(shot.ok, shot.why)
-        self.assertEqual((shot.height, shot.cut_at), (7200, port.MAX_HEIGHT))
+        self.assertEqual((shot.height, shot.cut_at), (9000, port.MAX_HEIGHT))
 
     def test_a_browser_that_fails_is_a_driver_error(self):
         with self.assertRaises(port.DriverError):
@@ -148,7 +148,7 @@ MEMORY_PAGES = {
     "unmeasurable": memory.Page(selectors=PANEL, measurable=False),
     "overflow_and_errors": memory.Page(selectors=PANEL, min_width=600,
                                        errors=("TypeError: boom", "404 favicon")),
-    "tall": memory.Page(selectors=PANEL, height=7200),
+    "tall": memory.Page(selectors=PANEL, height=9000),
     "elsewhere": memory.Page(selectors=PANEL, lands="/login"),
     "query_kept": memory.Page(selectors=PANEL, lands="/?tab=all#top"),
     "no_address": memory.Page(selectors=PANEL, lands=""),
@@ -265,7 +265,7 @@ def edit(scenario: str, session: list[dict]) -> None:
     elif scenario == "no_address":  # location.href read as undefined: the protocol sends no value
         entry(session, "Runtime.evaluate", 0)["result"] = {"result": {"type": "undefined"}}
     elif scenario == "tall":
-        measured(session)["h"] = 7200
+        measured(session)["h"] = 9000
         entry(session, "Emulation.setDeviceMetricsOverride", 1)["params"]["height"] = port.MAX_HEIGHT
 
 

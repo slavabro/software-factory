@@ -8,57 +8,42 @@ deletes unpushed commits.
 
 from __future__ import annotations
 
-import datetime as dt
 import json
 import os
 import shlex
 import shutil
 import signal
 import subprocess
-import time
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Callable
 
 from . import agentresult, agentsandbox, causes, envcache, identity, outputs, pin, runenv
 from . import config as config_mod
 from .config import CONFIG_NAME, Config
-from .runenv import REPORT_REL, RUN_DIR, SCRUB
+from .runenv import REPORT_REL, RUN_DIR
 
-HOME = Path(os.environ.get("FACTORY_HOME", Path.home() / ".cache" / "solo"))
-PRUNE_DAYS = 30
-
-PROMPTS = {
-    "efficiency": "/factory:efficiency",
-}
+HOME = Path(os.environ.get("FACTORY_HOME", Path.home() / ".cache" / "solo"))  # where the retired `factory run` kept its
+# worktrees: efficiency still reads the sessions that ran there
 
 # The agent writes its digest inside its own worktree (a path outside it is not writable in an unattended run);
 # git ignores it there, and the runner copies it out before cleanup.
 
 NOT_OPTED_IN = "not opted in"  # how a run in a repo with no .factory.toml on its default branch ends
-# The runner's own ends, after causes.TIMED_OUT and below it, so no command can end with one either. _OVER_BUDGET: the
-# run's hard per-run cap ([[budgets]] run_spend_usd) was passed; _BLOCKED: the agent was refused commands it needed
-# (`[agent] on_denied = "fail"`).
+# A worktree's own ends, after causes.TIMED_OUT and below it, so no command can end with one either.
 _TIMED_OUT = causes.TIMED_OUT
-_NOT_CREATED, _NOT_OPTED_IN, _INVALID_CONFIG, _SETUP_FAILED, _OVER_BUDGET, _BLOCKED = range(
-    causes.TIMED_OUT - 1, causes.TIMED_OUT - 7, -1)
-_ENDED = {_TIMED_OUT: causes.said(_TIMED_OUT), _OVER_BUDGET: "stopped at its spend cap", _BLOCKED: "refused commands it needed"}
+_NOT_CREATED, _NOT_OPTED_IN, _INVALID_CONFIG, _SETUP_FAILED = range(causes.TIMED_OUT - 1, causes.TIMED_OUT - 5, -1)
 RESULT_SCHEMA_NAME = "result-schema.json"  # in the run's folder: agentresult.SCHEMA, for a client that reads it from a file
 
 
-def _sh(cmd: str | list[str], cwd: Path, env: dict, log, timeout: float | None = None) -> int:
-    """Run `cmd` in its own process group, its output into `log`; past `timeout` seconds the group is stopped."""
+def _sh(cmd: str | list[str], cwd: Path, env: dict, log) -> int:
+    """Run `cmd` in its own process group, its output into `log`, until it ends (^C, a stop, takes the group)."""
     log.write(f"\n$ {cmd if isinstance(cmd, str) else shlex.join(cmd)}\n")
     log.flush()
     proc = subprocess.Popen(
         cmd, cwd=cwd, env=env, shell=isinstance(cmd, str), stdout=log, stderr=subprocess.STDOUT, start_new_session=True
     )
     try:
-        return proc.wait(timeout=timeout)
-    except subprocess.TimeoutExpired:
-        stop_group(proc)
-        log.write(f"\nfactory: timed out after {timeout:.0f}s; process group killed\n")
-        return _TIMED_OUT
+        return proc.wait()
     except BaseException:
         stop_group(proc)  # our own SIGTERM/^C: take the child's whole group down with us, for good
         raise
@@ -70,62 +55,12 @@ def stop_grace() -> float:
     from . import engine as install
 
     return float(install.shared().stop_grace)
-def supervise(argv: list[str], cwd: Path, env: dict, out, log, heard: agentresult.Heard,
-              watch: Callable[[], str | None] | None = None) -> int:
-    """Run an agent session in its own process group until it ends: no wall time bounds it. What it prints goes into
-    `out` as it prints it, and is read as it comes (`heard`, its own events), never on a clock. `watch` (the run's
-    spend against its cap) is asked when the session reports a reply, the only time spend moves (on each read for a
-    record with no events); a reason back stops the group. A call whose own declared timeout passed with nothing heard
-    is said in `log`, once for that call, and the session works on: the person stops it, as any process."""
-    import codecs
-    import selectors
-
-    log.write(f"\n$ {shlex.join(argv)}\n")
-    log.flush()
-    proc = subprocess.Popen(argv, cwd=cwd, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                            start_new_session=True)
-    assert proc.stdout is not None
-    decode = codecs.getincrementaldecoder("utf-8")(errors="replace").decode
-    told: set[str] = set()
-    heard_at, heard_ts = time.monotonic(), dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds")
-    try:
-        with selectors.DefaultSelector() as sel:
-            sel.register(proc.stdout, selectors.EVENT_READ)
-            while True:
-                doing = heard.doing
-                due = None if doing.bound_ms is None or doing.key in told else \
-                    max(0.0, heard_at + doing.bound_ms / 1000 - time.monotonic())
-                if not sel.select(due):  # the bound that state declared passed with nothing heard
-                    told.add(doing.key)
-                    log.write(f"\nfactory: nothing heard from the session since {heard_ts}: {doing.what}, which "
-                              f"declared it would end within {doing.bound_ms / 1000:g} s; it works on (stop it with "
-                              f"`kill -TERM -{proc.pid}`)\n")
-                    log.flush()
-                    continue
-                chunk = os.read(proc.stdout.fileno(), 65536)
-                if not chunk:
-                    break
-                out.write(chunk.decode(errors="replace") if "b" not in getattr(out, "mode", "") else chunk)
-                out.flush()
-                replies = heard.replies
-                if heard.feed(decode(chunk)):
-                    heard_at = time.monotonic()
-                    heard_ts = dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds")
-                if watch is not None and (heard.replies != replies or not heard.reads) and (reason := watch()):
-                    stop_group(proc)
-                    log.write(f"\nfactory: stopped — {reason}\n")
-                    return _OVER_BUDGET
-        return proc.wait()
-    except BaseException:
-        stop_group(proc)  # our own SIGTERM/^C: take the child's whole group down with us, for good
-        raise
-    finally:
-        proc.stdout.close()
 
 
 def stop_group(proc: subprocess.Popen, grace: float | None = None) -> None:
     """TERM the child's process group, wait for the child to exit up to `grace` seconds (stop_grace()), then KILL what
-    ignored it."""
+    ignored it, and return once the child has ended (its exit is the event: KILL cannot be refused), reaped, so what
+    follows never meets it still running."""
     grace = stop_grace() if grace is None else grace
     try:
         os.killpg(proc.pid, signal.SIGTERM)
@@ -133,11 +68,15 @@ def stop_group(proc: subprocess.Popen, grace: float | None = None) -> None:
     except subprocess.TimeoutExpired:
         pass
     except ProcessLookupError:
+        proc.wait()  # the group is gone already: the child is only reaped here
         return
     try:
-        os.killpg(proc.pid, signal.SIGKILL)
-    except (ProcessLookupError, PermissionError):
+        os.killpg(proc.pid, signal.SIGKILL)  # what is left of the group, whether or not the child ended on TERM
+    except ProcessLookupError:
         pass
+    except PermissionError:  # a member we may not signal: the child itself is ours
+        proc.kill()
+    proc.wait()
 
 
 # Denied to every agent the factory runs, whatever a project's [agent] allows (a deny wins over an allow, so
@@ -310,111 +249,6 @@ def cleanup(cfg: Config, worktree: Path, prefix: str, log=None) -> str:
     return msg
 
 
-def prune(cfg: Config, runs: Path, days: int = PRUNE_DAYS) -> None:
-    """Old run dirs whose work is all pushed go; anything with unpushed commits stays."""
-    cutoff = time.time() - days * 86400
-    for d in runs.glob("*-20*"):
-        if d.is_dir() and d.stat().st_mtime < cutoff:
-            cleanup(cfg, d, f"factory/{d.name}")
-    subprocess.run(["git", "worktree", "prune"], cwd=cfg.root, capture_output=True)
-
-
-def _raise_exit(*_):
-    raise SystemExit(143)
-
-
-def run(cfg: Config, capability: str, dry_run: bool = False, keep: bool = False) -> int:
-    if capability not in PROMPTS:
-        raise SystemExit(f"factory: unknown capability {capability!r} (known: {', '.join(PROMPTS)})")
-    stamp = dt.datetime.now().strftime("%Y%m%d-%H%M")
-    runs = HOME / "runs" / identity.slug(cfg.project)
-    logs = HOME / "logs" / identity.slug(cfg.project)
-    lock = runs / f"{capability}.lock"
-    log_path = logs / f"{capability}-{stamp}.log"
-    report = logs / f"{capability}-{stamp}.report.md"
-    worktree = runs / f"{capability}-{stamp}"
-    branch = f"factory/{capability}-{stamp}"
-
-    if dry_run:
-        # Show what the run will use: the config on origin/<default_branch> (as last fetched), not the checkout's.
-        ref = f"origin/{cfg.default_branch}"
-        rcfg = config_mod.load_ref(cfg.root, ref)
-        opted_in = subprocess.run(["git", "cat-file", "-e", f"{ref}:{CONFIG_NAME}"], cwd=cfg.root, capture_output=True).returncode == 0
-        print(f"repo      {cfg.root}\nworktree  {worktree}\nbranch    {branch} (from {ref})")
-        print(f"config    {ref}:{CONFIG_NAME}" + ("" if opted_in else " — missing: not opted in, a run does nothing"))
-        print("setup     " + (" && ".join(rcfg.worktree_setup) or "—"))
-        print(f"agent     {shlex.join(agent_argv(rcfg, PROMPTS[capability]))}")
-        print(f"log       {log_path}\nreport    {report}")
-        print("budget    " + ("; ".join(budget_blockers(cfg, capability)) or "within every hard limit"))
-        return 0
-    stopped = budget_blockers(cfg, capability)
-    if stopped:
-        for reason in stopped:
-            print(f"factory: {capability} run for {cfg.project} not started — budget {reason}")
-        print("factory: `factory cost budgets` shows every budget; raise the limit or wait for the window to reset")
-        return 1
-    runs.mkdir(parents=True, exist_ok=True)
-    logs.mkdir(parents=True, exist_ok=True)
-    if not acquire(lock):
-        print(f"factory: a {capability} run for {cfg.project} is already going ({lock}); skipping")
-        return 0
-    previous = signal.signal(signal.SIGTERM, _raise_exit)  # launchd/systemd stop → finally still cleans up
-
-    env = runenv.start(cfg, worktree, f"{capability}-{stamp}", branch)
-    created = False
-    try:
-        prune(cfg, runs)
-        with open(log_path, "w") as log:
-            log.write(f"factory {capability} run {stamp} for {cfg.root}\n")
-            code = _prepare_and_run(cfg, capability, worktree, branch, env, log, log_path)
-        created = code != _NOT_CREATED
-        if code == _NOT_CREATED:
-            return 1
-        if code == _NOT_OPTED_IN:
-            return 0
-        if code == _TIMED_OUT:
-            print(f"factory: {capability} run timed out — log {log_path}")
-        collect_report(worktree, log_path, report)
-        deliver(cfg, report, worktree, env, log_path)
-        print(f"factory: {capability} run finished ({_ENDED.get(code, f'agent exit {code}')}) — log {log_path}")
-        return code if code >= 0 else 1  # the runner's own end, or a signal's: a failure, which the line above names
-    finally:
-        if created and not keep:
-            with open(log_path, "a") as log:
-                print("factory: " + cleanup(cfg, worktree, branch, log))
-        lock.unlink(missing_ok=True)
-        signal.signal(signal.SIGTERM, previous)
-
-
-def budget_blockers(cfg: Config, capability: str) -> list[str]:
-    """Hard budgets over their limit that cover this run (sfactory/cost.py owns the rule)."""
-    from . import cost  # here: cost imports usage, which imports this module
-
-    return cost.run_blockers(cfg.root, capability)
-
-
-def run_budget_watch(cfg: Config, capability: str, worktree: Path) -> Callable[[], str | None] | None:
-    """A check of the run's own spend against the lowest hard `run_spend_usd` cap on it; None without one. Asked as
-    the session replies (`supervise`)."""
-    from . import cost, usage
-
-    try:
-        settings = cost.Settings.load(None, cfg.root)
-    except Exception:  # noqa: BLE001 — a broken budget file already held the run at the gate
-        return None
-    cap = cost.run_cap(settings, cfg.project, capability)
-    if cap is None:
-        return None
-    limit, source = cap
-    prices = settings.prices(cfg.project)
-
-    def check() -> str | None:
-        spent = usage.spend_under(worktree, prices=prices)
-        return f"spent {cost.fmt_usd(spent)} of its {cost.fmt_usd(limit)} per-run cap (set in {source})" if spent > limit else None
-
-    return check
-
-
 def agent_output_path(log_path: Path) -> Path:
     """What the agent said, readable: the run's digest."""
     return log_path.with_suffix(".agent.md")
@@ -478,15 +312,21 @@ def ignore_report_dir(worktree: Path) -> None:
     (worktree / REPORT_REL).parent.mkdir(parents=True, exist_ok=True)
 
 
+def report_command(cfg: Config, report: Path, worktree: Path, env: dict) -> str | None:
+    """The repo's `[report] with`, given the report file, as the run's own configuration says it; None without one."""
+    wcfg = config_mod.governing(worktree, run=env.get(config_mod.FLOW_RUN, "")) if (worktree / CONFIG_NAME).is_file() else cfg
+    return wcfg.report_with.replace("{file}", shlex.quote(str(report))) if wcfg.report_with else None
+
+
 def deliver(cfg: Config, report: Path, worktree: Path, env: dict, log_path: Path) -> None:
+    """Send the report with the repo's `[report] with`, until the command ends (^C stops its group)."""
     if not report.is_file():
         print(f"factory: the run wrote no report ({report})")
         return
     print(f"factory: report {report}")
-    wcfg = config_mod.governing(worktree, run=env.get(config_mod.FLOW_RUN, "")) if (worktree / CONFIG_NAME).is_file() else cfg
-    if wcfg.report_with:
+    if cmd := report_command(cfg, report, worktree, env):
         with open(log_path, "a") as log:
-            _sh(wcfg.report_with.replace("{file}", shlex.quote(str(report))), cfg.root, env, log, timeout=120)
+            _sh(cmd, cfg.root, env, log)
 
 
 @dataclass(frozen=True)
@@ -546,7 +386,7 @@ def prepare_worktree(
 ) -> tuple[int, Config | None]:
     """Fresh worktree off the default branch, its config, then its setup. With `reuse` (an engine retry of the same
     run) a complete worktree on `branch` is kept, and anything else at that path is removed and recreated; without
-    it an existing path fails, as `factory run` always has. `ref`: what it starts at instead of the default branch; the
+    it an existing path fails. `ref`: what it starts at instead of the default branch; the
     branch an `origin/…` one names is fetched too. Returns (0, the worktree's config) or (code, None)."""
     if reuse and worktree.is_dir() and not any(worktree.iterdir()):
         worktree.rmdir()  # the folder the run's light steps ran in
@@ -582,8 +422,8 @@ def prepare_worktree(
         HOME / "envs" / identity.slug(cfg.project), wcfg.worktree_envs, worktree, env, log, process
     ):
         return _SETUP_FAILED, None
-    for cmd in wcfg.worktree_setup:
-        if _sh(cmd, worktree, env, log, timeout=1800):
+    for cmd in wcfg.worktree_setup:  # until it ends: the step shows it running and how long its output has been quiet
+        if _sh(cmd, worktree, env, log):
             log.write(f"worktree setup `{cmd}` failed\n")
             return _SETUP_FAILED, None
     return 0, wcfg
@@ -619,40 +459,3 @@ def agent_invocation(wcfg: Config, prompt: str, worktree: Path, env: dict, model
                       interactive=interactive, tools=list(READ_ONLY_TOOLS) if read_only else None,
                       result_schema=schema)
     return (argv, run_env) if shutil.which(argv[0], path=run_env.get("PATH")) else None
-
-
-def _prepare_and_run(cfg: Config, capability: str, worktree: Path, branch: str, env: dict, log, log_path: Path) -> int:
-    """Fresh worktree off the default branch, its config and setup, then the agent. Returns the agent's exit code."""
-    code, wcfg = prepare_worktree(cfg, worktree, branch, env, log, process=capability)
-    if code == _NOT_CREATED:
-        print(f"factory: could not create the run worktree — see {log_path}")
-        return code
-    if code == _NOT_OPTED_IN:
-        print(f"factory: {cfg.project} has no {CONFIG_NAME} on {cfg.default_branch} — not opted in; nothing to do")
-        return code
-    if code or wcfg is None:
-        why = "invalid config" if code == _INVALID_CONFIG else "worktree setup failed"
-        print(f"factory: the run could not start ({why}; the log has the details) — see {log_path}")
-        return 1
-    invocation = agent_invocation(wcfg, PROMPTS[capability], worktree, env)
-    if invocation is None:
-        print(f"factory: agent command {agent_argv(wcfg, '')[0]!r} not found on PATH — see {log_path}")
-        return 1
-    argv, run_env = invocation
-    log.write(f"\n$ {shlex.join(argv)}  (output → {agent_output_path(log_path)})\n")
-    log.flush()
-    watch = run_budget_watch(cfg, capability, worktree)
-    before, started = outputs.snapshot(worktree), time.time()
-    with open(agent_raw_path(log_path), "w") as out:
-        code = supervise(argv, worktree, run_env, out, log, agentresult.Heard(wcfg.agent_result, run_env), watch)
-    result = settle_agent_output(wcfg, log_path)
-    if code == 0 and result.denials:
-        worked = did_work(worktree, before, [], started)
-        said = agentresult.blocked(result.denials, *session_rules(wcfg), FLOW_DENIED, worked, "run")
-        log.write(f"\nfactory: {said}\n")
-        if wcfg.agent_on_denied == "fail" and not worked:
-            print(f"factory: {capability} run: {said} — see {log_path}")
-            code = _BLOCKED
-    if code == _OVER_BUDGET:
-        print(f"factory: {capability} run stopped at its per-run spend cap — see {log_path}")
-    return code

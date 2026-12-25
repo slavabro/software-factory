@@ -287,19 +287,19 @@ REVIEW_KEPT = ("review.json", "flags.json")  # what the design review keeps: its
 
 
 def _review_kept(review: Path, flags: Path) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
-    """The design review's findings and red flags, as it kept them: the report's shape (lenses.report_shape), each
-    finding saying whether it was `applied` to the design, and `flags.json` naming only the triage's red flags
-    (dispatch.FLAGS), each with why. StepError says what is out of shape."""
+    """The design review's findings and red flags, as it kept them. The report is code's (`factory lenses --report`);
+    what the review adds is checked here: each finding marked `applied` (true or false) by its id, and `flags.json`
+    naming only the triage's red flags (dispatch.FLAGS), each with why. StepError says what is out of shape."""
     from .. import dispatch, lenses
 
     problems: list[str] = []
     report, why = lenses.read_report(review)
     if report is None:
         raise StepError(why)
-    problems += lenses.report_shape(report)
     findings = [f for f in report.get("findings", []) if isinstance(f, dict)]
-    problems += [f"finding {n}: `applied` is true or false (was it applied to the design)"
-                 for n, f in enumerate(findings, 1) if not isinstance(f.get("applied"), bool)]
+    problems += [f"finding {f.get('id', n)} ({f.get('place', '')}): set `applied` to true or false in "
+                 f"{review.name}, and `why` when false" for n, f in enumerate(findings, 1)
+                 if not isinstance(f.get("applied"), bool)]
     said, why = lenses.read_report(flags)
     if said is None:
         raise StepError(why)
@@ -318,10 +318,23 @@ def _review_kept(review: Path, flags: Path) -> tuple[list[dict[str, Any]], list[
 
 
 def review_kept(env: Mapping[str, str], cwd: Path) -> str:
-    """The design review's check: what it keeps for the rule after it (`design-unasked`) is there and in shape. Writes
-    no result."""
+    """The design review's check: what it keeps for the rule after it (`design-unasked`) is there and in shape, and
+    its report is the one code builds from the lenses' answers with only the review's marks added (the agent ran
+    `factory lenses --report` once, to apply what it found; this compares, so nothing runs it twice). Writes no
+    result."""
+    from .. import lenses
+
     out = Path(env.get("FACTORY_OUT", "."))
-    findings, flags = _review_kept(*(out / name for name in REVIEW_KEPT))
+    review, flags_file = (out / name for name in REVIEW_KEPT)
+    if (out / lenses.PLAN).is_file():
+        try:
+            built = lenses.build_report(config_mod.load(cwd), out, save=False)
+        except ValueError as e:
+            raise StepError(f"the review is not done: {e}") from None
+        if lenses.read_report(review)[0] != built:
+            raise StepError(f"{review.name} is not the report `factory lenses --report {out}` builds from the lenses' "
+                            "answers: build it again, then mark each finding by its id (`applied`, and `why` when not)")
+    findings, flags = _review_kept(review, flags_file)
     return f"{len(findings)} findings, {len(flags)} red flags kept"
 
 
@@ -416,6 +429,8 @@ def kept_files(run: runlog.Run) -> list[Path]:
 
 FILED = "filed:"  # a task's marker when a run filed it: FILED<run>:<its title's slug> (`_file`)
 LEFT = "Left by the review of"  # the title of what a run's review left for later
+BAR = "The bar: "  # the title of a reason the person gave for sending work back (practice-principles, "The habit")
+BAR_TWICE = "P1"  # the priority of a bar reason given again: twice is the bar ("The habit")
 
 
 def first_subject(cfg: config_mod.Config, run: runlog.Run) -> targets.Subject | None:

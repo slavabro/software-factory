@@ -50,6 +50,7 @@ id = "release"
 name = "Release"
 description = "Lands work: PRs, the gate, CI follow-up, deploys"
 reports_to = "cos"
+fixes_line = true  # a task of a kind it owns fixes the line: dispatch starts it over a limit
 
 [[org.departments]]
 id = "upkeep"
