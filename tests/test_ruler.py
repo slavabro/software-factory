@@ -146,6 +146,16 @@ class RulerTest(unittest.TestCase):
                                                                        "Tasks: a new bucket"])
         self.assertEqual(got["settings_changes"][0]["landed"], "2026-12-01T00:16:40+00:00")
 
+    def test_with_no_window_the_ruler_measures_every_run_and_every_settings_change(self) -> None:
+        """A window is the person's: none asked for is every run (F), never a week counted for them."""
+        whole = flow.ruler(self.project, self.repo, None, UNTIL)
+        windowed = flow.ruler(self.project, self.repo, BASE, UNTIL)
+        self.assertEqual(whole["since"], "")
+        self.assertGreater(whole["flows"]["ship"]["runs"], windowed["flows"]["ship"]["runs"])  # the store's earlier run
+        self.assertEqual([c["commit"] for c in whole["settings_changes"]][-len(windowed["settings_changes"]):],
+                         [c["commit"] for c in windowed["settings_changes"]])
+        self.assertEqual([flow.since_window(v) for v in ("", "all")], [None, None])
+
     def test_an_agent_steps_wait_for_a_persons_answer_is_the_persons_time(self) -> None:
         build = runlog.get("a1").steps[0]
         runlog.hook("a1", build.seq, runlog.WAITED, "a person's answer to its question", "person", 0, 40.0)

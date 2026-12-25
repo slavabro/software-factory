@@ -715,6 +715,14 @@ class FlowFiguresTests(Sandbox):
         self.assertEqual((r.runs, r.tokens), (0, 1000))
         self.assertAlmostEqual(r.plan, 0.004, places=6)
 
+    def test_with_no_window_every_run_and_turn_counts(self):
+        """A flow's figures with no window the person picked: the 15 Nov run and turn count too (F, no 30 days)."""
+        self.seed()
+        read = flow.usage_of({SHOP: self.project}, None)[SHOP]
+        f = flow.flow_figures(self.project, read)["feature"]
+        self.assertEqual((f.runs, f.tokens), (3, 8000))
+        self.assertEqual(flow.project_spend(self.project, "feature", None, read)["since"], "")
+
     def test_the_run_log_is_read_once_and_a_flow_that_cant_be_planned_has_no_figure(self):
         self.seed()
         read = flow.usage_of({SHOP: self.project}, self.since)[SHOP]

@@ -25,7 +25,7 @@ FIGURE_SORTS = (("runs", "Runs"), ("tokens", "Tokens"), ("cost", "Cost"),
                 ("avg_tokens", "Tokens per run"), ("avg", "Cost per run"))
 TIME_METRICS = tuple(m for m in flowstats.METRICS if not m.step)  # the flow's timing figures: columns, sorts, card line
 FigureHref = Callable[[flowlib.Entry, str], str]  # a flow and a metric key → the page of the runs behind it
-METHOD = ("Runs, tokens and cost cover the last {days} days, read from the session transcripts and the run log.",
+METHOD = ("Runs, tokens and cost cover every run {days}, read from the session transcripts and the run log.",
           "Cost is at API list rates: plan usage, not a bill, except where billed is named.",
           "A turn two flows share counts in each. A “per run” figure is the total ÷ runs.",
           "“no agent”: the flow runs no agent step, so it spends no tokens. “—”: no figure, "
@@ -93,9 +93,10 @@ def composed(entry: flowlib.Entry, by_key: Mapping[tuple[str, str], str]) -> lis
 
 
 def flows_list(view: ops.FlowsView, fig: Callable[[flowlib.Entry], flow.Figures | None],
-               failed: bool = False) -> ui_list.Spec[flowlib.Entry]:
+               failed: bool = False, window: int | None = None) -> ui_list.Spec[flowlib.Entry]:
     """The Flows list's registry: a new filter is one more `Facet`, a new grouping one more `Grouping`. `failed`: the
-    figures' read did, which the cards say and a search finds."""
+    figures' read did, which the cards say and a search finds. `window`: the days the person picked, which the list's
+    own choices keep (None: every run)."""
     names = dict(view.departments)
     departments = [ui_list.Choice(d, name) for d, name in view.departments] + [ui_list.Choice("none", NONE)]
     projects = [ui_list.Choice(p, project_label(p)) for p in view.projects] + [ui_list.Choice("none", "No project")]
@@ -109,11 +110,11 @@ def flows_list(view: ops.FlowsView, fig: Callable[[flowlib.Entry], flow.Figures 
                 *(by_key.get(c, c[1]) for c in x.calls), *x.called_by, *composed(x, by_key), x.id,
                 *dict.fromkeys(PROJECT_HOW[u.how] for u in x.uses if u.how in PROJECT_HOW),
                 *([] if x.uses else ["No project"]), from_words(x), f"Starts {starts_words(x)}",
-                steps_words(x), figures_words(f, ops.FIGURES_DAYS, failed), *tokens,
+                steps_words(x), figures_words(f, window, failed), *tokens,
                 *(["no agent"] if no_agent(x) else [])]
 
     return ui_list.Spec(
-        "/flows", name=lambda x: x.name, views=VIEWS, words=words,
+        f"/flows?days={window}" if window else "/flows", name=lambda x: x.name, views=VIEWS, words=words,
         facets=(ui_list.Facet("department", "Department", departments,
                               lambda x: (x.department if x.department in names else "none",)),
                 ui_list.Facet("project", "Project", projects, lambda x: tuple(u.project for u in x.uses) or ("none",))),
@@ -126,7 +127,7 @@ def flows_list(view: ops.FlowsView, fig: Callable[[flowlib.Entry], flow.Figures 
                *(ui_list.Sort(m.key, m.label, lambda x, m=m: time_value(fig(x), m)) for m in TIME_METRICS)))
 
 
-def figures_words(f: flow.Figures | None, window: int, failed: bool = False) -> str:
+def figures_words(f: flow.Figures | None, window: int | None, failed: bool = False) -> str:
     """The card's line: what decides, in words; plain text, the caller escapes."""
     if f is None:
         return "Spend could not be read" if failed else "Spend is being read"
@@ -134,7 +135,7 @@ def figures_words(f: flow.Figures | None, window: int, failed: bool = False) -> 
         return "Not counted"
     part_ = f" ({', '.join(map(project_label, f.missing))} not counted)" if f.missing else ""
     if not f.runs:
-        return f"No runs in {window} days{part_}"
+        return f"No runs {ui_list.window_words(window)}{part_}"
     billed = f" · {ui_fmt.usd(f.billed)} billed" if f.billed else ""  # as the flow page names it
     return f"{plural(f.runs, 'run')} · {ui_fmt.usd(f.cost)} · {ui_fmt.usd(f.avg_cost)} a run{billed}{part_}"
 
@@ -144,12 +145,12 @@ def no_agent(entry: flowlib.Entry) -> bool:
     return not {"agent", "flow"} & set(entry.shape)
 
 
-def figure(entry: flowlib.Entry, f: flow.Figures | None, key: str, window: int) -> str:
+def figure(entry: flowlib.Entry, f: flow.Figures | None, key: str, window: int | None) -> str:
     """One figure's cell. No data is always "—"; a zero is a number, with what it means on it."""
     if f is None or f.uncounted:
         return str(ui_fmt.DASH)
     if key == "runs":
-        return f"{f.runs:,}" if f.runs else f'<span title="No run in the last {window} days">0</span>'
+        return f"{f.runs:,}" if f.runs else f'<span title="No run {ui_list.window_words(window)}">0</span>'
     if not f.runs:
         return str(ui_fmt.DASH)
     if key in ("tokens", "avg_tokens") and not f.tokens and no_agent(entry):
@@ -192,7 +193,7 @@ def figures_columns(fig: Callable[[flowlib.Entry], flow.Figures | None], window:
             ui.ListCol("Department", lambda x: e(department_words(x, departments)), band="department"),
             ui.ListCol("Projects", lambda x: flow_projects(x, total, "row")),
             ui.ListCol("Starts", lambda x: e(starts_words(x)), fold=True),
-            number("Runs", "runs", "runs", f"Runs in the last {window} days"),
+            number("Runs", "runs", "runs", f"Runs {ui_list.window_words(window)}"),
             number("Tokens", "tokens", "tokens"),
             number("Cost", "cost", "cost", "At API list rates"),
             number("Tokens/run", "avg_tokens", "avg_tokens"),
@@ -266,7 +267,7 @@ def flows_page(settings: EngineSettings, view: ops.FlowsView, github: dict[str, 
                args: dict[str, str], form: str, figures: Reading[ops.FlowsFigures] | None = None,
                kept: Reading[ops.FlowsView] | None = None) -> str:
     """`kept`: the kept catalogue's reading, whose age (and a failed refresh's reason) the page says."""
-    window = ops.FIGURES_DAYS
+    window = ui_list.window(args.get("days"))  # every run until the person picks a window
     read = figures.value if figures is not None else None
     failed = read is None and figures is not None and bool(figures.error)
     project = args.get("project", "") if args.get("project") != "none" else ""  # a project's own place, or ""
@@ -279,10 +280,10 @@ def flows_page(settings: EngineSettings, view: ops.FlowsView, github: dict[str, 
 
     def href(x: flowlib.Entry, key: str) -> str:
         """A figure's runs: this project's on its own place, else every project the row sums (the catalogue flow's)."""
-        return (fig_words.behind_url(x.id, key, project=project) if project
-                else fig_words.behind_url(x.id, key, home=x.home))
+        return (fig_words.behind_url(x.id, key, project=project, days=window) if project
+                else fig_words.behind_url(x.id, key, home=x.home, days=window))
 
-    state = ui_list.State.read(flows_list(view, fig, failed), args)
+    state = ui_list.State.read(flows_list(view, fig, failed, window), args)
     cards = state.view == "cards"
     names = dict(view.departments)
     here = [x for x in view.entries if not project or any(u.project == project for u in x.uses)]
@@ -295,11 +296,11 @@ def flows_page(settings: EngineSettings, view: ops.FlowsView, github: dict[str, 
     else:
         finding = ("No flows yet." if not here else f"{total} · {unused} attached to no project" if unused
                    else f"{total}, each attached to a project")
-    method = [line.format(days=window) for line in METHOD]
+    method = [line.format(days=ui_list.window_words(window)) for line in METHOD]
     method.append(f"By where they come from: {everywhere} in every project, {len(here) - everywhere - own} "
                   f"more in the library, {own} a project’s own.")
     fresh = read_note(figures, "Spend " + (f"on {project_label(project)} " if project else "")
-                      + f"at list rates over {window} days")
+                      + f"at list rates {ui_list.window_words(window)}")
     every = readings.every(*([figures] if figures is not None else []))
     body = notices(args, open_changes(view, github)) + (as_of(kept) if kept is not None else "")
     body += str(ui.summary(e(finding), "".join(f"<p>{e(line)}</p>" for line in method) if view.entries else "",
@@ -307,6 +308,7 @@ def flows_page(settings: EngineSettings, view: ops.FlowsView, github: dict[str, 
     if view.unreadable:
         body += f'<p class="note">{mark("unknown")} Not listed: {e("; ".join(view.unreadable))}</p>'
     if view.entries:
+        body += ui.windows("/flows", state.query(), window)  # the figures' window: every run until the person picks one
         body += str(ui.toolbar(state, view.entries, "flow", "Search flows or projects", headings_sort=not cards))
     by_key = {(x.home, x.id): x.name for x in view.entries}
 

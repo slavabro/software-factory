@@ -45,8 +45,8 @@ factory sdlc init --steps a,b:opus,approve,verify [--process ID] [--name N] [--p
 factory step open-pr | publish-release | add-to-file | production-facts | settings-change   # the delivery Scripts, as a step runs them (below)
 factory sdlc diff BASE [HEAD] [--json] [--require settings]   # settings only, or what runs (exit 1 past --require)
 factory sdlc plan PROCESS [--json]       # the steps in the order they run, and how each runs (conversation, subagent, exec, ask)
-factory sdlc show PROCESS --spend [--since 30d] [--json]   # tokens and cost per step (plan vs billed), runs and sessions
-factory sdlc ruler [--process P] [--since 7d] [--until DATE] [--json]   # per flow: each task's time (machine, waiting for a person, in a queue), failed runs by class, rework, failed rollouts, each step's time and failures, and the settings changes that landed; the engine's /projects/{project}/ruler, from the run log
+factory sdlc show PROCESS --spend [--since 30d|all] [--json]   # tokens and cost per step (plan vs billed), runs and sessions
+factory sdlc ruler [--process P] [--since 7d|all] [--until DATE] [--json]   # per flow: each task's time (machine, waiting for a person, in a queue), failed runs by class, rework, failed rollouts, each step's time and failures, and the settings changes that landed; the engine's /projects/{project}/ruler, from the run log
 factory sdlc set PROCESS STEP KEY=VALUE [--pr]             # one setting, through the one writer; --pr: as a PR off the default branch
 factory sdlc run start PROCESS [--task ID] [--data NAME=VALUE …] [--billing plan|billed]   # a run in this session, of the process as merged; --data: what it is given, as an action's inputs
 factory sdlc run next|status|stop RUN                     # what comes next; the run as recorded; end it

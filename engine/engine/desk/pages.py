@@ -1717,9 +1717,11 @@ def output_part(view: ops.FlowView, entry: dict[str, Any], settings: EngineSetti
     return section("Output", makes_words(view, entry), head + output_html(run["id"], step))
 
 
-def _spend_rows(spend: dict[str, Any], entry: dict[str, Any], est: dict[str, Any] | None) -> list[tuple[str, str]]:
+def _spend_rows(spend: dict[str, Any], entry: dict[str, Any], est: dict[str, Any] | None,
+                days: int | None = None) -> list[tuple[str, str]]:
     models = ", ".join(f"{e(model_word(m))} {count(n)}" for m, n in sorted(spend["models"].items(), key=lambda kv: -kv[1]))
-    rows = [("30 days", f'{usd(spend["cost"]["plan"] + spend["cost"]["billed"])} · {count(spend["tokens"])} tokens · '
+    said = ui_list.window_words(days)
+    rows = [(said[:1].upper() + said[1:], f'{usd(spend["cost"]["plan"] + spend["cost"]["billed"])} · {count(spend["tokens"])} tokens · '
                         f'{plural(spend["sessions"], "session")}' + (f' · {plural(spend["runs"], "run")}' if spend["runs"] else "")),
             ("Models used", models)]
     if entry["kind"] == "agent" and estimate_words(est):
@@ -1788,9 +1790,9 @@ def time_section(view: ops.FlowView, entry: dict[str, Any]) -> str:
     times = next((s.get("times") for s in view.spend.get("steps", []) if s["id"] == entry["id"]), None)
     return figures.step_section(
         entry, times or flowstats.StepTimes(), ops.step_fields(view, entry),
-        href=lambda key: figures.behind_url(view.process, key, entry["id"], project=view.project_id),
+        href=lambda key: figures.behind_url(view.process, key, entry["id"], project=view.project_id, days=view.days),
         run_href=lambda w: run_url_of(w.project, view.process, w.run) + f"#step-{w.seq}",
-        window=ops.FLOW_WINDOW_DAYS)
+        window=view.days)
 
 
 def _spend_section(view: ops.FlowView, entry: dict[str, Any], spend: dict[str, Any], est: dict[str, Any] | None) -> str:
@@ -1799,9 +1801,10 @@ def _spend_section(view: ops.FlowView, entry: dict[str, Any], spend: dict[str, A
     whole = view.spend["total"]["cost"]["plan"] + view.spend["total"]["cost"]["billed"] if view.spend else 0
     share = f"{ui_fmt.share(cost, whole)} of the flow’s" if whole else ""
     bar = f" {ui_detail.meter(cost, whole, share)}" if cost and whole else ""
-    return section("Spend", f"{usd(cost)} in 30 days{bar}" if spend["tokens"] else "none in 30 days",
-                   facts(_spend_rows(spend, entry, est)) if spend["tokens"]
-                   else '<p class="note">No session counted for this step in 30 days.</p>')
+    said = ui_list.window_words(view.days)
+    return section("Spend", f"{usd(cost)} {said}{bar}" if spend["tokens"] else f"none {said}",
+                   facts(_spend_rows(spend, entry, est, view.days)) if spend["tokens"]
+                   else f'<p class="note">No session counted for this step {said}.</p>')
 
 
 def _runs_section(view: ops.FlowView, entry: dict[str, Any], settings: EngineSettings) -> str:
@@ -2207,9 +2210,9 @@ def flow_page(settings: EngineSettings, view: ops.FlowView, prs: Reading[tuple[P
              f"{plural(len(view.plan), 'step')}, from {e(first)} to {e(last_step)}")
     if whole and len(view.plan) > 1:
         finding = (f"{shape}; <strong>{e(costly['name'])}</strong> takes the most, "
-                   f"{e(ui_fmt.share(cost_of(costly['id']), whole))} of {usd(whole)} in 30 days.")
+                   f"{e(ui_fmt.share(cost_of(costly['id']), whole))} of {usd(whole)} {ui_list.window_words(view.days)}.")
     elif whole:
-        finding = f"{shape}: {usd(whole)} in 30 days."
+        finding = f"{shape}: {usd(whole)} {ui_list.window_words(view.days)}."
     else:
         finding = f"{shape}."
     last = f"last run {since_words(runs[0]['started'])}" if runs else "no run yet"
@@ -2227,9 +2230,11 @@ def flow_page(settings: EngineSettings, view: ops.FlowView, prs: Reading[tuple[P
     kinds = {x["id"]: x["kind"] for x in view.plan}
     times = figures.flow_section(view.spend.get("times") or flowstats.FlowTimes(), kinds,
                                  {x["id"]: x["name"] for x in view.plan}, goals[0], goals[1],
-                                 lambda key: figures.behind_url(view.process, key, project=view.project_id),
-                                 ops.FLOW_WINDOW_DAYS)
-    body = (notice + lede(f"{finding} {info(explain)}") + (as_of(spend_read) if spend_read else "") + times
+                                 lambda key: figures.behind_url(view.process, key, project=view.project_id,
+                                                                days=view.days),
+                                 view.days)
+    pick = ui.windows("/flow", {"project": view.project_id, "process": view.process}, view.days) if view.project_id else ""
+    body = (notice + lede(f"{finding} {info(explain)}") + pick + (as_of(spend_read) if spend_read else "") + times
             + flow_body(settings, view, prs, form, scheduled or [], just_added, refused))
     if form:
         body = draft_bar(view, form) + body
@@ -2522,11 +2527,11 @@ def costs_page(settings: EngineSettings, view: ops.CostsView, read: Reading[Any]
     explain = info(f"Every agent session on {e(ops.here(settings).label)}, priced at API list rates (on a subscription that is plan "
                    "usage, not a bill), attributed to departments by the org model. The same numbers as "
                    "<code>factory cost</code>.")
-    body = (lede(f"{finding} {explain}") + ui.windows("/costs", dict(args or {}), view.days)
+    state = ui_list.State.read(costs_list(view.days), args or {})
+    body = (lede(f"{finding} {explain}") + ui.windows("/costs", state.query(), view.days)
             + (as_of(read) if read else "") + strip(stat_items)
             + part("Per day", day_chart(view.by_day)) + meters)
     if lines := cost_lines(view):
-        state = ui_list.State.read(costs_list(view.days), args or {})
         page = state.paged(lines)
         body += part("Where it went", str(ui.toolbar(state, lines, "row", "Search departments, projects, models or tasks",
                                                      headings_sort=True))

@@ -2123,10 +2123,10 @@ def estimate(spend: dict[str, Any], models: Iterable[str]) -> dict[str, Any]:
 
 @dataclass(frozen=True)
 class Usage:
-    """The project's turns since `since`, priced and staged as the costs page does: the slow part of a process's
-    spend (every transcript the usage store has). Its runs are read each time (the run log is quick), and spend is
-    worked out from both for any shape of the flow, a draft's included."""
-    since: dt.datetime
+    """The project's turns since `since` (None: every one), priced and staged as the costs page does: the slow part of
+    a process's spend (every transcript the usage store has). Its runs are read each time (the run log is quick), and
+    spend is worked out from both for any shape of the flow, a draft's included."""
+    since: dt.datetime | None
     records: tuple[Any, ...]
     # spend already worked out from these turns, by everything it depends on besides them (the flow's steps as
     # spend sees them, the models, the runs): a page shown again, or a draft that changes no step's skill, reuses it
@@ -2167,7 +2167,7 @@ class Figures:
                        self.times + other.times)
 
 
-def usage_of(projects: Mapping[str, sdlc.Project], since: dt.datetime, current: Path | None = None,
+def usage_of(projects: Mapping[str, sdlc.Project], since: dt.datetime | None, current: Path | None = None,
              skills: Mapping[str, set[str]] | None = None) -> dict[str, Usage]:
     """Each project's `Usage` from ONE read of the usage store: the costs page's settings (its prices and org) and one
     `session_records` call that stages every project's turns by its own skills. `current` is a repo whose config must
@@ -2186,11 +2186,11 @@ def usage_of(projects: Mapping[str, sdlc.Project], since: dt.datetime, current: 
     return {n: Usage(since, tuple(rs)) for n, rs in by_project.items()}
 
 
-def usage(project: sdlc.Project, pid: str, since: dt.datetime) -> Usage:
+def usage(project: sdlc.Project, pid: str, since: dt.datetime | None) -> Usage:
     return usage_of({project.cfg.project: project}, since, project.cfg.root)[project.cfg.project]
 
 
-def project_spend(project: sdlc.Project, pid: str, since: dt.datetime, read: Usage | None = None,
+def project_spend(project: sdlc.Project, pid: str, since: dt.datetime | None, read: Usage | None = None,
                   runs: list[runlog.Run] | None = None,
                   reasons: Mapping[tuple[str, int], str] | None = None) -> dict[str, Any]:
     """`spend` over the usage store and the run log, with `times` (flowstats.measure) for the flow and each step
@@ -2213,7 +2213,7 @@ def project_spend(project: sdlc.Project, pid: str, since: dt.datetime, read: Usa
         return kept
     records = list(read.records)
     out = spend(project, pid, records, runs)
-    out["since"] = read.since.isoformat(timespec="seconds")
+    out["since"] = read.since.isoformat(timespec="seconds") if read.since else ""  # "": every run, no window
     out["runs"] = run_timelines(runs, records)
     times = flowstats.measure(runs, {e["id"]: e["kind"] for e in entries}, reasons)
     out["times"] = times
@@ -2241,16 +2241,16 @@ def flow_figures(project: sdlc.Project, read: Usage) -> dict[str, Figures]:
     return out
 
 
-def settings_changes(project: sdlc.Project, repo: Path, since: dt.datetime,
+def settings_changes(project: sdlc.Project, repo: Path, since: dt.datetime | None,
                      until: dt.datetime) -> list[dict[str, str]]:
     """The settings changes that landed on the default branch in the window, oldest first: each commit of
     `origin/<default>`'s own line (a merge is one) that changed the project's config or its SDLC folder (its flows,
     tasks and actions), with when it landed and its title. Every way a setting changes ends there: a face's
     `settings.change` run, a flow edited on the Flows page, a change by hand. Read from `repo`'s git, so it works
-    with the engine down; [] when the branch can't be read."""
+    with the engine down; [] when the branch can't be read. `since` None: from the first commit."""
     branch = f"origin/{project.cfg.default_branch}"
     found = subprocess.run(["git", "log", "--first-parent", "--format=%H%x1f%cI%x1f%P%x1f%s%x1f%b%x1e",
-                            f"--since={since.isoformat()}", f"--until={until.isoformat()}", branch, "--",
+                            *([f"--since={since.isoformat()}"] if since else []), f"--until={until.isoformat()}", branch, "--",
                             config_mod.CONFIG_NAME, project.cfg.sdlc.dir], cwd=repo, capture_output=True, text=True)
     if found.returncode:
         return []
@@ -2280,10 +2280,10 @@ def person_waits(project_id: str, runs: Iterable[runlog.Run], since: dt.datetime
     return found
 
 
-def ruler(project: sdlc.Project, repo: Path, since: dt.datetime, until: dt.datetime | None = None,
+def ruler(project: sdlc.Project, repo: Path, since: dt.datetime | None, until: dt.datetime | None = None,
           process: str = "") -> dict[str, Any]:
     """The ruler: per flow of the project (or the one `process`), over the window [since, until), how long each task
-    took and where that time went (the machine, a person, a queue), the share of runs that failed and by which class,
+    took and where that time went (`since` None: from the first run) (the machine, a person, a queue), the share of runs that failed and by which class,
     the share of machine time on repeated steps, the share of landings that needed a revert or whose rollout failed (the
     lane's record), and each step's time and
     failures (flowstats.rule; a step's figures are flowstats.measure's, as the flow figures show them). With the
@@ -2307,7 +2307,7 @@ def ruler(project: sdlc.Project, repo: Path, since: dt.datetime, until: dt.datet
             continue
         flows[pid] = {"name": str(project.processes[pid].get("name", pid)), "runs": len(mine),
                       **flowstats.rule(mine, entries, until, waits, lane).as_dict()}
-    return {"project": project.cfg.project, "since": since.isoformat(timespec="seconds"),
+    return {"project": project.cfg.project, "since": since.isoformat(timespec="seconds") if since else "",
             "until": until.isoformat(timespec="seconds"), "flows": flows,
             "settings_changes": settings_changes(project, repo, since, until)}
 
@@ -2319,10 +2319,13 @@ def usd(amount: float) -> str:
     return ui_fmt.usd_exact(amount)
 
 
-def since_window(value: str) -> dt.datetime:
-    """`30d`, `24h`, `2w` or a date, as the efficiency scout reads it."""
+def since_window(value: str) -> dt.datetime | None:
+    """`30d`, `24h`, `2w` or a date, as the efficiency scout reads it; `all` or nothing: no window (every record)."""
     from .efficiency import parse_since
+    from .ui.listview import ALL
 
+    if value.strip() in ("", ALL):
+        return None
     return dt.datetime.fromtimestamp(parse_since(value), dt.timezone.utc)
 
 
