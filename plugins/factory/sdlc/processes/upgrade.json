@@ -14,9 +14,6 @@
       "manual": true
     }
   ],
-  "limits": {
-    "budget_minutes": 120
-  },
   "steps": [
     {
       "id": "upgrade",

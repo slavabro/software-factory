@@ -121,11 +121,38 @@ def card_line(times: flowstats.FlowTimes, href: Href) -> str:
     return " · ".join(f"{c} {ui.e(m.label.lower())}" for m, c in flow_cells(times, href) if m.value(times) is not None)
 
 
+def lost_words(account: Mapping[str, Any] | None) -> str:
+    """Where machine time was lost, in one sentence (flowstats.lost_said over an `account`: a run's, or a flow's over
+    its window); "" when there was no machine time to judge."""
+    if not account:
+        return ""
+    found = [flowstats.Part(**p) for p in account.get("lost_parts", ())]
+    said: str = flowstats.lost_said(found, float(account.get("machine") or 0.0), ui_fmt.duration)
+    return said
+
+
+def attempt_lost(account: Mapping[str, Any] | None, seq: int) -> str:
+    """How one attempt of a run was lost, in words ("repeated: to a round sent back by bar"); "" when it was not."""
+    found = next((a for a in (account or {}).get("attempts", ()) if a.get("seq") == seq), None)
+    if found is None:
+        return ""
+    part = flowstats.Part(found["kind"], found["step"], found["about"], "", found["seconds"], 1)
+    return f"{LOST_WORDS[found['kind']]}: {flowstats.part_words(part)}"
+
+
+LOST_WORDS = {flowstats.FAILED: "Lost, failed", flowstats.ROUTE: "Lost, wrong route", flowstats.NOOP: "Lost, no-op",
+              flowstats.REPEATED: "Lost, repeated"}  # how an attempt's class is said beside it
+
+
 def flow_section(times: flowstats.FlowTimes, kinds: Mapping[str, str], names: Mapping[str, str],
-                 rows: Sequence[ops.GoalView], unusable: Sequence[str], href: Href, window: int) -> str:
-    """The flow page's "Time and rework" part: where the time goes, the flow's figures, and the goals tracking it.
+                 rows: Sequence[ops.GoalView], unusable: Sequence[str], href: Href, window: int,
+                 lost: Mapping[str, Any] | None = None) -> str:
+    """The flow page's "Time and rework" part: where the time goes, where machine time was lost (`lost`: the flow's
+    `account` over the window, flow.runs_lost), the flow's figures, and the goals tracking it.
     `href`: a metric key → its runs (the flow page passes `behind_url(process, key, project=...)`)."""
     body = f"<p>{ui.e(finding_words(times, kinds, names, window))}</p>"
+    if said := lost_words(lost):
+        body += f"<p>In the last {window} days: {ui.e(said)}</p>"
     body += str(ui.facts([(m.label, c) for m, c in flow_cells(times, href)]))
     if rows or unusable:
         body += "<h3>Tracked by</h3>" + goals_html(rows) + "".join(

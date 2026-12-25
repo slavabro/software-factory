@@ -37,7 +37,6 @@ from engine.settings import EngineSettings
 
 Board = Any  # sfactory.board.Board (standard library, outside this package's type check)
 Card = Any
-DAYS_CHOICES = (14, 30, 90, 365)
 MODEL_ORDER = ("status", "kind", "department", "bucket", "priority", "size", "parent", "blocked_by", "design", "url",
                "created", "updated", "closed")
 FIELD_WORDS = {"blocked_by": "Blocked by", "url": "In the tracker", "kind": "Kind", "department": "Department",
@@ -347,14 +346,15 @@ def board_query(args: Mapping[str, str]) -> dict[str, str]:
 
 
 def whole_filters(f: Any) -> Any:
-    """The board's arrangement with nothing narrowing it and every task done in the longest window: what the
+    """The board's arrangement with nothing narrowing it and every task done, whenever: what the
     toolbar counts its choices over, and where a task opened from a link outside the filters is found."""
-    return factory_board.Filters(view=f.view, lanes=f.lanes, sort=f.sort, fold=f.fold, days=3650)
+    return factory_board.Filters(view=f.view, lanes=f.lanes, sort=f.sort, fold=f.fold, days=None)
 
 
 def _windows(c: Card, now: dt.datetime) -> tuple[str, ...]:
-    """The done windows a task shows in (board.Filters `days`): every one while it is open, else those it closed in."""
-    every = tuple(str(d) for d in DAYS_CHOICES)
+    """The done windows a task shows in (board.Filters `days`): every one while it is open, else those it closed in;
+    `all` holds every task."""
+    every = (*(str(d) for d in ui_list.WINDOWS), ui_list.ALL)
     if c.column not in ("done", "dropped"):
         return every
     try:
@@ -363,7 +363,7 @@ def _windows(c: Card, now: dt.datetime) -> tuple[str, ...]:
         return every
     if closed.tzinfo is None:
         closed = closed.replace(tzinfo=dt.timezone.utc)
-    return tuple(str(d) for d in DAYS_CHOICES if closed >= now - dt.timedelta(days=d))
+    return (*(str(d) for d in ui_list.WINDOWS if closed >= now - dt.timedelta(days=d)), ui_list.ALL)
 
 
 def backlog_list(b: Board, project_id: str, now: dt.datetime | None = None) -> ui_list.Spec[Card]:
@@ -390,8 +390,8 @@ def backlog_list(b: Board, project_id: str, now: dt.datetime | None = None) -> u
             "has_pr": lambda c: bool(c.open_prs)}
     facets += [ui_list.Facet(key, label, [ui_list.Choice("1", "Yes")],
                              lambda c, key=key: ("1",) if test[key](c) else ()) for key, label in FLAGS]
-    facets.append(ui_list.Facet("days", "Done, dropped", [ui_list.Choice(str(d), f"in the last {d} days")
-                                                          for d in DAYS_CHOICES],
+    facets.append(ui_list.Facet("days", "Done, dropped", [*(ui_list.Choice(str(d), f"in the last {d} days")
+                                                            for d in ui_list.WINDOWS), ui_list.Choice(ui_list.ALL, "ever")],
                                 lambda c: _windows(c, now), default=str(factory_board.DONE_DAYS)))
     lanes = [ui_list.Grouping(v, str(t), None if v == "none" else lambda c: ui_list.Band(0, c.lane, c.lane))
              for v, t in b.options["lanes"] if f.view == "board" or v == f.lanes]

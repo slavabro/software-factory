@@ -32,7 +32,7 @@ DECISION: dict[str, Any] = {  # a decision that takes every answer, as ops.inbox
 DISCUSSIONS = ("open", "unrecorded")  # discuss.state: what shows in place of the answers
 REVISE_PLAN: list[dict[str, Any]] = [  # a human step with Revise on, as a flow's page reads it
     {"id": "design", "kind": "agent", "name": "Design", "block": "factory:design-task", "face": "agent"},
-    {"id": "report", "kind": "agent", "name": "Report", "block": "factory:report", "face": "agent"},
+    {"id": "report", "kind": "agent", "name": "Report", "block": "factory:report", "role": "report", "face": "agent"},
     {"id": "approve", "kind": "human", "name": "Approve", "block": "factory:approve", "face": "gate",
      "exits": {"changes": "design", "revise": "revise-design"}, "sees": {"files": []}},
     {"id": "revise-design", "kind": "agent", "name": "Revise the design", "block": "factory:design-task",

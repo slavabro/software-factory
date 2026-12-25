@@ -22,7 +22,7 @@ import re
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Generic, TypeVar
-from urllib.parse import parse_qsl
+from urllib.parse import parse_qsl, urlencode
 
 from .. import display, status
 from . import flowgraph, fmt, listview, tokens
@@ -1198,6 +1198,19 @@ def choice(label: str, options: Sequence[tuple[str, str, bool]]) -> str:
     here = ' aria-current="true"'
     return (f'<nav class="choice" aria-label="{e(label)}">' + "".join(
         f'<a href="{e(href)}"{here if on else ""}>{e(name)}</a>' for name, href, on in options) + "</nav>")
+
+
+def windows(path: str, args: Mapping[str, str], days: int | None, key: str = "days") -> str:
+    """The person's choice of a view's time window (listview.WINDOWS, or every record), as a segmented control that
+    keeps the rest of the address."""
+    rest = {k: v for k, v in args.items() if k != key and v}
+
+    def href(d: int | None) -> str:
+        query = urlencode({**rest, **({key: str(d)} if d else {})})
+        return f"{path}?{query}" if query else path
+
+    return choice("Time window", [*((f"{d} days", href(d), d == days) for d in listview.WINDOWS),
+                                  ("All", href(None), days is None)])
 
 
 def status_counts(counts: Sequence[tuple[str, str, int, str, bool]]) -> str:

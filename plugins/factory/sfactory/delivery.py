@@ -78,7 +78,6 @@ def _branch(cfg: Config, branch: str) -> str:
 # ---- the run's record ---------------------------------------------------------------------------------------------
 
 
-OPEN_PR = "factory:open-pr"  # the block whose step opens the run's PR: the PR whose body is the run's
 PR_LINK = re.compile(r"PR #\d+$")  # the label of the link Open the PR leaves: the run's PR
 TASK_LINK = re.compile(r"Task (\S+)$")  # the label of the link a task step leaves (`tasks.steps.record`)
 

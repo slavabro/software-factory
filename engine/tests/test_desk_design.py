@@ -105,7 +105,7 @@ class DeskOf(unittest.TestCase, Isolated, Served):
         for target, name, fake in (
                 (repos, "run_gh", mock.MagicMock(side_effect=repos.GhError("offline"))),
                 (ops, "ci_snapshot", lambda settings, name: ci_snap()),
-                (ops, "costs_view", lambda settings: COSTS),
+                (ops, "costs_view", lambda settings, days=None: COSTS),
                 (ops, "flow_usage", lambda *a, **kw: factory_flow.Usage(since, ()))):  # not this machine's transcripts
             patch = mock.patch.object(target, name, fake)
             patch.start()

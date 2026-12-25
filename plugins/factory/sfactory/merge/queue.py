@@ -23,6 +23,7 @@ from collections.abc import Iterator
 from contextlib import closing, contextmanager
 from dataclasses import dataclass, fields, replace
 from pathlib import Path
+from typing import Any
 
 from .. import stores
 
@@ -34,7 +35,14 @@ CREATE TABLE IF NOT EXISTS entries(project TEXT, pr INTEGER, title TEXT DEFAULT 
     updated TEXT, PRIMARY KEY(project, pr));
 CREATE TABLE IF NOT EXISTS holds(project TEXT PRIMARY KEY, reason TEXT, since TEXT);
 """
+# access aids (stores.open_db), each for a read of `entries`, so it reads what it asks for and not the lane's history:
+INDEXES = """
+CREATE INDEX IF NOT EXISTS entries_state ON entries(project, state, landed_at);  -- waiting; landed, since a time
+CREATE INDEX IF NOT EXISTS entries_by ON entries(project, by);  -- the entry of a run
+CREATE INDEX IF NOT EXISTS entries_updated ON entries(project, updated);  -- the latest, newest first
+"""
 QUEUED, TESTING, LANDED, OUT, GONE = "queued", "testing", "landed", "out", "gone"
+STATES = (QUEUED, TESTING, LANDED, OUT, GONE)
 WAITING = (QUEUED, TESTING)
 CASE_KEY = "landing"  # support's case while the lane holds; `landing:<pr>` for a change made by hand it put out
 
@@ -77,7 +85,7 @@ def db_path() -> Path:
 
 @contextmanager
 def _db() -> Iterator[sqlite3.Connection]:
-    with closing(stores.open_db(db_path(), SCHEMA, timeout=30)) as con:
+    with closing(stores.open_db(db_path(), SCHEMA, timeout=30, indexes=INDEXES)) as con:
         with con:
             yield con
 
@@ -123,16 +131,35 @@ def put(entry: Entry, **changes: object) -> Entry:
     return entry
 
 
-def entries(project: str, states: tuple[str, ...] = ()) -> list[Entry]:
-    """The project's entries in their order in the lane: first the ones marked to go first, then by when they were
-    queued."""
-    where, args = "project=?", [project]
-    if states:
-        where += f" AND state IN ({', '.join('?' * len(states))})"
-        args += states
+def entries(project: str, states: tuple[str, ...] = (), *, prs: tuple[int, ...] = (), by: str = "",
+            rollout_in: tuple[str, ...] = (), rollout_not_in: tuple[str, ...] = (), landed_since: str = "",
+            newest_first: bool = False, limit: int = 0) -> list[Entry]:
+    """The project's entries that match, read through the lane's indexes: in `states`, of the pull requests `prs`,
+    of the run `by`, whose rollout state is (`rollout_in`) or is not (`rollout_not_in`) one of these, landed at
+    `landed_since` or later; in their order in the lane (first the ones marked to go first, then by when they were
+    queued), or the latest change first; at most `limit` (0 all). The one read of the lane's record, so a reader asks
+    for what it needs and never loads its history."""
+    where, args = ["project=?"], [project]
+
+    def among(column: str, values: tuple[Any, ...], negate: bool = False) -> None:
+        if values:
+            where.append(f"{column} {'NOT IN' if negate else 'IN'} ({', '.join('?' * len(values))})")
+            args.extend(values)
+
+    among("state", states)
+    among("pr", prs)
+    among("rollout_state", rollout_in)
+    among("rollout_state", rollout_not_in, negate=True)
+    if by:
+        where.append("by=?")
+        args.append(by)
+    if landed_since:
+        where.append("landed_at >= ?")
+        args.append(landed_since)
+    order = "updated DESC" if newest_first else "priority DESC, queued, pr"
     with _db() as con:
-        rows = con.execute(f"SELECT {', '.join(COLUMNS)} FROM entries WHERE {where} "
-                           "ORDER BY priority DESC, queued, pr", args).fetchall()
+        rows = con.execute(f"SELECT {', '.join(COLUMNS)} FROM entries WHERE {' AND '.join(where)} ORDER BY {order}"
+                           + (" LIMIT ?" if limit else ""), [*args, *([limit] if limit else [])]).fetchall()
     return [_entry(r) for r in rows]
 
 

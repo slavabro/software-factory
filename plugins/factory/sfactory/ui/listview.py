@@ -17,6 +17,19 @@ from urllib.parse import urlencode
 T = TypeVar("T")
 RESERVED = ("view", "group", "sort", "q", "per", "page", "hide")
 PAGE_SIZES = (25, 50, 100)
+ALL = "all"  # the window of every record, whenever: what a view shows until the person picks a shorter one
+# source: the calendar, in days: two weeks, a month, a quarter, a year (the windows a person picks a view's from)
+WINDOWS = (14, 30, 91, 365)
+
+
+def window(raw: str | None) -> int | None:
+    """The days a view's `days` address key asks for; anything else (none, `all`, not a count) is every record."""
+    return int(raw) if raw and raw.isdigit() and int(raw) > 0 else None
+
+
+def window_words(days: int | None) -> str:
+    """A window as a page says it after what it counts: "in the last 30 days", or "so far"."""
+    return "so far" if days is None else "in the last day" if days == 1 else f"in the last {days} days"
 
 
 def fold(items: Sequence[T], needs: Callable[[T], bool], glance: int) -> tuple[list[T], list[T]]:
