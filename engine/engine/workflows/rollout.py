@@ -10,9 +10,10 @@ down). The factory never deploys: it asks, then reads. Reads are retried until a
 control plane going down stalls the rollout in a safe state (nothing new is asked) rather than ending it. A request
 is asked once: a retried POST could ask twice.
 
-One rollout per environment at a time: its workflow id is `rollout/<project>/<environment>`. `progress` (a query)
-says where it is; its result is the same, ended. `recorded` (an Update, engine/recorded.py) answers once it has acted
-on what it was told: its plan is read, and a yes to the wave it waits at has moved it on."""
+One rollout per environment at a time: its workflow id is `rollout/<project>/<environment>`. Where it is is kept in
+its memo (`progress`), which the server answers with no worker (production.rollout_run); the `progress` query says
+the same; its result is the same, ended. `recorded` (an Update, engine/recorded.py) answers once it has acted on what
+it was told: its plan is read, and a yes to the wave it waits at has moved it on."""
 
 from __future__ import annotations
 
@@ -80,6 +81,8 @@ class RolloutWorkflow:
 
     def _doing(self, what: str, says: str = "") -> None:
         self._p.doing, self._p.since, self._p.says = what, workflow.now().isoformat(), says
+        if workflow.patched("rollout-progress-memo"):  # kept by the server: a page reads it with no worker
+            workflow.upsert_memo({"progress": self._p})
 
     @workflow.run
     async def run(self, inp: RolloutInput) -> RolloutProgress:

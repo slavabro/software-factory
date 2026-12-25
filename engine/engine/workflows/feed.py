@@ -29,7 +29,6 @@ with workflow.unsafe.imports_passed_through():
 
 TURNS = 300  # reads before it continues as new
 READ = timedelta(minutes=5)
-LONGEST = READ  # the longest a moving feed's run stays open: the read in flight, tried once (UPKEEP_LONGEST)
 MOVE = "move"  # the signal that moves it to the current build
 
 

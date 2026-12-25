@@ -884,26 +884,34 @@ class RolloutLineTest(unittest.TestCase):
 
 
 class RolloutRunTest(unittest.TestCase):
-    """rollout_run: a run as a page shows it, in each state the engine can be in."""
+    """rollout_run: a run as a page shows it, in each state the engine can be in. Read from what the server keeps
+    (its memo, its result): a worker that is away answers nothing and is never asked, so no read is timed."""
 
-    def run_of(self, status, **handle):
-        from temporalio.client import WorkflowExecutionStatus  # noqa: F401
+    def run_of(self, status, memo=None, **handle):
+        desc = mock.Mock(status=status)
+        desc.memo_value = mock.AsyncMock(return_value=memo)
         h = mock.MagicMock()
-        h.describe = mock.AsyncMock(return_value=mock.Mock(status=status))
-        h.query = mock.AsyncMock(**handle.get("query", {"side_effect": RuntimeError("no worker")}))
+        h.describe = mock.AsyncMock(return_value=desc)
+        h.query = mock.AsyncMock(side_effect=AssertionError("a query needs a worker: never asked"))
         h.result = mock.AsyncMock(**handle.get("result", {}))
         client = mock.Mock(get_workflow_handle=mock.Mock(return_value=h))
-        return asyncio.run(production.rollout_run(client, "acme/app", "production"))
+        got = asyncio.run(production.rollout_run(client, "acme/app", "production"))
+        for call in (h.describe.call_args, h.result.call_args):
+            self.assertNotIn("rpc_timeout", call.kwargs if call else {})
+        return got
 
     def test_each_state_is_said_in_words(self):
         from temporalio.client import WorkflowExecutionStatus as W
         from engine.models import RolloutProgress
         going = RolloutProgress(version="v1", by="desk", doing="soaking")
-        self.assertEqual(self.run_of(W.RUNNING, query={"return_value": going}).doing, "soaking")
+        self.assertEqual(self.run_of(W.RUNNING, going).doing, "soaking")
         done = RolloutProgress(version="v1", by="desk", outcome="done", doing="ended")
         self.assertEqual(self.run_of(W.COMPLETED, result={"return_value": done}).outcome, "done")
-        stopped = self.run_of(W.TERMINATED)
-        self.assertEqual((stopped.outcome, stopped.says), ("stopped", "it was stopped by hand on the engine"))
+        stopped = self.run_of(W.TERMINATED, going)
+        self.assertEqual((stopped.outcome, stopped.says, stopped.version),
+                         ("stopped", "it was stopped by hand on the engine", "v1"))
+        older = self.run_of(W.RUNNING)  # a run of a build before the memo: running, where unknown
+        self.assertEqual(older.outcome, "running")
 
     def test_none_when_it_never_had_one(self):
         from temporalio.service import RPCError, RPCStatusCode

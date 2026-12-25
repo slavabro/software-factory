@@ -19,9 +19,8 @@ counts as done.
 
 ## 1. Find the task and the design
 
-No key: stop; an interactive run asks. `factory task show KEY --json` gives the task's fields, body and parent;
-`factory task design-path KEY` prints its design file (never build the path). If neither the task nor the design
-exists, say so and stop.
+No key: stop; an interactive run asks. The task is the task file your step's context names (a flow run: code wrote it; by hand, `factory task show KEY --json` and `factory task design-path KEY`): its fields, the ask and its design file (never
+build the path). If neither the task nor the design exists, say so and stop.
 
 ## 2. Check it is done
 

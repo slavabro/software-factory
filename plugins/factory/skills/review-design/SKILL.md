@@ -28,8 +28,8 @@ the design files named above.
 ## 1. Find the design
 
 - A path (contains `/` or ends `.md`): use it.
-- A task key (`212` or `#212`): `factory task design-path KEY` prints the file. Print it, never build the path
-  yourself. `REVIEW.md` and `mockup.html` live in the same folder.
+- A task key (`212` or `#212`): the design file is in the task file your step's context names (a flow run: code wrote it; by hand, `factory task show KEY --json` and `factory task design-path KEY`). Never build the path yourself. `REVIEW.md`
+  and `mockup.html` live in the same folder.
 
 If there is no such file, say so and stop. A parent overview (a sub-task table and no checklist of its own) gets the
 architect lens only; say which sub-task designs remain to be reviewed.
@@ -106,6 +106,19 @@ carried forward keeps its findings copied under its heading, so the latest file 
     - [<severity>] <place>: <finding>. Applied | Not applied: <why>.
 
     (or: No findings.)
+
+Beside it keep the same findings as data, `review.json`, in the review gate's report shape, each finding saying
+whether you applied it to the design; and `flags.json`, the red flags of the `factory:triage-tasks` table the
+design has as it now reads, each with why (`[]` when none). The step after you decides from these two, by a rule,
+whether the person sees the design: you only report.
+
+    {"lenses": [{"name": "<lens>", "reported": true}],
+     "findings": [{"lenses": ["<lens>"], "severity": "blocking|major|minor", "place": "<section>",
+                   "finding": "<what>", "applied": true, "why": "<why not, when not applied>"}]}
+
+    {"flags": [{"flag": "interface", "why": "<how the design has it>"}]}
+
+The step's check (`factory task step review-kept`) refuses either out of shape and sends you back.
 
 Outside a flow there is no next round: write no findings file.
 
@@ -191,7 +204,8 @@ Re-read the whole design and make it consistent end to end:
 
 ## 6. Finish
 
-Change the design line to `**Design:** reviewed`. Report:
+Leave the status line as it is: the approval writes it. Run `factory task design-check DESIGN` and fix what it
+reports. Report:
 
 1. Full or incremental, and why; the lenses run and carried forward.
 2. The folder reviewed.
