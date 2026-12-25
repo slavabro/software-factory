@@ -98,6 +98,7 @@ entries = [
   ".factory.toml:report.with | read and change",
   ".factory.toml:review.detail | read and change",
   ".factory.toml:review.form | read and change",
+  ".factory.toml:review.lenses_at_once | read and change",
   ".factory.toml:review.set | read and change",
   ".factory.toml:review.views | read and change",
   ".factory.toml:sdlc.dir | read and change",

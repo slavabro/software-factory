@@ -547,10 +547,13 @@ agent step stays open, the question is in the inbox (the one answer is `answered
 ID (a client that cannot resume starts fresh with the step's whole prompt and the answer). The step's note keeps what it
 asked and was told. No result, or one that is not the schema's, is the contract's failure: the same session is asked
 once more, then the step fails with the cause `contract` (`causes.CONTRACT`), which no block may report as an outcome.
-A review gate's contract is its report, `review.json`: the block's `after` check, `factory lenses --check-report`,
-fails while a lens `factory lenses --changed` chooses, or one a finding names, has not reported, or while the work is
-not as the report reviewed it (its `head` is not HEAD, or the worktree holds a change). Like any failing check it goes
-back to the same session, once for each cause. The merge question's Tests and CI view says, from the report, how
+A review gate is code around its lenses. The block's `before` action, `factory lenses --plan`, writes the run of the
+review: the inputs, the lenses `factory lenses --changed` chooses, which of them run again and which are carried from
+the last review (`lenses.plan_review`, from the run's record), in batches of `[review] lenses_at_once`, and each lens's
+whole prompt. The agent only launches them, on its own model. Its `after` check, `factory lenses --check-lens`, fails
+while a lens the plan runs has no valid answer file, launched or not, or while the work is not as the plan read it (HEAD
+moved, or the worktree holds a change); like any failing check it goes back to the same session, once for each cause.
+Then `factory lenses --report` builds `review.json` from the answers. The merge question's Tests and CI view says, from the report, how
 many of the gate's lenses reported and its findings by severity; the bar step renders the PR's block
 (`review-gate.md`, `factory lenses --render`) from the report, for people, and no step parses it. A step's session runs its subagents in the foreground, so its turn, and with it the step,
 cannot end while a lens still runs.

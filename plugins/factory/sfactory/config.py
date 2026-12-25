@@ -157,6 +157,9 @@ class Review:
     views: list[str] = field(default_factory=list)
     detail: str = ""
     form: str = ""
+    # how many lenses a review runs at once; None: every lens it runs. A person lowers it (an API's rate limit, a small
+    # machine); `factory lenses --plan` writes the batches from it
+    lenses_at_once: int | None = None
 
 
 # The efficiency scout's detector thresholds (docs/factory-toml.md → [efficiency]); a repo overrides any of them.
@@ -417,9 +420,15 @@ def _check(raw: dict, path: Path) -> None:
                               ("dispatch", Dispatch()), ("limits", Limits()), ("landing", Landing()),
                               ("commits", Commits())):
         for key, value in raw.get(section, {}).items():
+            if getattr(defaults, key) is None:
+                continue  # an optional count, checked below
             want = type(getattr(defaults, key))
             if not isinstance(value, want) or (want is int and isinstance(value, bool)):
                 raise ConfigError(f"{path}: {section}.{key} must be {want.__name__}, got {type(value).__name__}")
+    at_once = raw.get("review", {}).get("lenses_at_once")
+    if at_once is not None and (not isinstance(at_once, int) or isinstance(at_once, bool) or at_once < 1):
+        raise ConfigError(f"{path}: review.lenses_at_once is how many lenses run at once, a whole number of 1 or more; "
+                          "leave it out to run every lens at once")
     from .agentresult import FORMATS
 
     agent = raw.get("agent", {})

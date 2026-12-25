@@ -183,6 +183,8 @@ set = "code"                  # a starting set: quick (the default) · document 
 views = []                    # or the views themselves (factory sdlc check names them); empty: the set's
 detail = ""                   # short or everything; empty: the set's
 form = ""                     # a template whose questions are answered for you and whose boxes you tick
+lenses_at_once = 3            # how many lenses a review runs at once; leave it out for every lens it runs (lower it for
+                              # an API's rate limit)
 
 [efficiency]                  # the efficiency scout (docs/tasks/F-32-efficiency-scout.md); when it runs is a flow
                               # (factory sdlc new efficiency --from efficiency); `factory efficiency scan` works either way

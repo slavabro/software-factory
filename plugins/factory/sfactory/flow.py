@@ -1217,15 +1217,17 @@ def review_plan(project: sdlc.Project, run: runlog.Run, step: str, root: Path,
     latest attempt that ended ok and kept a report (`lenses.REPORT`), the person's words since (FULL_REVIEW asks for a
     full one), the bar the step after it holds the report to (`factory:review-bar`'s `fix`), and the branch's own change
     since that report's head (a path only the default branch's catch-up merge changed is not the branch's:
-    `outputs.branch_paths`). None when the step has not ended before in the run."""
+    `outputs.branch_paths`). With the plan, what a lens that runs again is told: `earlier` (the report's path),
+    `words` and `since` (its head). None when the step has not ended before in the run."""
     rows = [r for r in run.steps if r.step == step and r.ended]
     if not rows:
         return None
     records = {o["seq"]: o for o in runlog.outputs(run.id)}
-    earlier, since = None, rows[-1].seq
+    earlier, since, kept = None, rows[-1].seq, ""
     for r in reversed(rows):
         if r.result == "ok" and any(k.get("name") == lenses.REPORT for k in records.get(r.seq, {}).get("kept") or []):
-            earlier, _ = lenses.read_report(outputs.folder(run.id, step, r.attempt) / lenses.REPORT)
+            kept = str(outputs.folder(run.id, step, r.attempt) / lenses.REPORT)
+            earlier, _ = lenses.read_report(Path(kept))
             since = r.seq
             break
     words = " ".join(str(records.get(r.seq, {}).get("note") or "") for r in run.steps
@@ -1256,8 +1258,10 @@ def review_plan(project: sdlc.Project, run: runlog.Run, step: str, root: Path,
     rules = config_mod.protected_paths(project.cfg)
     rules_moved = bool(moved and lenses.matching([*rules, *(f"{r}/**" for r in rules), "CLAUDE.md", "**/CLAUDE.md"],
                                                  moved))
-    return lenses.plan_review(chosen, earlier=earlier, asked_full=FULL_REVIEW in words.lower(), moved=moved,
-                              moved_calls=calls, rules_moved=rules_moved, bar=bar)
+    decided = lenses.plan_review(chosen, earlier=earlier, asked_full=FULL_REVIEW in words.lower(), moved=moved,
+                                 moved_calls=calls, rules_moved=rules_moved, bar=bar)
+    # what a lens that runs again is told: the earlier report, the person's words, and the head the move is from
+    return {**decided, "earlier": kept if earlier is not None else "", "words": words.strip(), "since": head}
 
 
 def _write_reentry(project: sdlc.Project, run: runlog.Run, entry: dict[str, Any], row: runlog.StepRow) -> None:

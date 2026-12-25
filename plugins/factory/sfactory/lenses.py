@@ -7,7 +7,10 @@ run, and a skill reads the answer instead of re-judging a table in prose:
 
     factory lenses --changed [--base BRANCH]   the lenses the branch's diff against BRANCH (default branch) calls for
     factory lenses --design FILE               the lenses a design file calls for, by its Scope (else the paths and words it holds)
-    factory lenses --check-report FILE         the review gate's report (review.json) keeps its contract: exit 1 says why
+    factory lenses --plan [FOLDER]             the review gate's run: its inputs, which lenses run and in what batches, and
+                                               each lens's whole prompt (lens-plan.json in FOLDER)
+    factory lenses --check-lens FOLDER         every lens the plan runs left a valid answer: exit 1 names each that did not
+    factory lenses --report FOLDER             the gate's report (review.json) from the answers, built by code
     factory lenses --render FILE [--fix BAR]   the `## Review gate` block of a report, for a PR's body
 
 **Unknown means all**: when the diff cannot be computed, or a design names no paths, a lens that needs that knowledge runs,
@@ -16,8 +19,11 @@ and the answer says `complete: false` and why. A reviewer is never skipped for w
 
 from __future__ import annotations
 
+import hashlib
 import json
+import os
 import re
+import shutil
 import subprocess
 import tomllib
 from collections.abc import Callable
@@ -233,14 +239,6 @@ REPORT = "review.json"  # what the review gate keeps (review-code, "The report")
 SEVERITIES = ("blocking", "major", "minor")
 
 
-def chosen(cfg: config_mod.Config, root: Path) -> list[str]:
-    """The lenses the branch in `root` calls for against the default branch, as `factory lenses --changed` gives them to
-    the review gate: what its block must report on."""
-    found = diff(root, cfg.default_branch)
-    paths, added = found if found is not None else (None, None)
-    return [lens["name"] for lens in calls_for(cfg, "code", paths=paths, added=added)["lenses"]]
-
-
 def plan_review(chosen: list[dict[str, Any]], *, earlier: dict[str, Any] | None, asked_full: bool,
                 moved: list[str] | None, moved_calls: set[str], rules_moved: bool,
                 bar: tuple[str, ...]) -> dict[str, Any]:
@@ -285,38 +283,6 @@ def read_report(path: Path) -> tuple[dict[str, Any] | None, str]:
     except ValueError as e:
         return None, f"{path.name} is not JSON ({e})"
     return (found, "") if isinstance(found, dict) else (None, f"{path.name} is not an object")
-
-
-def report_problems(report: dict[str, Any], chose: list[str]) -> list[str]:
-    """Why a review report does not keep the gate's contract, [] when it does: `lenses` has an entry with `reported`
-    true for every lens the factory chose for the branch (`chose`, as `chosen` gives it) and every lens a finding
-    names, and each finding names its lenses, a severity, a place and what it found. A gate whose lenses did not report
-    has not reviewed."""
-    found: list[str] = []
-    listed = report.get("lenses")
-    entries = [e for e in listed if isinstance(e, dict) and isinstance(e.get("name"), str)] \
-        if isinstance(listed, list) else []
-    if not isinstance(listed, list) or len(entries) != len(listed):
-        found.append("`lenses` is a list of objects, each with its `name`")
-    findings = report.get("findings", [])
-    if not isinstance(findings, list) or not all(isinstance(f, dict) for f in findings):
-        found.append("`findings` is a list of objects")
-        findings = []
-    told = {e["name"] for e in entries if e.get("reported") is True}
-    named = [n for f in findings for n in (f.get("lenses") if isinstance(f.get("lenses"), list) else [])]
-    if silent := [n for n in dict.fromkeys([*chose, *(e["name"] for e in entries), *named]) if n not in told]:
-        found.append(f"no report from {', '.join(silent)}: run each in the foreground, wait for its report and "
-                     "record it (`reported`: true)")
-    for n, item in enumerate(findings, 1):
-        lens_names = item.get("lenses")
-        if not (isinstance(lens_names, list) and lens_names and all(isinstance(x, str) for x in lens_names)):
-            found.append(f"finding {n}: `lenses` names the lenses that raised it")
-        if item.get("severity") not in SEVERITIES:
-            found.append(f"finding {n}: `severity` is one of {', '.join(SEVERITIES)}")
-        for key in ("place", "finding"):
-            if not (isinstance(item.get(key), str) and item[key].strip()):
-                found.append(f"finding {n}: `{key}` says it")
-    return found
 
 
 def bar_of(words: str) -> tuple[str, ...]:
@@ -385,6 +351,7 @@ def render(report: dict[str, Any], bar: tuple[str, ...], open_at_bar: bool = Fal
         ran = "carried forward" if e.get("carried") else "ran"
         if e["name"] in when:
             ran += f" {'from' if e.get('carried') else 'at'} attempt {when[e['name']]}"
+        ran += f", because {e['why']}" if e.get("why") else ""
         out.append(f"- {e['name']}: {ran}: {verdict(report, e['name'])}")
     skipped = "; ".join(f"{s.get('name')}: {s.get('why', '')}" for s in report.get("skipped", []) if isinstance(s, dict))
     out.append(f"**Lenses skipped:** {skipped or 'none'}")
@@ -401,37 +368,21 @@ def render(report: dict[str, Any], bar: tuple[str, ...], open_at_bar: bool = Fal
 
 
 def as_reviewed(root: Path, report: dict[str, Any]) -> list[str]:
-    """Why the work is not as the report reviewed it, [] when it is: the report names the commit it read (`head`), that
-    is HEAD, and the worktree holds no change on it. The gate changes nothing: the build fixes what it finds."""
+    """Why the work is not as the review read it, [] when it is: the commit the plan read (`head`) is still HEAD, and
+    the worktree holds no change on it. The gate changes nothing: the build fixes what it finds."""
     head = (_git(root, "rev-parse", "HEAD") or "").strip()
     if not head:
         return []
     found: list[str] = []
     named = report.get("head") if isinstance(report.get("head"), str) else ""
     if len(named) < 7 or not head.startswith(named):
-        found.append(f"`head` is {named or 'missing'}, and the branch's head is {head[:10]}: name the commit you "
-                     "reviewed (`git rev-parse --short HEAD`)")
+        found.append(f"the branch's head moved from {named or 'an unknown commit'} to {head[:12]} during the review: "
+                     "undo it; the review changes nothing, and the build fixes what it finds")
     if changed := (_git(root, "status", "--porcelain", "--untracked-files=all") or "").splitlines():
         found.append("the work changed during the review (" + ", ".join(c[3:] for c in changed[:8])
                      + (" …" if len(changed) > 8 else "") + "): undo it, as `git status` shows; the review changes "
                      "nothing, and the build fixes what it finds")
     return found
-
-
-def check_report(cfg: config_mod.Config, path: Path, out: Callable[[str], None]) -> int:
-    """`factory lenses --check-report FILE`, the review gate's `after` check: 0 when the report keeps the contract and
-    the work is as it reviewed it (`as_reviewed`)."""
-    report, why = read_report(path)
-    problems = [why] if report is None else [*report_problems(report, chosen(cfg, cfg.root)),
-                                             *as_reviewed(cfg.root, report)]
-    if not problems:
-        out(f"{path.name}: every lens the branch calls for reported")
-        return 0
-    out(f"{path.name} does not keep the review gate's contract:")
-    for problem in problems:
-        out(f"- {problem}")
-    out(f"Save {path.name} again as review-code's \"The report\" says, then say you are done.")
-    return 1
 
 
 def guidance_for(cfg: config_mod.Config) -> Callable[[str], str]:
@@ -446,6 +397,277 @@ def guidance_for(cfg: config_mod.Config) -> Callable[[str], str]:
     return of
 
 
+# ---- the review gate's run: code plans it, each lens answers in a file, code reports -----------------------------
+# The gate's agent only launches the planned prompts as subagents (review-code); everything that can be decided is here.
+
+PLAN = "lens-plan.json"  # what `--plan` writes: the run of the review, read by the launcher, `--check-lens` and `--report`
+INPUTS = "review-gate"  # under the git dir: the diff and the lists every lens reads, written afresh by each plan
+SPECS_CHECK = "specs check"  # the gate's own check, not a lens (a space: no lens id has one): a cited test changed alone
+ANSWER = ('{"findings": [{"severity": "blocking|major|minor", "place": "<path:line or section>", '
+          '"finding": "<what is wrong>", "fix": "<what to do>"}], "looked_at": "<what you read>", '
+          '"summary": "<what the change does, in two or three sentences>"}')
+
+
+def at_once(cfg: config_mod.Config, lenses_run: int) -> int:
+    """How many lenses a review runs at once: the project's `[review] lenses_at_once`, else every lens it runs."""
+    return cfg.review.lenses_at_once or max(lenses_run, 1)
+
+
+def batches(names: list[str], size: int) -> list[list[str]]:
+    """`names` in order, `size` at a time."""
+    return [names[i:i + size] for i in range(0, len(names), size)]
+
+
+def answer_path(out: Path, name: str) -> Path:
+    return out / f"lens-{name}.json"
+
+
+def rules_files(root: Path, files: list[str]) -> list[str]:
+    """The project rules a lens reads: the root CLAUDE.md and the CLAUDE.md of every folder that holds a changed file,
+    and of its ancestors, those that exist."""
+    folders = {""}
+    for rel in files:
+        parts = Path(rel).parts[:-1]
+        folders |= {"/".join(parts[:n]) for n in range(1, len(parts) + 1)}
+    found = [f"{d}/CLAUDE.md" if d else "CLAUDE.md" for d in sorted(folders)]
+    return [rel for rel in found if (root / rel).is_file()]
+
+
+def _base(root: Path, branch: str) -> str | None:
+    for ref in (f"origin/{branch}", branch):
+        if (found := _git(root, "merge-base", ref, "HEAD")) is not None:
+            return found.strip()
+    return None
+
+
+def _prompt(entry: dict[str, Any], plan: dict[str, Any], rules: list[str], guidance: str,
+            again: str) -> str:
+    inputs = plan["inputs"]
+    practice = f", for the practice `{entry['practice']}`," if entry.get("practice") else ""
+    told = [f"You are a reviewer of a pull request you did not write. Follow the skill `{entry['skill']}`{practice} in "
+            f"mode `code`; the input is the diff against `{plan['base_branch']}`, saved in `{inputs}/diff.patch`, with "
+            f"the changed files in `{inputs}/files.txt` and the commit messages in `{inputs}/log.txt`. Read the diff in "
+            "full (a very large one file by file) and any repo file you need.",
+            "Read these project rules: " + ", ".join(f"`{r}`" for r in rules) + "."
+            + (f" Read the project's review guidance: `{guidance}`." if guidance else "")
+            + (f" First read your lens's own guidance: `{entry['guidance']}`." if entry.get("guidance") else ""),
+            "Read only: edit no file and run nothing that changes state; the one file you write is your answer.",
+            "Do not report what the repo's own gate already enforces (what `factory verify --list` runs: linters, "
+            "formatters, type checks, tests, invariant checks). Report only problems this diff introduces or makes "
+            "worse, each with a place, and leave out what you are not sure of."]
+    if again:
+        told.append(again)
+    told += [f"Write your answer to `{entry['answer']}` as one JSON object, and nothing else in that file:", ANSWER,
+             "`findings` is empty when you found nothing. Severity: blocking breaks behaviour or an explicit rule of "
+             "the project and must change before the merge; major is real and worth fixing; minor is a nit or an "
+             "improvement. Then reply with the one word: done."]
+    return "\n\n".join(told) + "\n"
+
+
+def _again(name: str, rereview: dict[str, Any], earlier: dict[str, Any] | None) -> str:
+    """What a lens that runs again in an incremental review is told: what moved, the person's words, its own earlier
+    findings and where the author answered them. A lens that was not in the earlier review reviews it all."""
+    if rereview.get("review") != "incremental" or earlier is None or not any(
+            e.get("name") == name and e.get("reported") is True for e in earlier.get("lenses", [])):
+        return ""
+    mine = [f for f in earlier.get("findings", []) if name in f.get("lenses", [])]
+    author = rereview.get("author", "")
+    return ("This is a re-review. Since the last review the change moved as "
+            f"`git diff {rereview.get('since', '')} HEAD` shows, and the person said: {rereview.get('words') or 'nothing'}. "
+            "Your earlier findings: " + ("\n" + "\n".join(lines(mine)) + "\n" if mine else "none. ")
+            + (f"The author answered them in `{author}`. " if author else "The author said nothing on them. ")
+            + "Say for each whether the change resolves it or the author's reason holds; report again, at its "
+            "severity, each that neither does. Then review what moved, and report on an untouched part only what the "
+            "move breaks.")
+
+
+def write_plan(cfg: config_mod.Config, root: Path, out: Path, *,
+               rereview: Callable[[list[dict[str, Any]]], dict[str, Any] | None] = lambda chosen: None,
+               before: list[Path] | tuple[Path, ...] = ()) -> dict[str, Any]:
+    """The review gate's run, written before its agent starts: the inputs every lens reads (diff, changed files,
+    commit messages, under the git dir), the lenses the branch calls for, which of them run (`rerun`; the rest are
+    carried from the earlier report, as `rereview` decides for the chosen lenses: `flow.review_plan`'s answer, or None
+    for a first, full review), in batches of
+    `at_once`, and each running lens's whole prompt. `out` gets the plan (PLAN) and, later, each lens's answer.
+    `before`: the step's earlier attempts' folders, newest first. A lens that already answered the same prompt at the
+    same head in one of them keeps that answer (`answered_before`) and is not launched again: a step run again after
+    a lens died, or the world failed it, asks only what is missing. Raises ValueError when the branch's base cannot be
+    found."""
+    branch = cfg.default_branch
+    base = _base(root, branch)
+    git_dir = _git(root, "rev-parse", "--absolute-git-dir")
+    if base is None or git_dir is None:
+        raise ValueError(f"the branch's base against {branch} cannot be found in {root}")
+    inputs = Path(git_dir.strip()) / INPUTS
+    shutil.rmtree(inputs, ignore_errors=True)
+    inputs.mkdir(parents=True)
+    out.mkdir(parents=True, exist_ok=True)
+    for old in [*out.glob("lens-*.json"), out / PLAN]:
+        old.unlink(missing_ok=True)  # an earlier plan's answers are not this one's
+    (inputs / "diff.patch").write_text(_git(root, "diff", f"{base}...HEAD") or "")
+    names = _git(root, "diff", "--name-only", "-z", "--no-renames", f"{base}...HEAD")
+    files = [n for n in (names or "").split("\0") if n]
+    (inputs / "files.txt").write_text("".join(f"{f}\n" for f in files))
+    (inputs / "log.txt").write_text(_git(root, "log", "--format=%s%n%b", f"{base}..HEAD") or "")
+    found = diff(root, branch)
+    called = (calls_for(cfg, "code", paths=found[0], added=found[1], guidance=guidance_for(cfg)) if found
+              else calls_for(cfg, "code", guidance=guidance_for(cfg))) if files else \
+        {"complete": True, "lenses": [], "skipped": []}
+    decided = rereview(called["lenses"]) or plan_review(called["lenses"], earlier=None, asked_full=False, moved=None,
+                                                        moved_calls=set(), rules_moved=False, bar=())
+    rerun = {e["name"]: e for e in decided["lenses"]}
+    earlier = read_report(Path(decided["earlier"]))[0] if decided.get("earlier") else None
+    plan: dict[str, Any] = {
+        "mode": "code", "root": str(root), "base_branch": branch, "inputs": str(inputs),
+        "head": (_git(root, "rev-parse", "--short=12", "HEAD") or "").strip(), "base": base[:12],
+        "review": decided["review"], "why": decided["why"] if files else f"the branch changes nothing against {branch}",
+        "complete": called["complete"], "skipped": called["skipped"], "earlier": decided.get("earlier", ""),
+        "files": files, "lenses": []}
+    rules, guidance = rules_files(root, files), guidance_for(cfg)("review-code")
+    for lens in called["lenses"]:
+        again = rerun.get(lens["name"], {"rerun": True, "why": lens["why"]})
+        entry = {**lens, "rerun": bool(again["rerun"]), "rerun_why": again["why"], "prompt": "", "answer": ""}
+        if entry["rerun"]:
+            entry["answer"] = str(answer_path(out, lens["name"]))
+            entry["prompt"] = str(inputs / f"lens-{lens['name']}.prompt.md")
+            text = _prompt(entry, plan, rules, guidance, _again(lens["name"], decided, earlier))
+            Path(entry["prompt"]).write_text(text)
+            # what was asked, apart from where the answer goes: the same question at the same head has the same answer
+            entry["asked"] = hashlib.sha256(text.replace(entry["answer"], "").encode()).hexdigest()
+            if kept := _answered_before(before, lens["name"], plan["head"], entry["asked"]):
+                shutil.copyfile(kept, entry["answer"])
+                entry["answered_before"] = str(kept)
+        plan["lenses"].append(entry)
+    running = [e["name"] for e in plan["lenses"] if e["rerun"] and not e.get("answered_before")]
+    plan["at_once"] = at_once(cfg, len(running))
+    plan["batches"] = batches(running, plan["at_once"])
+    (out / PLAN).write_text(json.dumps(plan, indent=2) + "\n")
+    return plan
+
+
+def _answered_before(before: list[Path] | tuple[Path, ...], name: str, head: str, asked: str) -> Path | None:
+    """The valid answer lens `name` gave to the same prompt (`asked`) at the same head in an earlier plan, or None."""
+    for folder in before:
+        plan = read_plan(folder)[0]
+        entry = next((e for e in (plan or {}).get("lenses", []) if e.get("name") == name and e.get("asked") == asked),
+                     None)
+        if plan is None or entry is None or plan.get("head") != head or not entry.get("answer"):
+            continue
+        try:
+            answer = json.loads(Path(entry["answer"]).read_text())
+        except (OSError, ValueError):
+            continue
+        if not answer_problems(answer):
+            return Path(entry["answer"])
+    return None
+
+
+def read_plan(out: Path) -> tuple[dict[str, Any] | None, str]:
+    plan, why = read_report(out / PLAN)
+    return (plan, "") if plan is not None else (None, f"{why}: run `factory lenses --plan {out}` first")
+
+
+def answer_problems(answer: object) -> list[str]:
+    """Why a lens's answer is off its shape (ANSWER), [] when it keeps it."""
+    if not isinstance(answer, dict):
+        return ["the answer is not a JSON object"]
+    found = []
+    findings = answer.get("findings")
+    if not isinstance(findings, list) or not all(isinstance(f, dict) for f in findings):
+        return ["`findings` is a list of objects (empty when there are none)"]
+    for n, item in enumerate(findings, 1):
+        if item.get("severity") not in SEVERITIES:
+            found.append(f"finding {n}: `severity` is one of {', '.join(SEVERITIES)}")
+        for key in ("place", "finding"):
+            if not (isinstance(item.get(key), str) and item[key].strip()):
+                found.append(f"finding {n}: `{key}` says it")
+        if not isinstance(item.get("fix", ""), str):
+            found.append(f"finding {n}: `fix` is text")
+    if not (isinstance(answer.get("looked_at"), str) and answer["looked_at"].strip()):
+        found.append("`looked_at` says what the lens read")
+    return found
+
+
+def check_lenses(out: Path) -> list[str]:
+    """`factory lenses --check-lens`: why the gate's run is not done, [] when it is. Each lens the plan runs, launched
+    or not, has a valid answer file, and the work is as the plan read it (`as_reviewed`)."""
+    plan, why = read_plan(out)
+    if plan is None:
+        return [why]
+    found = []
+    for entry in (e for e in plan["lenses"] if e["rerun"]):
+        path = Path(entry["answer"])
+        if not path.is_file():
+            found.append(f"{entry['name']}: no answer at {path}")
+            continue
+        try:
+            answer = json.loads(path.read_text())
+        except ValueError as e:
+            found.append(f"{entry['name']}: {path.name} is not JSON ({e})")
+            continue
+        found += [f"{entry['name']}: {problem}" for problem in answer_problems(answer)]
+    return found + as_reviewed(Path(plan["root"]), plan)
+
+
+def _same(finding: dict[str, Any]) -> tuple[str, str]:
+    return finding["place"].strip(), " ".join(finding["finding"].lower().rstrip(".").split())
+
+
+def merged(findings: list[dict[str, Any]], order: list[str]) -> list[dict[str, Any]]:
+    """One finding per place and problem (the same words, case and spacing aside), at the highest severity any lens
+    gave it, naming every lens that raised it (in `order`); blocking first. Nothing is judged or dropped."""
+    by: dict[tuple[str, str], dict[str, Any]] = {}
+    for f in findings:
+        kept = by.setdefault(_same(f), {**f, "lenses": []})
+        kept["lenses"] = [n for n in order if n in {*kept["lenses"], *f["lenses"]}]
+        kept["severity"] = min(kept["severity"], f["severity"], key=SEVERITIES.index)
+        kept["fix"] = kept.get("fix") or f.get("fix", "")
+    return sorted(by.values(), key=lambda f: SEVERITIES.index(f["severity"]))
+
+
+def build_report(cfg: config_mod.Config, out: Path) -> dict[str, Any]:
+    """`factory lenses --report`: the gate's report (REPORT) from the plan and the answers, saved in `out`. A lens
+    the plan carries stands with its findings as the earlier report has them; a requirement whose cited test the
+    change edits while it leaves the requirement alone is the gate's own finding (SPECS_CHECK). Raises ValueError
+    while `check_lenses` finds the run not done."""
+    if problems := check_lenses(out):
+        raise ValueError("; ".join(problems))
+    plan = read_plan(out)[0]
+    assert plan is not None
+    earlier = read_report(Path(plan["earlier"]))[0] if plan.get("earlier") else None
+    entries, findings, summary = [], [], ""
+    for e in plan["lenses"]:
+        if e["rerun"]:
+            answer = json.loads(Path(e["answer"]).read_text())
+            entries.append({"name": e["name"], "reported": True, "why": e["rerun_why"], "looked_at": answer["looked_at"]})
+            findings += [{**f, "lenses": [e["name"]]} for f in answer["findings"]]
+            summary = summary or str(answer.get("summary") or "")
+            continue
+        before = next((x for x in (earlier or {}).get("lenses", []) if x.get("name") == e["name"]), {})
+        entries.append({"name": e["name"], "reported": True, "carried": True, "why": e["rerun_why"],
+                        **({"looked_at": before["looked_at"]} if before.get("looked_at") else {})})
+        findings += [{**f, "lenses": [e["name"]]} for f in (earlier or {}).get("findings", [])
+                     if e["name"] in f.get("lenses", [])]
+    root = Path(plan["root"])
+    if (root / cfg.specs.dir).is_dir():
+        entries.append({"name": SPECS_CHECK, "reported": True,
+                        "looked_at": f"the `Proven by:` lists in {cfg.specs.dir}/"})
+        from . import specs
+        findings += [{"lenses": [SPECS_CHECK], "severity": "major", "place": f"{spec} `{slug}`",
+                      "finding": f"the change edits {test.partition('::')[0]}, which this requirement cites as its "
+                                 "proof, and leaves the requirement as it was",
+                      "fix": "say in the requirement what the test now proves, or why it still proves it as written"}
+                     for spec, slug, test in specs.citing(root, cfg.specs.dir, cfg.tasks_id_pattern, plan["files"])
+                     if spec not in plan["files"]]
+    order = [e["name"] for e in entries]
+    report = {"head": plan["head"], "base": plan["base"], "review": plan["review"], "why": plan["why"],
+              "complete": plan["complete"], "summary": summary or str((earlier or {}).get("summary") or ""),
+              "lenses": entries, "skipped": [{"name": s["name"], "why": s["why"]} for s in plan["skipped"]],
+              "findings": merged(findings, order)}
+    (out / REPORT).write_text(json.dumps(report, indent=2) + "\n")
+    return report
+
+
 def main(argv: list[str], cfg: config_mod.Config, out: Callable[[str], None] = print) -> int:
     import argparse
 
@@ -453,15 +675,36 @@ def main(argv: list[str], cfg: config_mod.Config, out: Callable[[str], None] = p
     what = ap.add_mutually_exclusive_group(required=True)
     what.add_argument("--changed", action="store_true", help="the branch's diff against --base")
     what.add_argument("--design", type=Path, help="a design file: the paths and words it holds")
-    what.add_argument("--check-report", type=Path, metavar="FILE",
-                      help=f"the review gate's {REPORT}: every lens the branch calls for reported, in its fields")
+    what.add_argument("--plan", nargs="?", const="", metavar="FOLDER",
+                      help=f"the review gate's run: inputs, the lenses that run and their prompts ({PLAN} in FOLDER; "
+                           f"default the git dir's {INPUTS})")
+    what.add_argument("--check-lens", type=Path, metavar="FOLDER", help="every lens the plan runs left a valid answer")
+    what.add_argument("--report", type=Path, metavar="FOLDER", help=f"the gate's {REPORT} from the plan and the answers")
     what.add_argument("--render", type=Path, metavar="FILE", help=f"print the `## Review gate` block of a {REPORT}")
     ap.add_argument("--fix", default="", help="with --render: the severities at the bar besides blocking, e.g. major")
     ap.add_argument("--base", default=cfg.default_branch, help="the branch the diff is against (default: the default branch)")
     ap.add_argument("--json", action="store_true")
     args = ap.parse_args(argv)
-    if args.check_report:
-        return check_report(cfg, args.check_report, out)
+    if args.plan is not None:
+        return _plan(cfg, args.plan, out)
+    if args.check_lens:
+        if problems := check_lenses(args.check_lens):
+            out("The review is not done:")
+            out("\n".join(f"- {p}" for p in problems))
+            out(f"Launch each lens named, with its prompt file as {PLAN} gives it, and wait for its answer; then say "
+                "you are done.")
+            return 1
+        out("every lens the plan runs answered")
+        return 0
+    if args.report:
+        try:
+            report = build_report(cfg, args.report)
+        except ValueError as e:
+            out(f"factory lenses: {e}")
+            return 1
+        out(str(args.report / REPORT))
+        out("\n".join(f"- {e['name']}: {verdict(report, e['name'])}" for e in report["lenses"]))
+        return 0
     if args.render:
         report, why = read_report(args.render)
         if report is None:
@@ -482,6 +725,7 @@ def main(argv: list[str], cfg: config_mod.Config, out: Callable[[str], None] = p
                  else calls_for(cfg, "code", guidance=guidance))
         if plan := _rereview(cfg, found["lenses"]):  # a gate that runs again: what it reviews, decided here
             found["plan"] = plan
+    found["at_once"] = at_once(cfg, len(found["lenses"]))
     if args.json:
         out(json.dumps(found, indent=2))
         return 0
@@ -500,8 +744,6 @@ def main(argv: list[str], cfg: config_mod.Config, out: Callable[[str], None] = p
 
 def _rereview(cfg: config_mod.Config, chosen: list[dict[str, Any]]) -> dict[str, Any] | None:
     """In a flow's step that ran before (FACTORY_RUN, FACTORY_STEP): what it reviews again (`flow.review_plan`)."""
-    import os
-
     from . import flow, runlog
 
     run = runlog.get(os.environ.get("FACTORY_RUN", ""))
@@ -509,4 +751,36 @@ def _rereview(cfg: config_mod.Config, chosen: list[dict[str, Any]]) -> dict[str,
     if run is None or not step:
         return None
     with flow.at_ref(cfg.root, config_mod.governing_ref(cfg.root, cfg.default_branch, run.id)) as project:
-        return flow.review_plan(project, run, step, cfg.root, chosen)
+        plan = flow.review_plan(project, run, step, cfg.root, chosen)
+    # the author's account of the findings (the step's input `author`), handed to a lens only beside its own
+    return plan and {**plan, "author": os.environ.get("FACTORY_IN_AUTHOR", "")}
+
+
+def _attempts_before() -> list[Path]:
+    """In a flow's step (FACTORY_RUN, FACTORY_STEP, FACTORY_ATTEMPT): its earlier attempts' folders, newest first."""
+    from . import outputs
+
+    run, step = os.environ.get("FACTORY_RUN", ""), os.environ.get("FACTORY_STEP", "")
+    attempt = os.environ.get("FACTORY_ATTEMPT", "")
+    if not (run and step and attempt.isdigit()):
+        return []
+    return [outputs.folder(run, step, n) for n in range(int(attempt) - 1, 0, -1)]
+
+
+def _plan(cfg: config_mod.Config, folder: str, out: Callable[[str], None]) -> int:
+    """`factory lenses --plan [FOLDER]`: write the gate's run (`write_plan`) and say what it runs."""
+    root = cfg.root
+    git_dir = _git(root, "rev-parse", "--absolute-git-dir")
+    where = Path(folder) if folder else Path((git_dir or ".").strip()) / INPUTS
+    try:
+        plan = write_plan(cfg, root, where, rereview=lambda chosen: _rereview(cfg, chosen), before=_attempts_before())
+    except ValueError as e:
+        out(f"factory lenses: {e}")
+        return 1
+    out(f"{where / PLAN}: {plan['review']}, because {plan['why']}")
+    for e in plan["lenses"]:
+        said = "answered" if e.get("answered_before") else "runs" if e["rerun"] else "carried"
+        out(f"{said}  {e['name']}: {e['rerun_why']}"
+            + (f" (its answer at this head kept from {e['answered_before']})" if e.get("answered_before") else ""))
+    out("batches: " + (" then ".join(", ".join(b) for b in plan["batches"]) or "none"))
+    return 0
