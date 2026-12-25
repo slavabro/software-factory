@@ -268,6 +268,13 @@ class Inputs(unittest.TestCase):
         with self.assertRaisesRegex(sources.SourceError, "no source `weather`"):
             sources.make("weather", self.repo, run, self.base / "w.md")
 
+    def test_a_source_is_kept_whole_however_long(self):
+        """The step reads the file it is given, a part at a time if it must: nothing is cut on the way."""
+        run = runlog.start("shop", str(self.repo), "notes")
+        big = "line\n" * 200_000
+        with mock.patch.dict(sources.SOURCES, {"big": sources.Source("a long one", lambda root, run: big)}):
+            self.assertEqual(sources.make("big", self.repo, run, self.base / "big.md").read_text(), big)
+
     def test_the_cli_lists_templates_overrides_one_and_lists_sources(self):
         listed = factory_cli("sdlc", "templates", cwd=self.repo)
         self.assertEqual(listed.returncode, 0, listed.stderr)

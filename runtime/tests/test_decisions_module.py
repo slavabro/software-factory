@@ -114,6 +114,12 @@ class ProductFieldsTest(unittest.TestCase):
         self.assertEqual(content.data["reference"], {"id": "r", "version": 2})
         self.assertEqual(set(content.data), {"actions", "summary", "metadata", "options", "chosen_option", "reference"})
 
+    def test_a_persons_comment_is_kept_whole(self):
+        said = "why " * 2_000
+        row = HumanDecision(id=uuid.uuid4(), origin="o", process_name="p", subject="s", insight="i",
+                            content=DecisionContent(type="t", data={}), user_comment=said)
+        self.assertEqual(row.user_comment, said)
+
     def test_a_decision_record_keeps_a_field_the_product_adds(self):
         row = HumanDecision(id=uuid.uuid4(), origin="o", process_name="p", subject="s", insight="i",
                             content=DecisionContent(type="t", data={}), link="L")
