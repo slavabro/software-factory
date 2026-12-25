@@ -198,9 +198,10 @@ class AtTheTrigger(Base):
         self.p = sdlc.load(config.load(self.repo))
         self.assertEqual(sdlc.check(config.load(self.repo)).errors, [])
 
-    def read(self, word: str, code: int) -> str | None:
+    def read(self, word: str, code: int) -> tuple[bool, str] | None:
         self.ctl.write_text(f"{word} {code}\n")
-        return flow.trigger_idle(self.p, "look-first", executor="session")
+        got = flow.read_at_trigger(self.p, "look-first", executor="session")
+        return None if got is None else (got.idle, got.said)
 
     def test_only_a_checkout_free_first_step_that_routes_idle_to_the_end_decides_at_the_trigger(self):
         self.assertEqual(sdlc.trigger_read(self.p, "look-first")["id"], "look")
@@ -209,10 +210,11 @@ class AtTheTrigger(Base):
             self.assertIsNone(sdlc.trigger_read(self.p, pid), pid)
 
     def test_the_read_is_the_steps_own_command_and_only_its_idle_starts_no_run(self):
-        self.assertEqual(self.read("idle", 0), "the gate says idle")  # nothing to do: no run
-        self.assertIsNone(self.read("-", 0))  # work: the run is recorded as any start
-        self.assertIsNone(self.read("idle", 1))  # a read that failed is never taken for idle: the run says why
-        self.assertIsNone(flow.trigger_idle(self.p, "route", executor="session"))  # the run decides
+        self.assertEqual(self.read("idle", 0), (True, "the gate says idle"))  # nothing to do: no run
+        self.assertEqual(self.read("-", 0)[0], False)  # work: the run is recorded as any start
+        idle, said = self.read("idle", 1)  # a read that failed is never taken for idle: the run says why
+        self.assertEqual((idle, said.startswith("the read failed: ")), (False, True))
+        self.assertIsNone(flow.read_at_trigger(self.p, "route", executor="session"))  # the run decides
         run_id = runlog.start(SHOP, str(self.repo), "look-first").id  # the step in a run gives the same answer
         self.ctl.write_text("idle 0\n")
         flow.execute(self.p, run_id, "look")

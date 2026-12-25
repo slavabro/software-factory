@@ -1451,7 +1451,7 @@ IDLE = "idle"  # a step's word that its flow has nothing to do
 def trigger_read(project: "Project", pid: str) -> dict[str, Any] | None:
     """The step a flow decides at its trigger with, or None. A flow decides at its trigger when its first step needs
     no checkout and routes `idle` to the end (a script block that may report it): when an event or a schedule asks for
-    the flow, the engine runs that step's own commands first (flow.trigger_idle), and `idle` starts no run at all, with
+    the flow, the engine runs that step's own commands first (flow.read_at_trigger), and `idle` starts no run at all, with
     no record and no worktree. Any other answer (work, another word, a command that failed) records the run as any
     start does, and the step runs in it again. A person's start always records its run. `factory sdlc check` names
     each flow it holds for. The one statement of the rule."""

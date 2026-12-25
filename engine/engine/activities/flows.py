@@ -213,10 +213,12 @@ class FlowActivities:
                     return FlowStart(ok=False, reason=said)
                 # a flow that decides at its trigger (sdlc.trigger_read): an event's or a schedule's start that its first
                 # step's own read finds idle records no run; any other answer, or a failed read, records it as before
-                if inp.trigger in ("event", "schedule") and (idle := factory_flow.trigger_idle(
+                if inp.trigger in ("event", "schedule") and (answer := factory_flow.read_at_trigger(
                         project, ref.process, target=inp.target, subject=inp.subject, data=inp.data, who=inp.who,
                         trigger=inp.trigger, event=inp.event)) is not None:
-                    return FlowStart(ok=False, idle=True, reason=f"nothing to do: {idle}")
+                    read.append(answer)
+                    if answer.idle:
+                        return FlowStart(ok=False, idle=True, reason=f"nothing to do: {answer.said}")
                 light = not factory_flow.needs_checkout(project, ref.process)
                 if factory_flow.start_ref(project, ref.process, inp.data) is None:
                     named = project.processes[ref.process]["starts_at"]
@@ -255,7 +257,18 @@ class FlowActivities:
             report_current(ref, run.id)
             return FlowStart(ok=True, run_id=run.id, paths=paths)
 
-        return await asyncio.to_thread(go)
+        read: list[factory_flow.TriggerAnswer] = []  # the read at the trigger, when the flow decides there
+
+        def recorded() -> FlowStart:
+            """The start, and the trigger's read with how it ended: every read is recorded (runlog.read_at_trigger)."""
+            started = go()
+            if read:
+                said = read[0].said if started.ok or read[0].idle else f"{read[0].said}; not started: {started.reason}"
+                runlog.read_at_trigger(inp.ref.project_id, inp.ref.process, inp.trigger, inp.event, read[0].idle, said,
+                                       started.run_id)
+            return started
+
+        return await asyncio.to_thread(recorded)
 
     @activity.defn(name="flow_next")
     async def flow_next(self, inp: FlowStepInput) -> FlowNext:

@@ -1169,6 +1169,10 @@ class OneRunAtATime(EngineCase):
             await ops.run_flow(self.client, self.settings, str(self.repo), "idler")
             self.assertEqual((await self.result(idler))["state"], "ok")
             self.assertEqual(len(self.runs("idler")), 2)  # a person's start is always recorded
+        reads = runlog.trigger_reads("local/demo", "idler")  # every read at the trigger is kept, and what it started
+        self.assertEqual([(r.said, r.run) for r in reads], [("nothing here", ""), ("work to do", run.id)])
+        self.assertEqual(ops.trigger_reads_figure("local/demo", "idler"),
+                         ops.TriggerReads(looked=2, started=1, idle=1, last_at=reads[0].at, last_said="nothing here"))
 
     async def test_an_event_that_comes_while_the_trigger_reads_idle_is_read_again(self):
         idler = "flow/local/demo/idler/one"

@@ -16,7 +16,7 @@ from . import board, brief, config as config_mod, delivery, dispatch, engine, fl
 
 @dataclasses.dataclass(frozen=True)
 class For:
-    """Whom a dispatch step reads for: its run, or, read at the trigger before any run is recorded (flow.trigger_idle,
+    """Whom a dispatch step reads for: its run, or, read at the trigger before any run is recorded (flow.read_at_trigger,
     an event's or a schedule's start: never a person's), the project and flow its environment names."""
 
     project: str

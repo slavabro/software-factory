@@ -1671,15 +1671,22 @@ def _execute(project: sdlc.Project, run_id: str, step: str, act: Act | None,
             "starts": outputs.read_starts(out) if ok else [], "hands_over": entry.get("hands_over", [])}
 
 
-def trigger_idle(project: sdlc.Project, pid: str, *, executor: str = "engine", target: str = targets.PROJECT.key,
-                 subject: str = "", data: dict[str, str] | None = None, who: str = "factory", trigger: str = "event",
-                 event: str = "") -> str | None:
+@dataclass(frozen=True)
+class TriggerAnswer:
+    """What a flow that decides at its trigger found, read before a run of it is recorded."""
+
+    idle: bool  # every command passed and its word is `idle`: no run starts
+    said: str  # its summary; for a read that failed, which command and its exit
+
+
+def read_at_trigger(project: sdlc.Project, pid: str, *, executor: str = "engine", target: str = targets.PROJECT.key,
+                    subject: str = "", data: dict[str, str] | None = None, who: str = "factory",
+                    trigger: str = "event", event: str = "") -> TriggerAnswer | None:
     """The answer of a flow that decides at its trigger (sdlc.trigger_read), read before a run of it is recorded: its
     first step's own commands, run as the step runs them (run_action, the step's environment for the run that would
-    start, a folder of their own for what they leave), with nothing recorded. The step's summary when every command
-    passed and its word is `idle`: no run starts. None otherwise: a flow that does not decide at its trigger, work to
-    do, another word, or a read that failed; the run is then recorded as any start, and the step runs in it and says
-    what it found."""
+    start, a folder of their own for what they leave), with nothing recorded here. None for a flow that does not
+    decide at its trigger. Only `idle` from commands that all passed starts no run: work, another word or a read that
+    failed records the run as any start, and the step runs in it and says what it found."""
     read = sdlc.trigger_read(project, pid)
     if read is None:
         return None
@@ -1693,11 +1700,12 @@ def trigger_idle(project: sdlc.Project, pid: str, *, executor: str = "engine", t
         env = {**_env(probe, entry["id"], "run", 1), "FACTORY_OUT": str(out),
                "FACTORY_RESULT": str(outputs.result_path(out))}
         for command in step_commands(project, probe, entry):
-            if run_action(Path(tmp), {"run": command, "name": command}, env)["code"] != 0:
-                return None
-        if outputs.read_outcome(out) != sdlc.IDLE:
-            return None
-        return outputs.read_result(out)[0] or "nothing to do"
+            got = run_action(Path(tmp), {"run": command, "name": command}, env)
+            if got["code"] != 0:
+                return TriggerAnswer(False, f"the read failed: `{command}` exited {got['code']}")
+        said = outputs.read_result(out)[0] or ""
+        idle = outputs.read_outcome(out) == sdlc.IDLE
+        return TriggerAnswer(idle, said or ("nothing to do" if idle else "work to do"))
 
 
 def changed_paths(root: str, default_branch: str) -> list[str]:

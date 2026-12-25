@@ -284,7 +284,7 @@ class TheSteps(Base):
         self.assertEqual(self.look()["outcome"], "")  # a pull request closed: it may start now
 
     def test_at_the_trigger_before_a_run_is_recorded_it_reads_the_same(self):
-        """flow.trigger_idle runs `look` with no run yet: the step's environment names the project and the flow, and an
+        """flow.read_at_trigger runs `look` with no run yet: the step's environment names the project and the flow, and an
         event's or a schedule's read answers as the step would in its run."""
         def ahead() -> dict[str, Any]:
             out = self.base / "trigger" / "look-1"
