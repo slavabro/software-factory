@@ -40,9 +40,9 @@ from factory_runtime.process.steps import MAX_DURATION_SECONDS
 # worker/_workflow_instance.py `_outbound_schedule_activity`). An activity has no time of its own: it takes the longest
 # duration there is (factory_runtime's MAX_DURATION_SECONDS) and is held alive by its heartbeats alone.
 UNTIL_IT_ENDS = timedelta(seconds=MAX_DURATION_SECONDS)
-# source: temporalio 1.38.0 worker/_worker.py, `default_heartbeat_throttle_interval`: an activity's heartbeats are
-# sent at most every "per-activity heartbeat timeout * 0.8". A beat each such interval is the slowest pace that keeps
-# every window of the throttle holding one, so each reaches the server within the bound.
+# An activity's heartbeats are sent at most every "per-activity heartbeat timeout * 0.8": a beat each such interval is
+# the slowest pace that keeps every window of the throttle holding one, so each reaches the server within the bound.
+# source: temporalio 1.38.0 worker/_worker.py, `default_heartbeat_throttle_interval`
 THROTTLE = 0.8
 
 

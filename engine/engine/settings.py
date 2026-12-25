@@ -117,9 +117,9 @@ class EngineSettings:
     # chosen: how soon a service, a network or a tool outside the factory comes back can't be seen from here
     world_pause_seconds: int = 60
     # how long a running activity's worker may go unheard before Temporal takes it as lost and its run goes on without
-    # it (engine/liveness.py: the one bound on any activity; what a step takes is its own)
-    # chosen: a worker's death has no event Temporal hears; only its silence. A person weighs a lost worker noticed
-    # sooner against a busy machine's pause taken for one
+    # it (engine/liveness.py: the one bound on any activity; what a step takes is its own). A person weighs a lost
+    # worker noticed sooner against a busy machine's pause taken for one.
+    # chosen: a worker's death has no event Temporal hears, only its silence
     heartbeat_timeout_seconds: int = 180
     time_zone: str = field(default_factory=local_time_zone)  # what flows' cron schedules mean
     machine: str = field(default_factory=install.default_machine)
