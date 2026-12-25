@@ -3,48 +3,29 @@
 from __future__ import annotations
 
 import ast
+import asyncio
 import unittest
+import uuid
 from pathlib import Path
 from unittest import mock
 
+from temporalio import activity
 from temporalio.client import WorkflowUpdateFailedError
 from temporalio.service import RPCError, RPCStatusCode
+from temporalio.worker import Worker
 
-from engine import process
+from factory_runtime.testing import time_skipping_env
+
+from engine import process, recorded
+from engine.models import FeedRef, FeedResult, FeedState, RolloutInput
 from engine.readings import Readings
-from engine.recorded import confirmed, recorded
+from engine.workflows.feed import FeedWorkflow
+from engine.workflows.rollout import RolloutWorkflow
+from engine.recorded import confirmed
+from tests.test_rollout import World
 
 
 class RecordedTest(unittest.IsolatedAsyncioTestCase):
-    async def test_it_waits_for_the_record_and_gives_up_in_time(self):
-        looks = iter([False, False, True])
-        self.assertTrue(await recorded(lambda: next(looks)))
-        self.assertFalse(await recorded(lambda: False, timeout=0.2))
-
-    async def test_the_machine_is_held_from_a_start_until_the_record_shows_it(self):
-        """A run that waited on a person, or a new one, holds nothing until the worker's first activity: the face holds
-        the machine while it waits for the record, which the worker writes, holding it by then (engine/awake.py)."""
-        held, looks = object(), []
-        with mock.patch.object(process, "keep_awake", return_value=held) as hold, \
-                mock.patch.object(process, "stop") as stop:
-            def seen() -> bool:
-                looks.append(hold.called and not stop.called)  # held at every look
-                return len(looks) == 3
-            self.assertTrue(await recorded(seen))
-            stop.assert_called_once_with(held)
-            stop.reset_mock()
-            self.assertFalse(await recorded(lambda: False, timeout=0.2))
-            stop.assert_called_once_with(held)  # however the wait ended
-        self.assertEqual(looks, [True, True, True])
-
-    async def test_a_record_read_from_the_engine_is_awaited(self):
-        looks = [False, True]
-
-        async def seen() -> bool:
-            return looks.pop(0)
-        self.assertTrue(await recorded(seen))
-        self.assertEqual(looks, [])  # the first look said not yet
-
     def test_after_a_change_the_next_look_at_the_factorys_record_reads_it_again(self):
         readings, now = Readings(background=False), {"runs": 1, "prs": 1}
         self.assertEqual(readings.ask("flow.runs", "p", lambda: now["runs"]).value, 1)
@@ -62,9 +43,9 @@ class RecordedTest(unittest.IsolatedAsyncioTestCase):
         class Client:
             namespace = "default"
 
-            def __init__(self, pollers: int, update: Exception | None = None) -> None:
+            def __init__(self, pollers: int, update: Exception | None = None, says: object = None) -> None:
                 self.asked: list[str] = []
-                self.update = update
+                self.update, self.says = update, says
                 outer = self
 
                 class Service:
@@ -73,10 +54,11 @@ class RecordedTest(unittest.IsolatedAsyncioTestCase):
                 self.workflow_service = Service()
 
                 class Handle:
-                    async def execute_update(self, name: str) -> None:
+                    async def execute_update(self, name: str) -> object:
                         outer.asked.append(name)
                         if outer.update is not None:
                             raise outer.update
+                        return outer.says
                 self.handle = Handle()
 
             def get_workflow_handle(self, workflow_id: str) -> object:
@@ -89,6 +71,8 @@ class RecordedTest(unittest.IsolatedAsyncioTestCase):
             working = Client(pollers=1)
             self.assertTrue(await confirmed(working, "w"))  # type: ignore[arg-type]
             self.assertEqual(working.asked, ["recorded"])
+            handed = Client(pollers=1, says=False)  # it went on as new before it read: the next run's, not yet seen
+            self.assertFalse(await confirmed(handed, "w"))  # type: ignore[arg-type]
             older = Client(pollers=1, update=WorkflowUpdateFailedError(Exception("no handler for recorded")))
             self.assertFalse(await confirmed(older, "w"))  # type: ignore[arg-type]
             ended = Client(pollers=1, update=RPCError("workflow execution already completed", RPCStatusCode.NOT_FOUND, b""))
@@ -115,11 +99,112 @@ class RecordedTest(unittest.IsolatedAsyncioTestCase):
             for fn in (n for n in ast.walk(tree) if isinstance(n, ast.AsyncFunctionDef)):
                 calls = {c.func.attr if isinstance(c.func, ast.Attribute) else getattr(c.func, "id", "")
                          for c in ast.walk(fn) if isinstance(c, ast.Call)}
-                if calls & {"start_flow", "start_workflow", "signal", "poke", "emit"} and not calls & {"recorded", "started",
-                                                                                         "confirmed"}:
+                if calls & {"start_flow", "start_workflow", "signal", "poke", "emit"} and not calls & {"started", "confirmed"}:
                     if fn.name not in exempt:
                         missing.append(f"{name}:{fn.name}")
-        self.assertEqual(missing, [], "wait with engine.recorded before returning, so the next read shows the change")
+        self.assertEqual(missing, [], "confirm with engine.recorded before returning, so the next read shows the change")
+
+    def test_a_face_never_times_or_polls_a_workflows_record(self):
+        """The workflow's own state answers (its `recorded` Update): the faces' wait has no clock, no look interval and
+        no give-up time, and every workflow a face starts or signals answers it."""
+        source = Path(recorded.__file__).read_text()
+        tree = ast.parse(source)
+        self.assertFalse([n.lineno for n in ast.walk(tree) if isinstance(n, ast.Call)
+                          and ast.unparse(n.func) in ("asyncio.sleep", "loop.time", "asyncio.wait_for")])
+        self.assertFalse([t.id for n in tree.body if isinstance(n, ast.Assign) for t in n.targets
+                          if isinstance(t, ast.Name) and isinstance(n.value, ast.Constant)
+                          and isinstance(n.value.value, (int, float))])
+        self.assertEqual([n for n in dir(recorded) if not n.startswith("_") and callable(getattr(recorded, n))
+                          and getattr(getattr(recorded, n), "__module__", "") == recorded.__name__],
+                         ["confirmed", "serving"])
+        for wf in (FeedWorkflow, RolloutWorkflow):
+            self.assertIn("recorded", {getattr(getattr(wf, n), "__temporal_update_definition", None) and
+                                       getattr(wf, n).__temporal_update_definition.name for n in dir(wf)}, wf.__name__)
+
+
+class UpdatesTest(unittest.IsolatedAsyncioTestCase):
+    """What the faces' `confirmed` asks of the upkeep workflows they tell: each answers by its own state."""
+
+    async def asyncSetUp(self):
+        self.env = await time_skipping_env()
+        self.addAsyncCleanup(self.env.shutdown)
+        self.queue = f"recorded-{uuid.uuid4().hex[:6]}"
+
+    async def worker(self, workflows: list, activities: list) -> None:
+        worker = Worker(self.env.client, task_queue=self.queue, workflows=workflows, activities=activities)
+        await worker.__aenter__()
+        self.addAsyncCleanup(worker.__aexit__, None, None, None)
+
+    async def test_a_feed_answers_once_the_read_after_what_it_was_told_has_ended(self):
+        reads: list[float] = []
+        held = asyncio.Event()
+
+        @activity.defn(name="feed_read")
+        async def feed_read(state: FeedState) -> FeedResult:
+            reads.append(state.reconciled_at)
+            if len(reads) == 2:
+                await held.wait()
+            return FeedResult(ok=True)
+        await self.worker([FeedWorkflow], [feed_read])
+        ref = FeedRef(project_id=f"o/{uuid.uuid4().hex[:6]}", pull_seconds=3600)
+        handle = await self.env.client.start_workflow(FeedWorkflow.run, FeedState(ref=ref), id=ref.workflow_id,
+                                                      task_queue=self.queue)
+        self.assertIs(await handle.execute_update("recorded"), True)  # its first read, which a start asks for
+        self.assertEqual(len(reads), 1)
+        await handle.signal(FeedWorkflow.poke)
+        answer = asyncio.create_task(handle.execute_update("recorded"))
+        while len(reads) < 2:
+            await asyncio.sleep(0.05)
+        await asyncio.sleep(0.3)
+        self.assertFalse(answer.done())  # the read it was told of is in flight
+        held.set()
+        self.assertIs(await answer, True)
+        self.assertEqual(len(reads), 2)  # by state: no timer fired, no read was added
+        self.assertIs(await handle.execute_update("recorded"), True)  # nothing told since: at once
+
+    async def test_a_poke_its_run_moves_on_before_reading_is_answered_not_yet_and_read_by_the_next_run(self):
+        reads: list[float] = []
+        held = asyncio.Event()
+
+        @activity.defn(name="feed_read")
+        async def feed_read(state: FeedState) -> FeedResult:
+            reads.append(state.reconciled_at)
+            if len(reads) == 1:
+                await held.wait()
+            return FeedResult(ok=True)
+        await self.worker([FeedWorkflow], [feed_read])
+        ref = FeedRef(project_id=f"o/{uuid.uuid4().hex[:6]}", pull_seconds=3600)
+        handle = await self.env.client.start_workflow(FeedWorkflow.run, FeedState(ref=ref), id=ref.workflow_id,
+                                                      task_queue=self.queue)
+        while not reads:
+            await asyncio.sleep(0.05)
+        await handle.signal(FeedWorkflow.poke)
+        await handle.signal(FeedWorkflow.move)  # a deploy moves it after the read in flight
+        answer = asyncio.create_task(handle.execute_update("recorded"))
+        await asyncio.sleep(0.3)
+        held.set()
+        self.assertIs(await answer, False)  # the poke is the next run's first read: sent, not yet seen
+        while len(reads) < 2:
+            await asyncio.sleep(0.05)
+
+    async def test_a_rollout_answers_once_it_has_acted_on_its_start_and_on_a_yes(self):
+        world = World(asks=True)
+        await self.worker([RolloutWorkflow], world.activities())
+        handle = await self.env.client.start_workflow(
+            RolloutWorkflow.run, RolloutInput(project="acme/app", environment="production", version="v1", by="desk",
+                                              yes=1),
+            id=f"rollout/acme/app/{uuid.uuid4().hex[:6]}", task_queue=self.queue)
+        await handle.execute_update("recorded")
+        self.assertNotEqual((await handle.query(RolloutWorkflow.progress)).doing, "planning")  # its plan is read
+        while (await handle.query(RolloutWorkflow.progress)).doing != "waiting":
+            await self.env.sleep(60)
+        await handle.signal(RolloutWorkflow.approve, 3)  # a yes to another wave tells it nothing: answered at once
+        await handle.execute_update("recorded")
+        self.assertEqual((await handle.query(RolloutWorkflow.progress)).doing, "waiting")
+        await handle.signal(RolloutWorkflow.approve, 2)
+        await handle.execute_update("recorded")
+        got = await handle.query(RolloutWorkflow.progress)
+        self.assertNotEqual((got.doing, got.wave), ("waiting", 2))  # the yes is acted on
 
 
 if __name__ == "__main__":
