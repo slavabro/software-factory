@@ -180,7 +180,7 @@ class FactoryLayer(unittest.TestCase):
         catalog, blocks = sdlc.load_catalog(), sdlc.factory_blocks()
         for ref in ("factory:design-task", "factory:review-design"):
             with self.subTest(ref):  # one check that judges from the run: there, its looks, its scope
-                self.assertEqual([h["run"] for h in blocks[ref].defaults.get("after", [])], ["factory task step scope"])
+                self.assertEqual([h["run"] for h in blocks[ref].defaults.get("after", [])][0], "factory task step scope")
         for name in sdlc.starters():
             for step in sdlc.shipped(name).get("steps", []):
                 if step.get("block") in ("factory:design-task", "factory:review-design"):

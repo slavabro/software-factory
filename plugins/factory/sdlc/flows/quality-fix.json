@@ -5,7 +5,8 @@
   "department": "quality",
   "patch": {
     "skip": [
-      "review"
+      "review",
+      "design-unasked"
     ],
     "set": {
       "design": {
