@@ -2630,7 +2630,7 @@ class Change:
 
 PROCESS_SETTINGS = ("limits.budget_usd", "runs_in")  # and schedule.<n> (schedule_triggers)
 # Every key of a flow (sdlc.PROCESS_KEYS) a Change sets, besides PROCESS_SETTINGS; FLOW_FIXED says why the rest are not
-FLOW_SETTINGS = ("name", "description", "runs_in", "triggers", "starts_at", "coalesce")
+FLOW_SETTINGS = ("name", "description", "runs_in", "triggers", "starts_at", "coalesce", "simple")
 FLOW_FIXED = {"department": "read, not set from a page: a library flow's is the library's, which a project's patch "
                             "or copy can't move (flowlib.department); a project's own flow names it in its file",
               "steps": "its steps change one at a time: added, removed, moved (Insert, Remove, Move)",
