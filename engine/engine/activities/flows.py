@@ -299,7 +299,6 @@ class FlowActivities:
             after_world = not nxt["open"] and factory_flow.world_retry(run, entry["id"])
             after_sleep = not nxt["open"] and factory_flow.slept_retry(run, entry["id"])
             prompt = model = resume_from = fallback = ""
-            minutes = 30
             if entry["kind"] == "agent":
                 prompt = f"/{entry['skill']} {run.subject}".strip()
                 prompt += started_by(run)

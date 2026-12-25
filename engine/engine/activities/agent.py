@@ -1,7 +1,8 @@
 """The agent session: a supervised process, not model calls inside workflow code (docs/designs/engine.md, section 3).
 
 - One session per worktree: an exclusive lock, held for the whole session. A stale agent a dead worker left behind
-  (the pidfile names it, with its start time) is stopped before the new one starts.
+  (the pidfile names it, with its start time) is stopped before the new one starts; a session still unwinding is
+  waited for until it ends (its end releases the lock), beating meanwhile, with no time of its own.
 - Its own process group, killed as a group on cancel; the activity ends only once the group is gone (the workflow
   waits: WAIT_CANCELLATION_COMPLETED).
 - Temporal's timeouts are server wall-clock timers; the worker keeps the machine awake meanwhile (engine/awake.py).
@@ -45,7 +46,6 @@ from engine.factory import flow as factory_flow
 from engine.models import StepInput, StepResult
 
 HEARTBEAT_EVERY = 30.0
-LOCK_WAIT = 120.0  # a previous attempt still unwinding on this machine
 
 
 @activity.defn(name="run_agent_session")
@@ -93,8 +93,10 @@ async def run_agent_session(inp: StepInput) -> StepResult:
 
     lock = process.WorktreeLock(worktree)
     stale = await asyncio.to_thread(process.kill_stale, worktree)  # an agent a dead worker or attempt left running
-    if not await asyncio.to_thread(lock.acquire, LOCK_WAIT):
-        raise ApplicationError(f"another session holds {worktree}", type="WorktreeBusy")
+    if not await asyncio.to_thread(lock.acquire):  # a previous attempt still unwinding: its end lets this one in
+        with open(inp.paths.log, "a") as log:
+            log.write(f"\nfactory engine: waiting for the session that holds {worktree} to end\n")
+        await lock.held(lambda: activity.heartbeat({"waiting": "the worktree's earlier session"}), HEARTBEAT_EVERY)
     out_path = runner.agent_raw_path(Path(inp.paths.log))  # what the client printed; settled into the digest below
     log_path = Path(inp.paths.log)
     folder = outputs.root() / log_path.stem
