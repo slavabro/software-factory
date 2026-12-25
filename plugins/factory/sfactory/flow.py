@@ -2018,9 +2018,9 @@ def _answer(project: sdlc.Project, run: runlog.Run, step: str, outcome: str, who
 
 def asked_outcomes(run_id: str, step: str) -> list[str]:
     """The answers the question a step waits on takes: continue or stop past its budget or after it failed the same way
-    again, else the person's words."""
-    return [CONTINUE, STOP] if agentsession.waiting_kind(run_id, step) in (agentsession.OVER_BUDGET, AGAIN) \
-        else [ANSWERED]
+    again, or while its session is overdue (keep waiting, or stop the run), else the person's words."""
+    kind = agentsession.waiting_kind(run_id, step)
+    return [CONTINUE, STOP] if kind in (agentsession.OVER_BUDGET, AGAIN, agentsession.OVERDUE) else [ANSWERED]
 
 
 def _answer_asked(project: sdlc.Project, run: runlog.Run, step: str, outcome: str, who: str, person: bool,
@@ -3302,7 +3302,9 @@ def waiting(project: sdlc.Project, run: runlog.Run) -> dict[str, Any] | None:
                 "shows": "", "outcomes": asked_outcomes(run.id, entry["id"]), "exits": {}, "since": open_step.begun,
                 "executor": run.executor,
                 "approve_note": False, "author": "", "goes_on": "", "goes_to": "", "discuss": False,
-                "question": question, "handled": "support" if support else ""}
+                "question": question, "handled": "support" if support else "",
+                # overdue: the session works on, so the run does not wait for the person (it holds its place)
+                "working": agentsession.waiting_kind(run.id, entry["id"]) == agentsession.OVERDUE}
     if entry is None or entry["kind"] != "human":
         return None
     return {"run": run.id, "project": run.project, "process": run.process, "asks": entry.get("asks", "always"),

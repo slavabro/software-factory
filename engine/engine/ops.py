@@ -2064,6 +2064,31 @@ def run_actions(run_id: str) -> list[dict[str, Any]]:
 
 
 @dataclass(frozen=True)
+class Heard:
+    """What an open agent step's session was last heard doing, as its own record says, and how long ago: no bound of
+    ours. `overdue`: the bound that state itself declared (a call's own timeout) has passed with nothing heard since,
+    and the person is asked once whether to stop the run or keep waiting."""
+    step: str
+    what: str
+    at: str
+    seconds: int  # since it was last heard
+    overdue: bool = False
+
+
+def run_heard(run: Any) -> Heard | None:
+    """What the open step's session was last heard doing (agentsession.heard, kept by the agent's watch): the one read
+    the run page, the API's run and `factory engine status` show. None when the run is over or nothing was heard."""
+    if run is None or run.ended or run.open_step is None:
+        return None
+    found = factory_agentsession.heard(run.id, run.open_step.step)
+    at = factory_runlog.parse_ts(str(found.get("at", ""))) if found else None
+    if found is None or at is None:
+        return None
+    return Heard(run.open_step.step, str(found.get("what", "")), at.isoformat(timespec="seconds"),
+                 max(int((datetime.now(timezone.utc) - at).total_seconds()), 0), bool(found.get("overdue")))
+
+
+@dataclass(frozen=True)
 class Slept:
     """The machine slept while a run's steps were working (engine/sleeps.py, the machine's record): in all, and in the
     step it slept through most."""
@@ -2271,7 +2296,8 @@ class Waits:
 def waits(settings: EngineSettings) -> Waits:
     from engine.support import service as support_service  # it reads ops: imported where it is used
 
-    items = [i for i in factory_brief.waiting(resolve=_resolver(settings), handled=True) if not i.get("unread")]
+    items = [i for i in factory_brief.waiting(resolve=_resolver(settings), handled=True)
+             if not i.get("unread") and not i.get("working")]  # an overdue session works on: the run does not wait
     handled = [str(i["run"]) for i in items if i.get("handled")]
     return Waits(frozenset(str(i["run"]) for i in items),
                  support_service.asking_cases(settings, handled) if handled else {})
@@ -2604,6 +2630,13 @@ async def answer_flow(client: Client, settings: EngineSettings, run_id: str, ste
             raise OpError("tick every box of the form before you approve: " + "; ".join(left))
     if run.executor != "engine":
         raise OpError("this run is in a developer's session: answer it there")
+    if factory_agentsession.waiting_kind(run_id, step) == factory_agentsession.OVERDUE:  # its session works on
+        if outcome == factory_flow.STOP:
+            await stop_run(client, settings, run_id, who)
+        else:  # keep waiting: the question goes; the next bound its session declares may ask again
+            factory_agentsession.answer(run_id, step, outcome, str(who))
+            log_action(settings, who, "flow-answer", f"{run.project}/{run.process}/{run_id}.{step}", None, outcome)
+        return str(run.workflow or "")
     if discussed:
         discuss.answered(run_id)  # before the flow starts: its revise step takes the work as done
     elif discuss.is_open(run_id):

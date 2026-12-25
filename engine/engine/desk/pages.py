@@ -1991,7 +1991,7 @@ def hook_line(a: dict[str, Any], settings: EngineSettings) -> str:
 
 
 def run_page(settings: EngineSettings, view: ops.FlowView, run: dict[str, Any], actions_done: list[dict[str, Any]],
-             plan: ops.EntryPlan | None = None, slept: ops.Slept | None = None) -> str:
+             plan: ops.EntryPlan | None = None, slept: ops.Slept | None = None, heard: ops.Heard | None = None) -> str:
     by_id = {x["id"]: x for x in view.plan}
     acts: dict[int, list[dict[str, Any]]] = {}
     for a in actions_done:
@@ -2030,6 +2030,10 @@ def run_page(settings: EngineSettings, view: ops.FlowView, run: dict[str, Any], 
         facts_.append(("Machine slept", f'{took(slept.slept)}{f" during {e(during)}" if during else ""} '
                                         f'<span class="note">(its work waited; awake {took(slept.awake)} of that '
                                         f'step{power})</span>'))
+    if heard is not None:  # a session at work: what its own record last said, and when; no bound of ours
+        overdue = (' <span class="note">(past the bound its own call declared: you are asked whether to stop it)'
+                   '</span>' if heard.overdue else "")
+        facts_.append(("Last heard", f'{took(heard.seconds)} ago: {e(heard.what)}{overdue}'))
     why = ui_detail.callout("failed", e(run["why"]), "Why it ended") if run.get("why") else ""
     because = f'<p class="note">Why it started: {e(run["started_because"])}</p>' if run.get("started_because") else ""
     steps = table([Col("#", num=True, phone=False), Col("Step", phone=False), Col("Kind"), Col("Started"),
