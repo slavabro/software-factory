@@ -21,6 +21,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import contextvars
+import inspect
 from collections.abc import Callable
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -139,10 +140,13 @@ class Liveness(Interceptor):
                     return await self.next.execute_activity(input)
                 word = _Word(heard(info.activity_type, at=info.started_time.isoformat(timespec="microseconds")))
                 token = _WORD.set(word)
-                # the beats go through the outbound chain itself, on this loop: for an activity that runs on a thread,
-                # the SDK points `activity.heartbeat` at a hop onto this loop, which a call already on it would wait
-                # on for ever
-                beating = asyncio.create_task(_beat(self.sends.heartbeat, word, pace))
+                # the beats go the way the activity's own go (`activity.heartbeat`), but for an activity that runs on
+                # a thread: there the SDK points `activity.heartbeat` at a hop onto this loop, which a beat already on
+                # it would wait on for ever, so its beats go through the outbound chain itself
+                on_thread = not (inspect.iscoroutinefunction(input.fn)
+                                 or inspect.iscoroutinefunction(getattr(input.fn, "__call__", None)))
+                send = self.sends.heartbeat if on_thread else activity.heartbeat
+                beating = asyncio.create_task(_beat(send, word, pace))
                 try:
                     return await self.next.execute_activity(input)
                 finally:
