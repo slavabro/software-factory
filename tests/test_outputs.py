@@ -86,7 +86,7 @@ class StepsLeave(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.base = Path(self.tmp.name).resolve()
-        env = mock.patch.dict(os.environ, {"FACTORY_RUNS_DB": str(self.base / "state" / "runs.db")})
+        env = mock.patch.dict(os.environ, {"FACTORY_ENGINE_STATE": str(self.base / "state")})
         env.start()
         self.addCleanup(env.stop)
         self.repo = make_project(self.base, {"notes": PROCESS})

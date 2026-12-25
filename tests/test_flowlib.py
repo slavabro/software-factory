@@ -86,7 +86,7 @@ class Base(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.base = Path(self.tmp.name).resolve()
-        env = mock.patch.dict(os.environ, {"FACTORY_RUNS_DB": str(self.base / "runs.db"),
+        env = mock.patch.dict(os.environ, {"FACTORY_ENGINE_STATE": str(self.base / "state"),
                                            "FAKE_GH_STATE": str(self.base / "gh.json")})
         env.start()
         self.addCleanup(env.stop)

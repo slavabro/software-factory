@@ -223,23 +223,23 @@ class ScriptFieldsTest(unittest.TestCase):
         return ops.FlowView(v.project_id, v.root, v.process, v.name, v.ref, [*v.plan, verify], v.spend, v.models)
 
     def test_if_it_fails_and_announce_are_fields_and_come_back_as_changes(self):
-        v = self.view({"back_to": "build", "retries": 2})
+        v = self.view({"back_to": "build"})
         entry = v.plan[-1]
         fields = {f.key: f for f in ops.step_fields(v, entry)}
         self.assertEqual([o for o, _ in fields["on_fail"].options], ["stop", "continue", "back:design", "back:build"])
         self.assertEqual(ops.field_now(v, entry, fields["on_fail"])[0], "back:build")
-        self.assertIn("on_fail.retries", fields)
+        self.assertNotIn("on_fail.retries", fields)  # no count: the same failure again asks you
         self.assertIn("announce", fields)
+        self.assertIn("once for each cause", pages.step_sentence(v, entry, {"build": "Build"}))
         go_on = ops.form_changes(v, "verify", {"f.on_fail": "continue"})
         self.assertEqual([(c.key, c.value) for c in go_on], [("on_fail", "continue")])
         back = ops.form_changes(v, "verify", {"f.on_fail": "back:design", "f.announce": "demo.checked"})
         self.assertEqual([(c.key, c.value) for c in back],
-                         [("on_fail", {"back_to": "design", "retries": 1}), ("announce", "demo.checked")])
+                         [("on_fail", {"back_to": "design"}), ("announce", "demo.checked")])
         made = ops.form_changes(v, "verify", {"f.makes": "notes.md, plan.md"})
         self.assertEqual([(c.key, c.value) for c in made], [("makes", ["notes.md", "plan.md"])])
         self.assertIn('name="f.makes"', pages.settings_form(v, entry, "tok"))
         stop = self.view("stop")
-        self.assertNotIn("on_fail.retries", {f.key for f in ops.step_fields(stop, stop.plan[-1])})
         sentence = pages.step_sentence(stop, stop.plan[-1], {"build": "Build"})
         self.assertIn("a failure stops the flow", sentence)
 
@@ -685,6 +685,20 @@ class InboxRenderTest(unittest.TestCase):
         self.assertIn("Nothing waits for you.", overview.finding(overview.Reads(pages.Live(None, "down")),
                                                                  self.settings, []))
         self.assertIn("by hand", pages.trigger_words(view()))
+
+    def test_a_run_whose_wait_could_not_be_read_is_listed_unknown_with_why_and_offers_no_answer(self):
+        unread = {k: self.item[k] for k in ("project", "process", "name", "target", "subject", "step", "step_name",
+                                            "executor", "since")} | {"run": "demo-3", "shows": "", "outcomes": [],
+                                                                     "exits": {}, "unread": "its checkout is removed"}
+        html = self.page([self.item, unread], "demo-3.approve")
+        self.assertIn("Whether it waits for you is unknown: its checkout is removed", html)
+        self.assertIn("1 decision waits for you", html)  # the unknown one is never counted as one, nor as nothing
+        self.assertIn("Whether 1 more run waits for you couldn’t be read.", html)
+        self.assertEqual(html.count('action="/act/answer"'), 2)  # only the read decision's row answers
+        self.assertNotIn('id="decision"', html)  # opening it opens no panel to answer from
+        only = self.page([unread])
+        self.assertNotIn("Nothing waits for you", only)
+        self.assertIn("Whether 1 run waits for you couldn’t be read.", only)
 
     def test_the_open_decision_leads_with_the_case_and_folds_the_machines_files(self):
         html = self.page([self.item, dict(self.item, run="demo-2")], "demo-1.approve")
@@ -1347,7 +1361,7 @@ class FlowDeskTest(unittest.TestCase, Isolated, Served):
         self.gh_log = self.base / "gh.log"
         self.gh_log.write_text("")
         env = mock.patch.dict(os.environ, {"PATH": f"{bin_dir}:{os.environ['PATH']}", "FAKE_GH_LOG": str(self.gh_log),
-                                           "FACTORY_RUNS_DB": str(self.base / "runs.db")})
+                                           "FACTORY_ENGINE_STATE": str(self.state)})
         env.start()
         self.addCleanup(env.stop)
         for target, name, value in ((usage, "PROJECTS", self.base / "projects"), (usage, "DB", self.base / "usage.db"),

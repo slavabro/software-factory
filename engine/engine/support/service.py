@@ -30,8 +30,8 @@ from factory_runtime.support.events import CLEARED, REPORTED
 from engine import ops
 from engine import settings as settings_mod
 from engine.activities import flows as flow_acts
-from engine.factory import ci_providers, config, flow as factory_flow, identity, runlog, stores, tasks_store
-from engine.factory import lane_queue
+from engine.factory import agentsession, ci_providers, config, flow as factory_flow, identity, runlog, stores, tasks_store
+from engine.factory import events as factory_events, lane_queue
 from engine.factory import limits as factory_limits
 from engine.models import EmitInput, FlowInput, FlowRef, SignalInput
 from engine.settings import TASK_QUEUE, EngineSettings
@@ -196,9 +196,11 @@ MODE_WORDS = {AUTO: "automatic", ASK: "asks you first", OFF: "off"}
 def signal_of(support: Any, event: str, data: dict[str, str], id: str, at: dt.datetime) -> Any | None:
     """The signal the event is for a project with these `[support]` settings, or None: support is off, it comes from
     support's own flows (no loops), or no kind takes it. The one rule, where an event is sent and where it is written.
-    Settings with a problem still take it: the sweep acts on nothing until they are fixed."""
-    flow = data.get("flow")
-    if not support.enabled or flow in catalog.OWN_FLOWS or flow in support.flows.values():
+    Settings with a problem still take it: the sweep acts on nothing until they are fixed. CI on the lane's candidates
+    is the lane's own: it puts a change out with the log itself."""
+    if not support.takes(data.get("flow")):
+        return None
+    if data.get("branch", "").startswith(factory_events.LANE_HEADS):  # a candidate's CI is the lane's: it puts it out
         return None
     return read(catalog.kinds(support), event, data, id, at)
 
@@ -334,9 +336,59 @@ async def _end_old_questions(client: Client, settings: EngineSettings, project: 
     return said
 
 
+def _about(run: Any, step: str, cases: list[model.Case]) -> list[model.Case]:
+    """The cases that took the run's question about failing the same way again: the run.again's cause (`read`, the
+    factory's own run kind), seen at or after the ask. None while the case is being opened."""
+    asked = runlog.parse_ts(str(agentsession.asks(run.id, step)[-1]["asked"]))
+    if asked is None:
+        return []
+    asked = asked.replace(microsecond=0)  # support keeps its times to the second (`stamp`)
+    taken = read(catalog.KINDS, "run.again", {"flow": run.process, "subject": run.subject}, "", asked)
+    return [c for c in cases if taken is not None and c.key == taken.key
+            and (seen := runlog.parse_ts(c.seen)) is not None and seen >= asked]
+
+
+def _left_asking(cfg: Any, log: Any) -> list[tuple[Any, str, model.Case]]:
+    """The project's runs whose question about failing the same way again support took (flow.asks_again,
+    `SupportSettings.takes`), while the case it took it by (`_about`) has closed with no answer to it: (run, step, the
+    case). While the case is being opened there is none, and the run is left as it is."""
+    asking = [(r, step) for r in runlog.open_runs() if r.project == cfg.project and r.executor == "engine"
+              and cfg.support.takes(r.process) and (step := factory_flow.asks_again(r))]
+    cases = log.cases(cfg.project, closed=True) if asking else []
+    out = []
+    for run, step in asking:
+        about = _about(run, step, cases)
+        if about and all(c.state == model.CLOSED for c in about):
+            out.append((run, step, max(about, key=lambda c: c.closed)))
+    return out
+
+
+def asking_cases(settings: EngineSettings, run_ids: list[str]) -> dict[str, int]:
+    """Each run's open support case that took its question (`_about`), by run; 0 while that case is being opened.
+    What a run's mark names in place of "Waits for you" (ops.waits)."""
+    log, out = case_log(settings), {}
+    for run in filter(None, map(runlog.get, run_ids)):
+        step = factory_flow.asks_again(run)
+        about = _about(run, step, log.cases(run.project)) if step else []
+        out[run.id] = next((c.id for c in about if c.state != model.CLOSED), 0)
+    return out
+
+
+async def _end_left_asking(client: Client, settings: EngineSettings, cfg: Any, log: Any) -> list[str]:
+    """A case that closes ends the question it took from its run: the run stops there, with the case's why. The
+    person's "leave it", a case closed by hand or into another: nothing else answers it, and the inbox does not show
+    it while support takes the run."""
+    said = []
+    for run, step, case in await asyncio.to_thread(_left_asking, cfg, log):
+        why = f"support case {case.id} closed: {case.closed_why}"
+        await ops.answer_flow(client, settings, run.id, step, factory_flow.STOP, who="support", person=False, note=why)
+        said.append(f"run {run.id} stops at {step}: {why}")
+    return said
+
+
 def _stuck(settings: EngineSettings, project: str, minutes: int, now: dt.datetime) -> list[EmitInput]:
     """The project's open engine runs that stand still: a step no person is asked for that began too long ago, or one
-    held for a spend switch that is on."""
+    held for a spend switch that is on. A step that waits for an event is not standing still: the event moves it."""
     open_ = [r for r in runlog.open_runs() if r.project == project and r.executor == "engine"
              and r.process not in catalog.OWN_FLOWS]
     waiting, on = ops.waiting_ids(settings) if open_ else frozenset(), settings_mod.load().unattended
@@ -349,7 +401,7 @@ def _stuck(settings: EngineSettings, project: str, minutes: int, now: dt.datetim
             if since is not None and now - since >= HELD_TOO_LONG:
                 out.append(EmitInput(event="run.stuck", repo="", data={**data, "held": "spend"},
                                      id=f"stuck:{run.id}:held:{len(run.steps)}", at=stamp(now)))
-        elif step is not None and run.id not in waiting:
+        elif step is not None and run.id not in waiting and run.held != runlog.EVENT:  # waiting on an event is no stall
             began = runlog.parse_ts(step.begun)
             if began is not None and now - began >= dt.timedelta(minutes=minutes):
                 out.append(EmitInput(event="run.stuck", repo="", data={**data, "step": step.step},
@@ -427,6 +479,7 @@ async def sweep(client: Client, settings: EngineSettings, repo: Path, now: dt.da
     for stuck in await asyncio.to_thread(_stuck, settings, cfg.project, cfg.support.stuck_minutes, now):
         await flow_acts.emit(client, settings, stuck.model_copy(update={"repo": str(repo)}))
     support = compose(client, settings, repo, cfg)
+    said += await _end_left_asking(client, settings, cfg, support.log)
     for owner, read in (("the limits", _limits), ("the lane", _landing)):
         try:
             cases = await asyncio.to_thread(read, settings, cfg.project, support.log, now)

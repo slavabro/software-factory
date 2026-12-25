@@ -8,7 +8,7 @@ metadata:
 
 # Run a process
 
-You drive one run of the project's process. The order, each step's settings, what comes next (retries, a person's
+You drive one run of the project's process. The order, each step's settings, what comes next (the same step again, a person's
 answer, the end) and every deterministic part (a script step's commands, the actions before and after an agent) belong to
 `factory sdlc run …` (reference: docs/factory-sdlc.md in the solo repo). You do the agent work and ask the
 principal. Arguments: `$ARGUMENTS` = `PROCESS [--task ID]`; without a process, show `ls .factory/processes` and ask.
@@ -49,7 +49,9 @@ with `open: true` was already begun: finish it, never begin it again. Act on `ne
   `factory sdlc run answer RUN STEP answered --note "<their words>"`, and go on in the same session: in this
   conversation, or by sending `next.answered` to the same subagent (SendMessage to its ID). Then `end` as above.
   `next` names a step still waiting on its question as `asks`.
-- **`exec`**: `factory sdlc run exec RUN STEP`. When it fails, show each failing command's `tail`.
+- **`exec`**: `factory sdlc run exec RUN STEP`. When it fails, show each failing command's `tail`. When its result
+  has `waits` (the step waits for an event, named with its data), the step stays open: say what it waits for, and
+  run `exec` again once that has happened (the engine wakes its own runs; a session has no events).
 - **`ask`**: run `factory brief RUN --step STEP` and show its text to the principal as it prints: the views, the kept files in full, the form's answers and its boxes. (Its written views come from one
   cheap agent pass, kept per commit.) Then ask with AskUserQuestion: the step's name and `shows`, with the outcomes
   as options: the step's own `outcomes` from `next` (never `timeout`), and "Approve with a note" beside Approve unless
@@ -60,6 +62,9 @@ with `open: true` was already begun: finish it, never begin it again. Act on `ne
   `factory sdlc run answer RUN STEP <outcome>`. The wait is
   already recorded when `next` names this step: it stays in `factory inbox` and on the Desk until answered, from
   here or later with the command the inbox prints (docs/factory-sdlc.md, "Where a run executes").
+  On an agent or script step, `ask` carries `next.question`: the step failed the same way again, or used its budget.
+  Show the question as it is, ask with its `outcomes` (`continue`, `stop`), and answer with
+  `factory sdlc run answer RUN STEP <outcome>`.
 
 An `after` action that is not blocking may fail while the step stays ok: mention it, don't stop.
 

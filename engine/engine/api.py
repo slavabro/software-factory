@@ -203,7 +203,7 @@ def _flow_run(ctx: Ctx, f: dict[str, str]) -> Any:
     target = next((t.key for t in factory_targets.TARGETS if t.data and f.get(t.data, "").strip()), "project")
     schedule = f.get("schedule", "").strip()
     if schedule and not schedule.isdigit():
-        raise Refused("schedule: the index of the flow's schedule trigger, from 0")
+        raise Refused("schedule: which of the flow's `schedule:` triggers, from 0")
     return {"workflow": ctx.on_engine(lambda c: ops.run_flow(
         c, ctx.settings, str(root), process, target, subject, data=data, who=ctx.who, person=ctx.person,
         schedule=int(schedule) if schedule else None))}

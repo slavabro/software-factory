@@ -7,10 +7,9 @@ asks = ["always", "until-trusted", "never"]   # how a human step asks
 executors = ["session", "engine"]             # where a process may run
 human_outcomes = ["approved", "revise", "changes", "rejected", "timeout"]   # a human step's exits (revise: offered only where `exits` routes it)
 trust_after = 10                              # approvals as is in a row before trust is offered (D-7)
-max_retries = 5                               # a script's on_fail.retries ceiling (and its transient_retries')
-sleep_retries = 3                             # an agent step the machine's sleep cut short runs again this many times before the run ends interrupted
 binds = ["none", "head"]                      # what a human decision is bound to: nothing, or the work's head commit
 gated_resources = ["deploy"]                  # what a step may touch only behind a decision it `requires`, in a process that asks
+person_acts = ["merged"]                      # a step's word for what a person did themselves at the forge (merged by hand): a `requires` may take it for their yes
 chain_depth = 3                               # processes starting each other through events stop at this depth
 call_depth = 3                                # a flow step runs another flow: calls nest at most this deep
 # Said once, by the engine, to every agent step it runs: a stage's skill has its own branch for this, and this is the rule.
@@ -43,13 +42,14 @@ production = "the run's environment, changed through its deploy record: only the
 "rollout.failed" = "production: a rollout on an instance failed, as its deploy record says"
 "release.paused" = "production: releases into an instance were paused (by a person, a flow or its deployer)"
 "production.recovered" = "production: an instance is healthy again after it was degraded or down"
-"rollout.succeeded" = "production: a rollout on an instance succeeded after one that failed"
-"ci.branch_failed" = "GitHub: a CI run failed on one of the factory's own branches"
-"ci.branch_passed" = "GitHub: a CI run passed on one of the factory's own branches"
+"rollout.succeeded" = "production: a rollout on an instance went out healthy (each one, once)"
+"ci.branch_failed" = "GitHub: a CI run failed on one of the factory's own branches or the lane's candidates"
+"ci.branch_passed" = "GitHub: a CI run passed on one of the factory's own branches or the lane's candidates"
 "pr.conflicted" = "GitHub: a factory pull request conflicts with the default branch"
 "pr.behind" = "GitHub: a factory pull request is behind the default branch"
 "pr.clean" = "GitHub: a factory pull request merges cleanly again"
 "run.failed" = "the engine: a flow run ended and did not succeed; `cause` says whether the world failed it"
+"run.again" = "the engine: a flow run's step failed the same way again, and the run waits on whether it goes on; `cause` says whether the world failed it"
 "run.succeeded" = "the engine: a flow run ended well"
 "run.stuck" = "the engine: an open run stands still"
 "schedule.paused" = "the engine: a flow's schedules were paused after repeated failures"
@@ -58,6 +58,9 @@ production = "the run's environment, changed through its deploy record: only the
 "support.reported" = "support: someone reported something wrong (`key` names the cause, `title` says it)"
 "support.cleared" = "support: what was reported under `key` is over"
 "run.ended" = "the factory: a run on a task ended"
+"lane.queued" = "the factory: a pull request entered the lane onto the default branch (`factory pr queue`)"
+"lane.landed" = "the factory: the lane landed a pull request and the rollout that carries it is final (`pr`, `rollout`), told to the runs waiting on it"
+"lane.out" = "the factory: the lane put a pull request out, or it closed outside the lane (`pr`, `outcome`), told to the runs waiting on it"
 "run.waiting" = "the factory: a run on a task waits for a person"
 
 # Values a step takes when neither it nor its block sets them. An agent step's model applies in the engine; in a
@@ -65,17 +68,17 @@ production = "the run's environment, changed through its deploy record: only the
 [defaults.agent]
 model = "sonnet"
 budget_minutes = 30
-# A session the world failed (it crashed, a signal stopped it, it timed out while the machine slept) is tried again by
-# the engine; once those tries are spent the step itself runs again in its own session, up to transient_retries times.
-transient_retries = 2
+# A session the world failed (it crashed, a signal stopped it) is tried again by the engine; once those tries are spent
+# the step itself runs again in its own session, once for each cause: the same cause again asks a person. Its budget
+# covers all its attempts in the run.
 
 [defaults.script]
 on_fail = "stop"
 # A failure the world caused, not the work (a cancelled runner, a network, a busy service), is told apart by the exit
-# code the step ends with (75 is sysexits' "temporary failure"): the step runs again, up to transient_retries times, and
-# never goes back to earlier work, which is for a failure of the work. A step or block may name other codes, or none.
+# code the step ends with (75 is sysexits' "temporary failure"): the step runs again once for each cause (the same
+# cause again asks a person), and never goes back to earlier work, which is for a failure of the work. A step or block
+# may name other codes, or none.
 transient_exits = [75]
-transient_retries = 2
 
 [defaults.human]
 asks = "always"

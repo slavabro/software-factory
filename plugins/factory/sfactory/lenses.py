@@ -305,15 +305,15 @@ def verdict(report: dict[str, Any], name: str) -> str:
 
 def render(report: dict[str, Any], bar: tuple[str, ...], open_at_bar: bool = False) -> str:
     """The `## Review gate` block the PR's body carries, from the report alone: what was reviewed, each lens's verdict,
-    the findings at the bar and those left. `open_at_bar`: the bar's sends back are used up and findings at it remain,
-    so they lead the block, for the person to decide at the merge question."""
+    the findings at the bar and those left. `open_at_bar`: the same findings at the bar came back after a build and
+    remain, so they lead the block, for the person to decide at the merge question."""
     at, below = at_bar(report, bar), below_bar(report, bar)
     head, base = report.get("head", "?"), report.get("base", "?")
     how = (f" {str(report['review']).capitalize()}" + (f", because {report['why']}" if report.get("why") else "") + "."
            if report.get("review") else "")
     out = ["## Review gate", ""]
     if open_at_bar:
-        out += ["**Open at the bar:** the build's sends back are used up and these findings remain. You decide at "
+        out += ["**Open at the bar:** these findings came back the same after a build, and remain. You decide at "
                 "the merge question.", "", *lines(at), ""]
     out += [f"Reviewed `{head}` against `{base}`.{how} The bar: {', '.join(bar)}.", "", "**Lenses:**"]
     for e in report.get("lenses", []):

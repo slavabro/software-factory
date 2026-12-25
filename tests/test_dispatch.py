@@ -19,7 +19,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "plugins" / "factory"))
 sys.path.insert(0, str(ROOT / "tests"))
 
-from sfactory import board, dispatch, dispatch_steps, engine, outputs, runlog  # noqa: E402
+from sfactory import board, dispatch, dispatch_steps, engine, flow, outputs, runlog, sdlc  # noqa: E402
 from sfactory.config import Dispatch  # noqa: E402
 from sfactory.tasks.model import Task  # noqa: E402
 from sfactory.tasks.providers import memory  # noqa: E402
@@ -37,8 +37,17 @@ print(json.dumps([{"headRefName": f"b{n}", "number": n} for n in json.loads(foun
 """
 
 
-def mark(result: str, pid: str = MAIN, ended: str = "x") -> board.RunMark:
-    return board.RunMark("r", pid, pid, "", "", False, result, "x", ended)
+def mark(result: str, pid: str = MAIN, ended: str = "x", run: str = "r") -> board.RunMark:
+    return board.RunMark(run, pid, pid, "", "", False, result, "x", ended)
+
+
+def failed(why: str, cls: str = "change") -> board.RunMark:
+    """A failed delivery run on record, failing with `why`."""
+    run = runlog.start("local/demo", "/nowhere", MAIN, executor="engine", subject=f"s-{runlog.now()}")
+    runlog.begin(run.id, "check")
+    runlog.end(run.id, "failed", cause=cls)
+    runlog.finish(run.id, "failed", says=why)
+    return mark("failed", run=run.id)
 
 
 def card(key: str, kind: str = "feature", runs: tuple[board.RunMark, ...] = (), **values: Any) -> board.Card:
@@ -63,13 +72,25 @@ class TheQueue(unittest.TestCase):
         got = queue(card("9"), card("1", blocked=(("7", "Seven", "Open"),)), card("2", unmapped=("no kind `odd`",)),
                     card("3", run=mark("", ended="")), card("4", kind="chore"),
                     card("5", runs=(mark("stopped"),)), card("6", runs=(mark("rejected"),)), card("8", runs=(mark("ok"),)),
-                    card("10", runs=(mark("failed"), mark("interrupted"))), card("2b"),
+                    card("2b"),
                     cfg=Dispatch(kinds=["feature", "bug"]))
         self.assertEqual([c.key for c in got.ready], ["9", "2b"])
         self.assertEqual({h.key: h.why for h in got.held}, {
             "1": "blocked by #7", "2": "no kind `odd`", "3": "a run is going", "4": "its kind is not dispatched",
             "5": "its last run ended stopped: start it by hand", "6": "its last run ended rejected: start it by hand",
-            "8": "its last run ended ok: start it by hand", "10": "2 runs in a row failed"})
+            "8": "its last run ended ok: start it by hand"})
+
+    def test_a_task_is_left_alone_once_a_run_fails_the_way_an_earlier_one_in_the_row_did(self):
+        """The rule across runs: once for each cause. A new way of failing is tried again; a way it failed before in the
+        row (its class and its words, what differs between two tries masked) is the person's."""
+        a, b = failed("test_alpha failed after 3.2 s"), failed("lint: unused import os")
+        self.assertEqual([c.key for c in queue(card("1", runs=(b, a))).ready], ["1"])  # a new cause: tried again
+        again = failed("test_alpha failed after 4.7 s")
+        for runs in ((again, b, a), (again, mark("interrupted"), b, a)):  # a sleep's run neither counts nor ends it
+            [held] = queue(card("1", runs=runs)).held
+            self.assertEqual(held.why, "its last run failed the way an earlier one in a row did: start it by hand")
+        world = failed("test_alpha failed after 3.2 s", cls="world")  # the world's, not the change's: another cause
+        self.assertEqual([c.key for c in queue(card("1", runs=(world, a))).ready], ["1"])
 
     def test_one_failure_may_be_tried_again_and_runs_that_deliver_nothing_do_not_count(self):
         [again] = queue(card("1", runs=(mark("failed"),))).ready
@@ -208,14 +229,14 @@ class TheSteps(Base):
                                                  for p in sorted(out.iterdir())])
         runlog.end(run.id, result)
 
-    def look(self, trigger: str = "schedule", late: int = 0, triage: dict[str, Any] | str | None = None,
+    def look(self, trigger: str = "schedule", triage: dict[str, Any] | str | None = None,
              result: str = "ok", refused: dict[str, str] | None = None) -> dict[str, Any]:
         """A dispatch run to its end: what `look` reported, with its queue; the triage, when it asked for one."""
         run = runlog.start(SHOP, "", dispatch.FLOW, executor="engine", trigger=trigger)
         env = self.step(run, "look")
         light = self.base / "light"  # where a light run's steps work: no checkout
         light.mkdir(exist_ok=True)
-        dispatch_steps.look(env, light, dt.datetime.now(dt.timezone.utc) + dt.timedelta(minutes=late))
+        dispatch_steps.look(env, light)
         said = json.loads(Path(env["FACTORY_RESULT"]).read_text())
         self.keep(run, "look")
         if not said["outcome"] and triage is not None:
@@ -251,15 +272,14 @@ class TheSteps(Base):
         got = self.look()
         self.assertEqual((got["outcome"], got["queue"]["prs"]), ("", None))
 
-    def test_the_same_queue_is_not_put_to_the_agent_twice_within_the_hour(self):
+    def test_the_same_queue_is_put_to_the_agent_again_only_when_it_changes_never_by_the_clock(self):
         none = {"starts": [], "skipped": [{"task": "1", "why": "its files are in PR 4"}]}
         self.assertEqual(self.look(triage=none)["outcome"], "")
         for trigger in ("schedule", "event"):
             got = self.look(trigger)
             self.assertEqual((got["outcome"], "unchanged since the last triage" in got["summary"]), ("idle", True))
         self.assertEqual(self.look("manual")["outcome"], "")  # a person who starts it is answered
-        self.assertEqual(self.look(late=61)["outcome"], "")  # just past the hour
-        self.assertEqual(self.look(late=58)["outcome"], "idle")
+        self.assertEqual(self.look()["outcome"], "idle")  # however long since: the same queue asks no question
         self.prs.write_text("[4]")
         self.assertEqual(self.look()["outcome"], "")  # a pull request closed: it may start now
 
@@ -313,6 +333,18 @@ class TheSteps(Base):
         self.assertEqual(sorted(self.passed_over()), ["2", "3"])  # it started: its failure is the board's to say
         self.look("manual", triage={"starts": []}, result="failed")
         self.assertEqual(self.passed_over(), {})
+
+
+class DispatchWakesOnEvents(unittest.TestCase):
+    """Dispatch starts because what it reads changed, never because a clock ticked: a task approved while a place is
+    free, and a run ending (its place freed), each start it at once; its schedule is only the net for a missed event."""
+
+    def test_an_approval_and_a_freed_place_each_start_dispatch_without_a_tick(self):
+        listened = flow.events_listened({dispatch.FLOW: sdlc.shipped(dispatch.FLOW)})
+        for event, why in (("task.approved", "a task was approved"), ("run.ended", "a run ended: its place is free"),
+                           ("run.waiting", "a run waits on a person: it holds no place")):
+            with self.subTest(why):
+                self.assertIn(event, listened)
 
 
 if __name__ == "__main__":

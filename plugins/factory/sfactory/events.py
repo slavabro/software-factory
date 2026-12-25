@@ -26,7 +26,9 @@ from .merge.model import WORLD_CONCLUSIONS
 CI_MAIN, CI_BRANCH = ("ci.failed", "ci.passed"), ("ci.branch_failed", "ci.branch_passed")
 PR_STATES = ("pr.conflicted", "pr.behind", "pr.clean")  # how an open factory pull request stands against its base
 GITHUB_EVENTS = ("pr.opened", "pr.merged", *CI_MAIN, "issue.opened", "issue.labeled", *CI_BRANCH, *PR_STATES)
-FACTORY_HEADS = "factory/"  # the branches the factory's own runs push: the only ones CI_BRANCH and PR_STATES are about
+FACTORY_HEADS = "factory/"  # the branches the factory's own runs push: the only ones PR_STATES are about
+LANE_HEADS = "lane/"  # the lane's candidates (merge/lane.py BRANCH): CI_BRANCH is about these too, the lane waits on them
+CI_HEADS = (FACTORY_HEADS, LANE_HEADS)  # the branches CI_BRANCH is about
 # Production's changes, sent by the engine's delivery control as it sees them (engine/watch.py), once per change
 PRODUCTION_EVENTS = ("production.down", "production.degraded", "production.recovered", "rollout.failed",
                      "rollout.succeeded", "release.paused")
@@ -56,20 +58,25 @@ def _gh(root: Path, gh: str, *args: str) -> Any:
     return json.loads(done.stdout or "[]")
 
 
+def commit_of(sha: str) -> str:
+    """A commit as a CI event's data names it: what a step waiting for CI on it matches."""
+    return sha[:12]
+
+
 def _ci(runs: list[dict[str, Any]], names: tuple[str, str], branch: str, wanted: set[str], read_at: str) -> list[Event]:
     """The finished CI runs as the (failed, passed) events `names`. `branch`: the one they ran on ("": each its own,
-    only the factory's). A run tried again is news again."""
+    only the factory's runs' and the lane's candidates'). A run tried again is news again."""
     out = []
     for run in runs:
         head = branch or str(run.get("headBranch", ""))
-        if run.get("status") != "completed" or not (branch or head.startswith(FACTORY_HEADS)):
+        if run.get("status") != "completed" or not (branch or head.startswith(CI_HEADS)):
             continue
         ended = str(run.get("conclusion", ""))
         name = names[1] if ended == "success" else names[0] if ended in (
             "failure", "timed_out", "startup_failure") else ""
         if name not in wanted:
             continue
-        data = {"workflow": str(run.get("workflowName", "")), "commit": str(run.get("headSha", ""))[:12],
+        data = {"workflow": str(run.get("workflowName", "")), "commit": commit_of(str(run.get("headSha", ""))),
                 "url": str(run.get("url", "")), "branch": head, "run": str(run["databaseId"])}
         if name == names[0]:
             data["cause"] = "world" if ended in WORLD_CONCLUSIONS else "work"

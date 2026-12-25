@@ -15,7 +15,7 @@ from .forge import ForgeError
 from .model import FAILED_CONCLUSIONS, WORLD_CONCLUSIONS, BaseCi, Check, PullRequest
 
 PR_FIELDS = ("number,title,url,state,isDraft,isCrossRepository,headRefName,headRefOid,baseRefName,body,author,labels,"
-             "statusCheckRollup,updatedAt")
+             "statusCheckRollup,updatedAt,mergeCommit")
 READ, WRITE = 60, 120  # seconds a read, and a write (a label, a comment, a branch deleted), may take (gh.run's default is for small reads)
 BASE_COMMITS_LOOKED_AT = 5  # the base's newest commits searched for one CI has a verdict on
 REPO = "repos/{owner}/{repo}"  # gh fills it in from the checkout's remote
@@ -71,6 +71,7 @@ class GitHubForge:
             body=raw.get("body") or "", author=(raw.get("author") or {}).get("login", ""),
             labels=tuple(label.get("name", "") for label in raw.get("labels") or []),
             cross_repo=bool(raw.get("isCrossRepository")), updated=_epoch(raw.get("updatedAt", "")),
+            merge_commit=(raw.get("mergeCommit") or {}).get("oid", ""),
             checks=tuple(_check(c) for c in raw.get("statusCheckRollup") or [] if c.get("name")))
 
     def files(self, number: int) -> tuple[str, ...]:

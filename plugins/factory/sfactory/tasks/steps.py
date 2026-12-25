@@ -39,6 +39,7 @@ from ..engine import checkout_of
 from ..look import spec as look_spec
 from ..merge import queue as lane_queue
 from ..merge import rollouts
+from ..merge.model import TEMPFAIL
 from . import intake
 from .model import CHANGEABLE, MOVES, STATUS_WORDS, Change, Draft, Task, move_problems
 from .port import NotFound, Tracker, TrackerError, open_tracker
@@ -49,6 +50,11 @@ from .store import TaskStore
 
 class StepError(Exception):
     """The step can't do its work; the message says why (the step fails with it)."""
+
+
+class WorldError(StepError):
+    """The world kept the step from its work, not the run's change: it exits 75 and runs again (the catalog's
+    `transient_exits`), never going back to the work before it."""
 
 
 def context(env: Mapping[str, str], cwd: Path) -> tuple[runlog.Run, Path, TaskSettings, Tracker]:
@@ -222,10 +228,10 @@ def scope(env: Mapping[str, str], cwd: Path) -> str:
 
 def file_left(run: runlog.Run, tracker: Tracker, key: str, path: str, env: Mapping[str, str]) -> Task | None:
     """What the review left for a later task (the bar step's kept `left.json`, the step's input `left`: the findings
-    below its bar, and those at it when its sends back were used up), filed as one task the first time and kept current
-    after: the review runs in an agent's box, which cannot write the task store, so this step, outside the box, files
-    them. None when nothing is left, or there is nothing to read. Filing that fails fails the step, which says where the
-    findings are kept: they are never dropped in silence."""
+    below its bar, and those at it that came back the same after a build), filed as one task the first time and kept
+    current after: the review runs in an agent's box, which cannot write the task store, so this step, outside the
+    box, files them. None when nothing is left, or there is nothing to read. Filing that fails fails the step, which
+    says where the findings are kept: they are never dropped in silence."""
     kept = lenses.read_report(Path(path))[0] if path else None
     found = lenses.lines(kept.get("findings", [])) if kept is not None else []
     if not found:
@@ -348,10 +354,13 @@ def close(env: Mapping[str, str], cwd: Path) -> str:
                    if e.by == run.id and e.state == lane_queue.LANDED and e.rollout_state in ready), None)
     if landed is None:
         raise StepError(f"the lane has not landed this run's change with a healthy rollout: {key} stays open")
-    task = tracker.get(key)
-    if task.status != "done":  # a rerun of this step finds it closed
-        task = tracker.update(key, Change({"status": "done"}))
-    record(run, tracker, task, env)
+    try:
+        task = tracker.get(key)
+        if task.status != "done":  # a rerun of this step finds it closed
+            task = tracker.update(key, Change({"status": "done"}))
+        record(run, tracker, task, env)
+    except TrackerError as e:  # the change is on the default branch: whatever the tracker says is not its fault
+        raise WorldError(f"#{landed.pr} landed, but {key} could not be closed ({e}): the step runs again") from None
     how = "its rollout healthy" if landed.rollout_state == rollouts.HEALTHY else "the project ships nothing"
     return f"{task.key} {task.title}: done (#{landed.pr} landed as {landed.landed[:10]}, {how})"
 
@@ -481,6 +490,9 @@ def main(name: str, env: Mapping[str, str] | None = None, cwd: Path | None = Non
     try:
         print(STEPS[name](dict(os.environ) if env is None else env, cwd or Path.cwd()))
         return 0
+    except WorldError as e:
+        print(f"factory task step {name}: {e}", file=sys.stderr)
+        return TEMPFAIL
     except (StepError, TrackerError) as e:
         print(f"factory task step {name}: {e}", file=sys.stderr)
         return 1

@@ -553,7 +553,7 @@ def running_stop(r: Reads) -> Stop:
     if reads and (waiting := unread_stop("Running", "/runs", reads)) is not None:
         return waiting
     partial = read_of(reads)
-    going = [x for x in open_runs(r) if not x.waits_for_you and not x.held]
+    going = [x for x in open_runs(r) if not x.waits_for_you and not x.held and x.support_case is None]
     if not going:
         return Stop("Running", "/runs", "0", joined("no run in progress", partial))
     usual = step_usuals(r.runs)
@@ -925,7 +925,7 @@ def run_mark(run: Any) -> tuple[str, str]:
     if run.ended:
         return pages.RUN_RESULT_MARKS.get(run.result or "", ("unknown", run.result or "Unknown"))
     if run.held:
-        return ("paused", pages.runlog_holds(run.held))
+        return ("paused", pages.runlog_holds(run.held, getattr(run, "data", None)))
     return ("running", "Running")
 
 

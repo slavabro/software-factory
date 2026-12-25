@@ -396,7 +396,6 @@ default, so a project without the section is complete.
 ```toml
 [dispatch]
 max_parallel = 2             # task runs working at once in this project, however started; one waiting for a person holds no place
-max_failures = 2             # failed runs in a row after which a task is left alone (a person starts it by hand)
 kinds = []                   # the task kinds it takes ([[kinds]] ids); empty: every kind
 flows = ["quick-change"]     # besides the kind's own flow and the main one, for a simple task that may skip your approval
 auto_approve = "standard"    # the highest level that may skip the design approval: "simple", "standard", "" (always ask)
@@ -479,7 +478,6 @@ Approved changes land one after another, each tested on its own candidate, the d
 ```toml
 [landing]
 candidates = 1   # changes tested at once: the second on the default branch plus the first, and so on
-reruns = 1       # times failed checks run again before they count (a candidate's, and a run's `factory pr checks`)
 ask_after_repair = "beyond"   # after a conflict is resolved, ask again only when the resolution went beyond the
                               # conflicting lines; "always": ask again after every repair
 unasked = []     # flows whose changes land without asking (a clean review, green checks, no protected file): off
@@ -554,7 +552,6 @@ Off unless `enabled`. What support is and does: [factory-sdlc.md](factory-sdlc.m
 [support]
 enabled = true
 max_handling = 1         # cases taken at once
-attempts = 2             # operations tried on a case before a diagnosis
 verify_minutes = 30      # how long an operation must hold when nothing says it worked
 reopen_hours = 24        # the same cause within this time is the same case again
 stuck_minutes = 240      # an open run with no change for this long is stuck

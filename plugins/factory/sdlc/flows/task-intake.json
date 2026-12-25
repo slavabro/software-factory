@@ -12,7 +12,7 @@
      "inputs": {"backlog": {"from": "gather", "file": "backlog.md"}}, "makes": ["draft.json"]},
     {"id": "check", "block": "factory:task-check-draft", "description": "Check the draft",
      "inputs": {"draft": {"from": "draft", "file": "draft.json"}}, "makes": ["draft.md", "draft.json"],
-     "on_fail": {"back_to": "draft", "retries": 1}},
+     "on_fail": {"back_to": "draft"}},
     {"id": "approve", "block": "factory:approve", "description": "Approve the new task", "asks": "always",
      "shows": "the task as drafted, with what may duplicate or collide with it",
      "review": {"set": "draft", "files": [{"from": "check", "file": "draft.md"}]},

@@ -5,7 +5,7 @@ is how each kind is read (`READS`). A new one is an entry there (and its reading
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping
 from typing import Any
 
 from factory_runtime.support.bindings.command.operator import HOLE, holes
@@ -17,8 +17,7 @@ from engine.factory import flow as flow_mod, supportsettings
 
 # run causes that say the world failed, not the change: its class (sfactory/causes.py), or the machine slept
 WORLD_RUN = frozenset({"world", "interrupted"})
-# their signals are ignored: no loops
-OWN_FLOWS = frozenset({"support", "support-diagnose", "support-sync", "support-close"})
+OWN_FLOWS = supportsettings.OWN_FLOWS  # their signals are ignored: no loops
 
 
 def _need(data: Mapping[str, str], *names: str) -> str:
@@ -31,7 +30,10 @@ def _run_says(event: str, d: Mapping[str, str]) -> str:
     on = f" on {'#' if subject.isdigit() else ''}{subject}" if subject else ""
     if event == "schedule.paused":
         return f"{flow} is paused after repeated failures{on}"
-    return f"{flow} {'is stuck' if event == 'run.stuck' else 'failed'}{on}"
+    return f"{flow} {RUN_SAYS.get(event, 'failed')}{on}"
+
+
+RUN_SAYS = {"run.stuck": "is stuck", "run.again": "failed the same way again"}
 
 
 def _pr_says(event: str, d: Mapping[str, str]) -> str:
@@ -89,12 +91,13 @@ def problems(settings: supportsettings.SupportSettings) -> list[str]:
 
 
 def policy(settings: supportsettings.SupportSettings) -> Policy:
-    return Policy(settings.max_handling, settings.attempts, settings.verify_minutes, settings.reopen_hours,
+    return Policy(settings.max_handling, settings.verify_minutes, settings.reopen_hours,
                   dict(settings.modes))
 
 
-def wanted(processes: Mapping[str, dict[str, Any]], settings: supportsettings.SupportSettings) -> set[str]:
-    """Every event a project needs read: what its flows listen for, and support's. The one answer for the schedules,
-    the GitHub poll and the production watch."""
-    listened: set[str] = flow_mod.events_listened(dict(processes))
+def wanted(processes: Mapping[str, dict[str, Any]], settings: supportsettings.SupportSettings,
+           waited: Iterable[str] = ()) -> set[str]:
+    """Every event a project needs read: what its flows listen for, what their steps may wait on (`waited`,
+    flow.events_waited), and support's. The one answer for the schedules, the GitHub poll and the production watch."""
+    listened: set[str] = flow_mod.events_listened(dict(processes)) | set(waited)
     return listened | events(kinds(settings)) if settings.enabled else listened

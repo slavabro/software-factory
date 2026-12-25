@@ -1,19 +1,19 @@
 {
   "name": "Landing",
-  "description": "The one lane onto the default branch: lands the approved changes in the order of their yes, each tested on its own candidate (the default branch plus the change) and landed as that commit. One run at a time; a change put out goes back to its own run. Resume its schedule to turn it on.",
+  "description": "The one lane onto the default branch: lands the approved changes in the order of their yes, each tested on its own candidate (the default branch plus the change) and landed as that commit. One run at a time; a change put out goes back to its own run. It starts when something it reads changes: a change queued (a fix for a red default branch too, marked to go first), a rollout ending; its hourly schedule only catches a missed event (a pull request labelled by hand, a default branch fixed outside the lane). Resume its schedule to turn it on.",
   "department": "release",
   "runs_in": ["engine", "session"],
   "coalesce": true,
   "triggers": [
     {"manual": true},
+    {"event": "lane.queued"},
     {"event": "rollout.failed"},
     {"event": "rollout.succeeded"},
-    {"schedule": "*/5 * * * *"}
+    {"schedule": "0 * * * *"}
   ],
   "steps": [
     {"id": "look", "block": "factory:lane-look", "stage": "Land", "description": "Look for anything to land or record",
      "exits": {"idle": "end"}},
-    {"id": "land", "block": "factory:lane", "description": "Land what is queued, one after another",
-     "inputs": {"wait_minutes": "40"}}
+    {"id": "land", "block": "factory:lane", "description": "Land what is queued, one after another"}
   ]
 }

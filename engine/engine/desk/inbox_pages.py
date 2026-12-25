@@ -121,6 +121,10 @@ def _choices(item: dict[str, Any], form: str, then: str = "", keep: str = "", at
 
 def _row(item: dict[str, Any], titles: dict[tuple[str, str], str], href: str, current: bool, form: str,
          keep: str) -> ui.QueueRow:
+    if item.get("unread"):  # its wait could not be read: where it stands and why, and nothing to answer
+        return ui.QueueRow(title_of(item, titles), run_url_of(item["project"], item["process"], item["run"]),
+                           since_words(item.get("since")), f'Whether it waits for you is unknown: {item["unread"]}',
+                           [item["step_name"], item["name"], project_label(item["project"])], current, "")
     meta = [item["step_name"], item["name"], project_label(item["project"])]
     if item.get("subject", "").isdigit():
         meta.append(f'#{item["subject"]}')
@@ -403,10 +407,18 @@ def inbox_page(settings: EngineSettings, items: list[dict[str, Any]],
     if items and not shown:  # what the filter showed is answered: the whole queue again
         chosen, shown = {}, items
         state = ui_list.State.read(inbox_list(items, chosen), chosen)
-    oldest = since_words(items[0].get("since")) if items else ""
+    read = [i for i in items if not i.get("unread")]
+    oldest = since_words(read[0].get("since")) if read else ""
+    blind = len(items) - len(read)  # runs whose wait could not be read: listed, never counted as nothing
     finding = (f"What waits for you couldn’t be read: {e(unread)}." if unread and not items
-               else "Nothing waits for you." if not items else f"1 decision waits for you, asked {e(oldest)}."
-               if len(items) == 1 else f"{len(items)} decisions wait for you; the oldest was asked {e(oldest)}.")
+               else "Nothing waits for you." if not items else "" if not read
+               else f"1 decision waits for you, asked {e(oldest)}." if len(read) == 1
+               else f"{len(read)} decisions wait for you; the oldest was asked {e(oldest)}.")
+    if blind:
+        more = "" if not read else " more"
+        finding = (finding + " " if finding else "") + (
+            f"Whether 1{more} run waits for you couldn’t be read." if blind == 1
+            else f"Whether {blind}{more} runs wait for you couldn’t be read.")
     explain = info("A flow run that reaches a “You decide” step saves its place and waits here. Answer from its row, or "
                    "open it to read first; answered from its panel, the next one opens. Keys: j and k move, Esc closes.")
     tools = str(ui.toolbar(state, items, "decision")) if state.spec.facets else ""
@@ -414,7 +426,7 @@ def inbox_page(settings: EngineSettings, items: list[dict[str, Any]],
             + inbox_html(shown, linked=False, titles=titles, chosen=chosen, current=open_, form=form)
             + support_html(support, settings, chosen, form))
     body += answered_part(answered if isinstance(answered, Reading) else Reading(answered, 0.0), settings)
-    found = next((i for i in shown if key_of(i) == open_), None)
+    found = next((i for i in shown if key_of(i) == open_ and not i.get("unread")), None)
     if found is not None:
         body += panel(found, detail or {}, shown, chosen, titles, form)
     return layout("Inbox", INBOX, settings, None, body)

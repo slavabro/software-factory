@@ -285,6 +285,46 @@ def read_result(out: Path) -> tuple[str, list[dict[str, str]], str]:
                                     for x in links][:MAX_LINKS], problem
 
 
+def read_cause(out: Path) -> str:
+    """The words a script step's command left in its result file for why it failed (`cause`), when it names that itself
+    (a gate's open findings): what two of its tries are told apart by (flow.failure_text). "" when none."""
+    try:
+        data = json.loads(result_path(out).read_text())
+    except (OSError, ValueError):
+        return ""
+    said = data.get("cause", "") if isinstance(data, dict) else ""
+    return said if isinstance(said, str) else ""
+
+
+def read_facts(out: Path) -> dict[str, str]:
+    """What a script step's command knows about how it failed and left in its result file (`facts`: {name: text},
+    e.g. the commit it failed against), each kept as it is: part of the failure's cause, never masked like its words
+    (flow.cause_key). {} when none; what isn't {name: text} is left out."""
+    try:
+        data = json.loads(result_path(out).read_text())
+    except (OSError, ValueError):
+        return {}
+    said = data.get("facts", {}) if isinstance(data, dict) else {}
+    return {k: v for k, v in said.items() if isinstance(k, str) and isinstance(v, str)} if isinstance(said, dict) else {}
+
+
+def read_retry_after(out: Path) -> str:
+    """When the failure a step's command left in its result file says it may be tried again (`retry_after`, an ISO
+    time: a service's own Retry-After), else "". The world's rerun waits for it in place of the engine's pause."""
+    try:
+        data = json.loads(result_path(out).read_text())
+    except (OSError, ValueError):
+        return ""
+    said = data.get("retry_after", "") if isinstance(data, dict) else ""
+    return said if isinstance(said, str) else ""
+
+
+def causes_path(run_id: str, step: str) -> Path:
+    """What a step's failures were in a run, and each time a person said it goes on after one came again (flow.py,
+    `_failed_again`): one JSON line each, in the run's own folder beside its attempts' folders."""
+    return root() / run_id / f"{step}.causes.jsonl"
+
+
 def read_outcome(out: Path) -> str:
     """The outcome word a script step left in its result file ("" when none, or the file is not the agreed shape)."""
     try:
@@ -307,6 +347,20 @@ def read_events(out: Path) -> list[dict[str, Any]]:
     return [{"event": e["event"], "data": {str(k): str(v) for k, v in (e.get("data") or {}).items()}}
             for e in found if isinstance(e, dict) and isinstance(e.get("event"), str)
             and re.fullmatch(r"[a-z][a-z0-9_]*(?:\.[a-z0-9_]+)+", e["event"]) and isinstance(e.get("data", {}), dict)]
+
+
+def read_waits(out: Path) -> dict[str, str] | None:
+    """What a script step's command says it waits for, from its result file: `waits`, the data the event must hold
+    ({"pr": "12"}), its block naming which events it may wait on. None when it waits for nothing (the step is done)."""
+    path = result_path(out)
+    try:
+        data = json.loads(path.read_text()) if path.is_file() else {}
+    except (OSError, ValueError):
+        return None
+    found = data.get("waits") if isinstance(data, dict) else None
+    if not isinstance(found, dict) or not all(isinstance(k, str) and isinstance(v, str) for k, v in found.items()):
+        return None
+    return dict(found)
 
 
 def read_starts(out: Path) -> list[dict[str, Any]]:

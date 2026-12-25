@@ -71,8 +71,7 @@
       },
       "landed": {
         "on_fail": {
-          "back_to": "design",
-          "retries": 1
+          "back_to": "design"
         },
         "exits": {
           "rollout": "end"
@@ -80,8 +79,7 @@
       },
       "checks": {
         "on_fail": {
-          "back_to": "design",
-          "retries": 2
+          "back_to": "design"
         }
       },
       "open-pr": {

@@ -138,15 +138,6 @@ class FakeForge:
         return self.rerun
 
 
-class Clock(checks.Clock):
-    def __init__(self):
-        self.t = NOW
-        super().__init__(now=lambda: self.t, sleep=self._sleep)
-
-    def _sleep(self, seconds):
-        self.t += seconds
-
-
 class CliTests(unittest.TestCase):
     """`factory pr checks` over a fake forge: the exit codes a flow's step reads."""
 
@@ -169,42 +160,90 @@ class CliTests(unittest.TestCase):
                 merge_cli.main([action, "7", "--repo", str(self.repo)])
 
     def test_checks_exits_0_green_1_red_with_the_log_and_75_for_the_world(self):
-        red = pr(checks=(ok("Tests"), Check("CI OK", True, "failure")))
-        cancelled = pr(checks=(Check("Lint", True, "cancelled"), Check("CI OK", True, "failure")))
-        with mock.patch.object(checks, "Clock", Clock), \
-                mock.patch.object(merge_cli, "ci_log", lambda cfg: lambda head: f"the log of {head[:7]}"):
-            self.assertEqual(self.run_cli(FakeForge(pr()), "checks", "7", "--wait-minutes", "5")[0], 0)
-            running = pr(checks=(ok("Tests"), Check("CI OK", False)))
-            forge = FakeForge(red, running, red)  # red, its re-run runs, red again: the project's one re-run is used
-            code, text = self.run_cli(forge, "checks", "7", "--wait-minutes", "5")
-            self.assertEqual((code, text.rstrip().endswith("the log of aaaaaaa")), (1, True))
-            self.assertEqual(forge.calls.count("rerun-failed"), 1)
-            self.assertEqual(self.run_cli(FakeForge(cancelled), "checks", "7", "--wait-minutes", "5")[0], TEMPFAIL)
+        red = pr(checks=(ok("Tests"), Check("CI OK", True, "failure", "t1")))
+        cancelled = pr(checks=(Check("Lint", True, "cancelled", "t1"), Check("CI OK", True, "failure", "t1")))
+        again = pr(checks=(Check("Lint", True, "cancelled", "t2"), Check("CI OK", True, "failure", "t2")))
+        out = self.repo / "out"
+        with mock.patch.object(merge_cli, "ci_log", lambda cfg: lambda head: f"the log of {head[:7]}"), \
+                mock.patch.dict("os.environ", {"FACTORY_OUT": str(out)}):
+            self.assertEqual(self.run_cli(FakeForge(pr()), "checks", "7")[0], 0)
+            self.assertEqual(self.run_cli(FakeForge(red), "checks", "7")[0], TEMPFAIL)  # its one re-run asked: not yet
+            code, text = self.run_cli(FakeForge(replace(red, checks=(ok("Tests"), Check("CI OK", True, "failure", "t2")))),
+                                      "checks", "7")
+            self.assertEqual((code, text.rstrip().endswith("the log of aaaaaaa")), (1, True))  # red again: it counts
+            self.assertEqual(self.run_cli(FakeForge(cancelled), "checks", "7")[0], TEMPFAIL)
+            self.assertEqual(self.run_cli(FakeForge(again), "checks", "7")[0], TEMPFAIL)
+
+    def test_a_merged_pull_request_is_the_goal_the_step_hands_it_to_the_landing(self):
+        # merged by a person: never red, never back to the build; the step says `merged`, which its flow routes on
+        result = self.repo / "result.json"
+        with mock.patch.dict("os.environ", {"FACTORY_RESULT": str(result)}):
+            code, text = self.run_cli(FakeForge(pr(state="MERGED", checks=())), "checks", "7")
+        self.assertEqual(code, 0)
+        self.assertEqual(json.loads(result.read_text())["outcome"], "merged")
+        self.assertIn("merged", text)
+        result.unlink()
+        with mock.patch.dict("os.environ", {"FACTORY_RESULT": str(result)}):
+            self.assertEqual(self.run_cli(FakeForge(pr(state="CLOSED", checks=())), "checks", "7")[0], 1)
+        self.assertFalse(result.exists())  # closed without merging: it ends red, by state
+
+    def test_not_yet_a_step_waits_for_ci_to_finish_on_the_branch_and_by_hand_it_says_run_it_again(self):
+        running = FakeForge(pr(checks=(ok("Tests"), Check("CI OK", False))))
+        code, text = self.run_cli(running, "checks", "7")
+        self.assertEqual(code, TEMPFAIL)
+        self.assertIn("NOT YET: #7 waits for CI to finish on topic", text)
+        result = self.repo / "result.json"
+        with mock.patch.dict("os.environ", {"FACTORY_RESULT": str(result)}):
+            self.assertEqual(self.run_cli(running, "checks", "7")[0], 0)
+        self.assertEqual(json.loads(result.read_text())["waits"], {"branch": "topic"})
 
     def test_passed_checks_are_kept_for_the_step_naming_the_commit_they_ran_on(self):
         out = self.repo / "out"
-        with mock.patch.dict("os.environ", {"FACTORY_OUT": str(out)}), mock.patch.object(checks, "Clock", Clock):
+        with mock.patch.dict("os.environ", {"FACTORY_OUT": str(out)}):
             self.assertEqual(self.run_cli(FakeForge(pr()), "checks", "7")[0], 0)
             self.assertEqual((out / "checks.md").read_text(),  # what CI said, on which pull request and commit
                              f"CI on pull request #7 passed on commit {HEAD}: passed (3/3).\n")
-            red = pr(checks=(Check("Tests", True, "failure"),))
+            red, again = (pr(checks=(Check("Tests", True, "failure", at),)) for at in ("t1", "t2"))
             (out / "checks.md").unlink()
-            self.assertEqual(self.run_cli(FakeForge(red), "checks", "7")[0], 1)
+            self.assertEqual(self.run_cli(FakeForge(red), "checks", "7")[0], TEMPFAIL)  # its re-run asked: not yet
+            self.assertEqual(self.run_cli(FakeForge(again), "checks", "7")[0], 1)
             self.assertFalse((out / "checks.md").exists())  # only a pass is kept: red goes back to the build
 
+    def test_red_checks_name_the_head_they_failed_on_as_a_fact_for_the_steps_cause(self):
+        red, again = (pr(checks=(Check("Tests", True, "failure", at),)) for at in ("t1", "t2"))
+        result = self.repo / "result.json"
+        with mock.patch.dict("os.environ", {"FACTORY_OUT": str(self.repo / "out"), "FACTORY_RESULT": str(result)}):
+            self.assertEqual(self.run_cli(FakeForge(red), "checks", "7")[0], 0)  # its re-run asked: the step waits
+            self.assertNotIn("facts", json.loads(result.read_text()))
+            self.assertEqual(self.run_cli(FakeForge(again), "checks", "7")[0], 1)
+        self.assertEqual(json.loads(result.read_text())["facts"], {"head": HEAD})
 
-def run_checks(forge, wait=3600, log=lambda head: "FAILED tests/test_x.py::test_y - assert 1 == 2", **kw):
-    said = []
-    code = checks.await_checks(forge, 7, kw.pop("policy", POLICY), Clock(), wait, said.append, log, **kw)
+
+def run_checks(forge, reads=None, log=lambda head: "FAILED tests/test_x.py::test_y - assert 1 == 2", out=None,
+               **kw):
+    """`factory pr checks` as a waiting step runs it: one read, and one more each time CI's word comes, up to `reads`
+    (each state the forge was given, by default). (exit, or None while it still waits; what it said; reads)."""
+    said, n, code = [], 0, None
+    reads = reads or len(forge.states)
+    while code is None and n < reads:
+        code, _ = checks.check_once(forge, 7, kw.get("policy", POLICY), said.append, log, kw.get("hold", lambda h: None),
+                                    out=out, configured=kw.get("configured", lambda: True))
+        n += 1
     return code, "\n".join(said)
 
 
 class ChecksTests(unittest.TestCase):
-    """Waiting for the checks on the head is its own part, apart from whether it may merge: it says passed, red with
-    the failed jobs' log, or that the world ended a job; nothing about holds, reviews or conflicts."""
+    """The checks on the head are read once each time CI's word comes: passed, red with the failed jobs' log, or the
+    world ended a job; not known yet, the step waits for the next. Nothing about holds, reviews or conflicts."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.out = Path(tmp.name) / "out"
 
     def test_it_waits_for_the_checks_then_passes(self):
         running = pr(checks=(ok("Tests"), Check("CI OK", False)))
+        self.assertEqual(run_checks(FakeForge(running))[0], None)  # read once: not known yet, it waits
         code, said = run_checks(FakeForge(running, pr()))
         self.assertEqual(code, 0)
         self.assertIn("passed (3/3)", said)
@@ -215,20 +254,22 @@ class ChecksTests(unittest.TestCase):
                 self.assertEqual(run_checks(FakeForge(pr(**over)))[0], 0)
 
     def test_red_checks_run_again_before_they_count_so_a_flaky_test_does_not_send_the_work_back(self):
-        red = pr(checks=(Check("Tests", True, "failure"), Check("CI OK", True, "failure")))
+        red = pr(checks=(Check("Tests", True, "failure", "t1"), Check("CI OK", True, "failure", "t1")))
         running = pr(checks=(Check("Tests", False), Check("CI OK", False)))
-        forge = FakeForge(red, red, running, pr())  # the re-run shows a moment later, then goes green
-        self.assertEqual(run_checks(forge, reruns=1)[0], 0)
+        forge = FakeForge(red, red, running, pr())  # woken before the re-run shows: still the run before it
+        self.assertEqual(run_checks(forge, out=self.out)[0], 0)
         self.assertEqual(forge.calls.count("rerun-failed"), 1)
-        forge = FakeForge(red, running, red)
-        code, said = run_checks(forge, reruns=1)
+        again = pr(checks=(Check("Tests", True, "failure", "t2"), Check("CI OK", True, "failure", "t2")))
+        forge = FakeForge(red, running, again)
+        code, said = run_checks(forge, out=Path(str(self.out) + "2"))
         self.assertEqual((code, forge.calls.count("rerun-failed")), (1, 1))  # red again: it counts, with the log
-        self.assertIn("running the failed jobs again (1 of 1)", said)
+        self.assertIn("running the failed jobs again, once", said)
 
     def test_red_checks_hand_back_the_failed_jobs_log_and_exit_1(self):
         red = pr(checks=(Check("Tests", True, "failure"), Check("CI OK", True, "failure")))
         asked = []
-        code, said = run_checks(FakeForge(red), log=lambda head: asked.append(head) or "FAILED test_y - assert 1 == 2")
+        code, said = run_checks(FakeForge(red, rerun=False),  # red once its one re-run is had (here refused): it counts
+                                log=lambda head: asked.append(head) or "FAILED test_y - assert 1 == 2")
         self.assertEqual((code, asked), (1, [HEAD]))
         self.assertIn("failed: CI OK, Tests", said)
         self.assertTrue(said.rstrip().endswith("FAILED test_y - assert 1 == 2"), said)  # the log last: a step's tail shows it
@@ -239,35 +280,43 @@ class ChecksTests(unittest.TestCase):
         def broken(head):
             raise RuntimeError("gh: not logged in")
 
-        code, said = run_checks(FakeForge(red), log=broken)
+        code, said = run_checks(FakeForge(red, rerun=False), log=broken)
         self.assertEqual(code, 1)
         self.assertIn("the log could not be read: gh: not logged in", said)
 
     def test_it_judges_only_once_nothing_runs(self):
         mid = pr(checks=(Check("Tests", True, "failure"), Check("Lint", False)))
         red = pr(checks=(Check("Tests", True, "failure"), ok("Lint")))
-        forge = FakeForge(mid, red)
+        forge = FakeForge(mid, red, rerun=False)
         self.assertEqual(run_checks(forge)[0], 1)
         self.assertEqual(forge.states, [red])  # read twice: it waited for Lint
 
     def test_what_the_world_ended_is_re_run_once_then_it_says_run_it_again(self):
-        cancelled = pr(checks=(Check("Lint", True, "cancelled"), ok("Tests"), Check("CI OK", True, "failure")))
-        forge = FakeForge(cancelled)
-        self.assertEqual(run_checks(forge)[0], TEMPFAIL)
+        cancelled = pr(checks=(Check("Lint", True, "cancelled", "t1"), ok("Tests"), Check("CI OK", True, "failure", "t1")))
+        again = pr(checks=(Check("Lint", True, "cancelled", "t2"), ok("Tests"), Check("CI OK", True, "failure", "t2")))
+        forge = FakeForge(cancelled, cancelled, again)
+        self.assertEqual(run_checks(forge, out=self.out)[0], TEMPFAIL)
         self.assertEqual(forge.calls.count("rerun"), 1)
         forge = FakeForge(cancelled, pr())
-        self.assertEqual(run_checks(forge)[0], 0)  # the re-run went green
+        self.assertEqual(run_checks(forge, out=Path(str(self.out) + "2"))[0], 0)  # the re-run went green
         self.assertEqual(run_checks(FakeForge(cancelled, rerun=False))[0], TEMPFAIL)
 
-    def test_not_known_by_the_deadline_is_the_worlds_never_the_codes(self):
-        code, said = run_checks(FakeForge(pr(checks=(Check("CI OK", False),))), wait=120)
-        self.assertEqual(code, TEMPFAIL)
-        self.assertIn("still running after 2 min", said)
+    def test_no_time_ends_a_wait_for_checks_that_never_report(self):
+        code, said = run_checks(FakeForge(pr(checks=(Check("CI OK", False),))), reads=50)
+        self.assertIsNone(code)  # however many times it is woken: what it reads decides, never a deadline
+        self.assertNotIn("TEMPFAIL", said)
 
-    def test_a_head_with_no_checks_waits_unless_it_is_docs_only_and_settled(self):
-        self.assertEqual(run_checks(FakeForge(pr(checks=())), wait=60)[0], TEMPFAIL)
-        docs = FakeForge(pr(checks=(), updated=NOW - 10), files=DOCS)
-        self.assertEqual(run_checks(docs)[0], 0)  # its checks are given a moment to appear, then none is a pass
+    def test_a_head_with_no_checks_waits_for_ci_unless_it_is_docs_only_or_no_ci_could_ever_judge_it(self):
+        self.assertIsNone(run_checks(FakeForge(pr(checks=())))[0])  # CI is on: its run has not shown yet
+        self.assertEqual(run_checks(FakeForge(pr(checks=()), files=DOCS))[0], 0)  # the paths CI skips: none is a pass
+        asked = []
+        none = run_checks(FakeForge(pr(checks=())), configured=lambda: asked.append(1) or False,
+                          policy=replace(POLICY, gate_check=""))
+        self.assertEqual((none[0], len(asked)), (0, 1))  # no workflow is on: read once, nothing to wait for
+        self.assertIn("no CI is configured here", none[1])
+        gated = run_checks(FakeForge(pr(checks=())), configured=lambda: False)
+        self.assertEqual(gated[0], 1)  # a gate check named that can never pass: it ends, and says why
+        self.assertIn("'CI OK' ([ci] gate) can never pass", gated[1])
 
     def test_a_push_the_forge_has_not_filed_waits_and_a_closed_pr_fails(self):
         class Pushed(FakeForge):
@@ -278,12 +327,12 @@ class ChecksTests(unittest.TestCase):
             def pushed(self, branch):
                 return self.at.pop(0) if len(self.at) > 1 else self.at[0]
 
-        forge = Pushed(pr(), at=["b" * 40, HEAD])
+        forge = Pushed(pr(), pr(), at=["b" * 40, HEAD])
         self.assertEqual(run_checks(forge)[0], 0)
-        self.assertEqual(run_checks(FakeForge(pr(state="MERGED")))[0], 1)
+        self.assertEqual(run_checks(FakeForge(pr(state="CLOSED", checks=())))[0], 1)  # closed: ends by state
 
-    def test_a_forge_that_cannot_be_read_waits(self):
-        self.assertEqual(run_checks(FakeForge(ForgeError("offline"), pr()))[0], 0)
+    def test_a_forge_that_cannot_be_read_is_the_worlds(self):
+        self.assertEqual(run_checks(FakeForge(ForgeError("offline"), pr()), reads=1)[0], TEMPFAIL)
 
     def test_the_ci_system_re_running_it_is_waited_on(self):
         red = pr(checks=(Check("Tests", True, "failure"),))
@@ -291,6 +340,15 @@ class ChecksTests(unittest.TestCase):
         code, said = run_checks(FakeForge(red, red, pr()), hold=lambda head: next(answers, None))
         self.assertEqual(code, 0)
         self.assertIn("CI SYSTEM: billing: re-running elsewhere", said)
+
+    def test_it_never_sleeps_or_reads_a_clock(self):
+        import ast
+        import inspect
+
+        tree = ast.parse(inspect.getsource(checks))
+        names = {n.attr if isinstance(n, ast.Attribute) else n.id for n in ast.walk(tree)
+                 if isinstance(n, (ast.Attribute, ast.Name))}
+        self.assertFalse(names & {"sleep", "time", "monotonic", "Clock", "await_checks"}, names & {"sleep", "time"})
 
 
 class ReviewFindingsTests(unittest.TestCase):

@@ -33,7 +33,7 @@ import dataclasses
 from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
 from typing import Any
-from collections.abc import Container, Mapping, Sequence
+from collections.abc import Callable, Container, Mapping, Sequence
 
 from . import causes
 from . import config as config_mod
@@ -45,7 +45,7 @@ FACTORY_DIR = Path(__file__).resolve().parents[1] / "sdlc"
 KNOWN_EXECUTORS = ("session", "engine")  # where a skill can run as an agent step (CI runs checks only)
 KINDS = ("agent", "script", "human", "flow")  # an AI runs a skill · code runs · a person decides (D-31) · a flow step runs
 # another flow's steps (callflow.py)
-ON_FAIL_WORDS = ("stop", "continue")  # a script's on_fail, besides going back: {"back_to": step, "retries": n}
+ON_FAIL_WORDS = ("stop", "continue")  # a script's on_fail, besides going back: {"back_to": step}
 PARALLEL = "parallel"  # the kind of a step that groups `steps`: they run one after another today
 ID = re.compile(r"[a-z][a-z0-9-]*")
 FILE_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")  # a file a step keeps (sfactory/outputs.py names it the same)
@@ -57,7 +57,7 @@ EXIT_TARGETS = ("next", "end")  # besides a step id
 # whose block) names a model runs on its own context in a session; without one it runs in the conversation.
 KIND_SETTINGS: dict[str, frozenset[str]] = {
     "agent": frozenset({"model", "budget_minutes", "instructions", "before", "after", "makes", "inputs", "exits", "resume",
-                        "transient_retries"}),
+                        "transient_retries"}),  # transient_retries: RETIRED_SETTINGS, accepted and not read
     "script": frozenset({"on_fail", "announce", "env", "makes", "inputs", "transient_exits", "transient_retries", "exits"}),
     "human": frozenset({"asks", "shows", "exits", "trusted_since", "review", "binds", "preapproved"}),
     "flow": frozenset({"flow"}),
@@ -68,7 +68,7 @@ COMMON_KEYS = frozenset({"id", "block", "stage", "description", "when", "require
 PARALLEL_KEYS = frozenset({"id", "steps", "stage", "description"})
 BLOCK_KEYS = frozenset({"kind", "name", "does", "skill", "run", "run_from", "runs_in", "needs", "reads", "touches", "takes",
                         "defaults", "checkout", "production", "edits_rules", "read_only", "merges_main", "changes_code",
-                        "outcomes", "hands_over", "needs_after", "step_inputs"})
+                        "outcomes", "hands_over", "needs_after", "step_inputs", "waits"})
 INPUT = re.compile(r"[a-z][a-z0-9_]*")  # an input's name: $FACTORY_IN_<NAME> for a script
 # Words a script block may not report as an outcome: a step's results and the run log's own causes
 NOT_OUTCOMES = ("ok", "failed", *causes.CLASSES, causes.ENGINE, causes.RESUMED)
@@ -121,8 +121,17 @@ ACTION_INPUT_TYPES = ("text", "long", "choice", "flag")  # flag: ticked ("yes") 
 ACTION_CHOICES = tuple(c.of for c in targets.CHOICES)  # where a choice's options come from
 ACTION_DATA = frozenset({"action", "target"}) | targets.DATA_NAMES  # what a run's data holds besides its inputs
 TRIGGER_KINDS = ("event", "schedule", "manual")
-LIMIT_KEYS = frozenset({"budget_minutes", "budget_usd", "check_retries"})
-CHECK_RETRIES_MAX = 5  # `limits.check_retries`: extra agent turns a failing `after` check may cause (flow.CHECK_RETRIES)
+LIMIT_KEYS = frozenset({"budget_minutes", "budget_usd", "check_retries"})  # check_retries: RETIRED_SETTINGS
+# Settings a flow may still carry that are no longer read, and what decides instead: `factory sdlc check` says so, and a
+# flow that has one still loads. Add a row when a setting is removed. One rule now decides whether work runs again: once
+# for each cause, a cause already seen in the run asks a person, and a step's budget covers all its attempts in the run.
+RETIRED_SETTINGS = {
+    "transient_retries": "a failure of the world runs the step again once for each cause; the same cause again asks you",
+    "on_fail.retries": "a failure goes back once for each cause; the same cause again asks you, and the budget of the "
+                       "agent step it goes back to covers all its attempts in the run",
+    "limits.check_retries": "a failing check goes back to the agent once for each cause; the same cause again asks you, "
+                            "and the step's budget covers all its turns",
+}
 CRON_RANGES = ((0, 59), (0, 23), (1, 31), (1, 12), (0, 7))
 # A deterministic action an agent step runs before or after its agent: a shell command (`run`) or a repo script.
 HOOK_KEYS = frozenset({"name", "run", "script", "args", "blocking", "timeout_seconds"})
@@ -142,9 +151,8 @@ class Catalog:
     human_outcomes: list[str]
     binds: list[str]
     gated_resources: list[str]
+    person_acts: list[str]  # a step's word for what a person did themselves at the forge: it may stand for their yes
     trust_after: int
-    max_retries: int
-    sleep_retries: int
     chain_depth: int
     call_depth: int
     resources: dict[str, str]
@@ -184,6 +192,8 @@ class Block:
     needs_after: list[str] = field(default_factory=list)  # the blocks that take up this one's work (land its change, file
     # the tasks it kept): a flow without a later step of each does not start
     step_inputs: list[str] = field(default_factory=list)  # its inputs that name an earlier step of the flow
+    waits: list[str] = field(default_factory=list)  # script: the events its step may wait on (its command says which
+    # data, flow.execute): the step stays open, the run holding no place, until one of them comes
 
 
 @dataclass
@@ -230,9 +240,9 @@ def _strs(value: Any) -> bool:
 def load_catalog(directory: Path = FACTORY_DIR) -> Catalog:
     path = directory / "catalog.toml"
     raw = _toml(path)
-    lists = ("models", "asks", "executors", "human_outcomes", "binds", "gated_resources")
+    lists = ("models", "asks", "executors", "human_outcomes", "binds", "gated_resources", "person_acts")
     tables = ("resources", "events")
-    ints = ("trust_after", "max_retries", "sleep_retries", "chain_depth", "call_depth")
+    ints = ("trust_after", "chain_depth", "call_depth")
     known = set(lists) | set(tables) | set(ints) | {"defaults", "views", "review_sets", "actions", "cheap_model", "unattended"}
     if unknown := sorted(set(raw) - known):
         raise SdlcError(f"{path}: unknown keys {unknown}")
@@ -268,7 +278,8 @@ def load_catalog(directory: Path = FACTORY_DIR) -> Catalog:
         problems += [f"[actions.{aid}]: {p}" for p in action_problems(action)]
     catalog = Catalog(
         models=raw["models"], cheap_model=raw["cheap_model"], asks=raw["asks"], executors=raw["executors"], human_outcomes=raw["human_outcomes"], binds=raw["binds"],
-        gated_resources=raw["gated_resources"], trust_after=raw["trust_after"], max_retries=raw["max_retries"], sleep_retries=raw["sleep_retries"], chain_depth=raw["chain_depth"],
+        gated_resources=raw["gated_resources"], person_acts=raw["person_acts"], trust_after=raw["trust_after"],
+        chain_depth=raw["chain_depth"],
         call_depth=raw["call_depth"],
         resources=raw["resources"], events=raw["events"], defaults=defaults, views=views, review_sets=review_sets,
         actions=actions, unattended=str(raw.get("unattended", "")).strip(),
@@ -369,6 +380,7 @@ def load_block(path: Path, ref: str, catalog: Catalog) -> tuple[Block | None, li
     if "checkout" in raw and (not isinstance(raw["checkout"], bool) or (kind == "agent" and not raw["checkout"])):
         problems.append("`checkout` is true or false (false: its step needs no checkout; never an agent)")
     problems += _production_problems(raw, ref) + _outcomes_problems(raw) + _hands_over_problems(raw, catalog)
+    problems += _waits_problems(raw, catalog)
     defaults = raw.get("defaults", {})
     if not isinstance(defaults, dict):
         problems.append("`defaults` must be a table")
@@ -394,6 +406,7 @@ def load_block(path: Path, ref: str, catalog: Catalog) -> tuple[Block | None, li
         outcomes=list(raw.get("outcomes", [])) if kind == "script" and not _outcomes_problems(raw) else [],
         hands_over=list(raw.get("hands_over", [])) if kind == "script" and not _hands_over_problems(raw, catalog) else [],
         needs_after=_needs_after(raw), step_inputs=list(raw.get("step_inputs", [])),
+        waits=list(raw.get("waits", [])) if kind == "script" and not _waits_problems(raw, catalog) else [],
     )
     return block, [f"{path}: {p}" for p in problems]
 
@@ -425,6 +438,18 @@ def _not_a_default(kind: str, key: str) -> str:
     if kind == "script" and key == "exits":
         return "exits: a script's routes name its flow's steps, so they are the step's own (`exits` in the flow)"
     return ""
+
+
+def _waits_problems(raw: dict[str, Any], catalog: Catalog) -> list[str]:
+    """A script block's `waits`: the catalog's events its step may wait on, each once."""
+    if "waits" not in raw:
+        return []
+    if raw.get("kind") != "script":
+        return ["only a script block has `waits`"]
+    names = raw["waits"]
+    if not (isinstance(names, list) and names and all(isinstance(n, str) for n in names) and len(set(names)) == len(names)):
+        return ["`waits` must be a list of distinct event names, e.g. [\"lane.landed\"]"]
+    return [f"`waits`: unknown event `{n}` (the catalog's [events])" for n in names if n not in catalog.events]
 
 
 def _outcomes_problems(raw: dict[str, Any]) -> list[str]:
@@ -643,6 +668,24 @@ def _drop_routes_to(steps: list[Any], gone: set[str]) -> list[tuple[Any, str, st
     return dropped
 
 
+def _drop_ways_to(steps: list[Any], gone: set[str]) -> list[tuple[Any, str]]:
+    """Drop, in place, each `requires` alternative that names a step in `gone`: it can never be met. This only narrows
+    the ways: one left is the requirement as a single form, and with none left the requirement stays whole, so the check
+    refuses the patch and the step never runs unguarded. (step, the skipped step) for each dropped."""
+    dropped = []
+    for group in _step_lists(steps):
+        for step in group:
+            if not (isinstance(step, dict) and isinstance(step.get("requires"), dict) and ANY in step["requires"]):
+                continue
+            ways = requirement_ways(step["requires"])
+            kept = [w for w in ways if not set(w) & gone]
+            if len(kept) == len(ways) or not kept:
+                continue
+            dropped += [(step.get("id"), sid) for w in ways if w not in kept for sid in sorted(set(w) & gone)]
+            step["requires"] = requirement_of(kept)
+    return dropped
+
+
 def apply_patch(base: dict[str, Any], top: dict[str, Any], label: str,
                 gone_ok: bool = False, notes: list[str] | None = None) -> tuple[dict[str, Any], list[str]]:
     """A shipped (or other) flow with a patch applied: `set` changes the named step's settings (a setting's value is replaced as
@@ -704,6 +747,10 @@ def apply_patch(base: dict[str, Any], top: dict[str, Any], label: str,
         if notes is not None:
             notes.append(f"`{sid}` exits.{word} → `{target}` is left out, and the route with it (patch.skip drops side "
                          f"step `{target}`): a `{word}` there takes the step's other route, as before the side path")
+    for sid, target in _drop_ways_to(steps, set(skips)):
+        if notes is not None:
+            notes.append(f"`{sid}` requires: the way through `{target}` is left out (patch.skip drops it): the others "
+                         "still meet it")
     for n, ins in enumerate(inserts, 1):
         if not (isinstance(ins, dict) and isinstance(ins.get("step"), dict) and isinstance(ins["step"].get("id"), str)
                 and ("after" in ins) != ("before" in ins)):
@@ -754,7 +801,8 @@ def _dangling(flow: Mapping[str, Any]) -> list[tuple[str, str]]:
             continue
         on_fail, inputs = step.get("on_fail"), step.get("inputs")
         refs = [on_fail.get("back_to")] if isinstance(on_fail, dict) else []
-        refs += list((step.get("exits") or {}).values()) + list(step.get("requires") or {})
+        refs += list((step.get("exits") or {}).values()) + [k for w in requirement_ways(step.get("requires"))
+                                                             for k in w]
         for given in (inputs or {}).values() if isinstance(inputs, dict) else []:
             if isinstance(given, dict):
                 refs += [given.get("from"), given.get("decision")]
@@ -1013,9 +1061,8 @@ def _setting_problems(kind: str, key: str, value: Any, catalog: Catalog, step_id
         return one_of(catalog.asks)
     if key == "binds":
         return one_of(catalog.binds)
-    if key == "transient_retries":
-        ok = isinstance(value, int) and not isinstance(value, bool) and 0 <= value <= catalog.max_retries
-        return [] if ok else [f"transient_retries: 0 to {catalog.max_retries}"]
+    if key == "transient_retries":  # no longer read (RETIRED_SETTINGS): any value loads
+        return []
     if key == "transient_exits":
         ok = isinstance(value, list) and all(isinstance(v, int) and not isinstance(v, bool) and 1 <= v <= 255 for v in value)
         return [] if ok else ["transient_exits: a list of exit codes (1 to 255) that mean the world failed, not the work; [] for none"]
@@ -1061,35 +1108,75 @@ def _setting_problems(kind: str, key: str, value: Any, catalog: Catalog, step_id
         if value in ON_FAIL_WORDS:
             return []
         if not isinstance(value, dict) or set(value) - {"back_to", "retries"} or "back_to" not in value:
-            return ["on_fail: `stop`, `continue`, or {\"back_to\": an earlier step, \"retries\": n}"]
-        found = []
-        if "retries" in value and (not isinstance(value["retries"], int) or isinstance(value["retries"], bool)
-                                   or not 0 <= value["retries"] <= catalog.max_retries):
-            found.append(f"on_fail.retries: 0 to {catalog.max_retries}")
+            return ["on_fail: `stop`, `continue`, or {\"back_to\": an earlier step}"]
+        found = []  # `retries` is no longer read (RETIRED_SETTINGS)
         if step_ids is not None and value["back_to"] not in step_ids:
             found.append(f"on_fail.back_to: `{value.get('back_to')}` is not an earlier step")
         return found
     return []
 
 
-def requires_problems(value: Any, catalog: Catalog, earlier: list[str]) -> list[str]:
-    """`requires`: {an earlier step's id: the outcome, or a list of outcomes, a person's decision there must have}. The
-    flow checks it when the step starts, in the run's own record of who decided what: no file to tick or to edit."""
+ANY = "any"  # `requires: {"any": [...]}`: alternatives, any one of which meets it
+
+
+def requirement_ways(value: Any) -> list[dict[str, Any]]:
+    """The ways a `requires` is met: its one {step: outcome(s)}, or each of its `any` alternatives."""
+    if isinstance(value, dict) and set(value) == {ANY} and isinstance(value[ANY], list):
+        return [w for w in value[ANY] if isinstance(w, dict)]
+    return [value] if isinstance(value, dict) else []
+
+
+def requirement_of(ways: list[dict[str, Any]]) -> dict[str, Any]:
+    """A `requires` written from its ways: the one form for a single way, `any` for several."""
+    return ways[0] if len(ways) == 1 else {ANY: ways}
+
+
+def rename_requirement(value: Any, to: Callable[[str], str]) -> Any:
+    """`value` with each step it names renamed by `to`, in its own form; not a requirement, as it is."""
+    ways = requirement_ways(value)
+    return requirement_of([{to(k): v for k, v in w.items()} for w in ways]) if ways else value
+
+
+def both_requirements(first: Any, then: Any) -> Any:
+    """A requirement met when `first` and `then` both are: each way of one with each way of the other."""
+    if not requirement_ways(first):
+        return then
+    return requirement_of([{**a, **b} for a in requirement_ways(first) for b in requirement_ways(then)])
+
+
+def requires_problems(value: Any, catalog: Catalog, earlier: list[str],
+                      outcomes_of: dict[str, list[str]] | None = None) -> list[str]:
+    """`requires`: {an earlier step's id: the outcome, or a list of outcomes, it must have ended with}: a person's
+    decision at a human step, or a word a script step reports (its block's `outcomes`). `{"any": [{...}, {...}]}` is
+    met by any one of them. The flow checks it when the step starts, in the run's own record of who decided what and
+    what each step reported: no file to tick or to edit. `outcomes_of`: what each earlier step can end with (checked
+    where the steps' blocks are known)."""
+    shape = ["requires: {\"approve\": \"approved\"}, or {\"any\": [{...}, {...}]}: earlier steps and the outcomes "
+             "they must have"]
     if not isinstance(value, dict) or not value:
-        return ["requires: {\"approve\": \"approved\"}: an earlier human step and the outcome it must have"]
+        return shape
+    if ANY in value and (set(value) != {ANY} or not isinstance(value[ANY], list) or not value[ANY]
+                         or not all(isinstance(w, dict) and w for w in value[ANY])):
+        return ["requires.any: a list of one or more {step: outcome} alternatives"]
     found = []
-    for step_id, wanted in value.items():
-        if step_id not in earlier:
-            found.append(f"requires: `{step_id}` is not an earlier step")
-        options = [wanted] if isinstance(wanted, str) else wanted
-        if not isinstance(options, list) or not options or not all(o in catalog.human_outcomes for o in options):
-            found.append(f"requires.{step_id}: one or more of {', '.join(catalog.human_outcomes)}")
+    for way in requirement_ways(value):
+        for step_id, wanted in way.items():
+            if step_id not in earlier:
+                found.append(f"requires: `{step_id}` is not an earlier step")
+                continue
+            options = [wanted] if isinstance(wanted, str) else wanted
+            can = None if outcomes_of is None else outcomes_of.get(step_id, [])
+            if not isinstance(options, list) or not options or not all(isinstance(o, str) for o in options):
+                found.append(f"requires.{step_id}: one or more outcomes")
+            elif can is not None and not all(o in can for o in options):
+                found.append(f"requires.{step_id}: one or more of {', '.join(can) or 'none: it reports none'}")
     return found
 
 
 def hook_problems(phase: str, value: Any) -> list[str]:
     """`before` / `after`: a list of actions, each a shell command (`run`) or a repo script (`script`, `args`), with an
-    optional `name`, `blocking` (default true: a failure fails the step) and `timeout_seconds` (default 600)."""
+    optional `name`, `blocking` (default true: a failure fails the step) and `timeout_seconds` (none by default: it runs until it
+    ends)."""
     if not isinstance(value, list):
         return [f"{phase}: a list of actions, each {{\"run\": \"a command\"}} or {{\"script\": \"path/in/repo\"}}"]
     found = []
@@ -1228,6 +1315,7 @@ def input_problems(process: dict[str, Any], project: "Project") -> list[str]:
     found: list[str] = []
     made: dict[str, list[str]] = {}  # earlier steps' files, in run order
     decidable: set[str] = set()  # earlier human steps: where a person's decision can be read
+    reports: dict[str, list[str]] = {}  # earlier steps a `requires` can read: a person's decisions, a script's words
     scripts: dict[str, bool] = {}  # earlier steps: whether each is a script
     names = set(templates.available(project.dir))
     order = [s for s in _all_steps(process) if isinstance(s.get("id"), str)]
@@ -1242,8 +1330,15 @@ def input_problems(process: dict[str, Any], project: "Project") -> list[str]:
         label = f"step `{step.get('id')}`"
         required = step.get("requires")
         if isinstance(required, dict):
-            found += [f"{label}: requires: `{sid}` is not an earlier human step" for sid in required
-                      if sid not in decidable]
+            ways = requirement_ways(required)
+            found += [f"{label}: requires: `{sid}` is not an earlier human step, nor one that reports an outcome"
+                      for sid in dict.fromkeys(k for w in ways for k in w) if sid not in reports]
+            for way in ways:
+                for sid, wanted in way.items():
+                    options = [wanted] if isinstance(wanted, str) else wanted
+                    if sid in reports and isinstance(options, list) and not all(o in reports[sid] for o in options):
+                        found.append(f"{label}: requires.{sid}: one or more of "
+                                     f"{', '.join(reports[sid]) or 'none: it reports none'}")
         if isinstance(given, dict):
             for name, item in given.items():
                 if not isinstance(item, dict):
@@ -1294,6 +1389,9 @@ def input_problems(process: dict[str, Any], project: "Project") -> list[str]:
             made[step["id"]] = list(makes) if isinstance(makes, list) else []
             if block.kind == "human":
                 decidable.add(step["id"])
+                reports[step["id"]] = list(project.catalog.human_outcomes)
+            elif block.kind == "script" and block.outcomes:
+                reports[step["id"]] = list(block.outcomes)
     steps = process.get("steps")
     return found + step_input_problems(steps if isinstance(steps, list) else [], project)
 
@@ -1411,10 +1509,6 @@ def process_problems(process: Any, project: Project, known_events: set[str], pid
         problems += [f"limits.{k}: must be a whole number of at least 1" for k, v in limits.items()
                      if k in LIMIT_KEYS - {"budget_usd", "check_retries"}
                      and (not isinstance(v, int) or isinstance(v, bool) or v < 1)]
-        retries = limits.get("check_retries")
-        if "check_retries" in limits and (not isinstance(retries, int) or isinstance(retries, bool)
-                                          or not 0 <= retries <= CHECK_RETRIES_MAX):
-            problems.append(f"limits.check_retries: extra turns a failing check gives the agent, 0 to {CHECK_RETRIES_MAX}")
         usd = limits.get("budget_usd")
         if "budget_usd" in limits and (not isinstance(usd, (int, float)) or isinstance(usd, bool) or usd <= 0):
             problems.append("limits.budget_usd: dollars a run may spend, more than 0")
@@ -1511,7 +1605,8 @@ def preceding(ids: Sequence[Any], side: Container[Any], at: Any) -> list[Any]:
 def lap_problems(steps: list[Any], project: Project) -> list[str]:
     """A lap nothing bounds: steps that lead back round to themselves when each passes (an agent's or a script's next
     step, or its `exits.ok`), with no person in it (a human step that always asks and is never skipped). A failure's
-    way back is bounded (`on_fail.retries`, a reported word's `max_retries`) and a person's answer is theirs; a pass is
+    way back is bounded (it runs through an agent step, whose budget covers all its attempts in the run, or a person:
+    `back_problems`) and a person's answer is theirs; a pass is
     neither, so such a lap would run, and pay, without end. Any other step (a person who may not be asked, a call)
     passes on. Only a lap through what #365 added is checked (a side step, an `exits.ok`): a lap of a person's
     own routes (one who may be skipped, or asks until trusted) is the flow's author's, and passed before."""
@@ -1548,6 +1643,35 @@ def lap_problems(steps: list[Any], project: Project) -> list[str]:
             found.append(f"steps {' → '.join(f'`{s}`' for s in (*lap, at))} go round when each passes, with no person in "
                          "the lap, so nothing ends it: route one past the others (`exits`), or put a human step that "
                          "always asks in it")
+    return found
+
+
+def back_notes(steps: list[Any], project: Project) -> list[str]:
+    """A way back only its causes bound: a step's route to an earlier step (its `on_fail.back_to`, or a word its `exits`
+    route) with neither an agent step nor a person's step on the way round. No route counts its tries: a failure whose
+    cause came before goes to a person, and an agent step's budget covers all its attempts in the run, so a way back
+    through one ends at its budget question however each try fails. Scripts alone have no budget, so each time round
+    after the first asks the person (flow._unbudgeted): said, so the flow's author knows."""
+    order: list[dict[str, Any]] = []
+    for step in steps:
+        if isinstance(step, dict):
+            order += [s for s in step["steps"] if isinstance(s, dict)] if isinstance(step.get("steps"), list) else [step]
+    ids = [s.get("id") for s in order]
+
+    def kind(step: dict[str, Any]) -> str:
+        block = project.blocks.get(step.get("block")) if isinstance(step.get("block"), str) else None
+        return block.kind if block is not None else "flow"  # a called flow: its own steps are checked where it is
+
+    found = []
+    for at, step in enumerate(order):
+        for target in _routes(step):
+            if target not in ids or ids.index(target) > at:
+                continue
+            way = order[ids.index(target):at + 1]
+            if not any(kind(s) in ("agent", "human", "flow") for s in way):
+                found.append(f"step `{step.get('id')}` goes back to `{target}` with no agent or person's step on the way "
+                             "round, so no budget ends it: each time round after the first asks you, whatever the "
+                             "failure. Put the agent step that fixes it on the way round to let it go on by itself")
     return found
 
 
@@ -1662,22 +1786,26 @@ def unmet_needs(project: Project, pid: str) -> list[str]:
 
 def gate_problems(process: dict[str, Any], project: Project) -> list[str]:
     """A gate nothing requires is decoration. In a flow with a human step, a step that touches a gated resource (the
-    catalog's `gated_resources`, e.g. a deploy) comes after it and `requires` one: the flow checks the decision, in the
-    run's own record, when the step starts, so a flow that goes back (a failure, a retry) and comes forward again cannot
-    reach it on a decision it never got for that work."""
+    catalog's `gated_resources`, e.g. a deploy) comes after it and every way to it `requires` one, or a person's own act
+    at the forge (the catalog's `person_acts`: a merge they made by hand): the flow checks it, in the run's own record,
+    when the step starts, so a flow that goes back (a failure, a retry) and comes forward again cannot reach it on a
+    decision it never got for that work."""
     found: list[str] = []
     decisions: list[str] = []
+    acts = set(project.catalog.person_acts)
     for step in _all_steps(process):
         block = project.blocks.get(step.get("block", ""))
         if block is None or "steps" in step:
             continue
         if block.kind == "human":
             decisions.append(str(step.get("id")))
-        elif decisions and block.touches in project.catalog.gated_resources \
-                and not set(step.get("requires") or ()) & set(decisions):
+        elif decisions and block.touches in project.catalog.gated_resources and not all(
+                set(way) & set(decisions) or any(acts & set([w] if isinstance(w, str) else w) for w in way.values())
+                for way in requirement_ways(step.get("requires")) or [{}]):
+            one = "" if len(requirement_ways(step.get("requires"))) < 2 else " in one of its ways"
             found.append(f"step `{step.get('id')}`: it touches {block.touches} after the decision at "
-                         f"{', '.join(f'`{d}`' for d in decisions)} but requires none of them: add "
-                         f"`requires` ({{\"{decisions[-1]}\": \"approved\"}})")
+                         f"{', '.join(f'`{d}`' for d in decisions)} but requires none of them{one} (nor a person's own "
+                         f"act): add `requires` ({{\"{decisions[-1]}\": \"approved\"}})")
     return found
 
 
@@ -1925,6 +2053,30 @@ RETIRED_ENV = {
 }
 
 
+def retired_settings(project: Project) -> list[str]:
+    """Where a flow or a block still sets what is no longer read (RETIRED_SETTINGS): one warning each, saying what
+    decides instead. The flow still loads."""
+    found = []
+    for pid, proc in project.processes.items():
+        if not isinstance(proc, dict):
+            continue
+        if isinstance(proc.get("limits"), dict) and "check_retries" in proc["limits"]:
+            found.append(f"{project.paths[pid]}: limits.check_retries is no longer read "
+                         f"({RETIRED_SETTINGS['limits.check_retries']}): delete it")
+        for step in _all_steps(proc):
+            on_fail = step.get("on_fail")
+            for key, there in (("transient_retries", "transient_retries" in step),
+                               ("on_fail.retries", isinstance(on_fail, dict) and "retries" in on_fail)):
+                if there:
+                    found.append(f"{project.paths[pid]}: step `{step.get('id')}`: {key} is no longer read "
+                                 f"({RETIRED_SETTINGS[key]}): delete it")
+    for block in project.blocks.values():
+        if "transient_retries" in block.defaults:
+            found.append(f"{block.path}: transient_retries is no longer read ({RETIRED_SETTINGS['transient_retries']}): "
+                         "delete it")
+    return found
+
+
 def retired_env(text: str) -> list[str]:
     """The retired variable names `text` (a script or a command line) uses, in the order of RETIRED_ENV."""
     return [name for name in RETIRED_ENV if re.search(rf"\b{name}\b", text)]
@@ -1953,6 +2105,9 @@ def check(cfg: Config) -> Report:
                         for note, pids in said.items()]
     report.warnings += [f"{cfg.root / CONFIG_NAME}: {key} is no longer read ({config_mod.RETIRED_KEYS[key]}): delete it"
                         for key in sorted(cfg.explicit & config_mod.RETIRED_KEYS.keys())]
+    report.warnings += retired_settings(project)
+    report.warnings += [f"{project.paths[pid]}: {note}" for pid, proc in project.processes.items() if isinstance(proc, dict)
+                        for note in back_notes(process_steps(project, pid, proc)["steps"], project)]
     own = {k: v for k, v in vars(cfg.review).items() if v}
     report.errors += [f"{cfg.root / CONFIG_NAME}: {p}" for p in review_shape_problems(own, project.catalog, "[review]")]
     report.errors += [f"{cfg.root / CONFIG_NAME}: [sdlc] runs_in: unknown executor `{x}` (one of "
@@ -2510,7 +2665,9 @@ def _flow_main(args: argparse.Namespace, cfg: Config, project: Project) -> int:
                         how = ", ".join(e.get("commands", []))
                     hooks = "".join(f"  · {ph}: {', '.join(h.get('name') or h.get('run') or h.get('script') for h in e[ph])}"
                                     for ph in HOOK_PHASES if e.get(ph))
-                    hooks += "".join(f"  · needs {k} = {' or '.join(v)}" for k, v in e.get("requires", {}).items())
+                    ways = [", ".join(f"{k} = {' or '.join(v)}" for k, v in w.items())
+                            for w in requirement_ways(e.get("requires"))]
+                    hooks += f"  · needs {' or '.join(ways)}" if ways else ""
                     hooks += "".join(f"  · {w} → {to}" for w, to in (e.get("exits") or {}).items() if to != "next")
                     if e.get("side"):  # off the normal pass: say how the run gets there
                         hooks += "  · side: " + _entered(entries, e)
@@ -2628,7 +2785,7 @@ def _flow_main(args: argparse.Namespace, cfg: Config, project: Project) -> int:
             fresh = runlog.get(run.id)
             assert fresh is not None
             out(result | {"next": flow.session_next(merged, fresh)})
-            return 0 if result.get("ok") else 1
+            return 0 if result.get("ok") or result.get("waits") else 1  # waiting is no failure: the step stays open
     except (flow.FlowError, runlog.RunLogError, SdlcError) as e:
         print(f"factory sdlc: {e}", file=sys.stderr)
         return 1

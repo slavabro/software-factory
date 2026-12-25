@@ -31,7 +31,7 @@ def flow_of(*steps, triggers=None, name="A flow"):
 # The called flow: one step for each reference kind `_rewrite` re-points, and a parallel group with one inside it.
 LAND = flow_of(
     {"id": "write", "block": "repo:make", "makes": ["notes.md"], "stage": "Its own stage"},
-    {"id": "check", "block": "repo:make", "on_fail": {"back_to": "write", "retries": 1},
+    {"id": "check", "block": "repo:make", "on_fail": {"back_to": "write"},
      "inputs": {"notes": {"from": "write", "file": "notes.md"}}},
     {"id": "approve", "block": "factory:approve", "exits": {"changes": "write", "rejected": "end"},
      "review": {"files": [{"from": "write", "file": "notes.md"}]}},
@@ -50,7 +50,7 @@ class Base(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.base = Path(self.tmp.name).resolve()
-        env = mock.patch.dict(os.environ, {"FACTORY_RUNS_DB": str(self.base / "runs.db")})
+        env = mock.patch.dict(os.environ, {"FACTORY_ENGINE_STATE": str(self.base / "state")})
         env.start()
         self.addCleanup(env.stop)
         self.addCleanup(self.tmp.cleanup)
@@ -77,7 +77,7 @@ class ExpansionTests(Base):
         by = {s["id"]: s for s in made.steps}
         self.assertEqual([s["id"] for s in by["land.both"]["steps"]], ["land.left", "land.right"])
         # each reference kind, written out by hand
-        self.assertEqual(by["land.check"]["on_fail"], {"back_to": "land.write", "retries": 1})
+        self.assertEqual(by["land.check"]["on_fail"], {"back_to": "land.write"})
         self.assertEqual(by["land.check"]["inputs"], {"notes": {"from": "land.write", "file": "notes.md"}})
         self.assertEqual(by["land.approve"]["exits"], {"changes": "land.write", "rejected": "end"})
         self.assertEqual(by["land.approve"]["review"], {"files": [{"from": "land.write", "file": "notes.md"}]})
@@ -211,6 +211,21 @@ class RuleTests(Base):
         self.assertEqual(callflow.expand(project, "caller", gated).steps[1]["requires"], {"approve": "approved"})
         loose = sdlc.validate_process(project, "caller", flow_of(approve, call))
         self.assertTrue(any("ship.push" in p and "touches deploy" in p for p in loose), loose)
+
+    def test_a_called_steps_alternatives_are_renamed_and_a_calls_requirement_holds_in_each(self):
+        land = flow_of({"id": "approve", "block": "factory:approve"}, {"id": "check", "block": "repo:make"},
+                       {"id": "use", "block": "repo:make",
+                        "requires": {"any": [{"approve": "approved"}, {"check": ["ok"]}]}})
+        project = self.project(land=land)
+        made = callflow.expand(project, "caller", flow_of({"id": "land", "block": "factory:flow", "flow": "land"}))
+        self.assertEqual(made.problems, [])
+        self.assertEqual(made.steps[2]["requires"], {"any": [{"land.approve": "approved"}, {"land.check": ["ok"]}]})
+        gate = {"id": "gate", "block": "factory:approve"}
+        gated = flow_of(gate, {"id": "land", "block": "factory:flow", "flow": "land", "requires": {"gate": "approved"}})
+        steps = callflow.expand(project, "caller", gated).steps
+        self.assertEqual(steps[1]["requires"], {"gate": "approved"})
+        self.assertEqual(steps[3]["requires"], {"any": [{"land.approve": "approved", "gate": "approved"},
+                                                        {"land.check": ["ok"], "gate": "approved"}]})
 
     def test_an_authored_dotted_id_is_refused(self):
         project = self.project(land=LAND)

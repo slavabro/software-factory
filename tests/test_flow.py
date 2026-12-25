@@ -4,6 +4,7 @@ Every repo, transcript and `gh` here is local and synthetic.
 Run: python3 -m unittest discover -s tests"""
 
 import contextlib
+import copy
 import datetime as dt
 import io
 import json
@@ -45,7 +46,7 @@ FEATURE = {
         {"id": "approve", "block": "factory:approve", "exits": {"changes": "design", "rejected": "end"}},
         {"id": "build", "block": "repo:build", "stage": "Build", "model": "sonnet",
          "after": [{"name": "soft check", "run": "exit 4", "blocking": False}]},
-        {"id": "verify", "block": "factory:verify", "on_fail": {"back_to": "build", "retries": 1}},
+        {"id": "verify", "block": "factory:verify", "on_fail": {"back_to": "build"}},
     ],
 }
 READY = '#!/bin/sh\necho "ready $FACTORY_RUN $FACTORY_STEP $FACTORY_PHASE $FACTORY_SUBJECT $1" >> hooks.log\n'
@@ -89,7 +90,8 @@ class Base(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.base = Path(self.tmp.name).resolve()
-        env = mock.patch.dict(os.environ, {"FACTORY_RUNS_DB": str(self.base / "runs.db")})
+        # its own state folder: the run log, and the worktrees and logs named after its runs, together
+        env = mock.patch.dict(os.environ, {"FACTORY_ENGINE_STATE": str(self.base / "state")})
         env.start()
         self.addCleanup(env.stop)
 
@@ -353,13 +355,12 @@ class RunTests(Base):
     def test_check_runs_the_after_actions_leaving_the_step_open_and_end_does_not_run_them_again(self):
         strict = json.loads(json.dumps(FEATURE))
         strict["steps"][0]["after"] = [{"name": "gate", "run": "test -f fixed || { echo 'fixed is missing'; exit 3; }"}]
-        strict["limits"] = {"check_retries": 1}
         repo = make_project(self.base / "strict", {"feature": strict})
         run = runlog.start(SHOP, str(repo), "feature")
         with flow.at_ref(repo, "origin/main") as p:
             flow.begin(p, run.id, "design")
             first = flow.check(p, run.id, "design", attempt=1)
-            self.assertEqual((first["ok"], first["retries"]), (False, 1))
+            self.assertEqual((first["ok"], first["asks"]), (False, ""))  # a first cause: back to the agent
             self.assertEqual(first["why"], "`gate` failed (exit 3):\nfixed is missing")
             self.assertIn("The check `gate` ran after you said you were done and failed (exit 3)", first["feedback"])
             self.assertIn("fixed is missing", first["feedback"])
@@ -371,11 +372,20 @@ class RunTests(Base):
             self.assertEqual((ended["ok"], ended["hooks"]), (True, []))  # checked: not run a third time
         self.assertEqual([(h["phase"], h["name"], h["code"]) for h in runlog.hooks(run.id)],
                          [("before", "task is ready", 0), ("after", "gate", 3), ("after", "gate", 0)])
-        runlog.finish(run.id, "ok")
-        with self.merged() as p:  # no `limits.check_retries`: the default
-            other = runlog.start(SHOP, str(self.repo), "feature")
-            flow.begin(p, other.id, "design")
-            self.assertEqual(flow.check(p, other.id, "design", attempt=1)["retries"], flow.CHECK_RETRIES)
+
+    def test_a_check_that_fails_the_same_way_twice_asks_naming_both_tries(self):
+        strict = json.loads(json.dumps(FEATURE))
+        strict["steps"][0]["after"] = [{"name": "gate", "run": "echo 'fixed is missing'; exit 3"}]
+        repo = make_project(self.base / "strict", {"feature": strict})
+        run = runlog.start(SHOP, str(repo), "feature")
+        with flow.at_ref(repo, "origin/main") as p:
+            flow.begin(p, run.id, "design")
+            self.assertEqual(flow.check(p, run.id, "design", attempt=1)["asks"], "")
+            asks = flow.check(p, run.id, "design", attempt=1)["asks"]
+            self.assertIn("`design` failed the same way again", asks)
+            self.assertIn("fixed is missing", asks)
+            nxt = flow.advance(p, runlog.get(run.id))
+            self.assertEqual((nxt["step"]["id"], nxt["how"], nxt["outcomes"]), ("design", "ask", ["continue", "stop"]))
 
     def test_a_failed_checks_reason_keeps_its_output_bounded(self):
         tail = [f"line {n}" for n in range(1, 41)]
@@ -394,7 +404,7 @@ class RunTests(Base):
             flow.end(p, run.id, "design", "failed", "the agent was refused 1 command it needed")
         self.assertEqual([o["note"] for o in runlog.outputs(run.id)], ["the agent was refused 1 command it needed"])
 
-    def test_a_check_out_of_retries_fails_the_run_and_a_rejection_ends_it(self):
+    def test_a_check_that_fails_the_same_way_again_asks_and_a_rejection_ends_it(self):
         run = runlog.start(SHOP, str(self.repo), "feature")
         with self.merged() as p:
             flow.begin(p, run.id, "design")
@@ -410,7 +420,9 @@ class RunTests(Base):
                 flow.begin(p, run.id, "build")
                 flow.end(p, run.id, "build", "ok")
                 flow.execute(p, run.id, "verify")
-            self.assertEqual(flow.advance(p, runlog.get(run.id))["result"], "failed")
+            self.assertEqual(flow.advance(p, runlog.get(run.id))["how"], "ask")
+            flow.answer(p, run.id, "verify", "stop", who="cli", person=True)
+            self.assertEqual(runlog.get(run.id).result, "stopped")
 
     def test_a_script_that_fails_stops_the_flow_or_carries_on_as_it_says(self):
         for on_fail, result in (("stop", "failed"), ("continue", "ok")):
@@ -520,7 +532,7 @@ class RunTests(Base):
 class SpendTests(Sandbox):
     def setUp(self):
         super().setUp()
-        env = mock.patch.dict(os.environ, {"FACTORY_RUNS_DB": str(self.base / "runs.db")})
+        env = mock.patch.dict(os.environ, {"FACTORY_ENGINE_STATE": str(self.base / "state")})
         env.start()
         self.addCleanup(env.stop)
         self.repo = make_project(self.base / "proj")
@@ -639,7 +651,7 @@ class FiguresTests(unittest.TestCase):
 class FlowFiguresTests(Sandbox):
     def setUp(self):
         super().setUp()
-        env = mock.patch.dict(os.environ, {"FACTORY_RUNS_DB": str(self.base / "runs.db")})
+        env = mock.patch.dict(os.environ, {"FACTORY_ENGINE_STATE": str(self.base / "state")})
         env.start()
         self.addCleanup(env.stop)
         self.repo = make_project(self.base / "proj", {"feature": FEATURE, "review": REVIEW})
@@ -755,6 +767,31 @@ class FlowFiguresTests(Sandbox):
         self.assertEqual([w.text for w in third["times"].steps["build"].whys], ["new words", "second words"])
 
 
+class ScheduleNumberTests(unittest.TestCase):
+    """A schedule is numbered among its flow's `schedule:` triggers alone: its engine id, its tick runs and its
+    `schedule.<n>` setting follow that number, so no other trigger renames it."""
+
+    def test_adding_removing_or_reordering_an_event_trigger_leaves_every_schedule_number_unchanged(self):
+        crons = [{"schedule": "*/5 * * * *"}, {"schedule": "0 6 * * 1", "on": "environment"}]
+        events = [{"manual": True}, {"event": "rollout.failed"}, {"event": "rollout.succeeded"}]
+        shapes = ([*crons], [*events, *crons], [crons[0], *events, crons[1]], [events[2], crons[0], events[0], crons[1]])
+        for triggers in shapes:
+            got = flow.scheduled({"landing": {"triggers": triggers}})
+            self.assertEqual([(pid, n, t) for pid, n, t in got], [("landing", 0, crons[0]), ("landing", 1, crons[1])],
+                             triggers)
+
+    def test_schedule_n_is_the_nth_schedule_whatever_triggers_come_before_it(self):
+        process = {"triggers": [{"manual": True}, {"event": "rollout.failed"}, {"schedule": "*/5 * * * *"}]}
+        changed = copy.deepcopy(process)
+        flow._set(changed, flow.Change("", "schedule.0", "0 7 * * *"), None)  # type: ignore[arg-type]
+        self.assertEqual(changed["triggers"][2], {"schedule": "0 7 * * *"})
+        self.assertEqual(flow._get(process, flow.Change("", "schedule.0", None)), "*/5 * * * *")
+        flow._set(changed, flow.Change("", "schedule.0", None), None)  # type: ignore[arg-type]
+        self.assertEqual(changed["triggers"], process["triggers"][:2])  # that one goes, the others stay
+        with self.assertRaisesRegex(flow.FlowError, "this flow has no schedule 1"):
+            flow._set(copy.deepcopy(process), flow.Change("", "schedule.1", "0 7 * * *"), None)  # type: ignore[arg-type]
+
+
 class SettingTests(Base):
     def test_changes_are_previewed_then_applied_through_the_writer(self):
         repo = make_project(self.base)
@@ -790,7 +827,7 @@ class SettingTests(Base):
         path, _ = flow.apply(project, "feature", [C("", "runs_in", None)])
         self.assertNotIn("runs_in", json.loads(path.read_text()))
         self.assertEqual(starts.allowed(project.cfg, project.processes["feature"]), list(project.cfg.sdlc.runs_in))
-        with self.assertRaisesRegex(flow.FlowError, "trigger 0 of this flow is not a schedule"):
+        with self.assertRaisesRegex(flow.FlowError, "this flow has no schedule 0"):
             flow.preview(project, "feature", [C("", "schedule.0", "0 6 * * 1")])
         with self.assertRaisesRegex(flow.FlowError, "not a flow setting"):
             flow.preview(project, "feature", [C("", "stages", [])])
@@ -914,7 +951,7 @@ class InitTests(Base):
         self.assertEqual((entries[0]["runs"], entries[2]["runs"], entries[2]["model"]),
                          ("conversation", "subagent", "opus"))
         self.assertEqual(entries[1]["exits"], {"changes": "design-task", "rejected": "end"})
-        self.assertEqual(entries[3]["on_fail"], {"back_to": "implement-feature", "retries": 2})
+        self.assertEqual(entries[3]["on_fail"], {"back_to": "implement-feature"})
         card = sdlc.card(sdlc.load(config.load(repo)), "skill:implement-feature")
         self.assertEqual(card["does"], "Implements an approved design.")  # from SKILL.md, its one owner
         with self.assertRaisesRegex(flow.FlowError, "already exists"):
@@ -1380,7 +1417,7 @@ CHECKED = {
     "triggers": [{"manual": True}],
     "steps": [
         {"id": "build", "block": "repo:build", "stage": "Build"},
-        {"id": "checks", "block": "factory:ci-checks", "on_fail": {"back_to": "build", "retries": 1}},
+        {"id": "checks", "block": "factory:ci-checks", "on_fail": {"back_to": "build"}},
     ],
 }
 GH_HINT = ("hint: if you need to wait for this pull request to be reviewed, merged, or closed before continuing, use "
@@ -1598,7 +1635,8 @@ class DecisionsTest(unittest.TestCase):
     def run_with(self, *rows):
         run = runlog.Run(id="r", project="x", root=str(self.repo), process="p", target="project", subject="", who="",
                          session="", executor="engine", billing="plan", started="t")
-        run.steps = [runlog.StepRow(seq=i, step=s, attempt=1, begun="t", ended="t", result=r) for i, (s, r) in enumerate(rows)]
+        run.steps = [runlog.StepRow(seq=i, step=row[0], attempt=1, begun="t", ended="t", result=row[1],
+                                    cause=row[2] if len(row) > 2 else "") for i, row in enumerate(rows)]
         return run
 
     def entry(self, step):
@@ -1652,9 +1690,55 @@ class DecisionsTest(unittest.TestCase):
         self.assertIn("step `mid`: inputs.said: `first` is not an earlier human step", text)
         self.assertIn("step `mid`: inputs.later: `last` is not an earlier human step", text)
 
+    ANY = {"any": [{"gate": "approved"}, {"checks": "merged"}]}  # a person's yes, or a merge they made by hand
+
+    def alternatives(self):
+        return self.check([
+            {"id": "gate", "block": "factory:approve", "asks": "always"},
+            {"id": "checks", "block": "factory:ci-checks", "exits": {"merged": "land"}},
+            {"id": "land", "block": "factory:verify", "requires": self.ANY},
+        ])
+
+    def test_a_requirement_with_alternatives_is_met_by_any_one_of_them(self):
+        self.assertEqual([e for e in self.alternatives() if "requires" in e], [])
+        self.project = sdlc.load(config.load(self.repo))
+        entry = {e["id"]: e for e in flow.plan(self.project, "p")}["land"]
+        self.assertEqual(entry["requires"], {"any": [{"gate": ["approved"]}, {"checks": ["merged"]}]})
+        unmet = flow.unmet(self.project, self.run_with(), entry)
+        self.assertIn("`gate`", unmet)
+        self.assertIn("`checks`", unmet)  # each way it could be met is said
+        self.assertEqual(flow.unmet(self.project, self.run_with(("gate", "approved")), entry), "")
+        self.assertEqual(flow.unmet(self.project, self.run_with(("checks", "ok", "merged")), entry), "")
+        self.assertNotEqual(flow.unmet(self.project, self.run_with(("checks", "ok")), entry), "")  # passed, not merged
+        self.assertNotEqual(flow.unmet(self.project, self.run_with(("gate", "changes")), entry), "")
+
+    def test_every_way_to_a_gated_step_is_a_persons_decision_or_their_own_act(self):
+        steps = [{"id": "gate", "block": "factory:approve", "asks": "always"},
+                 {"id": "unasked", "block": "factory:unasked"},
+                 {"id": "land", "block": "factory:landed", "requires": {"any": [{"gate": "approved"},
+                                                                                 {"unasked": "unasked"}]}}]
+        self.assertIn("requires none of them in one of its ways", "\n".join(self.check(steps)))  # a script's word alone
+        steps[2]["requires"] = {"any": [{"gate": "approved"}, {"checks": "merged"}]}
+        steps.insert(1, {"id": "checks", "block": "factory:ci-checks", "exits": {"merged": "land"}})
+        self.assertNotIn("requires none", "\n".join(self.check(steps)))  # a merge the person made is their yes
+
+    def test_each_alternative_is_checked_as_a_requirement_is(self):
+        for bad, needle in [
+            ({"any": []}, "requires.any"),
+            ({"any": [{"gate": "approved"}, {"later": "merged"}]}, "`later` is not an earlier step"),
+            ({"any": [{"gate": "approved"}, {"checks": "maybe"}]}, "requires.checks: one or more of merged"),
+            ({"any": [{"checks": "approved"}]}, "requires.checks: one or more of merged"),
+        ]:
+            problems = sdlc.requires_problems(bad, self.project.catalog, ["gate", "checks"],
+                                              {"gate": self.project.catalog.human_outcomes, "checks": ["merged"]})
+            self.assertTrue(any(needle in p for p in problems), (bad, problems))
+        self.assertEqual(sdlc.requires_problems({"gate": "approved"}, self.project.catalog, ["gate"],
+                                                {"gate": self.project.catalog.human_outcomes}), [])  # the one form
+
     def test_a_requirement_that_cannot_be_met_is_refused_at_check_time(self):
         for bad, needle in [({"later": "approved"}, "not an earlier step"), ({"gate": "maybe"}, "one or more of"), ({}, "requires")]:
-            problems = sdlc.requires_problems(bad, self.project.catalog, ["gate"])
+            problems = sdlc.requires_problems(bad, self.project.catalog, ["gate"],
+                                              {"gate": self.project.catalog.human_outcomes})
             self.assertTrue(any(needle in p for p in problems), (bad, problems))
 
 

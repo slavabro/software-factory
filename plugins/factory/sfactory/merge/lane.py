@@ -12,8 +12,8 @@ not touched, so the yes still stands for its head. Each fact is about one exact 
 - a conflict is what git says when it merges the base and the change, never the forge's stored flag;
 - the checks are the checks of the candidate; not known yet means wait;
 - a change already current with the base lands on its own head's checks, without a second run;
-- failed checks are run again `[landing] reruns` times before the change is put out, so one flaky test does not
-  eject it;
+- failed checks are run again once before the change is put out, so one flaky test does not eject it, and checks
+  that fail on their own re-run put it out;
 - the base moved by someone outside the lane: the candidate is built again on it.
 
 A change that conflicts, fails, was pushed since its yes, or no longer passes the merge gate's rules (`decide.permits`,
@@ -24,38 +24,65 @@ forward) may pass. The lane does not wait while a rollout soaks: it records whic
 landed (rollouts.py) and takes the next. `[landing] candidates` changes are tested at once: the
 second on the base plus the first, and so on.
 
-`run` loops until nothing is queued or the lane holds. Everything it knows is in the record, so a run that stopped in
-the middle of a landing goes on from where it was: a candidate still on the current base keeps its checks.
+`run` is one pass: it lands what it can until nothing is queued, the lane holds, or a candidate's checks are not known
+yet; then its flow step waits, holding nothing, for CI to finish on that commit, and runs again. Everything it knows is
+in the record, so a pass goes on from where the last one was: a candidate still on the current base keeps its checks.
 """
 
 from __future__ import annotations
 
+import json
 import re
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from enum import StrEnum
+from pathlib import Path
+from typing import Any
 
 from .. import config as config_mod
+from .. import runlog
+from ..events import LANE_HEADS, commit_of
 from . import queue
 from . import rollouts as rollouts_mod
-from .checks import POLL_SECONDS, RERUN_SHOWS, Clock, Say, State, judge
+from .checks import Say, State, judge, newest_failed
 from .decide import Policy, permits, short
 from .forge import Forge, ForgeError
 from .gitrepo import Git, GitError
-from .model import TEMPFAIL
+from .model import MERGED, TEMPFAIL, PullRequest
 
+QUEUED = "lane.queued"  # the event a change entering the lane leaves: the landing flow starts on it
+LANDED_EVENT = "lane.landed"  # the lane's word that a change landed and its rollout is final: a run waiting on it goes on
+OUT_EVENT = "lane.out"  # the lane's word that a change was put out, or closed outside it
+TOLD = (LANDED_EVENT, OUT_EVENT)
 LABEL = "landing"  # on a pull request in the lane: it shows the place, and a person labels one made by hand with it
 FIRST = "landing:first"  # marked to go first: it jumps the line, and may pass a held lane (keep it rare)
-BRANCH = "lane/"  # the lane's own branches, lane/<number>: a candidate's checks run there
+BRANCH = LANE_HEADS  # the lane's own branches, lane/<number>: a candidate's checks run there
 OUT_MARKER = "<!-- lane:out -->"
 OUTCOMES = ("conflict", "checks", "rules")  # why a change was put out: its resolve step, its build, a person
 LOG_SHOWN = 120  # lines of the failed jobs' log written on the pull request
 REVERTS = re.compile(r"^Reverts\s+(?:[\w.-]+/[\w.-]+)?#(\d+)\b", re.M)  # the body the forge writes for a revert
 
 
+RERUNNING = "lane-reruns.json"  # in the step's output folder: the candidates whose re-run was asked for
+
+
+def read_rerunning(path: Path | None) -> dict[str, str]:
+    try:
+        data = json.loads(path.read_text()) if path else {}
+    except (OSError, ValueError):
+        return {}
+    return {str(k): str(v) for k, v in data.items()} if isinstance(data, dict) else {}
+
+
+def keep_rerunning(path: Path | None, rerunning: dict[str, str]) -> None:
+    if path is not None:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps(rerunning))
+
+
 class Turn(StrEnum):
     AGAIN = "again"  # something changed: look again now
-    WAIT = "wait"  # a candidate's checks run, or the world could not be read: look again after a pause
+    WAIT = "wait"  # a candidate's checks are not known yet: look again once CI's word on it comes
     DONE = "done"  # nothing is queued
     HELD = "held"  # the lane holds, and nothing queued may pass it
 
@@ -75,10 +102,12 @@ class Lane:
     policy: Policy
     landing: config_mod.Landing
     log: Callable[[str], str]  # the failed jobs' log of a commit
-    clock: Clock
     say: Say
     rollouts: rollouts_mod.Read | None = None  # production's rollouts; None: the project ships nothing
-    rerunning: dict[str, float] = field(default_factory=dict)  # candidates whose re-run was asked for: when
+    # candidates whose re-run was asked for: the newest failure then (checks.newest_failed), kept by the step between
+    # its passes; a newer one is the re-run's
+    rerunning: dict[str, str] = field(default_factory=dict)
+    waits_on: str = ""  # the candidate whose checks the pass ended waiting for
 
     # ---- entry -------------------------------------------------------------------------------------------------
 
@@ -87,6 +116,9 @@ class Lane:
         person's release), the lane's label goes on. 0 queued; 1 not open, or the forge refused."""
         try:
             pr = self.forge.pull_request(number)
+            if pr.state == MERGED:  # the person merged it themselves: it has landed, and the run's wait reads so
+                self.merged(queue.queue(self.project, number, pr.head, pr.title, by), pr)
+                return 0
             if pr.state != "OPEN":
                 self.say(f"#{number} is {pr.state.lower()}: nothing to land")
                 return 1
@@ -117,27 +149,26 @@ class Lane:
 
     # ---- the loop ----------------------------------------------------------------------------------------------
 
-    def run(self, wait_seconds: float) -> int:
-        """Land what is queued, one after another. Exit 0 when nothing is left or the lane holds (the record says
-        why); 75 when a candidate's checks are still not known at the deadline (the step runs again and goes on)."""
-        deadline, last = self.clock.now() + wait_seconds, ""
+    def run(self) -> tuple[int, dict[str, str] | None]:
+        """One pass: land what is queued, one after another, until the lane must wait. (0, None) nothing is left or
+        the lane holds (the record says why); (0, match) a candidate's checks are not known yet: the step waits for
+        CI to finish on that commit (`ci.branch_passed`, `ci.branch_failed` with this data) and runs again, going on
+        from the lane's record; (75, None) the world could not be read (the step runs again)."""
+        last = ""
         while True:
+            self.waits_on = ""
             try:
                 turn, words = self.turn()
             except (ForgeError, GitError) as e:
-                turn, words = Turn.WAIT, f"the world could not be read: {e}"
+                self.say(f"LANE: the world could not be read: {e} (exit {TEMPFAIL}: run it again, it goes on from here)")
+                return TEMPFAIL, None
             if words != last:
                 self.say(f"LANE: {words}")
                 last = words
             if turn in (Turn.DONE, Turn.HELD):
-                return 0
-            if turn is Turn.AGAIN:
-                continue
-            if self.clock.now() >= deadline:
-                self.say(f"LANE: still waiting after {wait_seconds / 60:.0f} min (exit {TEMPFAIL}: run it again, it "
-                         "goes on from here)")
-                return TEMPFAIL
-            self.clock.sleep(POLL_SECONDS)
+                return 0, None
+            if turn is not Turn.AGAIN:
+                return 0, {"commit": commit_of(self.waits_on)} if self.waits_on else {}
 
     def turn(self) -> tuple[Turn, str]:
         """One look at the lane, and the one thing it does next."""
@@ -182,6 +213,9 @@ class Lane:
             else:
                 if self.git.contains(tip, entry.candidate):
                     return self.landed(entry, pr.branch, pr.cross_repo)  # moved before the lane stopped: recorded now
+        if pr.state == MERGED:  # merged outside the lane: the goal, reached by the person's own hand
+            self.merged(entry, pr)
+            return Turn.AGAIN
         if pr.state != "OPEN":
             queue.put(entry, state=queue.GONE, reason=f"{pr.state.lower()} outside the lane")
             return Turn.AGAIN
@@ -202,7 +236,8 @@ class Lane:
                 if not first:
                     return Turn.WAIT
                 return self.put_out(entry, "conflict", f"conflicts with {self.base} at {short(tip)} in "
-                                    + ", ".join(built.conflicts[:8]) + (" …" if len(built.conflicts) > 8 else ""))
+                                    + ", ".join(built.conflicts[:8]) + (" …" if len(built.conflicts) > 8 else ""),
+                                    against=tip)
             candidate = built.sha
             refused = self.git.push(candidate, f"{BRANCH}{entry.pr}", force=True)
             if refused:
@@ -216,22 +251,25 @@ class Lane:
         if not train:
             return Turn.WAIT, "waiting for the changes before it"
         entry = train[0]
-        seen = judge(self.forge.commit_checks(entry.candidate), self.policy, entry.candidate)
-        if seen.state is State.RED and self.clock.now() - self.rerunning.get(entry.candidate, -RERUN_SHOWS) < RERUN_SHOWS:
-            return Turn.WAIT, f"#{entry.pr}: waiting for the re-run to start"  # what shows is the run before it
+        self.waits_on = entry.candidate
+        found = self.forge.commit_checks(entry.candidate)
+        seen = judge(found, self.policy, entry.candidate)
+        asked = self.rerunning.get(entry.candidate)
+        if seen.state in (State.RED, State.WORLD) and asked and newest_failed(found) <= asked:
+            return Turn.WAIT, f"#{entry.pr}: waiting for the re-run to show"  # what shows is the run before it
         self.rerunning.pop(entry.candidate, None)
         if seen.state in (State.WAIT, State.NONE):
             queue.put(entry, reason=f"testing {short(entry.candidate)}: {seen.words}")
             return Turn.WAIT, f"#{entry.pr} at {short(entry.candidate)}: {seen.words}"
         if seen.state is State.WORLD:  # the world ended a job, not the code: run it again, never at the change's cost
             self.forge.rerun_world_failures(entry.candidate)
+            self.rerunning[entry.candidate] = newest_failed(found)
             queue.put(entry, reason=f"checks {seen.words}: the world ended a job, running it again")
             return Turn.WAIT, f"#{entry.pr}: the world ended a job, running it again"
         if seen.state is State.RED:
-            if entry.reruns < self.landing.reruns and self.forge.rerun_failed(entry.candidate):
-                self.rerunning[entry.candidate] = self.clock.now()
-                queue.put(entry, reruns=entry.reruns + 1, reason=f"checks {seen.words}: running them again "
-                                                                 f"({entry.reruns + 1} of {self.landing.reruns})")
+            if not entry.reruns and self.forge.rerun_failed(entry.candidate):  # once: red again on its re-run counts
+                self.rerunning[entry.candidate] = newest_failed(found)
+                queue.put(entry, reruns=entry.reruns + 1, reason=f"checks {seen.words}: running them again, once")
                 return Turn.WAIT, f"#{entry.pr}: checks {seen.words}, running them again"
             try:
                 text = self.log(entry.candidate).strip()
@@ -290,9 +328,21 @@ class Lane:
             self.forge.delete_branch(branch)
         return Turn.AGAIN
 
-    def put_out(self, entry: queue.Entry, outcome: str, reason: str, log: str = "") -> Turn:
-        """Out of the lane, with the reason (and the log) on the pull request and in the record; its run takes it back."""
-        queue.put(entry, state=queue.OUT, outcome=outcome, reason=reason, log=log, candidate="", base="")
+    def merged(self, entry: queue.Entry, pr: PullRequest) -> None:
+        """A pull request the person merged outside the lane has landed, as the forge merged it (its merge commit,
+        else its head): recorded as the lane records its own landings, so its rollout is followed and its run told."""
+        at = pr.merge_commit or pr.head
+        queue.put(entry, state=queue.LANDED, landed=at, landed_at=queue.now(), candidate="", base="",
+                  rollout_state=rollouts_mod.WAITING if self.rollouts else rollouts_mod.NONE,
+                  reason=f"merged by hand on {self.base} as {short(at)}")
+        self.say(f"LANDED #{entry.pr} as {short(at)}: merged by hand  {entry.title}")
+
+    def put_out(self, entry: queue.Entry, outcome: str, reason: str, log: str = "", against: str | None = None) -> Turn:
+        """Out of the lane, with the reason (and the log) on the pull request and in the record; its run takes it back.
+        The record keeps the base it failed against (`against`: the tip it conflicts with; else the base its candidate
+        was built on), which its run's cause names (`landing`)."""
+        queue.put(entry, state=queue.OUT, outcome=outcome, reason=reason, log=log, candidate="",
+                  base=entry.base if against is None else against)
         self.say(f"PUT OUT #{entry.pr}: {reason}")
         body = f"{OUT_MARKER}\n**Put out of the lane:** {reason}."
         if log:
@@ -325,6 +375,8 @@ def pending(project: str, base: str, forge: Forge) -> str:
     worktree is made. A red base is work: the lane's run records the hold, which shows where a person looks."""
     if waiting := queue.waiting(project):
         return "waiting: " + ", ".join(f"#{e.pr}" for e in waiting)
+    if words := owed(project):
+        return "a run waits for the lane's word on " + ", ".join(f"#{w['data']['pr']}" for w in words)
     if unrecorded := [e for e in queue.entries(project, (queue.LANDED,)) if e.rollout_state not in rollouts_mod.FINAL]:
         return "the rollout of " + ", ".join(f"#{e.pr}" for e in unrecorded) + " is not recorded yet"
     if held := queue.held(project)[0]:
@@ -336,41 +388,60 @@ def pending(project: str, base: str, forge: Forge) -> str:
     return ""
 
 
-def await_landing(project: str, number: int, clock: Clock, wait_seconds: float, say: Say,
-                  outcome: Callable[[str, str], None] = lambda word, summary: None) -> int:
-    """Wait for the lane to land the pull request, and for the rollout that carries it: the delivery run's "wait for
-    the landing". Reads the lane's record only (the landing flow writes it). Exit 0 landed and its rollout healthy
-    (or the project ships nothing); 1 put out (`outcome(word, why)`: conflict, checks or rules, the failed jobs' log
-    said last, so the step it goes back to reads it), its rollout failed (`rollout`), or not in the lane; 75 still
-    waiting at the deadline (the step runs again)."""
-    deadline, last = clock.now() + wait_seconds, ""
-    while True:
-        entry = queue.get(project, number)
-        held = queue.held(project)[0]
-        if entry is None:
-            say(f"NOT QUEUED #{number}: the lane has no record of it (factory pr queue {number})")
+def landing(project: str, number: int, say: Say,
+            outcome: Callable[[str, str, dict[str, str]], None] = lambda word, summary, facts: None) -> int | None:
+    """One read of the lane's record for the pull request: the delivery run's "wait for the landing". The landing flow
+    writes the record; this only reads it. 0 landed and its rollout healthy (or the project ships nothing); 1 put out
+    (`outcome(word, why, facts)`: conflict, checks or rules, the failed jobs' log said last, so the step it goes back
+    to reads it; `facts`, the base it failed against, which the step's cause names), its rollout failed (`rollout`), closed outside the lane, or not in the lane; None while it is not settled: the
+    step waits for the lane's word on it (TOLD), which the landing flow sends once it is."""
+    entry = queue.get(project, number)
+    if entry is None:
+        say(f"NOT QUEUED #{number}: the lane has no record of it (factory pr queue {number})")
+        return 1
+    held = queue.held(project)[0]
+    words = f"{entry.state}: {entry.reason}" + (f" (the lane holds: {held})" if held and entry.state in
+                                                 queue.WAITING else "")
+    if entry.state == queue.LANDED:
+        words = f"landed as {short(entry.landed)}; its rollout: {entry.rollout_state or rollouts_mod.WAITING}"
+    say(f"LANDING #{number}: {words}")
+    if entry.state == queue.OUT:
+        outcome(entry.outcome, entry.reason, {"against": entry.base} if entry.base else {})
+        if entry.log:
+            say("The failed jobs' log:")
+            say(entry.log)
+        return 1
+    if entry.state == queue.GONE:
+        return 1
+    if entry.state == queue.LANDED and entry.rollout_state in rollouts_mod.FINAL:
+        if entry.rollout_state == rollouts_mod.FAILED:
+            outcome("rollout", f"the rollout that carries it failed ({entry.rollout}): revert it, or fix forward",
+                    {"landed": entry.landed})
             return 1
-        words = f"{entry.state}: {entry.reason}" + (f" (the lane holds: {held})" if held and entry.state in
-                                                     queue.WAITING else "")
-        if entry.state == queue.LANDED:
-            words = f"landed as {short(entry.landed)}; its rollout: {entry.rollout_state or rollouts_mod.WAITING}"
-        if words != last:
-            say(f"LANDING #{number}: {words}")
-            last = words
-        if entry.state == queue.OUT:
-            outcome(entry.outcome, entry.reason)
-            if entry.log:
-                say("The failed jobs' log:")
-                say(entry.log)
-            return 1
-        if entry.state == queue.GONE:
-            return 1
-        if entry.state == queue.LANDED and entry.rollout_state in rollouts_mod.FINAL:
-            if entry.rollout_state == rollouts_mod.FAILED:
-                outcome("rollout", f"the rollout that carries it failed ({entry.rollout}): revert it, or fix forward")
-                return 1
-            return 0
-        if clock.now() >= deadline:
-            say(f"LANDING #{number}: still waiting after {wait_seconds / 60:.0f} min (exit {TEMPFAIL}: run it again)")
-            return TEMPFAIL
-        clock.sleep(POLL_SECONDS)
+        return 0
+    return None
+
+
+def settled(entry: queue.Entry) -> dict[str, Any] | None:
+    """The lane's word on a change it is done with, as an event: LANDED_EVENT once it landed and its rollout is final
+    (or nothing ships), OUT_EVENT once it was put out or closed outside the lane; None while it is not settled."""
+    data = {"pr": str(entry.pr)}
+    if entry.state == queue.LANDED and entry.rollout_state in rollouts_mod.FINAL:
+        return {"event": LANDED_EVENT, "data": {**data, "landed": entry.landed, "rollout": entry.rollout_state}}
+    if entry.state in (queue.OUT, queue.GONE):
+        return {"event": OUT_EVENT, "data": {**data, "outcome": entry.outcome or entry.state}}
+    return None
+
+
+def owed(project: str) -> list[dict[str, Any]]:
+    """The lane's word owed to the runs waiting on it: for each open run of the project waiting for a TOLD event on a
+    pull request (runlog.waiting), that change's `settled` event once it is settled. Read from the lane's record and the
+    run log, so a word lost on its way (an engine that was down, the lane run by hand) is sent by the next pass."""
+    prs = {w.match["pr"] for r in runlog.open_runs() if r.project == project and (w := runlog.waiting(r)) is not None
+           and set(w.events) & set(TOLD) and w.match.get("pr", "").isdigit()}
+    out = []
+    for pr in sorted(prs, key=int):
+        entry = queue.get(project, int(pr))
+        if entry is not None and (said := settled(entry)) is not None:
+            out.append(said)
+    return out

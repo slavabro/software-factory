@@ -186,6 +186,10 @@ class GitHubActions(Provider):
                    labels=tuple(str(x) for x in j.get("labels") or ()), runner=str(j.get("runner_name") or ""),
                    url=str(j.get("html_url") or ""), refused=refused)
 
+    def configured(self) -> bool:
+        data = self.gh("repos/{owner}/{repo}/actions/workflows?per_page=100") or {}
+        return any(w.get("state") == "active" for w in data.get("workflows", []))
+
     def runners(self) -> list[Runner]:
         data = self.gh("repos/{owner}/{repo}/actions/runners?per_page=100") or {}
         return [Runner(name=str(r.get("name") or ""), online=r.get("status") == "online", busy=bool(r.get("busy")),

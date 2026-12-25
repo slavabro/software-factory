@@ -47,17 +47,20 @@ async def cmd_reconcile(client: Client, settings: EngineSettings, a: argparse.Na
     return 0
 
 
-def run_line(run: runlog.Run, waits: frozenset[str] = frozenset()) -> str:
-    """One flow run in the shared status words: `✕ Failed`, `▶ Running`, `◆ Waits for you`, never a colour or a raw
-    enum name. `waits`: the runs that wait for a person (ops.waiting_ids, the inbox's reader), listed once by the caller."""
+def run_line(run: runlog.Run, waits: ops.Waits | None = None) -> str:
+    """One flow run in the shared status words: `✕ Failed`, `▶ Running`, `◆ Waits for you` (or the support case its
+    wait is), never a colour or a raw enum name. `waits`: the runs that wait (ops.waits, the inbox's reader), read once
+    by the caller."""
     if run.ended is None:
-        state = status.text("waiting", "Waits for you") if run.id in waits else status.text("running", "Running")
+        said = (waits or ops.Waits()).mark(run.id)
+        state = status.text("waiting", said) if said else status.text("running", "Running")
     else:
         key = {"ok": "done"}.get(run.result or "", run.result or "")
         state = status.text(key if key in status.STATUSES else "unknown", (run.result or "?").replace("ok", "done").capitalize())
     where = run.executor + (f" · {run.event}" if run.event else "")
     if run.ended is None and run.held:
-        state = status.text("paused", runlog.HOLDS.get(run.held, run.held).capitalize())
+        said = runlog.holds_words(run.held, run.data)
+        state = status.text("paused", said[:1].upper() + said[1:])
     return f"{run.project} · {run.process} · {run.subject or run.id}: {state} ({where}, started {run.started[:16]})"
 
 
@@ -78,7 +81,7 @@ async def cmd_status(client: Client, settings: EngineSettings, a: argparse.Names
     for s in snap.schedules:
         print(schedule_line(s))
     recent = runlog.recent(a.recent)
-    waits = ops.waiting_ids(settings) if any(r.ended is None for r in recent) else frozenset()
+    waits = ops.waits(settings) if any(r.ended is None for r in recent) else ops.Waits()
     for run in recent:
         print(run_line(run, waits))
     if not snap.settings.unattended:
@@ -305,6 +308,10 @@ async def cmd_inbox(client: Client, settings: EngineSettings, a: argparse.Namesp
     if not items:
         print("nothing waits for you")
     for i in items:
+        if i.get("unread"):
+            print(f"{i['project']} · {i['name']} · {i['subject'] or i['run']}: {i['step_name']} — whether it waits for "
+                  f"you is unknown: {i['unread']}")
+            continue
         where = "" if i["executor"] == "engine" else " (in a developer's session: answer it there)"
         print(f"{i['project']} · {i['name']} · {i['subject'] or i['run']}: {i['step_name']} — "
               f"{' / '.join(i['outcomes'])}{where}\n  factory brief {i['run']}\n"

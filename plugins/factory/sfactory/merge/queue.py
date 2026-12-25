@@ -53,7 +53,7 @@ class Entry:
     outcome: str = ""  # why it was put out, as a word its own run routes on: conflict, checks, or rules (lane.OUTCOMES)
     log: str = ""  # what failed CI printed, when that is why it was put out
     candidate: str = ""  # the commit under test: the base plus the change (the head itself when already current)
-    base: str = ""  # the commit the candidate was built on
+    base: str = ""  # the commit the candidate was built on; once put out, the base it failed against
     reruns: int = 0  # times the candidate's failed checks were run again
     landed: str = ""  # the commit the default branch moved to
     landed_at: str = ""
@@ -77,11 +77,7 @@ def db_path() -> Path:
 
 @contextmanager
 def _db() -> Iterator[sqlite3.Connection]:
-    path = db_path()
-    path.parent.mkdir(parents=True, exist_ok=True)
-    with closing(sqlite3.connect(path, timeout=30)) as con:
-        con.execute("PRAGMA journal_mode=WAL")
-        con.executescript(SCHEMA)
+    with closing(stores.open_db(db_path(), SCHEMA, timeout=30)) as con:
         with con:
             yield con
 

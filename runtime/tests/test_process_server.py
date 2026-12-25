@@ -618,13 +618,44 @@ class StepPolicyTest(ProcessServerCase):
         self.assertIsNone(result["flaky"])
         self.assertEqual(result["after"], "fast")
 
-    async def test_default_is_three_attempts(self):
+    async def test_by_default_a_step_runs_again_once_for_each_cause_and_fails_on_a_cause_seen_before(self):
+        """No count of tries: a failure with a new cause (its class and first line, numbers masked) runs the step
+        again; the same cause twice takes the step's failed path."""
+        for errors, ends, calls in (
+            ([("OperationalError", "database is locked (after 5012 ms)")], "ok", 2),  # a lock, then it works
+            ([("OperationalError", "database is locked (after 5012 ms)"),
+              ("OperationalError", "database is locked (after 30 ms)")], None, 2),  # the same cause twice
+            ([("OperationalError", "database is locked"), ("ConnectionError", "connection reset")], "ok", 3),
+        ):
+            with self.subTest(errors=errors):
+                said: list[str] = []
+
+                @activity.defn(name="fails_then_works_activity")
+                async def fails_then_works() -> str:
+                    said.append("called")
+                    if len(said) <= len(errors):
+                        kind, message = errors[len(said) - 1]
+                        raise ApplicationError(message, type=kind)
+                    return "ok"
+
+                process_def = {"steps": [activity_step("flaky", "fails_then_works_activity", timeout=5,
+                                                       on_error="continue")]}
+                async with self.worker([fails_then_works]):
+                    result = await self.run_process(LinearProcessWorkflow.run, process_def)
+                self.assertEqual((result["flaky"], len(said)), (ends, calls))
+
+    async def test_a_failure_the_activity_calls_final_is_never_run_again(self):
         attempts: list[int] = []
         process_def = {"steps": [activity_step("flaky", "always_fails_activity", timeout=5, on_error="continue")]}
-        async with self.worker([always_fails(attempts)]):
+
+        @activity.defn(name="always_fails_activity")
+        async def final() -> dict:
+            attempts.append(1)
+            raise ApplicationError("bad input", type="ValueError", non_retryable=True)
+
+        async with self.worker([final]):
             result = await self.run_process(LinearProcessWorkflow.run, process_def)
-        self.assertEqual(attempts, [1, 2, 3])
-        self.assertIsNone(result["flaky"])
+        self.assertEqual((attempts, result["flaky"]), ([1], None))
 
     async def test_exhausted_retries_fail_workflow_without_on_error(self):
         attempts: list[int] = []

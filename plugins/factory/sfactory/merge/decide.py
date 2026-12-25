@@ -10,8 +10,6 @@ from fnmatch import fnmatchcase
 
 from .model import FAILED_CONCLUSIONS, WORLD_CONCLUSIONS, Check, PullRequest, Verdict
 
-DOCS_SETTLE_SECONDS = 300  # a docs-only PR with no checks at all must be this old, so CI isn't simply late to appear
-
 Review = Callable[[str, str], tuple[bool, str]]  # (the PR's body, its author) -> (ok, what is missing)
 
 

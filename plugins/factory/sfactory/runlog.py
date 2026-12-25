@@ -7,6 +7,7 @@ deterministic commands around its steps. The one record every executor writes (a
     set_subject(run_id, target, subject)        what a run acts on, once it has it (a run that made its task)
     set_workflow(run_id, workflow) / hold(run_id, why)   the engine's workflow running it; what it waits for besides a
                                                 step ("spend": its next agent step waits for the spend switch)
+    await_event(run_id, events, match) / waiting(run)   its open script step waits for an event (held "event")
     begin(run_id, step, model) -> StepRow       a step starts (its attempt counted); one step is open at a time
     end(run_id, result) -> StepRow              the open step ends: ok, failed, or a human step's outcome
     hook(run_id, seq, phase, name, kind, code, seconds)   a command or script around a step, or a script step's command
@@ -35,14 +36,13 @@ import datetime as dt
 import json
 import os
 import re
-import secrets
 import sqlite3
 from collections.abc import Iterable
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from . import stores
+from . import engine, stores
 from .causes import (BUDGET as BUDGET, CHANGE as CHANGE, CONTRACT as CONTRACT, ENGINE as ENGINE,  # the run log's causes,
                      RESUMED as RESUMED, WORLD as WORLD, resume, resumed)  # read as runlog.WORLD
 
@@ -70,9 +70,15 @@ class RunLogError(ValueError):
     """A record that doesn't fit the run's state (no such run, a step already open, nothing open to end)."""
 
 
+def _state() -> Path:
+    return Path(os.environ.get("FACTORY_ENGINE_STATE", "~/.local/state/solo")).expanduser()
+
+
 def db_path() -> Path:
-    state = Path(os.environ.get("FACTORY_ENGINE_STATE", "~/.local/state/solo")).expanduser()
-    return stores.path(state, "runs")  # FACTORY_RUNS_DB names another file
+    return stores.path(_state(), "runs")  # FACTORY_RUNS_DB names another file
+
+
+NUMBERS = "CREATE TABLE last(prefix TEXT PRIMARY KEY, n INTEGER NOT NULL);"  # the run-ids store's one table
 
 
 def now() -> str:
@@ -101,7 +107,10 @@ class StepRow:
 
 
 PLACE = "place"  # held for a run place (`Slots`, `take`)
-HOLDS = {"spend": "waits for the spend switch", PLACE: "waits for a run place"}  # what holds a run besides a step, and how a page says it
+EVENT = "event"  # held while its open script step waits for an event (`await_event`): it holds no place meanwhile
+HOLDS = {"spend": "waits for the spend switch", PLACE: "waits for a run place",
+         EVENT: "waits for an event"}  # what holds a run besides a step, and how a page says it
+WAITS = "waits"  # the run data of a run held EVENT: what it waits for (`Wait`, as JSON)
 
 
 @dataclass
@@ -152,7 +161,8 @@ class Run:
         return sum(s.step == step and s.result == "failed" and s.cause in (CHANGE, "") for s in self.steps)
 
     def interruptions(self, step: str) -> int:
-        """How many times the machine's sleep cut the step short: no verdict on the work, so not a failure."""
+        """How many times the machine's sleep cut the step short since a person last let it go on: no verdict on the
+        work, so not a failure."""
         count = 0
         for s in reversed(self.steps):  # back to the last time a person let the step go on
             if s.step == step and resumed(s.cause):
@@ -169,8 +179,7 @@ class Run:
         return sum(s.step == step and s.result == "ok" and s.cause == word for s in self.steps)
 
     def transients(self, step: str) -> int:
-        """How many times the step failed because of the world, not its work (a cancelled runner, a network): what its
-        `transient_retries` bound."""
+        """How many times the step failed because of the world, not its work (a cancelled runner, a network)."""
         return self.caused(step, WORLD)
 
     def as_dict(self) -> dict:
@@ -239,6 +248,67 @@ def step_away(run_id: str) -> bool:
 
 
 @dataclass(frozen=True)
+class Wait:
+    """What a run's open script step waits for: one of `events` whose data holds `match` (the step's command says
+    which, its block which events it may wait on). No time ends it: the event does, or a person stops the run."""
+    events: tuple[str, ...]
+    match: dict[str, str]
+    says: str = ""  # the step's own words on what it waits for
+    since: str = ""  # when the wait began (ISO, UTC)
+
+    def wakes(self, event: str, data: dict[str, str]) -> bool:
+        """Whether the event is one this wait is for: its name is one of `events` and its data holds `match`."""
+        return event in self.events and all(data.get(k) == v for k, v in self.match.items())
+
+    @property
+    def words(self) -> str:
+        """How a page and the status line say it: "waits for lane.landed or lane.out on pr 12, since 2026-12-24T21:00"."""
+        on = ", ".join(f"{k} {v}" for k, v in sorted(self.match.items()))
+        return f"waits for {' or '.join(self.events)}" + (f" on {on}" if on else "") + f", since {self.since[:16]}"
+
+
+def waiting(run: Run) -> Wait | None:
+    """The event the run waits for, while it is open and held EVENT; None otherwise."""
+    return None if run.ended else wait_of(run.held, run.data)
+
+
+def wait_of(held: str, data: dict[str, str]) -> Wait | None:
+    """The wait a run's hold and data record (a page that has the run as a dict reads it too); None when not held EVENT."""
+    if held != EVENT:
+        return None
+    try:
+        raw = json.loads(data.get(WAITS, ""))
+        return Wait(tuple(raw["events"]), dict(raw["match"]), str(raw.get("says", "")), str(raw.get("since", "")))
+    except (ValueError, KeyError, TypeError):
+        return None
+
+
+def holds_words(held: str, data: dict[str, str] | None = None) -> str:
+    """What holds an open run, in words: a wait for an event names it and since when ("waits for lane.landed or
+    lane.out on pr 12, since …"); another hold says HOLDS' words."""
+    wait = wait_of(held, data or {})
+    return wait.words if wait else HOLDS.get(held, held)
+
+
+def await_event(run_id: str, events: Iterable[str], match: dict[str, str], says: str = "") -> bool:
+    """The run's open step waits for one of `events` whose data holds `match`: the run is held EVENT and gives its run
+    place back (as `step_away` does) until a step that needs the code takes one again. The same wait again keeps when
+    it began. Whether it gave a place back. Safe to run twice: the second finds the same wait and changes nothing."""
+    run = _need(run_id)
+    if run.ended or run.open_step is None:
+        raise RunLogError(f"run `{run_id}` has no open step to wait")
+    was = waiting(run)
+    events = tuple(events)
+    since = was.since if was and (was.events, was.match) == (events, match) else now()
+    data = {**run.data, WAITS: json.dumps({"events": list(events), "match": match, "says": says, "since": since})}
+    gave = bool(run.data.get(SLOT)) and run.data[SLOT] != AWAY and run.held != PLACE
+    if gave:
+        data[SLOT] = AWAY
+    _set(run_id, held=EVENT, data=json.dumps(data))
+    return gave
+
+
+@dataclass(frozen=True)
 class Place:
     """What `take` found: whether the run may work now, else who holds the places and how many wait before it."""
     go: bool
@@ -288,12 +358,12 @@ def take(run_id: str, slots: Slots) -> Place:
 
 
 def connect() -> sqlite3.Connection:
-    path = db_path()
-    path.parent.mkdir(parents=True, exist_ok=True)
-    con = sqlite3.connect(path, timeout=30)
-    con.execute("PRAGMA journal_mode=WAL")
-    con.executescript(SCHEMA)
-    return con
+    return _store(db_path(), SCHEMA)
+
+
+def _store(path: Path, schema: str) -> sqlite3.Connection:
+    """The run log, or the run-ids store beside it: a write waits this long for the one before it."""
+    return stores.open_db(path, schema, timeout=30)
 
 
 RUN_FIELDS = ("id", "project", "root", "process", "target", "subject", "who", "session", "executor", "billing",
@@ -399,7 +469,7 @@ def start(project: str, root: str, process: str, *, target: str = "project", sub
         if kept_back and (holder := _busy(con, project, process, run.target, subject)):
             con.execute("ROLLBACK")
             raise Busy(holder)
-        _insert(con, run)
+        _insert(con, _named(con, run))
         con.execute("COMMIT")
     finally:
         con.close()
@@ -410,8 +480,30 @@ def _new(project: str, root: str, process: str, **fields: Any) -> Run:
     fields["target"] = fields.get("target") or "project"
     fields["data"] = dict(fields.get("data") or {})
     held = PLACE if fields["data"].get(SLOT) else ""  # it waits for a run place until it takes one (`take`)
-    return Run(id=f"{process}-{dt.datetime.now(dt.timezone.utc):%Y%m%d-%H%M%S}-{secrets.token_hex(2)}",
-               project=project, root=root, process=process, started=now(), held=held, **fields)
+    return Run(id="", project=project, root=root, process=process, started=now(), held=held, **fields)
+
+
+def _named(con: sqlite3.Connection, run: Run) -> Run:
+    """The run with its id, `<flow>-<UTC second>-<machine>-<n>`. The machine is this machine's fleet id, unique in the
+    fleet, so no two machines' runs share an id, though their branches meet in one origin (runner.run_place). n, in
+    hex, is the next of that flow in that second on this machine: one more than the last the machine's run-ids store
+    took, which every run log of the machine numbers from (a version change's old and new file, a second log), and
+    than the highest this run log holds (a build from before the run-ids store writes only here). The caller holds
+    this run log's write lock (BEGIN IMMEDIATE) from here to the insert, and the run-ids store's is held while it
+    numbers, so no two runs of one machine share an id however many start at once, in however many run logs. n holds
+    no hyphen, so an id's last part is its n and the rest its flow, second and machine: one id, one machine."""
+    prefix = f"{run.process}-{dt.datetime.now(dt.timezone.utc):%Y%m%d-%H%M%S}-{engine.machine_id()}-"
+    taken = [row[0][len(prefix):] for row in
+             con.execute("SELECT id FROM runs WHERE id >= ? AND id < ?", (prefix, prefix + "\x7f"))]
+    here = max((int(s, 16) for s in taken if re.fullmatch(r"[0-9a-f]+", s)), default=-1) + 1
+    with contextlib.closing(_store(stores.path(_state(), "run-ids"), NUMBERS)) as numbers:
+        numbers.execute("BEGIN IMMEDIATE")
+        last = numbers.execute("SELECT n FROM last WHERE prefix=?", (prefix,)).fetchone()
+        n = max(here, last[0] + 1 if last else 0)
+        numbers.execute("INSERT OR REPLACE INTO last VALUES(?, ?)", (prefix, n))
+        numbers.execute("COMMIT")
+    run.id = f"{prefix}{n:04x}"
+    return run
 
 
 def _insert(con: sqlite3.Connection, run: Run) -> None:
@@ -430,8 +522,9 @@ def refused(project: str, process: str, *, target: str, subject: str, who: str, 
     run.ended, run.result = run.started, "skipped"
     con = connect()
     try:
-        _insert(con, run)
-        con.commit()
+        con.execute("BEGIN IMMEDIATE")  # named and inserted under the write lock
+        _insert(con, _named(con, run))
+        con.execute("COMMIT")
     finally:
         con.close()
     return run
@@ -514,6 +607,8 @@ def end(run_id: str, result: str, auto: bool = False, who: str = "", person: boo
         con.commit()
     finally:
         con.close()
+    if run.held == EVENT:  # the step that waited has ended: nothing holds the run now
+        _set(run_id, held="", data=json.dumps({k: v for k, v in run.data.items() if k != WAITS}))
     undrive(run_id)
     return row
 
@@ -528,6 +623,7 @@ def hook(run_id: str, seq: int, phase: str, name: str, kind: str, code: int, sec
 
 
 WAITED = "waited"  # a hook phase: inside an agent step, a person's answer to its question was waited for (`seconds`)
+GRANTED = "granted"  # a hook phase: a person gave the step one more time budget in this run (flow.budget_left)
 
 
 def waits(project: str, since: dt.datetime | None = None) -> dict[tuple[str, int], float]:
@@ -659,10 +755,8 @@ def why(run: Run) -> str:
         return "no step failed: the engine failed the run between steps"
     note = next((str(o["note"]) for o in outputs(run.id) if o["seq"] == failed.seq and o["note"]), "")
     said = f"step `{failed.step}` failed"
-    if failed.cause == WORLD:  # it ran again by itself until its tries were spent: what is left is a person's
-        times = run.transients(failed.step)
-        said += (f" outside the change {'once' if times == 1 else f'{times} times'} and ran out of tries; resume the "
-                 "run once what failed it is back")
+    if failed.cause == WORLD:  # outside the change: what is left is a person's
+        said += " outside the change; resume the run once what failed it is back"
     return said + (f": {note}" if note else "")
 
 
@@ -730,21 +824,24 @@ def streak(project: str, process: str, step: str) -> int:
     return count
 
 
-def failed_in_a_row(project: str, process: str, executor: str = "engine") -> int:
-    """Failed runs of a process in a row, newest first: an ok run ends the count; an interrupted, stopped, skipped or
-    person-ended run neither counts nor ends it (the engine pauses a flow's schedules at PAUSE_AFTER_FAILURES)."""
+def failed_row(project: str, process: str, executor: str = "engine") -> list[Run]:
+    """The failed runs of a process in a row, newest first: an ok run ends the row; an interrupted, stopped, skipped or
+    person-ended run is not in it and does not end it (the engine pauses a flow's schedules by it:
+    flow.failed_before)."""
     con = connect()
     try:
-        rows = con.execute("SELECT result FROM runs WHERE project=? AND process=? AND executor=? AND ended IS NOT NULL "
-                           "ORDER BY ended DESC LIMIT 200", (project, process, executor)).fetchall()
+        rows = con.execute(f"SELECT {RUN_COLUMNS} FROM runs WHERE project=? AND process=? AND executor=? "
+                           "AND ended IS NOT NULL ORDER BY ended DESC", (project, process, executor))  # up to an ok
+        found = []
+        for row in rows:
+            run = _load(con, row)
+            if run.result == "ok":
+                break
+            if run.result == "failed":
+                found.append(run)
+        return found
     finally:
         con.close()
-    count = 0
-    for (result,) in rows:
-        if result == "ok":
-            break
-        count += result == "failed"
-    return count
 
 
 def lose_trust(project: str, process: str, step: str, reason: str, run: str = "") -> None:

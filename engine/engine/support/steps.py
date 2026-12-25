@@ -30,7 +30,7 @@ from factory_runtime.support.core import model
 from factory_runtime.support.core.support import NOTHING, Question, Support
 
 from engine import ops
-from engine.factory import config, outputs, runlog, tasks_port, tasks_steps
+from engine.factory import config, flow as factory_flow, outputs, runlog, tasks_port, tasks_steps
 from engine.settings import EngineSettings
 from engine.support import service
 from engine.support.adapters import EngineOperator, git, refused_branch, run_of
@@ -117,9 +117,8 @@ def file(job: Job) -> Said:
 def _options(asked: Question, quiet_hours: int) -> list[dict[str, object]]:
     names = {"approved": f"Approve: {asked.offer.says if asked.offer else 'try again'}",
              "changes": "Ask for changes: try again with your note", "rejected": "Reject: leave it"}
-    does = {"approved": (f"Support will {asked.offer.says}. If that does not hold, it may do it again while the "
-                         "project's tries are left (asking you first if this operation is set to ask), then looks for "
-                         "the cause, then asks you." if asked.offer
+    does = {"approved": (f"Support will {asked.offer.says}. If that does not hold, it looks for the cause, then "
+                         "asks you." if asked.offer
                          else "A new round: an operation if one fits, then a new diagnosis, which may file a new ticket."),
             "changes": "The same, and the diagnosis reads your words.",
             "rejected": f"The case closes, and the same cause stays quiet for {quiet_hours} hours."}
@@ -221,7 +220,7 @@ def push(job: Job) -> Said:
     if not pushed and (done := git(tree, "push", "origin", f"HEAD:refs/heads/{branch}")).returncode:
         raise StepError(f"origin refused the push to {branch}: {(done.stderr or done.stdout).strip()[-300:]}")
     said, run = f"{branch} is up to date on origin", run_of(job.settings, branch)
-    if run is None or run.result not in ("failed", "interrupted"):
+    if run is None or run.result not in ("failed", "interrupted") and not factory_flow.asks_again(run):
         return said, ""
     try:
         return f"{said}; {job.operator.resume(run.id).says}", ""

@@ -9,6 +9,7 @@ import io
 import json
 import os
 import sys
+import time
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -39,12 +40,12 @@ def call(sid, target, **over):
 # a project's own flow that proves its change with the full suite, and again after a later step that changed files
 PROVED = flow_of(
     {"id": "build", "block": "factory:implement-feature", "description": "Build"},
-    call("verify", "test-suite", description="Tests on the finished work", on_fail={"back_to": "build", "retries": 2}),
+    call("verify", "test-suite", description="Tests on the finished work", on_fail={"back_to": "build"}),
     {"id": "docs", "block": "factory:sync-docs", "description": "Docs"},
     {"id": "docs-changed", "block": "factory:changed-since", "description": "Did the docs change files?",
      "inputs": {"step": "docs"}, "exits": {"changed": "tests-after-docs"}},
     call("tests-after-docs", "test-suite", description="Tests after the docs", side=True,
-         exits={"ok": "open-pr"}, on_fail={"back_to": "build", "retries": 2}),
+         exits={"ok": "open-pr"}, on_fail={"back_to": "build"}),
     {"id": "open-pr", "block": "factory:open-pr", "description": "Open the PR"})
 
 
@@ -120,7 +121,7 @@ class CallRoutes(Suite):
                 checks = [e for e in entries if e["block"] == "factory:ci-checks"]
                 work = "upgrade" if pid == "upgrade" else "build"
                 # one CI wait, on the head the person is asked about: nothing changes it after the checks
-                self.assertEqual([c["on_fail"] for c in checks], [{"back_to": work, "retries": 2}], pid)
+                self.assertEqual([c["on_fail"] for c in checks], [{"back_to": work}], pid)
                 self.assertEqual({e["calls"][-1][1] for e in entries if e["block"] == "factory:deprecations"},
                                  {"deprecation-check"} if pid == "upgrade" else set())
                 nodes = list(flowgraph.nodes(entries, sdlc.stages(callflow.expand(library, pid).steps), str))
@@ -134,14 +135,14 @@ class CallRoutes(Suite):
     def test_a_calls_failure_and_pass_go_where_the_caller_says(self):
         two = flow_of({"id": "one", "block": "repo:ok"}, {"id": "own", "block": "repo:ok", "on_fail": "continue"})
         self.make({"two": two, "main": flow_of(
-            {"id": "work", "block": "repo:ok"}, call("prove", "two", on_fail={"back_to": "work", "retries": 2}),
+            {"id": "work", "block": "repo:ok"}, call("prove", "two", on_fail={"back_to": "work"}),
             call("suite", "test-suite", description="Prove it", side=True, exits={"ok": "last"},
                  on_fail={"back_to": "work"}),
             {"id": "last", "block": "repo:ok", "on_fail": {"back_to": "suite"}})})
         made = callflow.expand(self.project(), "main")
         self.assertEqual(made.problems, [])
         by = {s["id"]: s for s in made.steps}
-        self.assertEqual(by["prove.one"]["on_fail"], {"back_to": "work", "retries": 2})
+        self.assertEqual(by["prove.one"]["on_fail"], {"back_to": "work"})
         self.assertEqual(by["prove.own"]["on_fail"], "continue")  # a step's own wins
         self.assertEqual(by["suite.run"]["exits"], {"ok": "last"})
         self.assertEqual(by["suite.run"]["description"], "Prove it")  # one step goes by the call's name
@@ -329,8 +330,9 @@ class Upgrade(Suite):
         self.agent("upgrade", keep={"pr.md": "a 1 → 2\n", **NOTHING_KEPT})  # changes nothing
         self.script("file-tasks")
         self.script("moved")
-        self.assertFalse(self.script("deprecations.run")["ok"])  # the check runs again
-        self.assertEqual(self.next(), "done:failed")
+        self.assertFalse(self.script("deprecations.run")["ok"])  # the check runs again, and fails the same way
+        view = flow.advance(self.p, runlog.get(self.run_id))  # a person decides: it never ends ok without a PR
+        self.assertEqual((view["step"]["id"], view["how"]), ("deprecations.run", "ask"))
         self.assertEqual(self.ran().count("deprecations.run"), 2)
 
     def test_a_clean_upgrade_goes_on_to_its_pr(self):
@@ -442,6 +444,66 @@ class FailedLog(Suite):
         log = self.base / "log.txt"
         flow.run_action(self.base, {"run": "echo fine"}, dict(os.environ), log)
         self.assertFalse(log.exists())
+
+
+
+def alive(pid: int) -> bool:
+    try:
+        os.kill(pid, 0)
+        return True
+    except ProcessLookupError:
+        return False
+
+
+def until(check, what: str) -> None:
+    """Wait for `check()`, a state the test is about, up to the one deadline a test run has."""
+    deadline = time.monotonic() + 10
+    while not check():
+        if time.monotonic() > deadline:
+            raise AssertionError(f"still not {what}")
+        time.sleep(0.05)
+
+
+class Commands(Suite):
+    """A script step's commands end when they end: the factory gives them no time of its own, so a step that waits
+    (for CI, for its landing) ends at its own declared wait. A command that is stopped, at a limit its project declared
+    or because the step is stopped under it, goes with every process it started."""
+
+    def test_a_steps_commands_are_given_no_time_limit(self):
+        self.make({"proved": PROVED}, toml='[verify]\ncommands = ["true"]\n')
+        self.start("proved")
+        self.agent("build", **{"a.txt": "x\n"})
+        given, real = [], flow.run_action
+
+        def spy(root, action, env, log=None, started=None):
+            given.append(action)
+            return real(root, action, env, log, started)
+
+        with mock.patch.object(flow, "run_action", spy):
+            self.assertTrue(self.script("verify.run")["ok"])
+        self.assertTrue(given)
+        self.assertEqual([a["name"] for a in given if "timeout_seconds" in a], [])
+
+    def test_a_command_stopped_at_its_declared_limit_takes_every_process_it_started(self):
+        child = self.base / "child"
+        done = flow.run_action(self.base, {"run": f"sleep 30 & echo $! > {child}; wait", "timeout_seconds": 1},
+                               dict(os.environ))
+        self.assertEqual(done["code"], 124)
+        until(lambda: not alive(int(child.read_text())), "gone: the command's own child")
+
+    def test_a_command_whose_step_is_stopped_under_it_takes_every_process_it_started(self):
+        child, leader = self.base / "child", []
+
+        def started(pid: int) -> None:
+            leader.append(pid)
+            until(lambda: child.exists() and child.read_text().strip(), "started: the command's child")
+            raise KeyboardInterrupt  # the step stopped: a cancel, a shutdown
+
+        with self.assertRaises(KeyboardInterrupt):
+            flow.run_action(self.base, {"run": f"sleep 30 & echo $! > {child}; wait"}, dict(os.environ),
+                            started=started)
+        until(lambda: not alive(int(child.read_text())), "gone: the command's own child")
+        until(lambda: not alive(leader[0]), "gone: the command")
 
 
 if __name__ == "__main__":

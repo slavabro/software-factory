@@ -1,6 +1,6 @@
 """A script step reports a named outcome and routes it through `exits` (sfactory/flow.py `_after`, `cause`, `_reasons`;
 outputs.py `read_outcome`; runlog.py `Run.caused`, `Run.routed`): the word is the row's cause, the table says where it goes,
-bounded by the catalog's `max_retries`; any other failure takes `on_fail` as before. Through the real layers: a temp
+and the same word come again the same way asks a person (`_failed_again`); any other failure takes `on_fail` as before. Through the real layers: a temp
 run log, a real git repo, the real flow runner; no model is called.
 Run: python3 -m unittest discover -s tests"""
 
@@ -18,7 +18,7 @@ import isolation  # noqa: F401,E402 — the user's state is never touched (tests
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "plugins" / "factory"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from sfactory import config, engine, flow, outputs, runlog, sdlc  # noqa: E402
+from sfactory import brief, config, engine, flow, outputs, runlog, sdlc  # noqa: E402
 from test_flow import SHOP, Base, git, make_project  # noqa: E402
 
 # The gate's command reads "<word> <exit code>" from $GATE_CTL: it writes the word ("-" for none) to its result file
@@ -41,19 +41,19 @@ ROUTE = flow_of(
     {"id": "sync", "block": "repo:build", "description": "Sync", "side": True},
     {"id": "recheck", "block": "repo:ok", "side": True, "exits": {"ok": "check"}},
     {"id": "check", "block": "repo:gate", "description": "Check", "exits": {"conflict": "sync"},
-     "on_fail": {"back_to": "work", "retries": 1}},
+     "on_fail": {"back_to": "work"}},
     {"id": "land", "block": "repo:ok"},
 )
 # the same word the block reports, with no exit for it: a plain failure
 NO_EXIT = flow_of(
     {"id": "work", "block": "repo:ok"},
-    {"id": "check", "block": "repo:gate", "on_fail": {"back_to": "work", "retries": 1}},
+    {"id": "check", "block": "repo:gate", "on_fail": {"back_to": "work"}},
     {"id": "land", "block": "repo:ok"},
 )
 # a word routed to `end`: the run ends failed
 TO_END = flow_of(
     {"id": "work", "block": "repo:ok"},
-    {"id": "check", "block": "repo:gate", "exits": {"conflict": "end"}, "on_fail": {"back_to": "work", "retries": 1}},
+    {"id": "check", "block": "repo:gate", "exits": {"conflict": "end"}, "on_fail": {"back_to": "work"}},
     {"id": "land", "block": "repo:ok"},
 )
 # a word that leads back to earlier work, reported by a step that passes
@@ -66,23 +66,23 @@ BACK = flow_of(
 MAKES = flow_of(
     {"id": "work", "block": "repo:ok"},
     {"id": "check", "block": "repo:gate", "makes": ["gate.md"], "exits": {"conflict": "work"},
-     "on_fail": {"back_to": "work", "retries": 1}},
+     "on_fail": {"back_to": "work"}},
     {"id": "land", "block": "repo:ok"},
 )
-# a routed step the world may also fail: each cause keeps its own count
+# a routed step the world may also fail: each cause is its own
 MIXED = flow_of(
     {"id": "work", "block": "repo:ok"},
     {"id": "sync", "block": "repo:build", "description": "Sync"},
     {"id": "check", "block": "repo:gate", "exits": {"conflict": "sync"}, "transient_exits": [75],
-     "transient_retries": 1, "on_fail": {"back_to": "work", "retries": 1}},
+     "on_fail": {"back_to": "work"}},
     {"id": "land", "block": "repo:ok"},
 )
 # two agent steps with a continue and a transient script between: what starts a round of the catch-up merge
 ROUND = flow_of(
     {"id": "work", "block": "repo:build", "description": "Work"},
-    {"id": "check", "block": "repo:plain", "on_fail": {"back_to": "work", "retries": 1}},
+    {"id": "check", "block": "repo:plain", "on_fail": {"back_to": "work"}},
     {"id": "go-on", "block": "repo:plain", "description": "Go on", "on_fail": "continue"},
-    {"id": "flaky", "block": "repo:plain", "description": "Flaky", "transient_exits": [75], "transient_retries": 1},
+    {"id": "flaky", "block": "repo:plain", "description": "Flaky", "transient_exits": [75]},
     {"id": "brief", "block": "repo:build", "description": "Brief"},
 )
 # a side step first in the list: the run starts on the normal pass, and reaches it only by its route
@@ -94,9 +94,9 @@ SIDE_FIRST = flow_of(
 # what every flow did before: a script with no exits
 PLAIN = flow_of(
     {"id": "work", "block": "repo:ok"},
-    {"id": "check", "block": "repo:plain", "on_fail": {"back_to": "work", "retries": 1}},
+    {"id": "check", "block": "repo:plain", "on_fail": {"back_to": "work"}},
     {"id": "go-on", "block": "repo:plain", "on_fail": "continue"},
-    {"id": "flaky", "block": "repo:plain", "transient_exits": [75], "transient_retries": 1},
+    {"id": "flaky", "block": "repo:plain", "transient_exits": [75]},
     {"id": "land", "block": "repo:build"},
 )
 
@@ -148,6 +148,13 @@ class Outcomes(Base):
     def entry(self, run_id: str, step: str) -> dict:
         return {e["id"]: e for e in flow.plan(self.p, runlog.get(run_id).process)}[step]
 
+    def asks(self, run_id: str, step: str) -> str:
+        """The question the run waits on at `step`, the same failure come again."""
+        view = flow.advance(self.p, runlog.get(run_id))
+        self.assertEqual((view["state"], view["step"]["id"], view["how"]), ("step", step, "ask"), view)
+        self.assertEqual(view["outcomes"], [flow.CONTINUE, flow.STOP])
+        return view["question"]
+
     def to_check(self, run_id: str) -> None:
         self.step(run_id, "work")
         self.step(run_id, "name")
@@ -194,31 +201,32 @@ class Routing(Outcomes):
         self.assertEqual(self.next(run_id), "work")
         self.assertEqual(runlog.get(run_id).failures("check"), 1)
 
-    def test_a_declared_word_the_step_has_no_exit_for_takes_on_fail_and_counts(self):
+    def test_a_declared_word_the_step_has_no_exit_for_takes_on_fail(self):
         run_id = self.start("no-exit")
         self.step(run_id, "work")
         self.gate("conflict")
         self.step(run_id, "check")
-        self.assertEqual(runlog.get(run_id).steps[-1].cause, runlog.CHANGE)  # not routed, so a plain failure, bounded as before
+        self.assertEqual(runlog.get(run_id).steps[-1].cause, runlog.CHANGE)  # not routed, so a plain failure
         self.assertEqual(self.next(run_id), "work")
         self.step(run_id, "work")
         self.step(run_id, "check")
-        self.assertEqual(self.next(run_id), "done:failed")  # retries 1: the second failure ends it
+        self.assertIn("`check` failed the same way again", self.asks(run_id, "check"))  # the same: a person decides
 
-    def test_the_sixth_routed_word_at_one_step_ends_the_run_failed(self):
+    def test_a_routed_word_that_comes_again_the_same_way_asks_and_continue_routes_it(self):
         run_id = self.start()
         self.to_check(run_id)
         self.gate("conflict")
-        limit = self.p.catalog.max_retries
-        for _ in range(limit):
-            self.step(run_id, "check")
-            self.step(run_id, "sync")
-            self.step(run_id, "recheck")
         self.step(run_id, "check")
-        self.assertEqual(self.next(run_id), "done:failed")
+        self.step(run_id, "sync")
+        self.step(run_id, "recheck")
+        self.step(run_id, "check")
+        question = self.asks(run_id, "check")
+        self.assertIn("Try 1 (attempt 1): ", question)
+        self.assertIn("Try 2 (attempt 2): ", question)
+        flow.answer(self.p, run_id, "check", flow.CONTINUE, who="cli", person=True)
         run = runlog.get(run_id)
-        self.assertEqual((run.result, run.caused("check", "conflict")), ("failed", limit + 1))
-        self.assertIn("step `check` failed", runlog.why(run))
+        self.assertEqual((run.steps[-1].result, run.steps[-1].cause), ("failed", "conflict"))
+        self.assertEqual(self.next(run_id), "sync")  # as the word routes
 
     def test_a_passing_steps_routed_word_goes_to_its_exit(self):
         run_id = self.start()
@@ -251,28 +259,30 @@ class Routing(Outcomes):
         self.step(run_id, "check")
         self.assertEqual(self.next(run_id), "done:ok")
 
-    def test_a_passing_steps_word_is_bounded_too(self):
+    def test_a_passing_steps_word_that_comes_again_the_same_way_asks_too(self):
         run_id = self.start()
         self.to_check(run_id)
         self.gate("conflict", 0)
-        limit = self.p.catalog.max_retries
-        for _ in range(limit):
-            self.step(run_id, "check")
-            self.step(run_id, "sync")
-            self.step(run_id, "recheck")
         self.step(run_id, "check")
-        self.assertEqual(self.next(run_id), "done:failed")
-        self.assertEqual(runlog.get(run_id).routed("check", "conflict"), limit + 1)
+        self.step(run_id, "sync")
+        self.step(run_id, "recheck")
+        self.step(run_id, "check")
+        self.asks(run_id, "check")
+        flow.answer(self.p, run_id, "check", flow.CONTINUE, who="cli", person=True)
+        run = runlog.get(run_id)
+        self.assertEqual((run.steps[-1].result, run.steps[-1].cause), ("ok", "conflict"))  # ended as it would have
+        self.assertEqual(self.next(run_id), "sync")
 
-    def test_a_passing_word_that_leads_back_is_taken_a_bounded_number_of_times(self):
+    def test_a_passing_word_that_leads_back_asks_when_it_comes_again_the_same_way(self):
         run_id = self.start("back")
         self.gate("conflict", 0)
-        for _ in range(self.p.catalog.max_retries):
-            self.step(run_id, "work")
-            self.step(run_id, "check")
         self.step(run_id, "work")
         self.step(run_id, "check")
-        self.assertEqual(self.next(run_id), "done:failed")
+        self.step(run_id, "work")
+        self.step(run_id, "check")
+        self.asks(run_id, "check")
+        flow.answer(self.p, run_id, "check", flow.STOP, who="cli", person=True)
+        self.assertEqual(runlog.get(run_id).result, "stopped")
 
     def test_a_word_routed_to_end_ends_the_run_failed(self):
         run_id = self.start("to-end")
@@ -295,22 +305,22 @@ class Routing(Outcomes):
         self.assertEqual(self.next(run_id), "work")
         self.assertEqual(runlog.get(run_id).failures("check"), 1)
 
-    def test_a_routed_word_and_the_worlds_failure_keep_their_own_counts(self):
+    def test_a_routed_word_and_the_worlds_failure_are_each_their_own_cause(self):
         run_id = self.start("mixed")
         self.step(run_id, "work")
         self.step(run_id, "sync")
         self.gate("-", 75)
         self.step(run_id, "check")
-        self.assertEqual(self.next(run_id), "check")  # the world: the same step again (transient_retries 1)
+        self.assertEqual(self.next(run_id), "check")  # the world: the same step again
         self.gate("conflict")
         self.step(run_id, "check")
-        self.assertEqual(self.next(run_id), "sync")  # the word routes: the transient did not use up its count
+        self.assertEqual(self.next(run_id), "sync")  # the word routes: another cause than the world's
         self.step(run_id, "sync")
         self.gate("-", 75)
         self.step(run_id, "check")
-        self.assertEqual(self.next(run_id), "done:failed")  # the second transient: the conflict did not reset it
+        self.asks(run_id, "check")  # the world's, the same as before: a person decides
         run = runlog.get(run_id)
-        self.assertEqual((run.transients("check"), run.caused("check", "conflict"), run.failures("check")), (2, 1, 0))
+        self.assertEqual((run.transients("check"), run.caused("check", "conflict"), run.failures("check")), (1, 1, 0))
 
     def test_cause_names_only_a_word_the_block_declares_and_the_step_routes(self):
         entry = {"outcomes": ["conflict"], "exits": {"conflict": "sync"}, "transient_exits": [75]}
@@ -428,7 +438,7 @@ class CatchUp(Outcomes):
 class ShippedBehaviour(Outcomes):
     """A script with no `exits` routes as every flow did before."""
 
-    def test_on_fail_back_to_goes_back_and_retries_end_it(self):
+    def test_on_fail_back_to_goes_back_and_the_same_failure_again_asks(self):
         run_id = self.start("plain")
         self.step(run_id, "work")
         self.gate("-")
@@ -436,7 +446,7 @@ class ShippedBehaviour(Outcomes):
         self.assertEqual(self.next(run_id), "work")
         self.step(run_id, "work")
         self.step(run_id, "check")
-        self.assertEqual(self.next(run_id), "done:failed")  # retries 1
+        self.asks(run_id, "check")
 
     def test_continue_goes_on_and_a_transient_cause_runs_it_again(self):
         run_id = self.start("plain")
@@ -451,7 +461,7 @@ class ShippedBehaviour(Outcomes):
         self.assertEqual(runlog.get(run_id).steps[-1].cause, runlog.WORLD)
         self.assertEqual(self.next(run_id), "flaky")  # the world failed: the same step again
         self.step(run_id, "flaky")
-        self.assertEqual(self.next(run_id), "done:failed")  # transient_retries 1
+        self.asks(run_id, "flaky")  # the same way: a person decides
 
 
 # Test 1's merge gate: a real merge probe of origin/main in the run's worktree, always aborted (no merge is left open).
@@ -460,8 +470,9 @@ PROBE = """[ -n "$PROBE_FAILS" ] && { echo "the gate is red"; exit 1; }
 git fetch -q origin main
 if git merge -q --no-commit --no-ff origin/main > /dev/null 2>&1; then git merge --abort 2> /dev/null; exit 0; fi
 git merge --abort 2> /dev/null
-printf '{"summary": "merge conflict with main", "outcome": "conflict"}' > "$FACTORY_RESULT"
-echo "merge conflict with main"
+printf '{"summary": "merge conflict with main", "outcome": "conflict", "facts": {"against": "%s"}}' \
+    "$(git rev-parse origin/main)" > "$FACTORY_RESULT"
+echo "merge conflict with main at $(git rev-parse --short origin/main)"
 exit 1
 """
 # Test 1's flow, shaped like feature-delivery's end: the normal pass falls through past the side steps sync and
@@ -480,7 +491,7 @@ CONFLICT = {
         {"id": "ask", "block": "factory:approve", "description": "Approve the merge", "asks": "always", "binds": "head",
          "exits": {"changes": "work", "rejected": "end"}},
         {"id": "check", "block": "repo:probe", "description": "Wait for the merge gate", "exits": {"conflict": "sync"},
-         "on_fail": {"back_to": "work", "retries": 1}},
+         "on_fail": {"back_to": "work"}},
         {"id": "land", "block": "repo:ok", "description": "Land", "requires": {"ask": "approved"}},
     ],
 }
@@ -568,7 +579,7 @@ class RealConflict(Base):
         done = self.script("check")
         self.assertFalse(done["ok"])
         row = runlog.get(self.run_id).steps[-1]
-        self.assertEqual((row.step, row.result, row.cause), ("check", "failed", "conflict"))
+        self.assertEqual((row.step, row.result, row.cause), ("check", "failed", "conflict"), done)  # what it said
         self.assertEqual(self.next(), "sync")
         began = flow.begin(self.p, self.run_id, "sync")
         self.assertTrue(began["ok"], began)
@@ -696,10 +707,10 @@ class RealConflict(Base):
         self.assertEqual(self.next(), "work")  # on_fail: back to the work, and it counts
         self.assertEqual(runlog.get(self.run_id).failures("check"), 1)
 
-    def test_the_sixth_conflict_at_the_gate_ends_the_run_failed(self):
+    def test_each_conflict_with_a_main_that_moved_goes_round_again_and_asks_nobody(self):
         self.to_the_gate()
-        limit = self.p.catalog.max_retries
-        for n in range(limit):
+        rounds = 3  # any number: each is a conflict with another commit of main, another cause
+        for n in range(rounds):
             self.main_moves(f"main {n}\n")
             self.conflict_then_sync(f"resolved {n}\n")
             for step in ("recheck", "push", "name"):
@@ -708,10 +719,10 @@ class RealConflict(Base):
             self.approve()
         self.main_moves("main once more\n")
         self.assertFalse(self.script("check")["ok"])
-        self.assertEqual(self.next(), "done:failed")
+        self.assertEqual(self.next(), "sync")
         run = runlog.get(self.run_id)
-        self.assertEqual((run.result, run.caused("check", "conflict"), run.failures("check")), ("failed", limit + 1, 0))
-        self.assertIn("step `check` failed", runlog.why(run))
+        self.assertEqual((run.caused("check", "conflict"), run.failures("check")), (rounds + 1, 0))
+        self.assertNotIn(self.run_id, brief.waiting_runs())
 
 
 class ShippedFlows(Base):
@@ -855,7 +866,20 @@ class ConsumerPatches(Base):
                       "set": {"report-merge": {"inputs": {"looks": {"from": "look", "file": "looks.md"}}}}})
         self.clean()
         self.assertIn("sync", self.order())  # its way back is the review, which this patch keeps
+        plan = {e["id"]: e for e in flow.plan(self.p, "feature-delivery")}
+        self.assertEqual(plan["queue"]["requires"], {"approve-merge": ["approved"]})  # the way through checks is left out
         self.starts()
+
+    def test_a_patch_that_skips_every_way_to_the_lane_is_refused_and_the_lane_stays_guarded(self):
+        self.project({"skip": ["approve-merge", "checks"]})
+        for sid in ("queue", "landed"):
+            self.assertTrue([e for e in self.report.errors if f"`{sid}`" in e and "requires" in e
+                             and "`approve-merge` is not an earlier step" in e], (sid, self.report.errors))
+        plan = {e["id"]: e for e in flow.plan(self.p, "feature-delivery")}
+        self.assertEqual(plan["queue"]["requires"], {"any": [{"approve-merge": ["approved"]}, {"checks": ["merged"]}]})
+        nothing = runlog.Run(id="r", project="x", root=str(self.repo), process="feature-delivery", target="project",
+                             subject="", who="", session="", executor="engine", billing="plan", started="t")
+        self.assertNotEqual(flow.unmet(self.p, nothing, plan["queue"]), "")  # it never runs unasked
 
     def test_a_patch_without_the_naming_step_goes_on_past_the_side_path(self):  # (c)
         self.project({"skip": ["name-in-pr"]})

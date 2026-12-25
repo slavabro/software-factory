@@ -28,8 +28,7 @@ with workflow.unsafe.imports_passed_through():
 
 TURNS = 300  # reads before it continues as new
 READ = timedelta(minutes=5)
-TRIES = 2
-LONGEST = READ * TRIES  # the longest a moving feed's run stays open: the read in flight (UPKEEP_LONGEST)
+LONGEST = READ  # the longest a moving feed's run stays open: the read in flight, tried once (UPKEEP_LONGEST)
 MOVE = "move"  # the signal that moves it to the current build
 
 
@@ -80,7 +79,7 @@ class FeedWorkflow:
                 self.last = await workflow.execute_activity(
                     "feed_read", FeedState(ref=self.ref, reconciled_at=0.0 if full else reconciled),
                     result_type=FeedResult, start_to_close_timeout=READ,
-                    retry_policy=RetryPolicy(maximum_attempts=TRIES),
+                    retry_policy=RetryPolicy(maximum_attempts=1),
                     summary="read everything" if full else "read what changed")
             except ActivityError as e:  # e.g. a config this build can't read: said, and tried again next turn
                 self.last = FeedResult(ok=False, message=str(e.cause or e))

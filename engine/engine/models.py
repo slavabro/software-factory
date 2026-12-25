@@ -3,7 +3,7 @@ Pure (no I/O), so workflows import it through the sandbox as a passthrough modul
 
 from __future__ import annotations
 
-from typing import Literal
+from typing import Any, Literal
 
 from pydantic import BaseModel, Field
 
@@ -58,9 +58,18 @@ class FlowRef(BaseModel):
     def workflow_prefix(self) -> str:
         return f"flow/{self.project_id}/{self.process}"
 
-    def schedule_id(self, index: int) -> str:
-        """The Temporal Schedule of the flow's `index`-th `schedule:` trigger."""
-        return f"schedule/{self.project_id}/flow-{self.process}-{index}"
+    def schedule_id(self, n: int) -> str:
+        """The Temporal Schedule of the flow's `n`-th `schedule:` trigger, counted among those alone
+        (sfactory/flow.py schedule_triggers): no other trigger renames it."""
+        return f"schedule/{self.project_id}/flow-{self.process}-{n}"
+
+
+def schedule_of(schedule_id: str) -> tuple[str, str, int] | None:
+    """(project, flow, n) a flow schedule's id names (FlowRef.schedule_id); None when it is not one."""
+    project, _, rest = schedule_id.removeprefix("schedule/").rpartition("/flow-")
+    process, _, n = rest.rpartition("-")
+    return (project, process, int(n)) if schedule_id.startswith("schedule/") and project and process and n.isdigit() \
+        else None
 
 
 class FlowInput(BaseModel):
@@ -108,9 +117,9 @@ class FlowNext(BaseModel):
     resume_from: str = ""  # an agent step that revises another (its `resume`): that step's session is continued
     resume: bool = False  # an agent step a person answered: `prompt` (their answer) continues its own session
     fallback_prompt: str = ""  # with `resume`: the prompt when there is no session to continue
-    # a failure of the world, not the change, is tried again after this pause, never counted against the change's tries:
-    # an agent session by Temporal's retry, a step the world failed (`after_world`, flow.world_retry) by the flow
-    world_pause: int = 60
+    # with `after_world`: seconds to wait before the one rerun (activities/flows.py `world_pause`), else 0
+    world_pause: int = 0
+    question: str = ""  # with how "ask" at a step that is not a person's: what it asks (it failed the same way again)
     after_world: bool = False  # this step runs again because the world failed its last try: it waits `world_pause` first
 
 
@@ -142,6 +151,9 @@ class FlowStepResult(BaseModel):
     message: str = ""
     discussed: bool = False  # flow_begin: a discussion already did this step's work, so no first session runs
     interrupted: bool = False  # flow_end: the machine slept through the step's session: it ended interrupted, no verdict
+    # flow_exec: the script step waits for an event (flow.execute's `waits`: events, match, says): the step stays open,
+    # the run holds nothing, and the workflow waits for the `event` signal, then runs the step again
+    waits: dict[str, Any] = Field(default_factory=dict)
 
 
 class FlowCheck(BaseModel):
@@ -149,7 +161,8 @@ class FlowCheck(BaseModel):
     ok: bool
     why: str = ""  # the failing check and what it printed
     feedback: str = ""  # the prompt that sends it back to the agent
-    retries: int = 0  # the process's bound on extra turns
+    asks: str = ""  # it failed the same way it did before in this run: the question its open step now waits on
+    retries: int = 0  # read only by a workflow begun before once-per-cause, replaying a check it already ran
     capped: bool = False  # the run's cost cap is reached: no more turns
 
 

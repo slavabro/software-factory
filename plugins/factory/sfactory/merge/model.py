@@ -18,6 +18,7 @@ WORLD_CONCLUSIONS = frozenset({"cancelled", "timed_out", "startup_failure"})
 FAILED_CONCLUSIONS = WORLD_CONCLUSIONS | {"failure", "action_required"}
 PASSED_CONCLUSIONS = frozenset({"success", "skipped", "neutral"})
 TEMPFAIL = 75
+MERGED = "MERGED"  # a pull request's state once the forge merged it (`gh pr view --json state`): the goal
 
 
 @dataclass(frozen=True)
@@ -43,6 +44,7 @@ class PullRequest:
     author: str = ""
     labels: tuple[str, ...] = ()
     cross_repo: bool = False  # from a fork: its branch is not ours to read or delete
+    merge_commit: str = ""  # merged: the commit the forge says it merged as (on its base)
     updated: float = 0.0  # epoch seconds
     checks: tuple[Check, ...] = ()
 

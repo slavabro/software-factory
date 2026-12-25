@@ -531,7 +531,7 @@ class VariantsFollowTheProjectsMainFlow(unittest.TestCase):
 
     def test_a_step_referring_to_one_a_variant_leaves_out_makes_it_run_the_main_flow(self):
         project = self.project({"insert": [{"after": "complete", "step": {
-            "id": "qa", "block": "factory:verify", "on_fail": {"back_to": "build", "retries": 1}}}]})
+            "id": "qa", "block": "factory:verify", "on_fail": {"back_to": "build"}}}]})
         self.assertTrue(any("`build`, which this variant leaves out" in w for w in project.report.warnings),
                         project.report.warnings)
         self.assertEqual(self.ids(project, "design-to-main"), self.ids(project, "feature-delivery"))
@@ -1109,8 +1109,9 @@ class TheShippedFlow(unittest.TestCase):
         for gate in ("approve", "approve-merge"):
             self.assertEqual(steps[gate]["asks"], "always")
         self.assertEqual(steps["approve-merge"]["binds"], "head")
-        self.assertEqual(steps["queue"]["requires"], {"approve-merge": "approved"})
-        self.assertEqual(steps["landed"]["requires"], {"approve-merge": "approved"})
+        yes = {"any": [{"approve-merge": "approved"}, {"checks": "merged"}]}  # the person's yes, or their own merge
+        self.assertEqual(steps["queue"]["requires"], yes)
+        self.assertEqual(steps["landed"]["requires"], yes)
         self.assertEqual(steps["build"]["requires"], {"approve": "approved"})
 
     def test_the_review_gate_gets_at_least_the_budget_of_the_build(self):
@@ -1123,8 +1124,8 @@ class TheShippedFlow(unittest.TestCase):
         self.assertEqual(steps["open-pr"]["inputs"]["body"], {"from": "bar", "file": "review-gate.md"})
         self.assertNotIn("hold", steps)  # no window between opening and holding
         self.assertEqual(self.IDS[self.IDS.index("gate"):][:4], ["gate", "bar", "open-pr", "checks"])  # once reviewed
-        self.assertEqual(steps["checks"]["on_fail"], {"back_to": "build", "retries": 2})
-        self.assertEqual(steps["bar"]["on_fail"], {"back_to": "build", "retries": 2})
+        self.assertEqual(steps["checks"]["on_fail"], {"back_to": "build"})
+        self.assertEqual(steps["bar"]["on_fail"], {"back_to": "build"})
 
     def test_every_head_the_merge_question_is_asked_about_passed_review_and_ci_as_it_is(self):
         """The principle, on every shipped flow and every route through it: from any step that writes the work (an
@@ -1165,6 +1166,31 @@ class TheShippedFlow(unittest.TestCase):
         revise = base[ids.index("revise-merge")]
         shortcut = [e if e is not revise else {**revise, "exits": {"ok": "approve-merge"}} for e in base]
         self.assertEqual(unchecked_heads(shortcut), ["revise-merge → approve-merge"])  # a revision asked about unreviewed
+
+    def test_every_way_to_the_lane_is_a_yes_on_a_checked_head_or_a_merge_the_person_made(self):
+        """The principle, for what lands: a step that queues or waits for the landing starts only on a person's yes at
+        a step that asks about the head (which the walk above proves reviewed and checked), or on a merge the person
+        made themselves at the forge (the catalog's `person_acts`, as a step reports it). A merged pull request goes to
+        the landing, never back to the build."""
+        project = self.project()
+        acts = set(project.catalog.person_acts)
+        landing = 0
+        for pid in project.processes:
+            entries = flow.plan(project, pid)
+            by = {e["id"]: e for e in entries}
+            for e in (e for e in entries if e["block"] in ("factory:queue", "factory:landed")):
+                landing += 1
+                with self.subTest(flow=pid, step=e["id"]):
+                    ways = e["requires"].get("any") or [e["requires"]]
+                    for way in ways:
+                        self.assertTrue(any(by[s].get("binds") == "head" and "approved" in w for s, w in way.items())
+                                        or any(by[s]["kind"] == "script" and set(w) <= acts for s, w in way.items()),
+                                        (pid, e["id"], way))
+            for checks in (e for e in entries if e["block"] == "factory:ci-checks"):
+                with self.subTest(flow=pid, step=checks["id"]):
+                    target = checks["exits"]["merged"]
+                    self.assertIn(target, {"end"} | {e["id"] for e in entries if e["block"] == "factory:queue"})
+        self.assertGreaterEqual(landing, 4)  # feature delivery's and quick change's queue and landed
 
     def test_the_evals_step_keeps_its_record_and_the_merge_brief_reads_it(self):
         """The local-only tiers keep a record of what ran, or that nothing did, and the brief says so."""

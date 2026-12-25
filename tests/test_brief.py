@@ -52,7 +52,7 @@ class Brief(unittest.TestCase):
         agent.write_text(FAKE_AGENT)
         agent.chmod(0o755)
         self.log = self.base / "agent.log"
-        env = mock.patch.dict(os.environ, {"FACTORY_RUNS_DB": str(self.base / "state" / "runs.db"),
+        env = mock.patch.dict(os.environ, {"FACTORY_ENGINE_STATE": str(self.base / "state"),
                                            "AGENT_LOG": str(self.log),
                                            "PATH": f"{ROOT / 'home/bin'}:{os.environ['PATH']}"})
         env.start()

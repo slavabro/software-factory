@@ -25,7 +25,7 @@ sys.path.insert(0, str(ROOT / "tests"))
 from sfactory import bindings as bindings_mod, board, config, flow, outputs, runlog, sdlc, targets  # noqa: E402
 from sfactory.tasks import migrate, settings as ts, steps  # noqa: E402
 from sfactory.tasks.model import Change, Draft, Task, applied, change_problems, draft_problems, move_problems  # noqa: E402
-from sfactory.tasks.port import Bucket, open_tracker  # noqa: E402
+from sfactory.tasks.port import Bucket, Refused, open_tracker  # noqa: E402
 from sfactory.tasks.providers import memory  # noqa: E402
 from sfactory.tasks.store import TaskStore  # noqa: E402
 from test_flow import git, make_project  # noqa: E402
@@ -159,7 +159,7 @@ class Store(unittest.TestCase):
 
 @contextlib.contextmanager
 def runs_db():
-    with tempfile.TemporaryDirectory() as tmp, mock.patch.dict(os.environ, {"FACTORY_RUNS_DB": f"{tmp}/runs.db"}):
+    with tempfile.TemporaryDirectory() as tmp, mock.patch.dict(os.environ, {"FACTORY_ENGINE_STATE": f"{tmp}/state"}):
         yield
 
 
@@ -345,7 +345,7 @@ class Steps(unittest.TestCase):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.base = Path(tmp.name).resolve()
-        patch = mock.patch.dict(os.environ, {"FACTORY_RUNS_DB": str(self.base / "runs.db"),
+        patch = mock.patch.dict(os.environ, {"FACTORY_ENGINE_STATE": str(self.base / "state"),
                                              "FACTORY_TASKS_DB": str(self.base / "tasks.db")})
         patch.start()
         self.addCleanup(patch.stop)
@@ -500,6 +500,26 @@ class Steps(unittest.TestCase):
         self.assertEqual(json.loads(Path(env["FACTORY_RESULT"]).read_text())["events"],
                          [{"event": "task.done", "data": {"task": key}}])
         steps.close(self.env(run), self.repo)  # a rerun finds it closed
+        self.assertEqual(self.tracker.get(key).status, "done")
+
+    def test_once_its_change_landed_a_tracker_that_fails_to_close_the_task_is_the_worlds_not_the_changes(self):
+        # the change is on the default branch: whatever the tracker says, the step runs again (exit 75) and never
+        # sends the run back to its build
+        from sfactory.merge import queue, rollouts
+        from sfactory.merge.model import TEMPFAIL
+
+        key = self.tracker.create(Draft(title="Ship me", kind="bug")).key
+        run = runlog.start(self.project, str(self.repo), "feature-delivery", target="task", subject=key)
+        steps.start(self.env(run), self.repo)
+        entry = queue.queue(self.project, 7, "a" * 40, "ship", by=run.id)
+        queue.put(entry, state=queue.LANDED, landed="b" * 40, rollout_state=rollouts.HEALTHY)
+        for failure in (steps.TrackerError("the tracker is down"), Refused("db.json: Expecting value")):
+            with mock.patch.object(memory.MemoryTracker, "update", side_effect=failure), \
+                    contextlib.redirect_stderr(io.StringIO()) as said:
+                self.assertEqual(steps.main("close", self.env(run), self.repo), TEMPFAIL)
+            self.assertIn("#7 landed", said.getvalue())
+        self.assertEqual(self.tracker.get(key).status, "in_progress")
+        self.assertEqual(steps.main("close", self.env(run), self.repo), 0)  # the tracker back: the step runs again
         self.assertEqual(self.tracker.get(key).status, "done")
 
     def test_a_run_with_no_task_has_nothing_to_close_and_the_pr_only_names_the_task(self):

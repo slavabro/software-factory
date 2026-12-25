@@ -28,7 +28,7 @@ POLL = timedelta(seconds=30)
 DEPLOY_WITHIN = timedelta(hours=2)  # an instance that hasn't run the release by then: the rollout stops
 YES_WITHIN = timedelta(days=7)  # a wave waiting for a person's yes this long: the rollout stops
 READ_TIME = timedelta(minutes=2)
-READ_RETRY = RetryPolicy(maximum_interval=timedelta(minutes=1))  # until the read's own deadline
+READ_RETRY = RetryPolicy()  # Temporal's own backoff, until the read's own deadline (DEPLOY_WITHIN)
 ASK_ONCE = RetryPolicy(maximum_attempts=1)
 
 
@@ -88,7 +88,7 @@ class RolloutWorkflow:
         try:
             await workflow.execute_activity(
                 "production_done", args=[inp.project, inp.environment, self._p], start_to_close_timeout=READ_TIME,
-                retry_policy=RetryPolicy(maximum_attempts=3), summary="log how it ended")
+                retry_policy=ASK_ONCE, summary="log how it ended")
         except ActivityError:
             pass  # the action log is a record of it, not part of it: the result says the same
         return self._p
@@ -109,7 +109,7 @@ class RolloutWorkflow:
                 if workflow.patched("rollout-says-it-waits"):  # in the action log; the machine is not held for it
                     await workflow.execute_activity(
                         "production_waits", args=[inp.project, inp.environment, self._p], start_to_close_timeout=READ_TIME,
-                        retry_policy=RetryPolicy(maximum_attempts=3), summary=f"log that wave {n} waits for a yes")
+                        retry_policy=ASK_ONCE, summary=f"log that wave {n} waits for a yes")
                 if not await self._waited(lambda: self._yes >= n, YES_WITHIN):
                     raise Stop("stopped", f"wave {n} had no yes within {YES_WITHIN.days} days")
             self._doing("asking")

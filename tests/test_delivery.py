@@ -17,7 +17,7 @@ import isolation  # noqa: F401,E402 — the user's state is never touched (tests
 sys.path.insert(0, str(ROOT / "plugins" / "factory"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from sfactory import config, delivery, flow, runlog  # noqa: E402
+from sfactory import config, delivery, flow, runlog, sdlc  # noqa: E402
 from test_flow import git, make_project  # noqa: E402
 
 # A stand-in gh: logs each call; `pr list` answers from $GH_PRS (a JSON file holding a list of answers, the last one
@@ -53,7 +53,7 @@ PROCESS = {
          "inputs": {"file": {"from": "write", "file": "notes.md"}, "to": {"path": "CHANGELOG.md"}}},
         {"id": "open-pr", "block": "factory:open-pr", "inputs": {"body": "Reviewed by the notes check."}},
         {"id": "release", "block": "factory:publish-release",
-         "inputs": {"notes": {"from": "write", "file": "notes.md"}, "wait_minutes": "0"}},
+         "inputs": {"notes": {"from": "write", "file": "notes.md"}}},
     ],
 }
 
@@ -113,7 +113,7 @@ class Delivery(unittest.TestCase):
         (bin_dir / "gh").chmod(0o755)
         self.log, self.prs = self.base / "gh.log", self.base / "prs.json"
         self.answer_prs([[]])
-        env = mock.patch.dict(os.environ, {"FACTORY_RUNS_DB": str(self.base / "state" / "runs.db"),
+        env = mock.patch.dict(os.environ, {"FACTORY_ENGINE_STATE": str(self.base / "state"),
                                            "GH_LOG": str(self.log), "GH_PRS": str(self.prs),
                                            "GH_RELEASE": str(self.base / "release-exists"),
                                            "PATH": f"{bin_dir}:{ROOT / 'home/bin'}:{os.environ['PATH']}"})
@@ -219,24 +219,31 @@ class Delivery(unittest.TestCase):
             delivery.open_pr(self.cfg, None, body="b", branch="main")
         self.assertEqual(self.calls(), [])
 
-    def test_the_release_waits_for_the_merge_and_refuses_a_closed_or_missing_pr(self):
+    def test_the_release_follows_the_landing_and_never_waits_for_a_merge(self):
+        # The flow puts the PR in the lane and waits for its landing (`landed`); publishing reads the PR's state once.
         notes = self.base / "notes.md"
         notes.write_text("- x\n")
-        clock = FakeClock()
-        self.answer_prs([[{"number": 3, "state": "OPEN"}], [{"number": 3, "state": "OPEN"}],
-                         [{"number": 3, "state": "MERGED", "mergedAt": "2026-12-02T10:00:00Z"}]])
+        self.answer_prs([[{"number": 3, "state": "OPEN"}]])
+        with self.assertRaisesRegex(delivery.DeliveryError, "PR #3 is not merged: the release follows its landing"):
+            delivery.publish_release(self.cfg, None, "v2.0.0", notes)
+        self.answer_prs([[{"number": 3, "state": "MERGED", "mergedAt": "2026-12-02T10:00:00Z"}]])
         (self.base / "release-exists").write_text("")
-        made = delivery.publish_release(self.cfg, None, "v2.0.0", notes, wait_minutes=5, poll=30, clock=clock)
-        self.assertEqual((made["updated"], made["url"], clock.now), (True, "https://github.com/o/shop/releases/tag/v2.0.0", 60))
+        made = delivery.publish_release(self.cfg, None, "v2.0.0", notes)
+        self.assertEqual((made["updated"], made["url"]), (True, "https://github.com/o/shop/releases/tag/v2.0.0"))
         self.assertEqual(self.calls()[-1], ["release", "edit", "v2.0.0", "--notes-file", str(notes)])
         self.answer_prs([[{"number": 3, "state": "CLOSED"}]])
         with self.assertRaisesRegex(delivery.DeliveryError, "closed without merging"):
-            delivery.publish_release(self.cfg, None, "v2.0.0", notes, clock=clock)
+            delivery.publish_release(self.cfg, None, "v2.0.0", notes)
         self.answer_prs([[]])
         with self.assertRaisesRegex(delivery.DeliveryError, "no PR for notes-1.2: open it first"):
-            delivery.publish_release(self.cfg, None, "v2.0.0", notes, clock=clock)
+            delivery.publish_release(self.cfg, None, "v2.0.0", notes)
         with self.assertRaisesRegex(delivery.DeliveryError, "is not a tag"):
-            delivery.publish_release(self.cfg, None, "two words", notes, clock=clock)
+            delivery.publish_release(self.cfg, None, "two words", notes)
+
+    def test_the_shipped_release_flow_lands_its_pr_before_it_publishes(self):
+        steps = [s["block"] for s in sdlc.shipped("release-notes")["steps"]]
+        self.assertLess(steps.index("factory:queue"), steps.index("factory:landed"))
+        self.assertLess(steps.index("factory:landed"), steps.index("factory:publish-release"))
 
     def test_add_to_a_file_at_the_top_or_bottom_and_never_outside_the_repo(self):
         src = self.base / "entry.md"
@@ -267,15 +274,14 @@ class Delivery(unittest.TestCase):
                               capture_output=True, text=True)
         self.assertEqual(done.returncode, 1)
         self.assertIn("give the release notes", done.stderr)
-        # still open at its limit: the step fails, and its result says why
+        # not landed yet: the step fails at once, and its result says why
         self.answer_prs([[{"number": 12, "url": "u", "state": "OPEN", "mergedAt": None}]])
         done = subprocess.run([str(ROOT / "home/bin/factory"), "step", "publish-release", "--tag", "v1.2.0"],
                               cwd=self.repo, capture_output=True, text=True,
-                              env={**os.environ, "FACTORY_IN_NOTES": str(src), "FACTORY_IN_WAIT_MINUTES": "0",
-                                   "FACTORY_RESULT": str(result)})
+                              env={**os.environ, "FACTORY_IN_NOTES": str(src), "FACTORY_RESULT": str(result)})
         self.assertEqual(done.returncode, 1)
-        self.assertEqual(json.loads(result.read_text())["summary"],
-                         "Not done: PR #12 is not merged after 0 minutes: release once it merges (run the step again)")
+        self.assertIn("Not done: PR #12 is not merged: the release follows its landing",
+                      json.loads(result.read_text())["summary"])
         self.assertFalse(any(c[:2] == ["release", "create"] for c in self.calls()))
 
     def test_land_is_gone_and_an_agent_may_not_publish_a_release(self):

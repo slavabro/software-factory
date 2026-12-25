@@ -1,6 +1,6 @@
 {
   "name": "Release notes",
-  "description": "Writes a release's notes from what merged since the last one, checks every section is answered, asks you, adds them to the changelog, opens the PR and publishes the release once it merges. Start it with the release's tag as its data: `--data tag=v1.4.0`.",
+  "description": "Writes a release's notes from what merged since the last one, checks every section is answered, asks you, adds them to the changelog, opens the PR, lands it through the lane and publishes the release once it has landed. Start it with the release's tag as its data: `--data tag=v1.4.0`.",
   "department": "release",
   "runs_in": [
     "engine",
@@ -40,8 +40,7 @@
       "block": "factory:check-doc",
       "description": "Check the notes",
       "on_fail": {
-        "back_to": "write",
-        "retries": 1
+        "back_to": "write"
       },
       "inputs": {
         "document": {
@@ -103,6 +102,22 @@
       "id": "open-pr",
       "block": "factory:open-pr",
       "description": "Open the PR"
+    },
+    {
+      "id": "queue",
+      "block": "factory:queue",
+      "description": "Put it in the lane",
+      "requires": {
+        "approve": "approved"
+      }
+    },
+    {
+      "id": "landed",
+      "block": "factory:landed",
+      "description": "Wait for the landing",
+      "requires": {
+        "approve": "approved"
+      }
     },
     {
       "id": "release",

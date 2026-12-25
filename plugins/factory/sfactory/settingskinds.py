@@ -213,7 +213,7 @@ def _ci(cfg: Config, name: str, fields: dict[str, str]) -> Change:
 
 def _dispatch(cfg: Config, name: str, fields: dict[str, str]) -> Change:
     _no_name("dispatch", name)
-    numbers, lists, words = ("max_parallel", "max_failures"), ("kinds", "flows", "ask_kinds"), ("auto_approve",)
+    numbers, lists, words = ("max_parallel",), ("kinds", "flows", "ask_kinds"), ("auto_approve",)
     if not fields or set(fields) - {*numbers, *lists, *words}:
         raise KindError(f"a dispatch change takes {', '.join((*numbers, *lists, *words))}")
     values: dict[str, object] = {}

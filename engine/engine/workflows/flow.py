@@ -1,6 +1,6 @@
 """FlowWorkflow: a project's SDLC process run by the engine (docs/designs/flow-slice.md; the session executor is
 /factory:run). A thin durable loop over the same state machine as a session (sfactory/flow.py `advance`, in the
-flow_next activity), so what runs next (retries, a person's answer, the end) has one owner:
+flow_next activity), so what runs next (the same step again, a person's answer, the end) has one owner:
 
     flow_start (budgets, one run per subject, a run in the run log) → loop:
         before a step that needs the code (in every workflow: a start, an answer, a resume, a step that needs no
@@ -12,18 +12,21 @@ flow_next activity), so what runs next (retries, a person's answer, the end) has
         agent step:  flow_hold (the spend switch: while it is off the run waits here, held in the run log, until the
                      `spend_on` signal or a recheck finds it on) → flow_begin (cost cap, `before` actions) →
                      run_agent_session (its prompt and model; a revision resumes the session of the step it revises)
-                     → flow_check (its `after` checks; a failing one goes back to the same session, by its ID, up to
-                     `limits.check_retries`, the cost cap and the step's budget) → flow_end (on the last check's
+                     → flow_check (its `after` checks; a failing one goes back to the same session, by its ID, once
+                     for each cause: one that failed the same way again asks the person, and the step's budget, which
+                     covers all its attempts in the run, and the cost cap bound the rest) → flow_end (on the last check's
                      result). A step a person's discussion already did (engine/discuss.py) runs no first session.
                      Every session returns the step's result: none, and the same session is asked once more, then the
                      step fails `contract`; blocked, and flow_wait opens the wait with the step still open and the
                      workflow ends: the answer goes back to that session (flow_next's `resume`). Past its budget the
                      same way: the session is stopped where it was and kept, and the person says continue (the same
                      session goes on with a fresh budget) or stop (the step fails `budget`). A session the world
-                     failed is tried again after a pause (`agent_options`), and a step the world failed (those tries spent:
-                     a hang, a worker that died) waits a pause and runs again in its own session (`after_world`,
-                     up to its `transient_retries`): neither counts against the change's tries.
-        script step: flow_exec (its commands; then what it announces starts the flows listening)
+                     failed (a crash, a signal, a hang, a worker that died: Temporal tries it once) waits the world's
+                     pause and runs again in its own session (`after_world`, once for each cause: the same cause
+                     again asks the person); it never counts against the change.
+        script step: flow_exec (its commands; then what it announces starts the flows listening). A step whose
+                     command says it waits for an event stays open: the run holds no place, its record says what it
+                     waits for, and the workflow waits for the `event` signal (no timer), then runs it again
         human step:  flow_wait, and the workflow ends — the run waits in the inbox, holding nothing open; the answer
                      starts a new FlowWorkflow on the same run (trigger "answer"), which goes on from there
     done → deliver_report (once, when an agent ran) → remove_worktree (unpushed work is kept) → flow_close (a run of
@@ -45,6 +48,7 @@ from temporalio.common import RetryPolicy, VersioningBehavior
 from temporalio.exceptions import ActivityError, ApplicationError, CancelledError, TimeoutError, TimeoutType
 
 with workflow.unsafe.imports_passed_through():
+    from factory_runtime.process.steps import MAX_DURATION_SECONDS
     from engine.models import (
         FlowCheck,
         FlowHold,
@@ -60,29 +64,26 @@ with workflow.unsafe.imports_passed_through():
         StepResult,
     )
 
-SHORT = RetryPolicy(maximum_attempts=3)
-PATIENT = RetryPolicy(maximum_attempts=5, initial_interval=timedelta(seconds=5), backoff_coefficient=2)
+# Temporal tries each of the flow's activities once: a failure is the flow's to decide (a step's failure by the one rule,
+# once for each cause, sfactory/flow.py `_failed_again`; one outside a step ends the run failed by the world, `_fail`)
+ONCE = RetryPolicy(maximum_attempts=1)
 HEARTBEAT_TIMEOUT = timedelta(minutes=3)
 SETTLE_GRACE = timedelta(minutes=2)  # past a step's budget, for the activity to stop the agent and keep what it did
-INTERRUPT_RETRY = timedelta(minutes=30)  # how long an interrupted agent step (a restart, a signal) may still be retried
 
 
 WORLD = "world"  # the failure class the workflow sets (sfactory/causes.py; a test keeps them equal); `budget` is a person's
-WORLD_TRIES = 3  # an agent session the world failed (it crashed, a signal stopped it, its worker died) is tried this often
 
 
-def agent_options(budget: timedelta, pause: timedelta = timedelta(minutes=1)) -> dict[str, Any]:
+def agent_options(budget: timedelta) -> dict[str, Any]:
     """How an agent step is scheduled, from its budget alone: the one place the numbers meet. The activity stops the agent at
-    `budget`; Temporal's own timeout is one grace later, the backstop for a worker that died. A session the world failed
-    (the agent crashed or was stopped by a signal, its worker died) is tried again after `pause`, doubling, inside the
-    retry window: in the step's own session, and never counted against the change's tries. Past its budget is the
-    person's to decide, and an agent command that is not there stays so."""
+    `budget`; Temporal's own timeout is one grace later, the backstop for a worker that died. Temporal tries a session
+    once: whatever ends it otherwise (the agent crashed or a signal stopped it, its worker died) ends the step failed
+    with the world's class, and the flow's rule runs it again once for each cause, in its own session (sfactory/flow.py
+    `_failed_again`, `world_retry`). Past its budget is the person's to decide."""
     return {
         "start_to_close_timeout": budget + SETTLE_GRACE,
-        "schedule_to_close_timeout": budget + SETTLE_GRACE + INTERRUPT_RETRY,
         "heartbeat_timeout": HEARTBEAT_TIMEOUT,
-        "retry_policy": RetryPolicy(maximum_attempts=WORLD_TRIES, initial_interval=pause, backoff_coefficient=2,
-                                    non_retryable_error_types=["AgentMissing", "AgentOverBudget"]),
+        "retry_policy": ONCE,
         "cancellation_type": workflow.ActivityCancellationType.WAIT_CANCELLATION_COMPLETED,
     }
 
@@ -103,7 +104,10 @@ def is_lost(e: ActivityError) -> bool:
 
 STATE = timedelta(minutes=2)  # a state activity: git reads and the run log
 WAIT = timedelta(minutes=8)  # a decision opens: its brief, with its one cheap agent pass (5 minutes at most)
-COMMANDS = timedelta(hours=2)  # a script step's commands (each has its own timeout)
+# source: Temporal requires every activity to have a start_to_close or a schedule_to_close timeout (temporalio,
+# workflow.execute_activity). A script step's commands have no time of their own: the activity takes the longest
+# duration there is (factory_runtime's MAX_DURATION_SECONDS) and is held alive by its heartbeats alone.
+UNTIL_IT_ENDS = timedelta(seconds=MAX_DURATION_SECONDS)
 BEHIND_RECHECK = timedelta(minutes=2)  # a start the engine's age refused asks again this often
 BEHIND_LIMIT = timedelta(hours=2)  # and gives up (skipped, saying why) after this long: the deploy did not come
 HOLD_RECHECK = timedelta(minutes=30)  # a run held for the spend switch reads it again this often, signal or not
@@ -112,12 +116,14 @@ PLACE_RECHECK = timedelta(minutes=10)  # a run waiting for a run place reads aga
 
 def turn_ended(activity: str, result: object) -> bool:
     """After this activity the run has no work in flight (engine/awake.py): it is done, it waits on a person (an
-    answer; the spend switch, flow_hold), on another run (a run place, flow_place) or on the engine's build (flow_start
-    behind). A flow_wait that did not open a wait (the machine slept through the budget) goes on."""
+    answer; the spend switch, flow_hold), on another run (a run place, flow_place), on an event (a script step that
+    waits, flow_exec) or on the engine's build (flow_start behind). A flow_wait that did not open a wait (the machine slept through the budget) goes on."""
     if activity in ("flow_close", "flow_fail"):
         return True
     if activity == "flow_wait":
         return isinstance(result, FlowStepResult) and result.ok
+    if activity == "flow_exec":  # a script step that waits for an event: the run holds nothing until it comes
+        return isinstance(result, FlowStepResult) and bool(result.waits)
     return isinstance(result, FlowHold) and not result.go or isinstance(result, FlowStart) and result.behind
 
 
@@ -130,6 +136,8 @@ class FlowWorkflow:
         self.spend_on = False  # the `spend_on` signal came while the run was held for the switch
         self.place_free = False  # the `place_free` signal came while the run waited for a run place
         self.again = False  # the `again` signal came: a coalesced flow runs once more after this pass
+        self.looks = 0  # how many times it came: a step that waits for an event reads again on each
+        self.woken = False  # the `event` signal came: an event the run's script step waits for
 
     @workflow.signal(name="spend_on")
     def spend_switch_on(self) -> None:
@@ -141,18 +149,25 @@ class FlowWorkflow:
         """A run gave its run place back: a run waiting for one reads again now."""
         self.place_free = True
 
+    @workflow.signal(name="event")
+    def an_event_came(self) -> None:
+        """An event the run's script step waits for came: it reads the state again now."""
+        self.woken = True
+
     @workflow.query
     def status(self) -> dict[str, str]:
         return {"state": self.state, "run": self.run_id}
 
     async def _state(self, name: str, arg: object, result_type: type, timeout: timedelta = STATE) -> object:
         return await workflow.execute_activity(name, arg, result_type=result_type, start_to_close_timeout=timeout,
-                                               retry_policy=SHORT, summary=name.replace("_", " "))
+                                               retry_policy=ONCE, summary=name.replace("_", " "))
 
     @workflow.signal(name="again")
     def look_again(self) -> None:
-        """Something a coalesced flow reads has changed: run once more after this pass."""
+        """Something a coalesced flow reads has changed: run once more after this pass (a step of it that waits for
+        an event reads again now)."""
         self.again = True
+        self.looks += 1
 
     async def _unprepared(self, ref: FlowRef, paths: RunPaths, step_in: FlowStepInput, why: str,
                           permanent: bool) -> FlowResult:
@@ -221,6 +236,38 @@ class FlowWorkflow:
             placed = await self._state("flow_place", step_in, FlowHold)
             assert isinstance(placed, FlowHold)
 
+    async def _exec(self, this: FlowStepInput) -> FlowStepResult:
+        done: FlowStepResult = await workflow.execute_activity(
+            "flow_exec", this, result_type=FlowStepResult, start_to_close_timeout=UNTIL_IT_ENDS,
+            heartbeat_timeout=HEARTBEAT_TIMEOUT, retry_policy=ONCE,
+            cancellation_type=workflow.ActivityCancellationType.WAIT_CANCELLATION_COMPLETED,
+            summary="flow exec")
+        return done
+
+    async def _exec_until_done(self, this: FlowStepInput, code: bool, placed: bool) -> bool:
+        """A script step, run until it is done. One whose command says it waits for an event (its result's `waits`)
+        stays open, the run held for the event and holding no place (flow_exec, runlog.await_event): a new wait is
+        read once more first, now that it is recorded, so an event that came before it is not missed; then the run
+        waits for the `event` signal (activities/flows.py `wake`), with no timer, and the step runs again, reading
+        the state anew; so does a start of a coalesced flow meanwhile (`again`: what it reads changed). A signal twice
+        only reads it once more: what the step does next is the state's. A step that needs the code takes a place
+        again before it reads. Whether the run holds a place afterwards."""
+        recorded: tuple[Any, Any] | None = None
+        while True:
+            self.woken, looked = False, self.looks  # before each read: a signal that comes while it reads is kept
+            done = await self._exec(this)
+            if not done.waits:
+                return placed
+            placed = False  # waiting, the run gave its place back
+            if (done.waits.get("events"), done.waits.get("match")) != recorded:  # what it says may change, not this
+                recorded = (done.waits.get("events"), done.waits.get("match"))
+                continue
+            self.state = f"{this.step}: {done.message}"
+            await workflow.wait_condition(lambda: self.woken or self.looks != looked)
+            if code:
+                await self._place(this)
+                placed, recorded = True, None  # held for a place meanwhile: its wait is recorded and read again
+
     async def _fail(self, step_in: FlowStepInput, problem: str, permanent: bool) -> FlowResult:
         """End the run failed outside any step, with why; `permanent`: trying again cannot help."""
         await self._state("flow_fail", step_in.model_copy(update={"problem": problem, "permanent": permanent}),
@@ -250,14 +297,14 @@ class FlowWorkflow:
                     try:
                         await workflow.execute_activity(
                             "deliver_report", StepInput(repo=ref.repo, paths=paths), result_type=StepResult,
-                            start_to_close_timeout=timedelta(minutes=5), retry_policy=PATIENT,
+                            start_to_close_timeout=timedelta(minutes=5), retry_policy=ONCE,
                             summary="collect and send the run's report")
                     except ActivityError:
                         pass  # a report that couldn't be sent never changes the run's result
                 if paths is not None:
                     await workflow.execute_activity(
                         "remove_worktree", StepInput(repo=ref.repo, paths=paths), result_type=StepResult,
-                        start_to_close_timeout=timedelta(minutes=5), retry_policy=SHORT,
+                        start_to_close_timeout=timedelta(minutes=5), retry_policy=ONCE,
                         summary="remove the run's worktree (keeps unpushed work)")
                 await self._state("flow_close", step_in, FlowStepResult)
                 self.state = nxt.result
@@ -281,7 +328,7 @@ class FlowWorkflow:
                         "prepare_worktree",
                         StepInput(repo=ref.repo, paths=paths, process=ref.process, start_ref=nxt.start_ref),
                         result_type=StepResult, start_to_close_timeout=timedelta(minutes=35),
-                        heartbeat_timeout=HEARTBEAT_TIMEOUT, retry_policy=SHORT,
+                        heartbeat_timeout=HEARTBEAT_TIMEOUT, retry_policy=ONCE,
                         cancellation_type=workflow.ActivityCancellationType.WAIT_CANCELLATION_COMPLETED,
                         summary="fresh worktree and the repo's setup")
                     unready = "" if prepared.ok else prepared.message or "the worktree could not be prepared"
@@ -294,8 +341,9 @@ class FlowWorkflow:
                 if unready:
                     return await self._unprepared(ref, paths, step_in, unready, permanent)
             self.state = f"{nxt.step} ({nxt.how})"
-            if nxt.how == "ask":
-                await self._state("flow_wait", this, FlowStepResult, WAIT)
+            if nxt.how == "ask":  # a person's step, or a step that failed the same way again (what it asks)
+                await self._state("flow_wait", this.model_copy(update={"note": nxt.question}) if nxt.question else this,
+                                  FlowStepResult, WAIT)
                 self.state = f"waiting for {nxt.step}"
                 return FlowResult(state="waiting", run_id=self.run_id, summary=f"waiting for an answer to {nxt.step}")
             failed = ""  # another step runs: the run no longer ends on the failed one
@@ -304,7 +352,10 @@ class FlowWorkflow:
                 await workflow.sleep(timedelta(seconds=nxt.world_pause))
                 self.state = f"{nxt.step} ({nxt.how})"
             if nxt.how == "exec":
-                await self._state("flow_exec", this, FlowStepResult, COMMANDS)
+                if workflow.patched("step-waits-on-events"):  # a step that waits for an event holds nothing meanwhile
+                    placed = await self._exec_until_done(this, nxt.code, placed)
+                else:
+                    await self._exec(this)
                 continue
             self.spend_on = False  # before each read: a signal that comes while it reads is kept, not lost
             held = await self._state("flow_hold", this, FlowHold)
@@ -332,10 +383,16 @@ class FlowWorkflow:
             prompt, resume, fallback = nxt.prompt, nxt.resume, nxt.fallback_prompt  # a person's answer continues its session
             done = began.discussed  # a person's own session did this step's work
             began_at, turns, asked_again = workflow.now(), 0, False
+            # one rule for going again: a check that fails some new way goes back to the agent, one that fails the
+            # same way again asks the person (flow.check), and the step's budget, which covers all its attempts in the
+            # run, bounds the rest: once it is spent the person says continue or stop
+            once = workflow.patched("once-per-cause")
             while True:  # the agent works; its `after` checks run; a failing one goes back to it, within its bounds
                 left = budget - (workflow.now() - began_at)
                 result = "ok"
-                if not done:  # a discussion already did this step's first turn
+                if once and not done and left <= timedelta(0):  # nothing left of its budget in this run: ask first
+                    timed_out = True
+                elif not done:  # a discussion already did this step's first turn
                     try:
                         session = await workflow.execute_activity(
                             "run_agent_session",
@@ -344,7 +401,7 @@ class FlowWorkflow:
                                       step=nxt.step, resume_from="" if resume else nxt.resume_from,
                                       fallback_prompt=fallback,
                                       budget_minutes=max(1, int(left.total_seconds() // 60)), resume=resume),
-                            result_type=StepResult, **agent_options(left, timedelta(seconds=nxt.world_pause)),
+                            result_type=StepResult, **agent_options(left),
                             summary=f"agent: {prompt.splitlines()[0][:80]}")
                         if not session.ok and session.feedback and not asked_again:  # no result: once more, same session
                             asked_again = True
@@ -357,15 +414,15 @@ class FlowWorkflow:
                         result, timed_out = "failed", over_budget(e)
                         lost = is_lost(e)  # a timeout that is not the budget: the machine may have slept through it
                         problem, cause = str(e.cause or e)[:500], WORLD
-                        if timed_out:  # stopped where it was, its session kept: the person says continue or stop
-                            asked = await self._state("flow_wait", this.model_copy(update={"timed_out": True}),
-                                                      FlowStepResult, WAIT)
-                            assert isinstance(asked, FlowStepResult)
-                            if asked.ok:
-                                self.state = f"waiting: {nxt.step} ran past its budget"
-                                return FlowResult(state="waiting", run_id=self.run_id,
-                                                  summary=f"{nxt.step} ran past its budget: continue or stop?")
-                            break  # the machine slept through it: no verdict, it ended interrupted and runs again
+                if timed_out:  # stopped where it was, its session kept: the person says continue or stop
+                    asked = await self._state("flow_wait", this.model_copy(update={"timed_out": True}),
+                                              FlowStepResult, WAIT)
+                    assert isinstance(asked, FlowStepResult)
+                    if asked.ok:
+                        self.state = f"waiting: {nxt.step} ran past its budget"
+                        return FlowResult(state="waiting", run_id=self.run_id,
+                                          summary=f"{nxt.step} ran past its budget: continue or stop?")
+                    break  # the machine slept through it: no verdict, it ended interrupted and runs again
                 done = False
                 if result != "ok" or asks:
                     break
@@ -373,6 +430,15 @@ class FlowWorkflow:
                 assert isinstance(checked, FlowCheck)
                 if checked.ok:
                     break
+                if once:
+                    if checked.capped:  # the run's cost cap: a person's limit, no more turns
+                        result, problem = "failed", f"{checked.why}\n(the run's cost cap is reached)"
+                        break
+                    if checked.asks:  # it failed the same way again: the person says continue or stop
+                        asks = checked.asks
+                        break
+                    prompt, fallback, resume = checked.feedback, f"{nxt.prompt}\n\n{checked.feedback}", True
+                    continue
                 turns += 1
                 spent_out = budget - (workflow.now() - began_at) < timedelta(minutes=1)
                 if turns > checked.retries or checked.capped or spent_out:

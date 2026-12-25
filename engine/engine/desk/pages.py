@@ -822,9 +822,10 @@ def projects(settings: EngineSettings, live: Live, github: dict[str, RepoGitHub]
     return layout(title, "/projects", settings, live, body + adding, project=only, tab="setup")
 
 
-def runlog_holds(held: str) -> str:
-    """What holds a run, as a status label: "Waits for the spend switch"."""
-    said = str(runlog.HOLDS.get(held, held))
+def runlog_holds(held: str, data: dict[str, str] | None = None) -> str:
+    """What holds a run, as a status label: "Waits for the spend switch"; a wait for an event names it and since
+    when, with the run's `data` (runlog.holds_words)."""
+    said = str(runlog.holds_words(held, data))
     return said[:1].upper() + said[1:]
 
 
@@ -841,7 +842,7 @@ def run_took(r: Any) -> float | None:
 def logged_run_state(r: Any) -> str:
     """A logged run's state as the Runs list says it: how it ended, else what holds it, waits for or runs."""
     return result_mark(r.result) if r.ended else (
-        mark("paused", runlog_holds(r.held)) if r.held else
+        mark("paused", runlog_holds(r.held, r.data)) if r.held else
         mark("paused", "Waiting") if r.open_step is None else mark("running", "Running"))
 
 
@@ -1297,8 +1298,8 @@ def step_sentence(view: ops.FlowView, entry: dict[str, Any], names: dict[str, st
                 f"step of it. It touches production.{when}")
     commands = ", ".join(f"<code>{e(c)}</code>" for c in entry.get("commands", []))
     fail = entry.get("on_fail", "stop")
-    then = (f"; a failure goes back to {e(names.get(fail['back_to'], fail['back_to']))}, up to "
-            f"{e(fail.get('retries', 1))}×" if isinstance(fail, dict) else "; a failure is noted and the flow goes on"
+    then = (f"; a failure goes back to {e(names.get(fail['back_to'], fail['back_to']))}, once for each cause (the "
+            "same failure again asks you)" if isinstance(fail, dict) else "; a failure is noted and the flow goes on"
             if fail == "continue" else "; a failure stops the flow")
     ways = "".join(f'; {"a pass" if o == "ok" else e(o)} → {"the flow ends" if t == "end" else e(names.get(t, t))}'
                    for o, t in (entry.get("exits") or {}).items() if t != "next")
@@ -1951,7 +1952,7 @@ def run_page(settings: EngineSettings, view: ops.FlowView, run: dict[str, Any], 
               if run["ended"] else "still running")
     on = f'{run["target"]} {run["subject"]}' if run["subject"] else "the project"
     if run.get("held") and not run["ended"]:
-        state = ui.pill("paused", runlog_holds(run["held"]))
+        state = ui.pill("paused", runlog_holds(run["held"], run.get("data")))
     elif not run["result"]:
         state = ui.pill("running", "Running")
     else:
@@ -3167,6 +3168,11 @@ def instance_actions(project: str, v: Any, form: str) -> str:
     return "".join(out)
 
 
+def support_case_words(case: int) -> str:
+    """A run whose wait support's case asks the person about (ops.Waits.mark, the same words)."""
+    return f"Support case {case}" if case else "With support"
+
+
 def flow_runs_now_html(project: str, runs: Reading[Any]) -> str:
     """The flow runs open on the project, each in words: its flow (linked to its run), the step it is at, and
     whether it waits for you; since when. A run log that can't be read says so."""
@@ -3174,8 +3180,9 @@ def flow_runs_now_html(project: str, runs: Reading[Any]) -> str:
         return f'<p>Open flow runs: {shown(runs, "—")}</p>' if runs.error else ""
     rows = []
     for r in runs.value:
-        state = (mark("waiting", "Waits for you") if r.waits_for_you else mark("paused", runlog_holds(r.held))
-                 if r.held else mark("running", "Running"))
+        state = (mark("waiting", "Waits for you") if r.waits_for_you else mark("waiting", support_case_words(
+            r.support_case)) if r.support_case is not None else mark("paused", runlog_holds(r.held)) if r.held
+                 else mark("running", "Running"))
         on = f'<div class="note">{e(r.target)} {e(r.subject)}</div>' if r.subject else ""
         rows.append([link(run_url_of(project, r.process, r.id), r.flow) + on, e(r.step) if r.step else
                      '<span class="note">between steps</span>', state, since_words(r.since)])

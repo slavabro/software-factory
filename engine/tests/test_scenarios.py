@@ -9,6 +9,7 @@ way back the week's failures took leads to a landing."""
 from __future__ import annotations
 
 import contextlib
+import inspect
 import json
 import os
 import signal
@@ -19,9 +20,11 @@ from pathlib import Path
 from unittest import mock
 
 from factory_runtime import host
+from temporalio.client import WorkflowExecutionStatus
 
 from engine import ops
 from engine.activities import agent as agent_acts
+from engine.factory import flow as factory_flow
 from engine.factory import outputs, runlog, tasks_model, tasks_store
 from engine.factory import lane_queue
 from tests.repo_fixture import git
@@ -115,19 +118,6 @@ if "skill" in does:
 (out / "build.md").write_text(f"Built {task}.\n")
 done()
 '''
-# Every python the scenario starts polls the stand-in world fast: CI's answers are known at once there, so the waits
-# for checks and for the landing need not take the half minute they take against a real forge.
-FAST_POLL = """import os
-if os.environ.get("STANDIN_POLL_SECONDS"):
-    try:
-        from sfactory.merge import checks
-    except ImportError:
-        pass
-    else:
-        checks.POLL_SECONDS = float(os.environ["STANDIN_POLL_SECONDS"])
-"""
-
-
 def make_scenario_repo(base: Path) -> Path:
     origin, repo = base / "origin.git", base / "demo"
     git("init", "-q", "--bare", "-b", "main", str(origin), cwd=base)
@@ -168,16 +158,12 @@ class Scenario(EngineCase):
         self.forge = StandinForge(self.base, self.base / "origin.git")
         self.scenario = self.base / "scenario.json"
         self.scenario.write_text("{}")
-        bin_dir, py = self.base / "bin", self.base / "py"
+        bin_dir = self.base / "bin"
         bin_dir.mkdir()
-        py.mkdir()
         (bin_dir / "factory").symlink_to(ROOT / "home" / "bin" / "factory")  # what the script steps run
-        (py / "sitecustomize.py").write_text(FAST_POLL)
         forge = self.forge.env()
         env = mock.patch.dict(os.environ, {
             **forge, "PATH": f"{bin_dir}{os.pathsep}{forge['PATH']}", "STANDIN_SCENARIO": str(self.scenario),
-            "STANDIN_POLL_SECONDS": "0.2", "PYTHONPATH": os.pathsep.join(
-                p for p in (str(py), os.environ.get("PYTHONPATH", "")) if p),
             "FACTORY_ENGINE_CONFIG": str(self.toml)})
         env.start()
         self.addCleanup(env.stop)
@@ -185,6 +171,35 @@ class Scenario(EngineCase):
         tasks_store.TaskStore().apply(PROJECT, "Stand-in", [
             tasks_model.Task(key=f"T-{n}", title=f"Task {n}", kind="feature", updated="2026-12-01T00:00:00Z")
             for n in range(1, 5)])
+
+    async def read_ci(self) -> None:
+        """GitHub's events, read as the engine's event reader reads them (its schedule, every few minutes there):
+        the steps that wait for CI hear it through it, from the stand-in forge."""
+        from engine.activities.flows import FlowActivities
+
+        await FlowActivities(self.client, self.settings).poll_events()
+
+    async def until(self, true, what: str) -> None:  # noqa: ANN001
+        """`until`, with CI's events read on each look."""
+        async def and_ci() -> object:
+            await self.read_ci()
+            said = true()
+            return await said if inspect.isawaitable(said) else said
+
+        await super().until(and_ci, what)
+
+    async def result(self, workflow_id: str) -> dict:
+        """The run's result once it ends, with CI's events read while it goes."""
+        done: list[dict] = []
+
+        async def ended() -> bool:
+            desc = await self.client.get_workflow_handle(workflow_id).describe()
+            if desc.status != WorkflowExecutionStatus.RUNNING:
+                done.append(await EngineCase.result(self, workflow_id))
+            return bool(done)
+
+        await self.until(ended, f"{workflow_id} ends")
+        return done[0]
 
     def behave(self, **tasks: list[str]) -> None:
         self.scenario.write_text(json.dumps({k.replace("_", "-"): v for k, v in tasks.items()}))
@@ -372,11 +387,15 @@ class Scenario(EngineCase):
             await self.land(run_id)
             await self.ended(run_id)
         run = self.assert_landed(run_id, "T-1")
-        crashed, again = self.calls_of("T-1")[:2]
-        self.assertEqual(self.session(again), ("resume", self.session(crashed)[1]))  # its own session, by its ID
+        calls = self.prompts()
+        crashed = calls.index(self.calls_of("T-1")[0])
+        again = calls[crashed + 1]  # the rule's one rerun: its own session goes on from where it stopped
+        self.assertEqual(self.session(again), ("resume", self.session(calls[crashed])[1]))  # by its ID
+        self.assertIn(factory_flow.WORLD_GO_ON, again)
         self.assertGreaterEqual(self.forge.reruns(), 1)  # the job the world ended was run again
         self.assertEqual([run.failures(s) for s in ("build", "checks")], [0, 0])
-        self.assertEqual(self.ran(run_id).count("build"), 1)  # no lap through the build
+        self.assertEqual([(s.result, s.cause) for s in run.steps if s.step == "build"],
+                         [("failed", runlog.WORLD), ("ok", "")])  # no lap through the build: the world's, then done
 
     async def test_a_step_over_its_budget_is_parked_and_goes_on_when_continued(self):
         self.behave(T_1=["slow"])

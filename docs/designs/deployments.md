@@ -196,8 +196,8 @@ unsandboxed, and code a step writes and runs can get around them. The CLI on the
 counts as a person, so an agent session someone runs there by hand has that person's reach
 ([factory-sdlc.md](../factory-sdlc.md), Who counts as a person). **Production's changes are
 events:** delivery control
-sends `production.down`, `production.degraded`, `rollout.failed` and `release.paused` once per change (debounced, with
-a cool-down, and none while the last one's run is open), each naming its environment, so a flow can start on them (`{"event": "rollout.failed", "on": "environment"}`). The factory's
+sends `production.down`, `production.degraded`, `rollout.failed` and `release.paused` once per change (debounced, and
+none while the last one's run is open), each naming its environment, so a flow can start on them (`{"event": "rollout.failed", "on": "environment"}`). The factory's
 `incident` flow writes up an incident from the environment's facts, holds releases if asked once its report is
 approved, and lands the report as a PR; a project binds it to these events in its own copy. This adds no alerting:
 production stays watched by the product when the factory is down.

@@ -5,6 +5,7 @@ tracker (tests/tracker_standins.py)."""
 from __future__ import annotations
 
 import dataclasses
+import json
 import os
 import sys
 import tempfile
@@ -282,6 +283,17 @@ class Commands(Contract, unittest.TestCase):
         with self.assertRaisesRegex(Refused, "no stage approved here$"):
             self.make().update(key, Change({"status": "approved"}))
 
+
+    def test_a_write_replaces_the_file_whole_so_a_reader_meanwhile_reads_the_one_before(self):
+        # two runs' steps write it at once (both told by one lane pass): a write truncating it in place gave the
+        # other an empty file to read
+        t = self.make()
+        key = t.create(Draft(title="x")).key
+        db = Path(self.tmp.name) / "db.json"
+        with db.open() as before:  # opened as a reader is, before the write
+            t.update(key, Change({"status": "done"}))
+            self.assertEqual(json.loads(before.read())["tasks"][key]["status"], "open")
+        self.assertEqual(json.loads(db.read_text())["tasks"][key]["status"], "done")
 
 if __name__ == "__main__":
     unittest.main()

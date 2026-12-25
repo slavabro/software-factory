@@ -360,7 +360,7 @@ class DiscussionSurvivesAFailure(DiscussCase):
             self.assertTrue(revised["commit_sha"])
             self.assertIsNone(discuss.record(run_id))
 
-    async def test_flow_begin_tried_again_after_its_row_was_written_keeps_the_base(self):
+    async def test_a_flow_begin_that_died_after_its_row_was_written_fails_the_run_and_its_resume_keeps_the_base(self):
         self.person_does('echo "risks: none" > notes.md\n')
         real, tries = factory_flow.begin, []
 
@@ -379,12 +379,16 @@ class DiscussionSurvivesAFailure(DiscussCase):
             with mock.patch.object(factory_flow, "begin", side_effect=cut_off):
                 await discuss.discuss(self.client, self.settings, run_id)
                 kept = discuss.record(run_id)
-                self.assertEqual((await self.asked_again(run_id))["state"], "waiting")
+                self.assertEqual((await self.asked_again(run_id))["state"], "failed")  # one try: a run to resume
+                await ops.resume_run(self.client, self.settings, run_id)  # what support's resume-run does
+                resumed = runlog.get(run_id)
+                assert resumed is not None
+                self.assertEqual((await self.result(resumed.workflow))["state"], "waiting")
             assert kept is not None
-            self.assertEqual(tries, [False, True])  # tried again: it found its row
+            self.assertEqual(len(tries), 2)
             self.assertEqual(self.steps(run_id), [("plan", "ok"), ("review", "ok"), ("approve", "revise"),
-                                                  ("revise-plan", "ok"), ("approve", None)])
+                                                  ("revise-plan", "failed"), ("revise-plan", "ok"), ("approve", None)])
             self.assertEqual(len(self.prompts()), 2)  # and ran no session on the second try either
-            revised = self.output(run_id, "revise-plan")
+            *_, revised = [o for o in runlog.outputs(run_id) if o["step"] == "revise-plan"]  # the resumed one's
             self.assertEqual((revised["base"], [f["path"] for f in revised["files"]]), (kept["base"], ["notes.md"]))
             self.assertFalse(agentsession.folder(run_id).joinpath("discussion", "record.json").exists())

@@ -1,0 +1,354 @@
+"""The one rule for running work again (sfactory/flow.py `_failed_again`, `budget_left`; docs/factory-sdlc.md, "A
+failure has a cause"): a failure runs work again once for each cause, a cause the step already had in the run goes to
+a person, and a step's budget covers all of its attempts in the run, so a run whose every try fails some new way stops
+at the budget question. No setting counts tries. Each test pins the principle, not an instance of it.
+Run: python3 -m unittest discover -s tests"""
+
+import ast
+import json
+import re
+import sys
+import unittest
+from pathlib import Path
+from unittest import mock
+
+ROOT = Path(__file__).resolve().parents[1]
+import isolation  # noqa: F401,E402 — the user's state is never touched (tests/isolation.py)
+sys.path.insert(0, str(ROOT / "plugins" / "factory"))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+from sfactory import brief, config, flow, runlog, sdlc  # noqa: E402
+from test_flow import FEATURE, SHOP, Base, make_project  # noqa: E402
+
+# verify prints what build left in why.txt and fails: each build says how the next check fails
+LOOP = json.loads(json.dumps(FEATURE))
+LOOP["steps"][3] = {"id": "verify", "block": "factory:verify", "on_fail": {"back_to": "build"}}
+CHECK = 'cat why.txt; exit 1'
+
+
+class Rule(Base):
+    def setUp(self):
+        super().setUp()
+        self.repo = make_project(self.base, {"feature": LOOP}, f'[verify]\ncommands = ["{CHECK}"]\n')
+        self.run_ = runlog.start(SHOP, str(self.repo), "feature")
+        self.p = flow.at_ref(self.repo, "origin/main").__enter__()
+        flow.begin(self.p, self.run_.id, "design")
+        flow.end(self.p, self.run_.id, "design", "ok")
+        flow.answer(self.p, self.run_.id, "approve", "approved")
+
+    def build_then_verify(self, why: str) -> dict:
+        """One build that leaves the next failure's words in why.txt, then verify, which prints them and fails. Next."""
+        flow.begin(self.p, self.run_.id, "build")
+        (Path(self.run_.root) / "why.txt").write_text(why)
+        flow.end(self.p, self.run_.id, "build", "ok")
+        flow.execute(self.p, self.run_.id, "verify")
+        return flow.advance(self.p, runlog.get(self.run_.id))
+
+    def test_a_failure_whose_cause_changes_each_time_goes_back_each_time_and_asks_nobody(self):
+        for n, why in enumerate(("test_alpha failed: expected 1, got 2", "test_beta failed: no such file",
+                                 "test_gamma failed: a timeout after 30.5 s", "lint: unused import os")):
+            nxt = self.build_then_verify(why)
+            self.assertEqual((nxt["step"]["id"], nxt["how"]), ("build", "subagent"), n)  # back to the build
+        self.assertEqual(brief.waiting_runs(), set())  # nobody was asked
+
+    def test_the_same_cause_twice_asks_a_person_naming_both_tries_and_why(self):
+        self.build_then_verify("test_alpha failed: expected 1, got 2 (in 0.31 s, at 2026-12-25T10:00:01Z)")
+        nxt = self.build_then_verify("test_alpha failed: expected 1, got 2 (in 0.47 s, at 2026-12-25T10:09:41Z)")
+        self.assertEqual((nxt["step"]["id"], nxt["how"], nxt["open"]), ("verify", "ask", True))  # not back to build
+        self.assertEqual(nxt["outcomes"], ["continue", "stop"])
+        question = nxt["question"]
+        for said in ("failed the same way again", "Try 1 (attempt 1)", "Try 2 (attempt 2)", "test_alpha failed"):
+            self.assertIn(said, question)
+        [item] = brief.waiting()
+        self.assertEqual((item["run"], item["step"], item["outcomes"]), (self.run_.id, "verify", ["continue", "stop"]))
+        self.assertEqual(brief.waiting_runs(), {self.run_.id})
+
+    def test_continue_goes_back_as_the_failure_routes_and_the_cause_counts_afresh(self):
+        self.build_then_verify("the same failure")
+        self.build_then_verify("the same failure")
+        flow.answer(self.p, self.run_.id, "verify", "continue", who="cli", person=True)
+        run = runlog.get(self.run_.id)
+        self.assertEqual((run.steps[-1].step, run.steps[-1].result, run.steps[-1].cause), ("verify", "failed", "change"))
+        self.assertEqual(flow.advance(self.p, run)["step"]["id"], "build")  # back, as its on_fail says
+        self.assertEqual(self.build_then_verify("the same failure")["step"]["id"], "build")  # forgiven: once more
+        self.assertEqual(self.build_then_verify("the same failure")["how"], "ask")  # and then asked again
+
+    def test_stop_stops_the_run_where_it_is(self):
+        self.build_then_verify("the same failure")
+        self.build_then_verify("the same failure")
+        flow.answer(self.p, self.run_.id, "verify", "stop", who="cli", person=True)
+        run = runlog.get(self.run_.id)
+        self.assertEqual((run.result, run.steps[-1].result), ("stopped", "stopped"))
+        self.assertEqual(brief.waiting(), [])
+
+    def test_a_world_failure_runs_the_same_step_again_and_never_goes_back(self):
+        world = json.loads(json.dumps(LOOP))
+        repo = make_project(self.base / "w", {"feature": world}, '[verify]\ncommands = ["cat why.txt; exit 75"]\n')
+        run = runlog.start(SHOP, str(repo), "feature", target="task", subject="W")
+        with flow.at_ref(repo, "origin/main") as p:
+            flow.begin(p, run.id, "design")
+            flow.end(p, run.id, "design", "ok")
+            flow.answer(p, run.id, "approve", "approved")
+            flow.begin(p, run.id, "build")
+            flow.end(p, run.id, "build", "ok")
+            (Path(run.root) / "why.txt").write_text("the forge could not be read")
+            flow.execute(p, run.id, "verify")
+            self.assertEqual(flow.advance(p, runlog.get(run.id))["step"]["id"], "verify")  # never back to build
+            flow.execute(p, run.id, "verify")  # the same again
+            nxt = flow.advance(p, runlog.get(run.id))
+            self.assertEqual(nxt["how"], "ask")
+            self.assertIn("failed the same way again", nxt["question"])
+
+
+# verify prints the commit it failed against, in words a number mask would take, and says it as a fact too
+AGAINST = ('printf "conflict with main at %s\\n" "$(cat against.txt)"; '
+           'printf \'{"facts": {"against": "%s"}}\' "$(cat against.txt)" > "$FACTORY_RESULT"; exit 1')
+
+
+class Facts(Base):
+    """What a step knows about its failure (its result file's `facts`: the commit it failed against) is part of the
+    cause as it is, never masked: two failures against two commits are two causes, whatever their characters."""
+
+    def setUp(self):
+        super().setUp()
+        self.repo = make_project(self.base, {"feature": LOOP}, "[verify]\ncommands = [" + json.dumps(AGAINST) + "]\n")
+        self.run_ = runlog.start(SHOP, str(self.repo), "feature")
+        self.p = flow.at_ref(self.repo, "origin/main").__enter__()
+        flow.begin(self.p, self.run_.id, "design")
+        flow.end(self.p, self.run_.id, "design", "ok")
+        flow.answer(self.p, self.run_.id, "approve", "approved")
+
+    def against(self, commit: str) -> dict:
+        flow.begin(self.p, self.run_.id, "build")
+        (Path(self.run_.root) / "against.txt").write_text(commit)
+        flow.end(self.p, self.run_.id, "build", "ok")
+        flow.execute(self.p, self.run_.id, "verify")
+        return flow.advance(self.p, runlog.get(self.run_.id))
+
+    def test_two_failures_against_two_commits_are_two_causes_whatever_their_characters(self):
+        for commit in ("1234567", "7654321"):  # all digits: the free text's mask reads both as a number
+            nxt = self.against(commit)
+            self.assertEqual((nxt["step"]["id"], nxt["how"]), ("build", "subagent"), commit)
+        self.assertEqual(brief.waiting_runs(), set())
+
+    def test_the_same_failure_against_the_same_commit_twice_is_one_cause(self):
+        self.against("1234567")
+        nxt = self.against("1234567")
+        self.assertEqual((nxt["step"]["id"], nxt["how"]), ("verify", "ask"))
+        self.assertEqual(brief.waiting_runs(), {self.run_.id})
+
+    def test_a_fact_is_kept_as_it_is_and_only_the_words_are_masked(self):
+        self.assertNotEqual(flow.cause_key("change", "red", {"against": "1234567"}),
+                            flow.cause_key("change", "red", {"against": "7654321"}))
+        self.assertEqual(flow.cause_key("change", "red in 0.3 s", {"against": "1234567"}),
+                         flow.cause_key("change", "red in 0.9 s", {"against": "1234567"}))
+        self.assertEqual(flow.cause_key("change", "red", {}), flow.cause_key("change", "red"))
+
+
+class SupportOn(Base):
+    """With support on, the engine's run that fails the same way again is support's case (engine/engine/support):
+    the person is asked once, by the case, so the inbox does not list the step's question beside it."""
+
+    def setUp(self):
+        super().setUp()
+        self.repo = make_project(self.base, {"feature": LOOP},
+                                 f'[verify]\ncommands = ["{CHECK}"]\n\n[support]\nenabled = true\n')
+        self.p = flow.at_ref(self.repo, "origin/main").__enter__()
+
+    def asking(self, executor: str) -> str:
+        run = runlog.start(SHOP, str(self.repo), "feature", executor=executor, subject=executor)
+        flow.begin(self.p, run.id, "design")
+        flow.end(self.p, run.id, "design", "ok")
+        flow.answer(self.p, run.id, "approve", "approved")
+        for _ in (1, 2):
+            flow.begin(self.p, run.id, "build")
+            flow.end(self.p, run.id, "build", "ok")
+            flow.execute(self.p, run.id, "verify")
+        self.assertEqual(flow.asks_again(runlog.get(run.id)), "verify")
+        return run.id
+
+    def test_the_engine_s_run_waits_on_its_case_and_its_question_is_not_listed_beside_it(self):
+        engine = self.asking("engine")
+        self.assertEqual((brief.waiting(), brief.waiting_runs()), ([], {engine}))  # it waits: its place is free
+        [item] = brief.waiting(handled=True)
+        self.assertEqual((item["run"], item["handled"]), (engine, "support"))
+
+    def test_a_session_s_run_asks_the_person_itself(self):
+        session = self.asking("session")  # support takes the engine's runs only: their signals are the engine's
+        [item] = brief.waiting()
+        self.assertEqual((item["run"], item["handled"]), (session, ""))
+
+
+class RetryAfter(unittest.TestCase):
+    """A failure may say when it may be tried again (its result file's `retry_after`, a service's own Retry-After):
+    the world's rerun waits for that in place of the engine's pause."""
+
+    def test_the_result_file_s_retry_after_is_read_and_anything_else_is_none(self):
+        import tempfile
+
+        from sfactory import outputs
+
+        with tempfile.TemporaryDirectory() as d:
+            out = Path(d) / "check-1"
+            out.mkdir()
+            self.assertEqual(outputs.read_retry_after(out), "")  # no result file
+            for given, read in (("2026-12-25T10:02:00+00:00", "2026-12-25T10:02:00+00:00"), (120, ""), ("", "")):
+                outputs.result_path(out).write_text(json.dumps({"ok": False, "retry_after": given}))
+                self.assertEqual(outputs.read_retry_after(out), read, given)
+
+
+class NoBudget(Base):
+    """A way back with no budget on it (scripts alone) is still bounded, with no number: each time round after the
+    first asks the person, however new the cause."""
+
+    def test_a_way_back_through_scripts_alone_asks_at_its_second_time_round_whatever_the_cause(self):
+        loop = json.loads(json.dumps(FEATURE))
+        loop["steps"].insert(3, {"id": "lint", "block": "factory:verify"})
+        loop["steps"][4] = {"id": "verify", "block": "factory:verify", "on_fail": {"back_to": "lint"}}
+        # lint passes when the file says so; verify prints it and fails
+        repo = make_project(self.base, {"feature": loop},
+                            '[verify]\ncommands = ["test ! -f why.txt || cat why.txt; test -f lint.ok || exit 1"]\n')
+        run = runlog.start(SHOP, str(repo), "feature")
+        with flow.at_ref(repo, "origin/main") as p:
+            flow.begin(p, run.id, "design")
+            flow.end(p, run.id, "design", "ok")
+            flow.answer(p, run.id, "approve", "approved")
+            flow.begin(p, run.id, "build")
+            (Path(run.root) / "lint.ok").write_text("")
+            flow.end(p, run.id, "build", "ok")
+            flow.execute(p, run.id, "lint")
+            (Path(run.root) / "lint.ok").unlink()
+            (Path(run.root) / "why.txt").write_text("test_alpha failed")
+            flow.execute(p, run.id, "verify")
+            self.assertEqual(flow.advance(p, runlog.get(run.id))["step"]["id"], "lint")  # the first time round
+            (Path(run.root) / "lint.ok").write_text("")
+            flow.execute(p, run.id, "lint")
+            (Path(run.root) / "lint.ok").unlink()
+            (Path(run.root) / "why.txt").write_text("test_beta failed: another cause")
+            flow.execute(p, run.id, "verify")
+            nxt = flow.advance(p, runlog.get(run.id))
+            self.assertEqual((nxt["step"]["id"], nxt["how"]), ("verify", "ask"))  # a new cause, and still asked
+            self.assertIn("its way back to `lint` has no agent step", nxt["question"])
+            self.assertIn("test_alpha failed", nxt["question"])
+            self.assertIn("test_beta failed", nxt["question"])
+
+    def test_the_world_failing_a_script_again_asks_whatever_the_cause(self):
+        repo = make_project(self.base, {"feature": LOOP}, '[verify]\ncommands = ["cat why.txt; exit 75"]\n')
+        run = runlog.start(SHOP, str(repo), "feature")
+        with flow.at_ref(repo, "origin/main") as p:
+            flow.begin(p, run.id, "design")
+            flow.end(p, run.id, "design", "ok")
+            flow.answer(p, run.id, "approve", "approved")
+            flow.begin(p, run.id, "build")
+            flow.end(p, run.id, "build", "ok")
+            (Path(run.root) / "why.txt").write_text("the forge could not be read")
+            flow.execute(p, run.id, "verify")
+            self.assertEqual(flow.advance(p, runlog.get(run.id))["step"]["id"], "verify")
+            (Path(run.root) / "why.txt").write_text("a CI job was cancelled by its runner")
+            flow.execute(p, run.id, "verify")
+            self.assertEqual(flow.advance(p, runlog.get(run.id))["how"], "ask")
+
+
+class Sleep(Base):
+    def test_a_step_the_machine_slept_through_runs_again_after_every_sleep_and_never_asks(self):
+        repo = make_project(self.base, {"feature": LOOP}, '[verify]\ncommands = ["exit 1"]\n')
+        run = runlog.start(SHOP, str(repo), "feature")
+        with flow.at_ref(repo, "origin/main") as p:
+            flow.begin(p, run.id, "design")
+            flow.end(p, run.id, "design", "ok")
+            flow.answer(p, run.id, "approve", "approved")
+            flow.begin(p, run.id, "build")
+            flow.end(p, run.id, "build", "ok")
+            for _ in range(6):  # each a sleep the OS recorded inside the attempt: a new one each time, by its mark
+                flow.execute(p, run.id, "verify", slept=lambda begun: True)
+                nxt = flow.advance(p, runlog.get(run.id))
+                self.assertEqual((nxt["step"]["id"], nxt["how"]), ("verify", "exec"))
+        self.assertEqual(brief.waiting_runs(), set())
+        self.assertEqual({s.result for s in runlog.get(run.id).steps if s.step == "verify"}, {"interrupted"})
+
+
+class Budget(Base):
+    """A step's budget covers all of its attempts in the run: a new cause each time still ends at the budget question."""
+
+    def test_each_attempt_spends_from_one_budget_and_a_person_s_continue_gives_one_more(self):
+        repo = make_project(self.base, {"feature": LOOP}, '[verify]\ncommands = ["exit 1"]\n')
+        run = runlog.start(SHOP, str(repo), "feature")
+        clock = [runlog.parse_ts("2026-12-25T10:00:00+00:00")]
+
+        def now() -> str:
+            return clock[0].isoformat(timespec="microseconds")
+
+        with mock.patch.object(runlog, "now", now), flow.at_ref(repo, "origin/main") as p:
+            entry = {e["id"]: e for e in flow.plan(p, "feature")}["build"]
+            budget = flow.step_minutes(entry, p.processes["feature"])
+            left = []
+            for _ in range(4):  # each build works a third of the budget, and the check after it fails a new way
+                runlog.begin(run.id, "build")
+                clock[0] += __import__("datetime").timedelta(minutes=budget / 3)
+                left.append(flow.budget_left(runlog.get(run.id), entry, p.processes["feature"]))
+                runlog.end(run.id, "failed", cause=runlog.CHANGE)
+            self.assertEqual(left, [budget - budget // 3, budget - 2 * budget // 3, 0, -(budget // 3)])
+            row = runlog.begin(run.id, "build")  # a person said go on past it: one more budget
+            runlog.hook(run.id, row.seq, runlog.GRANTED, "a person gave it a fresh budget", "person", 0, 0.0)
+            self.assertEqual(flow.budget_left(runlog.get(run.id), entry, p.processes["feature"]), budget - 4 * budget // 3
+                             + budget)
+
+    def test_a_person_s_wait_inside_an_attempt_is_not_spent(self):
+        repo = make_project(self.base, {"feature": LOOP}, '[verify]\ncommands = ["exit 1"]\n')
+        run = runlog.start(SHOP, str(repo), "feature")
+        with flow.at_ref(repo, "origin/main") as p:
+            entry = {e["id"]: e for e in flow.plan(p, "feature")}["build"]
+            row = runlog.begin(run.id, "build")
+            runlog.hook(run.id, row.seq, runlog.WAITED, "a person's answer to its question", "person", 0, 10 * 3600.0)
+            self.assertEqual(flow.budget_left(runlog.get(run.id), entry, p.processes["feature"]),
+                             flow.step_minutes(entry, p.processes["feature"]))
+
+    def test_the_machine_s_sleep_inside_an_attempt_is_not_spent(self):
+        repo = make_project(self.base, {"feature": LOOP}, '[verify]\ncommands = ["exit 1"]\n')
+        run = runlog.start(SHOP, str(repo), "feature")
+        with flow.at_ref(repo, "origin/main") as p:
+            entry = {e["id"]: e for e in flow.plan(p, "feature")}["build"]
+            budget = flow.step_minutes(entry, p.processes["feature"])
+            runlog.begin(run.id, "build")
+            began = runlog.get(run.id).open_step.begun
+            future = (runlog.parse_ts(began) + __import__("datetime").timedelta(hours=9)).isoformat()
+            with mock.patch.object(runlog, "now", lambda: future):  # nine hours on, every one of them asleep
+                self.assertEqual(flow.budget_left(runlog.get(run.id), entry, p.processes["feature"],
+                                                  lambda a, b: 9 * 3600.0), budget)
+
+    def test_a_way_back_through_scripts_alone_is_said_and_one_through_an_agent_is_not(self):
+        bad = json.loads(json.dumps(FEATURE))
+        bad["steps"].insert(3, {"id": "lint", "block": "factory:verify"})
+        bad["steps"][4] = {"id": "verify", "block": "factory:verify", "on_fail": {"back_to": "lint"}}
+        report = sdlc.check(config.load(make_project(self.base / "bad", {"feature": bad})))
+        self.assertEqual(report.errors, [])
+        self.assertTrue(any("step `verify` goes back to `lint` with no agent or person's step on the way round" in w
+                            for w in report.warnings), report.warnings)
+        good = sdlc.check(config.load(make_project(self.base / "good", {"feature": LOOP})))
+        self.assertFalse(any("goes back" in w for w in good.warnings), good.warnings)
+
+
+class NoCountLeft(unittest.TestCase):
+    """No flow, catalog or code sets how many times work runs again: the rule decides."""
+
+    COUNTS = re.compile(r"\b(retries|transient_retries|sleep_retries|max_retries|check_retries)\b")
+
+    def test_no_shipped_flow_or_the_catalog_counts_tries(self):
+        sdlc_dir = ROOT / "plugins/factory/sdlc"
+        for path in [sdlc_dir / "catalog.toml", *sdlc_dir.glob("blocks/*.toml"), *sdlc_dir.glob("flows/*.json"),
+                     *sdlc_dir.rglob("processes/*.json")]:
+            text = "\n".join(line for line in path.read_text().splitlines() if not line.lstrip().startswith("#"))
+            self.assertIsNone(self.COUNTS.search(text), path)
+
+    def test_no_code_reads_a_count_of_tries(self):
+        code = ROOT / "plugins/factory/sfactory"
+        for path in [*code.rglob("*.py"), *(ROOT / "engine/engine").rglob("*.py")]:
+            for node in ast.walk(ast.parse(path.read_text())):
+                if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.func.attr == "get" \
+                        and node.args and isinstance(node.args[0], ast.Constant) \
+                        and isinstance(node.args[0].value, str) and self.COUNTS.fullmatch(node.args[0].value):
+                    self.fail(f"{path.relative_to(ROOT)}:{node.lineno} reads `{node.args[0].value}`")
+
+
+if __name__ == "__main__":
+    unittest.main()

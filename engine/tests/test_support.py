@@ -270,6 +270,14 @@ class Department(SupportTest):
     def levels(self, id: int = 1) -> list[int]:
         return [a.level for a in self.log.attempts(id)]
 
+    def stopped(self) -> bool:
+        """Every run has ended or waits (for a person, or on support's case: `handled`)."""
+        return all(r.ended or r.id in ops.waiting_ids(self.settings) for r in runlog.recent())
+
+    async def asks_again(self, run_id: str) -> str:
+        """The step the run waits on, failing the same way again."""
+        return str(await self.until(lambda: (r := runlog.get(run_id)) and flow.asks_again(r), f"run {run_id} to ask"))
+
 
 class SignalToClose(Department):
     """The sequences support is for, from the event to the closed case."""
@@ -295,14 +303,49 @@ run = ["refetch", "FEED={feed}"]
             await self.current()
             self.merge({".factory/blocks/world.toml": BLOCK.format("World", json.dumps(
                 f"echo x >> {self.base}/tries; test $(wc -l < {self.base}/tries) -gt 3 || exit 75"))})
-            self.assertEqual((await self.run_flow("flaky"))["state"], "failed")  # it is back for the fourth try
-            done = await self.closed()
+            # its second try failed as its first: it asks, and the question is support's case, not the inbox's
+            self.assertEqual((await self.run_flow("flaky"))["state"], "waiting")
+            self.assertEqual(ops.inbox(self.settings), [])
+            done = await self.closed()  # support said go on: a third try, which fails anew, and the fourth holds
             mended = await self.support_run()
         ran = [r.result for r in runlog.runs(PROJECT, "flaky")]
-        self.assertEqual((done.closed_why, ran, self.levels()), (model.CLEARED, ["failed", "ok"], [model.L1]))
+        self.assertEqual((done.closed_why, ran, self.levels()), (model.CLEARED, ["ok"], [model.L1]))
         self.assertEqual((mended.process, [s.step for s in mended.steps]), ("support", ["open", "mend"]))
         self.assertFalse((Path(mended.root) / ".git").exists())  # no checkout
         self.assertEqual((self.sessions(), self.called(self.notifier)), ([], []))
+
+    async def test_a_run_failing_the_same_way_twice_asks_the_person_once_by_its_case(self) -> None:
+        """With support on, a run's question whether it goes on is its case's: the person is asked once, by the case,
+        and their answer is the step's."""
+        self.merge({".factory.toml": (self.repo / ".factory.toml").read_text()
+                    + '\n[support.operations]\nresume-run = "off"\n'})
+        async with self.worker:
+            await self.current()
+            flaky = (await self.run_flow("flaky"))["run_id"]
+            await self.until(lambda: model.L2 in self.levels(), "a diagnosis")
+            await self.until(self.stopped, "every run to stop")
+            await self.sweep()
+            await self.waits(model.PERSON)
+            asking = await self.support_run()
+            [item] = ops.inbox(self.settings)
+            self.assertEqual((item["run"], len(self.called(self.notifier))), (asking.id, 1))
+            self.assertIn(flaky, ops.waiting_ids(self.settings))  # it waits: its run place is free, and it is no stall
+            await self.result(await ops.answer_flow(self.client, self.settings, asking.id, "ask", "rejected"))
+            await self.closed()
+            await self.sweep()  # the case is closed: the run stops where it asked
+            done = await self.until(lambda: (r := runlog.get(flaky)) and r.ended and r, "the run to stop")
+        self.assertEqual((done.result, ops.inbox(self.settings)), ("stopped", []))
+        self.assertIn("support case 1 closed", runlog.why(done))
+
+    async def test_with_support_off_the_runs_own_question_reaches_the_person(self) -> None:
+        self.merge({".factory.toml": (self.repo / ".factory.toml").read_text().replace("enabled = true",
+                                                                                      "enabled = false")})
+        async with self.worker:
+            await self.current()
+            flaky = (await self.run_flow("flaky"))["run_id"]
+            [item] = ops.inbox(self.settings)
+        self.assertEqual((item["run"], item["step"], item["outcomes"]), (flaky, "check", [flow.CONTINUE, flow.STOP]))
+        self.assertEqual(self.log.cases(PROJECT, closed=True), [])
 
     async def test_the_work_failed_and_a_fix_is_filed_once(self) -> None:
         self.answers({"support-triage": [DIAGNOSE], "support-diagnose": [diagnosis(FIX)]})
@@ -324,19 +367,22 @@ run = ["refetch", "FEED={feed}"]
     async def test_the_world_keeps_failing_until_a_person_is_asked_once(self) -> None:
         async with self.worker:
             await self.current()
-            await self.run_flow("flaky")
+            flaky = (await self.run_flow("flaky"))["run_id"]
             await self.until(lambda: model.L2 in self.levels(), "a diagnosis")
-            await self.until(lambda: all(r.ended for r in runlog.recent()), "every run to end")
+            await self.until(self.stopped, "every run to stop")
             await self.sweep()
             await self.waits(model.PERSON)
             run = await self.support_run()
-            [item] = ops.inbox(self.settings)
-        self.assertEqual(self.levels(), [model.L1, model.L1, model.L2, model.L3])
+            [item] = ops.inbox(self.settings)  # the case's question; the run's own is the case's to answer
+            self.assertEqual(await self.asks_again(flaky), "check")
+        self.assertEqual(self.levels(), [model.L1, model.L2, model.L3])
         self.assertEqual((item["run"], item["title"], item["case"]["question"], item["case"]["why"]),
-                         (run.id, "Flaky failed", "What should support do about it?", "Open the account"))
-        self.assertEqual(item["case"]["headline"], "Flaky failed. the account is closed")
+                         (run.id, "Flaky failed the same way again", "What should support do about it?",
+                          "Open the account"))
+        self.assertEqual(item["case"]["headline"], "Flaky failed the same way again. the account is closed")
         self.assertEqual(item["case"]["unknown"], ["since when"])
-        self.assertRegex(item["case"]["words"], r"^Tried: resume the run: .*started run flaky-.*; one diagnosis$")
+        self.assertRegex(item["case"]["words"],
+                         rf"^Tried: resume the run: run {flaky} goes on past check; one diagnosis$")
         self.assertEqual([o["recommended"] for o in item["case"]["options"]], [True, False, False])
         self.assertEqual(len(self.called(self.notifier)), 1)
 
@@ -369,10 +415,13 @@ run = ["refetch", "FEED={feed}"]
         async with self.worker:
             await self.current()
             await self.send("support.reported", key="bill", title="The bill bounced")
-            run = await self.support_run()
-            self.assertEqual((run.result, self.sessions(), self.case().state),
-                             ("failed", ["support-triage"] * 2, model.HANDLING))
-            self.assertIn('"next" must be operate, diagnose, ask or merged', runlog.why(run))
+            run = await self.support_run()  # its second proposal failed as its first: support's own run asks a person
+            self.assertEqual((await self.asks_again(run.id), self.sessions(), self.case().state),
+                             ("route", ["support-triage"] * 2, model.HANDLING))
+            [item] = ops.inbox(self.settings)
+            self.assertIn('"next" must be operate, diagnose, ask or merged', item["question"])
+            await self.result(await ops.answer_flow(self.client, self.settings, run.id, "route", flow.STOP))
+            await self.until(lambda: (r := runlog.get(run.id)) and r.ended, "the run to stop")
             await self.sweep()  # taken back, and started anew
             again = await self.support_run(after=run)
         self.assertEqual((again.process, again.data["step"]), ("support-diagnose", model.TRIAGE))
@@ -395,10 +444,11 @@ run = ["refetch", "FEED={feed}"]
         async with self.worker:
             await self.current()
             await self.send("support.reported", key="bill", title="The bill bounced")
-            run = await self.support_run()
-            self.assertEqual((run.result, self.case().state, self.tasks()), ("failed", model.HANDLING, []))
+            run = await self.support_run()  # it could not file twice, the same way: support's own run asks a person
+            self.assertEqual((await self.asks_again(run.id), self.case().state, self.tasks()),
+                             ("file", model.HANDLING, []))
             tracker.write_text(COMMANDS_SCRIPT)
-            await self.sweep()
+            await self.result(await ops.answer_flow(self.client, self.settings, run.id, "file", flow.CONTINUE))
             await self.waits(model.FIX)
         self.assertEqual(len(self.tasks()), 1)
 
@@ -486,8 +536,9 @@ class SyncABranch(Department):
             await self.current()
             for branch, head in heads.items():
                 with self.subTest(branch):
-                    run = await self.sync(branch)
-                    self.assertEqual((run.result, "push" in [s.step for s in run.steps]), ("failed", False))
+                    run = await self.sync(branch)  # it failed as it did before: support's own run asks a person
+                    self.assertEqual((bool(await self.asks_again(run.id)), "push" in [s.step for s in run.steps]),
+                                     (True, False))
                     self.assertEqual(self.origin("rev-parse", branch), head)
 
     async def test_the_run_that_stopped_on_the_branch_goes_on_from_the_new_head(self) -> None:
@@ -499,8 +550,9 @@ class SyncABranch(Department):
             await self.current()
             stopped = runlog.get((await self.run_flow("flaky"))["run_id"])
             assert stopped is not None
+            self.assertEqual(await self.asks_again(stopped.id), "check")  # failed the same way again: it waits
             self.assertTrue(Path(stopped.root).is_dir())  # it holds unpushed work: it stays
-            # (support itself waits, the spend switch is off: the push is what resumes it)
+            # (support itself waits, the spend switch is off: the push is what has it go on)
             branch = adapters.branch_of(self.settings, stopped)
             self.publish(branch, cwd=Path(stopped.root))
             self.merge({"text": self.MAIN})
@@ -509,7 +561,7 @@ class SyncABranch(Department):
             self.assertEqual(run.result, "ok", runlog.why(run))
             await self.until(lambda: (r := runlog.get(stopped.id)) and r.result == "ok", "the stopped run to end well")
         said = next(o["summary"] for o in runlog.outputs(run.id) if o["step"] == "push")
-        self.assertEqual(said, f"{branch} is up to date on origin; resumed run {stopped.id}")
+        self.assertEqual(said, f"{branch} is up to date on origin; run {stopped.id} goes on past check")
 
     async def test_a_push_someone_else_was_faster_than_is_refused_and_theirs_stays(self) -> None:
         branch, theirs = self.branch(), self.base / "theirs"
@@ -652,7 +704,8 @@ class Guards(Department):
         self.assertEqual([(t.what, t.operation) for t in told], [(model.OPERATE, "resume-run"), (model.TRIAGE, "")])
 
     async def test_pausing_a_flows_schedules_is_told_each_time(self) -> None:
-        """Three failures pause the schedules; resumed and failed again, they are paused again, and that is news."""
+        """A run failing the way the one before it did pauses the schedules; resumed and failed again the same way,
+        they are paused again, and that is news."""
         self.merge({".factory/processes/broken.json": json.dumps({
             **BROKEN, "triggers": [{"manual": True}, {"schedule": "0 6 * * 1"}]})})
         self.switch(False)
@@ -667,7 +720,7 @@ class Guards(Department):
         with mock.patch.object(flow_acts, "emit", keep):
             async with self.worker:
                 await self.current()
-                for _ in range(3):
+                for _ in range(2):
                     await self.run_flow("broken")
                 await ops.resume(self.client, self.settings, sid)
                 await self.run_flow("broken")
@@ -728,8 +781,8 @@ class Guards(Department):
         for process, causes, said in (("world", ("world", "engine", "world"), "world"),
                                       ("mixed", ("world", "change", "engine"), "change")):
             with self.subTest(process):
-                last = [failed(process, c) for c in causes][-1]
-                self.assertEqual(flow_acts._cause_of_all(last, 3), said)
+                row = [failed(process, c) for c in causes][::-1]  # newest first, as runlog.failed_row reads them
+                self.assertEqual(flow_acts._cause_of_all(row), said)
 
     async def test_one_repos_failed_send_holds_back_no_other(self) -> None:
         other = self.base / "other"
@@ -902,7 +955,7 @@ class Operations(Department):
             await self.until(lambda: all(r.ended for r in runlog.recent()), "every run to end")
             return got
 
-    async def test_an_operation_set_to_off_is_never_next_and_one_that_cannot_act_spends_a_try(self) -> None:
+    async def test_an_operation_set_to_off_is_never_next_and_one_that_cannot_act_spends_the_round_s_try(self) -> None:
         self.merge({".factory.toml": (self.repo / ".factory.toml").read_text() + """
 [support.operations]
 resume-run = "off"
@@ -928,14 +981,12 @@ run = ["refetch"]
             self.merge({".factory.toml": (self.repo / ".factory.toml").read_text().replace(
                 "enabled = true", "enabled = true\nmax_handling = 3")})
             await self.send("feed.stale")
-            for tries in (1, 2):
-                await self.until(lambda tries=tries: self.log.get(2) and self.case(2).state == model.DUE
-                                 and len(self.levels(2)) == tries and len(self.called("refetch")) == tries, f"try {tries}")
-                await self.until(lambda: all(r.ended or r.id in ops.waiting_ids(self.settings)
-                                             for r in runlog.recent()), "its run to end")
-                await self.sweep()
-            await self.until(lambda: model.L2 in self.levels(2), "the diagnosis after two tries")
-        self.assertEqual([a.result for a in self.log.attempts(2)], [model.FAILED, model.FAILED, model.DONE])
+            await self.until(lambda: self.log.get(2) and self.case(2).state == model.DUE
+                             and len(self.levels(2)) == 1 and len(self.called("refetch")) == 1, "its one try")
+            await self.until(self.stopped, "its run to end")
+            await self.sweep()
+            await self.until(lambda: model.L2 in self.levels(2), "the diagnosis after its one try")
+        self.assertEqual([a.result for a in self.log.attempts(2)], [model.FAILED, model.DONE])
 
     async def test_an_operation_set_to_ask_is_offered_and_runs_on_a_yes(self) -> None:
         self.merge({".factory.toml": (self.repo / ".factory.toml").read_text() + """
@@ -1335,7 +1386,7 @@ class Signal(unittest.IsolatedAsyncioTestCase):
         self.assertIsInstance(got, ActivityError)
         self.assertEqual(called, ["take"])
         got, called = await self.run_signal(sweep=OSError("no origin"))
-        self.assertEqual((got, called), ("opened", ["take", "sweep", "sweep", "sweep"]))
+        self.assertEqual((got, called), ("opened", ["take", "sweep"]))  # one try: the next tick sweeps again
 
     async def test_a_cancelled_one_is_cancelled(self) -> None:
         got, _ = await self.run_signal(cancel=True)
@@ -1444,6 +1495,26 @@ class Faces(Department):
         ctx = api.Ctx(self.settings, "test", lambda op: asyncio.run_coroutine_threadsafe(op(self.client), loop).result())
         return await asyncio.to_thread(api.run, entry, ctx, {"project": PROJECT, **fields}, preview)
 
+    async def test_a_run_support_handles_is_marked_by_its_case_never_as_waiting_for_you(self) -> None:
+        """Its wait is the case's (flow.waiting `handled`): every mark of it names the case, as the inbox leaves its
+        question to the case; no face says the person is waited on."""
+        from engine import cli as engine_cli
+        from engine.desk import pages
+        from engine.readings import Reading
+
+        self.switch(False)  # the case opens and stays: support starts nothing
+        async with self.worker:
+            await self.current()
+            flaky = (await self.run_flow("flaky"))["run_id"]
+            await self.until(lambda: self.log.get(1), "the case")
+            [now] = ops.open_flow_runs(self.settings, PROJECT)
+            line = engine_cli.run_line(runlog.get(flaky), ops.waits(self.settings))
+            html = pages.flow_runs_now_html(PROJECT, Reading(ops.open_flow_runs(self.settings, PROJECT)))
+        self.assertEqual((now.id, now.waits_for_you, now.support_case), (flaky, False, 1))
+        for said in (line, html):
+            self.assertIn("Support case 1", said)
+            self.assertNotIn("Waits for you", said)
+
     async def test_a_case_is_reported_listed_shown_and_closed(self) -> None:
         self.switch(False)
         self.assertEqual(await self.cli("list"), "No open support cases.\n")
@@ -1492,7 +1563,7 @@ class Faces(Department):
 class WatchClears(Department):
     """Production's changes, from what the watch sees to the case."""
 
-    async def test_a_second_fall_in_the_cool_down_reaches_the_case_and_starts_no_flow(self) -> None:
+    async def test_a_second_fall_reaches_the_case_and_starts_its_flow_like_the_first(self) -> None:
         from tests import test_production_flows as production_flows  # it reaches test_desk.py, which imports this file
 
         self.merge({".factory/processes/guard.json": json.dumps({**WORKS, "name": "Guard",
@@ -1515,7 +1586,7 @@ class WatchClears(Department):
                     states.append(ev["event"])
             await self.until(lambda: all(r.ended for r in runlog.recent()), "every run to end")
         self.assertEqual(states, ["production.down", "production.recovered", "production.down"])
-        self.assertEqual(len(runlog.runs(PROJECT, "guard")), 1)
+        self.assertEqual(len(runlog.runs(PROJECT, "guard")), 2)  # a change of state, each: no timer keeps one quiet
 
 
 class OpenRuns(unittest.IsolatedAsyncioTestCase):

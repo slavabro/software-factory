@@ -5,4 +5,4 @@ run = ["factory dispatch look"]
 runs_in = ["engine"]
 checkout = false
 outcomes = ["idle"]
-reads = ["dispatch.max_parallel", "dispatch.max_failures", "dispatch.kinds", "dispatch.flows", "dispatch.auto_approve", "dispatch.ask_kinds"]
+reads = ["dispatch.max_parallel", "dispatch.kinds", "dispatch.flows", "dispatch.auto_approve", "dispatch.ask_kinds"]

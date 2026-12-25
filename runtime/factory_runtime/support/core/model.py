@@ -206,7 +206,7 @@ class Step:
 
 
 def next_step(case: Case, attempts: Sequence[Attempt], operations: Sequence[Operation], policy: Policy) -> Step:
-    """What the ladder says next: the operation a person granted; a known one while tries are left; else triage, which
+    """What the ladder says next: the operation a person granted; a known one once a round; else triage, which
     may choose another or a diagnosis; after one diagnosis, a person. Once asked in this round, it is theirs."""
     if case.offer or tried(case, attempts, L3):
         return Step(QUESTION, case.offer)
@@ -214,7 +214,7 @@ def next_step(case: Case, attempts: Sequence[Attempt], operations: Sequence[Oper
     if case.granted and not tried(case, attempts, L1) and any(o.id == case.granted for o in fit):
         return Step(OPERATE, case.granted)
     sure = [o for o in fit if known(o, case.data)]
-    if sure and tried(case, attempts, L1) < policy.attempts:
+    if sure and not tried(case, attempts, L1):  # once a round: the case is the cause, and it came back
         first = next((o for o in sure if mode(o, policy) == AUTO), None)
         return Step(OPERATE, first.id) if first else Step(QUESTION, sure[0].id)
     return Step(TRIAGE) if tried(case, attempts, L2) < 1 else Step(QUESTION)
@@ -233,7 +233,7 @@ def choose(case: Case, attempts: Sequence[Attempt], operations: Sequence[Operati
         return Step(MERGE, same_as=same)
     if what == OPERATE:
         op = next((o for o in operations if o.id == wanted and may(case, o, policy)), None)
-        if op is not None and tried(case, attempts, L1) < policy.attempts:
+        if op is not None and not tried(case, attempts, L1):
             return Step(QUESTION if mode(op, policy) == ASK else OPERATE, op.id)
         what = DIAGNOSE  # nothing fits, or the tries are spent
     return Step(QUESTION) if what == DIAGNOSE and tried(case, attempts, L2) else Step(str(what))

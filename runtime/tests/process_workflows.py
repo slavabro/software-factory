@@ -7,11 +7,10 @@ from datetime import timedelta
 from typing import Any, Dict, Optional
 
 from temporalio import workflow
-from temporalio.common import RetryPolicy
 
 from factory_runtime.process import (
     BUILTIN_STEP_TYPES,
-    DEFAULT_STEP_MAX_ATTEMPTS,
+    STEP_RETRY,
     ProcessWorkflowBase,
     StepContext,
     StepType,
@@ -26,7 +25,7 @@ async def fetch_once_step(wf: ProcessWorkflowBase, step: dict[str, Any], ctx: St
         result: dict = await workflow.execute_activity(
             DEFAULTS_ACTIVITY,
             start_to_close_timeout=timedelta(seconds=10),
-            retry_policy=RetryPolicy(maximum_attempts=DEFAULT_STEP_MAX_ATTEMPTS),
+            retry_policy=STEP_RETRY,
             result_type=dict,
         )
         return result

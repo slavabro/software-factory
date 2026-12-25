@@ -57,7 +57,7 @@ GATE = {
     "steps": [
         {"id": "build", "block": "repo:build", "stage": "Build"},
         {"id": "gate", "block": "factory:review-code", "description": "Review gate"},
-        {"id": "bar", "block": "factory:review-bar", "on_fail": {"back_to": "build", "retries": 2}},
+        {"id": "bar", "block": "factory:review-bar", "on_fail": {"back_to": "build"}},
         {"id": "approve-merge", "block": "factory:approve", "exits": {"changes": "build", "rejected": "end"}},
     ],
 }

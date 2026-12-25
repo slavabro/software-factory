@@ -24,7 +24,7 @@ import threading
 import time
 import uuid
 from collections import Counter
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from dataclasses import asdict, dataclass, field, replace
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -84,7 +84,7 @@ from engine.factory import sources as factory_sources
 from engine.factory import starts as factory_starts
 from engine.factory import templates as factory_templates
 from engine.factory import install
-from engine.models import MACHINE, EmitInput, EmitResult, FlowInput, FlowRef
+from engine.models import MACHINE, EmitInput, EmitResult, FlowInput, FlowRef, schedule_of
 from engine.settings import DEPLOYMENT, NAMESPACE, TASK_QUEUE, EngineSettings
 
 Who = str  # a principal: "cli", "desk", "engine" (its own upkeep), "factory" (a schedule or an event it started),
@@ -115,7 +115,7 @@ class FlowSchedule:
     """One `schedule:` trigger of a flow, as its Temporal Schedule has it."""
     project_id: str
     process: str
-    index: int
+    index: int  # which of the flow's `schedule:` triggers (sfactory/flow.py schedule_triggers)
     schedule: ScheduleView
 
 
@@ -142,15 +142,11 @@ class RepoView:
 
 def flow_schedules(root: str, scheduled: dict[str, ScheduleView]) -> tuple[FlowSchedule, ...]:
     """The flow schedules that start their runs in the checkout at `root`, as each schedule holds it, so a repo that
-    can't be read (its checkout gone) still has them (`schedule/<project>/flow-<process>-<index>`, FlowRef)."""
+    can't be read (its checkout gone) still has them (`schedule/<project>/flow-<process>-<n>`, FlowRef)."""
     out = []
     for sid, view in sorted(scheduled.items()):
-        if view.checkout != root:
-            continue
-        project, _, rest = sid.removeprefix(schedules.PREFIX).rpartition("/flow-")
-        process, _, index = rest.rpartition("-")
-        if project and process and index.isdigit():
-            out.append(FlowSchedule(project, process, int(index), view))
+        if view.checkout == root and (named := schedule_of(sid)) is not None:
+            out.append(FlowSchedule(*named, view))
     return tuple(out)
 
 
@@ -1212,7 +1208,7 @@ def runs_behind(settings: EngineSettings, process: str, figure: str, step: str =
 
 @dataclass(frozen=True)
 class Field:
-    key: str  # a step setting, `on_fail.retries`, or a flow setting (flow.PROCESS_SETTINGS, schedule.<n>)
+    key: str  # a step setting, or a flow setting (flow.PROCESS_SETTINGS, schedule.<n>)
     label: str
     widget: Literal["choice", "number", "text", "longtext", "list"]  # list: names, comma-separated
     help: str = ""
@@ -1254,10 +1250,6 @@ def step_fields(view: FlowView, entry: dict[str, Any]) -> list[Field]:
         out.append(Field("on_fail", "If it fails", "choice", options=(
             ("stop", "Stop the flow there"), ("continue", "Note it and go on"),
             *((f"back:{x['id']}", f"Go back to {x['name']}") for x in earlier))))
-        if isinstance(entry.get("on_fail"), dict):
-            back = next((x["name"] for x in view.plan if x["id"] == entry["on_fail"].get("back_to")), "")
-            out.append(Field("on_fail.retries", "Retries", "number",
-                             f"Times a failure goes back to {back} before the run fails."))
         out.append(Field("announce", "Announce when done", "text",
                          "An event, e.g. release.published: every flow that starts on it runs once this step is ok. "
                          "Only the engine delivers events."))
@@ -1270,9 +1262,9 @@ def step_fields(view: FlowView, entry: dict[str, Any]) -> list[Field]:
 
 
 def flow_fields(view: FlowView) -> list[Field]:
-    out = [Field(f"schedule.{i}", "Schedule", "text",
+    out = [Field(f"schedule.{n}", "Schedule", "text",
                  f"Five cron fields in {view.time_zone}, e.g. 0 6 * * 1 = Mondays 06:00.")
-           for i, t in enumerate(view.triggers) if "schedule" in t]
+           for n, _ in enumerate(factory_flow.schedule_triggers(view.triggers))]
     if view.engine:
         out.append(Field("limits.budget_usd", "Cost cap per run", "number",
                          "An engine run stops before its next agent step once it has spent this much.", "$"))
@@ -1288,15 +1280,13 @@ def field_now(view: FlowView, entry: dict[str, Any] | None, f: Field) -> tuple[s
     """(the form's value now, where it comes from: "" when set here, else "default")."""
     if entry is None:
         if f.key.startswith("schedule."):
-            return str(view.triggers[int(f.key.split(".")[1])]["schedule"]), ""
+            return str(factory_flow.schedule_triggers(view.triggers)[int(f.key.split(".")[1])]["schedule"]), ""
         if f.key.startswith("limits."):
             value = view.limits.get(f.key.split(".")[1])
             return ("" if value is None else f"{value:g}" if isinstance(value, float) else str(value)), ""
         if not view.runs_in_own:
             return "default", "default"  # it runs where the project says: shown as inherited
         return ("both" if view.engine and view.session else "engine" if view.engine else "session"), ""
-    if f.key == "on_fail.retries":
-        return str((entry.get("on_fail") or {}).get("retries", 1)), ""
     if f.key == "description":
         return entry["name"], ""
     held = entry["settings"].get(f.key, {})
@@ -1317,7 +1307,7 @@ def _number(f: Field, raw: str) -> int | float | None:
         value = float(raw) if f.unit == "$" else int(raw)
     except ValueError:
         raise OpError(f"{f.label}: give a number") from None
-    if value <= 0 and f.key != "on_fail.retries":
+    if value <= 0:
         raise OpError(f"{f.label}: more than 0")
     return value
 
@@ -1381,16 +1371,9 @@ def form_changes(view: FlowView, step: str, form: dict[str, str]) -> list[Any]:
             value = [x.strip() for x in raw.split(",") if x.strip()] or None
         else:
             value = raw.strip() or None
-        if f.key == "on_fail.retries":
-            assert entry is not None
-            out.append(Change(step, "on_fail", {**entry["on_fail"], "retries": value if value is not None else 1}))
-        elif f.key == "on_fail":
-            assert entry is not None
-            now = entry.get("on_fail")
+        if f.key == "on_fail":
             if raw.startswith("back:"):
-                target = raw.split(":", 1)[1]
-                keep = now.get("retries", 1) if isinstance(now, dict) and now.get("back_to") == target else 1
-                out.append(Change(step, "on_fail", {"back_to": target, "retries": keep}))
+                out.append(Change(step, "on_fail", {"back_to": raw.split(":", 1)[1]}))
             else:
                 out.append(Change(step, "on_fail", raw))
         elif f.key == "runs_in":
@@ -1519,7 +1502,7 @@ def _value_words(value: Any, key: str = "") -> str:
         return "; ".join(f"{n}: {input_words(v, {})}" for n, v in value.items()) or "none"
     if key == "on_fail":
         if isinstance(value, dict):
-            return f"back to {value.get('back_to')}, up to {value.get('retries', 1)}×"
+            return f"back to {value.get('back_to')}, once for each cause"
         return {"stop": "stop the flow", "continue": "note it and go on"}.get(str(value), str(value))
     if isinstance(value, bool):
         return "yes" if value else "no"
@@ -2022,7 +2005,8 @@ async def run_flow(client: Client, settings: EngineSettings, repo: str, process:
                    subject: str = "", data: dict[str, str] | None = None, who: Who = "cli", person: bool = True,
                    schedule: int | None = None) -> str:
     """Start a run of a flow now (`factory engine flow run`, Run once now…), on a subject of a target when given, or
-    as its `schedule`-th trigger would (that schedule's own target and subject: sfactory/targets.py scheduled_on).
+    as its `schedule`-th `schedule:` trigger would (that schedule's own target and subject: sfactory/targets.py
+    scheduled_on).
     The flow must take the subject (targets.check, here and again when the run starts); the run checks its budgets
     itself, and waits at an agent step while the spend switch is off."""
     try:
@@ -2034,12 +2018,11 @@ async def run_flow(client: Client, settings: EngineSettings, repo: str, process:
     with flow_acts.merged(ref) as project:
         if process not in project.processes:
             raise OpError(f"{name} has no flow {process} on its default branch")
-        triggers = project.processes[process].get("triggers", [])
+        crons = factory_flow.schedule_triggers(project.processes[process].get("triggers"))
         if schedule is not None:
-            if not (0 <= schedule < len(triggers) and isinstance(triggers[schedule], dict)
-                    and "schedule" in triggers[schedule]):
+            if not 0 <= schedule < len(crons):
                 raise OpError(f"{process} has no schedule {schedule}")
-            target, subject = factory_targets.scheduled_on(triggers[schedule])
+            target, subject = factory_targets.scheduled_on(crons[schedule])
         if said := factory_starts.check(project, process, "engine", target, subject):
             raise OpError(said)
     workflow_id = await flow_acts.start_flow(
@@ -2098,9 +2081,11 @@ def _resolver(settings: EngineSettings) -> Callable[[factory_runlog.Run], Any]:
     return resolve
 
 
-def inbox(settings: EngineSettings) -> list[dict[str, Any]]:
+def inbox(settings: EngineSettings, handled: bool = False) -> list[dict[str, Any]]:
     """Every person's decision a flow run waits for, oldest first: what it is, where it runs, how to answer. The same
-    reader as `factory inbox` (brief.waiting); the engine only says where a project's checkout is."""
+    reader as `factory inbox` (brief.waiting); the engine only says where a project's checkout is. A run whose wait
+    can't be read is listed as unknown (`unread`: why), with nothing to answer. `handled`: with the waits support's
+    case asks the person about instead (what an answer may still be given to)."""
     def extra(project: Any, run: factory_runlog.Run, item: dict[str, Any]) -> None:
         item["boxes"] = factory_brief.form_boxes(project, run.process, item["step"])
         item["case"] = factory_brief.case(run, factory_brief.load(run.id, item["step"]))
@@ -2108,14 +2093,41 @@ def inbox(settings: EngineSettings) -> list[dict[str, Any]]:
         # a discussion that needs the person shows in place of the answers: its session is open, or left changes
         item["discussion"] = discuss.state(run.id, Path(run.root)) if run.executor == "engine" else ""
 
-    found: list[dict[str, Any]] = factory_brief.waiting(resolve=_resolver(settings), extra=extra)
+    found: list[dict[str, Any]] = factory_brief.waiting(resolve=_resolver(settings), extra=extra, handled=handled)
     return found
+
+
+@dataclass(frozen=True)
+class Waits:
+    """The runs that wait, read once: `ids` every one (for a person, or on support's case), what run places and
+    stalls go by; `support` those whose wait support's case asks the person about instead (brief.waiting's
+    `handled`), with that case's id (0 while it is being opened). What every mark of a run says it waits on."""
+    ids: frozenset[str] = frozenset()
+    support: Mapping[str, int] = field(default_factory=dict)
+
+    def for_you(self, run_id: str) -> bool:
+        return run_id in self.ids and run_id not in self.support
+
+    def mark(self, run_id: str) -> str:
+        """What the run waits on, in a mark's words; "" when it does not wait."""
+        if run_id in self.support:
+            return f"Support case {self.support[run_id]}" if self.support[run_id] else "With support"
+        return "Waits for you" if run_id in self.ids else ""
+
+
+def waits(settings: EngineSettings) -> Waits:
+    from engine.support import service as support_service  # it reads ops: imported where it is used
+
+    items = [i for i in factory_brief.waiting(resolve=_resolver(settings), handled=True) if not i.get("unread")]
+    handled = [str(i["run"]) for i in items if i.get("handled")]
+    return Waits(frozenset(str(i["run"]) for i in items),
+                 support_service.asking_cases(settings, handled) if handled else {})
 
 
 def waiting_ids(settings: EngineSettings) -> frozenset[str]:
     """The runs that wait for a person, by the same reader as the inbox, without what a face shows: a kept brief
     answers without opening a checkout. What `run_line` and `open_flow_runs` mark "Waits for you" from."""
-    return frozenset(i["run"] for i in factory_brief.waiting(resolve=_resolver(settings)))
+    return frozenset(factory_brief.waiting_runs(resolve=_resolver(settings)))
 
 
 @dataclass(frozen=True)
@@ -2195,11 +2207,12 @@ class FlowRunNow:
     target: str  # what it acts on (sfactory/targets.py): project, task, environment
     subject: str  # which one: a task's id, an environment's name; "" for the project
     step: str  # the open step's name; "" between steps
-    waits_for_you: bool
+    waits_for_you: bool  # a person is waited on; not when support's case asks them instead (`support_case`)
     since: str  # ISO time the open step began, else the run's start
     who: str = ""  # who started it: desk, cli, token:<name>, factory (a schedule, an event no person sent)
     held: str = ""  # what holds it besides a step (runlog.HOLDS): "spend" while it waits for the spend switch
     step_id: str = ""  # the open step's id, which its usual time is kept by; "" between steps
+    support_case: int | None = None  # its wait is this support case's (Waits.support; 0 while it opens), else None
 
 
 def open_flow_runs(settings: EngineSettings, project: str) -> list[FlowRunNow]:
@@ -2207,7 +2220,7 @@ def open_flow_runs(settings: EngineSettings, project: str) -> list[FlowRunNow]:
     that can't be read leaves its ids as the names; the run is never hidden."""
     runs = [r for r in factory_runlog.open_runs() if r.project == project]
     root = next((root for root, name in flow_acts.repo_refs(settings) if name == project), None) if runs else None
-    waits = waiting_ids(settings) if runs else frozenset()  # the inbox's reader: the marks and the inbox agree
+    waited = waits(settings) if runs else Waits()  # the inbox's reader: the marks and the inbox agree
     out = []
     for run in runs:
         step = run.open_step
@@ -2222,8 +2235,9 @@ def open_flow_runs(settings: EngineSettings, project: str) -> list[FlowRunNow]:
                         step_name = entry["name"]
             except Exception:  # noqa: BLE001 — its ids stand in for its names
                 pass
-        out.append(FlowRunNow(run.id, run.process, flow, run.target, run.subject, step_name, run.id in waits,
-                              step.begun if step else run.started, run.who, run.held, step.step if step else ""))
+        out.append(FlowRunNow(run.id, run.process, flow, run.target, run.subject, step_name, waited.for_you(run.id),
+                              step.begun if step else run.started, run.who, run.held, step.step if step else "",
+                              waited.support.get(run.id)))
     return out
 
 
@@ -2434,9 +2448,11 @@ async def answer_flow(client: Client, settings: EngineSettings, run_id: str, ste
     run = factory_runlog.get(run_id)
     if run is None:
         raise OpError(f"no run {run_id}")
-    item = next((i for i in inbox(settings) if i["run"] == run_id), None)
+    item = next((i for i in inbox(settings, handled=True) if i["run"] == run_id), None)
     if item is None or item["step"] != step:
         raise OpError(f"run {run_id} is not waiting for {step}")
+    if item.get("unread"):
+        raise OpError(f"whether run {run_id} waits for {step} is unknown: {item['unread']}")
     if said := factory_flow.answer_refusal(item["outcomes"], item["approve_note"], outcome, person, note):
         raise OpError(said)
     if outcome == "approved" and ticked is not True:
