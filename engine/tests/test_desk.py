@@ -1804,5 +1804,62 @@ class DeskRestartTest(unittest.TestCase, Served):
         self.fail(f"the deploy page never said {until}")
 
 
+class EngineReadsTest(unittest.TestCase):
+    """What the Desk asks the engine, it asks as readings (engine/readings.py): kept behind the pages, each read to its
+    own end. No time of the Desk's own cuts one; a down engine is said by the client itself."""
+
+    def setUp(self) -> None:
+        self.desk = Desk(load_settings=lambda: EngineSettings(), github=repos.GitHub(background=False),
+                         background=False)
+        self.addCleanup(self.desk.close)
+        self.asked: list[str] = []
+
+    def on_engine(self, settings: EngineSettings, op: Any, *_: Any) -> Any:
+        self.asked.append("heard")
+        return ops.Heard("build", "running build's commands", "2026-12-01T00:00:00+00:00", 30)
+
+    def test_what_a_run_was_last_heard_doing_is_a_kept_reading_its_age_counted_to_now(self) -> None:
+        from types import SimpleNamespace
+
+        run = SimpleNamespace(id="r-1", ended=None, workflow="flow-r-1")
+        with mock.patch.object(self.desk, "on_engine", self.on_engine):
+            first = self.desk._heard(EngineSettings(), run)
+            again = self.desk._heard(EngineSettings(), run)
+        self.assertEqual(self.asked, ["heard"])  # the second look, within its freshness, asks the engine nothing
+        self.assertIsNotNone(first)
+        self.assertEqual(self.desk.readings.of("run.heard").peek("r-1").value, first)
+        assert again is not None and first is not None
+        self.assertGreaterEqual(again.seconds, first.seconds)  # kept: its age goes on from when it was read
+        self.assertIsNone(self.desk._heard(EngineSettings(), None))
+
+    def test_a_silent_connection_is_let_go_at_the_engines_liveness_bound(self) -> None:
+        """A client that stopped sending says nothing to the server: its connection is given back once it has been
+        unheard for heartbeat_timeout_seconds, the engine's one liveness bound, and no other time."""
+        desk = Desk(load_settings=lambda: EngineSettings(heartbeat_timeout_seconds=1),
+                    github=repos.GitHub(background=False), background=False)
+        self.addCleanup(desk.close)
+        server = make_server(desk, 0)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        with socket.create_connection(("127.0.0.1", server.server_port)) as silent:
+            silent.sendall(b"GET / HTTP/1.1\r\n")  # and nothing more
+            silent.settimeout(30)  # the test's own bound: a server that never lets go fails rather than hangs
+            self.assertEqual(silent.recv(1), b"")  # closed by the server
+
+    def test_status_says_a_desk_that_listens_unheard_with_the_bound_it_waited(self) -> None:
+        listener = socket.socket()
+        listener.bind(("127.0.0.1", 0))
+        listener.listen(1)  # accepts the connection, never answers
+        self.addCleanup(listener.close)
+        settings = EngineSettings(listen=f"127.0.0.1:{listener.getsockname()[1]}", heartbeat_timeout_seconds=1)
+        self.assertIn("unheard for 1 s (heartbeat_timeout_seconds", cli.desk_line(settings))
+
+    def test_closing_waits_for_the_engine_loop_to_end(self) -> None:
+        self.desk.close()
+        self.assertFalse(self.desk._thread.is_alive())
+        self.assertTrue(self.desk.loop.is_closed())
+
+
 if __name__ == "__main__":
     unittest.main()

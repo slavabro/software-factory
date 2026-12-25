@@ -119,10 +119,11 @@ def sweep_lines(sweeps: ops.TestServerSweeps) -> list[str]:
 
 def desk_line(settings: EngineSettings) -> str:
     """The desk's address and whether it answers there; never the token (`factory engine desk` prints the link)."""
-    state = desk.probe(settings.listen_port, host=settings.listen_host)
+    state = desk.probe(settings.listen_port, settings.heartbeat_timeout_seconds, settings.listen_host)
     hint = {"up": "up; `factory engine desk` prints the sign-in link",
             "not running": "not running (`factory engine start` starts its service)",
-            "not answering": "not answering within 2 s (busy, or the machine is loaded); try again",
+            "not answering": f"listening but unheard for {settings.heartbeat_timeout_seconds} s (heartbeat_timeout_seconds:"
+                             " the engine's liveness bound); it may be stuck: `factory engine stop`, then `start`",
             "port held by something else": "port held by something else (set listen in engine.toml)"}[state]
     return f"desk: {desk.base_url(settings)} — {hint}"
 
@@ -136,7 +137,7 @@ def cmd_desk(settings: EngineSettings, a: argparse.Namespace) -> int:
         print(f"opened the desk ({desk.base_url(settings)})")
     else:
         print(link)
-    state = desk.probe(settings.listen_port, host=settings.listen_host)
+    state = desk.probe(settings.listen_port, settings.heartbeat_timeout_seconds, settings.listen_host)
     if state != "up":
         print(f"the desk is {state} on {settings.listen}", file=sys.stderr)
     return 0

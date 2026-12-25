@@ -36,12 +36,9 @@ import sys
 import threading
 import time
 from collections.abc import Callable, Coroutine
-from concurrent.futures import Future
-from concurrent.futures import TimeoutError as FutureTimeout
 from dataclasses import dataclass, field, replace
 from functools import partial
 from http import HTTPStatus
-from datetime import timedelta
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any, Literal, TypeVar, cast
@@ -72,13 +69,9 @@ from engine.support import service as support_service
 
 T = TypeVar("T")
 
-CONNECT_TIMEOUT = 5.0  # seconds to reach the engine's Temporal server
-READ_TIMEOUT = 60.0  # seconds a page's reads may take
-ACTION_TIMEOUT = 300.0  # seconds a change may take (adding a repo fetches it and every other repo)
 # The most a request's body may hold: the largest a provider's webhook sends, the one body that comes before anything
 # says who sent it (a Desk form or the API's JSON is far smaller).
 BODY_LIMIT = max(p.payload_bytes for p in hooks.PROVIDERS.values())
-REQUEST_TIMEOUT = 30  # seconds a client may take to send its request
 # Kept files served as they are (in a sandbox); every other kept file shows as text.
 KEPT_TYPES = {**dict.fromkeys(keptpage.PAGES, "text/html; charset=utf-8"), **keptpage.PICTURES, ".pdf": "application/pdf"}
 COOKIE_MAX_AGE = 30 * 24 * 3600
@@ -168,8 +161,10 @@ def cookie_named(header: str | None, name: str) -> str | None:
 DeskState = Literal["up", "not running", "not answering", "port held by something else"]
 
 
-def probe(port: int, timeout: float = 2.0, host: str = "127.0.0.1") -> DeskState:
-    """Whether the desk answers on `port`: an unauthenticated request it refuses, recognised by its header."""
+def probe(port: int, timeout: float | None = None, host: str = "127.0.0.1") -> DeskState:
+    """Whether the desk answers on `port`: an unauthenticated request it refuses, recognised by its header. Its
+    answer is waited for; `timeout` (the engine's liveness bound, heartbeat_timeout_seconds) is how long a Desk that
+    listens may go unheard before it is "not answering"."""
     conn = http.client.HTTPConnection("127.0.0.1" if host in ("0.0.0.0", "::") else host, port, timeout=timeout)
     try:
         conn.request("GET", "/", headers={"Host": f"localhost:{port}"})
@@ -178,7 +173,7 @@ def probe(port: int, timeout: float = 2.0, host: str = "127.0.0.1") -> DeskState
         return "up" if resp.getheader(MARKER) == "1" else "port held by something else"
     except ConnectionRefusedError:
         return "not running"
-    except TimeoutError:  # something listens but doesn't answer in time: most often the desk on a loaded machine
+    except TimeoutError:  # something listens but went unheard for the liveness bound: a desk that is stuck
         return "not answering"
     except (OSError, http.client.HTTPException):
         return "port held by something else"
@@ -278,45 +273,51 @@ class Desk:
         self._thread.start()
 
     def close(self) -> None:
+        """Stop the engine loop and return once its thread has ended (the loop's own stop, waited for)."""
         self._closing.set()
+        if self.loop.is_closed():
+            return
         self.loop.call_soon_threadsafe(self.loop.stop)
-        self._thread.join(timeout=5)
-        if not self._thread.is_alive():
-            self.loop.close()
+        self._thread.join()
+        self.loop.close()
 
     # ---- reads on the Temporal loop -----------------------------------------------------------------------------
 
-    def _on_loop(self, coro: Coroutine[Any, Any, T], timeout: float = READ_TIMEOUT, what: str = "reads") -> T:
-        future: Future[T] = asyncio.run_coroutine_threadsafe(coro, self.loop)
-        try:
-            return future.result(timeout)
-        except FutureTimeout:
-            future.cancel()
-            raise TimeoutError(f"the engine's {what} took longer than {timeout:.0f} s") from None
+    def _on_loop(self, coro: Coroutine[Any, Any, T]) -> T:
+        """`coro` on the Temporal loop, to its end. No time of the Desk's own cuts it: a read runs behind the pages
+        (readings.py) and a change is the person's, waited for as they asked; a server that is gone is said by the
+        client itself (a refused connection at once, a silent one by its keep-alive)."""
+        return asyncio.run_coroutine_threadsafe(coro, self.loop).result()
 
-    def on_engine(self, settings: EngineSettings, op: Callable[[Client], Coroutine[Any, Any, T]],
-                  timeout: float = ACTION_TIMEOUT, what: str = "change") -> T:
-        """An action on the Temporal loop (or a read, given READ_TIMEOUT); EngineDown when the server can't be
-        reached."""
+    def on_engine(self, settings: EngineSettings, op: Callable[[Client], Coroutine[Any, Any, T]]) -> T:
+        """A read or an action on the Temporal loop, to its end; EngineDown when the server can't be reached."""
         async def run() -> T:
             try:
                 client = await self._client(settings)
             except Exception as e:  # noqa: BLE001 — down or refusing: the error page says so
                 raise EngineDown(f"the engine's Temporal server is not answering ({_short(e)})") from None
             return await op(client)
-        return self._on_loop(run(), timeout, what)
+        return self._on_loop(run())
 
     def _heard(self, settings: EngineSettings, run: Any) -> ops.Heard | None:
-        """What the run's running activity was last heard doing; None when the engine can't say (the page says the
-        rest without it)."""
-        try:
-            return self.on_engine(settings, lambda c: ops.run_heard(c, run), READ_TIMEOUT, "read")
-        except (EngineDown, TimeoutError, RPCError):
+        """What the run's running activity was last heard doing, kept behind the page (`run.heard`) as every engine
+        read is, its age counted on to now; None when the engine can't say (the page says the rest without it, and the
+        next look asks again)."""
+        if run is None:
             return None
+        kept: Kept[ops.Heard | None] = self.readings.of("run.heard")
+        got = kept.get(run.id, lambda: self.on_engine(settings, lambda c: ops.run_heard(c, run)))
+        if got.error:
+            kept.forget(run.id)
+        if got.value is None or got.read_at is None:
+            return None
+        return replace(got.value, seconds=got.value.seconds + max(int(time.time() - got.read_at), 0))
 
     async def _client(self, settings: EngineSettings) -> Client:
-        client = await asyncio.wait_for(get_client(settings.temporal), CONNECT_TIMEOUT)
-        await client.service_client.check_health(timeout=timedelta(seconds=CONNECT_TIMEOUT))
+        """The engine's client, its server asked to answer: a refused connection fails at once, and a server gone
+        silent is closed by the client's keep-alive (temporalio KeepAliveConfig.default), never by a time of ours."""
+        client = await get_client(settings.temporal)
+        await client.service_client.check_health()
         return client
 
     async def _read(self, settings: EngineSettings) -> pages.Live:
@@ -337,10 +338,7 @@ class Desk:
         return pages.Live(snap, pollers=pollers, pollers_error=pollers_error)
 
     def _live_read(self, settings: EngineSettings) -> Stamped[pages.Live]:
-        try:
-            live = self._on_loop(self._read(settings))
-        except TimeoutError as e:
-            live = pages.Live(None, _short(e))
+        live = self._on_loop(self._read(settings))
         return Stamped(live, time.time(), live.error if live.snap is None else "")
 
     def live(self, settings: EngineSettings) -> pages.Live:
@@ -368,7 +366,7 @@ class Desk:
         return got.value, got
 
     def _feeds_read(self, settings: EngineSettings) -> list[Any]:
-        return self.on_engine(settings, lambda c: ops.feed_views(c, settings), READ_TIMEOUT, "read")
+        return self.on_engine(settings, lambda c: ops.feed_views(c, settings))
 
     def feeds(self, settings: EngineSettings) -> Reading[list[Any]]:
         """Every running feed, kept behind the pages (`engine.feeds`), as `live` keeps the engine's state: the reading,
@@ -419,7 +417,7 @@ class Desk:
         # nothing again; a read that fails leaves the figure out, and the next look asks again
         kept = self.readings.of("flow.reads")
         reads = kept.get((project_id, process, days), lambda: self.on_engine(
-            settings, lambda c: ops.trigger_reads_figure(c, project_id, process, days), READ_TIMEOUT, "read"))
+            settings, lambda c: ops.trigger_reads_figure(c, project_id, process, days)))
         if reads.error:
             kept.forget((project_id, process, days))
         return replace(view, trigger_reads=reads.value)
@@ -433,8 +431,8 @@ class Desk:
         if not figures.deciding:
             return figures
         try:
-            return self.on_engine(settings, lambda c: ops.flows_with_reads(c, figures), READ_TIMEOUT, "read")
-        except (EngineDown, TimeoutError, RPCError):
+            return self.on_engine(settings, lambda c: ops.flows_with_reads(c, figures))
+        except (EngineDown, RPCError):
             return figures
 
     def fleet(self, settings: EngineSettings) -> list[Any]:
@@ -509,7 +507,7 @@ class Desk:
         """Every product's production with each environment's next release decided (delivery.decide), which needs
         its rollout runs from the engine: read behind the pages, never by a request."""
         return production.read(settings, self.readings, lambda project, env: self.on_engine(
-            settings, lambda c: production.rollout_run(c, project, env), READ_TIMEOUT, "reads"))
+            settings, lambda c: production.rollout_run(c, project, env)))
 
     def _runs_read(self) -> list[Any]:
         return list(runlog.started_since(overview.since_trend()))  # runlog is untyped here: its runs, as a list
@@ -855,7 +853,7 @@ class Desk:
             # the events that woke its waits, from its workflows' history (`run.woke`): a failed read leaves them out
             kept, run_id = self.readings.of("run.woke"), str(run["id"])
             woke = kept.get(run_id, lambda: self.on_engine(
-                settings, lambda c: ops.run_woke(c, run_id), READ_TIMEOUT, "read"))
+                settings, lambda c: ops.run_woke(c, run_id)))
             if woke.error:
                 kept.forget(run_id)
             return Response(200, pages.run_page(settings, view, run, ops.run_actions(run["id"], woke.value or []),
@@ -1600,7 +1598,9 @@ class Handler(BaseHTTPRequestHandler):
     desk: Desk
     server_version = "FactoryDesk"
     sys_version = ""
-    timeout = REQUEST_TIMEOUT  # a client that never finishes its request doesn't hold a thread for ever
+    # how long a connection's client may go silent, mid-request or idle between kept-alive requests, before its thread
+    # is given back (StreamRequestHandler.timeout): a client that stopped sending says nothing to the server. The
+    # engine's one liveness bound, heartbeat_timeout_seconds, set by make_server
 
     def _serve(self) -> None:
         port = cast(ThreadingHTTPServer, self.server).server_port
@@ -1651,7 +1651,8 @@ class Handler(BaseHTTPRequestHandler):
 
 
 def make_server(desk: Desk, port: int, host: str = "127.0.0.1") -> ThreadingHTTPServer:
-    handler = type("DeskHandler", (Handler,), {"desk": desk})
+    handler = type("DeskHandler", (Handler,), {"desk": desk,
+                                               "timeout": float(desk.load_settings().heartbeat_timeout_seconds)})
     server = ThreadingHTTPServer((host, port), handler)
     server.daemon_threads = True
     return server
