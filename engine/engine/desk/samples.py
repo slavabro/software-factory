@@ -259,7 +259,7 @@ def flows_view() -> ops.FlowsView:
 def flows() -> str:
     """The Flows list as cards, after an attach was sent (the "Sent" notice, announced), with a month's figures."""
     view = flows_view()
-    figures = ops.FlowsFigures(NOW - timedelta(days=ops.FIGURES_DAYS), {
+    figures = ops.FlowsFigures(None, {
         ("", "feature-delivery"): factory_flow.Figures(runs=12, tokens=9_400_000, plan=18.4, counted=2),
         ("", "upgrade"): factory_flow.Figures(runs=4, tokens=1_100_000, plan=2.1, counted=1),
         (PROJECT, "release-notes"): factory_flow.Figures(counted=1)}, ())
