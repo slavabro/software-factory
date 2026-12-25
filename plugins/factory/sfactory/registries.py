@@ -14,7 +14,7 @@ import urllib.request
 from pathlib import Path
 from typing import Callable
 
-from . import tls
+from . import runner, tls
 
 Fetch = Callable[[str], dict]
 UA = {"User-Agent": "solo-upgrade-scout"}
@@ -23,7 +23,7 @@ GITHUB_RE = re.compile(r"github\.com[/:]([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+?)(?:\
 
 def fetch_json(url: str) -> dict:
     req = urllib.request.Request(url, headers=UA)
-    with urllib.request.urlopen(req, timeout=20, context=tls.context()) as resp:  # noqa: S310 — fixed https registry URLs
+    with urllib.request.urlopen(req, timeout=runner.liveness_bound(), context=tls.context()) as resp:  # noqa: S310 — fixed https registry URLs
         return json.loads(resp.read().decode())
 
 

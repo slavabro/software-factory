@@ -13,7 +13,7 @@ import urllib.error
 import urllib.request
 from typing import Any
 
-from .. import tls
+from .. import runner, tls
 from .model import Health
 from .settings import HealthProbe
 
@@ -36,7 +36,7 @@ def probe(p: HealthProbe) -> Health:
     """The instance's health now. Never raises: a probe that can't reach it, or can't read its answer, says so."""
     try:
         with urllib.request.urlopen(urllib.request.Request(p.url, headers={"Accept": "application/json"}),
-                                    timeout=p.timeout_seconds, context=tls.context()) as resp:
+                                    timeout=p.timeout_seconds or runner.liveness_bound(), context=tls.context()) as resp:
             status, body, kind = resp.status, resp.read(), resp.headers.get("Content-Type", "")
     except urllib.error.HTTPError as e:
         status, body, kind = e.code, e.read(), e.headers.get("Content-Type", "") if e.headers else ""

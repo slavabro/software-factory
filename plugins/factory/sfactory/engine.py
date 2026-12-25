@@ -113,7 +113,8 @@ def default_machine() -> str:
     (lowercase, hyphens). macOS's local host name first: its DHCP host name can be the network's, not the machine's."""
     name = ""
     try:
-        got = subprocess.run(["scutil", "--get", "LocalHostName"], capture_output=True, text=True, timeout=2)
+        got = subprocess.run(["scutil", "--get", "LocalHostName"], capture_output=True, text=True,
+                             timeout=hostos._bound())
         name = got.stdout.strip() if got.returncode == 0 else ""
     except (OSError, subprocess.SubprocessError):
         pass
@@ -705,7 +706,7 @@ def agent_service() -> hostos.Service:
 def _ran(argv: list[str]) -> tuple[int, str]:
     """hostos's Runner through this module's one subprocess door (tests patch _run)."""
     try:
-        proc = _run(argv, capture_output=True, stdin=subprocess.DEVNULL, timeout=120)
+        proc = _run(argv, capture_output=True, stdin=subprocess.DEVNULL, timeout=hostos._bound())
     except (OSError, subprocess.SubprocessError) as exc:
         return 127, str(exc)
     return proc.returncode, (proc.stderr or proc.stdout or "").strip()[-300:]

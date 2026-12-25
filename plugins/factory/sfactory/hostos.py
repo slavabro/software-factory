@@ -40,10 +40,19 @@ def _home() -> Path:
     return Path.home()
 
 
+def _bound() -> float:
+    """How long an OS query may go unanswered before it is taken as gone: the one liveness bound
+    (runner.liveness_bound, engine.toml `heartbeat_timeout_seconds`)."""
+    from . import runner
+
+    return runner.liveness_bound()
+
+
 def run_here(argv: list[str]) -> tuple[int, str]:
-    """A Runner on this machine: never raises; a missing program reads as exit 127."""
+    """A Runner on this machine: never raises; a missing program reads as exit 127, one unanswered for the liveness
+    bound as gone."""
     try:
-        proc = subprocess.run(argv, capture_output=True, text=True, stdin=subprocess.DEVNULL, timeout=120)
+        proc = subprocess.run(argv, capture_output=True, text=True, stdin=subprocess.DEVNULL, timeout=_bound())
     except (OSError, subprocess.SubprocessError) as exc:
         return 127, str(exc)
     return proc.returncode, (proc.stderr or proc.stdout or "").strip()[-300:]
@@ -594,7 +603,7 @@ def _meminfo() -> int | None:
 
 
 def _sysctl() -> int | None:
-    out = subprocess.run(["sysctl", "-n", "hw.memsize"], capture_output=True, text=True, timeout=2)
+    out = subprocess.run(["sysctl", "-n", "hw.memsize"], capture_output=True, text=True, timeout=_bound())
     return int(out.stdout.strip()) if out.returncode == 0 else None
 
 

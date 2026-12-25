@@ -22,7 +22,7 @@ soak_minutes, replay_check) are declared, with their words, in policy.py.
     silent_after_minutes = 15       # an instance not seen this long is silent: rollouts skip it, the Desk offers Retire
     max_instances = 0               # 0: no limit
     url = "https://{machine}.example.ts.net"     # each instance's address: {machine}, {instance}, {environment}
-    health = { path = "/health", expect = 200, parts = "services", timeout_seconds = 5 }   # at that address
+    health = { path = "/health", expect = 200, parts = "services" }   # at that address (timeout_seconds: the liveness bound)
 
     [deploy.environments.production.groups.canary]   # the policy of the instances labelled canary
     gate = "ask"
@@ -92,7 +92,7 @@ class HealthProbe:
     url: str
     expect: int = HTTPStatus.OK  # what a healthy answer is
     parts: str = ""  # the key of the JSON object that holds each part's state
-    timeout_seconds: float = 5.0
+    timeout_seconds: float | None = None  # unanswered that long, it is down (none: the liveness bound)
 
 
 @dataclass(frozen=True)
@@ -102,7 +102,7 @@ class HealthRule:
     path: str
     expect: int = HTTPStatus.OK  # what a healthy answer is
     parts: str = ""
-    timeout_seconds: float = 5.0
+    timeout_seconds: float | None = None  # none: the liveness bound, heartbeat_timeout_seconds
 
     def at(self, url: str) -> HealthProbe | None:
         return HealthProbe(url.rstrip("/") + self.path, self.expect, self.parts, self.timeout_seconds) if url else None
@@ -327,9 +327,9 @@ def _environment(name: str, raw: object, path: Path | str, addressed: bool = Fal
         # source: RFC 9110, 15: a status code is three digits, 100 to 599
         if isinstance(expect, bool) or not isinstance(expect, int) or not 100 <= expect <= 599:
             raise _err(path, f"{where}.health.expect", "an HTTP status, e.g. 200")
-        if isinstance(timeout, bool) or not isinstance(timeout, (int, float)) or timeout <= 0:
+        if timeout is not None and (isinstance(timeout, bool) or not isinstance(timeout, (int, float)) or timeout <= 0):
             raise _err(path, f"{where}.health.timeout_seconds", "seconds, more than 0")
-        health = HealthRule(str(h["path"]), expect, str(h.get("parts", "")), float(timeout))
+        health = HealthRule(str(h["path"]), expect, str(h.get("parts", "")), None if timeout is None else float(timeout))
     least, most = _count(raw, "min_instances", path, where), _count(raw, "max_instances", path, where)
     if most and least > most:
         raise _err(path, f"{where}.min_instances", f"more than max_instances ({most})")

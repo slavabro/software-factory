@@ -293,7 +293,8 @@ min_instances = 1               # fewer is a finding on the Desk (a floor, not a
 silent_after_minutes = 15       # not seen this long: silent (rollouts skip it; the Desk offers Retire…)
 max_instances = 0               # 0: no limit
 url = "https://{machine}.example.ts.net"   # each instance's address: {machine}, {instance}, {environment}
-health = { path = "/health", expect = 200, parts = "services", timeout_seconds = 5 }   # read at that address
+health = { path = "/health", expect = 200, parts = "services" }   # read at that address; unanswered for the liveness
+                                # bound (engine.toml heartbeat_timeout_seconds) it is down; `timeout_seconds` sets another
 
 [deploy.environments.production.groups.canary]   # the policy of the instances labelled canary
 gate = "ask"
