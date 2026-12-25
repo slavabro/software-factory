@@ -772,8 +772,10 @@ and whether the page reads is judged from its image. Feature delivery (and the f
 `look` after the review gate and the checks, so it sees the head the merge approval binds: the merge report states its `looks.md` and
 shows the pictures, and the approval shows the file (after a conflict the lane found, the sync path reviews, checks and
 looks again, so that approval shows the looks of the merged head). Complete reads no look:
-it leaves a criterion citing `look:ID` unticked for the principal to judge at the merge approval. The design step's `after` runs `factory look --check`, which
-judges the block and its citations only, nothing about the project or the machine. After the design review `look-plan`
+it leaves a criterion citing `look:ID` unticked for the principal to judge at the merge approval. Every step that writes the design (the
+design, its revision and its review: the `design-task` and `review-design` blocks' default `after`) runs `factory look
+--check`, which judges the block and its citations only, nothing about the project or the machine. A citation is a
+`look:ID` in an acceptance criterion; written anywhere else it cites nothing. After the design review `look-plan`
 (`factory look --plan`) takes nothing and writes a `looks.md` saying which looks are planned, or that none can be taken
 and what stays unverified; the design report states it and the design approval shows it. `factory machine setup` installs a browser (the
 `chrome` tool; `factory look --browser` prints the one this machine drives).

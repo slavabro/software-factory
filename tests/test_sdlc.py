@@ -173,7 +173,23 @@ class FactoryLayer(unittest.TestCase):
         self.assertNotIn("inputs", steps["complete"])
         self.assertEqual(steps["report-merge"]["inputs"]["looks"], {"from": "look", "file": "looks.md"})
         self.assertIn({"from": "look", "file": "looks.md"}, steps["approve-merge"]["review"]["files"])
-        self.assertTrue(any("factory look --check" in h["run"] for h in steps["design"]["after"]))
+
+    def test_every_step_that_writes_the_design_is_followed_by_the_design_checks(self):
+        """The design's rules belong to the blocks that write it (design, its revision, its review), so a review that
+        breaks the looks is re-asked in its own session, never caught later by look-plan after a second design."""
+        catalog, blocks = sdlc.load_catalog(), sdlc.factory_blocks()
+        checks = ("factory task design-path --exists", "factory look --check", "factory task step scope")
+        for ref in ("factory:design-task", "factory:review-design"):
+            with self.subTest(ref):
+                after = blocks[ref].defaults.get("after", [])
+                for command in checks:
+                    self.assertTrue(any(command in h["run"] for h in after), (ref, command))
+        for name in sdlc.starters():
+            for step in sdlc.shipped(name).get("steps", []):
+                if step.get("block") in ("factory:design-task", "factory:review-design"):
+                    with self.subTest(flow=name, step=step["id"]):
+                        after, where = sdlc.resolve(step, blocks[step["block"]], catalog)["after"]
+                        self.assertEqual(where, "block")  # never a flow's own copy that drifts
 
     def test_feature_delivery_says_before_the_design_approval_what_will_be_looked_at(self):
         self.assertEqual(sdlc.factory_blocks()["factory:look-plan"].kind, "script")
