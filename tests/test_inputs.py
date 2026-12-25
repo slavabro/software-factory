@@ -278,10 +278,6 @@ class Inputs(unittest.TestCase):
         self.assertEqual(self.problems(proc), [])
 
 
-if __name__ == "__main__":
-    unittest.main()
-
-
 class Rules(unittest.TestCase):
     def test_the_rules_print_from_their_one_owner_and_an_unknown_name_says_which_exist(self):
         from sfactory import cli
@@ -294,3 +290,7 @@ class Rules(unittest.TestCase):
         with contextlib.redirect_stderr(err):
             self.assertEqual(cli.main(["rules", "nope"]), 1)
         self.assertIn("known: engineering", err.getvalue())
+
+
+if __name__ == "__main__":
+    unittest.main()
