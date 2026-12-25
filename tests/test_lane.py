@@ -425,16 +425,31 @@ class RolloutTests(LaneCase):
         self.assertEqual(self.landing(self.lane(ships=lambda: healed)), 0)
         self.assertEqual((self.entry(2).state, queue.held(self.project)[0]), (queue.LANDED, ""))
 
-    def test_the_lane_has_work_only_while_a_change_waits_a_rollout_is_unrecorded_it_holds_or_one_is_labelled(self):
+    def test_the_lane_has_work_only_while_a_change_waits_a_rollout_ended_unrecorded_it_holds_or_one_is_labelled(self):
         self.assertEqual(lane.pending(self.project, "main", self.forge), "")
         self.queued(1, "one", "b.txt", "b\n")
         self.assertIn("#1", lane.pending(self.project, "main", self.forge))
         seen = []
         self.landing(self.lane(ships=lambda: seen))
-        self.assertIn("rollout", lane.pending(self.project, "main", self.forge))  # landed, its rollout not recorded yet
+        contains = PlainGit(self.here).contains
+
+        def work():
+            return lane.pending(self.project, "main", self.forge, lambda: seen, contains)
+        self.assertEqual(work(), "")  # landed, no rollout yet: its own rollout's event starts the lane, nothing else
+        seen[:] = [self.rollout(self.main(), "running", 1)]
+        self.assertEqual(work(), "")  # still rolling out: the same
         seen[:] = [self.rollout(self.main(), "deployed", 1)]
+        self.assertIn("the rollout of #1 ended", work())  # ended, and not recorded: the lane records it and tells
         self.landing(self.lane(ships=lambda: seen))
-        self.assertEqual(lane.pending(self.project, "main", self.forge), "")
+        self.assertEqual(work(), "")
+
+        def unreadable():
+            raise OSError("no record")
+        self.queued(3, "three", "d.txt", "d\n")
+        self.landing(self.lane(ships=lambda: []))
+        self.assertIn("could not be read", lane.pending(self.project, "main", self.forge, unreadable, contains))
+        seen[:] = [self.rollout(self.main(), "deployed", 2)]
+        self.landing(self.lane(ships=lambda: seen))
         queue.hold(self.project, "the rollout of r2 failed")
         self.assertIn("holds", lane.pending(self.project, "main", self.forge))  # a hold the next look may lift
         queue.hold(self.project, "")

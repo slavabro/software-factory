@@ -321,7 +321,7 @@ def failure_text(results: list[dict[str, Any]], problem: str = "", declared: str
         return declared.strip()
     failed = next((r for r in reversed(results) if r["code"] != 0 and r["blocking"]), None)
     if failed is not None:
-        return f"`{failed['name']}` failed (exit {failed['code']}):\n" + "\n".join(failed["tail"][-WHY_LINES:])
+        return f"`{failed['name']}` failed ({causes.said(failed['code'])}):\n" + "\n".join(failed["tail"][-WHY_LINES:])
     return problem
 
 
@@ -1474,7 +1474,7 @@ def run_action(root: Path, action: dict[str, Any], env: dict[str, str], log: Pat
         except subprocess.TimeoutExpired:
             runner.stop_group(proc)
             wrote = gh_mod.without_hints(proc.communicate()[0] or "")
-            code, output = 124, wrote + ("\n" if wrote and not wrote.endswith("\n") else "") + f"timed out after {timeout} s"
+            code, output = causes.TIMED_OUT, wrote + ("\n" if wrote and not wrote.endswith("\n") else "") + f"timed out after {timeout} s"
         except BaseException:
             runner.stop_group(proc)  # the step stopped under it: the command goes, with all it started
             raise
@@ -1515,7 +1515,7 @@ def _why(results: list[dict[str, Any]]) -> str:
     if failed is None:
         return ""
     said = "\n".join(failed["tail"][-WHY_LINES:]).strip()
-    head = f"`{failed['name']}` failed (exit {failed['code']})"
+    head = f"`{failed['name']}` failed ({causes.said(failed['code'])})"
     if failed.get("log"):
         head += f"\nFull output: {failed['log']}"
     return head + (f":\n{said}" if said else "")[:1500]
@@ -1707,7 +1707,7 @@ def check_feedback(results: list[dict[str, Any]]) -> str:
     if failed is None:
         return ""
     shown = "\n".join(failed["tail"][-WHY_LINES:])
-    return (f"The check `{failed['name']}` ran after you said you were done and failed (exit {failed['code']}). "
+    return (f"The check `{failed['name']}` ran after you said you were done and failed ({causes.said(failed['code'])}). "
             f"Its output:\n\n{shown}\n\nFix what it names, then say you are done; the check runs again.")
 
 
@@ -1805,6 +1805,43 @@ def _execute(project: sdlc.Project, run_id: str, step: str, act: Act | None,
             "announce": entry.get("announce", "") if ok else "",
             "events": outputs.read_events(out) if ok else [],
             "starts": outputs.read_starts(out) if ok else [], "hands_over": entry.get("hands_over", [])}
+
+
+@dataclass(frozen=True)
+class TriggerAnswer:
+    """What a flow that decides at its trigger found, read before a run of it is recorded."""
+
+    idle: bool  # every command passed and its word is `idle`: no run starts
+    said: str  # its summary; for a read that failed, which command and its exit
+
+
+def read_at_trigger(project: sdlc.Project, pid: str, *, executor: str = "engine", target: str = targets.PROJECT.key,
+                    subject: str = "", data: dict[str, str] | None = None, who: str = "factory",
+                    trigger: str = "event", event: str = "") -> TriggerAnswer | None:
+    """The answer of a flow that decides at its trigger (sdlc.trigger_read), read before a run of it is recorded: its
+    first step's own commands, run as the step runs them (run_action, the step's environment for the run that would
+    start, a folder of their own for what they leave), with nothing recorded here. None for a flow that does not
+    decide at its trigger. Only `idle` from commands that all passed starts no run: work, another word or a read that
+    failed records the run as any start, and the step runs in it and says what it found."""
+    read = sdlc.trigger_read(project, pid)
+    if read is None:
+        return None
+    entry = {e["id"]: e for e in plan(project, pid)}[read["id"]]
+    with tempfile.TemporaryDirectory(prefix="factory-trigger-") as tmp:
+        probe = runlog.Run(id="", project=project.cfg.project, root=tmp, process=pid, target=target, subject=subject,
+                           who=who, session="", executor=executor, billing="plan", started="", event=event,
+                           data=dict(data or {}), trigger=trigger)
+        out = Path(tmp) / f"{entry['id']}-1"
+        out.mkdir()
+        env = {**_env(probe, entry["id"], "run", 1), "FACTORY_OUT": str(out),
+               "FACTORY_RESULT": str(outputs.result_path(out))}
+        for command in step_commands(project, probe, entry):
+            got = run_action(Path(tmp), {"run": command, "name": command}, env)
+            if got["code"] != 0:
+                return TriggerAnswer(False, f"the read failed: `{command}` exited {got['code']}")
+        said = outputs.read_result(out)[0] or ""
+        idle = outputs.read_outcome(out) == sdlc.IDLE
+        return TriggerAnswer(idle, said or ("nothing to do" if idle else "work to do"))
 
 
 def changed_paths(root: str, default_branch: str) -> list[str]:

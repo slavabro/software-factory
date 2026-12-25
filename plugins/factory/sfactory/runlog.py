@@ -79,6 +79,11 @@ def db_path() -> Path:
 
 
 NUMBERS = "CREATE TABLE last(prefix TEXT PRIMARY KEY, n INTEGER NOT NULL);"  # the run-ids store's one table
+# the trigger-reads store's one table: each read a flow that decides at its trigger made (sdlc.trigger_read), what it
+# found (idle: nothing to do), what it said and the run it started ("" none: it was idle, or its start was refused)
+READS = ("CREATE TABLE IF NOT EXISTS reads(project TEXT NOT NULL, process TEXT NOT NULL, at TEXT NOT NULL, "
+         "trigger TEXT NOT NULL, event TEXT NOT NULL, idle INTEGER NOT NULL, said TEXT NOT NULL, run TEXT NOT NULL);"
+         "CREATE INDEX IF NOT EXISTS reads_flow ON reads(project, process, at);")
 
 
 def now() -> str:
@@ -614,16 +619,47 @@ def end(run_id: str, result: str, auto: bool = False, who: str = "", person: boo
     return row
 
 
-def hook(run_id: str, seq: int, phase: str, name: str, kind: str, code: int, seconds: float) -> None:
+def hook(run_id: str, seq: int, phase: str, name: str, kind: str, code: int, seconds: float, at: str = "") -> None:
+    """A row of what a step did around its work; `at`: when it happened, when that is not now (an event's own time)."""
     con = connect()
     try:
-        con.execute("INSERT INTO hooks VALUES(?,?,?,?,?,?,?,?)", (run_id, seq, phase, name, kind, code, seconds, now()))
+        con.execute("INSERT INTO hooks VALUES(?,?,?,?,?,?,?,?)",
+                    (run_id, seq, phase, name, kind, code, seconds, at or now()))
         con.commit()
     finally:
         con.close()
 
 
+def woke(run_id: str, seq: int, event: str, at: str = "") -> None:
+    """The event step `seq` waited for came (`at`: when it happened, by its source; "" now): a WOKE hook at that time,
+    its seconds how long after it the engine heard it, the wait's dead part. The same event at the same time again
+    (a send repeated) adds nothing."""
+    heard = now()
+    try:
+        happened = parse_ts(at) or parse_ts(heard)
+    except ValueError:  # a source's time that can't be read: when it was heard, with no lag
+        happened, at = parse_ts(heard), ""
+    assert happened is not None
+    at = at or heard
+    lag = max((parse_ts(heard) - happened).total_seconds(), 0.0)  # type: ignore[operator]
+    con = connect()
+    try:
+        with con:
+            if con.execute("SELECT 1 FROM hooks WHERE run=? AND seq=? AND phase=? AND name=? AND ts=?",
+                           (run_id, seq, WOKE, event, at)).fetchone() is None:
+                con.execute("INSERT INTO hooks VALUES(?,?,?,?,?,?,?,?)", (run_id, seq, WOKE, event, "event", 0, lag, at))
+    finally:
+        con.close()
+
+
 WAITED = "waited"  # a hook phase: inside an agent step, a person's answer to its question was waited for (`seconds`)
+WOKE = "woke"  # a hook phase: the event a step waited for came; its time is the event's own, its seconds the lag to hear it
+NOT_CHECKS = (WAITED, WOKE)  # hook phases that record a step's time, not a command it ran
+
+
+def checks(hooks: list[dict]) -> list[dict]:
+    """The hooks that are commands a step ran (its checks), without those that record its time (NOT_CHECKS)."""
+    return [h for h in hooks if h["phase"] not in NOT_CHECKS]
 
 
 def waits(project: str, since: dt.datetime | None = None) -> dict[tuple[str, int], float]:
@@ -930,3 +966,32 @@ def reasons(project: str, since: dt.datetime | None = None) -> dict[tuple[str, i
         return {(run, seq): note for run, seq, note in con.execute(sql, args).fetchall()}
     finally:
         con.close()
+
+
+@dataclass(frozen=True)
+class TriggerRead:
+    """One read of a flow that decides at its trigger: when, what started it, what it found, and the run it started
+    ("" none)."""
+
+    at: str
+    trigger: str
+    event: str
+    idle: bool  # it found nothing to do: no run started
+    said: str
+    run: str
+
+
+def read_at_trigger(project: str, process: str, trigger: str, event: str, idle: bool, said: str,
+                    run: str = "") -> None:
+    """Record a read a flow made at its trigger (flow_start): every one, whether it started a run or not."""
+    with contextlib.closing(_store(stores.path(_state(), "trigger-reads"), READS)) as con, con:
+        con.execute("INSERT INTO reads VALUES(?,?,?,?,?,?,?,?)",
+                    (project, process, now(), trigger, event, int(idle), said, run))
+
+
+def trigger_reads(project: str, process: str, since: str = "") -> list[TriggerRead]:
+    """The reads a flow made at its trigger since `since` (all when ""), oldest first."""
+    with contextlib.closing(_store(stores.path(_state(), "trigger-reads"), READS)) as con:
+        rows = con.execute("SELECT at, trigger, event, idle, said, run FROM reads WHERE project=? AND process=? AND at>=? "
+                           "ORDER BY at", (project, process, since)).fetchall()
+    return [TriggerRead(at, trigger, event, bool(idle), said, run) for at, trigger, event, idle, said, run in rows]
