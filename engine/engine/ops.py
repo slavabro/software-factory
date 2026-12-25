@@ -2844,8 +2844,7 @@ async def project_settings_save(client: Client, settings: EngineSettings, projec
 
     rows = await asyncio.to_thread(project_settings_preview, settings, project_id, fields)
     made = await settings_change.change(client, settings, project_id, "settings", "", fields, who, person)
-    log_action(settings, who, "settings-set", project_id, [list(r) for r in rows],
-               {"pr": made["url"], "workflow": made["workflow"]})
+    log_action(settings, who, "settings-set", project_id, [list(r) for r in rows], {"workflow": made["workflow"]})
     return made
 
 
