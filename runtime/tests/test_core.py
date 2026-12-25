@@ -12,6 +12,7 @@ from temporalio.api.common.v1 import Payload
 from temporalio.testing import ActivityEnvironment
 
 from factory_runtime.temporal import (
+    BLOB_SIZE_WARN,
     BASE_PASSTHROUGH_MODULES,
     DATA_SHAPE_ERRORS,
     STRICT_IMPORT_POLICY,
@@ -53,7 +54,7 @@ class SettingsTest(unittest.TestCase):
         with mock.patch.dict(os.environ, env, clear=True):
             s = TemporalSettings.from_env(server_url="localhost:7243")
         self.assertEqual((s.task_queue, s.namespace, s.server_url, s.warn_bytes), ("q", "factory", "localhost:7243", 5))
-        self.assertEqual(s.compress_min_bytes, 64 * 1024)
+        self.assertEqual(s.compress_min_bytes, BLOB_SIZE_WARN)  # the server's own size, not one chosen here
 
     def test_environment_wins_over_defaults_and_a_prefix_isolates(self):
         with mock.patch.dict(os.environ, {"FACTORY_TEMPORAL_TASK_QUEUE": "engine"}, clear=True):
@@ -89,6 +90,20 @@ class ConverterTest(unittest.TestCase):
         decoded = asyncio.run(data_converter(min_bytes=1).decode(payloads, [dict]))[0]
         self.assertEqual(decoded, value)
 
+    def test_a_payload_the_server_would_warn_about_is_compressed_and_one_below_it_stays_readable(self):
+        self.assertEqual(BLOB_SIZE_WARN, 512 * 1024)  # Temporal's limit.blobSize.warn
+        below = asyncio.run(data_converter().encode(["x" * (BLOB_SIZE_WARN // 2)]))[0]
+        self.assertNotEqual(below.metadata.get("encoding"), ZLIB_ENCODING)  # readable in the Temporal UI and CLI
+        at = asyncio.run(data_converter().encode(["x" * BLOB_SIZE_WARN]))[0]
+        self.assertEqual(at.metadata["encoding"], ZLIB_ENCODING)
+        self.assertLess(at.ByteSize(), BLOB_SIZE_WARN)
+
+    def test_every_payload_already_written_decodes_compressed_or_not(self):
+        value = {"k": "v" * (100 * 1024)}  # written compressed under the old threshold, readable under the new
+        for written in (data_converter(min_bytes=1), data_converter(min_bytes=10**9), data_converter()):
+            payloads, _ = roundtrip(value, written)
+            self.assertEqual(asyncio.run(data_converter().decode(payloads, [dict]))[0], value)
+
     def test_one_converter_per_limits(self):
         self.assertIs(data_converter(), data_converter())
         self.assertIsNot(data_converter(1, 2), data_converter())
@@ -98,7 +113,7 @@ class ConverterTest(unittest.TestCase):
         with self.assertLogs("factory_runtime.temporal.converter", "WARNING") as logs:
             asyncio.run(codec.encode([Payload(metadata={"encoding": b"json/plain"}, data=b"x" * 200)]))
             asyncio.run(codec.encode([Payload(metadata={"encoding": b"json/plain"}, data=b"x" * 10)]))
-        self.assertEqual(len([m for m in logs.output if "near the server's 2 MiB limit" in m]), 1)
+        self.assertEqual(len([m for m in logs.output if "near its 2 MiB limit" in m]), 1)
 
 
 class SandboxTest(unittest.TestCase):

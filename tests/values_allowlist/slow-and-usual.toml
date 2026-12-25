@@ -6,6 +6,9 @@
 name = "Slow and usual"
 mechanism = "One definition of a step's usual time and of slow, derived from the run store's own spread of that step's durations: no ratio, margin, window or least number of samples chosen by hand."
 entries = [
+  "plugins/factory/sfactory/ci/view.py | const WAIT_FLAGGED",
+  "plugins/factory/sfactory/ci/view.py | const WAIT_SAID",
+  "plugins/factory/sfactory/ui/fmt.py | compare 60",
   "engine/engine/desk/overview.py | const FEW",
   "engine/engine/desk/overview.py | const SLOW",
   "engine/engine/desk/overview.py | const TREND_DAYS",
