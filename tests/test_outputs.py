@@ -90,6 +90,13 @@ class ReadStarts(unittest.TestCase):
             outputs.result_path(out).write_text(json.dumps({"summary": "s", "links": links}))
             self.assertEqual(outputs.read_result(out)[1], links)
 
+    def test_a_steps_summary_is_kept_whole(self):
+        said = "word " * 1000  # what the step said, however long: the next step and the run page read it all
+        with tempfile.TemporaryDirectory() as tmp:
+            out = Path(tmp) / "step-1"
+            outputs.result_path(out).write_text(json.dumps({"summary": said}))
+            self.assertEqual(outputs.read_result(out)[0], said.strip())
+
 
 class StepsLeave(unittest.TestCase):
     def setUp(self):

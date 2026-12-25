@@ -292,7 +292,7 @@ def read_result(out: Path) -> tuple[str, list[dict[str, str]], str]:
             isinstance(x, dict) and isinstance(x.get("url"), str) and x["url"].startswith(("https://", "http://"))
             for x in links):
         links, problem = [], "links must be a list of {label, url} with an http(s) url"
-    return summary.strip()[:2000], [{"label": str(x.get("label") or x["url"]), "url": x["url"]}
+    return summary.strip(), [{"label": str(x.get("label") or x["url"]), "url": x["url"]}
                                     for x in links], problem
 
 
