@@ -6,6 +6,7 @@ import subprocess
 from pathlib import Path
 
 from .. import config as config_mod
+from .. import runner
 from ..config import Config
 from .decide import Policy, Review, glob_regex
 
@@ -36,10 +37,11 @@ def command_review(command: str, cwd: Path) -> Review:
     def check(body: str, author: str) -> tuple[bool, str]:
         import os
         try:
-            done = subprocess.run(command, shell=True, cwd=cwd, input=body, capture_output=True, text=True, timeout=60,
+            done = subprocess.run(command, shell=True, cwd=cwd, input=body, capture_output=True, text=True,
+                                  timeout=runner.liveness_bound(),
                                   env={**os.environ, "MERGE_AUTHOR": author})
-        except subprocess.TimeoutExpired:
-            return False, "the review command took longer than 60 s"
+        except subprocess.TimeoutExpired as e:
+            return False, f"the review command went unanswered for {e.timeout:g} s (heartbeat_timeout_seconds)"
         return done.returncode == 0, (done.stdout or done.stderr).strip()[:400]
     return check
 
@@ -51,8 +53,8 @@ def command_hold(command: str, cwd: Path):
     def hold(head: str) -> tuple[bool, str] | None:
         import os
         try:
-            done = subprocess.run(command, shell=True, cwd=cwd, capture_output=True, text=True, timeout=120,
-                                  env={**os.environ, "MERGE_HEAD": head})
+            done = subprocess.run(command, shell=True, cwd=cwd, capture_output=True, text=True,
+                                  timeout=runner.liveness_bound(), env={**os.environ, "MERGE_HEAD": head})
         except subprocess.TimeoutExpired:
             return None
         said = (done.stdout or "").strip().splitlines()

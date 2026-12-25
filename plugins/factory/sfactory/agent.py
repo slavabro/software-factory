@@ -36,7 +36,6 @@ from . import tls
 TOKEN = install.CONFIG_DIR / "machine.token"
 API_TOKEN = install.CONFIG_DIR / "api.token"  # a person's token (factory engine token new … on the control plane)
 EVERY = 60  # seconds between reports
-TIMEOUT = 15
 
 
 class AgentError(Exception):
@@ -80,7 +79,7 @@ def factory_version() -> str | None:
         return recorded.read_text().strip()[:12] or None
     try:
         got = subprocess.run(["git", "rev-parse", "--short=12", "HEAD"], cwd=install.FACTORY, capture_output=True,
-                             text=True, timeout=5)
+                             text=True, timeout=hostos._bound())
     except (OSError, subprocess.SubprocessError):
         return None
     return got.stdout.strip() if got.returncode == 0 else None
@@ -95,7 +94,7 @@ def _call(url: str, path: str, body: dict[str, Any] | None, token: str | None = 
                                  headers={"Content-Type": "application/json",
                                           **({"Authorization": f"Bearer {token}"} if token else {})})
     try:
-        with urllib.request.urlopen(req, timeout=TIMEOUT, context=tls.context()) as resp:
+        with urllib.request.urlopen(req, timeout=hostos._bound(), context=tls.context()) as resp:
             return json.loads(resp.read())["data"]
     except urllib.error.HTTPError as e:
         try:

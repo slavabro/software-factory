@@ -1003,9 +1003,9 @@ def read_runtime(cfg: Config, since: float) -> tuple[list[dict], list[str]]:
     iso = dt.datetime.fromtimestamp(since, dt.timezone.utc).isoformat(timespec="seconds")
     try:
         out = subprocess.run(cmd.replace("{since}", shlex.quote(iso)), shell=True, cwd=cfg.root, capture_output=True,
-                             text=True, timeout=600)
-    except subprocess.TimeoutExpired:
-        return [], ["runtime_usage timed out after 600 s"]
+                             text=True, timeout=runner.liveness_bound())
+    except subprocess.TimeoutExpired as e:
+        return [], [f"runtime_usage went unanswered for {e.timeout:g} s (heartbeat_timeout_seconds)"]
     if out.returncode:
         return [], [f"runtime_usage exited {out.returncode}"]  # its stderr may hold private data: not echoed
     records, errors = parse_runtime(out.stdout)

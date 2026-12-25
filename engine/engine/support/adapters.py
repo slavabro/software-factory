@@ -114,7 +114,8 @@ class EngineOperator:
     def _command(self, operation: Operation, case: Case) -> Outcome:
         """A project's own command, run in the default branch's tree: what its committed settings declared."""
         with committed_tree(self.repo) as tree:
-            return CommandOperator(self._commands, tree, scrubbed()).run(operation, case)
+            # what it says counts as heard; silent for the liveness bound, it is taken as gone (runner.streamed)
+            return CommandOperator(self._commands, tree, scrubbed(), runner.streamed).run(operation, case)
 
     def _wait(self, work: Coroutine[Any, Any, T]) -> T:
         return asyncio.run_coroutine_threadsafe(work, self.loop).result()

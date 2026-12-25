@@ -34,7 +34,6 @@ from . import agentresult, causes, designscope, keptpage, lenses, outputs, runlo
 from .ui import fmt as ui_fmt
 
 DIFF_LIMIT = {"short": 0, "everything": 150_000}  # a code diff's bytes in the brief (short: the stat only)
-WRITTEN_TIMEOUT = 300
 TEXT = {".md", ".txt", ".json", ".toml", ".yaml", ".yml", ".csv", ".log", ".patch", ".diff", ".py", ".sql"}
 PAGES = keptpage.PAGES
 PICTURES = frozenset(keptpage.PICTURES)
@@ -408,8 +407,9 @@ def written(project: sdlc.Project, run: runlog.Run, rec: dict[str, Any], kept: l
     argv = runner.agent_argv(project.cfg, prompt, project.catalog.cheap_model, tools=list(WRITER_TOOLS),
                               deny=("Bash",))
     try:
+        # it runs until it ends, as a step of the run: the run's stop ends one that hangs
         done = subprocess.run(argv, cwd=run.root if Path(run.root).is_dir() else None, capture_output=True,
-                              text=True, timeout=WRITTEN_TIMEOUT, env=writer_env(run))
+                              text=True, env=writer_env(run))
         if done.returncode:
             return {}, f"the agent exited {done.returncode}: {(done.stderr or done.stdout).strip()[-200:]}"
         reply = agentresult.read(project.cfg.agent_result, done.stdout)

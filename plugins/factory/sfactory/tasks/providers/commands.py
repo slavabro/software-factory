@@ -25,6 +25,7 @@ import subprocess
 from pathlib import Path
 from typing import Any
 
+from ... import runner
 from ..model import Change, Draft, Task, change_problems, draft_problems
 from ..port import Adapter, Bucket, NotFound, Option, Refused, TrackerError, register
 from ..settings import TaskSettings
@@ -33,7 +34,6 @@ OPERATIONS = ("tasks", "get", "create", "update", "changes", "buckets", "setup")
 LINKS = ("parent", "blocked_by", "closes_on_merge", "rank")
 # source: the commands protocol in this module's docstring: exit 4 means no such task
 NOT_FOUND = 4
-TIMEOUT = 120
 
 
 class CommandsTracker:
@@ -74,7 +74,7 @@ class CommandsTracker:
             raise Refused(f"{self.where()} has no `{operation}` command")
         try:
             done = subprocess.run(["sh", "-c", self.commands[operation]], cwd=self.root, input=json.dumps(request),
-                                  capture_output=True, text=True, timeout=TIMEOUT)
+                                  capture_output=True, text=True, timeout=runner.liveness_bound())
         except (OSError, subprocess.TimeoutExpired) as e:
             raise TrackerError(f"{operation}: could not run: {e}") from None
         if done.returncode:

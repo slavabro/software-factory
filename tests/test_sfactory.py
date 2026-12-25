@@ -161,6 +161,60 @@ class OutsideBoundTests(unittest.TestCase):
         self.assertIn(f"{self.BOUND:g} s", str(said.exception))
 
 
+class LongCommandTests(unittest.TestCase):
+    """A command that answers once (a version, a project's review or tracker command, its usage rows) waits for the
+    liveness bound; a project's worktree setup for the build limit, as every environment build; an agent session runs
+    until it ends, as an engine agent step does, and a person or the run's stop ends one that hangs."""
+
+    BOUND = 9.0
+
+    def setUp(self):
+        self.enterContext(mock.patch.object(runner, "liveness_bound", lambda: self.BOUND))
+        self.timeouts: list = []
+
+    def ran(self, argv, **kw):  # noqa: ANN001
+        self.timeouts.append(kw.get("timeout", "none"))
+        return subprocess.CompletedProcess(argv, 0, "[]" if kw.get("text") else b"", "" if kw.get("text") else b"")
+
+    def opened(self, *a, **kw):  # noqa: ANN001
+        self.timeouts.append(kw.get("timeout", "none"))
+        raise OSError("not reached")
+
+    def test_a_command_that_answers_once_waits_for_the_bound(self):
+        from sfactory import agent, agentprobe, efficiency
+        from sfactory.merge import settings as merge_settings
+        from sfactory.tasks.providers import commands
+        with mock.patch.object(agent.install, "FACTORY", Path(tempfile.mkdtemp())), \
+                mock.patch.object(agent.subprocess, "run", self.ran):
+            agent.factory_version()
+        with mock.patch("urllib.request.urlopen", self.opened), contextlib.suppress(Exception):
+            agent._call("https://example.invalid", "/x", None)
+        with mock.patch.object(agentprobe.subprocess, "run", self.ran):
+            agentprobe._version(["claude"])
+        with mock.patch.object(efficiency.subprocess, "run", self.ran):
+            efficiency.read_runtime(SimpleNamespace(efficiency=SimpleNamespace(runtime_usage="true"), root="."), 0.0)
+        with mock.patch.object(merge_settings.subprocess, "run", self.ran):
+            merge_settings.command_review("true", Path("."))("body", "a")
+            merge_settings.command_hold("true", Path("."))("abc")
+        tracker = object.__new__(commands.CommandsTracker)
+        tracker.commands, tracker.root = {"get": "true"}, Path(".")
+        with mock.patch.object(commands.subprocess, "run", self.ran), contextlib.suppress(Exception):
+            tracker._run("get", {})
+        self.assertEqual(self.timeouts, [self.BOUND] * 7)
+
+    def test_a_worktree_setup_waits_for_the_build_limit_and_an_agent_session_until_it_ends(self):
+        from sfactory import agentprobe, envcache
+        cfg = SimpleNamespace(agent_sandbox=SimpleNamespace(must_run=["x"]), worktree_setup=["make env"])
+        with mock.patch.object(envcache, "build_limit", lambda: 77.0), \
+                mock.patch.object(agentprobe.subprocess, "run", self.ran):
+            agentprobe.prepare(cfg, Path("."), {})
+        with mock.patch.object(agentprobe, "probes", lambda *a: []), mock.patch.object(agentprobe, "table", lambda *a: ("", 0)), \
+                mock.patch.object(agentprobe.runner, "agent_invocation", lambda *a, **k: (["agent"], {})), \
+                mock.patch.object(agentprobe.subprocess, "run", self.ran):
+            agentprobe.probe_in(SimpleNamespace(), Path("."), Path("."), {}, model="m")
+        self.assertEqual(self.timeouts, [77.0, "none"])
+
+
 class StopGraceTests(unittest.TestCase):
     """How long stopped work gets to save: engine.toml's stop_grace, one value for every stop the factory makes."""
 
