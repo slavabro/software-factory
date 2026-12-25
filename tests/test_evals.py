@@ -42,9 +42,9 @@ def words(text: str) -> str:
 
 
 class TheCases(unittest.TestCase):
-    def test_there_are_five_to_ten_cases_and_both_answers_are_asked_for(self):
+    def test_there_are_cases_and_both_answers_are_asked_for(self):
         found = cases()
-        self.assertTrue(5 <= len(found) <= 10, [c.name for c in found])
+        self.assertTrue(found, "the suite holds at least one case")
         tags = {c.name: frontmatter(c / "prompt.md")[0].get("tags", "") for c in found}
         self.assertTrue(any("done" in t for t in tags.values()), tags)
         self.assertTrue(any("blocked" in t for t in tags.values()), tags)
@@ -75,6 +75,17 @@ class TheCases(unittest.TestCase):
                                  "graders that call a judge cost more; these are all free")
                 tag = "done" if "done" in keys.get("tags", "") else "blocked"
                 self.assertIn(f"result-{tag}", graders)
+
+    def test_the_gate_cases_grade_every_lens_and_that_nothing_changed(self):
+        gate = [c for c in cases() if c.name.startswith("review-gate-")]
+        self.assertTrue(gate, "the suite holds the review gate's cases")
+        for case in gate:
+            with self.subTest(case.name):
+                graders = {p.stem for p in (case / "graders").glob("*.md")}
+                self.assertTrue({"report-written", "every-lens-has-a-verdict", "result-done"} <= graders)
+                prompt = (case / "prompt.md").read_text()
+                self.assertIn("/factory:review-code --gate", prompt)
+                self.assertIn("review.json", prompt)
 
     def test_the_result_graders_read_what_the_engine_reads(self):
         done = frontmatter(next(EVALS.glob("*/graders/result-done.md")))[0]["pattern"].strip("'")

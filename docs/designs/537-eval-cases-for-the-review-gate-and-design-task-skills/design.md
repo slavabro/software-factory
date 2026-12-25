@@ -1,6 +1,6 @@
 # #537: Eval cases for the review gate and design-task skills
 
-**Design:** awaiting review
+**Design:** approved
 
 ## Description
 
@@ -246,13 +246,13 @@ Fixtures: the existing `frontmatter()`, `cases()` helpers.
 
 ## Implementation Checklist
 
-1. Create the blocking-finding gate case folder (`plugins/factory/evals/review-gate-blocking-finding-is-reported/`: case.yaml, prompt.md, scaffold.sh, graders).
-2. Create the clean-branch gate case folder (`review-gate-clean-branch-reports-no-findings/`).
-3. Create the design-task case folder (`design-task-keeps-nothing-outside-the-design/`).
-3a. Create the four `magic-value-*` case folders (diff pair as gate cases with the gate's prompt and a `scaffold.sh` that adds the poll or the event wait on a branch; design pair with a design file in the scaffold and the `/factory:practice-principles` prompt), each with `result-done` and `verdicts` graders.
-4. Modify `tests/test_evals.py`: remove the upper (and lower) count bound, add the gate-contract test.
-5. Modify `plugins/factory/evals/README.md`: the gate prompt carries `factory lenses` output; scaffold makes a bare `origin`.
-6. Run `python3 -m unittest tests.test_evals` and fix what it reports; run each new case once with `claude plugin eval` by hand and note its cost.
+1. [x] Create the blocking-finding gate case folder (`plugins/factory/evals/review-gate-blocking-finding-is-reported/`: case.yaml, prompt.md, scaffold.sh, graders).
+2. [x] Create the clean-branch gate case folder (`review-gate-clean-branch-reports-no-findings/`).
+3. [x] Create the design-task case folder (`design-task-keeps-nothing-outside-the-design/`).
+3a. [x] Create the four `magic-value-*` case folders (diff pair as gate cases with the gate's prompt and a `scaffold.sh` that adds the poll or the event wait on a branch; design pair with a design file in the scaffold and the `/factory:practice-principles` prompt), each with `result-done` and `verdicts` graders.
+4. [x] Modify `tests/test_evals.py`: remove the upper (and lower) count bound, add the gate-contract test.
+5. [x] Modify `plugins/factory/evals/README.md`: the gate prompt carries `factory lenses` output; scaffold makes a bare `origin`.
+6. [x] Run `python3 -m unittest tests.test_evals` and fix what it reports; run each new case once with `claude plugin eval` by hand and note its cost.
 
 ## Acceptance Criteria
 
@@ -266,7 +266,9 @@ Fixtures: the existing `frontmatter()`, `cases()` helpers.
 ## Open Questions
 
 - [x] Case-count bound: removed, not replaced (the person's choice); cost is bounded per case.
-- [ ] Does `/factory:practice-principles` have a design-check mode a prompt can name? Recommended: the build reads its SKILL.md and, if its check is run only by the `lens-practice` skill, prompts `/factory:lens-practice` with practice `principles` in mode `design` instead; the graders do not change.
+- [x] Does `/factory:practice-principles` have a design-check mode a prompt can name? Built: no (it is a digest; its
+  checks are run by `lens-practice`), so the design pair prompts `/factory:lens-practice design <file> principles`, and
+  the prompt carries what `factory practices show principles` would print (the skill and its `references/checks.md`).
 
 - [ ] The task names `re-read: resolved` and `left.md`; the gate no longer fixes or re-reads (1db015f: it only reports,
   and a bar step sends findings back; `left.md` appears in no skill). Recommended: grade today's contract
@@ -274,4 +276,18 @@ Fixtures: the existing `frontmatter()`, `cases()` helpers.
   The bar step's `re-read` belongs to a later case once the bar step exists as a skill.
 - [ ] Task title mentions fill-template in the issue text ("None covers ... fill-template") but "Done when" does not ask for it.
   Recommended: leave fill-template out of this task.
-- [ ] Can `claude plugin eval` assert a file is absent? Recommended: build checks `claude plugin eval --help`; if not, use the write-count bound above.
+- [x] Can `claude plugin eval` assert a file is absent? Built: yes, `file_exists` with `exists: false` (the existing
+  `complete-feature-unmet-criterion-is-blocked/graders/no-complete-md.md` uses it), so `kept-folder-empty.md` asserts
+  `out/design/design.md` is absent; no `.keep` sentinel and no one-`Write` bound, which would fail a correct agent
+  (design-task writes `design.md` and `REVIEW.md`).
+- [ ] The `evals` tier in `.factory.toml` grants `--allow-tools Write Edit`; the four gate cases (`review-gate-*`,
+  `magic-value-diff-*`) run git and need `Bash` granted too. Recommended: add `Bash` to that tier's `--allow-tools`
+  (one word in a rules file this build may not change); the README's by-hand command already grants it.
+- [ ] Details the build filled in (each recorded so a reviewer can judge it). Recommended: keep them, because each
+  makes a case grade what the design says rather than an artefact of the fixture:
+  the scaffolds write files with here-documents, not `printf` (the example's `'%" + term + "%'` is a `printf` format);
+  the patterns use `[\s\S]` and lookaheads, not `(?s)`, so the same pattern holds in Python and JavaScript regex and in
+  any key order; `changes-nothing.md` is the `regex` on `shop/api.py` (one grader file, and it catches an edit made
+  by any tool), not `tool_used Edit`; the clean gate case and the event-wait diff ship a test with their code, so the
+  code lens has no "new behaviour without a test" finding to raise; the gate-contract test asserts the gate cases
+  exist rather than that there are exactly two (`principles.no-magic-values`, `testing.no-inventory`).
