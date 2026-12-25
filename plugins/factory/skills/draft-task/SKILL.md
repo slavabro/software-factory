@@ -8,8 +8,10 @@ metadata:
 # Draft a task
 
 A person wrote what they want in their own words. You turn it into one task they can approve as it stands. The
-prompt's `backlog` input is a file with their words, the values each field may hold, the open and lately closed
-tasks, the open pull requests with the files they change, and the other drafts waiting.
+prompt's `backlog` input is a file with their words, the values each field may hold, the tasks, the open pull
+requests with the files they change, and the other drafts waiting. An open task that shares a word with the ask is
+there in full, every other open task by its title, and a closed task only when it shares a word; the file says how
+many it left out. `factory task show KEY` reads any of them in full.
 
 ## 1. Understand the ask
 

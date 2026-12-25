@@ -11,37 +11,59 @@ these steps are the deterministic parts around it.
 from __future__ import annotations
 
 import json
+import re
 from collections.abc import Iterable, Mapping, Sequence
 from typing import Any
 
 from .model import PRIORITIES, SIZES, Task
 
-CLOSED_SHOWN = 40  # the latest closed tasks the agent sees, to say "this was already done"
-BODY_SHOWN = 400  # characters of each open task's body it sees
 FIELDS = ("title", "kind", "bucket", "priority", "size", "parent", "body")
 FOUND = ("duplicates", "conflicts")  # lists of {"task": key} or {"pr": number}, each with "why"
 
 
+def _words(text: str) -> set[str]:
+    return set(re.findall(r"\w+", text.lower()))
+
+
+def near(ask: str, tasks: Sequence[Task]) -> set[str]:
+    """The keys of the tasks that share a telling word with the ask. A word in more than half the tasks tells none
+    apart (the backlog's own common words, in any language), so it is not one."""
+    words = {t.key: _words(f"{t.title} {t.body}") for t in tasks}
+    asked = _words(ask)
+    telling = {w for w in asked if 2 * sum(w in found for found in words.values()) <= len(words)}
+    return {key for key, found in words.items() if telling & found}
+
+
 def backlog_text(ask: str, tasks: Sequence[Task], kinds: Sequence[str], buckets: Sequence[str],
                  prs: str, waiting: Iterable[str] = ()) -> str:
-    """The words to draft from, then what the draft must fit and be compared with."""
+    """The words to draft from, then what the draft must fit and be compared with. No count is fixed: an open task
+    that shares a telling word with the ask is read whole, every other open task by its title, a closed one only
+    when it shares one; what is left out is said with its count. So the text grows with the open backlog and with
+    what the ask touches, never with history."""
+    touched = near(ask, tasks)
     open_ = [t for t in tasks if not t.is_closed]
-    closed = sorted((t for t in tasks if t.is_closed), key=lambda t: t.updated or "", reverse=True)[:CLOSED_SHOWN]
+    closed = sorted((t for t in tasks if t.is_closed and t.key in touched), key=lambda t: t.updated or "", reverse=True)
+    unrelated = sum(1 for t in tasks if t.is_closed and t.key not in touched)
     lines = ["# The words to draft a task from", "", ask.strip(), "", "# What a task's fields may hold", "",
              f"- kind: {', '.join(kinds) or '(none named: leave it empty)'}",
              f"- bucket (the plan): {', '.join(buckets) or '(none: leave it empty)'}",
              f"- priority: {', '.join(PRIORITIES)}", f"- size: {', '.join(SIZES)}", "", f"# Open tasks ({len(open_)})", ""]
-    for t in open_:
+    for t in (t for t in open_ if t.key in touched):
         lines.append(f"## {t.key}: {t.title}")
         lines.append(f"{t.status} · kind {t.kind or '-'} · {t.bucket or 'no plan'} · {t.priority or '-'}")
-        if body := " ".join(t.body.split())[:BODY_SHOWN]:
+        if body := t.body.strip():
             lines.append(body)
         lines.append("")
-    lines += [f"# Closed lately ({len(closed)})", ""]
+    if others := [t for t in open_ if t.key not in touched]:
+        lines += [f"Those that share no word with the ask, by title ({len(others)}):", ""]
+        lines += [f"- {t.key}: {t.title}" for t in others] + [""]
+    lines += [f"# Closed tasks that share a word with the ask ({len(closed)})", ""]
     lines += [f"- {t.key} ({t.status}): {t.title}" for t in closed]
+    if unrelated:
+        lines.append(f"({unrelated} closed tasks share no word with the ask and are not listed.)")
     lines += ["", "# Open pull requests", "", prs.strip() or "(none)", ""]
-    if others := [w for w in waiting if w.strip()]:
-        lines += ["# Other drafts waiting for an answer", ""] + [f"- {' '.join(w.split())[:BODY_SHOWN]}" for w in others]
+    if others_waiting := [w for w in waiting if w.strip()]:
+        lines += ["# Other drafts waiting for an answer", ""] + [f"- {' '.join(w.split())}" for w in others_waiting]
     return "\n".join(lines) + "\n"
 
 

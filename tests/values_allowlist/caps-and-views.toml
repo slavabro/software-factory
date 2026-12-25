@@ -87,8 +87,6 @@ entries = [
   "plugins/factory/sfactory/sources.py | const MAX_COMMITS",
   "plugins/factory/sfactory/sources.py | const MAX_PRS",
   "plugins/factory/sfactory/tasks/cli.py | days=3650",
-  "plugins/factory/sfactory/tasks/intake.py | const BODY_SHOWN",
-  "plugins/factory/sfactory/tasks/intake.py | const CLOSED_SHOWN",
   "plugins/factory/sfactory/ui/flowgraph.py | const TITLE",
   "plugins/factory/sfactory/ui/fmt.py | compare 60",
   "plugins/factory/sfactory/ui/html.py | const FACET_FOLD",
