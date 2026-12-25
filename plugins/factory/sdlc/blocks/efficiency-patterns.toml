@@ -1,0 +1,10 @@
+kind = "script"
+name = "Find the patterns"
+does = "Scans the window's sessions and runtime usage and groups the findings into patterns, one per department that owns the fix and detector, ranked by $ at stake and then by how often they recur, capped at `[efficiency] max_tasks`; each with its typical fix and its worst session's timeline (calls, sizes, costs; no content). A scan error is a pattern too. Writes patterns.json and patterns.md; reports `nothing` when there is none."
+run = ["factory step efficiency-patterns"]
+runs_in = ["session", "engine"]
+reads = ["efficiency.max_tasks"]
+outcomes = ["found", "nothing"]
+
+[defaults]
+makes = ["patterns.json", "patterns.md"]

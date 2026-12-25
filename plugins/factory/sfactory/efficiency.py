@@ -31,6 +31,7 @@ import statistics
 import subprocess
 import time
 from collections import Counter, defaultdict
+from collections.abc import Callable
 from concurrent.futures import ProcessPoolExecutor
 from dataclasses import asdict, dataclass, field
 from fnmatch import fnmatch
@@ -1240,6 +1241,91 @@ def timeline(s: Session) -> list[dict]:
                      "span": c.span, "result_tokens": c.result_tokens, "error": c.error, "prompted": c.prompted,
                      "sleep": c.sleep, "usd": round(usd, 4), "key": c.key})
     return rows
+
+
+# The typical fix for each detector's pattern (the skill's table, kept here with the detectors it answers): the agent
+# confirms the cause from the worst session and states the exact fix.
+FIXES = {
+    "repeat-read": "pass the facts in the subagent brief; a skill line \"read once, keep the range\"",
+    "subagent-reread": "pass the facts in the subagent brief; a skill line \"read once, keep the range\"",
+    "big-read": "a skill or CLAUDE.md line to read ranges or `head`; a script that prints a summary",
+    "oversized-result": "a script that prints a summary; a quieter test or log flag",
+    "repeat-call": "a skill line (\"after a failure, change something or stop\"); a hook that blocks the identical retry",
+    "retry-unchanged": "a skill line (\"after a failure, change something or stop\"); a hook that blocks the identical retry",
+    "polling": "`gh pr checks --watch` / `gh run watch` or one wait script instead of sleep loops; an event wake",
+    "cache-rebuild": "compact or hand off earlier; avoid model switches mid-session",
+    "long-context": "compact or hand off earlier; split long sessions by task",
+    "subagent-overspawn": "batch small lookups into one agent; do the 2-file read inline",
+    "base-context": "trim or split the CLAUDE.md and skills that load every session (the skills review)",
+    "duplicate-effort": "one task, one worktree: check the task system before starting",
+    "permission-prompts": "allowlist the safe read-only commands (`[agent] extra_allowed_tools` or the repo's settings)",
+    "user-correction": "the rule that would have prevented it, where the session read its rules",
+    "runtime-*": "a prompt cache, a cheaper model tier for the job, a retry policy, or dropping the unused job",
+    "scan-error": "make the scan's source work again (the `[efficiency]` setting it names)",
+}
+
+
+def fix_for(detector: str) -> str:
+    return FIXES.get(detector) or FIXES["runtime-*" if detector.startswith("runtime-") else "scan-error"]
+
+
+def patterns(report: Report, max_tasks: int, show: Callable[[str], str]) -> dict:
+    """The scan's findings as patterns, one per (department, detector): a fix removes a pattern, not one session's
+    symptom, and goes to the department that owns what it changes. Ranked by total $ at stake, then by how many
+    sessions it recurs in; the first `max_tasks` kept (`left` says how many were not). Each carries its typical fix and
+    the timeline of its worst session (`show`). A scan error is a pattern of its own. `outcome` is `nothing` when there
+    is none."""
+    groups: dict[tuple[str, str], list[Finding]] = {}
+    for f in report.findings:
+        groups.setdefault((f.department, f.detector), []).append(f)
+    made = []
+    for (department, detector), found in groups.items():
+        found.sort(key=lambda f: (-f.usd, -f.count))
+        sessions = list(dict.fromkeys(s for f in found for s in ([f.session] if f.session else f.sessions)))
+        items = Counter(i for f in found for i in f.items)
+        made.append({"department": department, "detector": detector, "usd": round(sum(f.usd for f in found), 2),
+                     "count": sum(f.count for f in found), "sessions": sessions,
+                     "items": [i for i, _ in items.most_common()], "what": [f.what for f in found],
+                     "fix": fix_for(detector)})
+    made.sort(key=lambda p: (-p["usd"], -len(p["sessions"]), -p["count"], p["department"], p["detector"]))
+    made += [{"department": "", "detector": "scan-error", "usd": 0.0, "count": 1, "sessions": [], "items": [e],
+              "what": [e], "fix": fix_for("scan-error")} for e in report.errors]
+    kept = made[:max_tasks]
+    for p in kept:
+        p["worst"] = {"session": p["sessions"][0], "timeline": show(p["sessions"][0])} if p["sessions"] else None
+    return {"since": report.since, "scope": report.scope, "sessions": report.sessions, "usd": report.usd,
+            "patterns": kept, "left": len(made) - len(kept), "outcome": "found" if kept else "nothing"}
+
+
+def write_patterns(made: dict, out) -> str:
+    """patterns.json (for code) and patterns.md (for the agent) into `out`; the step's summary."""
+    out = Path(out)
+    (out / "patterns.json").write_text(json.dumps(made, indent=1) + "\n")
+    lines = ["# Efficiency patterns", "",
+             f"{made['scope']}, since {made['since']} UTC: {made['sessions']} sessions, ${made['usd']:,.2f} estimated. "
+             f"{len(made['patterns'])} patterns, ranked by $ at stake, then by how often they recur"
+             + (f"; {made['left']} more left for the next run." if made["left"] else ".")]
+    for n, p in enumerate(made["patterns"], 1):
+        lines += ["", f"## {n}. {p['department'] or 'The scan'}: {p['detector']}", "",
+                  f"- At stake: ${p['usd']:,.2f} · {p['count']} times · {len(p['sessions'])} sessions",
+                  f"- Typical fix: {p['fix']}"]
+        lines += [f"- Behind it: {', '.join(p['items'])}"] if p["items"] else []
+        lines += [f"- {w}" for w in p["what"]]
+        if p.get("worst"):
+            lines += ["", f"Worst session `{p['worst']['session']}`:", "", "```", p["worst"]["timeline"], "```"]
+    (out / "patterns.md").write_text("\n".join(lines) + "\n")
+    return f"{len(made['patterns'])} pattern{'s' if len(made['patterns']) != 1 else ''} to fix" + (
+        f", {made['left']} left for the next run" if made["left"] else "")
+
+
+def session_for_show(cfg: Config, session: str) -> Session | None:
+    """One session as `factory efficiency show` reads it, placed and owned; None when it has no model requests."""
+    found = find_transcript(Path(cfg.efficiency.projects_dir).expanduser(), session)
+    s = read_session(str(found)) if found else None
+    if s is not None:
+        place(s)
+        s.department = department_of(s, Org([s.repo_root]))
+    return s
 
 
 def show_text(s: Session) -> str:
