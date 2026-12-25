@@ -27,17 +27,16 @@ change the task's status, labels or milestone: a flow moves a task, and the flow
 ## 1. Find the task and its design
 
 1. With no key, run `factory task board`, show it and stop.
-2. `factory task show KEY --json` is the task: the body and its `comments` are the ask (description, technical detail,
-   acceptance criteria; a comment adds to or corrects the body, the later one wins); kind, parent, size and links are
-   fields of the task. An unknown key: say so and stop.
-3. `factory task design-path KEY` prints where this task's design file lives. Print it, never build the path yourself.
-   The other files (`REVIEW.md`, `mockup.html`, sibling designs) go in the same folder.
-4. If the design file exists, read it. If it is a draft someone is working on, continue it; reset it only when asked.
-5. **A design that is already reviewed and was sent back.** If its status is past drafting and the task was returned
+2. The task is the task file your step's context names (a flow run: code wrote it; by hand, `factory task show KEY --json` and `factory task design-path KEY`): the ask and its comments (description, technical detail, acceptance criteria; a
+   comment adds to or corrects the ask, the later one wins), its fields, and its design file. Use that path, never build
+   it yourself. The other files (`REVIEW.md`, `mockup.html`, sibling designs) go in the same folder. An unknown key:
+   say so and stop.
+3. If the design file exists, read it. If it is a draft someone is working on, continue it; reset it only when asked.
+4. **A design that is already reviewed and was sent back.** If its status is past drafting and the task was returned
    with "changes" (the prompt's "This step runs again" paragraph says "the person asked for changes" or that a step
    "failed" or was "rejected", or the run's note says the person asked for changes), do not reply "nothing to do". A
    paragraph that says only "Nothing sent it back" or that your last attempt was "interrupted" is no such return:
-   carry on from the design as it is. Read the requests in the task's comments (`factory task show KEY`), the pull request's
+   carry on from the design as it is. Read the requests in the task's comments (in the task file), the pull request's
    comments (`gh pr view --comments`) and the design's `## Open Questions`. Revise the design for each request, answer
    the open questions you can, and set the status line back to `**Design:** drafting` (a person sent it back, so it
    is no longer approved) before you go on to Finish.
@@ -129,7 +128,9 @@ Mandatory sections, in this order:
 3. **Scope**, only when other tasks must be done first. One fenced `toml` block with `blocked_by`, their keys
    (`blocked_by = ["482"]`).
 4. **Technical Design.** Architecture, data flow, components; a diagram for a complex flow; decisions as a table
-   `Decision | Choice | Rationale`; for a refactor, before and after with exact import paths.
+   `Decision | Choice | Rationale`; for a refactor, before and after with exact import paths. A design that adds or
+   changes a flow, a block or a skill an agent step runs names each agent step's judgment; what code can decide or do
+   from state and typed outputs is a script step or a before or after action (engineering rules §7).
 5. **Code Examples**, inside Technical Design. These are specifications the build agent uses as written: each block
    starts with its target file path in a comment; code is complete (no `...`, no pseudocode, no "similar to above"),
    with imports; a new file is shown in full; a change shows the whole function or class with enough around it to
@@ -157,7 +158,7 @@ project's `[look]`, docs/factory-toml.md#look), and cite the id in the criterion
 sideways scroll at phone width and reads in both themes (look:backlog)`. Only a criterion cites a look: `look:ID` written
 anywhere else cites nothing. Never write "checked by hand" or "a manual
 step of the build": no step can do it.
-Run `factory look --check DESIGN` before you finish: it validates the block and its message is the contract. A look's page must be one the look server serves (docs/factory-toml.md#look); the plan step checks it before the build. A design
+The step's after action validates the block (`factory look --check`) and hands you its message, which is the contract. A look's page must be one the look server serves (docs/factory-toml.md#look); the plan step checks it before the build. A design
 with no page to look at has no `## Looks` section. The design step's check refuses one whose `## Scope` files are page
 code (the paths the project's designer lens covers, where `[look] serve` is set) and that declares no look.
 

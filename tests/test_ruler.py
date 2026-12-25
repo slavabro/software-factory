@@ -203,7 +203,8 @@ class RulerTest(unittest.TestCase):
         with contextlib.redirect_stdout(text):
             sdlc.main(["ruler", "--since", BASE.isoformat(), "--until", UNTIL.isoformat()], cfg)
         printed = text.getvalue()
-        self.assertIn("runs failed 2 of 4 (50%) · by class: contract 1, world 1", printed)
+        self.assertIn("runs failed 2 of 4 (50%) · by class: contract 1, world 1 · stopped by a person mid-session 0",
+                      printed)
         self.assertIn("landings 2, rollout failed 0 (0%)", printed)
         self.assertIn("Settings changes that landed in the window: 3", printed)
 
@@ -264,6 +265,26 @@ class LaneLandings(unittest.TestCase):
                              lane=lane)
         self.assertEqual((got.landings, got.rollouts_failed, got.reverted, got.troubled), (4, 2, 1, 2))
         self.assertEqual(got.rollout_failed_share, 0.5)  # #3 failed and was reverted: one troubled landing
+
+
+class SessionsStopped(unittest.TestCase):
+    """A person's Stop while an agent step's session worked is counted: what a wedged session costs, with no bound."""
+
+    def test_a_run_stopped_in_an_agent_step_counts_and_one_stopped_at_a_human_step_does_not(self) -> None:
+        plan = [{"id": "build", "kind": "agent", "block": "repo:build"},
+                {"id": "approve", "kind": "human", "block": "factory:approve"}]
+
+        def run_of(rid: str, result: str, *steps: str) -> runlog.Run:
+            run = runlog.Run(rid, SHOP, "/", "ship", "task", rid, "cli", "", "engine", "plan",
+                             "2026-12-01T00:00:00+00:00", "2026-12-01T01:00:00+00:00", result)
+            run.steps = [runlog.StepRow(n, step, 1, "2026-12-01T00:00:00+00:00", "2026-12-01T00:10:00+00:00",
+                                        result) for n, step in enumerate(steps, 1)]
+            return run
+
+        got = flowstats.rule([run_of("r1", "stopped", "build"), run_of("r2", "stopped", "build", "approve"),
+                              run_of("r3", "failed", "build")], plan, BASE + dt.timedelta(days=1))
+        self.assertEqual(got.sessions_stopped, 1)
+        self.assertEqual(got.as_dict()["sessions_stopped"], 1)
 
 
 class FailureClass(unittest.TestCase):
