@@ -27,6 +27,12 @@ held back by its debounce and by the open run, not by a timer:
   which starts each listening flow at most once (flows.emit with an `id`). A file that can't be read is set aside and the next turn takes stock again: said once
   in the action log, and a finding on the product's Production page.
 Every event names its `environment` and `instance`, so a trigger `"on": "environment"` runs on it.
+
+**What it holds is what a rollout reads** (workflows/rollout.py, `held`): each instance's rollouts by their record id,
+its debounced health and its pause, for every product whose record takes requests, whether or not a flow listens. A
+change to that tells the environment's rollout to `look`, kept like an event until it is sent (one with no rollout
+there is dropped: nothing waits). So a rollout reads nothing itself and polls nothing: a read that fails is the feed's,
+said in its status, and tried again at its next turn (pushed by the provider's hook, pulled at the feed's setting).
 """
 
 from __future__ import annotations
@@ -35,13 +41,17 @@ import asyncio
 import json
 import os
 from collections.abc import Callable, Iterable
+from dataclasses import replace
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
+from temporalio.service import RPCError, RPCStatusCode
+
 from engine import ops, production, schedules
 from engine.factory import events as factory_events
 from engine.factory import identity, runlog, stores
+from engine.models import RolloutCheck
 from engine.readings import Readings
 from engine.settings import EngineSettings
 from engine.support import catalog
@@ -50,6 +60,7 @@ EVENTS = factory_events.PRODUCTION_EVENTS
 WORSE = {"degraded": 1, "down": 2}  # health, by how bad: an event fires on getting worse into one of these
 AGREE = 2  # reads in a row that must agree on a worse health before it counts
 HEALTHY = ("deployed", "superseded")  # the outcomes of a rollout that went out healthy (merge/rollouts.py OUTCOMES)
+HELD = ("health", "paused", "outcomes")  # what a rollout reads of an instance: a change to it is a look
 
 
 def listening(processes: dict[str, dict[str, Any]], support: Any) -> set[str]:
@@ -75,9 +86,10 @@ def _key(r: Any) -> str:
 def changes(views: Iterable[Any], state: dict[str, Any], now: datetime,
             quiet: Callable[[str, str], bool] = lambda event, environment: False
             ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
-    """(the events to send, each with its id, `"flows": False` on one that starts none; the state after) for a product's instances (production.InstanceView)
-    against the state before ({"seen": by instance key}). `quiet(event, environment)`: an earlier event's run is
-    still open there. Pure: nothing is read or written here."""
+    """(the events to send, each with its id, `"flows": False` on one that starts none; the state after) for a
+    product's instances (production.InstanceView) against the state before ({"seen": by instance key}); the state's
+    `looks` gains each environment where what a rollout reads changed (HELD). `quiet(event, environment)`: an earlier
+    event's run is still open there. Pure: nothing is read or written here."""
     seen = dict(state.get("seen", {}))
     out: list[dict[str, Any]] = []
     at = now.isoformat(timespec="seconds")
@@ -88,9 +100,12 @@ def changes(views: Iterable[Any], state: dict[str, Any], now: datetime,
             ev["flows"] = False
         out.append(ev)
 
+    looks = list(state.get("looks", []))
     for v in views:
         inst = v.instance
         mine = dict(seen.get(inst.key, {}))
+        before = {k: mine.get(k) for k in HELD}
+        mine["probe"] = v.health is not None
         base = {"environment": inst.environment, "instance": inst.name}
         health = v.health.value if v.health is not None and not v.health.error else None
         if health is not None:
@@ -132,8 +147,57 @@ def changes(views: Iterable[Any], state: dict[str, Any], now: datetime,
             mine["failed"] = [_key(r) for r in failed]  # what the record shows: one gone from it isn't read again
             mine["healthy"] = [_key(r) for r in healthy]
             mine.pop("succeeded", None)  # the old "first after a failure" mark: every healthy rollout is told now
+            mine["outcomes"] = {_key(r): r.outcome for r in rollouts}
         seen[inst.key] = mine
-    return out, {"seen": seen, "unsent": list(state.get("unsent", []))}
+        if {k: mine.get(k) for k in HELD} != before and inst.environment not in looks:
+            looks.append(inst.environment)
+    return out, {"seen": seen, "unsent": list(state.get("unsent", [])), "looks": looks}
+
+
+async def _with_asked(client: Any, root: Path, p: Any, said: list[str]) -> list[Any]:
+    """The product's instance views, each holding every rollout its environment's running rollout asked of it: one
+    the record's listing no longer holds (newer deployments came since) is read by its id. What can't be read is said;
+    the rollout waits, and the next turn reads it again."""
+    record = production.RECORDS[p.deploy.record]
+    if "request" not in record.can:
+        return list(p.instances)
+    asked: dict[str, str] = {}
+    for env in p.deploy.environments:
+        try:
+            run = await production.rollout_run(client, p.project, env.name)
+        except Exception as e:  # noqa: BLE001 — the engine read failed: said, and read again next turn
+            said.append(f"{p.project}/{env.name}: its rollout not read: {str(e)[:200]}")
+            continue
+        if run is not None and run.outcome == "running":
+            asked.update(run.asked)
+    views = []
+    for v in p.instances:
+        rid = asked.get(v.instance.key)
+        listed = v.rollouts.value if not v.rollouts.error else None
+        if rid and listed is not None and all(r.id != rid for r in listed):
+            try:
+                found = await asyncio.to_thread(record.rollout, root, v.instance.record_name, rid)
+            except Exception as e:  # noqa: BLE001 — GitHub, the record: said, and read again next turn
+                said.append(f"{p.project}/{v.instance.key}: rollout {rid} not read: {str(e)[:200]}")
+                found = None
+            if found is not None:
+                v = replace(v, rollouts=replace(v.rollouts, value=[*listed, found]))
+        views.append(v)
+    return views
+
+
+def held(settings: EngineSettings, project: str, key: str, rollout: str) -> RolloutCheck:
+    """What the feed holds of instance `key` for the rollout `rollout` (its record id): its outcome ("none" until the
+    feed has read it), the instance's debounced health ("unchecked" with no probe, "unknown" while its probe can't
+    be read) and its pause. Read from the engine's own state, never from the record."""
+    path = state_path(settings, project)
+    try:
+        mine = json.loads(path.read_text()).get("seen", {}).get(key, {}) if path.is_file() else {}
+    except ValueError:
+        mine = {}  # set aside by the next turn, which takes stock again
+    health = mine.get("health") or ("unknown" if mine.get("probe") else "unchecked")
+    return RolloutCheck(outcome=mine.get("outcomes", {}).get(rollout, "none"), health=health,
+                        paused=mine.get("paused") or "")
 
 
 def _write(path: Path, state: dict[str, Any]) -> None:
@@ -177,19 +241,31 @@ def _open_runs_of(project: str) -> Callable[[str, str], bool]:
     return lambda event, environment: any(r.event == event and r.subject == environment for r in open_)
 
 
+async def _look(client: Any, project: str, environment: str) -> None:
+    """Tell the environment's rollout what it reads changed; none there (or ended): nothing waits for it."""
+    from engine.workflows.rollout import RolloutWorkflow, rollout_id
+    try:
+        await client.get_workflow_handle(rollout_id(project, environment)).signal(RolloutWorkflow.look)
+    except RPCError as e:
+        if e.status != RPCStatusCode.NOT_FOUND:
+            raise
+
+
 async def watch(client: Any, settings: EngineSettings, readings: Readings) -> list[str]:
-    """One turn: every product a flow listens to production for, read, its changes kept, then every event not yet
-    sent, sent. One product's failure is said and never stops the others."""
+    """One turn: every product a flow listens to production for, or whose record takes requests (a rollout reads what
+    is held of it), read, its changes kept, then every event not yet sent, sent, and every look. One product's failure
+    is said and never stops the others."""
     from engine.activities import flows as flow_acts
     from engine.models import EmitInput
 
-    def wanted() -> dict[str, Path]:
+    def wanted() -> dict[str, tuple[Path, bool]]:
         out = {}
         for root in settings.repo_paths():
             repo = schedules.read_committed(root)  # kept per commit: the turn's other reads share it
-            if repo.problem is None and repo.cfg is not None and repo.cfg.deploy.declared \
-                    and listening(repo.processes, repo.cfg.support):
-                out[repo.project] = repo.root
+            if repo.problem is None and repo.cfg is not None and repo.cfg.deploy.declared:
+                listens = bool(listening(repo.processes, repo.cfg.support))
+                if listens or "request" in production.RECORDS[repo.cfg.deploy.record].can:
+                    out[repo.project] = (repo.root, listens)
         return out
 
     roots = await asyncio.to_thread(wanted)
@@ -197,15 +273,18 @@ async def watch(client: Any, settings: EngineSettings, readings: Readings) -> li
         return []
     prod = await asyncio.to_thread(production.read, settings, readings, None, lambda project, d: project in roots,
                                    False)
-    said = []
+    said: list[str] = []
     for p in prod.products:
         if p.problem or p.project not in roots:
             continue
         try:
+            root, listens = roots[p.project]
             path = state_path(settings, p.project)
             before = await asyncio.to_thread(_read, settings, path, p.project)
             quiet = await asyncio.to_thread(_open_runs_of, p.project)
-            events, state = changes(p.instances, before, datetime.now(timezone.utc), quiet)
+            views = await _with_asked(client, root, p, said)
+            events, state = changes(views, before, datetime.now(timezone.utc), quiet)
+            events = events if listens else []  # held for its rollouts only: no flow takes them
             for ev in events:
                 where = f"{p.project}/{ev['data']['environment']}/{ev['data']['instance']}"
                 ops.log_action(settings, "engine", "production-event", where, None, ev["event"])
@@ -216,7 +295,7 @@ async def watch(client: Any, settings: EngineSettings, readings: Readings) -> li
                 where = f"{p.project}/{ev['data']['environment']}/{ev['data']['instance']}"
                 try:
                     started = await flow_acts.emit(client, settings, EmitInput(
-                        event=ev["event"], repo=str(roots[p.project]), data=ev["data"], id=ev["id"],
+                        event=ev["event"], repo=str(root), data=ev["data"], id=ev["id"],
                         at=ev.get("at", ""), listeners=ev.get("flows", True)))
                 except Exception as e:  # noqa: BLE001 — kept, and sent again next turn under the same id
                     left.append(ev)
@@ -224,8 +303,15 @@ async def watch(client: Any, settings: EngineSettings, readings: Readings) -> li
                     continue
                 said.append(f"{where}: {ev['event']}, started {len(started.started)}"
                             + (f" ({started.stopped})" if started.stopped else ""))
-            if left != state["unsent"]:
-                _write(path, {**state, "unsent": left})
+            waiting = []
+            for environment in state["looks"]:
+                try:
+                    await _look(client, p.project, environment)
+                except Exception as e:  # noqa: BLE001 — kept, and sent again next turn
+                    waiting.append(environment)
+                    said.append(f"{p.project}/{environment}: look not sent yet: {str(e)[:200]}")
+            if left != state["unsent"] or waiting != state["looks"]:
+                _write(path, {**state, "unsent": left, "looks": waiting})
         except Exception as e:  # noqa: BLE001 — one product's failure is said; the others go on
             said.append(f"{p.project}: production events not read: {str(e)[:300]}")
     return said

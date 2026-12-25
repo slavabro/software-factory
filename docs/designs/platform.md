@@ -120,8 +120,8 @@ general mechanism"), designed with the backlog ([backlog.md](backlog.md)):
 | Part | What it does |
 |---|---|
 | **pull** | the provider's `changes(since)` on an interval, from an opaque cursor kept with the reading |
-| **push** | a webhook route on the API (`/api/v1/hooks/<provider>`), its signature checked, which applies the change or marks the reading due now; on only when the control plane has a public URL ([fleet.md](fleet.md) §4) |
-| **reconcile** | a full read on a slower interval, which corrects whatever push and pull missed |
+| **push** | a webhook route on the API (`/api/v1/hooks/<provider>`), its signature checked, which applies the change or marks the reading due now (a feed kind's `stale` names the readings an event changed: the read it pushes reads them again, never a kept value behind the event); on only when the control plane has a public URL ([fleet.md](fleet.md) §4) |
+| **reconcile** | a full read on a slower interval, which corrects whatever push and pull missed; it reads everything the feed keeps again |
 | **delivery** | every change has a stable id; applying one twice changes nothing; events fire once (as `sfactory/events.py` does today) |
 
 - **Configurable, in one place:** each kind of feed declares its defaults (tasks from GitHub Issues: pull every 60 s

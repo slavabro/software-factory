@@ -253,6 +253,19 @@ def live(root: Path, deploy: Any, record: Any, environment: str) -> list[Any]:
     return found
 
 
+def rollout_plan(settings: EngineSettings, project: str, environment: str) -> Any:
+    """The environment's waves (each instance's gate) and soak, from the merged [deploy] and the record's instances,
+    read once with the request (`releasable`'s one read): the rollout keeps it for its life. ProductionError when the
+    release may not go or the plan can't be read: no request is made (delivery's next turn, or the person, asks
+    again)."""
+    from engine.models import RolloutPlan, RolloutWave
+    env, instances = _releasable(settings, project, environment)
+    waves = deploy_settings.waves(env, instances)
+    return RolloutPlan(waves=[RolloutWave(instances=[i.key for i in wave],
+                                          asks=not all(deploy_policy.alone(i.gate) for i in wave)) for wave in waves],
+                       soak_minutes=env.soak_minutes)
+
+
 def asks(record: Any, deploy: Any, capability: str = "request") -> None:
     """Refused (ProductionError) unless the record can do it (`can`, sfactory/deploy/records.py): the factory
     engine's own record takes a request but has no pause."""
@@ -264,19 +277,27 @@ def asks(record: Any, deploy: Any, capability: str = "request") -> None:
 def releasable(settings: EngineSettings, project: str, environment: str) -> Any:
     """The environment a release may go into: its deployer takes requests and no instance of it is paused, read
     fresh from the record (a kept reading may be a minute old). Else refused, saying why."""
+    return _releasable(settings, project, environment)[0]
+
+
+def _releasable(settings: EngineSettings, project: str, environment: str) -> tuple[Any, list[Any]]:
+    """(the environment, its live instances), read fresh: refused (ProductionError) as `releasable` says."""
     root, deploy, record = setup(settings, project)
     asks(record, deploy)
     env = deploy.environment(environment)
     if env is None:
         raise ProductionError(f"no environment {environment!r}")
-    instances = live(root, deploy, record, environment)
+    try:
+        instances = live(root, deploy, record, environment)
+    except Exception as e:  # noqa: BLE001 — GitHub, the record, a network: said, and asked again next time
+        raise ProductionError(f"{environment}'s plan can't be read: {e}") from None
     if not instances:
         raise ProductionError(f"{environment} has no instances: `factory machine setup` on a machine joins one")
     paused = {i.key: why for i in instances if (why := record.paused(root, i.record_name))}
     if paused:
         raise ProductionError("paused, so its deployer would act on nothing: "
                               + "; ".join(f"{k} ({why})" for k, why in paused.items()) + ". Resume it first.")
-    return env
+    return env, instances
 
 
 def deploy_preview(settings: EngineSettings, readings: Readings, project: str, environment: str,
@@ -303,11 +324,12 @@ async def deploy(client: Any, settings: EngineSettings, project: str, environmen
     from temporalio.exceptions import WorkflowAlreadyStartedError
 
     from engine.workflows.rollout import rollout_id
-    await asyncio.to_thread(releasable, settings, project, environment)  # GitHub, off the engine's loop
+    plan = await asyncio.to_thread(rollout_plan, settings, project, environment)  # GitHub, off the engine's loop
     wid = rollout_id(project, environment)
     try:
         await client.start_workflow("RolloutWorkflow", RolloutInput(project=project, environment=environment,
-                                                                     version=version, by=who, yes=1 if asked else 0),
+                                                                     version=version, by=who, plan=plan,
+                                                                     yes=1 if asked else 0),
                                     id=wid, task_queue=TASK_QUEUE)
     except WorkflowAlreadyStartedError:
         raise ProductionError(f"a rollout is already going through {environment}: one at a time "

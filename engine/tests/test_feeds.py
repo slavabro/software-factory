@@ -28,16 +28,17 @@ class RecordingClient:
     """The engine's client as far as a webhook uses it: which feeds were told to read now."""
 
     def __init__(self, running: set[str]) -> None:
-        self.running, self.told = running, []
+        self.running, self.told, self.args = running, [], []
 
     def get_workflow_handle(self, workflow_id: str) -> Any:
         client = self
 
         class Handle:
-            async def signal(self, name: Any) -> None:
+            async def signal(self, name: Any, *args: Any) -> None:
                 if workflow_id not in client.running:
                     raise RPCError("not found", RPCStatusCode.NOT_FOUND, b"")
                 client.told.append((workflow_id, getattr(name, "__name__", str(name))))
+                client.args.append(args)
         return Handle()
 
 
@@ -104,10 +105,44 @@ class HooksOfKindsTest(unittest.TestCase):
         self.assertEqual(self.hook("delivery", "star", {"repository": self.repo()}), [])
         self.assertEqual(self.hook("tasks", "star", {"repository": self.repo()}), [])
 
+    def stale(self, event: str, payload: dict[str, Any]) -> list[tuple[str, str]]:
+        return feeds.kinds()["delivery"].stale["github"](self.settings, event, payload)
+
+    def test_an_event_names_the_readings_it_made_stale_by_the_name_the_engine_knows_its_project_by(self):
+        self.assertEqual(self.stale("deployment_status", {"repository": self.repo("owner/repo")}),
+                         [("deploy.record", "Owner/Repo")])
+        for event in ("push", "check_suite", "workflow_run", "status"):
+            self.assertEqual(self.stale(event, {"repository": self.repo()}), [("deploy.releases", "Owner/Repo")])
+        self.assertEqual(self.stale("deployment_status", {"repository": self.repo("other/repo")}), [])
+
     def test_an_issue_event_concerns_that_projects_tasks_feed_by_the_name_the_engine_knows_it_by(self):
         self.assertEqual(self.hook("tasks", "issues", {"repository": self.repo("owner/repo")}), ["Owner/Repo"])
         self.assertEqual(self.hook("tasks", "issue_comment", {"repository": self.repo("OWNER/REPO")}), ["Owner/Repo"])
         self.assertEqual(self.hook("tasks", "issues", {"repository": self.repo("other/repo")}), [])
+
+
+class StaleReadTest(unittest.IsolatedAsyncioTestCase):
+    async def test_a_read_first_reads_again_what_it_was_told_is_stale_and_a_full_read_everything(self):
+        from engine.activities.feeds import FeedActivities
+        from engine.models import FeedResult, FeedState
+
+        settings, n = EngineSettings(), {"v": 1}
+
+        async def read(ctx: Any, ref: Any, full: bool) -> tuple[FeedResult, list[Any]]:
+            got = ctx.readings.get("deploy.record", ("o/f", "production/eu"), lambda: n["v"]).value
+            return FeedResult(ok=True, message=str(got)), []
+
+        kind = feeds.Kind("fake", "a stand-in", 60, 3600, subjects=None, read=read)  # type: ignore[arg-type]
+        acts = FeedActivities(None, settings, load=lambda: settings)  # type: ignore[arg-type]
+        ref = FeedRef(project_id="o/f", kind="fake")
+        with mock.patch.dict(feeds.KINDS, {"fake": kind}):
+            self.assertEqual((await acts.feed_read(FeedState(ref=ref, reconciled_at=1.0))).message, "1")
+            n["v"] = 2
+            self.assertEqual((await acts.feed_read(FeedState(ref=ref, reconciled_at=1.0))).message, "1")  # kept
+            told = FeedState(ref=ref, reconciled_at=1.0, stale=[["deploy.record", "o/f"]])
+            self.assertEqual((await acts.feed_read(told)).message, "2")  # a pushed event said it changed
+            n["v"] = 3
+            self.assertEqual((await acts.feed_read(FeedState(ref=ref, reconciled_at=0.0))).message, "3")  # full
 
 
 class WebhookTest(unittest.IsolatedAsyncioTestCase):
@@ -137,8 +172,18 @@ class WebhookTest(unittest.IsolatedAsyncioTestCase):
         client = RecordingClient({f"feed/{MACHINE}/delivery"})
         got = await self.receive(self.push, {**sign(self.secret, self.push), "x-github-event": "push"}, client)
         self.assertEqual((got.status, got.body["data"]["told"]), (202, [f"{MACHINE}/delivery"]))
-        self.assertEqual([wid for wid, _ in client.told], [f"feed/{MACHINE}/delivery"])
-        self.assertEqual(client.told[0][1], "poke")  # a read now, never a full one: it only says look
+        self.assertEqual({wid for wid, _ in client.told}, {f"feed/{MACHINE}/delivery"})
+        self.assertEqual([name for _, name in client.told], ["stale", "poke"])  # a read now, never a full one
+        self.assertEqual(client.args[0], ([["deploy.releases", "owner/repo"]],))  # what a merge changed: what ships
+
+    async def test_a_deployment_status_tells_the_feed_what_it_made_stale_then_to_read_now(self):
+        body = json.dumps({"repository": {"full_name": "owner/repo", "default_branch": "main"},
+                           "deployment_status": {"state": "success"}}).encode()
+        client = RecordingClient({f"feed/{MACHINE}/delivery"})
+        got = await self.receive(body, {**sign(self.secret, body), "x-github-event": "deployment_status"}, client)
+        self.assertEqual(got.status, 202)
+        self.assertEqual([name for _, name in client.told], ["stale", "poke"])
+        self.assertEqual(client.args[0], ([["deploy.record", "owner/repo"]],))
 
     async def test_a_feed_that_is_not_running_is_not_started_by_a_webhook(self):
         client = RecordingClient(set())

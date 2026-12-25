@@ -10,13 +10,17 @@ import json
 from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 from unittest import mock
+
+from temporalio.service import RPCError, RPCStatusCode
 
 from engine import production, watch
 from engine.activities import flows as flow_acts
 from engine.factory import deploy_model, runlog
-from engine.models import EmitResult, FlowRef, FlowStepInput
+from engine.models import EmitResult, FlowRef, FlowStepInput, RolloutCheck
+from engine.workflows.rollout import rollout_id
 from engine.readings import Reading, Readings
 from tests.repo_fixture import git, read_only_record
 from tests.test_actions import PROJECT, Base, Engine
@@ -194,6 +198,15 @@ class WatchTest(WithRecord):
     run is open; kept by the engine, so the next turn or a restart sends nothing twice, and what wasn't sent is sent
     again under the same id."""
 
+    def setUp(self):
+        super().setUp()
+
+        async def none(client: Any, project: str, environment: str) -> Any:
+            return None  # no rollout runs: none asked anything
+        patch = mock.patch.object(production, "rollout_run", none)
+        patch.start()
+        self.addCleanup(patch.stop)
+
     def turns(self, *views: list[Any], quiet: Any = None) -> list[list[str]]:
         state: dict[str, Any] = {}
         out = []
@@ -320,11 +333,86 @@ class WatchTest(WithRecord):
         self.assertIn("couldn't be read", watch.findings(settings, PROJECT)[0])
         self.assertEqual(self.turn(settings, sent), [])
 
-    def test_no_product_is_read_when_no_flow_listens(self):
+    def test_no_product_is_read_when_no_flow_listens_and_its_record_takes_no_requests(self):
         settings = self.settings()
         with mock.patch.object(watch, "listening", return_value=set()), \
+                mock.patch.object(self.record, "can", frozenset({"pause"})), \
                 mock.patch.object(production, "read", side_effect=AssertionError("read")):
             self.assertEqual(asyncio.run(watch.watch(Engine(), settings, Readings(background=False))), [])
+
+    def look(self, settings: Any, engine: Any) -> list[str]:
+        with mock.patch.object(flow_acts, "emit", side_effect=AssertionError("no flow listens: nothing is sent")):
+            return asyncio.run(watch.watch(engine, settings, Readings(background=False)))
+
+    def test_a_record_that_takes_requests_is_held_for_its_rollouts_though_no_flow_listens(self):
+        # A rollout reads what the feed holds, never the record itself: each instance's rollouts by their id, its
+        # debounced health, its pause.
+        settings = self.settings()
+        with mock.patch.object(watch, "listening", return_value=set()):
+            self.look(settings, Engine())
+            self.record.kept["production/us"] = [failed("51")]
+            self.look(settings, Engine())
+        self.assertEqual(watch.held(settings, PROJECT, "production/us", "51"),
+                         RolloutCheck(outcome="failed", health="unchecked"))
+        self.assertEqual(watch.held(settings, PROJECT, "production/eu", "51").outcome, "none")  # not its rollout
+        self.assertEqual(watch.held(settings, PROJECT, "production/nowhere", "51").outcome, "none")  # not read yet
+
+    def test_an_asked_rollout_the_record_no_longer_lists_is_read_by_its_id(self):
+        # A deployer given more deployments than the record lists while a rollout waits: its id is read by itself.
+        from engine.models import RolloutProgress
+        settings = self.settings()
+        self.record.by_id = {"99": deploy_model.Rollout("a" * 40, "2026-12-06T09:00:00+00:00", "deployed", id="99")}
+
+        async def running(client: Any, project: str, environment: str) -> Any:
+            return (RolloutProgress(version="a" * 40, by="desk", doing="deploying", asked={"production/us": "99"})
+                    if environment == "production" else None)
+        with mock.patch.object(watch, "listening", return_value=set()), \
+                mock.patch.object(production, "rollout_run", running):
+            self.record.kept["production/us"] = [failed(str(n)) for n in range(8)]
+            self.look(settings, Engine())
+        self.assertEqual(watch.held(settings, PROJECT, "production/us", "99").outcome, "deployed")
+        self.assertEqual(watch.held(settings, PROJECT, "production/eu", "99").outcome, "none")  # not asked there
+
+    def test_a_change_to_what_is_held_tells_that_environments_rollout_to_look_once(self):
+        settings = self.settings()
+        engine = Engine()
+        with mock.patch.object(watch, "listening", return_value=set()):
+            self.look(settings, engine)  # taking stock
+            engine.signalled.clear()
+            self.record.kept["production/us"] = [failed("51")]
+            self.look(settings, engine)
+            self.look(settings, engine)  # nothing changed since: no look
+        self.assertEqual(engine.signalled, [(rollout_id(PROJECT, "production"), "look")])
+
+    def test_a_look_not_sent_is_sent_next_turn_and_one_with_no_rollout_there_is_dropped(self):
+        settings = self.settings()
+
+        class Down(Engine):
+            def get_workflow_handle(self, workflow_id: str) -> Any:
+                async def signal(name: Any, *_: Any) -> None:
+                    raise RPCError("the engine isn't answering", RPCStatusCode.UNAVAILABLE, b"")
+                return SimpleNamespace(signal=signal)
+
+        class NoRollout(Engine):
+            def get_workflow_handle(self, workflow_id: str) -> Any:
+                async def signal(name: Any, *_: Any) -> None:
+                    raise RPCError("workflow not found", RPCStatusCode.NOT_FOUND, b"")
+                return SimpleNamespace(signal=signal)
+
+        engine = Engine()
+        with mock.patch.object(watch, "listening", return_value=set()):
+            self.look(settings, engine)
+            self.record.kept["production/us"] = [failed("51")]
+            said = self.look(settings, Down())
+            self.assertIn("production: look not sent yet", said[0])
+            engine.signalled.clear()
+            self.look(settings, engine)
+            self.assertEqual(engine.signalled, [(rollout_id(PROJECT, "production"), "look")])
+            self.record.kept["production/us"] = [failed("52"), failed("51")]
+            self.look(settings, NoRollout())  # nothing waits there: dropped
+            engine.signalled.clear()
+            self.look(settings, engine)
+        self.assertEqual(engine.signalled, [])
 
 
 class SentOnceTest(Base):

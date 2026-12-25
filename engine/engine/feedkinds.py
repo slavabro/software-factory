@@ -164,9 +164,20 @@ def _delivery_hook(settings: EngineSettings, event: str, payload: dict[str, Any]
     return [MACHINE]
 
 
+def _delivery_stale(settings: EngineSettings, event: str, payload: dict[str, Any]) -> list[tuple[str, str]]:
+    """What a GitHub event changed of what delivery keeps: a deployment's status, the record's rollouts (what a rollout
+    follows, engine/watch.py); a merge or a finished check, what can ship."""
+    project = _served(settings).get(str((payload.get("repository") or {}).get("full_name", "")).lower())
+    if project is None:
+        return []
+    if event == "deployment_status":
+        return [("deploy.record", project)]
+    return [("deploy.releases", project)] if event in DELIVERY_PUSH else []
+
+
 register(Kind("delivery", "what ships next into each product's environments, and production's changes",
               pull=60, reconcile=3600, subjects=_delivery_subjects, read=_delivery_read,
-              hooks={"github": _delivery_hook}))
+              hooks={"github": _delivery_hook}, stale={"github": _delivery_stale}))
 
 
 # ---- support -------------------------------------------------------------------------------------------------------
