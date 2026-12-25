@@ -20,8 +20,6 @@ from factory_runtime import host
 
 from engine.factory import hostos, runner
 
-KILL_GRACE = 30.0
-KILLED_WAIT = 5.0  # seconds for killed processes to be reaped and leave their group
 STATE_DIR = Path(runner.RUN_DIR)  # inside a worktree; git-excluded by the runner
 PIDFILE = STATE_DIR / "agent.pid"
 LOCKFILE = STATE_DIR / "agent.lock"
@@ -33,30 +31,42 @@ def started_at(pid: int) -> str | None:
     return host.process_start(pid)
 
 
+def members(pgid: int) -> list[int]:
+    """The group's live processes. One that has exited and waits to be reaped runs nothing: not a member."""
+    return [p.pid for p in host.process_table().values() if p.pgid == pgid and not p.zombie]
+
+
 def group_alive(pgid: int) -> bool:
-    """Any process left in the group. EPERM means only exited-but-unreaped members are left (macOS reports zombies
-    that way): gone."""
-    try:
-        os.killpg(pgid, 0)
-        return True
-    except (ProcessLookupError, PermissionError):
-        return False
+    return bool(members(pgid))
 
 
-def kill_group(pgid: int, grace: float = KILL_GRACE) -> None:
-    """TERM the process group, then KILL what is left after `grace` seconds, and return once the group is gone (up to
-    KILLED_WAIT more): a killed member stays in its group until it is reaped, and a caller that goes on at once (a retry
-    in the same worktree, a test that checks) must not meet it."""
-    for sig, wait in ((signal.SIGTERM, grace), (signal.SIGKILL, KILLED_WAIT)):
+def _until_gone(pgid: int, within: float | None) -> bool:
+    """Until every member has exited, each exit an event the OS gives (hostos.watch_exit), or `within` seconds have
+    passed (None: until they have). A member started meanwhile is waited for too."""
+    deadline = None if within is None else time.monotonic() + within
+    while left_in := members(pgid):
+        for pid in left_in:
+            left = None if deadline is None else deadline - time.monotonic()
+            if left is not None and left <= 0:
+                return False
+            watch = hostos.watch_exit(pid)
+            if watch is not None:
+                watch.wait(left)
+    return True
+
+
+def kill_group(pgid: int, grace: float | None = None) -> None:
+    """TERM the process group and give it `grace` seconds (the engine's stop_grace) to end, then KILL what is left; return
+    once every member has exited, so a caller that goes on at once (a retry in the same worktree, a test that checks)
+    never meets one. A KILL is never ignored: what follows it is waited for, not timed."""
+    grace = runner.stop_grace() if grace is None else grace
+    for sig, within in ((signal.SIGTERM, grace), (signal.SIGKILL, None)):
         try:
             os.killpg(pgid, sig)
         except (ProcessLookupError, PermissionError):
             return
-        deadline = time.monotonic() + wait
-        while time.monotonic() < deadline:
-            if not group_alive(pgid):
-                return
-            time.sleep(0.2)
+        if _until_gone(pgid, within):
+            return
 
 
 def write_pidfile(worktree: Path, pid: int) -> None:
@@ -77,7 +87,7 @@ def clear_pidfile(worktree: Path, pid: int) -> None:
         pass
 
 
-def kill_stale(worktree: Path, grace: float = KILL_GRACE) -> int | None:
+def kill_stale(worktree: Path, grace: float | None = None) -> int | None:
     """Kill the agent group a previous attempt or a dead worker left in `worktree`, if the recorded process is still
     the same one (pid and start time match); returns its pid."""
     path = worktree / PIDFILE
@@ -103,21 +113,27 @@ class WorktreeLock:
     def __init__(self, worktree: Path) -> None:
         self.path = worktree / LOCKFILE
         self.handle: IO[str] | None = None
+        self.abandoned = False
 
-    def acquire(self, timeout: float) -> bool:
+    def acquire(self, block: bool = True) -> bool:
+        """The worktree's lock. `block`: wait for its holder to let go, however long (its release is the event; a holder
+        that dies lets go with it); else False at once when it is held. A wait `abandon`ed lets go as soon as it gets it."""
         self.path.parent.mkdir(parents=True, exist_ok=True)
-        self.handle = open(self.path, "a")
-        deadline = time.monotonic() + timeout
-        while True:
-            try:
-                fcntl.flock(self.handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
-                return True
-            except BlockingIOError:
-                if time.monotonic() > deadline:
-                    self.handle.close()
-                    self.handle = None
-                    return False
-                time.sleep(0.5)
+        handle = open(self.path, "a")
+        try:
+            fcntl.flock(handle, fcntl.LOCK_EX | (0 if block else fcntl.LOCK_NB))
+        except BlockingIOError:
+            handle.close()
+            return False
+        if self.abandoned:
+            handle.close()
+            return False
+        self.handle = handle
+        return True
+
+    def abandon(self) -> None:
+        """Give up a wait another thread is in: when it gets the lock, it lets it go at once."""
+        self.abandoned = True
 
     def release(self) -> None:
         if self.handle is not None:

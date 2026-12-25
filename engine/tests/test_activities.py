@@ -25,7 +25,7 @@ from engine.activities.flows import flow_paths
 from engine.models import FlowRef, RunPaths, StepInput
 from engine.settings import EngineSettings
 from engine.worker import build_id
-from engine.factory import agentresult, agentsession, install, runlog
+from engine.factory import agentresult, agentsession, install, runlog, runner
 from tests.repo_fixture import make_repo
 
 DONE = '{"status": "done"}'  # a flow step's result, as a text client gives it on its last line
@@ -80,8 +80,6 @@ class RepoActivitiesTest(unittest.IsolatedAsyncioTestCase):
 
 class PrepareTest(unittest.IsolatedAsyncioTestCase):
     async def test_cancel_kills_the_setup_even_if_it_ignores_term(self):
-        os.environ["FACTORY_STOP_GRACE"] = "1"
-        self.addCleanup(os.environ.pop, "FACTORY_STOP_GRACE", None)
         marker = Path(tempfile.mkdtemp()) / "setup-pid"
         self.addCleanup(lambda: marker.parent.exists() and __import__("shutil").rmtree(marker.parent))
         repo, _, tmp = make_repo(self, "true", extra_toml=f'\n[worktree]\nsetup = ["trap \\"\\" TERM; echo $$ > {marker}; sleep 60"]\n')
@@ -89,7 +87,10 @@ class PrepareTest(unittest.IsolatedAsyncioTestCase):
         env = ActivityEnvironment()
         plan = Plan(repo, "cafe1234")
         step = StepInput(repo=str(repo), paths=plan.paths, prompt=plan.prompt)
-        with mock.patch.object(process, "KILL_GRACE", 2.0):
+        toml = marker.parent / "engine.toml"  # the stop grace the prepare process reads, as every stop does
+        toml.write_text("stop_grace = 1\n")
+        with mock.patch.dict(os.environ, {"FACTORY_ENGINE_CONFIG": str(toml)}), \
+                mock.patch.object(runner, "stop_grace", lambda: 2.0):
             task = asyncio.create_task(env.run(repo_acts.prepare_worktree, step))
             for _ in range(100):
                 await asyncio.sleep(0.1)
@@ -214,7 +215,7 @@ result = "claude-stream"
 
     async def test_a_cancelled_step_keeps_what_it_did_and_says_it_was_cancelled(self):
         digest = await self.streaming("sleep 60")
-        with mock.patch.object(agent, "HEARTBEAT_EVERY", 0.2), mock.patch.object(process, "KILL_GRACE", 2.0):
+        with mock.patch.object(agent, "HEARTBEAT_EVERY", 0.2), mock.patch.object(runner, "stop_grace", lambda: 2.0):
             task = asyncio.create_task(self.env.run(agent.run_agent_session, self.step))
             for _ in range(100):
                 await asyncio.sleep(0.1)
@@ -289,7 +290,7 @@ result = "claude-stream"
         worktree = await self.setup_repo("sleep 60 & sleep 60; wait")
         beats = []
         self.env.on_heartbeat = lambda *d: beats.append(d)
-        with mock.patch.object(agent, "HEARTBEAT_EVERY", 0.2), mock.patch.object(process, "KILL_GRACE", 2.0):
+        with mock.patch.object(agent, "HEARTBEAT_EVERY", 0.2), mock.patch.object(runner, "stop_grace", lambda: 2.0):
             task = asyncio.create_task(self.env.run(agent.run_agent_session, self.step))
             for _ in range(50):
                 await asyncio.sleep(0.1)
@@ -454,7 +455,7 @@ result = "claude-stream"
         stale = subprocess.Popen(["sleep", "60"], start_new_session=True)
         self.addCleanup(lambda: stale.poll() is None and stale.kill())
         process.write_pidfile(worktree, stale.pid)
-        with mock.patch.object(process, "KILL_GRACE", 2.0):
+        with mock.patch.object(runner, "stop_grace", lambda: 2.0):
             await self.env.run(agent.run_agent_session, self.step)
         stale.wait(timeout=5)
         self.assertIn("stopped a stale agent", Path(self.step.paths.log).read_text())

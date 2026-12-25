@@ -50,7 +50,7 @@ class StopGraceTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             toml = Path(tmp) / "engine.toml"
             with mock.patch.object(install, "SETTINGS", toml):
-                self.assertEqual(runner.stop_grace(), runner.STOP_GRACE)  # no file: the default
+                self.assertEqual(runner.stop_grace(), install.Shared().stop_grace)  # no file: the default
                 toml.write_text("stop_grace = 3\n")
                 self.assertEqual(runner.stop_grace(), 3)
 

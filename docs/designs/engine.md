@@ -138,6 +138,9 @@ plan has none.
 - heartbeats every 30 s with progress, which is also how a cancel reaches it, and kills the process group on cancel,
   finishing only when it is gone (`WAIT_CANCELLATION_COMPLETED`), so `clean` never removes a worktree under a live
   agent; an agent stopped by a signal (a shutdown) is retried, not failed;
+- waits for the worktree's lock until its holder lets go (a previous attempt unwinding, a person's session), beating
+  meanwhile; a stop gives the group engine.toml's `stop_grace` (30 s, the one chosen time a stop may cost) after TERM,
+  then KILLs it, and each member's exit is an event the OS gives (`hostos.watch_exit`), never a poll;
 - a timeout during which the machine slept anyway (lid closed on battery) ends the step **interrupted**: no verdict,
   and it doesn't count toward the failures that pause a flow. The step runs again (the catalog's `sleep_retries`, 3);
   past that the run ends `interrupted` and a person resumes it, and the step runs again with the retries restored. The

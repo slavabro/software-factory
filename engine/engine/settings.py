@@ -8,6 +8,7 @@ ui_port = 8243
 unattended = true         # false: no flow starts an agent session (the spend switch)
 max_parallel = 2          # task runs working at once on this machine, over every project ([dispatch] max_parallel: per project)
 world_pause_seconds = 60  # how long a step the outside world failed waits before its one rerun (its own Retry-After wins)
+stop_grace = 30           # seconds stopped work (an agent session, a setup command) gets to save before it is killed
 time_zone = "Asia/Jerusalem"  # the company's zone: flows' cron schedules, "today" on the Desk; default: the system's
 machine = "home-mbp"      # this machine's fleet id (docs/designs/fleet.md); default: from its host name
 listen = "127.0.0.1:8245" # where the Desk and its API listen; loopback by default (only this machine)
@@ -66,6 +67,7 @@ DEPLOYMENT = "factory-engine"
 KEYS = {
     "repos", "server_host", "server_port", "ui_port", "unattended", "time_zone", "machine", "listen", "public_url",
     "network_encrypts", "feeds", "control_plane_url", "max_parallel", "discuss_in", "world_pause_seconds",
+    "stop_grace",
 }
 FEED_KEYS = {"pull_seconds", "reconcile_seconds"}
 OWN_ACTIONS = {"repos": "add-repo and remove-repo", "unattended": "spend-on and spend-off", "feeds": "feed-set"}
@@ -105,6 +107,7 @@ class EngineSettings:
     # how long a step the outside world failed waits before its one rerun, when its failure gives no later Retry-After
     # chosen: how soon a service, a network or a tool outside the factory comes back can't be seen from here
     world_pause_seconds: int = 60
+    stop_grace: int = install.Shared.stop_grace  # seconds stopped work gets to save before it is killed (runner)
     time_zone: str = field(default_factory=local_time_zone)  # what flows' cron schedules mean
     machine: str = field(default_factory=install.default_machine)
     listen: str = "127.0.0.1:8245"
@@ -215,4 +218,6 @@ def parse(raw: dict[str, Any], path: Path | str = "engine.toml") -> EngineSettin
         raise ValueError(f"{path}: max_parallel is a whole number of at least 1")
     if "world_pause_seconds" in raw and (type(raw["world_pause_seconds"]) is not int or raw["world_pause_seconds"] < 0):
         raise ValueError(f"{path}: world_pause_seconds is a whole number of seconds, 0 or more")
+    if "stop_grace" in raw and (type(raw["stop_grace"]) is not int or raw["stop_grace"] < 0):
+        raise ValueError(f"{path}: stop_grace is a whole number of seconds, 0 or more")
     return EngineSettings(**raw)

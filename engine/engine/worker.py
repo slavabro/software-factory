@@ -60,7 +60,7 @@ def make_worker(
         deployment_config=deployment,
         interceptors=[Awake(still_open(client), sleeps.Record(settings.state))],  # the machine is held while a run has work in flight (engine/awake.py)
         # On stop: 10 s for activities to finish, then they are cancelled and an agent session kills its process
-        # group (up to KILL_GRACE); the service manager allows SHUTDOWN_ALLOWANCE for all of it.
+        # group (up to engine.toml's stop_grace); the service manager allows SHUTDOWN_ALLOWANCE for all of it.
         graceful_shutdown_timeout=timedelta(seconds=10),
     )
 

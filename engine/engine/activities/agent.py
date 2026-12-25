@@ -45,7 +45,21 @@ from engine.models import StepInput, StepResult
 
 HEARTBEAT_EVERY = 30.0
 CLOCK = time.monotonic  # the budget's clock; a test stands in its own, so no test sleeps
-LOCK_WAIT = 120.0  # a previous attempt still unwinding on this machine
+
+
+async def _hold(lock: process.WorktreeLock) -> None:
+    """The worktree's lock, waited for until its holder lets go (a previous attempt unwinding, a person's session):
+    the activity beats meanwhile and says what it waits for, and a cancel gives the wait up."""
+    if await asyncio.to_thread(lock.acquire, False):  # free: nothing to wait for or to say
+        return
+    got = asyncio.ensure_future(asyncio.to_thread(lock.acquire))
+    try:
+        while not got.done():
+            activity.heartbeat({"waits": "for the session that holds the worktree to end"})
+            await asyncio.wait({got}, timeout=HEARTBEAT_EVERY)
+    except asyncio.CancelledError:
+        lock.abandon()  # the thread can't be taken back: what it gets, it lets go
+        raise
 
 
 @activity.defn(name="run_agent_session")
@@ -93,8 +107,7 @@ async def run_agent_session(inp: StepInput) -> StepResult:
 
     lock = process.WorktreeLock(worktree)
     stale = await asyncio.to_thread(process.kill_stale, worktree)  # an agent a dead worker or attempt left running
-    if not await asyncio.to_thread(lock.acquire, LOCK_WAIT):
-        raise ApplicationError(f"another session holds {worktree}", type="WorktreeBusy")
+    await _hold(lock)
     out_path = runner.agent_raw_path(Path(inp.paths.log))  # what the client printed; settled into the digest below
     log_path = Path(inp.paths.log)
     folder = outputs.root() / log_path.stem
@@ -184,7 +197,7 @@ async def run_agent_session(inp: StepInput) -> StepResult:
                 agentsession.withdraw(inp.run_id, inp.step, agentsession.OVERDUE)  # the session is over: none stands
                 keep(result.session or chosen.session)
                 # Background processes the agent left behind (a dev server, a watcher) go with the session.
-                await asyncio.to_thread(process.kill_group, proc.pid, 10.0 if stop is None else 0.0)
+                await asyncio.to_thread(process.kill_group, proc.pid, None if stop is None else 0.0)
                 await asyncio.to_thread(process.clear_pidfile, worktree, proc.pid)
             if stop == "stuck":
                 with open(inp.paths.log, "a") as log:

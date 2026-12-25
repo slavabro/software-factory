@@ -415,14 +415,15 @@ def boot_time() -> float:
 
 
 class Exit:
-    """A process's exit, watched by the OS: `wait` returns once it has exited, with no look again and no time."""
+    """A process's exit, watched by the OS: `wait` returns once it has exited, with no look again. Given `within`
+    seconds, it says whether the exit came in that time. Either way the watch is over: one wait per watch."""
 
-    def __init__(self, wait: Callable[[], None], close: Callable[[], None]) -> None:
+    def __init__(self, wait: Callable[[float | None], bool], close: Callable[[], None]) -> None:
         self._wait, self.close = wait, close
 
-    def wait(self) -> None:
+    def wait(self, within: float | None = None) -> bool:
         try:
-            self._wait()
+            return self._wait(within)
         finally:
             self.close()
 
@@ -438,7 +439,7 @@ def _darwin_exit(pid: int) -> Exit | None:
     except OSError:  # no such process: it has ended
         kq.close()
         return None
-    return Exit(lambda: kq.control(None, 1, None), kq.close)
+    return Exit(lambda within: bool(kq.control(None, 1, within)), kq.close)
 
 
 def _linux_exit(pid: int) -> Exit | None:
@@ -448,7 +449,7 @@ def _linux_exit(pid: int) -> Exit | None:
         fd = os.pidfd_open(pid)
     except OSError:  # no such process: it has ended
         return None
-    return Exit(lambda: select.select([fd], [], []) and None, lambda: os.close(fd))
+    return Exit(lambda within: bool(select.select([fd], [], [], within)[0]), lambda: os.close(fd))
 
 
 EXIT_WATCHES: dict[str, Callable[[int], Exit | None]] = {"darwin": _darwin_exit, "linux": _linux_exit}

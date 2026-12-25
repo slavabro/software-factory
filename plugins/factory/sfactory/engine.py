@@ -48,6 +48,7 @@ import time
 import tomllib
 from collections.abc import Callable, Iterator
 from contextlib import ExitStack, closing, contextmanager
+from dataclasses import dataclass
 from pathlib import Path
 
 from . import enginesource, hostos, locks, pin
@@ -138,6 +139,22 @@ def _run(cmd: list[str], **kw) -> subprocess.CompletedProcess:
 def settings(path: Path | None = None) -> dict:
     path = path or SETTINGS
     return tomllib.loads(path.read_text()) if path.is_file() else {}
+
+
+@dataclass(frozen=True)
+class Shared:
+    """engine.toml's keys the factory's own processes read as well as the engine (a step's runner, a CLI run): each
+    with its default here, which engine/settings.py's EngineSettings takes too."""
+
+    # how long work being stopped gets to save what it holds (an agent CLI writes its session out on TERM) before what
+    # is left is killed; the Desk, the API and `factory engine settings` change it
+    # chosen: no process says how long its own clean exit takes, and a person decides what a stop may cost
+    stop_grace: int = 30
+
+
+def shared(path: Path | None = None) -> Shared:
+    raw = settings(path)
+    return Shared(**{k: raw[k] for k in Shared.__dataclass_fields__ if k in raw})
 
 
 def checkout_of(project: str, cwd: Path) -> Path:
