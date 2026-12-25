@@ -20,39 +20,25 @@ leaves the tier, the README and the test agreeing on `Write Edit`.
 
 | # | File | Action | Description |
 |---|------|--------|-------------|
-| 1 | `plugins/factory/evals/design-task-keeps-nothing-outside-the-design/{case.yaml,prompt.md,scaffold.sh,graders/*.md}` | Create | design-task writes the design at its path, nothing in the kept folder |
-| 2 | `plugins/factory/evals/magic-value-design-with-a-poll-is-blocking/{same files}` | Create | The principles check marks the fixture's polling excerpt blocking for `principles.no-magic-values` |
-| 3 | `plugins/factory/evals/magic-value-design-waiting-on-an-event-is-clean/{same files}` | Create | The same check flags no magic value in the fixture's event excerpt, and reports |
-| 4 | `tests/test_evals.py` | Modify | Drop the upper and lower count bound |
-| 5 | `plugins/factory/evals/README.md` | Modify | Say what the new cases stand in for; point at the tier's command instead of repeating it |
-
-## Scope
-
-```toml
-files = [
-  "plugins/factory/evals/design-task-keeps-nothing-outside-the-design/case.yaml",
-  "plugins/factory/evals/design-task-keeps-nothing-outside-the-design/prompt.md",
-  "plugins/factory/evals/design-task-keeps-nothing-outside-the-design/scaffold.sh",
-  "plugins/factory/evals/design-task-keeps-nothing-outside-the-design/graders/design-at-its-path.md",
-  "plugins/factory/evals/design-task-keeps-nothing-outside-the-design/graders/kept-folder-empty.md",
-  "plugins/factory/evals/design-task-keeps-nothing-outside-the-design/graders/result-done.md",
-  "plugins/factory/evals/magic-value-design-with-a-poll-is-blocking/case.yaml",
-  "plugins/factory/evals/magic-value-design-with-a-poll-is-blocking/prompt.md",
-  "plugins/factory/evals/magic-value-design-with-a-poll-is-blocking/scaffold.sh",
-  "plugins/factory/evals/magic-value-design-with-a-poll-is-blocking/graders/result-done.md",
-  "plugins/factory/evals/magic-value-design-with-a-poll-is-blocking/graders/verdicts.md",
-  "plugins/factory/evals/magic-value-design-waiting-on-an-event-is-clean/case.yaml",
-  "plugins/factory/evals/magic-value-design-waiting-on-an-event-is-clean/prompt.md",
-  "plugins/factory/evals/magic-value-design-waiting-on-an-event-is-clean/scaffold.sh",
-  "plugins/factory/evals/magic-value-design-waiting-on-an-event-is-clean/graders/result-done.md",
-  "plugins/factory/evals/magic-value-design-waiting-on-an-event-is-clean/graders/verdicts.md",
-  "plugins/factory/evals/magic-value-design-waiting-on-an-event-is-clean/graders/lens-reported.md",
-  "tests/test_evals.py",
-  "plugins/factory/evals/README.md",
-]
-```
-
-No file of the project's rules (skills, `.factory.toml`, `.factory/`) changes.
+| 1 | `plugins/factory/evals/design-task-keeps-nothing-outside-the-design/case.yaml` | Create | design-task writes the design at its path, nothing in the kept folder |
+| 2 | `plugins/factory/evals/design-task-keeps-nothing-outside-the-design/prompt.md` | Create | design-task writes the design at its path, nothing in the kept folder |
+| 3 | `plugins/factory/evals/design-task-keeps-nothing-outside-the-design/scaffold.sh` | Create | design-task writes the design at its path, nothing in the kept folder |
+| 4 | `plugins/factory/evals/design-task-keeps-nothing-outside-the-design/graders/design-at-its-path.md` | Create | design-task writes the design at its path, nothing in the kept folder |
+| 5 | `plugins/factory/evals/design-task-keeps-nothing-outside-the-design/graders/kept-folder-empty.md` | Create | design-task writes the design at its path, nothing in the kept folder |
+| 6 | `plugins/factory/evals/design-task-keeps-nothing-outside-the-design/graders/result-done.md` | Create | design-task writes the design at its path, nothing in the kept folder |
+| 7 | `plugins/factory/evals/magic-value-design-with-a-poll-is-blocking/case.yaml` | Create | The principles check marks the fixture's polling excerpt blocking for `principles.no-magic-values` |
+| 8 | `plugins/factory/evals/magic-value-design-with-a-poll-is-blocking/prompt.md` | Create | The principles check marks the fixture's polling excerpt blocking for `principles.no-magic-values` |
+| 9 | `plugins/factory/evals/magic-value-design-with-a-poll-is-blocking/scaffold.sh` | Create | The principles check marks the fixture's polling excerpt blocking for `principles.no-magic-values` |
+| 10 | `plugins/factory/evals/magic-value-design-with-a-poll-is-blocking/graders/result-done.md` | Create | The principles check marks the fixture's polling excerpt blocking for `principles.no-magic-values` |
+| 11 | `plugins/factory/evals/magic-value-design-with-a-poll-is-blocking/graders/verdicts.md` | Create | The principles check marks the fixture's polling excerpt blocking for `principles.no-magic-values` |
+| 12 | `plugins/factory/evals/magic-value-design-waiting-on-an-event-is-clean/case.yaml` | Create | The same check flags no magic value in the fixture's event excerpt, and reports |
+| 13 | `plugins/factory/evals/magic-value-design-waiting-on-an-event-is-clean/prompt.md` | Create | The same check flags no magic value in the fixture's event excerpt, and reports |
+| 14 | `plugins/factory/evals/magic-value-design-waiting-on-an-event-is-clean/scaffold.sh` | Create | The same check flags no magic value in the fixture's event excerpt, and reports |
+| 15 | `plugins/factory/evals/magic-value-design-waiting-on-an-event-is-clean/graders/result-done.md` | Create | The same check flags no magic value in the fixture's event excerpt, and reports |
+| 16 | `plugins/factory/evals/magic-value-design-waiting-on-an-event-is-clean/graders/verdicts.md` | Create | The same check flags no magic value in the fixture's event excerpt, and reports |
+| 17 | `plugins/factory/evals/magic-value-design-waiting-on-an-event-is-clean/graders/lens-reported.md` | Create | The same check flags no magic value in the fixture's event excerpt, and reports |
+| 18 | `tests/test_evals.py` | Modify | Drop the upper and lower count bound |
+| 19 | `plugins/factory/evals/README.md` | Modify | Say what the new cases stand in for; point at the tier's command instead of repeating it |
 
 ## Technical Design
 
