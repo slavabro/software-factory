@@ -25,7 +25,7 @@ from sfactory import hostos  # noqa: E402
 SVC = hostos.Service(
     label="com.example.job", description="an example job", argv=["/opt/my tools/run", "--x", "50%"],
     cwd=Path("/srv/my job"), log=Path("/tmp/job %d.log"), env={"PATH": "/usr/bin", "A": 'quote " and space'},
-    restart=hostos.Restart.ON_FAILURE, restart_delay=7, stop_timeout=40, stop_main_only=True,
+    restart=hostos.Restart.ON_FAILURE, stop_timeout=40, stop_main_only=True,
 )  # fmt: skip
 
 
@@ -289,18 +289,22 @@ class EveryOsTest(unittest.TestCase):
         self.assertEqual(script, 'tell application "Terminal" to do script "cd \'/my work\' && say \\"hi\\" \\\\ there"')
         self.assertEqual(hostos.TERMINALS["linux"].argv(line)[-3:], ["sh", "-c", line])
 
-    def test_a_window_command_is_not_waited_for_but_one_that_fails_at_once_is_reported(self):
+    def test_a_window_is_open_once_its_line_runs_and_one_that_fails_at_once_is_reported(self):
+        """No settling time: the line says it ran (a pipe it opens), or the window's command ends and says how."""
         pid_file = self.tmp / "pid"
+
+        def opened(argv) -> bool:
+            with mock.patch.dict(hostos.TERMINALS, {hostos.PLATFORM: hostos.Terminal(argv, window=True)}), \
+                    mock.patch.object(hostos.shutil, "which", lambda t: "/bin/" + t):
+                return hostos.open_terminal(f'echo $$ > "{pid_file}"')
+
         started = time.monotonic()
-        code, _ = hostos.start_here(["sh", "-c", f'echo $$ > "{pid_file}"; exec sleep 30'], settle=0.3)
-        self.assertEqual(code, 0)
-        self.assertLess(time.monotonic() - started, 10)  # returned while its command still runs
-        deadline = time.monotonic() + 10
-        while not pid_file.exists() and time.monotonic() < deadline:
-            time.sleep(0.05)
+        self.assertTrue(opened(lambda line: ["sh", "-c", f"{line}; exec sleep 30"]))  # the window stays: it ran
+        self.assertLess(time.monotonic() - started, 10)
         os.kill(int(pid_file.read_text()), signal.SIGTERM)
-        self.assertEqual(hostos.start_here(["sh", "-c", "exit 3"], settle=5)[0], 3)
-        self.assertEqual(hostos.start_here([str(self.tmp / "no-such-program")])[0], 127)
+        self.assertFalse(opened(lambda line: ["sh", "-c", "exit 3"]))  # ended at once, failed, its line never ran
+        self.assertTrue(opened(lambda line: ["true"]))  # handed on: the command ended well
+        self.assertFalse(opened(lambda line: [str(self.tmp / "no-such-program")]))
 
     @unittest.skipIf(isolation.IN_A_RUN, "a flow step's box refuses reading the machine's memory size")
     def test_this_machine_reads_its_own_size_and_name(self):
