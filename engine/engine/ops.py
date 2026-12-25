@@ -48,7 +48,7 @@ from temporalio.common import WorkerDeploymentVersion
 from temporalio.service import RPCError, RPCStatusCode
 
 from engine import behind, discuss, feeds, registry, schedules, sleeps
-from engine.recorded import recorded
+from engine.recorded import confirmed
 from engine import settings as settings_mod
 from engine.activities import flows as flow_acts
 from engine.activities import upkeep as upkeep_acts
@@ -768,15 +768,16 @@ def set_unattended(settings: EngineSettings, on: bool, who: Who = "cli") -> Chan
                       after["unattended"])
 
 
-async def _tell_held(client: Client) -> list[str]:
-    """Tell every run held for the spend switch that it is on: each reads it again and goes on. Which were told."""
-    told = []
+async def _tell_held(client: Client) -> dict[str, str]:
+    """Tell every run held for the spend switch that it is on: each reads it again and goes on. Which were told: their
+    workflows, by run."""
+    told = {}
     for run in factory_runlog.open_runs():
         if run.held != "spend" or not run.workflow:
             continue
         try:
             await client.get_workflow_handle(run.workflow).signal("spend_on")
-            told.append(run.id)
+            told[run.id] = run.workflow
         except RPCError as e:
             if e.status != RPCStatusCode.NOT_FOUND:
                 raise
@@ -784,10 +785,11 @@ async def _tell_held(client: Client) -> list[str]:
 
 
 async def release_held(client: Client) -> list[str]:
-    """The switch was turned on: tell every run held for it, and see each go on. Says which."""
+    """The switch was turned on: tell every run held for it, and see each read it (its workflow's `recorded`). Says
+    which."""
     told = await _tell_held(client)
-    await recorded(lambda: not any(r.held == "spend" and r.id in told for r in factory_runlog.open_runs()))
-    return told
+    await asyncio.gather(*(confirmed(client, workflow) for workflow in told.values()))
+    return list(told)
 
 
 async def tell_waiters(client: Client, settings: EngineSettings) -> list[str]:
@@ -795,7 +797,7 @@ async def tell_waiters(client: Client, settings: EngineSettings) -> list[str]:
     failed, a limit raised): from the state alone, tell each run that would go on now. Runs held for the spend switch,
     while it is on; the runs waiting for a place in a project with one free, while the machine has one. With nothing
     missed, it tells nobody. The upkeep pass runs it (workflows/upkeep.py). Which were told."""
-    told = await _tell_held(client) if settings_mod.load().unattended else []
+    told = list(await _tell_held(client)) if settings_mod.load().unattended else []
     now = await asyncio.to_thread(places, settings)
     if now.used < now.machine:
         free = {w.run for p in now.projects if p.waiting and len(p.holders) < p.limit for w in p.waiting}
@@ -1973,7 +1975,7 @@ async def override_template(client: Client, settings: EngineSettings, project_id
         raise OpError(f"{project_id} has its own {name} already: change it in the repo")
     made = await settings_change.change(client, settings, project_id, "template", name, {}, who, person)
     log_action(settings, who, "template-override", f"{project_id}/{name}", None,
-               {"pr": made["url"], "workflow": made["workflow"]})
+               {"workflow": made["workflow"]})
     return made
 
 
@@ -2423,12 +2425,7 @@ async def resume_run(client: Client, settings: EngineSettings, run_id: str, who:
         client, FlowInput(ref=ref, run_id=run_id, target=run.target, subject=run.subject, who=who, person=True,
                           trigger="resume"), f"{run_id}/resume-{len(run.steps)}")
     log_action(settings, who, "flow-resume", f"{run.project}/{run.process}/{run_id}", "failed", "resumed")
-
-    def reopened() -> bool:
-        now = factory_runlog.get(run_id)
-        return now is not None and now.workflow == workflow_id
-
-    await recorded(reopened, client, workflow_id)
+    await confirmed(client, workflow_id)  # the run reopened in its workflow, so the next read shows it
     return said
 
 
@@ -2521,7 +2518,7 @@ async def answer_flow(client: Client, settings: EngineSettings, run_id: str, ste
                           trigger="answer", answer_step=step, answer=outcome, answer_note=note),
         f"{run_id}/{step}-{attempt}")
     log_action(settings, who, "flow-answer", f"{run.project}/{run.process}/{run_id}.{step}", None, outcome)
-    await recorded(lambda: _answered(run_id, step, attempt, asked), client, workflow_id)
+    await confirmed(client, workflow_id)  # the answer is in the run log, so the next read shows it
     return workflow_id
 
 
@@ -2666,5 +2663,5 @@ async def ci_settings_save(client: Client, settings: EngineSettings, project_id:
         raise OpError("nothing to change: the form matches the project's [ci]")
     made = await settings_change.change(client, settings, project_id, "ci", "", fields, who, person)
     log_action(settings, who, "ci-settings", project_id, [list(r) for r in rows],
-               {"pr": made["url"], "workflow": made["workflow"]})
+               {"workflow": made["workflow"]})
     return made
