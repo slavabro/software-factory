@@ -1303,5 +1303,42 @@ class TheDesignPathHasOneOwner(unittest.TestCase):
         self.assertIn("no .factory/tasks.toml", err)
 
 
+class BlockRoles(unittest.TestCase):
+    """A step's part in a flow is its block's `role` (the catalog's [roles]), never its block's name: a project's own
+    block that does the same work says the same role and is treated the same."""
+
+    SHIPPED = {"factory:review-code": "review", "factory:ci-checks": "ci", "factory:open-pr": "opens_pr",
+               "factory:review-bar": "bar", "factory:report": "report", "factory:design-brief": "report",
+               "factory:merge-brief": "report", "factory:verify": "verify", "factory:deprecations": "verify",
+               "factory:health-report": "health_report", "factory:dispatch-start": "dispatch_start"}
+
+    def test_the_factorys_blocks_say_their_role_and_every_role_is_the_catalogs(self):
+        blocks, catalog = sdlc.factory_blocks(), sdlc.load_catalog()
+        self.assertEqual({ref: b.role for ref, b in blocks.items() if b.role}, self.SHIPPED)
+        self.assertLessEqual({b.role for b in blocks.values() if b.role}, set(catalog.roles))
+
+    def test_a_role_the_catalog_does_not_know_is_refused(self):
+        cfg = repo_with(self, files={".factory/blocks/judge.toml": 'kind = "agent"\nname = "J"\ndoes = "d"\n'
+                                     'skill = "judge"\nruns_in = ["session"]\nrole = "judge"\n'})
+        self.assertTrue(any("role `judge`" in e for e in sdlc.check(cfg).errors), sdlc.check(cfg).errors)
+
+    def test_a_block_that_replaces_one_with_a_role_takes_its_role_and_may_not_say_another(self):
+        review = 'kind = "agent"\nname = "R"\ndoes = "d"\nskill = "my-review"\nruns_in = ["session", "engine"]\n'
+        cfg = repo_with(self, '[sdlc]\nreplace = { "factory:review-code" = "repo:mine" }\n',
+                        skills=("my-review",), files={".factory/blocks/mine.toml": review})
+        self.assertEqual(sdlc.load(cfg).blocks["factory:review-code"].role, "review")
+        cfg = repo_with(self, '[sdlc]\nreplace = { "factory:review-code" = "repo:mine" }\n', skills=("my-review",),
+                        files={".factory/blocks/mine.toml": review + 'role = "report"\n'})
+        self.assertTrue(any("role" in e and "repo:mine" in e for e in sdlc.check(cfg).errors), sdlc.check(cfg).errors)
+
+    def test_the_head_walk_reads_roles_so_a_projects_own_review_and_ci_count(self):
+        steps = [{"id": "build", "block": "repo:build", "kind": "agent"},
+                 {"id": "judge", "block": "repo:judge", "kind": "agent", "role": "review"},
+                 {"id": "ci", "block": "repo:ci", "kind": "script", "role": "ci"},
+                 {"id": "ask", "block": "factory:approve", "kind": "human", "binds": "head"}]
+        self.assertEqual(unchecked_heads(steps), [])
+        self.assertEqual(unchecked_heads([steps[1], steps[2], {**steps[0], "id": "late"}, steps[3]]), ["late → ask"])
+
+
 if __name__ == "__main__":
     unittest.main()

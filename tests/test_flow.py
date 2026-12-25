@@ -209,6 +209,18 @@ class RunTests(Base):
         with flow.at_ref(self.repo, "origin/main") as project:
             yield project
 
+    def test_the_merge_page_shows_what_its_step_is_given_in_order_under_the_makers_names(self):
+        """The merge brief's sections are its step's inputs in the flow's order, each named as the step that made it:
+        a record a flow adds to its merge step is shown with no change to the page's code."""
+        from sfactory import cli, config as config_mod
+
+        run = runlog.start(SHOP, str(self.repo), "feature-delivery")
+        with self.merged() as p:
+            names = {e["id"]: e["name"] for e in flow.plan(p, "feature-delivery")}
+        shown = cli.shown_inputs(config_mod.load(self.repo), run, "report-merge")
+        self.assertEqual(shown, [("checks", names["checks"]), ("looks", names["look"]), ("evals", names["evals"]),
+                                 ("review", names["bar"])])
+
     def test_a_whole_run_with_actions_a_human_loop_and_a_check_that_goes_back(self):
         run = runlog.start(SHOP, str(self.repo), "feature", target="task", subject="T-7", session="s9")
         with self.merged() as p:

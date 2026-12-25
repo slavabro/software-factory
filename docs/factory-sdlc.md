@@ -323,9 +323,18 @@ outcomes = ["conflict"]          # script: the words its command may report, pas
 hands_over = ["task.start"]      # script: the catalog's actions its step may start (below)
 needs_after = ["factory:open-pr"]  # the blocks that take up its work: a flow with no later step of each does not start
 step_inputs = ["step"]           # inputs that name an earlier step of the flow: `check` refuses any other
+role = "review"                  # its step's part in a flow, one of the catalog's [roles] (below)
 [defaults]                       # the kind's settings (below)
 model = "sonnet"
 ```
+
+A block's `role` is what code finds its step by, never the block's name: the review and the CI a merge question is
+asked after (`review`, `ci`), the step that opens the run's PR (`opens_pr`), holds the review to the bar (`bar`),
+writes the page read before a decision (`report`), runs the project's tests (`verify`), says the health check's verdict
+(`health_report`) or starts what the dispatch chose (`dispatch_start`: its flow is the project's dispatch flow, whatever
+it is called). The catalog's `[roles]` lists them; `check` refuses another. A project's own block that does the same work
+says the same role; one that replaces a factory block (`[sdlc] replace`) takes its role, and may not say another.
+`factory sdlc block <ref>` shows it.
 
 ## Processes
 

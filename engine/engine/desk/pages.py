@@ -1684,7 +1684,7 @@ def revise_html(view: ops.FlowView, entry: dict[str, Any], form: str) -> str:
         by, then = factory_flow.revise_defaults(view.plan, entry["id"])
     at = next(i for i, x in enumerate(view.plan) if x["id"] == entry["id"])
     own = [x for x in view.plan[:at + 1] if not x.get("side") and not x.get("calls")]
-    authors = [x["id"] for x in own if x["kind"] == "agent" and x["block"] != "factory:report"]
+    authors = [x["id"] for x in own if x["kind"] == "agent" and x.get("role") != "report"]
     authors += [] if by in authors else [by]
     steps = [x["id"] for x in own] + ([] if then in {x["id"] for x in own} else [then])
 

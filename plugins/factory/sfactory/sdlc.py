@@ -68,7 +68,7 @@ COMMON_KEYS = frozenset({"id", "block", "stage", "description", "when", "require
 PARALLEL_KEYS = frozenset({"id", "steps", "stage", "description"})
 BLOCK_KEYS = frozenset({"kind", "name", "does", "skill", "run", "run_from", "runs_in", "needs", "reads", "touches", "takes",
                         "defaults", "checkout", "production", "edits_rules", "read_only", "merges_main", "changes_code",
-                        "outcomes", "hands_over", "needs_after", "step_inputs", "waits"})
+                        "outcomes", "hands_over", "needs_after", "step_inputs", "waits", "role"})
 INPUT = re.compile(r"[a-z][a-z0-9_]*")  # an input's name: $FACTORY_IN_<NAME> for a script
 # Words a script block may not report as an outcome: a step's results and the run log's own causes
 NOT_OUTCOMES = ("ok", "failed", *causes.CLASSES, causes.ENGINE, causes.RESUMED)
@@ -163,6 +163,7 @@ class Catalog:
     unattended: str = ""  # said once to every agent step the engine runs: nobody is there to answer a question
     review_sets: dict[str, dict[str, Any]] = field(default_factory=dict)  # id -> name, views, detail
     actions: dict[str, dict[str, Any]] = field(default_factory=dict)  # id -> name, does, on, flow, needs, inputs
+    roles: dict[str, str] = field(default_factory=dict)  # a step's part in a flow, said by its block -> what it means
 
 
 @dataclass
@@ -195,6 +196,7 @@ class Block:
     step_inputs: list[str] = field(default_factory=list)  # its inputs that name an earlier step of the flow
     waits: list[str] = field(default_factory=list)  # script: the events its step may wait on (its command says which
     # data, flow.execute): the step stays open, the run holding no place, until one of them comes
+    role: str = ""  # its step's part in a flow (catalog [roles]): what code finds the step by, never the block's name
 
 
 @dataclass
@@ -242,7 +244,7 @@ def load_catalog(directory: Path = FACTORY_DIR) -> Catalog:
     path = directory / "catalog.toml"
     raw = _toml(path)
     lists = ("models", "asks", "executors", "human_outcomes", "binds", "gated_resources", "person_acts")
-    tables = ("resources", "events")
+    tables = ("resources", "events", "roles")
     ints = ("trust_after", "chain_depth", "call_depth")
     known = set(lists) | set(tables) | set(ints) | {"defaults", "views", "review_sets", "actions", "cheap_model", "unattended"}
     if unknown := sorted(set(raw) - known):
@@ -284,7 +286,7 @@ def load_catalog(directory: Path = FACTORY_DIR) -> Catalog:
         chain_depth=raw["chain_depth"],
         call_depth=raw["call_depth"],
         resources=raw["resources"], events=raw["events"], defaults=defaults, views=views, review_sets=review_sets,
-        actions=actions, unattended=str(raw.get("unattended", "")).strip(),
+        actions=actions, unattended=str(raw.get("unattended", "")).strip(), roles=raw["roles"],
     )
     for kind, values in defaults.items():
         problems += [f"[defaults.{kind}] {key}: not a {kind} setting" for key in values if key not in KIND_SETTINGS[kind]]
@@ -375,6 +377,8 @@ def load_block(path: Path, ref: str, catalog: Catalog) -> tuple[Block | None, li
         problems.append("`runs_in` names where it can run")
     if raw.get("touches") and raw["touches"] not in catalog.resources:
         problems.append(f"touches unknown resource `{raw['touches']}`")
+    if "role" in raw and raw["role"] not in catalog.roles:
+        problems.append(f"role `{raw['role']}` is none of the catalog's ({', '.join(catalog.roles)})")
     if kind == "agent" and not raw.get("skill"):
         problems.append("an agent names the `skill` it runs")
     if kind != "agent" and raw.get("skill"):
@@ -409,6 +413,7 @@ def load_block(path: Path, ref: str, catalog: Catalog) -> tuple[Block | None, li
         hands_over=list(raw.get("hands_over", [])) if kind == "script" and not _hands_over_problems(raw, catalog) else [],
         needs_after=_needs_after(raw), step_inputs=list(raw.get("step_inputs", [])),
         waits=list(raw.get("waits", [])) if kind == "script" and not _waits_problems(raw, catalog) else [],
+        role=str(raw.get("role", "")) if raw.get("role") in catalog.roles else "",
     )
     return block, [f"{path}: {p}" for p in problems]
 
@@ -1011,9 +1016,13 @@ def load(cfg: Config) -> Project:
         elif blocks[old].kind != blocks[new].kind:
             report.errors.append(f"{CONFIG_NAME}: sdlc.replace `{old}` = `{new}`: a {blocks[old].kind} block cannot be "
                                  f"replaced by a {blocks[new].kind} one")
+        elif blocks[new].role and blocks[old].role and blocks[new].role != blocks[old].role:
+            report.errors.append(f"{CONFIG_NAME}: sdlc.replace `{old}` = `{new}`: `{new}` says role "
+                                 f"`{blocks[new].role}`, and the step it stands in for is `{blocks[old].role}`")
         else:
-            stands = blocks[new]  # it does the replaced step's work, so it changes code where that one did
-            blocks[old] = dataclasses.replace(stands, changes_code=stands.changes_code or blocks[old].changes_code)
+            stands = blocks[new]  # it does the replaced step's work, so it changes code where that one did, in its role
+            blocks[old] = dataclasses.replace(stands, changes_code=stands.changes_code or blocks[old].changes_code,
+                                              role=stands.role or blocks[old].role)
             replaced[old] = new
     processes, paths = {}, {}
     for path in sorted((folder / "processes").glob("*.json")) if (folder / "processes").is_dir() else []:
@@ -2279,7 +2288,7 @@ def flow_findings(cfg: Config, pid: str) -> dict[str, list[str]]:
             for kind, lines in (("errors", report.errors), ("warnings", report.warnings))}
 
 
-REVIEW_BLOCK, CI_BLOCK = "factory:review-code", "factory:ci-checks"  # the judgments a head is asked about after
+REVIEW, CI = "review", "ci"  # the roles (catalog [roles]) of the judgments a head is asked about after
 
 
 def unchecked_heads(entries: list[dict[str, Any]]) -> list[str]:
@@ -2290,8 +2299,8 @@ def unchecked_heads(entries: list[dict[str, Any]]) -> list[str]:
     `entries` are the flow's steps in order, each with its block's `kind`."""
     by = {e["id"]: e for e in entries}
     order = [e["id"] for e in entries]
-    reviewed = any(e.get("block") == REVIEW_BLOCK for e in entries)
-    checked = any(e.get("block") == CI_BLOCK for e in entries)
+    reviewed = any(e.get("role") == REVIEW for e in entries)
+    checked = any(e.get("role") == CI for e in entries)
     if not (reviewed or checked):
         return []  # no judgment to hold a head to: a flow that has neither asks about the work as it is
     done = 2 if checked else 1  # the phase a head must reach: past the review (when the flow has one), then CI
@@ -2308,7 +2317,7 @@ def unchecked_heads(entries: list[dict[str, Any]]) -> list[str]:
                 out.append(nxt)
         return out
 
-    writers = [e["id"] for e in entries if e.get("kind") == "agent" and e.get("block") != REVIEW_BLOCK]
+    writers = [e["id"] for e in entries if e.get("kind") == "agent" and e.get("role") != REVIEW]
     found: list[str] = []
     for writer in writers:
         seen: set[tuple[str, int]] = set()
@@ -2318,9 +2327,9 @@ def unchecked_heads(entries: list[dict[str, Any]]) -> list[str]:
             e = by[sid]
             if sid in writers:  # a later writer: its own walk says what it reaches
                 continue
-            if e.get("block") == REVIEW_BLOCK:
+            if e.get("role") == REVIEW:
                 phase = max(phase, 1)
-            elif e.get("block") == CI_BLOCK:
+            elif e.get("role") == CI:
                 phase = 2 if phase == 1 else phase
             if (sid, phase) in seen:
                 continue
@@ -2335,7 +2344,7 @@ def unchecked_heads(entries: list[dict[str, Any]]) -> list[str]:
 
 def head_problems(project: "Project", process: dict[str, Any]) -> list[str]:
     """`unchecked_heads` on a flow as it runs (its calls expanded), in `check`'s words."""
-    entries = [{**s, "kind": block.kind} for s in _all_steps(process)
+    entries = [{**s, "kind": block.kind, "role": block.role} for s in _all_steps(process)
                if isinstance(s.get("block"), str) and (block := project.blocks.get(s["block"])) is not None]
     return [f"step `{route.split(' → ')[1]}` asks about a head that step `{route.split(' → ')[0]}` may have changed with "
             "no review and CI after it: an agent step's work is committed, so put it before the review or make it a "
@@ -2383,7 +2392,7 @@ def card(project: Project, ref: str) -> dict[str, Any]:
     used = [f"{pid}:{s.get('id')}" for pid, proc in project.processes.items()
             for s in _all_steps(process_steps(project, pid, proc)) if s.get("block") == ref]
     return {
-        "ref": block.ref, "kind": block.kind, "name": block.name, "does": block.does,
+        "ref": block.ref, "kind": block.kind, "name": block.name, "does": block.does, "role": block.role,
         "source": str(block.path.relative_to(project.cfg.root) if block.path.is_relative_to(project.cfg.root) else block.path),
         "skill": block.skill, "replaces": project.replaced.get(ref, ""), "guidance": guidance_path(project, block),
         "edits_rules": block.edits_rules, "read_only": block.read_only, "merges_main": block.merges_main,
@@ -2396,7 +2405,7 @@ def card(project: Project, ref: str) -> dict[str, Any]:
 
 def _card_text(c: dict[str, Any]) -> str:
     lines = [f"{c['name']}  ({c['kind']}, {c['ref']})", f"  {c['does']}", ""]
-    for label, key in (("Source", "source"), ("Skill", "skill"), ("Replaces", "replaces"), ("Guidance", "guidance"), ("Runs", "run"), ("Runs in", "runs_in"),
+    for label, key in (("Role", "role"), ("Source", "source"), ("Skill", "skill"), ("Replaces", "replaces"), ("Guidance", "guidance"), ("Runs", "run"), ("Runs in", "runs_in"),
                        ("Needs", "needs"), ("Reads", "reads"), ("Touches", "touches"), ("Takes", "takes"), ("Defaults", "defaults"),
                        ("Used by", "used_by")):
         value = c[key]

@@ -14,7 +14,6 @@ from . import board as board_mod
 from . import flow, limits, outputs, runlog, sdlc, starts, targets
 from .config import Dispatch
 
-FLOW = "dispatch"  # this flow's id
 RETRYABLE = ("failed", "interrupted")
 ASK_CHARS = 1500  # of a task's body, for the choosing agent
 WHY_CHARS = 200
@@ -154,10 +153,21 @@ def kept(run: runlog.Run, name: str) -> Any:
     return None
 
 
-def passed_over(project: str, at: dt.datetime) -> dict[str, str]:
-    """Task -> why the last triage of the past day left it where it is: skipped by the agent, refused by the guard, or
-    chosen and not started."""
-    for run in reversed(runlog.runs(project, FLOW, at - dt.timedelta(days=1))):
+def flow_id(project: sdlc.Project) -> str:
+    """The project's dispatch flow: the one with a step that starts what the dispatch chose (its block's role
+    `dispatch_start`), whatever it is called; a project's own before the factory's. "" when it has none."""
+    def starts(pid: str, proc: Any) -> bool:
+        return isinstance(proc, dict) and any(
+            (block := project.blocks.get(str(s.get("block", "")))) is not None and block.role == "dispatch_start"
+            for s in sdlc._all_steps(sdlc.process_steps(project, pid, proc)))
+    found = sorted((pid in project.factory_flows, pid) for pid, proc in project.processes.items() if starts(pid, proc))
+    return found[0][1] if found else ""
+
+
+def passed_over(project: str, flow_id: str, at: dt.datetime) -> dict[str, str]:
+    """Task -> why the last triage of the past day (by the dispatch flow `flow_id`) left it where it is: skipped by the
+    agent, refused by the guard, or chosen and not started."""
+    for run in reversed(runlog.runs(project, flow_id, at - dt.timedelta(days=1))):
         if run.ended and (triage := kept(run, "triage.json")) is not None:
             if run.result != "ok":
                 return {}

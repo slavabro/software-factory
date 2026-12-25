@@ -923,9 +923,10 @@ class Desk:
                 shown = backlog.board(settings, project_id, filters)
                 whole = backlog.board(settings, project_id, backlog_pages.whole_filters(filters)).board  # the counts
                 snap = self.live(settings).snap
-                schedule = next((s for s in (snap.schedules if snap else [])
-                                 if s.project_id == project_id and s.name.startswith("flow-dispatch-")), None)
-                over = backlog.dispatch_passed_over(project_id)
+                dispatch = backlog.dispatch_flow(settings, project_id)
+                schedule = next((s for s in (snap.schedules if snap else []) if dispatch and s.project_id == project_id
+                                 and s.name.startswith(f"flow-{dispatch}-")), None)
+                over = backlog.dispatch_passed_over(project_id, dispatch) if dispatch else {}
                 strip_html = backlog_pages.dispatch_strip(backlog.dispatch_queue(settings, project_id), over, schedule,
                                                           snap is not None, settings.unattended, form)
                 return Response(200, backlog_pages.backlog_page(settings, shown, project_id, args, form, strip_html,
@@ -964,7 +965,8 @@ class Desk:
             snap = self.live(settings).snap
             if not any(s.schedule_id == sid and s.coalesce for s in (snap.schedules if snap else [])):
                 return Response(404, pages.message_page(settings, "Not found", "That schedule needs no confirming."))
-            if not sid.startswith(f"schedule/{owner}/flow-dispatch-"):
+            dispatch = backlog.dispatch_flow(settings, owner)
+            if not dispatch or not sid.startswith(f"schedule/{owner}/flow-{dispatch}-"):
                 return Response(200, pages.confirm_turn_on(settings, owner, sid, form))
             if not backlog.has_tracker(settings, owner):  # nothing it could start: what the Backlog itself says
                 return Response(200, backlog_pages.no_tracker_page(settings, owner))

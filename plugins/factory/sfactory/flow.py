@@ -103,7 +103,7 @@ def _entry(project: sdlc.Project, step: dict[str, Any], group: str) -> dict[str,
         raise FlowError(f"step `{step.get('id')}`: block `{step.get('block')}` not found")
     values = sdlc.resolve(step, block, project.catalog)
     entry: dict[str, Any] = {
-        "id": step["id"], "kind": block.kind, "block": block.ref, "name": step.get("description") or (block.name if block.ref.startswith("repo:")
+        "id": step["id"], "kind": block.kind, "block": block.ref, "role": block.role, "name": step.get("description") or (block.name if block.ref.startswith("repo:")
                                               else step["id"].rsplit(".", 1)[-1].replace("-", " ").capitalize()),
         "does": block.does, "group": group,
         "settings": {k: {"value": v, "from": src} for k, (v, src) in values.items()},
@@ -531,7 +531,7 @@ def keep_pr_body(project: sdlc.Project, run: runlog.Run) -> bool:
     (`delivery.pr_body`): that step's `body` input is read as it stands now (a later review round's block replaces the
     earlier one). True when the forge was given a new body."""
     try:
-        openers = {e["id"]: e for e in plan(project, run.process) if e["block"] == delivery.OPEN_PR}
+        openers = {e["id"]: e for e in plan(project, run.process) if e.get("role") == "opens_pr"}
     except (FlowError, sdlc.SdlcError):
         return False
     url = delivery.run_pr(run, set(openers))
@@ -1251,7 +1251,7 @@ def review_plan(project: sdlc.Project, run: runlog.Run, step: str, root: Path,
                      if r.seq > since and r.result in ("changes", "revise"))
     entries = plan(project, run.process)
     order = [e["id"] for e in entries]
-    bars = [e for e in entries[order.index(step) + 1:] if e["block"] == lenses.BAR_BLOCK] if step in order else []
+    bars = [e for e in entries[order.index(step) + 1:] if e.get("role") == "bar"] if step in order else []
     bar = lenses.bar_of(input_values(project, run, bars[0], 1).get("fix", "")) if bars else lenses.bar_of("")
     moved: list[str] | None = None
     added: list[str] = []
@@ -2645,15 +2645,15 @@ def revise_defaults(entries: list[dict[str, Any]], step: str) -> tuple[str, str]
     decision; for one bound to the head, the project's gate after the reviser, so the work is proved again."""
     at = next(i for i, e in enumerate(entries) if e["id"] == step)
     here, before = entries[at], entries[:at]
-    agents = [e["id"] for e in before if e["kind"] == "agent" and not e.get("side") and e["block"] != "factory:report"]
+    agents = [e["id"] for e in before if e["kind"] == "agent" and not e.get("side") and e.get("role") != "report"]
     if not agents:
         return "", ""
-    reports = [e["id"] for e in before if e["block"] == "factory:report"]
+    reports = [e["id"] for e in before if e.get("role") == "report"]
     reviewed = next((w["from"] for w in here["sees"]["files"] if w["from"] not in reports), "")
     by = next((s for s in (reviewed, here["exits"].get("changes", "")) if s in agents), agents[-1])
     if here.get("binds") == "head":
         order = [e["id"] for e in entries]
-        gates = [e["id"] for e in entries[order.index(by) + 1:] if e["block"] == "factory:verify" and not e.get("side")]
+        gates = [e["id"] for e in entries[order.index(by) + 1:] if e.get("role") == "verify" and not e.get("side")]
         return by, gates[0] if gates else step
     return by, reports[-1] if reports else step
 
@@ -3085,7 +3085,8 @@ def init_flow(root: Path, pid: str, name: str, steps: list[tuple[str, str]]) -> 
     toml = root / config_mod.CONFIG_NAME
     if not toml.is_file():
         text = "# Solo config (reference: docs/factory-toml.md in solo).\n"
-        if any(step.get("block") == "factory:verify" for step in process["steps"]):
+        if any(project.blocks[step["block"]].role == "verify" for step in process["steps"]
+               if step.get("block") in project.blocks):
             # the flow verifies, so the project says how: stated here, never assumed. Change it to what proves a change here.
             text += '\n[verify]\ncommands = ["make ci"]\n'
         toml.write_text(text)

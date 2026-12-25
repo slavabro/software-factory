@@ -1,4 +1,5 @@
 kind = "agent"
+role = "report"
 name = "Write the report"
 does = "Makes brief.html, the visual page the principal reads before they approve, from what the earlier steps left, and finding.txt, what is asked, in one sentence. The decision step lists the page in its review files. The engine's own facts (stages, times, proof) are on the Desk's Report page."
 skill = "report"

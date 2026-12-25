@@ -612,14 +612,15 @@ class ReviseSectionTest(unittest.TestCase):
 
     def test_the_defaults_follow_the_report_and_a_decision_bound_to_the_head(self):
         v = view()
-        v.plan.insert(1, {"id": "report", "kind": "agent", "name": "Report", "block": "factory:report", "face": "agent",
+        v.plan.insert(1, {"id": "report", "kind": "agent", "name": "Report", "block": "factory:report", "role": "report",
+                          "face": "agent",
                           "settings": {}, "before": [], "after": []})
         html = pages.revise_html(v, self.gate(v), "tok")
         self.assertEqual((self.picked(html, "by"), self.picked(html, "then")), ("design", "report"))
         self.assertNotIn('<option value="report"', html[html.index('name="by"'):html.index('name="then"')])
         v = view()
-        v.plan.append({"id": "verify", "kind": "script", "name": "Verify", "block": "factory:verify", "face": "script",
-                       "settings": {}})
+        v.plan.append({"id": "verify", "kind": "script", "name": "Verify", "block": "factory:verify", "role": "verify",
+                       "face": "script", "settings": {}})
         self.gate(v)["binds"] = "head"
         html = pages.revise_html(v, self.gate(v), "tok")
         self.assertEqual((self.picked(html, "by"), self.picked(html, "then")), ("design", "verify"))  # proved again
