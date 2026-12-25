@@ -60,7 +60,7 @@ def queue(*cards: board.Card, cfg: Dispatch | None = None, free: int = 9, bound:
           asks: tuple[str, ...] = (MAIN, "quality-fix"), cannot: tuple[str, ...] = (), stop: str = "") -> dispatch.Queue:
     flows = {"bug": "quality-fix", **(bound or {})}
     return dispatch.queue(cards, lambda kind: flows.get(kind, MAIN), MAIN, ["feature", "bug", "chore"],
-                          cfg or Dispatch(), lambda pid, key: pid not in cannot, lambda pid: pid in asks, free, 0, stop)
+                          cfg or Dispatch(), lambda pid, key: pid not in cannot, lambda pid: pid in asks, free, 0, free, stop)
 
 
 def pick(task: str, pid: str = MAIN, level: str = "simple", *flags: str) -> dict[str, Any]:

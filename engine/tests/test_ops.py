@@ -476,7 +476,7 @@ class SettingsKeysTest(unittest.TestCase):
     def test_the_machines_limit_on_runs_is_a_whole_number_of_at_least_one(self):
         with tempfile.TemporaryDirectory() as folder:
             path = Path(folder) / "engine.toml"
-            for text, limit in (("", 2), ("max_parallel = 3\n", 3)):
+            for text, limit in (("", os.cpu_count() or 1), ("max_parallel = 3\n", 3)):  # by default, its cores
                 path.write_text(f"repos = []\n{text}")
                 self.assertEqual(settings_mod.load(path).max_parallel, limit)
             for bad in ("0", "true", '"2"', "1.5"):

@@ -861,16 +861,16 @@ class SafetyTest(unittest.TestCase, Isolated, Served):
         self.sign_in()
         page = self.get("/engine")[2]
         self.assertIn('action="/act/engine-set"', page)
-        self.assertIn('name="max_parallel"', page)
+        self.assertIn('name="world_pause_seconds"', page)
         self.assertNotIn('name="machine"', page)  # the fleet's identity: shown, never changed here
-        status, headers, _ = self.post("engine-set", max_parallel="4")
+        status, headers, _ = self.post("engine-set", world_pause_seconds="90")
         self.assertTrue(headers["location"].startswith("/confirm?action=engine-set"))
         confirm = self.get(headers["location"])[2]
         self.assertIn("Change this machine&#x27;s engine settings?", confirm)
-        self.assertEqual(settings_mod.load().max_parallel, EngineSettings().max_parallel)  # nothing yet
-        status, headers, _ = self.post("engine-set", confirmed="yes", max_parallel="4")
+        self.assertEqual(settings_mod.load().world_pause_seconds, EngineSettings().world_pause_seconds)  # nothing yet
+        status, headers, _ = self.post("engine-set", confirmed="yes", world_pause_seconds="90")
         self.assertEqual((status, headers["location"]), (303, "/engine?done=engine-set"))
-        self.assertEqual(settings_mod.load().max_parallel, 4)
+        self.assertEqual(settings_mod.load().world_pause_seconds, 90)
         (change,) = [c for c in ops.read_actions(self.settings) if c.action == "engine-setting"]
         self.assertEqual(change.who, "desk")
 
@@ -893,6 +893,24 @@ class SafetyTest(unittest.TestCase, Isolated, Served):
         self.assertEqual(status, 409)  # a refused value says what is allowed and writes nothing
         self.assertIn("one of origin, checkout", body)
         self.assertEqual(install.deploy_source_config().source, "checkout")
+
+    def test_how_many_run_at_once_shows_each_default_and_is_changed_after_a_review(self):
+        self.sign_in()
+        page = self.get("/engine")[2]
+        self.assertIn("How many at once", page)
+        self.assertIn("default: this machine&#x27;s cores", page)  # what each default is derived from
+        self.assertIn('name="streams"', page)  # every count can be changed here
+        status, headers, _ = self.post("at-once-set", streams="4")
+        self.assertEqual(status, 303)  # a change asks first
+        confirm = self.get(headers["location"])[2]
+        self.assertIn("Change how many run at once?", confirm)
+        self.assertNotIn("at_once", install.settings())  # nothing yet
+        status, headers, _ = self.post("at-once-set", confirmed="yes", streams="4")
+        self.assertEqual((status, headers["location"]), (303, "/engine?done=at-once#at-once"))
+        self.assertEqual(settings_mod.load().at_once.streams, 4)
+        (change,) = [c for c in ops.read_actions(self.settings) if c.action == "at-once-setting"]
+        self.assertEqual(change.who, "desk")
+        self.assertIn("How many run at once is changed", self.get("/engine?done=at-once")[2])
 
     def test_nothing_to_deploy_when_the_build_is_the_checkouts_head(self):
         self.sign_in()

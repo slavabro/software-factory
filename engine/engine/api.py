@@ -23,6 +23,7 @@ from pydantic import BaseModel
 from temporalio.client import Client
 
 from engine import actions, backlog, discuss, feeds, ops, production, registry, tokens
+from engine.factory import atonce as factory_atonce
 from engine.factory import board as factory_board
 from engine.factory import config as factory_config
 from engine.factory import deploy_policy
@@ -180,7 +181,7 @@ def _spend(on: bool) -> Callable[[Ctx, dict[str, str]], Any]:
         change = ops.set_unattended(ctx.settings, on, who=ctx.who)
         if on:  # a run held at an agent step for the switch goes on now
             try:
-                ctx.on_engine(lambda c: ops.release_held(c))
+                ctx.on_engine(lambda c: ops.release_held(c, ctx.settings))
             except Exception:  # noqa: BLE001 — the engine not answering: the upkeep pass tells each held run
                 pass
         return change
@@ -558,6 +559,37 @@ def _feed_read(ctx: Ctx, f: dict[str, str]) -> Any:
     return {"feed": f"{subject}/{kind}", "reading": "everything" if f.get("full") else "what changed"}
 
 
+AT_ONCE_KEYS = {c.key: f"{c.label}: {c.means} (default: {c.derived}; empty: back to it)"
+                for c in factory_atonce.COUNTS}  # declared once, in sfactory/atonce.py COUNTS
+
+
+def _at_once_keys(f: dict[str, str]) -> dict[str, str]:
+    """The counts the request gives (an empty value puts a count back to its derived default)."""
+    keys = {k: f[k].strip() for k in AT_ONCE_KEYS if k in f}
+    if not keys:
+        raise Refused("give at least one of " + ", ".join(AT_ONCE_KEYS))
+    return keys
+
+
+def _at_once_preview(ctx: Ctx, f: dict[str, str]) -> Any:
+    keys = _at_once_keys(f)
+    before = install.settings()
+    try:
+        after = factory_atonce.changed(before, keys)
+    except ValueError as e:
+        raise Refused(str(e), 409, "refused") from None
+    now, then = ({s.count.key: s for s in factory_atonce.shown(t)} for t in (before, after))
+    said = {now[k].count.label: {"now": _count_words(now[k]), "after": _count_words(then[k])} for k in keys}
+    if all(v["now"] == v["after"] for v in said.values()):
+        raise Refused("nothing to change: the counts already say that", 409, "nothing")
+    return said
+
+
+def _count_words(s: Any) -> str:
+    value = "every one planned" if s.value is None else str(s.value)
+    return value + ("" if s.chosen else f" (default: {s.count.derived})")
+
+
 def _deploy_source_keys(f: dict[str, str]) -> dict[str, str]:
     """The deploy source's keys the request gives (an empty value puts a key back to its default)."""
     keys = {k: f[k].strip() for k in DEPLOY_SOURCE_KEYS if k in f}
@@ -637,6 +669,12 @@ ACTIONS: dict[str, Action] = {a.name: a for a in (
            lambda ctx, f: ops.set_deploy_source(ctx.settings, _deploy_source_keys(f), who=ctx.who),
            tuple(Field(k, DEPLOY_SOURCE_KEYS[k], False) for k in DEPLOY_SOURCE_KEYS), preview=_deploy_source_preview,
            settings=("deploy-source.toml:*",)),
+    Action("at-once-set", "/engine/at-once",
+           "set how many of a kind of work run at once on this machine (engine.toml max_parallel and [at_once]; a key "
+           "left empty goes back to its derived default)",
+           lambda ctx, f: ops.set_at_once(ctx.settings, _at_once_keys(f), who=ctx.who),
+           tuple(Field(k, AT_ONCE_KEYS[k], False) for k in AT_ONCE_KEYS), preview=_at_once_preview,
+           settings=("engine.toml:max_parallel", "engine.toml:at_once")),
     Action("engine-set", "/engine/settings",
            "set this machine's engine settings in engine.toml (a key left empty goes back to its default; the "
            "Desk's address and the Temporal server's take hold once the engine restarts)",
@@ -986,6 +1024,9 @@ READS: dict[str, Read] = {r.name: r for r in (
     Read("places", "/places", "the run places: each project's limit, the runs that hold its places and those "
          "waiting for one in their turn (a resume before a new start), and the machine's limit",
          lambda ctx, p: ops.places(ctx.settings)),
+    Read("at-once", "/engine/at-once", "how many of each kind of work run at once on this machine: each count in "
+         "effect, whether it was set, and the default it is derived from", lambda ctx, p: ops.at_once(ctx.settings),
+         settings=("engine.toml:max_parallel", "engine.toml:at_once")),
     Read("decisions", "/decisions", "every decision a run waits for", lambda ctx, p: ops.inbox(ctx.settings)),
     Read("costs", "/costs", "agent spend over the last days (days, up to 366)",
          lambda ctx, p: ops.costs_view(ctx.settings, _bounded(p, "days", 30, 366))),
