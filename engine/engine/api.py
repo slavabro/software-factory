@@ -923,7 +923,13 @@ def _index(f: dict[str, str]) -> int:
 
 def _flow(ctx: Ctx, p: dict[str, str]) -> Any:
     project, (process,) = _project(ctx, p), _need(p, "process")
-    return ops.flow_view(ctx.settings, project, process, days=_window(p))
+    view = ops.flow_view(ctx.settings, project, process, days=_window(p))
+    if not view.trigger_read:
+        return view
+    try:  # what its reads at the trigger found, counted by the engine; the engine down leaves it out (null)
+        return ctx.on_engine(lambda c: ops.with_reads(c, view))
+    except Exception:  # noqa: BLE001 — the flow is read all the same
+        return view
 
 
 def _ruler(ctx: Ctx, p: dict[str, str]) -> Any:

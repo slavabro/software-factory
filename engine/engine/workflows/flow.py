@@ -241,6 +241,10 @@ class FlowWorkflow:
             asked = self.looks  # before the start reads: an `again` that comes while its trigger read runs is kept
             started = await self._state("flow_start", inp, FlowStart)
             assert isinstance(started, FlowStart)
+            if started.said and workflow.patched("flow-read"):  # its read at the trigger, found by how it ended
+                workflow.upsert_search_attributes([attributes.READ.value_set(
+                    attributes.read_end(started.ok, started.idle))])
+                workflow.upsert_memo({"read": started.said})
             self.written = True  # the run is in the run log, or why it made none is the result
             if started.behind and not inp.coalesce:  # a coalesced flow's next start looks again
                 # the repo is ahead of this build: its wait is recorded (engine/behind.py), and the deploy that makes a

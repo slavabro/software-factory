@@ -405,7 +405,17 @@ class Desk:
         got = self.readings.get("flow.usage", (project_id, days), lambda: ops.flow_usage(settings, project_id, days))
         if got.value is None:
             raise ops.OpError(got.error)
-        return ops.flow_view(settings, project_id, process, usage=got.value, days=days)
+        view = ops.flow_view(settings, project_id, process, usage=got.value, days=days)
+        if not view.trigger_read:
+            return view
+        # what its reads at the trigger found, counted by the engine (`flow.reads`): a look within its freshness asks
+        # nothing again; a read that fails leaves the figure out, and the next look asks again
+        kept = self.readings.of("flow.reads")
+        reads = kept.get((project_id, process, days), lambda: self.on_engine(
+            settings, lambda c: ops.trigger_reads_figure(c, project_id, process, days), READ_TIMEOUT, "read"))
+        if reads.error:
+            kept.forget((project_id, process, days))
+        return replace(view, trigger_reads=reads.value)
 
     def costs(self, settings: EngineSettings, days: int | None) -> ops.CostsView:
         """Agent spend, every day or the person's window (`days`), kept and read again behind the pages."""

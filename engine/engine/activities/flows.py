@@ -260,12 +260,12 @@ class FlowActivities:
         read: list[factory_flow.TriggerAnswer] = []  # the read at the trigger, when the flow decides there
 
         def recorded() -> FlowStart:
-            """The start, and the trigger's read with how it ended: every read is recorded (runlog.read_at_trigger)."""
+            """The start, and the trigger's read with how it ended, in its words: the workflow records it in Temporal
+            (attributes.READ), where the flow page counts them."""
             started = go()
             if read:
                 said = read[0].said if started.ok or read[0].idle else f"{read[0].said}; not started: {started.reason}"
-                runlog.read_at_trigger(inp.ref.project_id, inp.ref.process, inp.trigger, inp.event, read[0].idle, said,
-                                       started.run_id)
+                started = started.model_copy(update={"said": said})
             return started
 
         return await asyncio.to_thread(recorded)

@@ -1177,10 +1177,20 @@ class OneRunAtATime(EngineCase):
             await ops.run_flow(self.client, self.settings, str(self.repo), "idler")
             self.assertEqual((await self.result(idler))["state"], "ok")
             self.assertEqual(len(self.runs("idler")), 2)  # a person's start is always recorded
-        reads = runlog.trigger_reads("local/demo", "idler")  # every read at the trigger is kept, and what it started
-        self.assertEqual([(r.said, r.run) for r in reads], [("nothing here", ""), ("work to do", run.id)])
-        self.assertEqual(ops.trigger_reads_figure("local/demo", "idler"),
-                         ops.TriggerReads(looked=2, started=1, idle=1, last_at=reads[0].at, last_said="nothing here"))
+            # every read at the trigger is in Temporal: how it ended, found in visibility, and its words in the memo
+            got_reads = None
+            for _ in range(100):  # visibility indexes a little after the upsert
+                got_reads = await ops.trigger_reads_figure(self.client, "local/demo", "idler")  # no window: every one
+                if got_reads.looked == 2:
+                    break
+                await asyncio.sleep(0.1)
+            assert got_reads is not None
+            self.assertEqual((got_reads.looked, got_reads.started, got_reads.idle, got_reads.last_said),
+                             (2, 1, 1, "nothing here"))
+            self.assertTrue(got_reads.last_at)
+            self.assertEqual(await ops.trigger_reads_figure(self.client, "local/demo", "idler", 1), got_reads)  # a day
+            view = await ops.with_reads(self.client, ops.flow_view(self.settings, "local/demo", "idler"))
+            self.assertEqual(view.trigger_reads, got_reads)
 
     async def test_an_event_that_comes_while_the_trigger_reads_idle_is_read_again(self):
         idler = "flow/local/demo/idler/one"

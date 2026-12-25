@@ -94,6 +94,7 @@ class FlowStart(BaseModel):
     reason: str = ""  # why it didn't start
     behind: bool = False  # not started because the repo is ahead of this build (a deploy puts it right): ask again
     idle: bool = False  # not started because the flow's trigger read found nothing to do (sdlc.trigger_read)
+    said: str = ""  # what the flow's read at its trigger said, and why no run started after it; "" no read was made
     run_id: str = ""
     paths: RunPaths | None = None
 

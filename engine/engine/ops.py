@@ -50,7 +50,7 @@ from temporalio.service import RPCError, RPCStatusCode
 
 from factory_runtime import fanout
 
-from engine import behind, discuss, feeds, registry, schedules, sleeps
+from engine import attributes, behind, discuss, feeds, registry, schedules, sleeps
 from engine.recorded import confirmed
 from engine import settings as settings_mod
 from engine.activities import flows as flow_acts
@@ -1112,11 +1112,26 @@ class TriggerReads:
     last_said: str = ""
 
 
-def trigger_reads_figure(project_id: str, process: str, days: int | None = None) -> TriggerReads:
-    """The window's reads at the trigger, counted in the database (runlog.trigger_read_counts): what the flow page
-    shows, at a cost that doesn't grow with how many there were. No window: every read."""
+def _quoted(value: str) -> str:
+    """A visibility query's string literal."""
+    return "'" + value.replace("\\", "\\\\").replace("'", "\\'") + "'"
+
+
+async def trigger_reads_figure(client: Client, project_id: str, process: str, days: int | None = None) -> TriggerReads:
+    """The reads a flow made at its trigger over the last `days`, counted in Temporal's visibility (attributes.READ,
+    one execution each); no window: every read Temporal still holds, its retention (`retention_days`) the bound. A
+    window is never half-counted while it is within retention: an execution that started at t >= now - retention
+    closed at c >= t, so it is kept until c + retention >= now."""
     since = window_since(days)
-    return TriggerReads(*factory_runlog.trigger_read_counts(project_id, process, since.isoformat() if since else ""))
+    where = f"{attributes.PROJECT.name} = {_quoted(project_id)} AND {attributes.PROCESS.name} = {_quoted(process)}" + (
+        f" AND StartTime >= {_quoted(since.isoformat())}" if since else "")
+    ends = await asyncio.gather(*(client.count_workflows(f"{where} AND {attributes.READ.name} = {_quoted(end)}")
+                                  for end in attributes.READ_ENDS))
+    counted = dict(zip(attributes.READ_ENDS, (c.count for c in ends)))
+    last_at, last_said = "", ""
+    async for found in client.list_workflows(f"{where} AND {attributes.READ.name} = 'idle'", limit=1):
+        last_at, last_said = found.start_time.isoformat(), str(await found.memo_value("read", ""))
+    return TriggerReads(sum(counted.values()), counted["started"], counted["idle"], last_at, last_said)
 
 
 @dataclass(frozen=True)
@@ -1154,7 +1169,7 @@ class FlowView:
     default_runs_in: tuple[str, ...] = ()  # the project's [sdlc] runs_in: where a flow that does not say may run
     days: int | None = None  # the window its spend and figures count, as the person picked it; None: every run
     trigger_read: str = ""  # the step a flow that decides at its trigger reads first (sdlc.trigger_read), "" none
-    trigger_reads: TriggerReads | None = None  # what those reads found over the window; None: it reads none
+    trigger_reads: TriggerReads | None = None  # what those reads found over the window (`with_reads`); None: not read
     findings: dict[str, list[str]] = field(default_factory=dict)  # what `factory sdlc check` says of the flow as merged
     # (sdlc.flow_findings): errors, warnings
 
@@ -1327,9 +1342,15 @@ def flow_view(settings: EngineSettings, project_id: str, process: str, with_draf
                     engine_ok, session_ok, limits, tools, settings.time_zone, draft_done, draft_error, marks, templates,
                     tuple((n, src.does) for n, src in factory_sources.SOURCES.items()), views, review_sets, review,
                     calls, department, editable=not base, runs_in_own=runs_in_own, default_runs_in=default_runs_in,
-                    days=days, trigger_read=trigger_read,
-                    trigger_reads=trigger_reads_figure(project_id, process, days) if trigger_read and not base else None,
-                    findings=findings)
+                    days=days, trigger_read=trigger_read, findings=findings)
+
+
+async def with_reads(client: Client, view: FlowView) -> FlowView:
+    """A project's flow that decides at its trigger, with what its reads found over its window
+    (`trigger_reads_figure`); any other as it is."""
+    if not view.trigger_read or not view.project_id:
+        return view
+    return replace(view, trigger_reads=await trigger_reads_figure(client, view.project_id, view.process, view.days))
 
 
 def base_flow_view(settings: EngineSettings, view: FlowsView, entry: factory_flowlib.Entry) -> FlowView:
