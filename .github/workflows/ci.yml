@@ -3,9 +3,10 @@ on:
   pull_request:
   push:
     branches: [main, 'lane/**']  # lane/<n>: the lane tests a change on main before it lands (sfactory/merge/lane.py)
-# a new push cancels the pull request's older runs; a push to main or lane/** is never cancelled (#545)
+# a new push cancels the pull request's older runs; a push to main or lane/** is never cancelled (#545): one run per
+# branch goes, and of those waiting only the newest (it tests every commit before it)
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || github.run_id }}
+  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 permissions:
   contents: read

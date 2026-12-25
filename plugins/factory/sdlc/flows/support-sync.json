@@ -6,7 +6,6 @@
   "parallel": true,
   "starts_at": "branch",
   "triggers": [{"manual": true}],
-  "limits": {"budget_usd": 5},
   "steps": [
     {"id": "merge", "block": "factory:support-merge", "stage": "Merge",
      "exits": {"conflict": "resolve", "ok": "verify"}},
