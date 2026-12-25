@@ -6,6 +6,7 @@ import re
 import threading
 import time
 import unittest
+from dataclasses import replace
 from typing import Any
 
 from engine.desk import pages
@@ -34,7 +35,9 @@ class ReadingsTest(unittest.TestCase):
 
     def test_a_fetch_may_return_a_stamped_value(self):
         kept: Kept[str] = Kept(Reader("t", "a source", fresh=60, stale=600))
-        got = kept.get("k", lambda: Stamped("value", 1000.0, "upstream said 502"))  # through `get`, as a page asks
+        kept.get("k", lambda: Stamped("value", 1000.0, "upstream said 502"))  # through `get`, as a page asks
+        self.settle(kept, "k")
+        got = kept.get("k", lambda: Stamped("again", 2000.0))
         self.assertEqual((got.value, got.read_at, got.error), ("value", 1000.0, "upstream said 502"))
         self.assertEqual(kept.peek("k"), got)  # kept as stamped
 
@@ -115,22 +118,39 @@ class ReadingsTest(unittest.TestCase):
         self.settle(kept, "k")
         self.assertEqual(kept.get("k", lambda: "again").value, "value")
 
-    def test_a_cold_key_of_the_factorys_own_record_is_waited_for_to_its_end(self):
-        started, go = threading.Event(), threading.Event()
+    def test_a_cold_key_of_the_factorys_own_record_is_read_behind_the_page_too(self):
+        go = threading.Event()
         self.addCleanup(go.set)
         kept: Kept[str] = Kept(Reader("t", "the run log", fresh=60, stale=600, local=True))
+        got = kept.get("k", lambda: (go.wait(5), "value")[1])
+        self.assertEqual((got.value, got.under_way, every(got)), (None, True, 0))  # being read; asked again at its end
+        go.set()
+        self.settle(kept, "k")
+        old = replace(kept.peek("k"), tried_at=0.0)
+        kept._reads["k"] = old  # old: the next look shows it and reads again behind the page
+        again = kept.get("k", lambda: "newer")
+        self.assertEqual((again.value, again.rereading, every(again)), ("value", True, 0))
 
-        def read() -> str:
-            started.set()
-            go.wait(5)
-            return "value"
-        got: list[Reading[str]] = []
-        page = threading.Thread(target=lambda: got.append(kept.get("k", read)))
-        page.start()
-        self.assertTrue(started.wait(5))
-        go.set()  # however long the read took: the page has its value
-        page.join(5)
-        self.assertEqual(got[0].value, "value")
+    def test_a_face_that_ends_with_its_answer_reads_each_key_to_its_end_from_the_same_kept_reads(self):
+        readings = Readings(readers={"t": Reader("t", "a source", fresh=60, stale=600)})
+        answering = readings.answering()  # an API call through the Desk
+        for how in (answering.get, answering.ask):
+            started, go = threading.Event(), threading.Event()
+            self.addCleanup(go.set)
+
+            def read() -> str:
+                started.set()
+                go.wait(5)
+                return "value"
+            got: list[Reading[str]] = []
+            key = how.__name__
+            call = threading.Thread(target=lambda: got.append(how("t", key, read)))
+            call.start()
+            self.assertTrue(started.wait(5))
+            go.set()
+            call.join(5)
+            self.assertEqual(got[0].value, "value", key)
+            self.assertEqual(readings.of("t").peek(key).value, "value")  # kept for the pages too
 
     def test_settle_returns_when_a_read_ends_and_at_once_when_none_is_under_way(self):
         readings = Readings(readers={"t": Reader("t", "a source", fresh=60, stale=600)})

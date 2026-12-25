@@ -2388,13 +2388,21 @@ document.querySelectorAll("form[data-dirty]").forEach((f) => {
 // put in place. A region holding the focus is left alone (and the page is asked for again next time, not as
 // unchanged), unless the focus is on a group's fold, which gets it back;
 // disclosures, folded groups, ticks and folded rows (data-keep) stay; a region with an open row menu waits; each region's new interval applies, and
-// "factory:updated" tells the other scripts. One refresh at a time; it backs off when the Desk doesn't answer.
+// "factory:updated" tells the other scripts. A region whose value is being read (data-every 0) is asked for again
+// when a read ends (/settled answers then), not on a timer. One refresh at a time; it backs off when the Desk doesn't answer.
 (() => {
   const regions = () => [...document.querySelectorAll("[data-live]")];
   if (!regions().length) return;
+  const reading = () => regions().some((r) => r.dataset.every === "0");
   const interval = () => Math.max(5, Math.min(...regions().map((r) => +r.dataset.every || 60))) * 1000;
   let wait = interval(), tag = null, timer = 0, busy = false;
   const schedule = (ms) => { clearTimeout(timer); timer = setTimeout(tick, ms); };
+  const settled = async () => {  // the Desk answers once a read ends: then the page is asked for again
+    try {
+      const res = await fetch("/settled", {credentials: "same-origin"});
+      schedule(res.ok ? 0 : wait);
+    } catch { schedule(wait); }
+  };
   const tick = async () => {
     if (busy) return;
     if (document.hidden) { schedule(interval()); return; }
@@ -2430,9 +2438,9 @@ document.querySelectorAll("form[data-dirty]").forEach((f) => {
       wait = res.ok || res.status === 304 ? interval() : Math.min(wait * 2, 600000);
     } catch { wait = Math.min(wait * 2, 600000); }
     busy = false;
-    schedule(wait);
+    if (wait === interval() && reading()) settled(); else schedule(wait);
   };
-  schedule(wait);
+  if (reading()) settled(); else schedule(wait);
   document.addEventListener("visibilitychange", () => { if (!document.hidden) schedule(0); });
 })();
 """

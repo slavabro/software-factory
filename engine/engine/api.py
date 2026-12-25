@@ -87,7 +87,8 @@ class Ctx:
     who: str
     on_engine: Callable[[Callable[[Client], Coroutine[Any, Any, Any]]], Any]
     sent: dict[str, Any] | None = None  # the request's JSON as sent (a machine's report keeps its numbers)
-    readings: Readings = field(default_factory=Readings)  # kept reads: the Desk's own (shared with its pages)
+    # kept reads: the Desk's own, answering (each key read to its end); none given, read inline (this call's own)
+    readings: Readings = field(default_factory=lambda: Readings(background=False))
     person: bool = True  # a person asks (the Desk, the CLI, a person's token), not a script's or a machine's token
     local: bool = False  # the person is at this machine (`factory engine do`, the Desk on loopback): a window may open here
 

@@ -337,8 +337,9 @@ class Desk:
     def live(self, settings: EngineSettings) -> pages.Live:
         """What the engine is now, kept behind the pages (`engine.state`): a look takes the last answer at once and a
         refresh runs behind it. A down engine is kept too, with why, and asked again after the reader's retry: a look
-        never waits for a connect that is known to fail. One not read yet (its first read is past the reader's
-        `first`) is being read: neither up nor down, and its reading makes the page ask again soon (readings.every).
+        never waits for a connect that is known to fail. One not read yet is read before the page (the reader is `local`),
+        to the read's end; while another face's read of it runs it is being read: neither up nor down, and the page asks
+        again when a read ends (readings.every, Readings.settle).
         Every answer carries the reading it came from: its age, and its retry when it failed."""
         kept: Kept[pages.Live] = self.readings.of("engine.state")
         got = kept.get(settings.repos, partial(self._live_read, settings))
@@ -636,6 +637,9 @@ class Desk:
         if method == "POST":
             return self.post(parts.path, form, settings, came_from(req.referer, scheme, host), on_this_machine(
                 settings, host or "", port))
+        if parts.path == "/settled":  # a page showing a value being read asks again once a read ends (readings.settle)
+            self.readings.settle()
+            return Response(204, b"")
         args = {k: v[-1] for k, v in query.items()}
         return self.page(parts.path, args, self.framed(settings), form_token(token))
 
@@ -651,7 +655,8 @@ class Desk:
         """The settings with what every page's sidebar and top bar show. A change expires the reading (it is local), so
         an answered decision leaves the count at once. A read that fails keeps the projects last read, so they can still
         be opened, and says the count is not read instead of showing the old one."""
-        read = self.readings.get("frame", settings.repos, partial(ops.frame_state, settings))
+        # no live region keeps the frame current, so a first read of it is waited for (the run log and the repos' files)
+        read = self.readings.of("frame").get(settings.repos, partial(ops.frame_state, settings), until_read=True)
         # never waits: a page that reads the engine itself passes `live`, the others show what was last read
         health = self.readings.ask("frame.health", "engine", partial(self._frame_health, settings))
         reading = (engine_health.READING.key, engine_health.READING.word)  # neither up nor down: never "degraded"
@@ -1370,7 +1375,7 @@ class Desk:
                 return refused_json(api.Refused(str(e), 409, "conflict"))
             if before is not None:
                 return answer(before[0], before[1], {"Idempotent-Replay": "true"})
-        ctx = api.Ctx(settings, f"token:{who.name}", lambda op: self.on_engine(settings, op), sent, self.readings,
+        ctx = api.Ctx(settings, f"token:{who.name}", lambda op: self.on_engine(settings, op), sent, self.readings.answering(),
                       person=who.person)
         try:
             status, text = 200, api.body_json(api.run(entry, ctx, fields, preview))

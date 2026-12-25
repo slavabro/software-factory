@@ -93,9 +93,10 @@ A **reading** is a value plus where it came from, when it was read, and why the 
 - **On-demand readers** are everything else: read when a face asks, kept for `fresh` seconds, refreshed behind the
   page, as `Kept` does today. `desk/kept.py` becomes this, so there is one mechanism.
 - **What every reading guarantees:**
-  - a face waits at most its reader's `first` (0.5 s unless the reader says otherwise) for any read, whether or not it
-    has read it before: past that it shows what is kept, and the next look shows the new value (the CLI ends with its
-    answer, so it waits for each read: `Readings(background=False)`);
+  - no face waits a set time for a read: a key of the factory's own record (`local`) with no current value is read
+    before the page, to the read's end (a person sees what they did); any other is read behind the page, which says
+    it is being read and asks again when a read ends (`Readings.settle`, the Desk's `/settled`), never on a timer (the
+    CLI ends with its answer, so it waits for each read: `Readings(background=False)`);
   - only one read per key runs at a time, and a change that lands while it runs makes it read again;
   - a failure keeps the last good value with the reason;
   - a value not read yet is shown as being read, or as why it couldn't be: never as none, zero or a healthy state;

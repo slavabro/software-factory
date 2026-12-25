@@ -1004,7 +1004,7 @@ class KeptReadsTest(unittest.TestCase, Isolated, Served):
         for body in self.look("/", "/engine", times=1):
             self.assertIn("Engine being read", body)
             self.assertNotIn("Engine degraded", body)
-        self.assertIn('data-every="5"', self.look("/", times=1)[0])  # the Overview asks again soon, not at `fresh`
+        self.assertIn('data-every="0"', self.look("/", times=1)[0])  # the Overview asks again when a read ends
         self.look("/inbox", times=1)  # the top bar's own read of the engine
         self.settled("frame.health", "engine")
         body = self.look("/inbox", times=1)[0]
@@ -1081,12 +1081,13 @@ class KeptReadsTest(unittest.TestCase, Isolated, Served):
                 go.wait(10)
                 return value(*args, **kwargs) if callable(value) else value
             return read
-        # every read the page is asked to name as being read is held until `go`: none can finish inside the page's
-        # first wait on a fast runner
+        # every read the page is asked to name as being read is held until `go`
         with mock.patch.object(runlog, "started_since", blocked([])), \
                 mock.patch.object(ops, "answered", blocked([])), \
                 mock.patch.object(ops, "fleet", blocked(ops.fleet)), \
                 mock.patch.object(ops, "deploy_plan", blocked(ops.deploy_plan)):
+            self.look("/", "/inbox", times=1)
+            self.settled("inbox", self.settings.repos)  # not held: read behind the first look, and kept
             overview_page, inbox = self.look("/", "/inbox", times=1)
             self.assertIn("The runs are being read.", overview_page)
             self.assertIn('<div class="note">answers being read</div>', overview_page)  # the vitals' waiting figure
@@ -1152,7 +1153,7 @@ class KeptReadsTest(unittest.TestCase, Isolated, Served):
         go.set()
         asking.join(10)
         self.assertEqual((answered, self.desk.readings.of("costs").peek("k").value), ([204], 1))
-        self.assertEqual(self.get("/settled", cookie="")[0], 204)  # says nothing but that a read ended: no sign-in
+        self.assertNotEqual(self.get("/settled", cookie="")[0], 204)  # the Desk's own pages only
 
     def test_an_api_change_does_not_make_a_page_wait(self):
         self.engine(pages.Live(snapshot(settings=self.settings)))
@@ -1404,7 +1405,7 @@ class KeptReadsTest(unittest.TestCase, Isolated, Served):
             return found.group(0)
         with mock.patch.object(ops, "answered", blocked):
             reading = region(self.look("/inbox", times=1)[0])
-            self.assertIn('data-every="5"', reading)  # asked again soon while it is being read
+            self.assertIn('data-every="0"', reading)  # asked again when a read ends while it is being read
             self.assertIn("the action log: its first read is under way", reading)
             go.set()
             self.settled("answered", ops.ANSWERED_DAYS)
