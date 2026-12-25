@@ -944,10 +944,6 @@ def context(project: sdlc.Project, entry: dict[str, Any], run: runlog.Run, attem
     lines.append(f"Save any file worth keeping (for a later step, or for the person who decides) in {out}; repo "
                  "changes stay in the repo, where the factory commits them after this step: never save a copy of a "
                  "repo file there, the commit is its record.")
-    shown, mention = commit_naming(project, run)
-    if shown and mention:
-        lines.append(f"A commit you make yourself names the run's subject as the factory's own do: its subject starts "
-                     f"`{shown}` and its body ends with the line `{mention}`.")
     from_repo = sdlc.made_from_repo(entry.get("makes", []), entry.get("inputs", {}))
     if own := [m for m in entry.get("makes", []) if m not in from_repo]:
         lines.append("This step must save there: " + ", ".join(own) + ".")
@@ -1134,15 +1130,35 @@ def _write_reentry(project: sdlc.Project, run: runlog.Run, entry: dict[str, Any]
 
 
 def _open_outputs(run: runlog.Run, row: runlog.StepRow, base: str = "") -> None:
-    """A step attempt starts: its output folder, and the working tree it starts from (`base`: the tree a person's
-    session started from, when the step's work is already done)."""
+    """A step attempt starts: its output folder, the working tree it starts from (`base`: the tree a person's
+    session started from, when the step's work is already done) and the commit it starts on (`head_moved` reads it)."""
     outputs.folder(run.id, row.step, row.attempt).mkdir(parents=True, exist_ok=True)
+    root, head = Path(run.root), ""
     if not base:
         try:
-            base = outputs.snapshot(Path(run.root))
+            base = outputs.snapshot(root)
         except OSError:
             base = ""
-    runlog.output_begin(run.id, row.seq, row.step, row.attempt, base)
+    with contextlib.suppress(OSError):
+        head = outputs.head(root) if outputs.is_repo(root) else ""
+    runlog.output_begin(run.id, row.seq, row.step, row.attempt, base, head)
+
+
+def head_moved(run: runlog.Run, row: runlog.StepRow) -> str:
+    """Why an agent step broke its contract by moving HEAD (a commit, a merge, a rebase, a reset) while it ran, ""
+    when it did not: every commit is the factory's, made after the step from what it left (`_close_outputs`)."""
+    record = next((o for o in runlog.outputs(run.id) if o["seq"] == row.seq), None)
+    began, root = (record or {}).get("head") or "", Path(run.root)
+    if not began:
+        return ""
+    try:
+        now = outputs.head(root)
+    except OSError:
+        return ""
+    if now == began:
+        return ""
+    return (f"HEAD moved during the step ({began[:10]} to {now[:10] or 'none'}): an agent step never commits, merges, "
+            "rebases or resets; it leaves its changes in the worktree and the factory commits them")
 
 
 COMMIT_FILES = 8  # paths a step's commit message names; the rest are counted
@@ -1152,8 +1168,7 @@ UNREAD = (targets.TargetError, OSError, ValueError, sqlite3.Error)  # what readi
 
 def commit_naming(project: sdlc.Project, run: runlog.Run) -> tuple[str, str]:
     """How a commit made in the run names its subject: as shown ("#12") and its reference as a PR names it ("Part of
-    #12"), each "" when it cannot be read. The one owner for the factory's step commits (`commit_message`) and for those
-    an agent makes by itself (`context`)."""
+    #12"), each "" when it cannot be read, for the factory's step commits (`commit_message`): an agent makes none."""
     target = targets.BY_KEY.get(run.target)
     if target is None or not run.subject:
         return "", ""
@@ -1165,11 +1180,11 @@ def commit_naming(project: sdlc.Project, run: runlog.Run) -> tuple[str, str]:
 
 def commit_message(project: sdlc.Project, run: runlog.Run, row: runlog.StepRow, entry: dict[str, Any], ok: bool,
                    files: list[dict[str, Any]]) -> str:
-    """The message of the commit a step's changes land as, on main too (the lane fast-forwards): its subject names the
-    run's subject ("#12") and what it is ("Build: Export to CSV"), its body the files it changed, the run and
-    step it came from, then the subject's reference as a PR names it ("Part of #12", `targets` `mention`), last,
-    where a trailer is read and where `context` tells an agent its own commits end with it. What cannot be read (a task
-    not in the board's copy, a tracker that cannot be opened) is left out: the commit is never refused."""
+    """The message of the commit a step's changes land as, on main too (the lane fast-forwards), and the only way a
+    commit of a run is named (an agent makes none: `head_moved`): its subject names the run's subject ("#12") and what
+    it is ("Build: Export to CSV"), its body the files it changed, the run and step it came from, then the subject's
+    reference as a PR names it ("Part of #12", `targets` `mention`), last, where a trailer is read. What cannot be read
+    (a task not in the board's copy, a tracker that cannot be opened) is left out: the commit is never refused."""
     shown, mention = commit_naming(project, run)
     target, title = targets.BY_KEY.get(run.target), ""
     if shown and target is not None and target.find:
@@ -1432,6 +1447,8 @@ def _end(project: sdlc.Project, run_id: str, step: str, result: str, problem: st
         problem = problem or _why(results)
     if asked := _asks_note(run_id, open_step):
         problem = f"{problem}; {asked}" if problem else asked
+    if result != "interrupted" and (moved := head_moved(run, open_step)):
+        result, cause, problem = "failed", runlog.CONTRACT, f"{problem}; {moved}" if problem else moved
     ok, found = _close_outputs(project, run, open_step, entry, result == "ok", problem)
     if result == "ok" and not ok:
         result = "failed"

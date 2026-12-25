@@ -99,12 +99,11 @@ A criterion citing `look:ID` is shown to the principal by the flow's look step, 
 page so it draws (the design's `## Looks` block names the pages, widths and schemes), and leave the criterion unticked; do not record it as
 "blocked by the box".
 
-## 7. Quality pass
+## 7. When it is done
 
-When every item is done and the named tests pass, and a person is present: commit the work on the branch and run
-`/review-code` (interactive mode, the fresh-context lenses that apply to this diff). Present its blocking findings and ask
-whether to fix now, fix later or go on. In an unattended run skip this: the flow's review gate does it after the
-commit.
+When every item is done and the named tests pass, leave the work in the worktree: the factory commits what the step
+leaves, and the flow's review gate reviews it. Never commit, merge, rebase or reset yourself: a step during which HEAD
+moved fails.
 
 ## 8. Checkpoints (interactive only)
 
