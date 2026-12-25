@@ -464,6 +464,23 @@ class ThePrinciples(unittest.TestCase):
         testing = dict(practices.shipped()["testing"].digest)
         self.assertIn("controlled clock", testing["testing.deterministic"])
 
+    def test_code_over_agent_is_a_fixed_principle_the_reviewers_hold(self):
+        """What code can decide or do from state and typed outputs is code, in skills and in flows alike: a rule no
+        project waives, answered by every design and checked by the lenses that read code and design."""
+        principles = practices.shipped()["principles"]
+        self.assertIn("principles.code-over-agent", principles.fixed)
+        checks = (practices.SKILLS_DIR / "practice-principles" / "references" / "checks.md").read_text()
+        self.assertIn("principles.code-over-agent", checks)
+        fixture = (practices.SKILLS_DIR / "practice-principles" / "references" / "fixture.md").read_text()
+        self.assertIn("principles.code-over-agent", fixture.split("## Fine")[1])  # the fine design answers it too
+        for lens in ("lens-code", "lens-architect"):
+            with self.subTest(lens=lens):
+                self.assertIn("principles.code-over-agent", (practices.SKILLS_DIR / lens / "SKILL.md").read_text())
+        rules = (practices.SKILLS_DIR.parent / "rules" / "engineering.md").read_text()
+        self.assertIn("## 7. Code over agent", rules)  # the one text; the principle and the repo's CLAUDE.md point at it
+        self.assertIn("script step", rules.split("## 7. Code over agent")[1])  # it holds for a flow's steps too
+        self.assertIn("engineering rules §7", dict(principles.digest)["principles.code-over-agent"])
+
     def test_the_habit_is_written_where_a_send_back_is_handled(self):
         said = " ".join((practices.SKILLS_DIR / "practice-principles" / "SKILL.md").read_text().split())
         self.assertIn("gives twice", said)

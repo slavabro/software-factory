@@ -30,7 +30,7 @@ import subprocess
 from pathlib import Path
 from typing import Any, Callable
 
-from . import agentresult, designscope, keptpage, lenses, outputs, runlog, sdlc, templates
+from . import agentresult, causes, designscope, keptpage, lenses, outputs, runlog, sdlc, templates
 
 DIFF_LIMIT = {"short": 0, "everything": 150_000}  # a code diff's bytes in the brief (short: the stat only)
 FILE_LIMIT = 200_000  # a kept text file shown in full up to this
@@ -169,7 +169,7 @@ def _tests_ci(rec: dict[str, Any], run: runlog.Run, plan: list[dict[str, Any]], 
     for h in runlog.hooks(run.id):
         last[(h["seq"], h["phase"], h["name"])] = h
     for h in last.values():
-        verdict = "passed" if h["code"] == 0 else f"failed (exit {h['code']})"
+        verdict = "passed" if h["code"] == 0 else f"failed ({causes.said(h['code'])})"
         row = rows.get(h["seq"])
         step = row.step if row else h["seq"]
         attempt = f", attempt {row.attempt}" if row and row.attempt > 1 else ""
@@ -279,6 +279,11 @@ def _scope(rec: dict[str, Any], run: runlog.Run, root: Path, project: sdlc.Proje
     if rules:
         lines += ["", "The project's rules among them: approving lets the build change these, and no other rule:"]
         lines += [f"- {f}" for f in rules]
+    before = designscope.approved(project, run, root)  # what a person approved earlier in this run, if anything
+    if wider := [f for f in rules if before is not None and f not in designscope.rules(project.cfg, before.files)]:
+        lines += ["", "New since the design was approved: the build found it needs these, and the approval asked for "
+                      "now is for them:"]
+        lines += [f"- {f}" for f in wider]
     prs, unread = designscope.open_prs(root)
     overlap = designscope.in_flight(run, found.files, prs)
     if overlap:

@@ -20,6 +20,9 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 
+KEYS = ("owners", "exempt")  # [os]: every key it takes
+
+
 class OsSettingsError(ValueError):
     pass
 
@@ -59,9 +62,9 @@ def parse(raw: object, where: Path | str) -> OsSettings:
         return OsSettings()
     if not isinstance(raw, dict):
         raise OsSettingsError(f"{where}: [os] must be a table")
-    unknown = sorted(set(raw) - {"owners", "exempt"})
+    unknown = sorted(set(raw) - set(KEYS))
     if unknown:
-        raise OsSettingsError(f"{where}: unknown key os.{unknown[0]} (known: owners, exempt)")
+        raise OsSettingsError(f"{where}: unknown key os.{unknown[0]} (known: {', '.join(KEYS)})")
     owners = raw.get("owners", [])
     if not isinstance(owners, list) or not all(isinstance(o, str) and o.strip() for o in owners):
         raise OsSettingsError(f"{where}: os.owners must be a list of repo-relative globs")
