@@ -15,7 +15,7 @@ findings to the design yourself, then make the whole coherent. The task key is t
 
 **Review only.** Write no implementation code and create no source file. You write the design file, `REVIEW.md` and
 `mockup.html` in the design folder and, in a flow, `review-findings.md` in the folder your prompt names for kept
-files, and the body of a `The bar:` task in a temporary file, nothing else.
+files, with `tasks.json` there for a `The bar:` task, nothing else.
 
 Follow the repo's rules (root `CLAUDE.md` and those of the folders the design touches) and the project's guidance for
 this stage if it is given below or in `<sdlc dir>/guidance/review-design.md`.

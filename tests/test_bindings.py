@@ -97,10 +97,9 @@ class Flows(unittest.TestCase):
                     yes = any(s["block"] == "factory:approve" and s["binds"] == "head" for s in approvals)
                     self.assertTrue(yes or set(way.values()) <= set(catalog.person_acts), way)
                 self.assertTrue(any("approved" in way.values() for way in ways))
-                # and the merge can close the task only if the pull request names it
+                # and the pull request, which names the task from the run's record (delivery.pr_body), is open first
                 blocks = [s["block"] for s in process["steps"]]
-                self.assertLess(blocks.index("factory:open-pr"), blocks.index("factory:task-name-in-pr"))
-                self.assertLess(blocks.index("factory:task-name-in-pr"), blocks.index("factory:queue"))
+                self.assertLess(blocks.index("factory:open-pr"), blocks.index("factory:queue"))
 
     def test_this_repos_bindings_hold_and_a_decision_is_written_up(self):
         from sfactory import config

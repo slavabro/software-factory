@@ -161,7 +161,8 @@ a subagent.
 
 The gate is a judgment of the head it read, so it changes nothing: no edit, no commit, no test run. What is at the bar
 goes back to the build through the flow (the step after you), and the next review reads the build's answer (section 2b).
-Do not run `factory task new` either: what is left below the bar is filed by the flow, outside your box.
+Do not run `factory task new` either: what is left below the bar is filed by the flow, outside your box; a `The bar:`
+task (section 2b) is kept in `tasks.json` beside the report, and the flow files it too.
 
 **The report** is the step's whole result: save it as `review.json` in the folder your prompt names for kept files
 ("Save any file worth keeping ... in <folder>"), outside a flow in `<OUT>/review.json`. One entry per lens chosen in

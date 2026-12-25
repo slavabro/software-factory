@@ -251,10 +251,14 @@ project binds a kind to it in `.factory/actions.toml`. It runs no looks step.
 
 One flow, and only a change you approved that landed closes a task, once the rollout that carries it is healthy (the
 landing wait's `factory task step close`; the PR only names the task, it never closes it on merge): an approval moves it
-to the next step, and Drop is the explicit way out. What the review gate leaves below its bar is filed the same way, by a task step:
-the gate is an agent step whose box cannot write the task store, so it keeps its report (`review.json`) and the PR's
-`name-in-pr` step, outside the box, files what the bar step left (below the bar, or at it and still open) as one task, kept current across rounds (the PR names it from the run's record);
-filing that fails fails that step, so the run stops there, saying where the findings are kept. Any other agent step that wants tasks made (the upgrade's, the efficiency review's) keeps them as `## <title>` sections in `tasks.md`, and the `file-tasks` step after it (`factory:task-file`) files each once, skipping a title already open, and fails naming the file when it cannot. A variant is a patch (`extends` + `patch`) of the project's main flow, so a step or stage a project adds there
+to the next step, and Drop is the explicit way out. A task left for later takes one path, by a task step: a step keeps what it
+leaves, typed, as `tasks.json` (`{"tasks": [{"title", "body", "priority"}]}`), and a filing step after it, before any
+person is asked (`factory:task-file`; `name-in-pr` in the delivery flows, `file-tasks` elsewhere), outside the agent's box that cannot
+write the task store, files every task the run's steps kept: the bar's (what is below the bar, or at it and still open,
+as one task kept current across rounds), the upgrade's and the efficiency review's, and a review's `The bar:` task. Each
+is filed once in the run; one an open task already has the title of is not filed again, and the open one takes the
+higher priority. The PR names them from the run's record. Filing that fails fails that step, so the run stops there,
+saying where the tasks are kept. A variant is a patch (`extends` + `patch`) of the project's main flow, so a step or stage a project adds there
 is in every variant; a step a variant skips may be gone already, and a variant that no longer fits (the project's main
 flow lacks a step it changes, or a step refers to one it leaves out) runs the main flow, with a warning from
 `factory sdlc check`. Skipping the step that starts a stage keeps the stage, and a stage a patch adds takes the rest of

@@ -66,8 +66,9 @@ test, `factory sdlc check`, skillcheck). Once is a remark; twice is the bar. The
 records it, so the second one is seen:
 
 - A reason a rule here covers is a miss of that rule: the principles lens runs again and holds the work to it.
-- A reason no rule covers is looked up on the board (`factory task board --q "The bar:" --json`). With no open task for
-  it, file one: `factory task new --title "The bar: <the reason in a few words>" --body-file F`, its body the person's
-  words and the task they were said on, by number and title. With one open, the reason has now been given twice: raise
-  it (`factory task change KEY --priority P1`) and say so in the review's report. That task adds the line or the check,
-  by a pull request like any other change to the factory.
+- A reason no rule covers is looked up on the board (`factory task board --q "The bar:" --json`) and kept as a task in
+  `tasks.json` in the folder for kept files (`{"tasks": [{"title", "body", "priority"}]}`): with no open task for it,
+  titled `The bar: <the reason in a few words>`, its body the person's words and the task they were said on, by number
+  and title; with one open, under that task's own title with `"priority": "P1"`, since the reason has now been given
+  twice, and say so in the review's report. The flow files it (an open task under the title is raised, not filed
+  again). That task adds the line or the check, by a pull request like any other change to the factory.

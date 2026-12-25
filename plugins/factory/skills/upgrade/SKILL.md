@@ -46,10 +46,10 @@ we wrote ourselves.
 | security | any advisory fixed | in this run's change, whatever the bump |
 | safe | patch/minor library bump, no breaking change touching our usage | in this run's change, together with the security ones |
 | breaking | major, a breaking change we use, or any runtime image / language version (they change what every test runs on) | only when there is no security or safe upgrade, and alone: one package (with those that move with it) and its code changes; else it waits for a later run |
-| risky | name matches `[upgrade] risky`, or data/infra whose upgrade needs a migration or downtime | a task in `tasks.md` with the notes and a migration plan — never a PR |
-| opportunity | a new feature worth adopting | a task in `tasks.md` with the release-note link and the code it would change |
+| risky | name matches `[upgrade] risky`, or data/infra whose upgrade needs a migration or downtime | a task in `tasks.json` with the notes and a migration plan — never a PR |
+| opportunity | a new feature worth adopting | a task in `tasks.json` with the release-note link and the code it would change |
 
-Do not run `factory task new` or `factory task exists`: your box cannot write the task store. Keep each task as a `## <title>` section in `tasks.md` in the folder for kept files (or the line `Nothing to file.`); the flow's `file-tasks` step files them, skipping any already open under that title. Format and titles: playbook → Tasks and PRs.
+Do not run `factory task new` or `factory task exists`: your box cannot write the task store. Keep the tasks in `tasks.json` in the folder for kept files (`{"tasks": []}` when there are none); the flow's `file-tasks` step files them, not again under a title already open. Format and titles: playbook → Tasks and PRs.
 
 Never `git push` the default branch and never merge — the tools for both are denied; if a step seems to need
 one, stop and say so in the report. One PR per run: what is not in it waits for the next run (say so in the report).

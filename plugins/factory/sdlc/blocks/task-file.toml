@@ -1,6 +1,6 @@
 kind = "script"
 name = "File the tasks"
-does = "Files the tasks an agent step kept in its tasks.md, outside the agent's box that cannot write the task store; each once, a task already open under its title is skipped. A filing that fails fails the step and names the file."
+does = "Files every task the run's steps kept in their tasks.json ({\"tasks\": [{\"title\", \"body\", \"priority\"}]}: the review's bar, an agent's), outside the agent's box that cannot write the task store: the one path a task left for later takes. Each is filed once in the run, and a later round that keeps it again keeps its body current; a task already open under its title is not filed again and takes the higher priority. A flow puts it after each step that keeps tasks, before any person is asked. A filing that fails fails the step and names the files."
 run = ["factory task step file-tasks"]
 runs_in = ["session", "engine"]
 checkout = false

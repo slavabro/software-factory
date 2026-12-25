@@ -20,19 +20,13 @@
       "block": "factory:efficiency",
       "stage": "Review",
       "makes": [
-        "tasks.md"
+        "tasks.json"
       ]
     },
     {
       "id": "file-tasks",
       "block": "factory:task-file",
-      "description": "File the tasks the review kept",
-      "inputs": {
-        "tasks": {
-          "from": "efficiency",
-          "file": "tasks.md"
-        }
-      }
+      "description": "File the tasks the review kept"
     }
   ]
 }

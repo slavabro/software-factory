@@ -530,8 +530,8 @@ class Scenario(EngineCase):
             self.assertEqual([len(self.calls_of(task, s)) for s in ("quick-change", "review-code")], [1, 1], task)
         third = runlog.get(runs[2])
         built = min(runlog.parse_ts(s.begun) for s in third.steps if s.step == "build")  # its first step with code
-        asked = min(runlog.parse_ts(s.begun) for r in runs[:2] for s in runlog.get(r).steps if s.step == "approve-merge")
-        self.assertGreater(built, asked)  # it worked once one of the first two waited for a person
+        away = min(runlog.parse_ts(s.begun) for r in runs[:2] for s in runlog.get(r).steps if s.step == "name-in-pr")
+        self.assertGreater(built, away)  # it worked once one of the first two had no code left before the person
 
 
     async def test_two_changes_waiting_to_land_do_not_stop_a_third_task_from_working(self):

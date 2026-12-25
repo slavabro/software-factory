@@ -245,6 +245,16 @@ def naming(cfg: Config, target: str, subject: str) -> tuple[str, str]:
     return found.display(subject), mention
 
 
+def title(cfg: Config, target: str, subject: str) -> str:
+    """The subject's own title ("Export to CSV"), "" when it has none or it cannot be read."""
+    found = BY_KEY.get(target)
+    if found is None or found.find is None or not subject:
+        return ""
+    with contextlib.suppress(*UNREAD):
+        return str(found.find(cfg, subject).title)
+    return ""
+
+
 def port_of(target: Target, needs: str) -> Port | None:
     """The port an action's `needs` is checked against: its target's, else the one that offers it."""
     if target.port is not None:

@@ -11,6 +11,7 @@ import datetime as dt
 import io
 import json
 import os
+import re
 import sys
 import tempfile
 import unittest
@@ -527,85 +528,26 @@ class Steps(unittest.TestCase):
         self.assertEqual(steps.close(self.env(run), self.repo), "the run has no task: nothing to close")
         self.assertNotIn("Closes", self.tracker.reference("1", closing=False))
 
-    def gate_left(self, run: runlog.Run, findings: list[dict], attempt: int = 1) -> dict[str, str]:
-        """What the bar step kept as left, as the name-in-pr step is given it (its input `left`)."""
-        out = outputs.folder(run.id, "bar", attempt)
+    def kept(self, run: runlog.Run, step: str, tasks: list[dict] | str) -> dict[str, str]:
+        """A step of the run that ended keeping `tasks` in its tasks.json, as the run's record shows it."""
+        row = runlog.begin(run.id, step)
+        out = outputs.folder(run.id, step, row.attempt)
         out.mkdir(parents=True, exist_ok=True)
-        (out / "left.json").write_text(json.dumps({"findings": findings}))
-        return {**self.env(run), "FACTORY_IN_LEFT": str(out / "left.json")}
-
-    MINOR = {"lenses": ["code"], "severity": "minor", "place": "manifests.py:36", "finding": "`*` matches `/`",
-             "fix": "match one segment at a time"}
-
-    def test_what_the_review_gate_left_is_filed_once_by_the_step_after_it(self):
-        # the gate is an agent step: its box cannot write the task store, so `factory task new` failed there (#484) and the
-        # findings were left with no one to file them. The task step after it runs outside the box and files them.
-        key = self.tracker.create(Draft(title="Tidy the scan", kind="bug")).key
-        run = runlog.start(self.project, str(self.repo), "quality-fix", target="task", subject=key)
-        env = self.gate_left(run, [self.MINOR])
-        steps.name_in_pr(env, self.repo)
-        made = json.loads(Path(env["FACTORY_RESULT"]).read_text())["events"]
-        steps.name_in_pr(env, self.repo)  # run again (a retry, the sync path), it files nothing twice
-        left = [t for t in self.tracker.tasks() if t.key != key]
-        found = ("- [code, minor] `manifests.py:36`: `*` matches `/`. Fix: match one segment at a time.\n\n"
-                 f"Left by the review of run `{run.id}`.\n")
-        self.assertEqual(made, [{"event": "task.created", "data": {"task": left[0].key}}])
-        self.assertEqual([(t.title, t.body) for t in left], [(f"Left by the review of Tidy the scan (#{key})", found)])
-        self.assertEqual(TaskStore().get(self.project, left[0].key).title, left[0].title)
-        # a later round of the gate left something else: the same task holds what is left now
-        more = {**self.MINOR, "place": "x.py", "finding": "one more", "fix": ""}
-        steps.name_in_pr(self.gate_left(run, [self.MINOR, more], attempt=2), self.repo)
-        self.assertEqual([t.body.splitlines()[1] for t in self.tracker.tasks() if t.key != key],
-                         ["- [code, minor] `x.py`: one more."])
-
-    def test_a_gate_that_left_nothing_files_nothing(self):
-        key = self.tracker.create(Draft(title="Tidy the scan")).key
-        run = runlog.start(self.project, str(self.repo), "quality-fix", target="task", subject=key)
-        self.assertEqual(steps.name_in_pr(self.gate_left(run, []), self.repo), "the review left nothing to file")
-        self.assertEqual([t.key for t in self.tracker.tasks()], [key])
-
-    def test_findings_that_cannot_be_filed_fail_the_step_and_say_where_they_are_kept(self):
-        key = self.tracker.create(Draft(title="Tidy the scan")).key
-        run = runlog.start(self.project, str(self.repo), "quality-fix", target="task", subject=key)
-        env = self.gate_left(run, [self.MINOR])
-        with mock.patch.object(memory.MemoryTracker, "create", side_effect=steps.TrackerError("the tracker is down")):
-            with self.assertRaisesRegex(steps.StepError, "could not be filed .*the tracker is down.*kept in .*left.json"):
-                steps.name_in_pr(env, self.repo)
-
-    def test_every_shipped_review_gate_has_a_bar_whose_leftovers_the_naming_step_files(self):
-        project = sdlc.load(config.load(ROOT))
-        gated = 0
-        for name in project.processes:
-            plan = flow.plan(project, name)
-            gates = [e for e in plan if e["block"] == "factory:review-code"]
-            if not gates:
-                continue
-            gated += 1
-            with self.subTest(flow=name):
-                self.assertIn("review.json", gates[0]["makes"])
-                bar = next(e for e in plan if e["block"] == "factory:review-bar")
-                self.assertEqual(bar["inputs"]["review"], {"from": gates[0]["id"], "file": "review.json"})
-                self.assertIn("left.json", bar["makes"])
-                namer = next(e for e in plan if e["block"] == "factory:task-name-in-pr")
-                self.assertGreater(plan.index(namer), plan.index(bar))
-                self.assertEqual(namer["inputs"]["left"], {"from": bar["id"], "file": "left.json"})
-        self.assertGreaterEqual(gated, 3)  # feature delivery, quick fix, quick change
-
-    def kept_tasks(self, run: runlog.Run, text: str, step: str = "upgrade") -> dict[str, str]:
-        """An agent step's kept tasks.md, as the file-tasks step is given it (its input `tasks`)."""
-        out = outputs.folder(run.id, step, 1)
-        out.mkdir(parents=True, exist_ok=True)
-        (out / "tasks.md").write_text(text)
-        return {**self.env(run), "FACTORY_IN_TASKS": str(out / "tasks.md")}
+        text = tasks if isinstance(tasks, str) else json.dumps({"tasks": tasks})
+        (out / steps.KEPT_TASKS).write_text(text)
+        runlog.output_begin(run.id, row.seq, step, row.attempt, base="")
+        runlog.output_end(run.id, row.seq, kept=[{"name": steps.KEPT_TASKS, "bytes": len(text)}])
+        runlog.end(run.id, "ok")
+        return self.env(run)
 
     def test_each_kept_task_is_filed_once_with_its_priority(self):
-        # the upgrade and efficiency skills ran `factory task new` in the agent's box, which cannot open the task store (#519)
+        # an agent's box cannot write the task store (#484, #519): a step keeps its tasks, and one step outside the box files them
         run = runlog.start(self.project, str(self.repo), "upgrade")
-        env = self.kept_tasks(run, "## Upgrade db 15 → 17\nPriority: P1\nNeeds a migration.\n\n"
-                                   "## Adopt streams from http 3.2\nReplaces our poller.\n")
+        env = self.kept(run, "upgrade", [{"title": "Upgrade db 15 → 17", "body": "Needs a migration.", "priority": "P1"},
+                                         {"title": "Adopt streams from http 3.2", "body": "Replaces our poller."}])
         said = steps.file_tasks(env, self.repo)
         made = json.loads(Path(env["FACTORY_RESULT"]).read_text())["events"]
-        steps.file_tasks(env, self.repo)  # run again (a retry), it files nothing twice
+        self.assertEqual(steps.file_tasks(env, self.repo), "nothing new to file")  # run again (a retry): nothing twice
         tasks = sorted(self.tracker.tasks(), key=lambda t: t.title)
         self.assertEqual([(t.title, t.body, t.priority) for t in tasks],
                          [("Adopt streams from http 3.2", "Replaces our poller.", ""),
@@ -615,30 +557,51 @@ class Steps(unittest.TestCase):
         self.assertTrue(all(t.title in said for t in tasks))
         self.assertEqual({TaskStore().get(self.project, t.key).title for t in tasks}, {t.title for t in tasks})
 
-    def test_a_kept_task_already_open_under_its_title_is_skipped(self):
-        self.tracker.create(Draft(title="Upgrade db 15 → 17"))
-        run = runlog.start(self.project, str(self.repo), "upgrade")
-        self.assertEqual(steps.file_tasks(self.kept_tasks(run, "## upgrade DB 15 → 17\nAgain.\n"), self.repo),
-                         "nothing new to file")
-        self.assertEqual(len(self.tracker.tasks()), 1)
+    def test_every_step_of_the_run_that_kept_tasks_is_filed_and_a_later_round_keeps_its_task_current(self):
+        run = runlog.start(self.project, str(self.repo), "quality-fix")
+        self.kept(run, "gate", [{"title": "The bar: name the signal", "body": "Said twice."}])
+        env = self.kept(run, "bar", [{"title": "Left by the review", "body": "- one"}])
+        steps.file_tasks(env, self.repo)
+        self.assertEqual(sorted(t.title for t in self.tracker.tasks()), ["Left by the review", "The bar: name the signal"])
+        env = self.kept(run, "bar", [{"title": "Left by the review", "body": "- one\n- two"}])  # the bar's next round
+        steps.file_tasks(env, self.repo)
+        left = [t for t in self.tracker.tasks() if t.title == "Left by the review"]
+        self.assertEqual([t.body for t in left], ["- one\n- two"])  # the same task holds what is left now
 
-    def test_nothing_to_file_files_nothing(self):
+    def test_a_task_open_under_its_title_is_not_filed_again_and_takes_the_higher_priority(self):
+        key = self.tracker.create(Draft(title="The bar: name the signal", priority="P2")).key
+        run = runlog.start(self.project, str(self.repo), "quality-fix")
+        env = self.kept(run, "gate", [{"title": "the bar: Name the signal", "body": "Again.", "priority": "P1"}])
+        steps.file_tasks(env, self.repo)
+        self.assertEqual([(t.key, t.priority) for t in self.tracker.tasks()], [(key, "P1")])  # given twice: raised
+        env = self.kept(run, "gate", [{"title": "The bar: name the signal", "body": "Again.", "priority": "P3"}])
+        self.assertEqual(steps.file_tasks(env, self.repo), "nothing new to file")
+        self.assertEqual(self.tracker.get(key).priority, "P1")  # never lowered
+
+    def test_nothing_kept_files_nothing(self):
         run = runlog.start(self.project, str(self.repo), "efficiency")
-        self.assertEqual(steps.file_tasks(self.kept_tasks(run, "Nothing to file.\n", "efficiency"), self.repo),
-                         "nothing to file")
-        self.assertEqual(steps.file_tasks(self.env(run), self.repo), "nothing to file")  # no kept file
+        self.assertEqual(steps.file_tasks(self.env(run), self.repo), "nothing to file")  # no step kept any
+        self.assertEqual(steps.file_tasks(self.kept(run, "efficiency", []), self.repo), "nothing to file")
+        self.assertEqual(self.tracker.tasks(), [])
+
+    def test_kept_tasks_not_of_the_shape_fail_the_step_naming_the_file(self):
+        run = runlog.start(self.project, str(self.repo), "upgrade")
+        for text, said in (("## Upgrade db\nx\n", "not JSON"), (json.dumps({"tasks": [{"body": "x"}]}), "title"),
+                           (json.dumps({"tasks": [{"title": "x", "priority": "urgent"}]}), "priority")):
+            with self.subTest(text=text), self.assertRaisesRegex(steps.StepError, f"tasks.json.*{said}"):
+                steps.file_tasks(self.kept(run, "upgrade", text), self.repo)
         self.assertEqual(self.tracker.tasks(), [])
 
     def test_kept_tasks_that_cannot_be_filed_fail_the_step_and_say_where_they_are_kept(self):
         run = runlog.start(self.project, str(self.repo), "upgrade")
-        env = self.kept_tasks(run, "## Upgrade db\nx\n")
+        env = self.kept(run, "upgrade", [{"title": "Upgrade db", "body": "x"}])
         with mock.patch.object(memory.MemoryTracker, "create", side_effect=steps.TrackerError("the tracker is down")):
-            with self.assertRaisesRegex(steps.StepError, "could not be filed .*the tracker is down.*kept in .*tasks.md"):
+            with self.assertRaisesRegex(steps.StepError, "could not be filed .*the tracker is down.*kept in .*tasks.json"):
                 steps.file_tasks(env, self.repo)
 
     def test_a_failure_after_some_kept_tasks_are_filed_still_records_those(self):
         run = runlog.start(self.project, str(self.repo), "upgrade")
-        env = self.kept_tasks(run, "## Upgrade db\nx\n\n## Upgrade cache\ny\n")
+        env = self.kept(run, "upgrade", [{"title": "Upgrade db", "body": "x"}, {"title": "Upgrade cache", "body": "y"}])
         create = memory.MemoryTracker.create
         calls = []
 
@@ -649,7 +612,7 @@ class Steps(unittest.TestCase):
             return create(tracker, draft)
 
         with mock.patch.object(memory.MemoryTracker, "create", second_fails):
-            with self.assertRaisesRegex(steps.StepError, "could not be filed .*kept in .*tasks.md"):
+            with self.assertRaisesRegex(steps.StepError, "could not be filed .*kept in .*tasks.json"):
                 steps.file_tasks(env, self.repo)
         [filed] = self.tracker.tasks()
         self.assertEqual(filed.title, "Upgrade db")
@@ -657,20 +620,38 @@ class Steps(unittest.TestCase):
         events = json.loads(Path(env["FACTORY_RESULT"]).read_text())["events"]
         self.assertEqual([e["data"]["task"] for e in events if e["event"] == "task.created"], [filed.key])
 
-    def test_every_shipped_flow_whose_agent_step_keeps_tasks_files_them(self):
-        # the starters a project copies its flows from (sdlc.starters), and the flows this repo runs
+    def test_every_shipped_flow_files_what_a_step_kept_before_a_person_is_asked(self):
+        # one path: a step keeps its tasks typed (tasks.json) and a filing step after it files them, before any person
+        # is asked (an answer may end the run). Not always the very next step: a step that needs no code gives the run's
+        # place back (runlog.step_away), so the delivery flows file with the other no-code steps before the merge
+        # question rather than between the bar and Open the PR.
         flows = {f"starter {name}": json.loads(path.read_text()).get("steps", []) for name, path in sdlc.starters().items()}
         project = sdlc.load(config.load(ROOT))
         flows.update({name: flow.plan(project, name) for name in project.processes})
         keeping = set()
         for name, plan in flows.items():
-            for step in (e for e in plan if "tasks.md" in (e.get("makes") or [])):
+            if any(e.get("block") == "factory:review-code" for e in plan) and not name.startswith("starter "):
+                self.assertIn(steps.KEPT_TASKS, next(e for e in plan if e["block"] == "factory:review-bar")["makes"])
+            for step in (e for e in plan if steps.KEPT_TASKS in (e.get("makes") or [])):
                 keeping.add(name)
                 with self.subTest(flow=name, step=step["id"]):
-                    filer = plan[plan.index(step) + 1]
-                    self.assertEqual(filer["block"], "factory:task-file")
-                    self.assertEqual(filer["inputs"]["tasks"], {"from": step["id"], "file": "tasks.md"})
-        self.assertLessEqual({"starter upgrade", "starter efficiency"}, keeping)
+                    after = plan[plan.index(step) + 1:]
+                    filer = next(i for i, e in enumerate(after) if e.get("block") == "factory:task-file")
+                    asked = [e["id"] for e in after[:filer] if project.blocks[e["block"]].kind == "human"]
+                    self.assertEqual(asked, [])
+                    self.assertFalse(after[filer].get("inputs"))  # it reads what the run kept: nothing to wire
+        self.assertLessEqual({"starter upgrade", "starter efficiency", "feature-delivery", "quick-change"}, keeping)
+
+    def test_no_skill_an_unattended_step_runs_writes_the_task_store_itself(self):
+        # filing has one path: the agent keeps tasks.json. A line naming `factory task new|change` says not to, except
+        # design-task's split into sub-tasks, which runs with a person there and says never in an unattended run.
+        for path in sorted((ROOT / "plugins" / "factory" / "skills").rglob("*.md")):
+            if "design-task" in path.parts:
+                continue
+            for line in path.read_text().splitlines():
+                if re.search(r"factory task (new|change)\b", line):
+                    with self.subTest(file=str(path.relative_to(ROOT)), line=line[:80]):
+                        self.assertRegex(line, r"\b(Do not|never)\b")
 
     def test_change_leaves_blank_fields_and_clears_a_dash(self):
         key = self.tracker.create(Draft(title="x", bucket="Now", priority="P2")).key

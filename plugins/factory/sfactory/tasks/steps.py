@@ -9,10 +9,8 @@ FACTORY_TARGET and FACTORY_SUBJECT (the run's task), and what the action was giv
                  tasks it names in `blocked_by` are added to the task's own; it leaves the step's result alone
     approved     the build's first action: the design's status line says it was approved (FACTORY_IN_DESIGN_DECISION,
                  the person's answer at the design gate), so the design lands saying so
-    name-in-pr   the tracker's reference to the task added to the run's open PR (never a closing one: merging
-                 does not close the task); with the input `left` (the bar step's kept left.json), what the
-                 review left filed as one task, once, and named there too
-    file-tasks   the tasks an agent step kept in its `tasks.md` (the input `tasks`), each filed once, outside the box
+    file-tasks   every task the run's steps kept (KEPT_TASKS: the review's bar, an agent's), each filed once, outside
+                 the agent's box: the one path a task left for later takes
     close        the run's task done, once the lane has landed the run's change and the rollout that carries it is
                  healthy (or the project ships nothing): the one step that closes a task
     intake-context, intake-check, intake-create
@@ -33,14 +31,14 @@ from collections.abc import Mapping
 from pathlib import Path
 
 from .. import config as config_mod
-from .. import board, designscope, lenses, runlog, targets
+from .. import board, designscope, outputs, runlog, targets
 from ..engine import checkout_of
 from ..look import spec as look_spec
 from ..merge import queue as lane_queue
 from ..merge import rollouts
 from ..merge.model import TEMPFAIL
 from . import intake
-from .model import CHANGEABLE, MOVES, STATUS_WORDS, Change, Draft, Task, move_problems
+from .model import CHANGEABLE, MOVES, PRIORITIES, STATUS_WORDS, Change, Draft, Task, draft_problems, move_problems
 from .port import NotFound, Tracker, TrackerError, open_tracker
 from .settings import SettingsError, TaskSettings, load
 from .store import TaskStore
@@ -225,61 +223,81 @@ def scope(env: Mapping[str, str], cwd: Path) -> str:
     return said
 
 
-def file_left(run: runlog.Run, tracker: Tracker, key: str, path: str, env: Mapping[str, str]) -> Task | None:
-    """What the review left for a later task (the bar step's kept `left.json`, the step's input `left`: the findings
-    below its bar, and those at it that came back the same after a build), filed as one task the first time and kept
-    current after: the review runs in an agent's box, which cannot write the task store, so this step, outside the
-    box, files them. None when nothing is left, or there is nothing to read. Filing that fails fails the step, which
-    says where the findings are kept: they are never dropped in silence."""
-    kept = lenses.read_report(Path(path))[0] if path else None
-    found = lenses.lines(kept.get("findings", [])) if kept is not None else []
-    if not found:
-        return None
-    body = "\n".join(found) + f"\n\nLeft by the review of run `{run.id}`.\n"
+KEPT_TASKS = "tasks.json"  # what a step leaves for later: {"tasks": [{"title", "body", "priority"?}]}
+
+
+def read_kept(path: Path) -> list[Draft]:
+    """The tasks a step kept, as drafts; StepError naming the file when it is not of the shape."""
     try:
-        draft = Draft(title=f"Left by the review of {tracker.get(key).title} (#{key})", body=body,
-                      marker=f"review-left:{run.id}")
-        task = create_once(run, tracker, draft, env)
-        if task.body.strip() != body.strip():  # a later round of the review: the task holds what is left now
-            task = tracker.update(task.key, Change({"body": body}))
-            TaskStore().apply(run.project, tracker.where(), [task])
-    except TrackerError as e:
-        raise StepError(f"what the review left could not be filed ({e}); it is kept in {path}") from None
-    return task
+        found = json.loads(path.read_text())
+    except (OSError, ValueError) as e:
+        raise StepError(f"{path}: not JSON ({str(e)[:200]})") from None
+    items = found.get("tasks") if isinstance(found, dict) else None
+    if not isinstance(items, list):
+        raise StepError(f'{path}: {{"tasks": [{{"title", "body", "priority"}}, …]}}')
+    drafts = []
+    for n, item in enumerate(items, 1):
+        title = item.get("title") if isinstance(item, dict) else None
+        if not isinstance(title, str) or not title.strip():
+            raise StepError(f"{path}: task #{n} has no title")
+        draft = Draft(title=title.strip(), body=str(item.get("body") or "").strip(),
+                      priority=str(item.get("priority") or ""))
+        if problems := draft_problems(draft):
+            raise StepError(f"{path}: task #{n}: " + "; ".join(problems))
+        drafts.append(draft)
+    return drafts
+
+
+def kept_files(run: runlog.Run) -> list[Path]:
+    """Each step's KEPT_TASKS as its latest attempt kept it, in the order the steps ran: a later round of a step
+    replaces what its earlier round kept."""
+    latest: dict[str, Path] = {}
+    for o in runlog.outputs(run.id):
+        if any(k.get("name") == KEPT_TASKS and k.get("bytes") for k in o.get("kept") or []):
+            latest.pop(o["step"], None)
+            latest[o["step"]] = outputs.folder(run.id, o["step"], o["attempt"]) / KEPT_TASKS
+    return list(latest.values())
 
 
 def file_tasks(env: Mapping[str, str], cwd: Path) -> str:
-    """The tasks an agent step kept in its `tasks.md` (the step's input `tasks`), each filed once. The agent's box cannot
-    write the task store, so it keeps them and this step, outside the box, files them. The file holds one `## <title>`
-    section per task (the body under it; a first body line `Priority: <value>` sets the priority), or the line `Nothing
-    to file.`. A task whose title an open task already has is skipped, and a run again files nothing twice (the marker).
-    Filing that fails fails the step, which says where the file is kept."""
-    path = env.get("FACTORY_IN_TASKS", "")
-    found = Path(path).read_text() if path and Path(path).is_file() else ""
-    sections = [s for s in re.split(r"^## +", found, flags=re.M)[1:] if s.strip()]
-    if not sections:
+    """Every task the run's steps kept (`kept_files`), filed: the one path a task left for later takes. A step keeps
+    its tasks typed, in KEPT_TASKS, because an agent's box cannot write the task store; this step, outside it, files
+    them. Each is filed once in the run (its marker: the run and its title), and a later round that keeps it again with
+    another body changes the body of the one filed. A task an open one already has the title of is not filed again:
+    the open one takes the higher of the two priorities (a reason given twice is raised). Filing that fails fails
+    the step, which says where the tasks are kept; what was filed before is recorded."""
+    run = runlog.get(env.get("FACTORY_RUN", ""))
+    if run is None:
+        raise StepError("this runs inside a flow run (no FACTORY_RUN)")
+    paths = kept_files(run)
+    kept = [(path, read_kept(path)) for path in paths]
+    if not any(drafts for _, drafts in kept):
         return "nothing to file"
-    run, _, _, tracker = context(env, cwd)
+    _, _, _, tracker = context(env, cwd)
     made: list[Task] = []
     try:
         known = list(tracker.tasks())
-        open_titles = {t.title.strip().lower() for t in known if not t.is_closed}
-        markers = {t.marker for t in known if t.marker}
-        for section in sections:
-            title, _, body = section.partition("\n")
-            title, body = title.strip(), body.strip()
-            priority = ""
-            if m := re.match(r"Priority:\s*(\S+)\s*\n?", body, flags=re.I):
-                priority, body = m.group(1), body[m.end():].strip()
-            slug = re.sub(r"[^a-z0-9]+", "-", title.lower()).strip("-")
-            draft = Draft(title=title, body=body, priority=priority, marker=f"filed:{run.id}:{slug}")
-            if title.lower() in open_titles and draft.marker not in markers:
-                continue  # an earlier run filed it, and it is still open
-            made.append(_found_or_made(tracker, draft))
+        mine = {t.marker: t for t in known if t.marker}
+        open_ = {t.title.strip().lower(): t for t in known if not t.is_closed}
+        for _, drafts in kept:
+            for draft in drafts:
+                marker = f"filed:{run.id}:" + re.sub(r"[^a-z0-9]+", "-", draft.title.lower()).strip("-")
+                if (task := mine.get(marker)) is not None:
+                    if task.body.strip() != draft.body:  # a later round: the task holds what is left now
+                        made.append(tracker.update(task.key, Change({"body": draft.body})))
+                elif (task := open_.get(draft.title.lower())) is not None:
+                    if draft.priority and (task.priority not in PRIORITIES
+                                           or PRIORITIES.index(draft.priority) < PRIORITIES.index(task.priority)):
+                        made.append(tracker.update(task.key, Change({"priority": draft.priority})))
+                else:
+                    task = tracker.create(Draft(title=draft.title, body=draft.body, priority=draft.priority,
+                                                marker=marker))
+                    mine[marker] = open_[draft.title.lower()] = task
+                    made.append(task)
     except TrackerError as e:
         if made:  # what was filed before the failure is in the tracker: the projection shows it too
             record(run, tracker, made, env)
-        raise StepError(f"the tasks could not be filed ({e}); they are kept in {path}") from None
+        raise StepError(f"the tasks could not be filed ({e}); they are kept in {', '.join(map(str, paths))}") from None
     if made:
         record(run, tracker, made, env)
     return "; ".join(f"{t.key} {t.title}" for t in made) or "nothing new to file"
@@ -314,17 +332,6 @@ def approved(env: Mapping[str, str], cwd: Path) -> str:
     if made != text:
         file.write_text(made)
     return f"{path}: {APPROVED}"
-
-
-def name_in_pr(env: Mapping[str, str], cwd: Path) -> str:
-    """The task filed from what the run's review gate left (`file_left`), when it left something. The PR names the
-    run's task and that task from the run's record (`delivery.pr_body`): this step writes nothing there."""
-    run, _, _, tracker = context(env, cwd)
-    key = run.on("task")
-    if not key:
-        raise StepError("the run has no task")
-    left = file_left(run, tracker, key, env.get("FACTORY_IN_LEFT", ""), env)
-    return f"filed {left.key} {left.title}" if left else "the review left nothing to file"
 
 
 def close(env: Mapping[str, str], cwd: Path) -> str:
@@ -461,10 +468,9 @@ def intake_create(env: Mapping[str, str], cwd: Path) -> str:
 
 
 MOVE_PACE = 1.0  # seconds between writes: trackers rate-limit creation (GitHub's secondary limits)
-STEPS = {"apply": apply, "start": start, "scope": scope, "approved": approved, "name-in-pr": name_in_pr,
-         "file-tasks": file_tasks, "close": close, "move-check": move_check,
-         "move": move, "intake-context": intake_context, "intake-check": intake_check,
-         "intake-create": intake_create}
+STEPS = {"apply": apply, "start": start, "scope": scope, "approved": approved, "file-tasks": file_tasks,
+         "close": close, "move-check": move_check, "move": move, "intake-context": intake_context,
+         "intake-check": intake_check, "intake-create": intake_create}
 
 
 def main(name: str, env: Mapping[str, str] | None = None, cwd: Path | None = None) -> int:
