@@ -492,11 +492,49 @@ class ProcessTest(unittest.TestCase):
     def test_one_session_per_worktree(self):
         with tempfile.TemporaryDirectory() as tmp:
             first, second = process.WorktreeLock(Path(tmp)), process.WorktreeLock(Path(tmp))
-            self.assertTrue(first.acquire(timeout=1))
-            self.assertFalse(second.acquire(timeout=0.5))
+            self.assertTrue(first.acquire())
+            self.assertFalse(second.acquire())
             first.release()
-            self.assertTrue(second.acquire(timeout=1))
+            self.assertTrue(second.acquire())
             second.release()
+
+    def test_a_session_waits_for_the_one_holding_its_worktree_until_that_one_ends_with_no_time_of_its_own(self):
+        """The earlier session's end releases the lock (flock): that event, not a number of seconds, lets the next
+        one in; meanwhile it beats, so the server and a person see it is alive and can stop it."""
+        import asyncio
+        import inspect
+
+        self.assertNotIn("timeout", inspect.signature(process.WorktreeLock.acquire).parameters)
+        self.assertFalse(hasattr(agent, "LOCK_WAIT"))
+
+        async def go(tmp: str) -> None:
+            first, second = process.WorktreeLock(Path(tmp)), process.WorktreeLock(Path(tmp))
+            self.assertTrue(first.acquire())
+            beats: list[int] = []
+            waiting = asyncio.create_task(second.held(lambda: beats.append(1), every=0.05))
+            await asyncio.sleep(0.3)
+            self.assertFalse(waiting.done())
+            self.assertTrue(beats)  # alive while it waits
+            first.release()
+            await asyncio.wait_for(waiting, 5)
+            self.assertFalse(process.WorktreeLock(Path(tmp)).acquire())  # the second holds it now
+            second.release()
+            # stopped while it waits: it never holds the worktree afterwards
+            self.assertTrue(first.acquire())
+            third = process.WorktreeLock(Path(tmp))
+            stopped = asyncio.create_task(third.held(lambda: None, every=0.05))
+            await asyncio.sleep(0.1)
+            stopped.cancel()
+            with self.assertRaises(asyncio.CancelledError):
+                await stopped
+            first.release()
+            await asyncio.sleep(0.2)
+            fourth = process.WorktreeLock(Path(tmp))
+            self.assertTrue(fourth.acquire())
+            fourth.release()
+
+        with tempfile.TemporaryDirectory() as tmp:
+            asyncio.run(go(tmp))
 
 class BuildIdTest(unittest.TestCase):
     def test_stable_and_blind_to_tests_and_caches(self):
