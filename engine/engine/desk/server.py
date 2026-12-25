@@ -56,7 +56,7 @@ from engine import settings as settings_mod
 from engine.activities import flows as flow_acts
 from engine.desk import act_pages, assets, backlog_pages, ci_pages, flows_pages, inbox_pages, overview, pages, repos
 from engine.factory import atonce
-from engine.desk import settings_pages
+from engine.desk import review_pages, settings_pages, user_pages
 from engine.factory import board as factory_board
 from engine.factory import brief as factory_brief
 from engine.factory import report_page as factory_report_page
@@ -710,6 +710,22 @@ class Desk:
                 error = str(e)
             return Response(200, settings_pages.settings_page(settings, project, project_read, error, form, done,
                                                               args.get("workflow", "")))
+        if path == "/review":
+            project = args.get("project", "")
+            if project not in {n for _, n in ops.ci_projects(settings)}:
+                return Response(404, pages.message_page(settings, "Not found", "That is not one of the engine's repos."))
+            ctx = api.Ctx(settings, "desk", lambda op: self.on_engine(settings, op), None, self.readings)
+            practices_read = lenses_read = None
+            try:
+                practices_read = api.perform(api.READS["practices"], ctx, {"project": project})
+                lenses_read, error = api.perform(api.READS["lenses"], ctx, {"project": project}), ""
+            except (ops.OpError, api.Refused) as e:
+                error = str(e)
+            return Response(200, review_pages.review_page(settings, project, practices_read, lenses_read, error, form,
+                                                          done, args.get("workflow", "")))
+        if path == "/rules":
+            return Response(200, review_pages.rules_page(settings, api.perform(api.READS["rules"], api.Ctx(
+                settings, "desk", lambda op: self.on_engine(settings, op), None, self.readings), {})))
         if path in ("/flows", "/flows/one"):
             try:
                 catalogue, flows_read = self.catalogue(settings)
@@ -869,14 +885,17 @@ class Desk:
             said = {"fleet-set": "The machine is changed.", "fleet-remove": "The machine left the fleet; its token "
                     "no longer works."}.get(done, "")
             return Response(200, pages.fleet_page(settings, ops.fleet(settings), form, time.time(), None,
-                                                  pages.notice("done", "Done", said) if said else ""))
+                                                  pages.notice("done", "Done", said) if said else "",
+                                                  self.yours(settings, ("machine",), form, "fleet", done)))
         if path == "/costs":
             try:
                 days = ui_list.window(args.get("days"))  # every day until the person picks a window
                 spend = self.costs(settings, days)
             except Exception as e:  # noqa: BLE001 — the reason, never a traceback
                 return Response(500, pages.error_page(settings, "Costs", _short(e)))
-            return Response(200, pages.costs_page(settings, spend, self.readings.of("costs").peek(days), args))
+            return Response(200, pages.costs_page(settings, spend, self.readings.of("costs").peek(days), args,
+                                                  self.yours(settings, ("cost", "budgets", "org"), form, "costs",
+                                                             args.get("done", ""))))
         if path in ("/ci", "/ci/project", "/ci/pipeline"):
             return self.ci_page(path, args, settings, form)
         if path.startswith("/backlog"):
@@ -1103,6 +1122,27 @@ class Desk:
                                                       backlog_pages.settings_url(project_id)))
             return Response(200, backlog_pages.confirm_settings(settings, project_id, before, after, changes, fields,
                                                                  form))
+        if action == "practice-set":
+            fields = {k: v for k, v in args.items() if k not in ("action", "form", "confirmed")}
+            back = review_pages.review_url(fields.get("project", ""))
+            try:
+                shown = api.perform(api.ACTIONS[action], api.Ctx(settings, "desk",
+                                    lambda op: self.on_engine(settings, op), None, self.readings), fields, preview=True)
+            except api.Refused as e:
+                return Response(409, pages.error_page(settings, "Practice", str(e), back))
+            return Response(200, pages.confirm_preview(settings, api.ACTIONS[action].says, action, shown, fields,
+                                                       form, back))
+        if action == "user-set":
+            fields = {k: v for k, v in args.items() if k not in ("action", "form", "confirmed")}
+            back = "/fleet#yours" if fields.get("page") == "fleet" else "/costs#yours"
+            try:
+                shown = api.perform(api.ACTIONS[action], api.Ctx(settings, "desk",
+                                    lambda op: self.on_engine(settings, op), None, self.readings),
+                                    {k: v for k, v in fields.items() if k != "page"}, preview=True)
+            except api.Refused as e:
+                return Response(409, pages.error_page(settings, "Your settings", str(e), back))
+            return Response(200, pages.confirm_preview(settings, api.ACTIONS[action].says, action, shown, fields,
+                                                       form, back))
         if action == "at-once-set":
             fields = {k: v for k, v in args.items() if k not in ("action", "form", "confirmed")}
             try:
@@ -1222,6 +1262,16 @@ class Desk:
             return Response(500, pages.error_page(shown, "Not done", _short(e), back))
         return Response(303, "", headers={"Location": location})
 
+    def yours(self, settings: EngineSettings, sections: tuple[str, ...], form: str, page: str, done: str) -> str:
+        """The person's own settings this page holds, from the `user-settings` read (the API's and the CLI's)."""
+        said = pages.notice("done", "Done", "Your settings are changed.") if done == "user-set" else ""
+        try:
+            read = api.perform(api.READS["user-settings"], api.Ctx(settings, "desk",
+                               lambda op: self.on_engine(settings, op), None, self.readings), {})
+        except (ops.OpError, api.Refused) as e:
+            return pages.part("Your settings", pages.alert("failed", "Not read", pages.e(str(e))))
+        return said + user_pages.user_part(read, sections, form, page)
+
     def act(self, action: str, fields: dict[str, str], settings: EngineSettings, local: bool = False) -> str:
         """Make the change through the one table of actions (engine/api.py, as the API and the CLI do), logged as the
         desk's; where to go next. `local`: the request came from this machine."""
@@ -1231,6 +1281,7 @@ class Desk:
         given = changed_only(fields) if action == "act" else dict(fields)
         then = given.pop("then", "") if action in ("answer", "discuss") else ""
         to = given.pop("to", "") if action in ("pause", "resume") else ""
+        page = given.pop("page", "") if action == "user-set" else ""
         keep = dict(parse_qsl(given.pop("keep", ""))) if action in ("answer", "discuss") else {}
         if action == "answer":
             given = answer_words(given)
@@ -1243,6 +1294,8 @@ class Desk:
         self.readings.changed()
         if to == "backlog":
             return backlog_pages.backlog_url(_schedule_owner(settings, given["schedule"]), {"done": action})
+        if action == "user-set":
+            return ("/fleet" if page == "fleet" else "/costs") + "?" + urlencode({"done": action}) + "#yours"
         where = self.after(action, given, result, settings)
         keep = {k: v for k, v in keep.items() if k in dict(inbox_pages.FILTERS)} | ({"open": then} if then else {})
         return where + "&" + urlencode(keep) if keep else where
@@ -1273,6 +1326,9 @@ class Desk:
             return "/projects?" + urlencode({"done": "remove-repo", "entry": result.entry, "about": result.project})
         if action == "settings-set":
             return settings_pages.settings_url(project, {"done": "settings-set", "workflow": result["workflow"]})
+        if action == "practice-set":
+            return review_pages.review_url(project, {"done": "practice-set", "workflow": result["workflow"]}) + \
+                "#practices"
         if action == "ci-settings":
             return ci_pages.ci_url(project) + "&" + urlencode({"done": "ci-settings", "workflow": result["workflow"]}) \
                 + "#settings"

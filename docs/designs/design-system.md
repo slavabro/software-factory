@@ -50,7 +50,7 @@ In order of use. A page, a column or a control that serves none of these is left
 |---|---|
 | One place lit | A page about one project (a run, a flow, a task form, a pipeline) lights that project, whichever list you came from; any other lights its own item. A confirm step lights what it goes back to; "Not found" and `/design` light nothing |
 | One way back | A page below another has one back link above its title; no breadcrumbs |
-| A project's place | Its name, then tabs: Backlog, Runs, Flows, CI, Production, Setup. Each tab is that page with `?project=`, so the address holds the place. A project whose setup can't be read stays listed: it opens its Setup, which says why, and Backlog, CI and Production lead there |
+| A project's place | Its name, then tabs: Backlog, Runs, Flows, CI, Production, Review, Settings, Setup. Each tab is that page with `?project=`, so the address holds the place. A project whose setup can't be read stays listed: it opens its Setup, which says why, and Backlog, CI and Production lead there |
 | Cross-project lists stay whole | Inbox, Runs, Backlog, Flows from the sidebar show every project; Project is a filter or a group there |
 | Under 900px | The sidebar is behind a Menu button (a popover: no script); the top bar sits at the bottom |
 

@@ -810,16 +810,27 @@ check and preview the change, then start the catalog's `settings.change` action 
 fields as a JSON object). Its flow, `settings-change`, has one step, `factory:settings-change` (`factory step
 settings-change`), that opens the change as one PR off the default branch on `<prefix>-<run id>`, so a retried step
 opens no second PR. The kinds (`settings`, `tasks`, `ci`, `deploy-policy`, `verify`, `template`, `executors`,
-`dispatch`, `support`, `limits`, `landing`) live in `sfactory/settingskinds.py`: each takes fields, never a path, and
+`dispatch`, `support`, `limits`, `landing`, `practice`) live in `sfactory/settingskinds.py`: each takes fields, never a path, and
 touches only its own files. A setting the Flows page writes (`flow.configure`, or `flow.attach` with a setting) is
 written by its kind too (`config.WRITABLE_FACTS` names it).
+
+**Reviewers, practices and rules, in every face.** A project's Review tab on the Desk, the API's `lenses`,
+`practices` and `rules` reads, and `factory engine get lenses|practices|rules` show each reviewer that applies (its
+triggers and where it comes from: the factory, a practice, the project's `[[lens]]`), each practice (whether it applies
+here and why, its rules with the factory's fixed ones and the project's waivers marked, the project's addendum) and the
+factory's rules. The `practice-set` action (`factory engine do practice-set name=<practice> addendum=...`, the form
+under each practice) changes the project's addendum, waivers and all, as one PR through the `practice` kind, checked
+as every run's reader checks it. The factory's rules are shown only: every project follows them, so they change by a
+PR to the factory.
 
 **Every project setting, in every face.** A project's Settings tab on the Desk, the API's `settings` read and
 `settings-set` action, and `factory engine get settings` / `factory engine do settings-set` all show every setting of
 `.factory.toml` as its default branch has it (its value in force, what the file says, its default) and change any
 one-value setting by `<section>.<key>` through the `settings` kind: a list one item per line, an empty value back to
-the default, a value that holds already left out. CI's settings and the delivery policy keep their own forms, which
-also change what follows from them; tables are shown.
+the default, a value that holds already left out. A table or an array of tables (`[[lens]]`, `[worktree.env]`,
+`[ci.suites]`, …) is changed as its TOML, with its own header: it replaces the table wherever the file had it, an
+empty field takes it out, and the reader every run uses checks it before the PR opens. CI's settings (its provider
+too) and the delivery policy keep their own forms, which also change what follows from them.
 
 **Ready-made steps:**
 - `factory:fill-template` (agent, the `fill-template` skill, takes `template`): writes the document from its sources,

@@ -341,11 +341,11 @@ class PlacesTest(DeskOf):
         missing = self.page("/production/project?project=x/unknown", 404)
         self.assertEqual(lit(missing), [])  # nowhere in the sidebar
 
-    def test_the_system_is_one_item_with_two_tabs(self) -> None:
-        for target, current in (("/engine", "Engine"), ("/fleet", "Machines")):
+    def test_the_system_is_one_item_with_its_tabs(self) -> None:
+        for target, current in (("/engine", "Engine"), ("/fleet", "Machines"), ("/rules", "Rules")):
             page = self.page(target)
             self.assertEqual(lit(page), ["/engine"])
-            self.assertEqual(tabs_of(page, "System"), [(x, x == current) for x in ("Engine", "Machines")])
+            self.assertEqual(tabs_of(page, "System"), [(x, x == current) for x in ("Engine", "Machines", "Rules")])
 
 
 class DesignPageTest(DeskOf):

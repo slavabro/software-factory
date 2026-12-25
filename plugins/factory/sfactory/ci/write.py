@@ -17,11 +17,17 @@ import re
 import tomllib
 from typing import Any
 
+from .. import tomledit
 from .model import Kind
 from .settings import HOSTED_HEAVY, HOSTED_LIGHT, CiSettings, CiSettingsError, parse
 
 HEADER = re.compile(r"^\s*\[\[?\s*([^\]]+?)\s*\]\]?\s*(#.*)?$")
 KEYLINE = re.compile(r'^\s*("(?:[^"\\]|\\.)*"|[A-Za-z0-9_-]+)\s*=\s*(.*)$')
+
+
+# The [ci] keys CI's own form changes (from_fields): the router follows them. The rest of [ci] (its suites) the
+# project's settings form changes as its TOML.
+FORM_KEYS = ("provider", "order", "gate", "fail_over_minutes", "stall_minutes", "plumbing", "targets", "stages", "checks")
 
 
 def to_raw(s: CiSettings) -> dict[str, Any]:
@@ -57,6 +63,12 @@ def _split(value: str) -> list[str]:
 def from_fields(base: dict[str, Any], fields: dict[str, str]) -> dict[str, Any]:
     """The form's fields over the current table. A field left out keeps its value; one sent empty clears it."""
     raw = json.loads(json.dumps(base))
+    if "provider" in fields:
+        from .providers import PROVIDERS
+
+        if fields["provider"].strip() not in PROVIDERS:
+            raise CiSettingsError(f"provider: one of {', '.join(PROVIDERS)}")
+        raw["provider"] = fields["provider"].strip()
     for key in ("gate",):
         if key in fields:
             raw[key] = fields[key].strip()
@@ -104,7 +116,7 @@ def from_fields(base: dict[str, Any], fields: dict[str, str]) -> dict[str, Any]:
 
 def to_fields(s: CiSettings) -> dict[str, str]:
     """The settings as the form shows them (the inverse of from_fields)."""
-    out = {"order": ", ".join(s.order), "gate": s.gate, "fail_over_minutes": str(s.fail_over_minutes),
+    out = {"provider": s.provider, "order": ", ".join(s.order), "gate": s.gate, "fail_over_minutes": str(s.fail_over_minutes),
            "stall_minutes": str(s.stall_minutes), "plumbing": ", ".join(s.plumbing),
            "stages": "\n".join(f"{n}: {', '.join(js)}" for n, js in s.stages),
            "checks": "\n".join(f"{g} = {w}" for g, w in s.checks)}
@@ -121,7 +133,7 @@ def changes(before: CiSettings, after: CiSettings) -> list[tuple[str, str, str]]
     """(what, before, after) for each thing that differs, item by item, in the form's words; "—" for none."""
     a, b = to_fields(before), to_fields(after)
     out = []
-    for key, word in (("order", "Order"), ("gate", "Gate"), ("fail_over_minutes", "Fail over after (minutes)"),
+    for key, word in (("provider", "Provider"), ("order", "Order"), ("gate", "Gate"), ("fail_over_minutes", "Fail over after (minutes)"),
                       ("stall_minutes", "Stuck after (minutes)"), ("plumbing", "Plumbing")):
         if a[key] != b[key]:
             out.append((word, a[key] or "—", b[key] or "—"))
@@ -234,6 +246,8 @@ def render(raw: dict[str, Any], old_block: str = "") -> str:
                                                         line(table, "jobs", stage["jobs"])]
     if raw.get("checks"):
         lines += [""] + head("ci.checks", "[ci.checks]") + [line("ci.checks", k, v) for k, v in raw["checks"].items()]
+    if raw.get("suites"):  # no field of the form: written back as read (the settings form changes it as its TOML)
+        lines += [""] + tomledit.table_text(("ci", "suites"), raw["suites"]).rstrip("\n").splitlines()
     return "\n".join(lines) + "\n"
 
 
@@ -291,8 +305,12 @@ def apply(text: str, repo_name: str, fields: dict[str, str]) -> tuple[str, CiSet
     if to_raw(after) == to_raw(before):
         return text, after, []  # nothing changed: nothing is rewritten
     head, block, tail = split(text)
-    new = head + render(to_raw(after), block) + (("\n" + tail.lstrip("\n")) if tail.strip() else "")
-    again = parse(tomllib.loads(new).get("ci"), ".factory.toml", repo_name)
-    if to_raw(again) != to_raw(after):  # the writer and the reader must agree, or nothing is written
+    suites = (whole.get("ci") or {}).get("suites")
+    new = head + render({**to_raw(after), **({"suites": suites} if suites else {})}, block) + (
+        ("\n" + tail.lstrip("\n")) if tail.strip() else "")
+    written = tomllib.loads(new).get("ci")
+    again = parse(written, ".factory.toml", repo_name)
+    if to_raw(again) != to_raw(after) or (written or {}).get("suites") != suites:  # the writer and the reader must
+        # agree, or nothing is written
         raise CiSettingsError("the [ci] table could not be written back as read; nothing changed")
     return new, after, changes(before, after)

@@ -165,6 +165,7 @@ def parse_maps(raw: dict, where: str) -> dict[str, dict[str, str]]:
 
 
 ORG_KEYS = {"name", "direct", "departments", *MAP_KEYS}
+TABLE_KEYS = {"departments", *MAP_KEYS}  # the keys of [org] that are tables ([[org.departments]], [org.skills], …)
 
 
 def check_section(raw: dict, where: str, repo: bool) -> None:

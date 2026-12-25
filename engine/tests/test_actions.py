@@ -644,7 +644,8 @@ class TheFacesOwnSavesOpenTheKindsPR(Base):
         from engine.desk import pages
 
         desk = self.desk(self.s)
-        for action in ("settings-set", "ci-settings", "tasks-settings", "template-override", "production-settings"):
+        for action in ("settings-set", "ci-settings", "tasks-settings", "template-override", "production-settings",
+                       "practice-set"):
             with self.subTest(action):
                 back = desk.after(action, {"project": PROJECT, "name": "design"}, {"workflow": "flow/w 1"}, self.s)
                 self.assertIn("workflow=flow%2Fw+1", back)
@@ -684,10 +685,97 @@ class TheFacesOwnSavesOpenTheKindsPR(Base):
         self.assertEqual((now["limits.window"]["value"], now["limits.window"]["written"]), (31, 31))
         html = settings_pages.settings_page(self.s, PROJECT, ops.project_settings(self.s, PROJECT), "", "tok", "")
         self.assertIn('action="/act/settings-set"', html)
-        for name, row in now.items():  # each one-value setting is a field of its section's form; the rest are shown
+        for name, row in now.items():  # each setting is a field of its section's form; CI's own are shown
             with self.subTest(name):
                 self.assertIn(f'name="{name}"' if row["writable"] else f"<strong>{name.split('.', 1)[-1]}</strong>",
                               html)
+        self.assertTrue(now["lens"]["writable"] and now["ci.suites"]["writable"])  # a table, as its TOML
+        lens = '[[lens]]\nname = "data"\nskill = "factory:lens-code"\nmode = "code"\nwhen = ["data/**"]\n'
+        self.assertEqual([r[0] for r in ops.project_settings_preview(self.s, PROJECT, {"lens": lens})], ["lens"])
+        with self.assertRaisesRegex(ops.OpError, "give only lens"):
+            ops.project_settings_preview(self.s, PROJECT, {"lens": "[limits]\nwindow = 3\n"})
+
+    def test_practices_lenses_and_rules_are_read_and_an_addendum_is_saved_as_a_pr_from_every_face(self):
+        """CLAUDE.md rule 12: the practices (whether each applies, its rules, the addendum), the lenses (where each
+        comes from) and the factory's rules are reads of the one table, drawn on the Desk; the addendum, waivers and
+        all, changes by `practice-set` through the settings.change flow; the factory's rules are shown only."""
+        from engine import api
+        from engine.desk import review_pages
+
+        ctx = api.Ctx(self.s, "desk", lambda op: None, None, None)
+        read = api.perform(api.READS["practices"], ctx, {"project": PROJECT})
+        testing = next(x for x in read["practices"] if x["name"] == "testing")
+        self.assertTrue(testing["changeable"])
+        self.assertIn("testing.one-tier", [r["id"] for r in testing["rules"]])
+        lenses = api.perform(api.READS["lenses"], ctx, {"project": PROJECT})["lenses"]
+        self.assertIn("the factory", [x["from"] for x in lenses])
+        rules = api.perform(api.READS["rules"], ctx, {})
+        self.assertIn("a PR to the factory", rules["changes"])
+        addendum = "Owners: `tests/CLAUDE.md`.\nwaive: testing.one-tier — one tier here\n"
+        shown = api.perform(api.ACTIONS["practice-set"], ctx, {"project": PROJECT, "name": "testing",
+                                                                "addendum": addendum}, preview=True)
+        self.assertEqual(shown["changes"], [{"what": ".factory/practices/testing.md", "now": "none",
+                                             "after": "2 lines, 1 waiver (testing.one-tier)"}])
+        with self.assertRaisesRegex(api.Refused, "gives no reason"):
+            api.perform(api.ACTIONS["practice-set"], ctx, {"project": PROJECT, "name": "testing",
+                                                            "addendum": "waive: testing.one-tier\n"}, preview=True)
+        made = asyncio.run(ops.practice_save(None, self.s, PROJECT, "testing", addendum, who="desk"))  # type: ignore[arg-type]
+        self.assertEqual(self.changed("factory/practice-testing-run-1"), [".factory/practices/testing.md"])
+        self.assertEqual(self.logged("practice-set"), [made])
+        self.merged("factory/practice-testing-run-1")
+        now = next(x for x in ops.practices_view(self.s, PROJECT)["practices"] if x["name"] == "testing")
+        self.assertEqual(next(r["waived"] for r in now["rules"] if r["id"] == "testing.one-tier"), "one tier here")
+        html = review_pages.review_page(self.s, PROJECT, ops.practices_view(self.s, PROJECT),
+                                        ops.lenses_view(self.s, PROJECT), "", "tok", "", "")
+        self.assertIn('action="/act/practice-set"', html)
+        self.assertIn("one tier here", html)
+        self.assertIn("testing.one-tier", html)
+        page = review_pages.rules_page(self.s, ops.rules_view())
+        self.assertIn("Foundation first, no technical debt", page)
+        self.assertNotIn("<form", page)  # shown only: they change by a PR to the factory
+
+
+class ThePersonsOwnSettings(Base):
+    """CLAUDE.md rule 12 for ~/.config/solo/factory.toml: the `user-settings` read shows every setting of it, and
+    `user-set` changes it from every face, directly and logged, as the engine's own settings are; the Desk draws
+    spend, budgets and the org on Costs and this machine's [machine] on Machines."""
+
+    def setUp(self):
+        super().setUp()
+        self.s = self.settings()
+        from engine.factory import costconfig
+        self.file = self.base / "factory.toml"
+        self.file.write_text('[cost]\nplan_monthly_usd = 200  # the plan\n')
+        patch = mock.patch.object(costconfig, "USER_CONFIG", self.file)
+        patch.start()
+        self.addCleanup(patch.stop)
+
+    def test_shown_changed_logged_and_drawn(self):
+        from engine import api
+        from engine.desk import user_pages
+
+        ctx = api.Ctx(self.s, "desk", lambda op: None, None, None)
+        read = api.perform(api.READS["user-settings"], ctx, {})
+        rows = {r["name"]: r for r in read["settings"]}
+        self.assertEqual(rows["cost.plan_monthly_usd"]["written"], 200)
+        shown = api.perform(api.ACTIONS["user-set"], ctx, {"cost.plan_monthly_usd": "100"}, preview=True)
+        self.assertEqual(shown["changes"], [{"what": "cost.plan_monthly_usd", "now": "200", "after": "100"}])
+        self.assertIn("plan_monthly_usd = 200", self.file.read_text())  # a preview writes nothing
+        with self.assertRaisesRegex(api.Refused, "a number"):
+            api.perform(api.ACTIONS["user-set"], ctx, {"cost.stale_hours": "soon"}, preview=True)
+        api.perform(api.ACTIONS["user-set"], ctx, {"cost.plan_monthly_usd": "100"})
+        self.assertIn("plan_monthly_usd = 100  # the plan", self.file.read_text())
+        self.assertEqual([c.before for c in ops.read_actions(self.s) if c.action == "user-set"],
+                         [[["cost.plan_monthly_usd", "200", "100"]]])
+        read = api.perform(api.READS["user-settings"], ctx, {})
+        costs = user_pages.user_part(read, ("cost", "budgets", "org"), "tok", "costs")
+        self.assertIn('action="/act/user-set"', costs)
+        self.assertIn('name="cost.plan_monthly_usd" value="100"', costs)
+        self.assertIn('name="budgets"', costs)
+        self.assertNotIn('name="machine.package_manager"', costs)
+        machine = user_pages.user_part(read, ("machine",), "tok", "fleet")
+        self.assertIn('name="machine.package_manager"', machine)
+        self.assertNotIn("<form", user_pages.user_part(read, ("machine",), "", "fleet"))  # read-only, signed out
 
 
 if __name__ == "__main__":

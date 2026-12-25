@@ -268,6 +268,56 @@ class TheAddendum(unittest.TestCase):
         self.assertEqual(found["widgets"].waivers, [])
 
 
+class InEveryFace(unittest.TestCase):
+    """What the faces read and change (CLAUDE.md rule 12): each practice with whether it applies and why, its rules
+    with the waived and the fixed marked, the project's addendum and where it lives; each lens and where it comes
+    from; an addendum's change checked as the reader checks it, before a PR is opened."""
+
+    def test_each_practice_is_shown_with_its_rules_its_addendum_and_whether_it_applies(self):
+        cfg = repo_with(self, files={"requirements.txt": "widgetlib\n",
+                                     ".factory/practices/widgets.md": "waive: widgets.named — ids only here\n"})
+        got = {p["name"]: p for p in practices.shown(cfg)["practices"]}
+        w = got["widgets"]
+        self.assertEqual((w["source"], w["applies"], w["why"], w["file"]),
+                         ("factory", True, "the repository has `dep:pip:widgetlib`", ".factory/practices/widgets.md"))
+        self.assertEqual(w["rules"], [
+            {"id": "widgets.bounded", "rule": "every widget call has a timeout.", "fixed": True, "waived": ""},
+            {"id": "widgets.named", "rule": "a widget is created by name, never by id.", "fixed": False,
+             "waived": "ids only here"}])
+        self.assertEqual(w["addendum"], "waive: widgets.named — ids only here")
+        self.assertTrue(w["changeable"])
+
+    def test_an_addendum_change_is_checked_before_it_is_written(self):
+        cfg = repo_with(self, files={"requirements.txt": "widgetlib\n"})
+        rel, text = practices.addendum_change(cfg, "widgets", "Owners: `w/`.\nwaive: widgets.named — ids here\n")
+        self.assertEqual((rel, text), (".factory/practices/widgets.md", "Owners: `w/`.\nwaive: widgets.named — ids here\n"))
+        self.assertEqual(practices.addendum_change(cfg, "widgets", "  \n"), (".factory/practices/widgets.md", ""))
+        for name, given, said in (("widgets", "waive: widgets.bounded — slow\n", "does not let a project waive"),
+                                  ("ghost", "x\n", "no practice `ghost`"),
+                                  ("widgets", "```\ncode\n```\n", "no ``` fence")):
+            with self.subTest(said), self.assertRaisesRegex(practices.PracticeError, said):
+                practices.addendum_change(cfg, name, given)
+
+    def test_the_factorys_rules_are_shown_each_by_its_number_and_change_only_in_the_factory(self):
+        got = practices.factory_rules()
+        files = sorted(p.stem for p in practices.RULES_DIR.glob("*.md"))
+        self.assertEqual([f["name"] for f in got["files"]], files)
+        engineering = next(f for f in got["files"] if f["name"] == "engineering")
+        self.assertEqual(engineering["rules"][0]["number"], "1")
+        self.assertEqual(engineering["rules"][0]["title"], "Foundation first, no technical debt")
+        self.assertIn("no stopgap", engineering["rules"][0]["text"])
+        self.assertIn("a PR to the factory", got["changes"])
+
+    def test_each_lens_says_where_it_comes_from(self):
+        cfg = repo_with(self, '[[lens]]\nname = "own"\nskill = "own-skill"\n', files={"requirements.txt": "widgetlib\n"})
+        got = {x["name"]: x for x in lenses.shown(cfg)}
+        self.assertEqual(got["widgets"]["from"], "practice widgets")
+        self.assertEqual(got["own"]["from"], "the project ([[lens]])")
+        self.assertEqual(got["code"]["from"], "the factory")
+        self.assertEqual(set(got["own"]), {"name", "skill", "mode", "when", "when_text", "when_added", "enabled",
+                                           "practice", "from"})
+
+
 class WhatTheReviewerIsTold(unittest.TestCase):
     def shown(self, addendum):
         cfg = repo_with(self, files={"requirements.txt": "widgetlib\n", ".factory/practices/widgets.md": addendum})

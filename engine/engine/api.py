@@ -25,6 +25,7 @@ from temporalio.client import Client
 from engine import actions, backlog, discuss, feeds, ops, production, registry, tokens
 from engine.factory import atonce as factory_atonce
 from engine.factory import board as factory_board
+from engine.factory import ci_write as factory_ci_write
 from engine.factory import config as factory_config
 from engine.factory import deploy_policy
 from engine.factory import flow as factory_flow
@@ -667,8 +668,7 @@ def _deploy_source_preview(ctx: Ctx, f: dict[str, str]) -> Any:
 # (engine/tests/test_every_face.py holds every declared setting to it). A setting is named `<file>:<section>.<key>`,
 # the file by its name (.factory.toml, tasks.toml, engine.toml, deploy-source.toml, the user's factory.toml), and `*`
 # stands for every key of a file or a table.
-CI_FORM = tuple(f".factory.toml:ci.{k}" for k in ("order", "gate", "fail_over_minutes", "stall_minutes", "plumbing",
-                                                  "targets", "stages", "checks"))  # sfactory/ci/write.py's fields
+CI_FORM = tuple(f".factory.toml:ci.{k}" for k in factory_ci_write.FORM_KEYS)  # CI's own form's
 # A setting no face may change, shown all the same, with why it is fixed.
 SHOWN_ONLY = {
     "engine.toml:machine": "the machine's fleet id: the fleet's registry and the machine's token are keyed by it, so "
@@ -897,6 +897,25 @@ ACTIONS: dict[str, Action] = {a.name: a for a in (
                                                                                   _all_but_project(f)))},
            settings=tuple(f".factory.toml:{n}" for n in factory_config.declared()
                           if factory_settingskinds.writable(n))),
+    Action("practice-set", "/projects/{project}/practices/addendum",
+           "change the project's addendum to a factory practice, its waivers among it: opens a PR",
+           _saved(lambda ctx, f, c: ops.practice_save(c, ctx.settings, _project(ctx, f), _need(f, "name")[0],
+                                                      f.get("addendum", ""), who=ctx.who, person=ctx.person)),
+           (P, Field("name", "the practice's name (GET practices lists them)"),
+            Field("addendum", "the whole addendum: rules and pointers, a waiver one per line as `waive: <rule id> — "
+                              "<reason>`; empty takes it out", False)),
+           preview=lambda ctx, f: {"changes": _rows(ops.practice_preview(ctx.settings, _project(ctx, f),
+                                                                          _need(f, "name")[0],
+                                                                          f.get("addendum", "")))}),
+    Action("user-set", "/user/settings",
+           "change your own settings in ~/.config/solo/factory.toml (spend, budgets, the org, this machine's "
+           "[machine]), each <section>.<key>: written at once and logged",
+           lambda ctx, f: {"changes": _rows(ops.set_user_settings(ctx.settings, dict(f), who=ctx.who))},
+           (Field("<section>.<key>", "a setting and its value, e.g. cost.plan_monthly_usd=100; a table as its TOML "
+                                     "with its header; empty: back to the default. GET user-settings lists them",
+                  False),),
+           preview=lambda ctx, f: {"changes": _rows(ops.user_settings_preview(dict(f)))},
+           settings=("factory.toml:*",)),
     Action("tasks-settings", "/projects/{project}/settings/tasks",
            "change where the project's tasks live and how they map: opens a PR on .factory/tasks.toml",
            _saved(lambda ctx, f, c: backlog.settings_save(c, ctx.settings, _project(ctx, f), _settings_form(f),
@@ -1070,7 +1089,7 @@ READS: dict[str, Read] = {r.name: r for r in (
          "changes in it in their order and the ones that left it last, each with its state and why (landed, put out "
          "with the reason and the failed log, the rollout that carries it)", _landing),
     Read("ci", "/projects/{project}/ci", "a project's CI: where it runs, targets, runs, what is stuck",
-         lambda ctx, p: ops.ci_snapshot(ctx.settings, _project(ctx, p)), settings=(*CI_FORM, ".factory.toml:ci.provider")),
+         lambda ctx, p: ops.ci_snapshot(ctx.settings, _project(ctx, p)), settings=CI_FORM),
     Read("pipeline", "/projects/{project}/ci/pipelines/{id}", "one CI run, as its stages", _pipeline),
     Read("runs", "/runs", "the latest flow runs (limit, up to 200)",
          lambda ctx, p: factory_runlog.recent(_bounded(p, "limit", 20, 200))),
@@ -1118,6 +1137,18 @@ READS: dict[str, Read] = {r.name: r for r in (
     Read("tasks-settings", "/projects/{project}/settings/tasks",
          "where the project's tasks live, how they map, the check and the feed",
          lambda ctx, p: backlog.settings_view(ctx.settings, _project(ctx, p)), settings=("tasks.toml:*",)),
+    Read("practices", "/projects/{project}/practices", "every practice of the project as its default branch has "
+         "it: whether it applies and why, its rules (fixed by the factory, waived by the project), the project's "
+         "addendum (practice-set changes it) and what is wrong in its files",
+         lambda ctx, p: ops.practices_view(ctx.settings, _project(ctx, p))),
+    Read("lenses", "/projects/{project}/lenses", "each reviewer that applies to the project: its skill, mode, "
+         "triggers, whether it is on, and where it comes from (the factory, a practice, the project's [[lens]])",
+         lambda ctx, p: ops.lenses_view(ctx.settings, _project(ctx, p))),
+    Read("rules", "/rules", "the factory's rules every project follows, each by its number: shown only, they "
+         "change by a PR to the factory", lambda ctx, p: ops.rules_view()),
+    Read("user-settings", "/user/settings", "your own settings in ~/.config/solo/factory.toml: spend, budgets, "
+         "the org and this machine's [machine], each with what the file says (null: the default holds) and a "
+         "table's TOML; user-set changes them", lambda ctx, p: ops.user_settings(), settings=("factory.toml:*",)),
     Read("routes", "/", "this table: every read and action", lambda ctx, p: describe()),
 )}
 

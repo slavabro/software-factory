@@ -87,6 +87,24 @@ def effective(cfg: config_mod.Config) -> list[Lens]:
 PRACTICE_KEYS = ("name", "mode", "when", "when_also", "when_text", "when_added", "enabled")
 
 
+def shown(cfg: config_mod.Config) -> list[dict[str, Any]]:
+    """Each lens that applies to the project (`effective`) as the faces show it, with where it comes from: the
+    factory's (sdlc/lenses.toml), a practice's, or the project's own `[[lens]]`; a project's entry of the same name
+    changes the first two, and is shown and changed as `[[lens]]` on its Settings page."""
+    factory = {t["name"] for t in shipped()}
+    changed = {t["name"] for t in cfg.lenses}
+    out = []
+    for lens in effective(cfg):
+        source = (f"practice {lens.practice}" if lens.practice else "the factory" if lens.name in factory
+                  else "the project ([[lens]])")
+        if lens.name in changed and source != "the project ([[lens]])":
+            source += ", changed by the project ([[lens]])"
+        out.append({"name": lens.name, "skill": lens.skill, "mode": lens.mode, "when": list(lens.when),
+                    "when_text": list(lens.when_text), "when_added": list(lens.when_added), "enabled": lens.enabled,
+                    "practice": lens.practice, "from": source})
+    return out
+
+
 def problems(cfg: config_mod.Config, skill_exists: Callable[[str], bool]) -> list[str]:
     """What `factory sdlc check` reports about the project's lenses: a new one names a skill, and every skill exists; an entry that
     names a practice does not change its skill."""
