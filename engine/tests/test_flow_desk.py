@@ -1500,6 +1500,18 @@ class FlowDeskTest(unittest.TestCase, Isolated, Served):
                     {"run": "nope", "seq": 1, "name": "plan.md"}):
             self.assertEqual(self.get("/kept?" + urlencode(bad))[0], 404, bad)
 
+    def test_the_flows_of_one_project_share_one_read_of_its_transcripts(self):
+        (self.repo / ".factory/processes/caller.json").write_text(json.dumps(
+            {"name": "Caller", "runs_in": ["session"], "triggers": [{"manual": True}],
+             "steps": [{"id": "last", "block": "factory:verify"}]}))
+        git("add", "-A", cwd=self.repo)
+        git("commit", "-q", "-m", "a second flow", cwd=self.repo)
+        git("push", "-q", "origin", "main", cwd=self.repo)
+        with mock.patch.object(ops, "flow_usage", wraps=ops.flow_usage) as read:
+            for process in ("feature", "caller", "feature"):
+                self.assertEqual(self.get(f"/flow?project=local/demo&process={process}")[0], 200)
+        self.assertEqual([c.args[1:] for c in read.call_args_list], [("local/demo",)])  # one read, by the project
+
     def test_a_draft_change_never_reads_the_transcripts_again(self):
         self.assertEqual(self.get("/flow?project=local/demo&process=feature")[0], 200)  # the one slow read
         with mock.patch.object(ops, "flow_usage", side_effect=AssertionError("read again")) as read:
