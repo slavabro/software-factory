@@ -615,10 +615,16 @@ def _view(entry: dict[str, Any], attempt: int, opened: bool) -> dict[str, Any]:
     return {"state": "step", "how": _how(entry), "attempt": attempt, "open": opened, "step": entry}
 
 
+def held_folder() -> Path:
+    """Where the locks of step attempts are: each goes as its holder ends; one a crash left, the upkeep pass sweeps."""
+    return runlog.db_path().parent / "locks"
+
+
 def _one(run_id: str, step: str = "", attempt: int = 0) -> contextlib.AbstractContextManager[int]:
     """One worker at a time on a step attempt (or, with no step, on moving the run on): an engine tries again while the
-    first try may still be running (a timeout the machine's sleep caused), and the second must wait, then find it done."""
-    return locks.held(runlog.db_path().parent / "locks" / f"{run_id}.{step}.{attempt}")
+    first try may still be running (a timeout the machine's sleep caused), and the second must wait, then find it done.
+    Its file goes as it ends (locks.held `gone`): a waiter then locks the path anew and finds the attempt done."""
+    return locks.held(held_folder() / f"{run_id}.{step}.{attempt}", gone=True)
 
 
 def _ended(run: runlog.Run, step: str, attempt: int) -> runlog.StepRow | None:

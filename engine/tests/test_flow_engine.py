@@ -44,6 +44,7 @@ from engine.activities import agent as agent_acts
 from engine.factory import agentsession, brief, dispatch, flowstats, install, outputs, runlog, tasks_model, tasks_store
 from engine.factory import config as factory_config
 from engine.factory import flow as factory_flow
+from engine.factory import locks as factory_locks
 from engine.factory import sdlc as factory_sdlc
 from engine.factory import starts as factory_starts
 from engine.models import CiControlResult, EmitInput, EmitResult, FlowInput, FlowRef, FlowStepInput, StepInput, SweepResult
@@ -591,8 +592,14 @@ class FlowEngineTest(EngineCase):
         shown = pages.sweeps_html(sweeps, self.settings)
         self.assertIn("Stopped 1 test server, left behind", shown)  # every one stopped: no window counted for you
         self.assertIn("(latest <time datetime=", shown)  # a time, not its markup escaped as text
-        with mock.patch.object(upkeep.servers, "sweep", return_value=([], [])):  # a quiet sweep logs nothing
+        # the lock files of step attempts a crash left go, never one held
+        folder = factory_flow.held_folder()
+        folder.mkdir(parents=True, exist_ok=True)
+        (folder / "run-9.build.1").touch()
+        with factory_locks.held(folder / "run-8.build.1"), \
+                mock.patch.object(upkeep.servers, "sweep", return_value=([], [])):  # a quiet sweep logs nothing
             self.assertEqual(await upkeep.sweep_test_servers(), SweepResult())
+            self.assertEqual(sorted(p.name for p in folder.iterdir()), ["run-8.build.1"])
         self.assertEqual(ops.test_server_sweeps(self.settings), sweeps)
         with mock.patch.object(upkeep.servers, "sweep", return_value=([], ["Temporal dev server (pid 9): did not stop"])):
             await upkeep.sweep_test_servers()

@@ -229,6 +229,11 @@ this sweep is the layer for a machine where no test runs for a while. It stops o
 this user whose test run is gone (`factory_runtime/testing/servers.py` has the rule); what it stopped, or could not,
 goes to the action log (who `engine`), and `factory engine status` and the Desk's Engine page say it for a day.
 
+The same pass removes the **lock files of step attempts** a crash left. Each step attempt's lock (`locks/` beside the
+run log, flow.py `_one`) goes as its holder ends, removed while still held; whoever gets a lock checks that its path
+still names the file it locked, so a waiter on a removed file locks the path anew and never holds it beside a
+newcomer (sfactory/locks.py). The sweep removes only a file no one holds.
+
 ## 6. Deploying new engine code: Worker Versioning
 
 Every workflow type is **Pinned**: a run finishes on the code it started with, so changing workflow code never
