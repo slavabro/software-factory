@@ -18,7 +18,7 @@ from collections.abc import Callable
 from pathlib import Path
 
 from . import config as config_mod
-from . import lenses, runenv
+from . import causes, lenses, runenv
 
 
 def commands(cfg: config_mod.Config, changed: list[str] | None, every: bool = False,
@@ -73,7 +73,7 @@ def record(cfg: config_mod.Config, changed: list[str] | None, names: list[str], 
                 if got is None:
                     lines.append(f"  - `{command}`: not reached, an earlier command failed")
                     continue
-                end = "passed" if got["code"] == 0 else f"failed (exit {got['code']})"
+                end = "passed" if got["code"] == 0 else f"failed ({causes.said(got['code'])})"
                 lines.append(f"  - `{command}`: {end} in {got['seconds']:.0f} s")
                 lines += [f"    {line}" for line in got["tail"][-TAIL:] if line.strip()]
     return "\n".join(lines) + "\n"
