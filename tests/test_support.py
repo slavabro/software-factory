@@ -25,7 +25,6 @@ FEED = """
 [support]
 enabled = true
 max_handling = 2
-attempts = 3
 operations = { sync-branch = "ask", rerun-ci = "off" }
 
 [support.flows]
@@ -59,7 +58,7 @@ class Settings(unittest.TestCase):
 
     def test_a_projects_numbers_modes_signals_and_operations_are_read(self):
         found = self.config(FEED).support
-        self.assertEqual((found.enabled, found.max_handling, found.attempts, found.verify_minutes), (True, 2, 3, 30))
+        self.assertEqual((found.enabled, found.max_handling, found.verify_minutes), (True, 2, 30))
         self.assertEqual(found.modes, {"sync-branch": "ask", "rerun-ci": "off"})
         self.assertEqual(found.signals, (supportsettings.Extra("feed", "Feed {feed} is stale", "feed.stale",
                                                                "feed.fresh", ("feed",)),))
@@ -111,7 +110,7 @@ class Settings(unittest.TestCase):
             ('support = 1', "[support] must be a table"),
             ('[support]\nenabeld = true', "unknown key support.enabeld"),
             ('[support]\nenabled = "yes"', "support.enabled must be true or false"),
-            ('[support]\nattempts = 0', "support.attempts must be a whole number above 0"),
+            ('[support]\nmax_handling = 0', "support.max_handling must be a whole number above 0"),
             ('[support]\nmax_handling = true', "support.max_handling must be a whole number above 0"),
             ('[support]\nlog_lines = "many"', "support.log_lines must be a whole number above 0"),
             ('[support]\noperations = { rerun-ci = "maybe" }', "support.operations is"),

@@ -38,8 +38,9 @@ def _repo_config(repo: str, run: str) -> Any:
 
 @activity.defn(name="prepare_worktree")
 async def prepare_worktree(inp: StepInput) -> StepResult:
-    """The worktree and the repo's setup, in a child process (killed as a group on cancel). A result a retry can't
-    change (not opted in, invalid config) comes back as ok=False; anything else that failed raises, to be retried."""
+    """The worktree and the repo's setup, in a child process (killed as a group on cancel). A result a rerun can't
+    change (not opted in, invalid config) comes back as ok=False; anything else that failed raises: Temporal tries it
+    once, and the run fails as the world's, for the flow's rule (once for each cause) to decide."""
     await asyncio.to_thread(process.kill_stale, Path(inp.paths.worktree))  # an agent a dead worker left in it
     proc = await asyncio.create_subprocess_exec(
         sys.executable, "-m", "engine.steps", "prepare",
@@ -63,7 +64,7 @@ async def prepare_worktree(inp: StepInput) -> StepResult:
         return StepResult(ok=True)
     if code in steps.FINAL:
         return StepResult(ok=False, message=message, permanent=True)
-    raise ApplicationError(message, type="PrepareFailed")  # retried (network, a flaky setup)
+    raise ApplicationError(message, type="PrepareFailed")  # the world's (a network, a flaky setup)
 
 
 @activity.defn(name="deliver_report")

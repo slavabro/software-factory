@@ -37,8 +37,17 @@ print(json.dumps([{"headRefName": f"b{n}", "number": n} for n in json.loads(foun
 """
 
 
-def mark(result: str, pid: str = MAIN, ended: str = "x") -> board.RunMark:
-    return board.RunMark("r", pid, pid, "", "", False, result, "x", ended)
+def mark(result: str, pid: str = MAIN, ended: str = "x", run: str = "r") -> board.RunMark:
+    return board.RunMark(run, pid, pid, "", "", False, result, "x", ended)
+
+
+def failed(why: str, cls: str = "change") -> board.RunMark:
+    """A failed delivery run on record, failing with `why`."""
+    run = runlog.start("local/demo", "/nowhere", MAIN, executor="engine", subject=f"s-{runlog.now()}")
+    runlog.begin(run.id, "check")
+    runlog.end(run.id, "failed", cause=cls)
+    runlog.finish(run.id, "failed", says=why)
+    return mark("failed", run=run.id)
 
 
 def card(key: str, kind: str = "feature", runs: tuple[board.RunMark, ...] = (), **values: Any) -> board.Card:
@@ -63,13 +72,25 @@ class TheQueue(unittest.TestCase):
         got = queue(card("9"), card("1", blocked=(("7", "Seven", "Open"),)), card("2", unmapped=("no kind `odd`",)),
                     card("3", run=mark("", ended="")), card("4", kind="chore"),
                     card("5", runs=(mark("stopped"),)), card("6", runs=(mark("rejected"),)), card("8", runs=(mark("ok"),)),
-                    card("10", runs=(mark("failed"), mark("interrupted"))), card("2b"),
+                    card("2b"),
                     cfg=Dispatch(kinds=["feature", "bug"]))
         self.assertEqual([c.key for c in got.ready], ["9", "2b"])
         self.assertEqual({h.key: h.why for h in got.held}, {
             "1": "blocked by #7", "2": "no kind `odd`", "3": "a run is going", "4": "its kind is not dispatched",
             "5": "its last run ended stopped: start it by hand", "6": "its last run ended rejected: start it by hand",
-            "8": "its last run ended ok: start it by hand", "10": "2 runs in a row failed"})
+            "8": "its last run ended ok: start it by hand"})
+
+    def test_a_task_is_left_alone_once_a_run_fails_the_way_an_earlier_one_in_the_row_did(self):
+        """The rule across runs: once for each cause. A new way of failing is tried again; a way it failed before in the
+        row (its class and its words, what differs between two tries masked) is the person's."""
+        a, b = failed("test_alpha failed after 3.2 s"), failed("lint: unused import os")
+        self.assertEqual([c.key for c in queue(card("1", runs=(b, a))).ready], ["1"])  # a new cause: tried again
+        again = failed("test_alpha failed after 4.7 s")
+        for runs in ((again, b, a), (again, mark("interrupted"), b, a)):  # a sleep's run neither counts nor ends it
+            [held] = queue(card("1", runs=runs)).held
+            self.assertEqual(held.why, "its last run failed the way an earlier one in a row did: start it by hand")
+        world = failed("test_alpha failed after 3.2 s", cls="world")  # the world's, not the change's: another cause
+        self.assertEqual([c.key for c in queue(card("1", runs=(world, a))).ready], ["1"])
 
     def test_one_failure_may_be_tried_again_and_runs_that_deliver_nothing_do_not_count(self):
         [again] = queue(card("1", runs=(mark("failed"),))).ready

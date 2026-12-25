@@ -117,9 +117,8 @@ class FlowNext(BaseModel):
     resume_from: str = ""  # an agent step that revises another (its `resume`): that step's session is continued
     resume: bool = False  # an agent step a person answered: `prompt` (their answer) continues its own session
     fallback_prompt: str = ""  # with `resume`: the prompt when there is no session to continue
-    # a failure of the world, not the change, is tried again after this pause, never counted against the change's tries:
-    # an agent session by Temporal's retry, a step the world failed (`after_world`, flow.world_retry) by the flow
-    world_pause: int = 60
+    # with `after_world`: seconds to wait before the one rerun (activities/flows.py `world_pause`), else 0
+    world_pause: int = 0
     question: str = ""  # with how "ask" at a step that is not a person's: what it asks (it failed the same way again)
     after_world: bool = False  # this step runs again because the world failed its last try: it waits `world_pause` first
 

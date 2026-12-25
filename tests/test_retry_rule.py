@@ -134,6 +134,24 @@ class SupportOn(Base):
         self.assertEqual((item["run"], item["handled"]), (session, ""))
 
 
+class RetryAfter(unittest.TestCase):
+    """A failure may say when it may be tried again (its result file's `retry_after`, a service's own Retry-After):
+    the world's rerun waits for that in place of the engine's pause."""
+
+    def test_the_result_file_s_retry_after_is_read_and_anything_else_is_none(self):
+        import tempfile
+
+        from sfactory import outputs
+
+        with tempfile.TemporaryDirectory() as d:
+            out = Path(d) / "check-1"
+            out.mkdir()
+            self.assertEqual(outputs.read_retry_after(out), "")  # no result file
+            for given, read in (("2026-12-25T10:02:00+00:00", "2026-12-25T10:02:00+00:00"), (120, ""), ("", "")):
+                outputs.result_path(out).write_text(json.dumps({"ok": False, "retry_after": given}))
+                self.assertEqual(outputs.read_retry_after(out), read, given)
+
+
 class NoBudget(Base):
     """A way back with no budget on it (scripts alone) is still bounded, with no number: each time round after the
     first asks the person, however new the cause."""

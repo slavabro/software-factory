@@ -236,8 +236,8 @@ class StuckTest(unittest.TestCase):
         self.assertTrue(found[0].rescue)
         self.assertIn("where CI no longer runs", found[0].why)
         self.assertEqual(policy.rescues(found, [p]), [p])
-        third = replace(p, attempt=3)
-        self.assertEqual(policy.rescues(policy.stuck([third], self.T, self.H, "hosted", NOW, 600), [third]), [])
+        rerun = replace(p, attempt=2)  # a re-run stuck again: once for each cause, it is a person's
+        self.assertEqual(policy.rescues(policy.stuck([rerun], self.T, self.H, "hosted", NOW, 600), [rerun]), [])
 
     def test_a_job_waiting_for_a_down_target_in_use_is_stuck_but_not_rescued(self):
         p = pipe(state=State.QUEUED, jobs=[self.queued(POOL)])
@@ -637,7 +637,7 @@ class ControlTest(unittest.TestCase):
 
     def test_a_snapshot_marks_rescued_only_what_the_next_tick_re_runs(self):
         refused = job("Tests", State.FAILED, labels=("ubuntu-latest",), refused="spending limit")
-        young, spent = pipe("1", State.FAILED, [refused]), pipe("2", State.FAILED, [refused], branch="b", attempt=3)
+        young, spent = pipe("1", State.FAILED, [refused]), pipe("2", State.FAILED, [refused], branch="b", attempt=2)
         live = {"order": "", "target": "pool", "light": "", "heavy": ""}
         snap = control.snapshot(Path("."), FakeProvider(settings(), {"pool": True, "hosted": False}, [young, spent],
                                                          live), NOW)

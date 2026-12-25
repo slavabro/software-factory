@@ -13,6 +13,7 @@ import sys
 import tempfile
 import threading
 import time
+import types
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -273,15 +274,17 @@ class EngineInstallTest(unittest.TestCase):
         w = mock.patch.object(engine.shutil, "which", lambda name: f"/usr/bin/{name}")
         w.start()
         self.addCleanup(w.stop)
-        z = mock.patch.object(hostos.time, "sleep", lambda seconds: None)
+        clock = [0.0]  # the service manager's waits on a clock of the test's own: a sleep moves it, nothing waits
+        z = mock.patch.object(hostos, "time", types.SimpleNamespace(
+            monotonic=lambda: clock[0], sleep=lambda seconds: clock.__setitem__(0, clock[0] + seconds)))
         z.start()
         self.addCleanup(z.stop)
         return calls
 
-    def test_a_desk_restart_waits_for_launchd_to_let_go_and_retries_bootstrap(self):
+    def test_a_desk_restart_waits_for_launchd_to_let_go_and_for_its_tearing_down_answer_to_end(self):
         calls = self.services("darwin", gone_after=3, bootstrap_fails=2)
         self.assertEqual(engine.start_desk("b1"), f"launchd {engine.DESK_LABEL} on build b1")
-        self.assertEqual(sum(1 for c in calls if c[1:2] == ["bootstrap"]), 3)  # two failures, then it took
+        self.assertEqual(sum(1 for c in calls if c[1:2] == ["bootstrap"]), 3)  # still tearing down twice, then it took
         calls.clear()
         self.assertEqual(engine.start_desk("b2"), f"launchd {engine.DESK_LABEL} on build b2")
         verbs = [c[1] for c in calls if c[0] == "launchctl"]
@@ -289,10 +292,11 @@ class EngineInstallTest(unittest.TestCase):
         self.assertEqual(verbs[:first].count("print"), 4)  # bootout returned at once; it was gone on the 4th look
 
     def test_a_desk_that_wont_start_is_said_and_the_deploy_goes_on(self):
-        self.services("darwin", bootstrap_fails=99)
+        calls = self.services("darwin", bootstrap_fails=10 ** 6)  # launchd says it is tearing down past the stop wait
         said = engine.start_desk("b1")
         self.assertIn("did not start on build b1", said)
         self.assertIn("Input/output error", said)
+        self.assertEqual(sum(1 for c in calls if c[1:2] == ["bootstrap"]), 2 * engine.DESK_STOP_WAIT + 1)  # each look
         order = []
         with mock.patch.object(engine, "snapshot", return_value=("b1", self.tmp / "b1")), \
              mock.patch.object(engine, "ensure_venv", return_value=self.tmp / "py"), \
@@ -313,7 +317,7 @@ class EngineInstallTest(unittest.TestCase):
         second = second[len(second) - second[::-1].index("bootout") - 1:]  # the restart of a loaded worker
         self.assertEqual(second, ["bootout", "print", "print", "print", "bootstrap"])
         self.assertEqual(sum(1 for c in calls if c[1:2] == ["bootstrap"]), 3)  # 1 failure, then two starts
-        self.services("darwin", bootstrap_fails=99)
+        self.services("darwin", bootstrap_fails=10 ** 6)
         with self.assertRaises(SystemExit) as caught:
             engine.start_worker("b2", self.tmp / "b2", self.tmp / "py")
         self.assertIn("did not start", str(caught.exception))
@@ -325,7 +329,7 @@ class EngineInstallTest(unittest.TestCase):
         self.assertFalse([c for c in calls if "restart" in c])
 
     def test_an_agent_that_does_not_start_fails_the_join(self):
-        self.services("darwin", bootstrap_fails=99)
+        self.services("darwin", bootstrap_fails=10 ** 6)
         with self.assertRaises(SystemExit) as caught:
             engine.start_agent()
         self.assertIn("the agent did not start", str(caught.exception))

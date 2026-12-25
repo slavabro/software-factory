@@ -3,6 +3,7 @@
 import asyncio
 import json
 import os
+import types
 import unittest
 from collections.abc import Sequence
 from unittest import mock
@@ -18,6 +19,8 @@ from temporalio.api.history.v1 import (
 )
 from temporalio.api.update.v1 import Input, Request
 from temporalio.client import Interceptor as ClientInterceptor
+from temporalio.client import ScheduleActionExecutionStartWorkflow, WorkflowExecutionStatus
+from temporalio.service import RPCError, RPCStatusCode
 from temporalio.worker import Interceptor, Plugin
 
 from factory_runtime.temporal import WorkerDefinition, activity_names
@@ -29,7 +32,6 @@ from factory_runtime.temporal.replay_check import (
     NONDETERMINISM,
     RunFailure,
     ReplayReport,
-    VisibilityUnsettled,
     cli_parser,
     connect,
     failure_text,
@@ -186,41 +188,65 @@ class WorkerDefinitionTest(unittest.TestCase):
                 load_definition(spec)
 
 
+RUNNING, COMPLETED = WorkflowExecutionStatus.RUNNING, WorkflowExecutionStatus.COMPLETED
+
+
 class FakeRun:
-    def __init__(self, run_id: str) -> None:
-        self.id, self.run_id = f"wf-{run_id}", run_id
+    def __init__(self, run_id: str, status: object = None) -> None:
+        self.id, self.run_id, self.status = f"wf-{run_id}", run_id, status
 
 
 class FakeClient:
-    """`list_workflows` yields each listing in turn (the last one repeats)."""
+    """`list_workflows` yields one listing; `describe` answers from `states` (run id -> status; missing: not found),
+    and a schedule's description names the runs it has running."""
 
-    def __init__(self, *listings: list[str]) -> None:
-        self.listings = list(listings)
-        self.calls = 0
+    def __init__(self, listing: list[str], states: dict[str, object], schedules: dict[str, list[str]] | None = None):
+        self.listing, self.states, self.schedules = listing, states, schedules or {}
+        self.lists = 0
+        self.described: list[str] = []
 
     def list_workflows(self, query: str) -> object:
-        listing = self.listings[min(self.calls, len(self.listings) - 1)]
-        self.calls += 1
+        self.lists += 1
 
         async def runs() -> object:
-            for run_id in listing:
+            for run_id in self.listing:
                 yield FakeRun(run_id)
 
         return runs()
 
+    async def list_schedules(self) -> object:
+        async def listed() -> object:
+            for sid in self.schedules:
+                yield types.SimpleNamespace(id=sid)
+
+        return listed()
+
+    def get_schedule_handle(self, sid: str) -> object:
+        running = [ScheduleActionExecutionStartWorkflow(f"wf-{r}", r) for r in self.schedules[sid]]
+        info = types.SimpleNamespace(running_actions=running)
+        return types.SimpleNamespace(describe=mock.AsyncMock(return_value=types.SimpleNamespace(info=info)))
+
+    def get_workflow_handle(self, workflow_id: str, run_id: str | None = None) -> object:
+        key = workflow_id.removeprefix("wf-")
+
+        async def describe() -> object:
+            self.described.append(key)
+            if key not in self.states:
+                raise RPCError("not found", RPCStatusCode.NOT_FOUND, b"")
+            return FakeRun(key, self.states[key])
+
+        return types.SimpleNamespace(describe=describe)
+
 
 class VisibilityTest(unittest.TestCase):
-    def test_two_listings_that_agree_are_the_open_runs(self) -> None:
-        client = FakeClient(["a"], ["a", "b"], ["b", "a"])
-        runs = asyncio.run(list_open_runs(client, pause=0))  # type: ignore[arg-type]
-        self.assertEqual(sorted(r.run_id for r in runs), ["a", "b"])
-        self.assertEqual(client.calls, 3)
-
-    def test_a_listing_that_keeps_changing_couldnt_be_checked(self) -> None:
-        client = FakeClient(*[[str(i)] for i in range(20)])
-        with self.assertRaises(VisibilityUnsettled):
-            asyncio.run(list_open_runs(client, pause=0, attempts=4))  # type: ignore[arg-type]
-        self.assertEqual(client.calls, 5)
+    def test_the_open_runs_are_the_listed_and_scheduled_ids_each_described_as_running_now(self) -> None:
+        """One listing, never a second to compare: each run it names, and each a schedule has running (visibility
+        may not show it yet), is described, the consistent read, and only a run running now is kept."""
+        client = FakeClient(["a", "closed", "gone"], {"a": RUNNING, "closed": COMPLETED, "fresh": RUNNING},
+                            schedules={"s": ["fresh", "a"]})
+        runs = asyncio.run(list_open_runs(client))  # type: ignore[arg-type]
+        self.assertEqual(sorted(r.run_id for r in runs), ["a", "fresh"])
+        self.assertEqual((client.lists, sorted(client.described)), (1, ["a", "closed", "fresh", "gone"]))
 
 
 class ConnectTest(unittest.TestCase):
@@ -287,10 +313,12 @@ class ReportTest(unittest.TestCase):
             'Workflow activation completion failed: Failure { failure: Some(Failure { message: "[TMPRL1100] '
             'Nondeterminism error: said \\"no\\"\\nsecond line", source: "", stack_trace: "  File \\"x.py\\"" }) }'
         )
-        self.assertEqual(failure_text(RuntimeError(dump)), '[TMPRL1100] Nondeterminism error: said "no"')
-        self.assertEqual(failure_text(RuntimeError("plain\nmore")), "plain")
+        self.assertEqual(failure_text(RuntimeError(dump)), '[TMPRL1100] Nondeterminism error: said "no" … second line')
+        self.assertEqual(failure_text(RuntimeError("plain\nmore")), "plain … more")
         self.assertEqual(failure_text(RuntimeError("")), "RuntimeError")
-        self.assertEqual(len(failure_text(RuntimeError("x" * 2000))), 500)
+        self.assertEqual(failure_text(RuntimeError("Traceback:\n  at x\n  at y\nValueError: bad")),
+                         "Traceback: … ValueError: bad")  # its first and last lines: what went wrong, and where it ended
+        self.assertEqual(failure_text(RuntimeError("x" * 2000)), "x" * 2000)  # a line is the message's own unit
 
 
 class HistoryTest(unittest.TestCase):

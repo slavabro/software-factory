@@ -7,6 +7,7 @@ server_port = 7243        # host port of the engine's own Temporal server (conta
 ui_port = 8243
 unattended = true         # false: no flow starts an agent session (the spend switch)
 max_parallel = 2          # task runs working at once on this machine, over every project ([dispatch] max_parallel: per project)
+world_pause_seconds = 60  # how long a step the outside world failed waits before its one rerun (its own Retry-After wins)
 time_zone = "Asia/Jerusalem"  # the company's zone: flows' cron schedules, "today" on the Desk; default: the system's
 machine = "home-mbp"      # this machine's fleet id (docs/designs/fleet.md); default: from its host name
 listen = "127.0.0.1:8245" # where the Desk and its API listen; loopback by default (only this machine)
@@ -63,7 +64,7 @@ TASK_QUEUE = "factory"
 DEPLOYMENT = "factory-engine"
 KEYS = {
     "repos", "server_host", "server_port", "ui_port", "unattended", "time_zone", "machine", "listen", "public_url",
-    "network_encrypts", "feeds", "control_plane_url", "max_parallel", "discuss_in",
+    "network_encrypts", "feeds", "control_plane_url", "max_parallel", "discuss_in", "world_pause_seconds",
 }
 FEED_KEYS = {"pull_seconds", "reconcile_seconds"}
 MACHINE_ID = re.compile(r"[a-z0-9](?:[a-z0-9-]{0,38}[a-z0-9])?")
@@ -98,6 +99,9 @@ class EngineSettings:
     ui_port: int = 8243
     unattended: bool = True
     max_parallel: int = 2  # task runs working at once on this machine, over every project
+    # how long a step the outside world failed waits before its one rerun, when its failure gives no later Retry-After
+    # chosen: how soon a service, a network or a tool outside the factory comes back can't be seen from here
+    world_pause_seconds: int = 60
     time_zone: str = field(default_factory=local_time_zone)  # what flows' cron schedules mean
     machine: str = field(default_factory=install.default_machine)
     listen: str = "127.0.0.1:8245"
@@ -200,4 +204,6 @@ def load(path: Path | None = None) -> EngineSettings:
         raise ValueError(f"{path}: discuss_in = {raw['discuss_in']!r}: one of {', '.join(terminals.OPENERS)}")
     if "max_parallel" in raw and (type(raw["max_parallel"]) is not int or raw["max_parallel"] < 1):
         raise ValueError(f"{path}: max_parallel is a whole number of at least 1")
+    if "world_pause_seconds" in raw and (type(raw["world_pause_seconds"]) is not int or raw["world_pause_seconds"] < 0):
+        raise ValueError(f"{path}: world_pause_seconds is a whole number of seconds, 0 or more")
     return EngineSettings(**raw)

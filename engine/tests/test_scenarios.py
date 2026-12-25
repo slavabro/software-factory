@@ -24,6 +24,7 @@ from temporalio.client import WorkflowExecutionStatus
 
 from engine import ops
 from engine.activities import agent as agent_acts
+from engine.factory import flow as factory_flow
 from engine.factory import outputs, runlog, tasks_model, tasks_store
 from engine.factory import lane_queue
 from tests.repo_fixture import git
@@ -385,11 +386,15 @@ class Scenario(EngineCase):
             await self.land(run_id)
             await self.ended(run_id)
         run = self.assert_landed(run_id, "T-1")
-        crashed, again = self.calls_of("T-1")[:2]
-        self.assertEqual(self.session(again), ("resume", self.session(crashed)[1]))  # its own session, by its ID
+        calls = self.prompts()
+        crashed = calls.index(self.calls_of("T-1")[0])
+        again = calls[crashed + 1]  # the rule's one rerun: its own session goes on from where it stopped
+        self.assertEqual(self.session(again), ("resume", self.session(calls[crashed])[1]))  # by its ID
+        self.assertIn(factory_flow.WORLD_GO_ON, again)
         self.assertGreaterEqual(self.forge.reruns(), 1)  # the job the world ended was run again
         self.assertEqual([run.failures(s) for s in ("build", "checks")], [0, 0])
-        self.assertEqual(self.ran(run_id).count("build"), 1)  # no lap through the build
+        self.assertEqual([(s.result, s.cause) for s in run.steps if s.step == "build"],
+                         [("failed", runlog.WORLD), ("ok", "")])  # no lap through the build: the world's, then done
 
     async def test_a_step_over_its_budget_is_parked_and_goes_on_when_continued(self):
         self.behave(T_1=["slow"])

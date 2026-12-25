@@ -254,7 +254,6 @@ def _runs_again(entry: dict[str, Any], cls: str) -> bool:
                                    and isinstance(entry.get("on_fail"), dict)) or target not in (None, "end")
 
 
-WORLD_PAUSE = 60  # seconds a failure of the world waits before its step runs again (the engine's; a session goes on)
 # What an agent step's own session is told when it goes on after the world failed it (flow_next, `after_world`)
 WORLD_GO_ON = ("Your session was stopped by a failure outside the change (the machine slept, a network, the engine), "
                "not by your work. Go on with the step from where you stopped.")
@@ -328,6 +327,22 @@ def seen(run_id: str, step: str, cls: str, text: str) -> bool:
     return any(c.get("cause") == key for c in _since_go_on(run_id, step))
 
 
+def run_cause(run: runlog.Run) -> str:
+    """A failed run's cause, as two runs are told apart: its class (flowstats.failure_class) and why it ended
+    (runlog.why), normalised as a step's are (`cause_key`)."""
+    return cause_key(flowstats.failure_class(run), runlog.why(run))
+
+
+def failed_before(row: Sequence[runlog.Run | None]) -> runlog.Run | None:
+    """The rule across runs, once for each cause: of failed runs in a row, newest first (None: one not on record), the
+    earlier one the newest failed the way it did, or None while each new failure is a new cause. What leaves a task
+    alone (dispatch) and pauses a flow's schedules (the engine's flow_close)."""
+    if not row or row[0] is None:
+        return None
+    newest = run_cause(row[0])
+    return next((r for r in row[1:] if r is not None and run_cause(r) == newest), None)
+
+
 AGAIN = "again"  # an ask's kind (agentsession): the step failed the same way it did before in this run: go on or stop
 
 
@@ -395,8 +410,15 @@ def _went_on(run_id: str, step: str) -> dict[str, Any] | None:
     return last
 
 
+def world_retry_after(run: runlog.Run, step: str) -> str:
+    """When the world's failure of `step`'s last try said it may be tried again (outputs.read_retry_after), or ""."""
+    last = run.steps[-1] if run.steps else None
+    return outputs.read_retry_after(outputs.folder(run.id, step, last.attempt)) if last and last.step == step else ""
+
+
 def world_retry(run: runlog.Run, step: str) -> bool:
-    """`step` runs again because the world failed its last try (not the change): what waits `WORLD_PAUSE` first."""
+    """`step` runs again because the world failed its last try (not the change): what waits the engine's world pause
+    first (engine.toml `world_pause_seconds`, or the failure's own `world_retry_after`)."""
     last = run.steps[-1] if run.steps else None
     return last is not None and last.step == step and last.result == "failed" and last.cause == runlog.WORLD
 

@@ -211,7 +211,6 @@ class Efficiency:
 class Dispatch:
     """`[dispatch]`: what the dispatch flow may start (docs/factory-toml.md#dispatch)."""
     max_parallel: int = 2  # run places: task runs working at once in this project, however started (runlog.Slots)
-    max_failures: int = 2  # failed runs in a row after which a task is left alone
     kinds: list[str] = field(default_factory=list)  # the task kinds it takes; empty: every kind
     flows: list[str] = field(default_factory=lambda: ["quick-change"])  # besides the kind's own, for a simple task
     auto_approve: str = "standard"  # the highest triage level that may skip the design approval; "": always ask
@@ -235,7 +234,6 @@ class Landing:
     """`[landing]`: the lane that lands approved changes on the default branch, one after another (sfactory/merge/lane.py,
     docs/factory-toml.md#landing)."""
     candidates: int = 1  # changes tested at once: the second on the default branch plus the first, and so on
-    reruns: int = 1  # times failed checks are run again before a change is put out of the lane (one flaky test)
     ask_after_repair: str = "beyond"  # after a conflict is resolved, ask again: "beyond" the conflicting lines, or "always"
     unasked: list[str] = field(default_factory=list)  # flows whose changes land without asking (a clean review, green
     # checks, no protected file); none: every change asks
@@ -342,6 +340,11 @@ RETIRED_KEYS = {
     "merge.risky": "the lane waits for the rollout of every change it lands, risky or not",
     "merge.method": "the lane lands each change as the commit its checks passed on",
     "upgrade.max_prs": "an upgrade run opens one pull request",
+    "dispatch.max_failures": "a task is left alone once a run fails the way an earlier one in a row did (once for each "
+                             "cause)",
+    "landing.reruns": "failed checks run again once, and count when they fail on their own re-run",
+    "support.attempts": "support does a case's known operation once a round: the case is the cause, and its "
+                        "coming back is the next rung",
 }
 
 
@@ -492,8 +495,6 @@ WRITABLE_FACTS = {"verify": WritableFact(("verify",), "commands", "Commands that
                                                    "limits") for key, words in LIMIT_WORDS.items()},
                   "landing.candidates": WritableFact(("landing",), "candidates", "Changes the lane tests at once",
                                                      "landing"),
-                  "landing.reruns": WritableFact(("landing",), "reruns", "Re-runs of failed checks before a change is "
-                                                 "put out of the lane", "landing"),
                   "landing.ask_after_repair": WritableFact(("landing",), "ask_after_repair", "After a conflict is "
                                                            "resolved, ask again: beyond the conflicting lines, or always",
                                                            "landing"),
@@ -858,8 +859,8 @@ def parse(root: Path, text: str | None, path: Path, project: str | None = None) 
         raise ConfigError(f"{path}: merge.review_block and merge.review_check are two ways to judge the body: set one")
     for key, value in raw.get("dispatch", {}).items():
         setattr(cfg.dispatch, key, value)
-    if cfg.dispatch.max_parallel < 1 or cfg.dispatch.max_failures < 1:
-        raise ConfigError(f"{path}: dispatch.max_parallel and dispatch.max_failures are at least 1")
+    if cfg.dispatch.max_parallel < 1:
+        raise ConfigError(f"{path}: dispatch.max_parallel is at least 1")
     if cfg.dispatch.auto_approve not in ("", "simple", "standard"):
         raise ConfigError(f"{path}: dispatch.auto_approve is simple, standard or \"\"")
     for key in ("kinds", "flows", "ask_kinds"):
@@ -872,8 +873,8 @@ def parse(root: Path, text: str | None, path: Path, project: str | None = None) 
         raise ConfigError(f"{path}: limits.{bad[0]} is a whole number of at least 1 (a share: at most 100)")
     for key, value in raw.get("landing", {}).items():
         setattr(cfg.landing, key, value)
-    if cfg.landing.candidates < 1 or cfg.landing.reruns < 0:
-        raise ConfigError(f"{path}: landing.candidates is at least 1 and landing.reruns at least 0")
+    if cfg.landing.candidates < 1:
+        raise ConfigError(f"{path}: landing.candidates is at least 1")
     if cfg.landing.ask_after_repair not in ASK_AFTER_REPAIR:
         raise ConfigError(f"{path}: landing.ask_after_repair is {' or '.join(ASK_AFTER_REPAIR)}")
     if not all(isinstance(v, str) and v.strip() for v in cfg.landing.unasked):

@@ -256,12 +256,11 @@ class SupportCases(_Cases):
 
     def test_the_world_keeps_failing_until_a_person_is_asked_once(self) -> None:
         case = self.signal(why="mains")
-        for _ in range(2):
-            self.run_for(self.only(self.wakes(), model.OPERATE))
-            self.signal(why="mains")
+        self.run_for(self.only(self.wakes(), model.OPERATE))
+        self.signal(why="mains")  # it came back after its operation: the case is the cause, so the next rung
         self.run_for(self.only(self.wakes(), model.TRIAGE))
         self.run_for(self.only(self.wakes(), model.QUESTION))
-        self.assertEqual(self.levels(case.id), [model.L1, model.L1, model.L2, model.L3])
+        self.assertEqual(self.levels(case.id), [model.L1, model.L2, model.L3])
         asked = self.case(case.id)
         self.assertEqual((asked.waiting_on, len(self.notifier.sent)), (model.PERSON, 1))
         self.signal(why="mains")
@@ -316,12 +315,11 @@ class SupportCases(_Cases):
         self.assertTrue(self.support.mend(wake.case.id, wake.key, self.tick()).done)
         self.assertEqual((self.case(wake.case.id), len(self.operator.calls)), (before, 1))
 
-    def test_an_operation_that_cannot_act_spends_a_try_and_the_last_moves_the_case_up(self) -> None:
+    def test_an_operation_that_cannot_act_spends_the_rounds_try_and_moves_the_case_up(self) -> None:
         self.operator.outcomes["relight"] = Outcome(False, "no mains")
         case = self.signal(why="mains")
-        for _ in range(2):
-            self.run_for(self.only(self.wakes(), model.OPERATE))
-            self.assertEqual(self.case(case.id).state, model.DUE)
+        self.run_for(self.only(self.wakes(), model.OPERATE))
+        self.assertEqual(self.case(case.id).state, model.DUE)
         self.only(self.wakes(), model.TRIAGE)
 
     def test_an_operation_set_to_ask_is_offered_and_runs_on_a_yes(self) -> None:
