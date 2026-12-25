@@ -16,12 +16,14 @@ from temporalio import activity
 from temporalio.exceptions import ApplicationError
 
 from engine import process, steps
+from engine.liveness import heard
 from engine.factory import config, runner
 from engine.factory import flow as factory_flow
 from engine.models import RunPaths, StepInput, StepResult
 
 NOT_OPTED_IN = steps.NOT_OPTED_IN
 HEARTBEAT_EVERY = 30.0
+
 
 
 @contextlib.asynccontextmanager
@@ -67,7 +69,7 @@ async def prepare_worktree(inp: StepInput) -> StepResult:
     task = asyncio.ensure_future(proc.communicate(inp.model_dump_json().encode()))
     try:
         while not task.done():
-            activity.heartbeat()
+            activity.heartbeat(heard("making the worktree and running the repo's setup", Path(inp.paths.log)))
             await asyncio.wait({task}, timeout=HEARTBEAT_EVERY)
     except asyncio.CancelledError:
         await asyncio.to_thread(process.kill_group, proc.pid)

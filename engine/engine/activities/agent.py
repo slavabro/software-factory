@@ -41,6 +41,7 @@ from temporalio.exceptions import ApplicationError
 
 from engine import process
 from engine.activities.repo import _repo_config, run_env
+from engine.liveness import heard as said_now
 from engine.factory import agentresult, agentsession, config, designscope, outputs, rulesguard, runlog, runner
 from engine.factory import flow as factory_flow
 from engine.models import StepInput, StepResult
@@ -132,6 +133,7 @@ async def run_agent_session(inp: StepInput) -> StepResult:
             reported = bool(chosen.session)
             repeats, read_to = agentresult.Repeats(wcfg.agent_result), began_at
             heard, heard_at, heard_ts = agentresult.Heard(wcfg.agent_result, env), time.monotonic(), runlog.now()
+            overdue = False  # the bound the state it was last heard in declared has passed with nothing since
             asked_for: set[str] = set()  # the overdue states asked about, once each in this session
             decode = codecs.getincrementaldecoder("utf-8")(errors="replace").decode  # a character cut between reads
 
@@ -161,17 +163,22 @@ async def run_agent_session(inp: StepInput) -> StepResult:
                             grown, read_to = await asyncio.to_thread(_grown, out_path, read_to)
                             text = decode(grown)
                             if heard.feed(text):
-                                heard_at, heard_ts = time.monotonic(), runlog.now()
+                                heard_at, heard_ts, overdue = time.monotonic(), runlog.now(), False
                                 await asyncio.to_thread(_heard, inp.run_id, inp.step, heard.doing, heard_ts, False)
                             elif heard.doing.bound_ms is not None and heard.doing.key not in asked_for \
                                     and (time.monotonic() - heard_at) * 1000 > heard.doing.bound_ms:
                                 asked_for.add(heard.doing.key)  # once per session per overdue state
+                                overdue = True
                                 await asyncio.to_thread(_heard, inp.run_id, inp.step, heard.doing, heard_ts, True)
                             if watch and (fact := repeats.feed(text)):
                                 stop = "stuck"
                                 break
-                        size = out_path.stat().st_size if out_path.exists() else 0
-                        activity.heartbeat({"pid": proc.pid, "output_bytes": size, "seconds": int(time.time() - started)})
+                        # what its session was last heard doing, and when: the faces read it here (ops.run_heard)
+                        beat = said_now(heard.doing.what if heard.reads else "its session at work", out_path,
+                                        pid=proc.pid, seconds=int(time.time() - started))
+                        if heard.reads:
+                            beat |= {"at": heard_ts, "overdue": overdue}
+                        activity.heartbeat(beat)
             except asyncio.CancelledError:
                 stop = "cancelled"  # a person or the engine cancelled
                 raise
@@ -245,10 +252,9 @@ async def run_agent_session(inp: StepInput) -> StepResult:
 
 
 def _heard(run_id: str, step: str, doing: agentresult.Doing, at: str, overdue: bool) -> None:
-    """What the session was last heard doing, kept for the faces. Heard again, an overdue question goes (the state it
-    asked about has moved on); overdue, the bound its own call declared has passed with nothing since: the person is
-    asked to stop the run or keep waiting (its session works on meanwhile)."""
-    agentsession.hear(run_id, step, doing.what, at, overdue)
+    """The session was heard (its heartbeat carries what, for the faces). Heard again, an overdue question goes (the
+    state it asked about has moved on); overdue, the bound its own call declared has passed with nothing since: the
+    person is asked to stop the run or keep waiting (its session works on meanwhile)."""
     if not overdue:
         agentsession.withdraw(run_id, step, agentsession.OVERDUE)
         return
