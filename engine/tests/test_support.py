@@ -27,7 +27,6 @@ from temporalio.client import WorkflowFailureError, WorkflowHistory
 from temporalio.exceptions import ActivityError, ApplicationError, CancelledError
 from temporalio.testing import ActivityEnvironment
 from temporalio.worker import Replayer
-
 from factory_runtime.support.bindings.sqlite.store import SqliteCaseLog
 from factory_runtime.support.core import model
 from factory_runtime.support.core.operations import Operation, Outcome, applies
@@ -45,6 +44,7 @@ from engine.factory import (config, flow, hostos, identity, install, outputs, ru
                             tasks_store)
 from engine.models import (BEHIND, EmitInput, EmitResult, FeedRef, FlowRef, FlowStepInput, RunPaths, SignalInput,
                            SweepInput)
+from engine.liveness import Liveness
 from engine.settings import EngineSettings
 from engine.cli import parser
 from engine.support import adapters, catalog, cli as support_cli, service
@@ -1609,7 +1609,9 @@ class OpenRuns(unittest.IsolatedAsyncioTestCase):
         kept = json.loads((Path(__file__).parent / "histories" / "flow-417.json").read_text())
         history = WorkflowHistory.from_json(kept["workflow_id"], {"events": kept["events"]})
         replayer = Replayer(workflows=[FlowWorkflow], data_converter=data_converter(),
-                            workflow_runner=build_workflow_runner(PASSTHROUGH))
+                            workflow_runner=build_workflow_runner(PASSTHROUGH),
+                            # as the worker runs it: its activities' times are the one rule's now, not the history's
+                            interceptors=[Liveness(dt.timedelta(seconds=EngineSettings().heartbeat_timeout_seconds))])
         got = await replayer.replay_workflow(history, raise_on_replay_failure=False)
         self.assertIsNone(got.replay_failure)
 

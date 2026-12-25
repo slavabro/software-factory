@@ -14,6 +14,8 @@ world_pause_seconds = 60  # how long a step the outside world failed waits befor
 stop_grace = 30           # seconds stopped work (an agent session, a setup command) gets to save before it is killed
 retention_days = 30       # how long Temporal keeps a closed run's history (the namespace's retention): how far back
                           # a read of it (a flow's trigger figure) can look
+heartbeat_timeout_seconds = 180  # how long a running step's worker may go unheard before Temporal takes it as lost
+                          # (engine/liveness.py): the one bound on any activity. A step itself takes what it takes.
 time_zone = "Asia/Jerusalem"  # the company's zone: flows' cron schedules, "today" on the Desk; default: the system's
 machine = "home-mbp"      # this machine's fleet id (docs/designs/fleet.md); default: from its host name
 listen = "127.0.0.1:8245" # where the Desk and its API listen; loopback by default (only this machine)
@@ -81,11 +83,13 @@ KEYS = {
     "readings",
     "stop_grace",
     "retention_days",
+    "heartbeat_timeout_seconds",
 }
 FEED_KEYS = {"pull_seconds", "reconcile_seconds"}
 OWN_ACTIONS = {"repos": "add-repo and remove-repo", "unattended": "spend-on and spend-off", "feeds": "feed-set",
                "max_parallel": "at-once-set", "at_once": "at-once-set", "readings": "reading-set"}
-AT_START = frozenset({"listen", "server_host", "server_port", "ui_port"})  # read once, when the engine's processes start
+# read once, when the engine's processes start
+AT_START = frozenset({"listen", "server_host", "server_port", "ui_port", "heartbeat_timeout_seconds"})
 MACHINE_ID = re.compile(r"[a-z0-9](?:[a-z0-9-]{0,38}[a-z0-9])?")
 
 
@@ -128,6 +132,11 @@ class EngineSettings:
     # and so how far back a reader of history may look; 30 days is what the namespace kept before it was a setting
     # chosen: how long Temporal keeps what it ran is the operator's policy, its disk against how far back it reads
     retention_days: int = 30
+    # how long a running activity's worker may go unheard before Temporal takes it as lost and its run goes on without
+    # it (engine/liveness.py: the one bound on any activity; what a step takes is its own). A person weighs a lost
+    # worker noticed sooner against a busy machine's pause taken for one.
+    # chosen: a worker's death has no event Temporal hears, only its silence
+    heartbeat_timeout_seconds: int = 180
     time_zone: str = field(default_factory=local_time_zone)  # what flows' cron schedules mean
     machine: str = field(default_factory=install.default_machine)
     listen: str = "127.0.0.1:8245"
@@ -284,4 +293,7 @@ def parse(raw: dict[str, Any], path: Path | str = "engine.toml") -> EngineSettin
         raise ValueError(f"{path}: world_pause_seconds is a whole number of seconds, 0 or more")
     if "stop_grace" in raw and (type(raw["stop_grace"]) is not int or raw["stop_grace"] < 0):
         raise ValueError(f"{path}: stop_grace is a whole number of seconds, 0 or more")
+    if "heartbeat_timeout_seconds" in raw and (type(raw["heartbeat_timeout_seconds"]) is not int
+                                               or raw["heartbeat_timeout_seconds"] < 1):
+        raise ValueError(f"{path}: heartbeat_timeout_seconds is a whole number of seconds, at least 1")
     return EngineSettings(**raw)

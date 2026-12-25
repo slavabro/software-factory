@@ -35,19 +35,15 @@ _NOT_CREATED, _NOT_OPTED_IN, _INVALID_CONFIG, _SETUP_FAILED = range(causes.TIMED
 RESULT_SCHEMA_NAME = "result-schema.json"  # in the run's folder: agentresult.SCHEMA, for a client that reads it from a file
 
 
-def _sh(cmd: str | list[str], cwd: Path, env: dict, log, timeout: float | None = None) -> int:
-    """Run `cmd` in its own process group, its output into `log`; past `timeout` seconds the group is stopped."""
+def _sh(cmd: str | list[str], cwd: Path, env: dict, log) -> int:
+    """Run `cmd` in its own process group, its output into `log`, until it ends (^C, a stop, takes the group)."""
     log.write(f"\n$ {cmd if isinstance(cmd, str) else shlex.join(cmd)}\n")
     log.flush()
     proc = subprocess.Popen(
         cmd, cwd=cwd, env=env, shell=isinstance(cmd, str), stdout=log, stderr=subprocess.STDOUT, start_new_session=True
     )
     try:
-        return proc.wait(timeout=timeout)
-    except subprocess.TimeoutExpired:
-        stop_group(proc)
-        log.write(f"\nfactory: timed out after {timeout:.0f}s; process group killed\n")
-        return _TIMED_OUT
+        return proc.wait()
     except BaseException:
         stop_group(proc)  # our own SIGTERM/^C: take the child's whole group down with us, for good
         raise
@@ -316,15 +312,21 @@ def ignore_report_dir(worktree: Path) -> None:
     (worktree / REPORT_REL).parent.mkdir(parents=True, exist_ok=True)
 
 
+def report_command(cfg: Config, report: Path, worktree: Path, env: dict) -> str | None:
+    """The repo's `[report] with`, given the report file, as the run's own configuration says it; None without one."""
+    wcfg = config_mod.governing(worktree, run=env.get(config_mod.FLOW_RUN, "")) if (worktree / CONFIG_NAME).is_file() else cfg
+    return wcfg.report_with.replace("{file}", shlex.quote(str(report))) if wcfg.report_with else None
+
+
 def deliver(cfg: Config, report: Path, worktree: Path, env: dict, log_path: Path) -> None:
+    """Send the report with the repo's `[report] with`, until the command ends (^C stops its group)."""
     if not report.is_file():
         print(f"factory: the run wrote no report ({report})")
         return
     print(f"factory: report {report}")
-    wcfg = config_mod.governing(worktree, run=env.get(config_mod.FLOW_RUN, "")) if (worktree / CONFIG_NAME).is_file() else cfg
-    if wcfg.report_with:
+    if cmd := report_command(cfg, report, worktree, env):
         with open(log_path, "a") as log:
-            _sh(wcfg.report_with.replace("{file}", shlex.quote(str(report))), cfg.root, env, log, timeout=120)
+            _sh(cmd, cfg.root, env, log)
 
 
 @dataclass(frozen=True)
@@ -420,8 +422,8 @@ def prepare_worktree(
         HOME / "envs" / identity.slug(cfg.project), wcfg.worktree_envs, worktree, env, log, process
     ):
         return _SETUP_FAILED, None
-    for cmd in wcfg.worktree_setup:
-        if _sh(cmd, worktree, env, log, timeout=1800):
+    for cmd in wcfg.worktree_setup:  # until it ends: the step shows it running and how long its output has been quiet
+        if _sh(cmd, worktree, env, log):
             log.write(f"worktree setup `{cmd}` failed\n")
             return _SETUP_FAILED, None
     return 0, wcfg

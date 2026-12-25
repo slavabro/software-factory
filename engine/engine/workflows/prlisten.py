@@ -19,11 +19,9 @@ from temporalio.exceptions import ActivityError
 
 with workflow.unsafe.imports_passed_through():
     from engine.models import PrListenInput, PrListenResult
-    from engine.workflows.flow import HEARTBEAT_TIMEOUT, STATE, UNTIL_IT_ENDS
 
 LOOK = "look"  # a step of the project began or stopped waiting on a pull request: read the set again
 MOVE = "move"  # the signal that moves it to the current build
-READ = STATE  # pr_wanted's and pr_poke's time: a run-log read, a poke in the worker
 ONCE = RetryPolicy(maximum_attempts=1)  # a failed pass waits for the next look, never a retry on a clock
 
 
@@ -50,13 +48,13 @@ class PrListen:
 
     async def _wanted(self, project: str) -> list[str]:
         got: list[str] = await workflow.execute_activity("pr_wanted", project, result_type=list[str],
-                                                         start_to_close_timeout=READ, retry_policy=ONCE,
+                                                         retry_policy=ONCE,
                                                          summary="what runs wait on")
         return sorted(got)
 
     async def _poke(self, project: str) -> bool:
         poked: bool = await workflow.execute_activity("pr_poke", project, result_type=bool,
-                                                      start_to_close_timeout=READ, retry_policy=ONCE,
+                                                      retry_policy=ONCE,
                                                       summary="the streams read the set again")
         return poked
 
@@ -69,7 +67,7 @@ class PrListen:
             self.serving, looked = wanted, self.looks
             task = workflow.start_activity(
                 "pr_listen", PrListenInput(project=project, urls=wanted), result_type=PrListenResult,
-                start_to_close_timeout=UNTIL_IT_ENDS, heartbeat_timeout=HEARTBEAT_TIMEOUT, retry_policy=ONCE,
+                retry_policy=ONCE,
                 cancellation_type=workflow.ActivityCancellationType.WAIT_CANCELLATION_COMPLETED,
                 summary="the streams on the pull requests runs wait on")
             restart = False

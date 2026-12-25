@@ -527,7 +527,7 @@ class RunnerAndScheduleTests(Repo):
         lock.unlink()
 
     def test_the_runners_own_ends_are_never_a_code_a_command_ends_with(self):
-        # a command that exits 124 or 125 itself did not time out and was not stopped at the spend cap
+        # a command that exits 124 or 125 itself was not stopped at the spend cap
         log = (self.root / "c.log").open("w")
         for code in (124, 125, 126):
             got = runner._sh([sys.executable, "-c", f"raise SystemExit({code})"], self.root, dict(os.environ), log)

@@ -16,7 +16,7 @@ This practice is for replay-based engines (Temporal-style); other engines (task-
 - workflows.config-at-start: configuration reaches a workflow through its input or an activity whose result is recorded, never read live from settings in workflow code.
 - workflows.one-input: a workflow, activity and message handler each take one object, so fields can be added without breaking open executions.
 - workflows.idempotent-activities: an activity with an effect is safe to run twice, using an idempotency key derived from the run and step (never the attempt number) or a check-then-act on the target.
-- workflows.timeouts: every activity call sets a per-attempt timeout and a bounded retry policy, and a heartbeat timeout when it can run long.
+- workflows.timeouts: every activity has a bounded retry policy and a liveness bound (a heartbeat timeout it is beaten for while it runs, or a per-attempt timeout), set once for every call (a worker interceptor) or on each call; never a guess of how long the work takes.
 - workflows.error-classes: a permanent failure (bad input, rejected, not found) is non-retryable and a transient one is retryable; the workflow decides what a failure means for the business.
 - workflows.human-input: a human decision enters as a validated request that rejects illegal states and returns a result; never as polling or a bare unvalidated signal.
 - workflows.human-deadline: every wait for a human has a timeout and a stated timeout path (escalate, default or cancel).

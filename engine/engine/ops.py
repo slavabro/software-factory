@@ -2252,9 +2252,11 @@ async def run_woke(client: Client, run_id: str) -> list[dict[str, Any]]:
 
 @dataclass(frozen=True)
 class Heard:
-    """What an open agent step's session was last heard doing, as its own record says, and how long ago: no bound of
-    ours. `overdue`: the bound that state itself declared (a call's own timeout) has passed with nothing heard since,
-    and the person is asked once whether to stop the run or keep waiting."""
+    """What an open step's running activity was last heard doing, as its own heartbeat says (the agent's session, a
+    repo's setup, a step's commands), and how long ago: no bound of ours. `at` is its last word (a session's record,
+    a command's log), else Temporal's own last heartbeat. `overdue`: the bound the session's state itself declared (a
+    call's own timeout) has passed with nothing heard since, and the person is asked once whether to stop the run or
+    keep waiting."""
     step: str
     what: str
     at: str
@@ -2262,17 +2264,35 @@ class Heard:
     overdue: bool = False
 
 
-def run_heard(run: Any) -> Heard | None:
-    """What the open step's session was last heard doing (agentsession.heard, kept by the agent's watch): the one read
-    the run page, the API's run and `factory engine status` show. None when the run is over or nothing was heard."""
-    if run is None or run.ended or run.open_step is None:
+async def run_heard(client: Client, run: Any) -> Heard | None:
+    """What the open step's running activity was last heard doing: the heartbeat details Temporal keeps of the run's
+    workflow's pending activity (engine/liveness.py `heard`), the one read the run page, the API's run and
+    `factory engine status` show. None when the run is over, has no workflow, or nothing runs."""
+    if run is None or run.ended or run.open_step is None or not run.workflow:
         return None
-    found = factory_agentsession.heard(run.id, run.open_step.step)
-    at = factory_runlog.parse_ts(str(found.get("at", ""))) if found else None
-    if found is None or at is None:
-        return None
-    return Heard(run.open_step.step, str(found.get("what", "")), at.isoformat(timespec="seconds"),
-                 max(int((datetime.now(timezone.utc) - at).total_seconds()), 0), bool(found.get("overdue")))
+    try:
+        described = await client.get_workflow_handle(run.workflow).describe()
+    except RPCError as e:
+        if e.status == RPCStatusCode.NOT_FOUND:
+            return None
+        raise
+    found: Heard | None = None
+    now = datetime.now(timezone.utc)
+    for pending in described.raw_description.pending_activities:
+        said: dict[str, Any] = {}
+        if pending.heartbeat_details.payloads:
+            decoded = await client.data_converter.decode(pending.heartbeat_details.payloads)
+            said = decoded[0] if decoded and isinstance(decoded[0], dict) else {}
+        beat = pending.last_heartbeat_time.ToDatetime(timezone.utc) if pending.HasField("last_heartbeat_time") else None
+        at = factory_runlog.parse_ts(str(said.get("at") or "")) or beat
+        if at is None:
+            continue
+        heard = Heard(run.open_step.step, str(said.get("what") or pending.activity_type.name),
+                      at.isoformat(timespec="seconds"), max(int((now - at).total_seconds()), 0),
+                      bool(said.get("overdue")))
+        if found is None or heard.seconds < found.seconds:
+            found = heard
+    return found
 
 
 @dataclass(frozen=True)

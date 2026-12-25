@@ -187,6 +187,8 @@ def make_flow_repo(base: Path) -> Path:
 class EngineCase(unittest.IsolatedAsyncioTestCase):
     """A real local Temporal server, the real worker and activities, and a repo of flows."""
 
+    engine_settings: dict[str, Any] = {}  # a case's own engine.toml values
+
     def make_repo(self) -> Path:
         return make_flow_repo(self.base)
 
@@ -207,7 +209,8 @@ class EngineCase(unittest.IsolatedAsyncioTestCase):
             patch.start()
             self.addCleanup(patch.stop)
         # the world's pause: a second, not a minute
-        self.settings = EngineSettings(repos=(str(self.repo),), time_zone="UTC", world_pause_seconds=1)
+        self.settings = EngineSettings(repos=(str(self.repo),), time_zone="UTC", world_pause_seconds=1,
+                                       **self.engine_settings)
         tasks_store.TaskStore().apply("local/demo", "memory", [  # the tasks its runs are on (targets.check finds them)
             tasks_model.Task(key=f"T-{n}", title=f"Task {n}", updated="2026-12-01T00:00:00Z") for n in range(1, 5)])
         self.build = f"test-{uuid.uuid4().hex[:8]}"
@@ -995,13 +998,25 @@ class FailureClassTest(EngineCase):
 
 
 class WorldTimeoutTest(EngineCase):
-    """An agent step whose session timed out (a hang with no sleep: its heartbeat never reached the server) on
-    Temporal's one try failed because of the world. The step runs again by itself after a pause, in its own session, and no person is asked."""
+    """An agent step whose session timed out (its worker lost: its beats stopped reaching the server, with no sleep) on
+    Temporal's one try failed because of the world. The step runs again by itself after a pause, in its own session,
+    and no person is asked."""
+
+    engine_settings = {"heartbeat_timeout_seconds": 10}  # a lost worker noticed in seconds, not minutes
 
     async def asyncSetUp(self):
-        short = (mock.patch.dict(flow_wf.AGENT_OPTIONS, {"heartbeat_timeout": timedelta(seconds=10)}),
-                 # the workflow's own numbers, read as it runs: outside the sandbox, which imports its own copy
-                 mock.patch.object(worker_mod, "build_workflow_runner", lambda *_: UnsandboxedWorkflowRunner()))
+        real, sent = agent_acts.activity.heartbeat, []
+
+        def lost(*details):  # the session's first beat reaches the server; the rest are lost, as a dead worker's
+            if details and isinstance(details[0], dict) and "pid" in details[0]:  # the session's own word
+                if sent:
+                    return
+                sent.append(details)
+            real(*details)
+
+        short = (  # the workflow's own numbers, read as it runs: outside the sandbox, which imports its own copy
+                 mock.patch.object(worker_mod, "build_workflow_runner", lambda *_: UnsandboxedWorkflowRunner()),
+                 mock.patch.object(agent_acts.activity, "heartbeat", lost))
         for patch in short:
             patch.start()
             self.addCleanup(patch.stop)
@@ -1027,6 +1042,8 @@ class SleptTimeoutTest(EngineCase):
     `interrupted`: no verdict, no failure counted, and it runs again. The evidence is the machine's own record of its
     sleep (engine/sleeps.py), read when the step ends; the attempt keeps none of its own."""
 
+    engine_settings = {"heartbeat_timeout_seconds": 10}  # a lost worker noticed in seconds, not minutes
+
     async def asyncSetUp(self):
         real = agent_acts.activity.heartbeat
         sent: list[tuple] = []
@@ -1034,7 +1051,7 @@ class SleptTimeoutTest(EngineCase):
         self.addCleanup(isolation.SLEPT.clear)
 
         def once(*details):  # the agent's first beat reaches the server, the rest are lost as in a sleep
-            if details and isinstance(details[0], dict) and "output_bytes" in details[0]:
+            if details and isinstance(details[0], dict) and "pid" in details[0]:  # the session's own word
                 if sent:
                     return
                 sent.append(details)
@@ -1045,9 +1062,7 @@ class SleptTimeoutTest(EngineCase):
                 return
             real(*details)
 
-        patches = (mock.patch.dict(flow_wf.AGENT_OPTIONS, {"heartbeat_timeout": timedelta(seconds=10)}),
-                   mock.patch.object(worker_mod, "build_workflow_runner", lambda *_: UnsandboxedWorkflowRunner()),
-                   mock.patch.object(agent_acts, "HEARTBEAT_EVERY", 0.5),
+        patches = (mock.patch.object(worker_mod, "build_workflow_runner", lambda *_: UnsandboxedWorkflowRunner()),
                    mock.patch.object(agent_acts.activity, "heartbeat", once))
         for patch in patches:
             patch.start()
@@ -1971,17 +1986,15 @@ class StartsAndWaits(unittest.TestCase):
             run = factory_starts.begin(project, "demo", "engine", target="task", subject="T-1", root=str(self.repo),
                                        who="cli", workflow="first")
         runlog.begin(run.id, "plan")
-        agentsession.hear(run.id, "plan", "a Bash call in flight: make all", runlog.now(), overdue=True)
         agentsession.ask(run.id, "plan", "Nothing heard from its session. Stop the run, or keep waiting?",
                          agentsession.OVERDUE)
         item = next(i for i in ops.inbox(self.settings) if i["run"] == run.id)
         self.assertEqual((item["working"], item["outcomes"]), (True, ["continue", "stop"]))
         self.assertNotIn(run.id, ops.waiting_ids(self.settings))
-        line = run_line(runlog.get(run.id), ops.waits(self.settings))
+        heard = ops.Heard("plan", "a Bash call in flight: make all", runlog.now(), 120, overdue=True)  # ops.run_heard's
+        line = run_line(runlog.get(run.id), ops.waits(self.settings), heard)
         self.assertIn("Running", line)
         self.assertIn("ago: a Bash call in flight: make all (overdue: asked whether to stop it)", line)
-        heard = ops.run_heard(runlog.get(run.id))
-        self.assertEqual((heard.step, heard.overdue), ("plan", True))
         no_engine: Any = None  # keep waiting starts no workflow: the engine is never called
         asyncio.run(ops.answer_flow(no_engine, self.settings, run.id, "plan", "continue"))
         self.assertEqual(agentsession.asked(run.id, "plan"), "")
