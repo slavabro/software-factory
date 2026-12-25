@@ -222,7 +222,7 @@ class DecisionWorkflow:
                     # A decision waits on a person
                     "severity": NEEDS_YOU,
                 },
-                start_to_close_timeout=timedelta(seconds=30),
+                start_to_close_timeout=self._activity_timeout,  # the decision's own (host settings), as its others
                 retry_policy=_ONCE,
                 summary="Send decision notification",
             )
@@ -986,9 +986,7 @@ class DecisionWorkflow:
                     batch_result[
                         "changes"
                     ],  # dict; the data converter decodes it into ChangeNotice
-                    start_to_close_timeout=timedelta(
-                        seconds=30
-                    ),  # literal, not settings (workflow code)
+                    start_to_close_timeout=self._activity_timeout,  # the decision's own (host settings), as its others
                     retry_policy=_ONCE,
                     summary="Tell subscribers what the approved actions changed",
                 )

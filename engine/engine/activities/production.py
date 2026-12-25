@@ -55,7 +55,7 @@ class ProductionActivities:
             if not made.get("id"):
                 raise ApplicationError(f"the record made no deployment for {key}: {made}", non_retryable=True)
             return str(made["id"])
-        return await asyncio.to_thread(ask)  # until the record answers: its worker beats for it (engine/liveness.py)
+        return await asyncio.to_thread(ask)  # until the record answers: its worker beats for it (factory_runtime/temporal/liveness.py)
 
     @activity.defn(name="production_held")
     async def held(self, project: str, key: str, rollout: str) -> RolloutCheck:

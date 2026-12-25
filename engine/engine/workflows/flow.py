@@ -80,7 +80,7 @@ def is_lost(e: ActivityError) -> bool:
 
 # How an agent step is scheduled. No wall time bounds a session: the client bounds its own requests, a call past the
 # timeout it declared asks the person (activities/agent.py), and a person can stop the run. Temporal's own bound is the
-# heartbeat alone (a worker that died), as for every activity (engine/liveness.py). Temporal tries a session once:
+# heartbeat alone (a worker that died), as for every activity (factory_runtime/temporal/liveness.py). Temporal tries a session once:
 # whatever ends it otherwise (the agent crashed or a signal stopped it, its worker died) ends the step failed with the
 # world's class, and the flow's rule runs it again once for each cause, in its own session (sfactory/flow.py
 # `_failed_again`, `world_retry`).

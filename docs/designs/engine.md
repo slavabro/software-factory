@@ -57,7 +57,7 @@ engine/                        its own pyproject + lockfile: factory-runtime (..
   back as a dict), and imports only `engine.models` (passed through the sandbox).
 - No I/O, clock, randomness or settings in workflow code: `workflow.now()`, config arrives in the input.
 - Every activity call has an explicit bounded `RetryPolicy`, `schedule_to_close_timeout` where a total budget
-  applies, and a `summary`; no time of its own. Its liveness is one rule, for every activity (engine/liveness.py): the
+  applies, and a `summary`; no time of its own. Its liveness is one rule, for every activity (factory_runtime/temporal/liveness.py): the
   worker's interceptor schedules it with no start-to-close of ours (the longest duration there is) and the engine's
   `heartbeat_timeout_seconds`, and beats for it while it runs, carrying its own last word (what it says it does, and
   when it last wrote), which the run page shows with its age. A worker that died is noticed within the bound; a step

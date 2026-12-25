@@ -58,9 +58,9 @@ from temporalio.service import RPCError, RPCStatusCode
 
 from engine import attributes, behind, discuss, factory
 from engine import prlisten, process, sleeps
-from engine import liveness
+from factory_runtime.temporal import liveness
 from engine.activities.repo import gone_on
-from engine.liveness import heard
+from factory_runtime.temporal.liveness import heard
 from engine import settings as settings_mod
 from engine.recorded import confirmed
 from engine.factory import agentsession, config, identity, install
@@ -670,7 +670,7 @@ class FlowActivities:
         await asyncio.to_thread(process.kill_stale, record)  # a command a dead worker left running
         was = await asyncio.to_thread(lambda: runlog.waiting(r) if (r := runlog.get(inp.run_id)) else None)
         # the commands run until they end: their worker beats for them, saying what runs and when its log last grew
-        # (engine/liveness.py), and a cancel (the run stopped, the worker shutting down) takes the command's whole group
+        # (factory_runtime/temporal/liveness.py), and a cancel (the run stopped, the worker shutting down) takes the command's whole group
         log = Path(flow_paths(self.settings, inp.ref, inp.run_id).log)
         liveness.says(lambda: heard(f"running {inp.step}'s commands", log))
         try:
@@ -828,7 +828,7 @@ class FlowActivities:
         task = asyncio.ensure_future(prlisten.serve(set(inp.urls), forge.listen, read, now, poked,
                                                     at_once=self.settings.at_once.streams))
         try:
-            await asyncio.wait({task})  # until it ends: its worker beats for it meanwhile (engine/liveness.py)
+            await asyncio.wait({task})  # until it ends: its worker beats for it meanwhile (factory_runtime/temporal/liveness.py)
         except asyncio.CancelledError:
             task.cancel()
             await asyncio.gather(task, return_exceptions=True)

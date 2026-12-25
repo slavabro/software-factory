@@ -40,21 +40,23 @@ from factory_runtime.decisions.testing.fakes import InMemoryStore, RecordingExec
 from factory_runtime.decisions.testing.store_cases import StoreCases
 from factory_runtime.testing import make_worker, time_skipping_env
 
-DEFAULTS = DecisionDefaults(timeout_days=7, completion_mode="auto", activity_timeout_seconds=30,
+# activity_timeout_seconds differs from every other time here, so each activity's options show which it follows
+DEFAULTS = DecisionDefaults(timeout_days=7, completion_mode="auto", activity_timeout_seconds=45,
                             execution_timeout_days=7, internal_action_timeout_seconds=30)
 
 # What the workflow schedules and with which options: (start_to_close, heartbeat,
 # maximum_attempts, initial_interval, backoff) in seconds, pinned so a retry or a timeout does not drift unnoticed.
+# Every activity after the defaults takes the decision's own activity_timeout_seconds (host settings).
 OPTIONS = {  # one try each (`_ONCE`): Temporal's own interval and backoff, which a single try never uses
-    "emit_changes_activity": (30, 0, 1, 1, 2.0),
+    "emit_changes_activity": (45, 0, 1, 1, 2.0),
     "execute_batch_internal_actions_activity": (None, 30, 1, 1, 2.0),  # start_to_close is 30 s per action
-    "find_refusal_activity": (30, 0, 1, 1, 2.0),
-    "persist_decision_activity": (30, 0, 1, 1, 2.0),
-    "process_bulk_external_executions_activity": (60, 30, 1, 1, 2.0),
-    "process_external_execution_activity": (30, 0, 1, 1, 2.0),
+    "find_refusal_activity": (45, 0, 1, 1, 2.0),
+    "persist_decision_activity": (45, 0, 1, 1, 2.0),
+    "process_bulk_external_executions_activity": (90, 45, 1, 1, 2.0),
+    "process_external_execution_activity": (45, 0, 1, 1, 2.0),
     "resolve_decision_defaults_activity": (10, 0, 1, 1, 2.0),
-    "send_notification_activity": (30, 0, 1, 1, 2.0),
-    "update_decision_status_activity": (30, 0, 1, 1, 2.0),
+    "send_notification_activity": (45, 0, 1, 1, 2.0),
+    "update_decision_status_activity": (45, 0, 1, 1, 2.0),
 }
 DAY, WEEK = 86400, 604800
 
@@ -431,7 +433,7 @@ class ActivityTest(unittest.IsolatedAsyncioTestCase):
 
     async def test_the_defaults_come_back_as_the_five_recorded_keys(self):
         out = await self.env.run(self.acts.resolve_decision_defaults)
-        self.assertEqual(out, {"timeout_days": 7, "completion_mode": "auto", "activity_timeout_seconds": 30,
+        self.assertEqual(out, {"timeout_days": 7, "completion_mode": "auto", "activity_timeout_seconds": 45,
                                "execution_timeout_days": 7, "internal_action_timeout_seconds": 30})
 
     async def test_persist_is_idempotent_and_a_missing_reference_is_non_retryable(self):

@@ -44,7 +44,7 @@ from engine.factory import (config, flow, hostos, identity, install, outputs, ru
                             tasks_store)
 from engine.models import (BEHIND, EmitInput, EmitResult, FeedRef, FlowRef, FlowStepInput, RunPaths, SignalInput,
                            SweepInput)
-from engine.liveness import Liveness
+from factory_runtime.temporal.liveness import Liveness
 from engine.settings import EngineSettings
 from engine.cli import parser
 from engine.support import adapters, catalog, cli as support_cli, service

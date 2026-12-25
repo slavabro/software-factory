@@ -942,7 +942,7 @@ class RolloutRunTest(unittest.TestCase):
 class RequestWaitsTest(unittest.TestCase):
     def test_a_request_that_waits_for_a_running_deploy_waits_until_it_is_made_and_has_no_time_of_its_own(self):
         """A rollout's request may wait as long as the deploy already running (the engine's own record waits for its
-        end): its worker beats for it meanwhile (engine/liveness.py), so a worker that dies is the heartbeat's to find,
+        end): its worker beats for it meanwhile (factory_runtime/temporal/liveness.py), so a worker that dies is the heartbeat's to find,
         and the rollout gives it no time of its own."""
         import ast
         import inspect
@@ -978,7 +978,7 @@ class RequestWaitsTest(unittest.TestCase):
                     if isinstance(n, ast.Call) and n.args and isinstance(n.args[0], ast.Constant)
                     and n.args[0].value == "production_request")
         given = {k.arg: ast.unparse(k.value) for k in call.keywords}
-        self.assertFalse({"start_to_close_timeout", "heartbeat_timeout"} & set(given))  # the one rule's (engine/liveness.py)
+        self.assertFalse({"start_to_close_timeout", "heartbeat_timeout"} & set(given))  # the one rule's (factory_runtime/temporal/liveness.py)
 
 
 if __name__ == "__main__":

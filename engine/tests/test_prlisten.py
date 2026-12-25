@@ -19,7 +19,7 @@ from pathlib import Path
 from engine import attributes
 from engine import prlisten
 from engine.models import PrListenInput, PrListenResult
-from engine.liveness import Liveness
+from factory_runtime.temporal.liveness import Liveness
 from engine.settings import EngineSettings
 
 A, B = "https://github.com/acme/app/pull/1", "https://github.com/acme/app/pull/2"

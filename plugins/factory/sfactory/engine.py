@@ -155,7 +155,7 @@ class Shared:
     # chosen: what a project's dependencies take to build is the project's, and a person decides when one is stuck
     env_build_minutes: int = 30
     # how long anything the factory waits on may go unheard before it is taken as gone: a running activity's worker
-    # (Temporal's heartbeat timeout, engine/liveness.py), an engine call the Desk makes, a connection's silent client, a
+    # (Temporal's heartbeat timeout, factory_runtime/temporal/liveness.py), an engine call the Desk makes, a connection's silent client, a
     # browser a look drives, a page the look's app serves. A person weighs a loss noticed sooner against a busy
     # machine's pause taken for one; the Desk, the API and `factory engine settings` change it
     # chosen: a worker's death, a stuck server or a hung browser has no event anyone hears, only its silence

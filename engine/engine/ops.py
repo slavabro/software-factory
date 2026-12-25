@@ -2345,7 +2345,7 @@ class Heard:
 
 async def run_heard(client: Client, run: Any) -> Heard | None:
     """What the open step's running activity was last heard doing: the heartbeat details Temporal keeps of the run's
-    workflow's pending activity (engine/liveness.py `heard`), the one read the run page, the API's run and
+    workflow's pending activity (factory_runtime/temporal/liveness.py `heard`), the one read the run page, the API's run and
     `factory engine status` show. None when the run is over, has no workflow, or nothing runs."""
     if run is None or run.ended or run.open_step is None or not run.workflow:
         return None
