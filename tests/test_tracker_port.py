@@ -151,6 +151,26 @@ class Contract:
             self.assertEqual(t.setup(), [])
             self.assertLessEqual({"Now", "M1"}, {b.name for b in t.buckets()})
 
+    def comment(self, key: str, author: str, body: str) -> None:
+        """Someone comments on the task in the tracker itself (each stand-in's own way)."""
+        raise NotImplementedError
+
+    def test_its_comments_read_back_with_their_text_author_and_time_every_one(self):
+        t = self.make()
+        key = t.create(Draft(title="Cases", body="Add the eval cases.")).key
+        _, cursor = t.changes("")
+        said = [f"Also cover case {n}.\nIt is part of the ask." for n in range(3)]  # more than a stand-in's page
+        for text in said:
+            self.comment(key, "ana", text)
+        got = t.get(key)
+        self.assertEqual([c["body"] for c in got.comments], said)
+        self.assertEqual([c["author"] for c in got.comments], ["ana"] * 3)
+        self.assertTrue(all(c["at"] for c in got.comments))
+        self.assertEqual(got.body, "Add the eval cases.")
+        later, _ = t.changes(cursor)  # a comment is a change: the next read carries it
+        self.assertEqual([c["body"] for c in next(x for x in later if x.key == key).comments], said)
+        self.assertEqual([c["body"] for c in next(x for x in t.tasks() if x.key == key).comments], said)
+
     def test_a_pr_names_the_task_by_its_key(self):
         t = self.make()
         key = t.create(Draft(title="x")).key
@@ -164,6 +184,9 @@ class MemoryTracker(Contract, unittest.TestCase):
     def make(self):
         return port.open_tracker(settings("memory", board=self.id()), Path("."))
 
+    def comment(self, key, author, body):
+        self.make().outside_comment(key, author, body)
+
 
 class GitHubIssues(Contract, unittest.TestCase):
     def setUp(self):
@@ -171,6 +194,9 @@ class GitHubIssues(Contract, unittest.TestCase):
 
     def make(self):
         return GitHubTracker(settings("github", repo="o/r"), Path("."), (self.fake.rest, self.fake.graphql))
+
+    def comment(self, key, author, body):
+        self.fake.comment(int(key), author, body)
 
     def test_status_is_native_state_and_a_label(self):
         t = self.make()
@@ -225,6 +251,9 @@ class Jira(Contract, unittest.TestCase):
                         user_env="TEST_JIRA_USER", token_env="TEST_JIRA_TOKEN")
         return port.open_tracker(dataclasses.replace(base, map=mapped or {"approved": "status:Approved"}), Path("."))
 
+    def comment(self, key, author, body):
+        self.fake.comment(key, author, body)
+
     def test_approved_is_the_status_the_project_names(self):
         t = self.make()
         key = t.create(Draft(title="x")).key
@@ -276,6 +305,17 @@ class Commands(Contract, unittest.TestCase):
     def make(self):
         return port.open_tracker(settings("commands", commands=self.commands, can=["parent", "blocked_by"]),
                                  Path(self.tmp.name))
+
+    def comment(self, key, author, body):
+        db = Path(self.tmp.name) / "db.json"
+        data = json.loads(db.read_text())
+        task = data["tasks"][key]
+        data["n"] += 1
+        task.setdefault("comments", []).append({"author": author, "at": f"2026-01-02T00:00:{data['n']:02d}Z",
+                                                "body": body})
+        task["updated"] = f"2026-01-02T00:00:{data['n']:02d}Z"
+        data["log"].append(key)
+        db.write_text(json.dumps(data))
 
     def test_a_command_that_refuses_a_stage_says_why_in_its_last_line(self):
         key = self.make().create(Draft(title="x")).key

@@ -724,6 +724,16 @@ class Steps(unittest.TestCase):
         code, text = said("show", key)
         self.assertEqual(code, 0, text)
         self.assertIn("Feeds", text)
+        # a comment is part of the ask: the step that reads the task (`factory task show`) reads its words
+        self.tracker.outside_comment(key, "ana", "Also cover the empty board.\nIt counts as done only then.")
+        TaskStore().apply(self.project, "Mem", [self.tracker.get(key)])
+        code, text = said("show", key)
+        self.assertIn("Also cover the empty board.", text)
+        self.assertIn("It counts as done only then.", text)
+        self.assertIn("ana", text)
+        code, text = said("show", key, "--json")
+        self.assertEqual([(c["author"], c["body"]) for c in json.loads(text)["comments"]],
+                         [("ana", "Also cover the empty board.\nIt counts as done only then.")])
         self.assertEqual(said("show", "nope")[0], 1)
         code, text = said("check")
         self.assertEqual(code, 0, text)

@@ -127,6 +127,15 @@ class MemoryTracker:
             self.board.log.append(key)
             return task
 
+    def outside_comment(self, key: str, author: str, body: str) -> Task:
+        with self.board.lock:
+            now = _now()
+            task = self.board.tasks[key]
+            task = replace(task, comments=(*task.comments, {"author": author, "at": now, "body": body}), updated=now)
+            self.board.tasks[key] = task
+            self.board.log.append(key)
+            return task
+
 
 @register(Adapter("memory", "In memory (tests)", (Option("board", "Board", "a name: trackers with the same name share tasks"),), {}))
 def make(settings: TaskSettings, root: Path, project: str = "") -> MemoryTracker:
