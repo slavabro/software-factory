@@ -41,6 +41,7 @@ from engine.support import service as support_service
 
 T = TypeVar("T")
 Scope = Literal["read", "act", "machine"]
+# source: the API's version, in every answer and path (/api/v1): docs/designs/platform.md
 VERSION = 1
 NOTE_CHARS = 300  # a schedule's pause note: enough to say why
 
@@ -587,8 +588,8 @@ ACTIONS: dict[str, Action] = {a.name: a for a in (
     Action("feed-set", "/engine/feeds/set", "set a feed's intervals: how often it pulls, and how often it reads everything",
            lambda ctx, f: ops.set_feed(ctx.settings, _need(f, "feed")[0], _feed_values(f), who=ctx.who),
            (Field("feed", "its name: <subject>/<kind>, e.g. machine/delivery or owner/repo/tasks"),
-            Field("pull_seconds", "seconds between reads (at least 10)", False),
-            Field("reconcile_seconds", "seconds between full reads (at least 10)", False)), preview=_feed_set_preview),
+            Field("pull_seconds", "seconds between reads (at least 1)", False),
+            Field("reconcile_seconds", "seconds between full reads (at least 1)", False)), preview=_feed_set_preview),
     Action("feed-read", "/engine/feeds/read", "read a feed now (everything with full)", _feed_read,
            (Field("feed", "its name: <subject>/<kind>"), Field("full", "read everything, not only what changed", False))),
     Action("deploy-source-set", "/engine/deploy-source",

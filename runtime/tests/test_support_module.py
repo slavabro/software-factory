@@ -446,6 +446,15 @@ class Department(unittest.TestCase):
         asked = c.support.ask(case.id, wake.key, c.tick())
         self.assertEqual(asked.tried, ("one diagnosis", f"the fix filed as task {task}: done, and the trouble came back"))
 
+    def test_a_fix_reaches_its_ticket_whole(self):
+        c = self.cases
+        c.signal()
+        body = "what to change, step by step\n" * 1000
+        [wake] = c.wakes()
+        c.run_for(wake, {"cause": "c", "fix": {"title": "Fix it", "body": body, "kind": "bug"}})
+        [filed] = c.tickets.filed.values()
+        self.assertTrue(filed["body"].startswith(body), "the ticket holds the whole fix: its tracker keeps it")
+
     def test_a_secret_never_reaches_a_ticket_or_an_attempt(self):
         c = self.cases
         case = c.signal()

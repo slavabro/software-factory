@@ -64,7 +64,7 @@ class ReadTest(unittest.TestCase):
 
 class CitationTest(unittest.TestCase):
     def test_a_citation_with_no_section_is_a_problem(self):
-        looks, problems = spec.read("# x\n\n- [ ] Reads at phone width (look:backlog)\n", DEFAULTS)
+        looks, problems = spec.read("# x\n\n## Acceptance Criteria\n\n- [ ] Reads at phone width (look:backlog)\n", DEFAULTS)
         self.assertEqual(looks, [])
         self.assertEqual(problems, ["`look:backlog` is cited but the design has no `## Looks` section"])
 
@@ -72,6 +72,15 @@ class CitationTest(unittest.TestCase):
         looks, problems = spec.read(design('[[look]]\nid = "a"\npage = "/"\n', "- [ ] x (look:a) (look:b)"), DEFAULTS)
         self.assertEqual([look.id for look in looks], ["a"])
         self.assertEqual(problems, ["`look:b` is cited but no [[look]] has that id"])
+
+    def test_only_a_criterion_cites_a_look(self):
+        """A citation means "this criterion holds when that look is taken": the same rule for the check and for what
+        each look verifies. `look:home` written elsewhere (a test's expected text, the checklist) cites nothing."""
+        text = ('# x\n\n## Testing Approach\n\nstderr holds "look:home page /sub".\n\n## Implementation Checklist\n\n'
+                '- [ ] build it (look:a)\n\n## Acceptance Criteria\n\n- [ ] it works\n')
+        self.assertEqual(spec.read(text, DEFAULTS), ([], []))
+        self.assertEqual(spec.cited(text), set())
+        self.assertEqual(spec.cited(CriteriaTest.TEXT), {"a", "b"})
 
     def test_no_section_and_no_citation_is_no_looks_and_no_problems(self):
         self.assertEqual(spec.read("# x\n\n## Acceptance Criteria\n\n- [ ] it works\n", DEFAULTS), ([], []))

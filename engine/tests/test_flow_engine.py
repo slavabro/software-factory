@@ -1007,6 +1007,21 @@ class SleptTimeoutTest(EngineCase):
         self.assertIsNone(ops.run_slept(self.settings, run.id))
 
 
+    async def test_a_sleep_that_began_after_the_session_was_lost_is_not_why_it_was_lost(self):
+        self.nap = None  # a hang: the machine stayed awake until the server gave the session up
+        real, slept = flow_acts.FlowActivities._slept_through, []
+
+        def then_asleep(acts, inp):  # noqa: ANN001 — the machine sleeps after the loss, before the step's end reads it
+            if not slept:  # half a second, over before the rerun (the world's one-second pause here)
+                slept.append(time.time())
+                isolation.slept(slept[0], slept[0] + 0.5)
+            return real(acts, inp)
+
+        self.enterContext(mock.patch.object(flow_acts.FlowActivities, "_slept_through", then_asleep))
+        run = await self.ran()
+        self.assertEqual([(s.step, s.result, s.cause) for s in run.steps][0], ("look", "failed", runlog.WORLD))
+
+
 class OverBudgetTest(EngineCase):
     """A step past its budget is never killed silently: the agent is stopped where it is, its session kept, and the
     person is asked through the Inbox whether to go on. Continue resumes the same session with a fresh budget; stop
@@ -1772,7 +1787,7 @@ class StartsAndWaits(unittest.TestCase):
         self.assertTrue(self.in_workflow("resume", acts.flow_resume, at).ok)
         step = StepInput(repo=str(self.repo), paths=paths, run_id=run.id)
         for act, inp in ((repo_acts.deliver_report, step), (repo_acts.remove_worktree, step), (acts.flow_close, at),
-                         (acts.flow_fail, at.model_copy(update={"problem": "late"}))):
+                         (acts.flow_close, at.model_copy(update={"problem": "late"}))):
             self.assertEqual(self.in_workflow("first", act, inp).message, "the run goes on in resume", act)
         now = runlog.get(run.id)
         self.assertEqual((bool(now.ended), now.workflow, kept.read_text()), (False, "resume", "the resumed run's"))
@@ -1793,7 +1808,7 @@ class StartsAndWaits(unittest.TestCase):
             with self.assertRaisesRegex(Exception, "cannot be read"):
                 self.in_workflow("answer", acts.flow_answer, at.model_copy(update={
                     "outcome": "approved", "who": "cli", "person": True}))
-        failed = self.in_workflow("answer", acts.flow_fail, at.model_copy(update={"problem": "cannot be read"}))
+        failed = self.in_workflow("answer", acts.flow_close, at.model_copy(update={"problem": "cannot be read"}))
         self.assertEqual(failed.message, "the run goes on in first")
         now = runlog.get(run.id)
         self.assertEqual((now.workflow, bool(now.ended), now.open_step.step), ("first", False, "approve"))  # it waits

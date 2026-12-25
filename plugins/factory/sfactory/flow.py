@@ -538,8 +538,8 @@ def _advance(project: sdlc.Project, run: runlog.Run) -> dict[str, Any]:
     entries = plan(project, run.process)
     by, order = {e["id"]: e for e in entries}, [e["id"] for e in entries]
     while True:
-        if run.ended:
-            return {"state": "done", "result": run.result, "run": run.id}
+        if run.ended:  # ended before: what its end filed was told then
+            return {"state": "done", "result": run.result, "run": run.id, "events": []}
         if (open_step := run.open_step) is not None:
             view = _view(instructions(by[open_step.step], run, open_step.attempt), open_step.attempt, True)
             if agentsession.waiting_kind(run.id, open_step.step) == AGAIN:  # failed the same way again: a person decides
@@ -547,10 +547,9 @@ def _advance(project: sdlc.Project, run: runlog.Run) -> dict[str, Any]:
                         "outcomes": [CONTINUE, STOP]}
             return view
         target = _first(by, order) if not run.steps else _after(run, by, order)
-        if isinstance(target, tuple):
-            _close(project, run, target[1])
-            run = _reload(run.id)
-            continue
+        if isinstance(target, tuple):  # the end: what it filed goes with it, for the executor to send (once)
+            closed = _close(project, run, target[1])
+            return {"state": "done", "result": closed["result"], "run": run.id, "events": closed["events"]}
         entry = by[target]
         if entry.get("when") and not run.data.get(entry["when"]):  # not asked for in this run: passed over
             runlog.begin(run.id, target)
@@ -1232,32 +1231,19 @@ def head_moved(run: runlog.Run, row: runlog.StepRow) -> str:
 
 COMMIT_FILES = 8  # paths a step's commit message names; the rest are counted
 COMMIT_SUBJECT = 100  # characters of a step commit's subject line, at most
-# Conventional Commits 1.0.0 (https://www.conventionalcommits.org/en/v1.0.0/): `feat` is a commit that adds a feature,
-# `fix` one that patches a bug, and other types may be used. A task's kind names the type; one the spec has no word
-# for is its own type.
-CONVENTIONAL_TYPES = {"feature": "feat", "bug": "fix"}
 UNREAD = targets.UNREAD
 
 
 def commit_message(project: sdlc.Project, run: runlog.Run, row: runlog.StepRow, entry: dict[str, Any], ok: bool,
                    files: list[dict[str, Any]]) -> str:
     """The message of the commit a step's changes land as, on main too (the lane fast-forwards), and the only way a
-    commit of a run is named (an agent makes none: `head_moved`), in the project's style (`[commits] style`): plain,
-    its subject names the run's subject ("#12") and what it is ("Build: Export to CSV"); conventional, the type its
-    task's kind names (CONVENTIONAL_TYPES; the flow when it has no task), the subject as its scope and the task's
-    title ("fix(#12): Export to CSV"). The body: the files it changed, the step, run and attempt it came from, then the
+    commit of a run is named (an agent makes none: `head_moved`). Its subject is the work's name with the step, in the
+    project's style (`delivery.headline`, which names the PR too). The body: the files it changed, the step, run and attempt it came from, then the
     subject's reference as a PR names it ("Part of #12", `targets` `mention`), last, where a trailer is read. What
     cannot be read (a task not in the board's copy, a tracker that cannot be opened) is left out: the commit is never
     refused."""
-    shown, mention = targets.naming(project.cfg, run.target, run.subject)
-    found = targets.found(project.cfg, run.target, run.subject) if shown else None
-    title = found.title if found else ""
-    if project.cfg.commits.style == "conventional":
-        kind = found.value if found and run.target == targets.TASK.key else ""
-        subject = (f"{CONVENTIONAL_TYPES.get(kind, kind) or run.process}" + (f"({shown})" if shown else "")
-                   + f": {title or entry['name']}")
-    else:
-        subject = " ".join(p for p in (shown, f"{entry['name']}: {title}" if title else entry["name"]) if p)
+    _, mention = targets.naming(project.cfg, run.target, run.subject)
+    subject = delivery.headline(project.cfg, run, entry["name"])
     if len(subject) > COMMIT_SUBJECT:
         subject = subject[:COMMIT_SUBJECT - 1].rstrip() + "…"
     paths = [f["path"] for f in files]
@@ -2072,27 +2058,16 @@ def run_timelines(runs: Iterable[runlog.Run], records: list[Any]) -> list[dict[s
     return out
 
 
-def model_id(alias: str) -> str:
-    """A catalog alias (opus, sonnet, haiku) as the newest model id the price table knows, e.g. claude-opus-5-5."""
-    from .usage import DEFAULT_PRICES
-
-    def version(name: str) -> tuple[int, ...]:
-        return tuple(int(x) for x in name.split("-")[2:] if x.isdigit())
-
-    known = [m for m in DEFAULT_PRICES.models if m.startswith(f"claude-{alias}-")]
-    return max(known, key=version) if known else alias
-
-
 def estimate(spend: dict[str, Any], models: Iterable[str]) -> dict[str, Any]:
     """What one session of a step would cost on each model, from the step's own token mix over the window."""
-    from .usage import DEFAULT_PRICES
+    from .usage import DEFAULT_PRICES, newest
 
     sessions = max(spend.get("sessions") or 0, 1)
     if not spend.get("tokens"):
         return {"tokens": 0, "per_model": {}}
     per = {k: spend[k] / sessions for k in ("input", "output", "cache_write", "cache_read")}
     return {"tokens": int(spend["tokens"] / sessions), "per_model": {
-        m: round(DEFAULT_PRICES.cost(model_id(m), int(per["input"]), int(per["output"]), int(per["cache_write"]), 0,
+        m: round(DEFAULT_PRICES.cost(newest(m), int(per["input"]), int(per["output"]), int(per["cache_write"]), 0,
                                      int(per["cache_read"]))[0], 2) for m in models}}
 
 

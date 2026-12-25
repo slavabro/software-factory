@@ -215,11 +215,16 @@ class FeedSettingsTest(unittest.TestCase):
     def test_a_name_or_an_interval_it_cannot_take_is_refused_and_writes_nothing(self):
         before = install.SETTINGS.read_text()
         for feed, values in (("tasks", {"pull_seconds": 30}), ("machine/nothing", {"pull_seconds": 30}),
-                             ("machine/delivery", {"pull_seconds": 5}), ("machine/delivery", {"speed": 60}),
+                             ("machine/delivery", {"pull_seconds": 0}), ("machine/delivery", {"speed": 60}),
                              ("machine/delivery", {})):
             with self.assertRaises(ops.OpError, msg=f"{feed} {values}"):
                 ops.set_feed(self.settings, feed, values)
         self.assertEqual(install.SETTINGS.read_text(), before)
+
+    def test_how_often_a_feed_reads_is_the_persons_to_choose_down_to_a_second(self):
+        ops.set_feed(self.settings, "machine/delivery", {"pull_seconds": 1})
+        from engine import settings as settings_mod
+        self.assertEqual(settings_mod.load().feeds["machine/delivery"], {"pull_seconds": 1})
 
     def test_the_cli_sets_a_feed_and_says_how_push_is_set_up_without_showing_a_secret_twice(self):
         import contextlib
@@ -366,10 +371,6 @@ class RescueTest(unittest.TestCase):
         self.assertEqual(self.logged, [])  # nothing started, nothing said
 
 
-if __name__ == "__main__":
-    unittest.main()
-
-
 class DeliveryKindTest(unittest.IsolatedAsyncioTestCase):
     """The delivery feed is the machine's, and each read is the turn delivery control used to take every minute."""
 
@@ -395,3 +396,7 @@ class DeliveryKindTest(unittest.IsolatedAsyncioTestCase):
             result, events = await feeds.kinds()["delivery"].read(ctx, FeedRef(kind="delivery"), False)
         self.assertEqual((result.ok, result.changed, events), (True, 2, []))
         self.assertIn("started #323", result.message)
+
+
+if __name__ == "__main__":
+    unittest.main()

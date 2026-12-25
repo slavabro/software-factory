@@ -1,6 +1,7 @@
 """sfactory/look/run.py and cli.py: the project's app served on a spare port, every look taken through a `Driver`
 (`MemoryDriver` here), the evidence written (`looks.json`, `looks.md`, the images), and the step's outcomes and exit
-codes: 0 every look ok, none declared or none can be taken, 1 a look failed or the block is wrong, 75 not looked."""
+codes: 0 every look ok, none declared or none can be taken, 1 a look failed or the block is wrong, causes.TEMPFAIL not
+looked."""
 
 from __future__ import annotations
 
@@ -20,7 +21,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import isolation  # noqa: F401,E402 — the user's state is never touched (tests/isolation.py)
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "plugins" / "factory"))
-from sfactory import config  # noqa: E402
+from sfactory import causes, config  # noqa: E402
 from sfactory.look import run, spec  # noqa: E402
 from sfactory.look.port import MAX_HEIGHT  # noqa: E402
 from sfactory.look.providers import memory  # noqa: E402
@@ -164,6 +165,14 @@ class CliTest(Base):
         self.result = json.loads(result.read_text()) if result.exists() else None
         return code, out.getvalue(), err.getvalue()
 
+    def test_the_design_check_fails_a_cited_look_with_no_section_in_look_plans_own_words(self):
+        design = self.design("# d\n\n## Acceptance Criteria\n\n- [ ] the home page reads (look:home)\n")
+        checked = self.main(["--check", design])
+        planned = self.main(["--plan", design])
+        self.assertEqual(checked[0], 1)
+        self.assertEqual(checked[2], "factory look: `look:home` is cited but the design has no `## Looks` section\n")
+        self.assertEqual((planned[0], planned[2]), (checked[0], checked[2]))
+
     def test_no_looks_section_passes_and_writes_looks_md(self):
         code, said, _ = self.main([self.design("# d\n\nNothing to see.\n")], look="")
         self.assertEqual(code, 0)
@@ -270,18 +279,18 @@ class CliTest(Base):
 
     def test_no_browser_is_not_looked_naming_machine_setup(self):
         code, _, err = self.main([self.design(self.BLOCK)], browser=None)
-        self.assertEqual(code, 75)
+        self.assertEqual(code, causes.TEMPFAIL)
         self.assertIn("factory machine setup", err)
         self.assertFalse((self.out / "looks.md").exists())
 
     def test_a_browser_failing_midway_is_not_looked(self):
         code, _, err = self.main([self.design(self.BLOCK)], driver=browser({}, broken=True))
-        self.assertEqual(code, 75)
+        self.assertEqual(code, causes.TEMPFAIL)
         self.assertIn("stopped answering", err)
         self.assertFalse((self.out / "looks.md").exists())
 
     def test_a_wrong_block_is_exit_1_naming_each_problem(self):
-        code, _, err = self.main([self.design("# d\n\n- [ ] x (look:nope)\n")])
+        code, _, err = self.main([self.design("# d\n\n## Acceptance Criteria\n\n- [ ] x (look:nope)\n")])
         self.assertEqual(code, 1)
         self.assertIn("`look:nope` is cited", err)
 

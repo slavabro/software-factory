@@ -21,6 +21,7 @@ from sfactory.reports import fill  # noqa: E402
 from test_reentry import Session  # noqa: E402
 
 SFACTORY = ROOT / "plugins" / "factory" / "sfactory"
+ENGINE = ROOT / "engine" / "engine"
 
 
 def finishes(path: Path) -> list[str]:
@@ -40,10 +41,20 @@ def finishes(path: Path) -> list[str]:
 
 class OneEndPath(unittest.TestCase):
     def test_no_code_but_close_records_a_runs_end(self):
-        # every way a run ends (a routed end or failure, a person's stop, a worktree that cannot be made) is one call
-        callers = {str(p.relative_to(ROOT)): names for p in sorted(SFACTORY.rglob("*.py"))
+        # every way a run ends (a routed end or failure, a person's stop in a flow, the CLI or the Desk, a worktree
+        # that cannot be made, the cost cap, the engine failing it) is one call, whichever executor ends it
+        callers = {str(p.relative_to(ROOT)): names for p in sorted([*SFACTORY.rglob("*.py"), *ENGINE.rglob("*.py")])
                    if p.name != "runlog.py" and (names := finishes(p))}
         self.assertEqual(callers, {"plugins/factory/sfactory/flow.py": ["_close"]})  # close's body, under the run's lock
+
+
+    def test_the_engine_has_one_end_activity(self):
+        # the engine failing a run and a run's end are one activity, flow_close: no second copy of what an end does
+        tree = ast.parse((ENGINE / "activities" / "flows.py").read_text())
+        names = {kw.value.value for n in ast.walk(tree) if isinstance(n, ast.Call) and getattr(n.func, "attr", "") == "defn"
+                 for kw in n.keywords if kw.arg == "name"}
+        self.assertIn("flow_close", names)
+        self.assertNotIn("flow_fail", names)
 
 
 class EndsOnce(Session):

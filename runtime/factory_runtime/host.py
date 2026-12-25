@@ -108,9 +108,9 @@ class ProcFs:
 
 # ---- macOS: libproc --------------------------------------------------------------------------------------------
 
-PROC_PIDTBSDINFO = 3
-PROC_PIDPATHINFO_MAXSIZE = 4096
-SZOMB = 5
+PROC_PIDTBSDINFO = 3  # source: macOS <sys/proc_info.h>
+PROC_PIDPATHINFO_MAXSIZE = 4096  # source: macOS <sys/proc_info.h>, 4 * MAXPATHLEN
+SZOMB = 5  # source: macOS <sys/proc.h>, a zombie process's p_stat
 
 
 class _BsdInfo(ctypes.Structure):  # struct proc_bsdinfo, <sys/proc_info.h>

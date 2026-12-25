@@ -229,9 +229,41 @@ class WaitersAreTold(Base):
         engine = Engine()
         acts = flow_acts.FlowActivities(engine, settings)  # type: ignore[arg-type]
         ref = FlowRef(repo=settings.repos[0], project_id=PROJECT, process="restart")
-        asyncio.run(ActivityEnvironment().run(acts.flow_fail, FlowStepInput(ref=ref, run_id=project_run.id,
+        asyncio.run(ActivityEnvironment().run(acts.flow_close, FlowStepInput(ref=ref, run_id=project_run.id,
                                                                             problem="gone")))
         self.assertIn(("wf-2", "place_free"), engine.signalled)
+
+    def test_the_engine_failing_a_run_ends_it_and_its_open_step_once(self):
+        # flow_close with a problem is the engine's one end of a run it failed: the run's one end (flow.close), once
+        settings = self.settings()
+        run = runlog.start(PROJECT, settings.repos[0], "restart", target="task", subject="T-7", executor="engine")
+        runlog.begin(run.id, "restart")
+        acts = flow_acts.FlowActivities(Engine(), settings)  # type: ignore[arg-type]
+        ref = FlowRef(repo=settings.repos[0], project_id=PROJECT, process="restart")
+        failed = FlowStepInput(ref=ref, run_id=run.id, problem="the repo is gone")
+        with mock.patch("sfactory.reports.fill.refresh") as wrote:
+            for _ in range(2):  # Temporal may run it again: nothing is ended or written twice
+                asyncio.run(ActivityEnvironment().run(acts.flow_close, failed))
+        ended = runlog.get(run.id)
+        assert ended is not None
+        self.assertEqual((ended.result, ended.open_step, ended.steps[-1].result, ended.steps[-1].cause),
+                         ("failed", None, "failed", runlog.ENGINE))
+        self.assertIn("the engine failed this run: the repo is gone", ended.says)
+        self.assertEqual(wrote.call_count, 1)
+
+    def test_a_run_a_person_stops_ends_its_open_step_and_is_told_ended(self):
+        settings = self.settings()
+        one = self.a_run(settings, "T-1", "wf-0")
+        runlog.begin(one.id, "restart")
+        engine = Engine()
+        with mock.patch("sfactory.reports.fill.refresh") as wrote, \
+                mock.patch.object(flow_acts, "emit", new_callable=mock.AsyncMock) as told:
+            asyncio.run(ops.stop_run(engine, settings, one.id, who="desk"))  # type: ignore[arg-type]
+        ended = runlog.get(one.id)
+        assert ended is not None
+        self.assertEqual((ended.result, ended.open_step, ended.steps[-1].result), ("stopped", None, "stopped"))
+        self.assertEqual(wrote.call_count, 1)
+        self.assertEqual([c.args[2].event for c in told.call_args_list], ["run.ended"])  # as every end is told
 
     def test_a_run_a_person_stops_tells_the_runs_waiting_for_a_place(self):
         settings = self.settings()

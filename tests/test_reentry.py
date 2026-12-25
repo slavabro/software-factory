@@ -395,7 +395,18 @@ class CameRound(Session):
                          expected("- Nothing sent it back: the run came round to it again."))
 
 
-class DesignReview(Session):
+class Shipped(Session):
+    """Runs shipped blocks, whose checks are `factory` commands: from this checkout (the gate's `factory lenses`,
+    the design's `factory task step scope`)."""
+
+    def setUp(self):
+        super().setUp()
+        env = mock.patch.dict(os.environ, {"PATH": f"{ROOT / 'home' / 'bin'}{os.pathsep}{os.environ['PATH']}"})
+        env.start()
+        self.addCleanup(env.stop)
+
+
+class DesignReview(Shipped):
     """B1: the shipped design review, sent back with "full review", is handed what its skill's re-entry section reads.
     It proves the wiring and the skill's text, not what a model chooses: that is the measure's (checklist item 10)."""
 
@@ -433,15 +444,9 @@ class DesignReview(Session):
             self.assertIn(name, skill)
 
 
-class GateReview(Session):
+class GateReview(Shipped):
     """#372: the shipped review gate, sent back from the merge approval with "changes", is handed what its skill's
     re-entry section reads, and the bar it fixes to. The wiring and the skill's text, not what a model chooses."""
-
-    def setUp(self):
-        super().setUp()
-        env = mock.patch.dict(os.environ, {"PATH": f"{ROOT / 'home' / 'bin'}{os.pathsep}{os.environ['PATH']}"})
-        env.start()  # the gate's check is `factory lenses`, from this checkout
-        self.addCleanup(env.stop)
 
     def gate(self, run_id: str) -> dict:
         began = flow.begin(self.p, run_id, "gate")

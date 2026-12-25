@@ -15,7 +15,6 @@ NUM = re.compile(r"\d+")
 PEP440_PRE = re.compile(r"(?i)(?:\d|[._-])(a|b|c|rc|alpha|beta|pre|preview|dev)[._-]?\d*(?=$|[._+-])")
 PRE_WORDS = {"rc", "alpha", "beta", "dev", "pre", "preview", "canary", "next", "nightly", "snapshot", "insiders",
              "experimental", "edge", "test", "unstable"}
-CALVER_YEAR = 1990
 
 
 def _words(tag: str) -> list[str]:
@@ -48,8 +47,9 @@ def shape(tag: str) -> str:
 
 
 def is_calver(version: str) -> bool:
+    """A version that starts with a year written in full. source: calver.org, YYYY: the full year, four digits"""
     k = key(version)
-    return bool(k) and k[0] >= CALVER_YEAR
+    return bool(k) and len(str(k[0])) == 4
 
 
 def bump(current: str, latest: str) -> str:

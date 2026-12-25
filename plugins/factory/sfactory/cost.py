@@ -312,7 +312,7 @@ class Meter:
     @property
     def pct_text(self) -> str:
         """Whole percent, never rounded up to 100 % while still under the limit."""
-        return f"{math.floor(self.pct)}%" if self.pct < 100 else f"{self.pct:.0f}%"
+        return f"{math.floor(self.pct)}%" if self.pct < 100 else f"{self.pct:.0f}%"  # source: a percent's whole is 100
 
     def figure(self, value: float) -> str:
         if self.unit == "usd":
@@ -325,7 +325,7 @@ class Meter:
 
 
 def state_of(pct: float, warn: float, danger: float) -> str:
-    if pct >= 100:
+    if pct >= 100:  # source: a percent's whole is 100
         return OVER
     if pct >= danger:
         return NEAR

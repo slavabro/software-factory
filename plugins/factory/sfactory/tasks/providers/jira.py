@@ -32,6 +32,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 from collections.abc import Mapping
+from http import HTTPStatus
 from pathlib import Path
 from typing import Any
 
@@ -50,7 +51,6 @@ CATEGORY = {"new": "open", "indeterminate": "in_progress", "done": "done"}
 FIELDS = "summary,description,status,resolution,issuetype,priority,labels,fixVersions,parent,issuelinks,created," \
          "updated,resolutiondate,assignee,reporter,comment"
 MARKER = re.compile(r"\n*\[factory:moved-from (?P<old>[^\]]+)\]\s*$")
-PAGE = 100
 TIMEOUT = 30
 
 
@@ -123,9 +123,9 @@ class JiraTracker:
                 raw = response.read()
         except urllib.error.HTTPError as e:
             detail = e.read().decode(errors="replace")[:300]
-            if e.code == 404:
+            if e.code == HTTPStatus.NOT_FOUND:
                 raise NotFound(f"Jira: not found ({path})") from None
-            if e.code in (400, 409, 422):
+            if e.code in (HTTPStatus.BAD_REQUEST, HTTPStatus.CONFLICT, HTTPStatus.UNPROCESSABLE_ENTITY):
                 raise Refused(f"Jira refused: {detail}") from None
             raise TrackerError(f"Jira answered {e.code}: {detail}") from None
         except (urllib.error.URLError, OSError) as e:
@@ -200,7 +200,8 @@ class JiraTracker:
     def _search(self, jql: str) -> list[Task]:
         out, token = [], ""
         while True:
-            query = {"jql": jql, "fields": FIELDS, "maxResults": str(PAGE), **({"nextPageToken": token} if token else {})}
+            # Jira's own page size: it pages by nextPageToken until isLast, so how many come at once is its to decide
+            query = {"jql": jql, "fields": FIELDS, **({"nextPageToken": token} if token else {})}
             page = self._call("GET", "/rest/api/3/search/jql?" + urllib.parse.urlencode(query))
             out += [self._task(i) for i in page.get("issues", [])]
             token = page.get("nextPageToken") or ""
