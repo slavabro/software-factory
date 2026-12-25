@@ -744,6 +744,12 @@ one-value setting by `<section>.<key>` through the `settings` kind: a list one i
 the default, a value that holds already left out. CI's settings and the delivery policy keep their own forms, which
 also change what follows from them; tables are shown.
 
+**The line, in every face.** A project's Line tab on the Desk draws the API's `limits`, `landing`, `places` and `ruler`
+reads (also `factory engine get`): whether the line is over a limit and so dispatch starts only a fix to it, the lane
+onto the default branch and why it holds, who holds the run places and who waits in their turn, and the ruler over a
+window with the settings changes that landed in it. The `causes` read gives the classes a failed step records and
+what each means.
+
 **Ready-made steps:**
 - `factory:fill-template` (agent, the `fill-template` skill, takes `template`): writes the document from its sources,
   into its kept file (its `makes`), or at the repo path its `write_to` input gives (kept by the factory as committed,

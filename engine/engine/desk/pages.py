@@ -45,7 +45,7 @@ NAV = (
     ui_frame.NavSection((ui_frame.NavItem("/flows", "Flows", "flows"), ui_frame.NavItem("/costs", "Costs", "costs"),
                          ui_frame.NavItem("/engine", "System", "system")), "Factory"))
 PROJECT_TABS = (("backlog", "Backlog", "/backlog"), ("runs", "Runs", "/runs"), ("flows", "Flows", "/flows"),
-                ("ci", "CI", "/ci/project"), ("production", "Production", "/production/project"),
+                ("line", "Line", "/line"), ("ci", "CI", "/ci/project"), ("production", "Production", "/production/project"),
                 ("settings", "Settings", "/settings"), ("setup", "Setup", "/projects"))  # the first is where the sidebar's project leads
 SYSTEM_TABS = (("Engine", "/engine"), ("Machines", "/fleet"))
 DAYS = ("Sundays", "Mondays", "Tuesdays", "Wednesdays", "Thursdays", "Fridays", "Saturdays")

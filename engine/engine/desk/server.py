@@ -55,7 +55,7 @@ from engine import health as engine_health
 from engine import settings as settings_mod
 from engine.activities import flows as flow_acts
 from engine.desk import act_pages, assets, backlog_pages, ci_pages, flows_pages, inbox_pages, overview, pages, repos
-from engine.desk import settings_pages
+from engine.desk import line_pages, settings_pages
 from engine.factory import board as factory_board
 from engine.factory import brief as factory_brief
 from engine.factory import report_page as factory_report_page
@@ -683,6 +683,20 @@ class Desk:
             notice = pages.setup_notice(args) if done == "sdlc-init" else notice
             return Response(200, pages.projects(settings, live, *self.repo_reads(live), form, notice,
                                                 only=args.get("project", ""), args=args))
+        if path == "/line":
+            project = args.get("project", "")
+            if project not in {n for _, n in ops.ci_projects(settings)}:
+                return Response(404, pages.message_page(settings, "Not found", "That is not one of the engine's repos."))
+            since = args.get("since") or line_pages.RULER_WINDOWS[0]
+            ctx = api.Ctx(settings, "desk", lambda op: self.on_engine(settings, op))
+            reads: dict[str, tuple[Any, str]] = {}
+            for name, asked in (("limits", {"project": project}), ("landing", {"project": project}),
+                                ("places", {}), ("ruler", {"project": project, "since": since})):
+                try:  # the API's reads, as the API and the CLI return them; one that can't be read says why
+                    reads[name] = (api.perform(api.READS[name], ctx, asked), "")
+                except api.Refused as e:
+                    reads[name] = (None, str(e))
+            return Response(200, line_pages.line_page(settings, project, since, reads))
         if path == "/settings":
             project = args.get("project", "")
             if project not in {n for _, n in ops.ci_projects(settings)}:

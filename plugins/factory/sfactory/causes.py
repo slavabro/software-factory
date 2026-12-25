@@ -16,6 +16,12 @@ CONTRACT = "contract"  # a failure class: the agent returned no result (agentres
 # refused commands it needed (`[agent] on_denied = "fail"`): the step's setup, which a person changes
 CHANGE = "change"  # a failure class: the change itself failed (a check, a test, its own work)
 CLASSES = (WORLD, BUDGET, CONTRACT, CHANGE)
+MEANS = {WORLD: "the world failed (a sandbox, a network, an agent that crashed, a test server), not the change: the "
+                "same step runs again, once for each cause",
+         BUDGET: "the step ran past its time budget, and a person said stop",
+         CONTRACT: "the agent returned no result, or was refused commands it needed: the step's setup, which a person "
+                   "changes",
+         CHANGE: "the change itself failed (a check, a test, its own work): the step's on_fail or exits decide"}
 
 ENGINE = "engine"  # a step failure cause, of the world's class: the engine failed while the step was open
 RESUMED = "resumed"  # a step cause's mark: it ended interrupted or failed and a person resumed the run: it runs again.

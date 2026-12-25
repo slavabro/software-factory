@@ -18,7 +18,7 @@ from unittest import mock
 from engine import actions, api, backlog, cli, ops, tokens
 from engine import settings as settings_mod
 from engine.desk import pages
-from engine.factory import install
+from engine.factory import causes as factory_causes, install
 from engine.readings import Reader, Reading, Readings
 from tests import STATE
 from tests.test_desk import Isolated, Served
@@ -195,6 +195,12 @@ class ServedApiTest(unittest.TestCase, Isolated, Served):
         self.assertNotIn("max_parallel", install.settings())
         status, _, out = self.call("GET", "/api/v1/engine/deploy-source", self.read)
         self.assertEqual((status, out["data"]["from"]), (200, "origin"))
+
+    def test_the_failure_classes_are_read_with_what_each_means(self):
+        status, _, out = self.call("GET", "/api/v1/causes", self.read)
+        self.assertEqual(status, 200)
+        self.assertEqual([c["class"] for c in out["data"]], list(factory_causes.CLASSES))
+        self.assertTrue(all(c["means"] for c in out["data"]))
 
     def test_another_machine_manages_the_engines_deploy_source_through_the_api_alone(self):
         # The engine runs on one machine; a person on another uses `factory fleet do …`, which is only the API with their

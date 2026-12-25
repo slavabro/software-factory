@@ -24,6 +24,7 @@ from temporalio.client import Client
 
 from engine import actions, backlog, discuss, feeds, ops, production, registry, tokens
 from engine.factory import board as factory_board
+from engine.factory import causes as factory_causes
 from engine.factory import config as factory_config
 from engine.factory import deploy_policy
 from engine.factory import flow as factory_flow
@@ -961,6 +962,9 @@ READS: dict[str, Read] = {r.name: r for r in (
          "every delivery setting: where it may be set, its options and what each means", lambda ctx, p: _policy()),
     Read("product-production", "/projects/{project}/production", "one product's production",
          lambda ctx, p: production.product(ctx.settings, ctx.readings, _project(ctx, p), _runs(ctx))),
+    Read("causes", "/causes", "the classes a failed step records its cause in, and what each means (a run's steps "
+         "carry each attempt's cause)", lambda ctx, p: [{"class": c, "means": factory_causes.MEANS[c]}
+                                                       for c in factory_causes.CLASSES]),
     Read("places", "/places", "the run places: each project's limit, the runs that hold its places and those "
          "waiting for one in their turn (a resume before a new start), and the machine's limit",
          lambda ctx, p: ops.places(ctx.settings)),

@@ -446,8 +446,8 @@ its own:
   back.
 - **You hear of it**: with support on, a crossing opens one case in the Inbox (`support.reported`, key `limits`), and
   it clears when the line is back under every limit.
-- **Seen**: `factory engine get /projects/{project}/limits` gives each number, its limit, what it rests on and which
-  are crossed. A number resting on fewer than 3 tasks, runs or landings crosses nothing; one change open too long is
+- **Seen**: `factory engine get /projects/{project}/limits`, and the project's Line tab on the Desk, give each number,
+  its limit, what it rests on and which are crossed. A number resting on fewer than 3 tasks, runs or landings crosses nothing; one change open too long is
   enough for `open_hours`.
 
 **Why these defaults.** They were read off the run log of the week of 15 to 22 December, when the factory's own line
