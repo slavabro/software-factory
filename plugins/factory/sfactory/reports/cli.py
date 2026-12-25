@@ -104,14 +104,25 @@ def _run(args: argparse.Namespace, cfg: Config, project: Path) -> int:
             problems = layout.lint(found.path.read_text(errors="replace"))
             bad += bool(problems)
             print(f"{found.path.name} ({found.source}): " + ("fine" if not problems else "; ".join(problems)))
-        for line in layout.name_problems(project):
+        for line in layout.name_problems(project, _stages(cfg)):
             bad += 1
             print(line)
         return 1 if bad else 0
-    return _template(args, project)
+    return _template(args, project, cfg)
 
 
-def _template(args: argparse.Namespace, project: Path) -> int:
+def _stages(cfg: Config) -> set[str]:
+    """The stage names a template may be named for: the project's flows' and the reports' here."""
+    from .. import sdlc
+
+    try:
+        flows = layout.flow_stages(sdlc.load(cfg))
+    except sdlc.SdlcError:
+        flows = set()  # flows that do not load: `factory sdlc check` says why; the reports' own stages still count
+    return flows | layout.seen_stages()
+
+
+def _template(args: argparse.Namespace, project: Path, cfg: Config) -> int:
     folder = overlay.project_folder(layout.KIND, project)
     if args.action == "list":
         for name, found in layout.available(project).items():
@@ -135,7 +146,7 @@ def _template(args: argparse.Namespace, project: Path) -> int:
         folder.mkdir(parents=True, exist_ok=True)
         (folder / f"{name}.html").write_text(body)
         print(f"{folder / (name + '.html')}: commit it and it is used for work whose state or stage is `{name}`")
-        for line in layout.name_problems(project):
+        for line in layout.name_problems(project, _stages(cfg)):
             print(line)
         return 0
     if args.name not in overlay.factory_files(layout.KIND):

@@ -519,9 +519,10 @@ class OneVerdictTests(unittest.TestCase):
         return candidate, red, release
 
     def test_every_reader_gives_the_same_answer_for_the_same_check_runs(self):
+        world = {"the world ended a job"}  # no verdict on the code: the base reads the commit before (none here)
         for what, (runs, said) in self.cases().items():
             with self.subTest(what):
-                self.assertEqual(self.readers(runs), (said, said == "failed", said))
+                self.assertEqual(self.readers(runs), (said, said == "failed" and what not in world, said))
 
     def test_a_red_base_names_the_failed_run(self):
         runs = self.cases()["passed as the candidate, failed on main (f396ecf)"][0]
@@ -569,6 +570,20 @@ class GitHubTests(unittest.TestCase):
             ("gh", "api", "-X", "GET", "repos/{owner}/{repo}/commits/c1/check-runs"): (0, {"check_runs": [{"name": "CI OK", "status": "in_progress"}]}),
             ("gh", "api", "-X", "GET", "repos/{owner}/{repo}/commits/c2/check-runs"): (0, {"check_runs": [{"name": "CI OK", "status": "completed", "conclusion": "failure", "html_url": "u"}]})})
         self.assertEqual(forge.base_ci("main"), BaseCi(True, "u"))
+
+    def test_a_base_commit_whose_run_the_world_ended_says_nothing_and_the_one_before_is_read(self):
+        cancelled = {"check_runs": [{"name": "tests", "status": "completed", "conclusion": "cancelled", "html_url": "c"},
+                                    {"name": "CI OK", "status": "completed", "conclusion": "failure", "html_url": "g"}]}
+        for before, red in (({"check_runs": [{"name": "CI OK", "status": "completed", "conclusion": "success"}]},
+                             BaseCi(False)),
+                            ({"check_runs": [{"name": "CI OK", "status": "completed", "conclusion": "failure",
+                                              "html_url": "u"}]}, BaseCi(True, "u"))):
+            forge, _ = self.forge({
+                ("gh", "api", "-X", "GET", "repos/{owner}/{repo}/commits?sha=main"): (0, [{"sha": "c1"}, {"sha": "c2"}]),
+                ("gh", "api", "-X", "GET", "repos/{owner}/{repo}/commits/c1/check-runs"): (0, cancelled),
+                ("gh", "api", "-X", "GET", "repos/{owner}/{repo}/commits/c2/check-runs"): (0, before)})
+            with self.subTest(red):
+                self.assertEqual(forge.base_ci("main"), red)
 
     def test_a_landed_branch_is_deleted_on_the_forge_and_here(self):
         forge, runner = self.forge({("gh", "api", "-X", "DELETE"): (0, ""), ("git", "branch", "-d"): (0, "")})

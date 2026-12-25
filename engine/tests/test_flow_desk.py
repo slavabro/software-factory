@@ -326,6 +326,24 @@ class FlowRenderTest(unittest.TestCase):
         self.assertIn("Runs <code>make deploy</code>; a failure stops the flow. It touches production.",
                       pages.step_sentence(v, prod, {}))
 
+    def test_the_run_page_says_first_where_its_machine_time_was_lost_and_marks_each_lost_attempt(self):
+        settings = settings_mod.EngineSettings(time_zone="UTC")
+        v = view()
+        run = dict(v.spend["runs"][0])
+        lost = (flowstats.Lost("feature-1", 2, "build", flowstats.REPEATED, 120.0, "bar", "Not done: 1 finding."),)
+        run["lost"] = flowstats.account(lost, 240.0)
+        html = pages.run_page(settings, v, run, [])
+        self.assertIn("<div class=\"lede\">2 min of 4 min lost: 2 min to a round sent back by bar "
+                      "(cause: Not done: 1 finding.)</div>", html)
+        self.assertLess(html.index("2 min of 4 min lost"), html.index("<dt>Flow</dt>"))  # the finding first
+        self.assertIn('<span class="note">Lost, repeated: to a round sent back by bar</span>', html)
+        self.assertNotIn("lost", pages.run_page(settings, v, v.spend["runs"][0], []).split("<main")[1].lower()
+                         .split("<table")[0])  # a run with no account says nothing of it
+        flow_html = pages.flow_page(settings, replace(v, spend={**v.spend, "lost": run["lost"]}), None)
+        self.assertIn("Over every run: 2 min of 4 min lost: 2 min to a round sent back by bar", flow_html)  # no window
+        flow_html = pages.flow_page(settings, replace(v, spend={**v.spend, "lost": run["lost"]}, days=30), None)
+        self.assertIn("In the last 30 days: 2 min of 4 min lost: 2 min to a round sent back by bar", flow_html)
+
     def test_a_session_at_work_says_what_it_was_last_heard_doing_and_whether_it_is_overdue(self):
         settings = settings_mod.EngineSettings(time_zone="UTC")
         v = view()
@@ -516,8 +534,8 @@ class FlowSettingsTest(unittest.TestCase):
         C = factory_flow.Change
         self.assertEqual(ops.form_changes(v, "", {"f.schedule.0": "0 7 * * 1", "f.limits.budget_usd": "5",
                                                   "f.limits.budget_minutes": "45", "f.runs_in": "engine"}),
-                         [C("", "schedule.0", "0 7 * * 1"), C("", "limits.budget_minutes", 45),
-                          C("", "runs_in", ["engine"])])  # the cap is unchanged: left out
+                         [C("", "schedule.0", "0 7 * * 1"), C("", "runs_in", ["engine"])])
+        # the cap is unchanged: left out; a time budget is no field of the flow's (no wall time bounds a step)
         for form, reason in (({"f.limits.budget_usd": "0"}, "more than 0"), ({"f.limits.budget_usd": "x"}, "a number"),
                              ({"f.schedule.0": ""}, "pause it instead"), ({"f.runs_in": "cloud"}, "not one of"),
                              ({"f.runs_in": "both"}, "nothing changes")):
@@ -614,14 +632,15 @@ class ReviseSectionTest(unittest.TestCase):
 
     def test_the_defaults_follow_the_report_and_a_decision_bound_to_the_head(self):
         v = view()
-        v.plan.insert(1, {"id": "report", "kind": "agent", "name": "Report", "block": "factory:report", "face": "agent",
+        v.plan.insert(1, {"id": "report", "kind": "agent", "name": "Report", "block": "factory:report", "role": "report",
+                          "face": "agent",
                           "settings": {}, "before": [], "after": []})
         html = pages.revise_html(v, self.gate(v), "tok")
         self.assertEqual((self.picked(html, "by"), self.picked(html, "then")), ("design", "report"))
         self.assertNotIn('<option value="report"', html[html.index('name="by"'):html.index('name="then"')])
         v = view()
-        v.plan.append({"id": "verify", "kind": "script", "name": "Verify", "block": "factory:verify", "face": "script",
-                       "settings": {}})
+        v.plan.append({"id": "verify", "kind": "script", "name": "Verify", "block": "factory:verify", "role": "verify",
+                       "face": "script", "settings": {}})
         self.gate(v)["binds"] = "head"
         html = pages.revise_html(v, self.gate(v), "tok")
         self.assertEqual((self.picked(html, "by"), self.picked(html, "then")), ("design", "verify"))  # proved again
@@ -1225,7 +1244,7 @@ class TimingRenderTest(unittest.TestCase):
         self.assertIn('<a href="/run?project=demo&amp;process=feature&amp;id=d#step-2"><code>d</code></a>: '
                       "the tests did not pass", section)
         self.assertIn('<code>d</code></a>: <span class="note">no reason recorded</span>', section)
-        # a session flow: no time budget to offer (ops.step_fields), so none is named
+        # the settings that move these and are offered (ops.step_fields)
         self.assertIn("Settings that move these, just below: runs on, extra instructions, must make.", section)
         approve = page.split('id="step-approve"')[1].split('<aside class="drawer"')[0]
         mine = approve.split('<span class="sub-title">Time and rework</span>')[1]
@@ -1686,7 +1705,7 @@ class FlowDeskTest(unittest.TestCase, Isolated, Served):
                                                            "process": "tidy", "name": "T",
                                                            "steps": "write-plan, factory:skillcheck"}))
         self.assertEqual(status, 200, body)
-        self.assertIn("Script: code runs factory:skillcheck", body)
+        self.assertIn("Code: Skillcheck", body)  # a script step, by its block's name
         # a step that is no skill of the repo, and a flow that exists, are refused on the preview
         for steps, process in (("write-plan,nope", "quick"), ("write-plan", "feature")):
             status, _, _ = self.get("/confirm?" + urlencode({"action": "sdlc-init", "project": "local/demo", "process": process,
@@ -1697,6 +1716,10 @@ class FlowDeskTest(unittest.TestCase, Isolated, Served):
         self.assertEqual(status, 303)
         status, _, body = self.get(headers["location"])
         self.assertIn("Agent, on its own context · Haiku", body)
+        # each step is named by its block: the PR step every flow ends with is code opening the PR, not a verify check
+        self.assertIn("You decide", body)
+        self.assertIn("Code: Open the PR", body)
+        self.assertNotIn("[verify] commands", body)
         self.assertNotIn('"create"', self.gh_log.read_text())
         body = self.follow("sdlc-init", confirmed="yes", **fields)
         self.assertIn("PR opened", body)  # on the project's Setup, where the flow will show

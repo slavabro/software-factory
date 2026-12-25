@@ -232,13 +232,13 @@ def pins_html(pins: tuple[str, ...] | None) -> str:
 ACTIONS = ("production-deploy", "production-approve", "production-rollback", "production-pause", "production-resume",
            "production-retire",
            "production-settings",
-           "fleet-code", "fleet-set", "fleet-remove", "spend-on", "spend-off", "deploy-source-set", "pause", "resume", "add-repo",
+           "fleet-code", "fleet-set", "fleet-remove", "spend-on", "spend-off", "deploy-source-set", "at-once-set", "pause", "resume", "add-repo",
            "remove-repo", "deploy", "flow-change",
            "draft-add", "draft-undo", "draft-discard", "draft-publish",
            "sdlc-init", "answer", "discuss", "trust-stop", "flow-run", "flow-stop", "flow-resume", "template-override", "ci-use", "ci-tick", "ci-settings",
            "act", "flow-projects", "task-sync", "tasks-settings", "settings-set", "engine-set", "feed-set")
 CONFIRM = ("production-deploy", "production-approve", "production-rollback", "production-pause", "production-retire",
-           "production-resume", "production-settings", "deploy-source-set", "fleet-remove", "spend-on", "remove-repo", "deploy", "flow-change", "sdlc-init", "flow-run", "flow-stop", "flow-resume",
+           "production-resume", "production-settings", "deploy-source-set", "at-once-set", "fleet-remove", "spend-on", "remove-repo", "deploy", "flow-change", "sdlc-init", "flow-run", "flow-stop", "flow-resume",
            "draft-publish", "template-override", "ci-use", "ci-settings", "act", "flow-projects", "tasks-settings",
            "settings-set", "engine-set", "feed-set")
 
@@ -1114,12 +1114,41 @@ def feed_form(views: list[Any], form: str) -> str:
             f'<input type="hidden" name="form" value="{e(form)}">{ui_form.form_grid(fields)}{submit}</form>')
 
 
+def at_once_html(counts: list[Any], form: str) -> str:
+    """How many of each kind of work run at once on this machine (sfactory/atonce.py): each count in effect, and the
+    default it is derived from unless the person set it; with `form`, a change reviewed before it is made. The same
+    counts are `factory engine at-once` and the API's `at-once` and `at-once-set`, from any machine."""
+    rows, inputs = [], []
+    for s in counts:
+        value = "every one planned" if s.value is None else str(s.value)
+        how = (mark("active", "Set") if s.chosen
+               else f'<span class="note">default: {e(s.count.derived)}</span>')
+        rows.append([f"{e(s.count.label)}<div class=\"note\">{e(s.count.means)}</div>", f"<strong>{e(value)}</strong>",
+                     how])
+        current = str(s.value) if s.chosen and s.value is not None else ""
+        control = (f'<input type="number" min="1" step="1" name="{e(s.count.key)}" id="ao-{e(s.count.key)}" '
+                   f'value="{e(current)}" placeholder="{e(value if not s.chosen else "")}">')
+        inputs.append(ui_form.field(s.count.label, control, help=f"empty: {s.count.derived}", for_id=f"ao-{s.count.key}"))
+    shown = table([Col("Kind of work"), Col("At once", num=True), Col("From")], rows)
+    change = ""
+    if form:
+        change = details("Change…", (
+            '<form method="get" action="/confirm" class="settings-form">'
+            f'{hidden({"action": "at-once-set"})}<div class="settings">{"".join(inputs)}</div>'
+            '<div class="actions"><button type="submit" class="secondary">Review the change…</button></div>'
+            '<p class="note">Nothing changes here: the next page shows before → after. The engine takes it when it next '
+            'starts its worker and Desk. From another machine: <code>factory fleet do at-once-set local=4</code>.</p>'
+            '</form>'))
+    return shown + change
+
+
 def engine_page(settings: EngineSettings, live: Live, plan: ops.DeployPlan | None, deploys: list[ops.DeployRun],
                 form: str = "", feeds: list[Any] | None = None, feeds_read: Reading[list[Any]] | None = None,
-                changeable: tuple[str, ...] = ()) -> str:
+                changeable: tuple[str, ...] = (), notice_html: str = "") -> str:
     """`feeds`: every running feed, or None when there is no table; `feeds_read`: the kept read they came from (its age
     joins the page's "as of"), or the failed one, whose reason the Feeds part says in their place. `changeable`: the
-    engine settings the engine-set action changes (api.ENGINE_SET), a form when signed in."""
+    engine settings the engine-set action changes (api.ENGINE_SET), a form when signed in. `notice_html`: what a
+    change just made said."""
     reachable = (being_read() if live.reading
                  else mark("running", "Reachable") if live.reachable
                  else mark("stopped", "Not answering") + f' <span class="note">{e(live.error)}</span>')
@@ -1159,10 +1188,10 @@ def engine_page(settings: EngineSettings, live: Live, plan: ops.DeployPlan | Non
         feeds_part = part("Feeds", f"<p>{unread(feeds_read.error or 'the engine did not answer')}</p>")
     else:
         feeds_part = ""
-    body = (system_tabs("/engine") + lede(finding) + (as_of(*kept) if kept else "") + part("Builds", build_rows(live)) + part("Deploying new code", source_section(plan, deploys, form))
+    body = (system_tabs("/engine") + notice_html + lede(finding) + (as_of(*kept) if kept else "") + part("Builds", build_rows(live)) + part("Deploying new code", source_section(plan, deploys, form))
             + feeds_part
-            + part("Upkeep", upkeep) + part("Settings", settings_facts + engine_settings_form(settings, changeable, form)
-                                            + plumbing))
+            + part("Upkeep", upkeep) + part("How many at once", at_once_html(ops.at_once(settings), form), anchor="at-once")
+            + part("Settings", settings_facts + engine_settings_form(settings, changeable, form) + plumbing))
     return layout("System", "/engine", settings, live, body)
 
 
@@ -1341,9 +1370,7 @@ def step_sentence(view: ops.FlowView, entry: dict[str, Any], names: dict[str, st
         own = entry.get("runs") == "subagent" or not view.session
         where = (f"on {e(model_word(entry['model']))} in its own context" if own and entry.get("model")
                  else "in its own context" if own else "in your conversation, on its model")
-        budget = entry["settings"].get("budget_minutes", {}).get("value")
-        limit = f", up to {e(budget)} min" if view.engine and budget else ""
-        return f'Runs <code>/{e(entry.get("skill", ""))}</code> {where}{limit}.'
+        return f'Runs <code>/{e(entry.get("skill", ""))}</code> {where}.'
     if kind == "human":
         exits = {"approved": "next", **(entry.get("exits") or {})}
         routes = ", ".join(f'{OUTCOME_WORDS.get(o, o).lower()} → '
@@ -1702,7 +1729,7 @@ def revise_html(view: ops.FlowView, entry: dict[str, Any], form: str) -> str:
         by, then = factory_flow.revise_defaults(view.plan, entry["id"])
     at = next(i for i, x in enumerate(view.plan) if x["id"] == entry["id"])
     own = [x for x in view.plan[:at + 1] if not x.get("side") and not x.get("calls")]
-    authors = [x["id"] for x in own if x["kind"] == "agent" and x["block"] != "factory:report"]
+    authors = [x["id"] for x in own if x["kind"] == "agent" and x.get("role") != "report"]
     authors += [] if by in authors else [by]
     steps = [x["id"] for x in own] + ([] if then in {x["id"] for x in own} else [then])
 
@@ -2022,6 +2049,8 @@ def run_page(settings: EngineSettings, view: ops.FlowView, run: dict[str, Any], 
         entry = by_id.get(s["step"], {"id": s["step"], "name": s["step"], "kind": "agent"})
         did = "".join(hook_line(a, settings) for a in acts.get(int(s["seq"]), []))
         attempt = "" if s["attempt"] == 1 else f' <span class="note">(attempt {s["attempt"]})</span>'
+        if lost_here := figures.attempt_lost(run.get("lost"), int(s["seq"])):
+            attempt += f'<br><span class="note">{e(lost_here)}</span>'
         did_html = f'<ul class="plain">{did}</ul>' if did else ""
         rows.append([f'<a id="step-{e(s["seq"])}"></a>{e(s["seq"])}', f'<strong>{e(entry["name"])}</strong>{attempt}{did_html}', face(entry),
                      when(datetime.fromisoformat(s["begun"]), settings), took(s["seconds"]),
@@ -2060,7 +2089,8 @@ def run_page(settings: EngineSettings, view: ops.FlowView, run: dict[str, Any], 
     steps = table([Col("#", num=True, phone=False), Col("Step", phone=False), Col("Kind"), Col("Started"),
                    Col("Took", num=True), Col("Model"), Col("Tokens", num=True), Col("Cost", num=True),
                    Col("Result")], rows)
-    body = (ui.facts(facts_, grid=True) + because + why
+    lost = figures.lost_words(run.get("lost"))
+    body = ((lede(e(lost)) if lost else "") + ui.facts(facts_, grid=True) + because + why
             + part("Steps", (run_picture(plan, run["steps"]) if plan else "") + steps,
                    ui_detail.info(RUN_EXPLAINED.format(id=e(run["id"])))))
     menu_items = []
@@ -2081,18 +2111,20 @@ RUN_EXPLAINED = ("Run <code>{id}</code>. A step's tokens and cost are its sessio
 
 
 def schedule_words(scheduled: list[ops.FlowSchedule], settings: EngineSettings, form: str) -> str:
-    """A flow's schedules in the engine: paused (with its note and Resume) or the next run (with Pause)."""
+    """A flow's schedules in the engine: paused (with its note and Resume) or the next run (with Pause), and when it
+    last started a run, as Temporal recorded it."""
     out = []
     for fs in scheduled:
         s = fs.schedule
+        last = f" · last ran {when(s.last_run, settings)}" if s.last_run else " · never run"
         if s.paused:
             act = ("" if not form else confirm_button("resume", {"schedule": s.schedule_id}, "Turn on…") if s.coalesce
                    else post_form("resume", {"schedule": s.schedule_id}, "Resume", form))
-            out.append(f'{mark("paused", "Schedule paused")} <span class="note">{e(s.note)}</span> {act}')
+            out.append(f'{mark("paused", "Schedule paused")} <span class="note">{e(s.note)}{last}</span> {act}')
         else:
             nxt = f"next {when(s.next_run, settings)}" if s.next_run else "no next run"
             act = post_form("pause", {"schedule": s.schedule_id}, "Pause", form) if form else ""
-            out.append(f'{mark("active", "Scheduled")} <span class="note">{nxt}</span> {act}')
+            out.append(f'{mark("active", "Scheduled")} <span class="note">{nxt}{last}</span> {act}')
     return "".join(f"<div>{x}</div>" for x in out)
 
 
@@ -2328,7 +2360,7 @@ def flow_page(settings: EngineSettings, view: ops.FlowView, prs: Reading[tuple[P
                                  {x["id"]: x["name"] for x in view.plan}, goals[0], goals[1],
                                  lambda key: figures.behind_url(view.process, key, project=view.project_id,
                                                                 days=view.days),
-                                 view.days)
+                                 view.days, view.spend.get("lost"))
     pick = ui.windows("/flow", {"project": view.project_id, "process": view.process}, view.days) if view.project_id else ""
     body = (notice + lede(f"{finding} {info(explain)}") + pick + checked(view) + (as_of(spend_read) if spend_read else "")
             + trigger_read_html(view) + times
@@ -2375,17 +2407,16 @@ def setup_page(settings: EngineSettings, project_id: str, skills: dict[str, str]
 
 def confirm_setup(settings: EngineSettings, project_id: str, values: dict[str, str], process: dict[str, Any],
                   form: str) -> str:
-    rows = []
+    rows, blocks = [], sdlc.factory_blocks()
     for i, step in enumerate(process["steps"], 1):
-        if step["block"].startswith("skill:"):
+        block = blocks.get(step["block"])  # a step is named by its block's kind and name; a skill is an agent step as is
+        if block is None or block.kind == "agent":
             how = (f'Agent, on its own context · {e(model_word(step["model"]))}' if step.get("model")
                    else "Agent, in your conversation")
-        elif step["block"] == "factory:approve":
-            how = "You decide"
-        elif step["block"] == "factory:verify":
-            how = "Check: the repo’s [verify] commands"
+        elif block.kind == "human":
+            how = e(block.name)
         else:
-            how = f"Script: code runs {step['block']}"
+            how = f"Code: {e(block.name)}"
         rows.append([str(i), f'<strong>{e(step["id"])}</strong>', how])
     body = (f'<p>Set up <strong>{e(values["name"])}</strong> (<code>{e(values["process"])}</code>) in '
             f'<strong>{e(project_id)}</strong>:</p>'
@@ -3586,6 +3617,7 @@ CONFIRM_TITLES = {  # the question a confirm page asks, from its fields; the act
     "production-retire": "Retire {instance}?",
     "production-resume": "Resume releases into {where}?",
     "production-settings": "Open a PR for this change?",
+    "at-once-set": "Change how many run at once?",
     "deploy-source-set": "Change where the engine deploys from?",
     "flow-projects": "Change which projects have {flow_name}?",
     "settings-set": "Open a PR for this change?",
@@ -3593,7 +3625,7 @@ CONFIRM_TITLES = {  # the question a confirm page asks, from its fields; the act
     "feed-set": "Change {feed}'s intervals?",
 }
 CONFIRM_LABELS = {"production-settings": "Open the PR", "settings-set": "Open the PR",
-                  "deploy-source-set": "Change it", "engine-set": "Change it", "feed-set": "Change it",
+                  "deploy-source-set": "Change it", "at-once-set": "Change it", "engine-set": "Change it", "feed-set": "Change it",
                   "flow-projects": "Open the PRs"}  # the yes button, when "Yes, do it" says too little
 
 

@@ -219,6 +219,38 @@ class RulerTest(unittest.TestCase):
         self.assertIn("Settings changes that landed in the window: 3", printed)
 
 
+    def test_the_ruler_reads_where_time_was_lost_from_the_outputs_and_cause_records(self) -> None:
+        a1 = runlog.get("a1")
+        build_again = next(x for x in a1.steps if x.step == "build" and x.attempt == 2)
+        runlog.output_end("a1", build_again.seq, after="")  # unknown: its tree was not recorded
+        ship = flow.ruler(self.project, self.repo, BASE, UNTIL)["flows"]["ship"]
+        one = next(t for t in ship["tasks"] if t["unit"] == "task 1")
+        self.assertEqual(one["lost"], {"failed": 250, "route": 0, "noop": 0, "repeated": 160})  # verify 60, watch 190
+        self.assertEqual((one["machine"], one["value"]), (520, 110))
+        con = runlog.connect()  # the build the check sent the work back to left the tree as it found it
+        con.execute("UPDATE outputs SET base='t1', after='t1' WHERE run='a1' AND seq=?", (build_again.seq,))
+        con.commit()
+        con.close()
+        ship = flow.ruler(self.project, self.repo, BASE, UNTIL)["flows"]["ship"]
+        one = next(t for t in ship["tasks"] if t["unit"] == "task 1")
+        self.assertEqual(one["lost"], {"failed": 250, "route": 100, "noop": 0, "repeated": 60})
+        self.assertEqual(ship["lost"]["route"], 100)  # the window's, summed over its tasks
+        self.assertEqual(ship["machine"], sum(t["machine"] for t in ship["tasks"]))
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            sdlc.main(["ruler", "--since", BASE.isoformat(), "--until", UNTIL.isoformat()], config.load(self.repo))
+        self.assertIn("  time lost: ", out.getvalue())
+        self.assertIn("    task 1: 6 min 50 s of 8 min 40 s lost: 3 min 10 s failed at watch (unclassified), "
+                      "1 min 40 s to a wrong route after verify", out.getvalue())
+
+    def test_the_cause_each_failure_was_kept_with_is_read_back_for_the_ruler(self) -> None:
+        a1 = runlog.get("a1")
+        failed = next(x for x in a1.steps if x.result == "failed")
+        flow._keep_cause("a1", failed.step, {"cause": "change\nthe test", "attempt": failed.attempt})
+        flow._keep_cause("a1", failed.step, {"go_on": True})  # a person's go on names no cause
+        self.assertEqual(flow.cause_keys([a1]), {("a1", "verify", 1): "change\nthe test"})
+
+
 class LaneLandings(unittest.TestCase):
     """The lane's record says which change a run landed, how its rollout went and whether a revert undid it."""
 
@@ -287,6 +319,130 @@ class FailureClass(unittest.TestCase):
 
     def test_a_run_that_failed_outside_any_step_is_the_worlds(self) -> None:
         self.assertEqual(flowstats.failure_class(self.run_of(("build", "ok", ""))), "world")
+
+
+
+class TimeLost(unittest.TestCase):
+    """The machine time that brought no value, by class (flowstats.lost): decided from the run log, the outputs record
+    and the cause record alone, each attempt in one class, so the classes and the value add up to the machine time."""
+
+    KINDS = {"design": "agent", "build": "agent", "docs": "agent", "gate": "agent", "bar": "script",
+             "checks": "script", "approve": "human"}
+    PLAN = [{"id": k, "kind": v, "block": "x"} for k, v in KINDS.items()]
+
+    @staticmethod
+    def run_of(rid: str, *steps: tuple, subject: str = "1", result: str = "ok") -> runlog.Run:
+        """A run of steps, each (step, seconds, result[, cause[, person]]), one after another from BASE."""
+        run = runlog.Run(rid, SHOP, "/", "ship", "task", subject, "cli", "", "engine", "plan", BASE.isoformat(),
+                         None, result)
+        at, seen = 0.0, {}
+        for n, (step, took, res, *more) in enumerate(steps, 1):
+            seen[step] = seen.get(step, 0) + 1
+            begun, at = BASE + dt.timedelta(seconds=at), at + took
+            run.steps.append(runlog.StepRow(n, step, seen[step], begun.isoformat(),
+                                            (BASE + dt.timedelta(seconds=at)).isoformat(), res,
+                                            cause=more[0] if more else "", person=bool(more[1:] and more[1])))
+        run.ended = (BASE + dt.timedelta(seconds=at)).isoformat()
+        return run
+
+    @staticmethod
+    def out(rid: str, seq: int, base: str = "t1", after: str = "t2", files: tuple = ("x.py",), kept: tuple = (),
+            commit: str = "", summary: str = "") -> tuple[tuple[str, int], dict]:
+        """An attempt's outputs record: the tree it began on and left, what it changed, kept and committed."""
+        return (rid, seq), {"base": base, "after": after, "files": [{"path": p} for p in files],
+                            "kept": [{"name": n, "sha256": h} for n, h in kept], "commit_sha": commit, "summary": summary}
+
+    def classes(self, run: runlog.Run, **found: object) -> list[tuple[int, str, float, str, str]]:
+        return [(x.seq, x.kind, x.seconds, x.about, x.cause)
+                for x in flowstats.lost(run, self.KINDS, UNTIL, **found)]  # type: ignore[arg-type]
+
+    def test_a_round_the_review_sent_back_is_repeated_under_its_sender_with_its_cause(self) -> None:
+        run = self.run_of("a", ("build", 100, "ok"), ("gate", 50, "ok"), ("bar", 1, "failed", "change"),
+                          ("build", 60, "ok"), ("gate", 40, "ok"), ("bar", 1, "ok"))
+        outputs = dict((self.out("a", 1), self.out("a", 3, files=(), summary="Not done: 1 finding at the bar. Fix it."),
+                        self.out("a", 4, "t2", "t3")))
+        self.assertEqual(self.classes(run, outputs=outputs), [
+            (3, "failed", 1, "change", ""),
+            (4, "repeated", 60, "bar", "Not done: 1 finding at the bar."),  # the summary's first sentence
+            (5, "repeated", 40, "bar", "Not done: 1 finding at the bar."),
+            (6, "repeated", 1, "bar", "Not done: 1 finding at the bar."),  # the sender's own next try is its round's
+        ])
+
+    def test_a_round_whose_step_left_the_work_as_it_found_it_is_a_wrong_route(self) -> None:
+        # a check failed as the change's while CI still ran; the build it went back to changed nothing; the check
+        # passes on its next try: the round's work was a wrong route, the check's next try a repeat
+        run = self.run_of("b", ("build", 100, "ok"), ("checks", 30, "failed", "change"), ("build", 20, "ok"),
+                          ("gate", 40, "ok"), ("checks", 30, "ok"))
+        outputs = dict((self.out("b", 1), self.out("b", 3, "t2", "t2", files=(), kept=(("build.md", "h"),))))
+        reasons = {("b", 2): "CI running (6/10 finished)\nwait"}
+        self.assertEqual(self.classes(run, outputs=outputs, reasons=reasons), [
+            (2, "failed", 30, "change", ""),
+            (3, "route", 20, "checks", "CI running (6/10 finished)"),
+            (4, "route", 40, "checks", "CI running (6/10 finished)"),
+            (5, "repeated", 30, "checks", "CI running (6/10 finished)"),
+        ])
+
+    def test_a_round_after_which_the_sender_failed_for_the_same_cause_is_a_wrong_route(self) -> None:
+        run = self.run_of("c", ("build", 100, "ok"), ("bar", 1, "failed", "change"), ("build", 50, "ok"),
+                          ("bar", 1, "failed", "change"), ("build", 30, "ok"), ("bar", 1, "ok"))
+        outputs = dict((self.out("c", 1), self.out("c", 3, "t2", "t3"), self.out("c", 5, "t3", "t4")))
+        same = {("c", "bar", 1): "change\nthe finding", ("c", "bar", 2): "change\nthe finding"}
+        self.assertEqual([(s, k) for s, k, *_ in self.classes(run, outputs=outputs, keys=same)],
+                         [(2, "failed"), (3, "route"), (4, "failed"), (5, "repeated"), (6, "repeated")])
+        other = {**same, ("c", "bar", 2): "change\nanother finding"}  # a new cause: the round mended the first
+        self.assertEqual([(s, k) for s, k, *_ in self.classes(run, outputs=outputs, keys=other)],
+                         [(2, "failed"), (3, "repeated"), (4, "failed"), (5, "repeated"), (6, "repeated")])
+
+    def test_an_attempt_that_left_nothing_or_found_nothing_to_do_is_a_no_op(self) -> None:
+        run = self.run_of("d", ("design", 100, "ok"), ("docs", 20, "ok"), ("gate", 50, "ok"), ("checks", 5, "ok", "idle"),
+                          ("bar", 1, "failed", "change"), ("build", 30, "ok"), ("gate", 40, "ok"), ("bar", 1, "ok"))
+        outputs = dict((self.out("d", 1), self.out("d", 2, "t2", "t2", files=()),
+                        self.out("d", 3, "t2", "t2", files=(), kept=(("review.json", "h1"),)),  # a verdict: value
+                        self.out("d", 6, "t2", "t3"),
+                        self.out("d", 7, "t3", "t3", files=(), kept=(("review.json", "h1"),))))  # the same one again
+        self.assertEqual([(s, k) for s, k, *_ in self.classes(run, outputs=outputs)],
+                         [(2, "noop"), (4, "noop"), (5, "failed"), (7, "noop"), (8, "repeated")])
+        self.assertEqual([(s, k) for s, k, *_ in self.classes(run)], [(4, "noop"), (5, "failed"), (7, "repeated"),
+                                                                     (8, "repeated")])  # with no outputs record,
+        # nothing is called a no-op that the record can't show (the idle outcome is the run log's own)
+
+    def test_a_persons_time_is_never_lost_and_a_stop_is_a_failure_of_its_own(self) -> None:
+        run = self.run_of("e", ("design", 100, "ok"), ("approve", 900, "changes", "", True), ("design", 40, "ok"),
+                          ("approve", 600, "approved", "", True), ("build", 70, "stopped"), result="stopped")
+        outputs = dict((self.out("e", 1), self.out("e", 3, "t2", "t3")))
+        self.assertEqual(self.classes(run, outputs=outputs, reasons={("e", 2): "Name the page. Then it is right."}),
+                         [(3, "repeated", 40, "approve", "Name the page."), (5, "failed", 70, flowstats.STOPPED, "")])
+
+    def test_the_ruler_adds_up_each_task_and_the_window_and_a_later_run_repeats_what_an_earlier_one_ran(self) -> None:
+        one = self.run_of("f1", ("design", 100, "ok"), ("build", 200, "failed", "world"), result="failed")
+        two = self.run_of("f2", ("design", 50, "ok"), ("build", 150, "ok"))
+        two.started = one.ended or ""
+        got = flowstats.rule([one, two], self.PLAN, UNTIL, outputs=dict((self.out("f2", 2),)))
+        task, = got.tasks
+        self.assertEqual([(x.run, x.kind, x.seconds, x.about) for x in task.lost],
+                         [("f1", "failed", 200, "world"), ("f2", "repeated", 50, ""), ("f2", "repeated", 150, "")])
+        self.assertEqual((task.machine, task.value, task.repeated), (500, 100, 200))  # the limit's figure stays
+        said = got.as_dict()
+        self.assertEqual((said["machine"], said["value"]), (500, 100))
+        self.assertEqual(said["lost"], {"failed": 200, "route": 0, "noop": 0, "repeated": 200})
+        self.assertEqual([(p["kind"], p["step"], p["seconds"]) for p in said["lost_parts"]],
+                         [("failed", "build", 200), ("repeated", "build", 150), ("repeated", "design", 50)])
+        parts = [flowstats.Part(**p) for p in said["lost_parts"]]
+        self.assertEqual(flowstats.lost_said(parts, said["machine"], lambda s: f"{s:.0f} s"),
+                         "400 s of 500 s lost: 200 s failed at build (world), 150 s repeated at build, "
+                         "50 s repeated at design")
+        self.assertEqual(flowstats.lost_said([], 60, lambda s: f"{s:.0f} s"), "Nothing of 60 s lost.")
+
+    def test_a_window_sums_each_senders_rounds_whatever_their_causes(self) -> None:
+        rounds = [self.run_of(f"g{n}", ("build", 100, "ok"), ("bar", 1, "failed", "change"), ("build", 50, "ok"),
+                              ("bar", 1, "ok"), subject=str(n)) for n in (1, 2)]
+        outputs = {k: v for n in (1, 2) for k, v in (self.out(f"g{n}", 1), self.out(f"g{n}", 3, "t2", "t3"))}
+        reasons = {("g1", 2): "one finding", ("g2", 2): "another finding"}
+        said = flowstats.rule(rounds, self.PLAN, UNTIL, outputs=outputs, reasons=reasons).as_dict()
+        self.assertEqual([(p["kind"], p["step"], p["about"], p["cause"], p["seconds"], p["attempts"])
+                          for p in said["lost_parts"]],
+                         [("repeated", "", "bar", "", 102, 4), ("failed", "bar", "change", "", 2, 2)])
+        self.assertEqual([t["lost_parts"][0]["cause"] for t in said["tasks"]], ["one finding", "another finding"])
 
 
 if __name__ == "__main__":

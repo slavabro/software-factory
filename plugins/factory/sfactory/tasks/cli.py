@@ -209,6 +209,8 @@ def parser() -> argparse.ArgumentParser:
     dc = sub.add_parser("design-check", help="a design's shape: sections in order, status line, principles, and the "
                         "files its checklist and examples change in its Files table; lists paths named, not in scope")
     dc.add_argument("design", type=Path)
+    rf = sub.add_parser("review-files", help="REVIEW.md's file lists as the design's Files table draws them")
+    rf.add_argument("design", type=Path)
     st = sub.add_parser("step", help="what a task block runs inside a flow")
     st.add_argument("name", choices=sorted(steps.STEPS))
     return p
@@ -257,6 +259,15 @@ def main(argv: list[str], cfg: Config) -> int:
     a = parser().parse_args(argv)
     if a.cmd == "step":
         return steps.main(a.name)
+    if a.cmd == "review-files":
+        from .. import designscope
+
+        if not a.design.is_file():
+            print(f"factory task review-files: no design file {a.design}", file=sys.stderr)
+            return 1
+        rows, problems = designscope.table(a.design.read_text())
+        print("\n".join(f"- {p}" for p in problems) if problems else designscope.review_lists(rows).rstrip("\n"))
+        return 1 if problems else 0
     if a.cmd == "design-check":
         return design_check(cfg, a.design)
     if a.cmd == "design-path":

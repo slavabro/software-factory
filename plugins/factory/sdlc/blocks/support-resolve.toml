@@ -5,4 +5,3 @@ merges_main = true
 
 [defaults]
 model = "sonnet"
-budget_minutes = 30

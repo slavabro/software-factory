@@ -36,7 +36,7 @@ import sys
 import threading
 import time
 from collections.abc import Callable, Coroutine
-from concurrent.futures import Future, ThreadPoolExecutor
+from concurrent.futures import Future
 from concurrent.futures import TimeoutError as FutureTimeout
 from dataclasses import dataclass, field, replace
 from functools import partial
@@ -55,6 +55,7 @@ from engine import health as engine_health
 from engine import settings as settings_mod
 from engine.activities import flows as flow_acts
 from engine.desk import act_pages, assets, backlog_pages, ci_pages, flows_pages, inbox_pages, overview, pages, repos
+from engine.factory import atonce
 from engine.desk import settings_pages
 from engine.factory import board as factory_board
 from engine.factory import brief as factory_brief
@@ -420,10 +421,7 @@ class Desk:
     def ci_all(self, settings: EngineSettings) -> list[tuple[str, Any]]:
         """Every project's CI at once, so the page waits for the slowest project, not the sum."""
         names = [name for _, name in ops.ci_projects(settings)]
-        if not names:
-            return []
-        with ThreadPoolExecutor(max_workers=min(8, len(names))) as pool:
-            return list(zip(names, pool.map(lambda n: self.ci(settings, n), names)))
+        return list(zip(names, atonce.run(lambda n: self.ci(settings, n), names, settings.at_once.remote)))
 
     def report_self(self) -> None:
         """The control plane reports on itself, as every joined machine does (sfactory/agent.py), every minute: the
@@ -870,9 +868,11 @@ class Desk:
         if path == "/engine":
             live = self.live(settings)
             running = self.feeds(settings)  # its value None: the page says why the feeds couldn't be read
+            said = (pages.notice("done", "Changed", "How many run at once is changed: the engine takes it when it next "
+                                 "starts its worker and Desk.") if args.get("done") == "at-once" else "")
             return Response(200, pages.engine_page(settings, live, ops.deploy_plan(settings),
                                                    ops.recent_deploys(settings), form, running.value, running,
-                                                   api.ENGINE_SET))
+                                                   api.ENGINE_SET, said))
         if path == "/deploy":
             run = ops.read_deploy(settings, args.get("id", ""))
             if run is None:
@@ -898,10 +898,9 @@ class Desk:
 
     def backlogs(self, settings: EngineSettings, names: list[str]) -> list[backlog_pages.ProjectBacklog]:
         """Every project's backlog at once, so the page waits for the slowest project, not the sum."""
-        if not names:
-            return []
-        with ThreadPoolExecutor(max_workers=min(8, len(names))) as pool:
-            return list(pool.map(lambda n: self.project_backlog(settings, n), names))
+        found: list[backlog_pages.ProjectBacklog] = atonce.run(lambda n: self.project_backlog(settings, n), names,
+                                                               settings.at_once.remote)
+        return found
 
     def backlog_page(self, path: str, args: dict[str, str], settings: EngineSettings, form: str) -> Response:
         """A project's backlog (board, list, plan, a task's details), its new-task form, its Tasks settings; with no
@@ -931,9 +930,10 @@ class Desk:
                 shown = backlog.board(settings, project_id, filters)
                 whole = backlog.board(settings, project_id, backlog_pages.whole_filters(filters)).board  # the counts
                 snap = self.live(settings).snap
-                schedule = next((s for s in (snap.schedules if snap else [])
-                                 if s.project_id == project_id and s.name.startswith("flow-dispatch-")), None)
-                over = backlog.dispatch_passed_over(project_id)
+                dispatch = backlog.dispatch_flow(settings, project_id)
+                schedule = next((s for s in (snap.schedules if snap else []) if dispatch and s.project_id == project_id
+                                 and s.name.startswith(f"flow-{dispatch}-")), None)
+                over = backlog.dispatch_passed_over(project_id, dispatch) if dispatch else {}
                 strip_html = backlog_pages.dispatch_strip(backlog.dispatch_queue(settings, project_id), over, schedule,
                                                           snap is not None, settings.unattended, form)
                 return Response(200, backlog_pages.backlog_page(settings, shown, project_id, args, form, strip_html,
@@ -972,7 +972,8 @@ class Desk:
             snap = self.live(settings).snap
             if not any(s.schedule_id == sid and s.coalesce for s in (snap.schedules if snap else [])):
                 return Response(404, pages.message_page(settings, "Not found", "That schedule needs no confirming."))
-            if not sid.startswith(f"schedule/{owner}/flow-dispatch-"):
+            dispatch = backlog.dispatch_flow(settings, owner)
+            if not dispatch or not sid.startswith(f"schedule/{owner}/flow-{dispatch}-"):
                 return Response(200, pages.confirm_turn_on(settings, owner, sid, form))
             if not backlog.has_tracker(settings, owner):  # nothing it could start: what the Backlog itself says
                 return Response(200, backlog_pages.no_tracker_page(settings, owner))
@@ -1079,6 +1080,18 @@ class Desk:
                                                       backlog_pages.settings_url(project_id)))
             return Response(200, backlog_pages.confirm_settings(settings, project_id, before, after, changes, fields,
                                                                  form))
+        if action == "at-once-set":
+            fields = {k: v for k, v in args.items() if k not in ("action", "form", "confirmed")}
+            try:
+                shown = api.perform(api.ACTIONS[action], api.Ctx(settings, "desk", lambda op: self.on_engine(settings, op),
+                                                                 None, self.readings), fields, preview=True)
+            except api.Refused as e:
+                if e.code == "nothing":
+                    return Response(200, pages.message_page(settings, "Nothing to change",
+                                                            "Set a count, or empty one, first.", "/engine#at-once"))
+                return Response(e.status, pages.error_page(settings, "How many at once", str(e), "/engine#at-once"))
+            return Response(200, pages.confirm_preview(settings, api.ACTIONS[action].says, action, shown, fields, form,
+                                                       "/engine#at-once"))
         if action in ("settings-set", "engine-set", "feed-set"):
             fields = {k: v for k, v in args.items() if k not in ("action", "form", "confirmed")}
             back = settings_pages.settings_url(fields.get("project", "")) if action == "settings-set" else "/engine"
@@ -1215,6 +1228,8 @@ class Desk:
             return "/?done=spend"
         if action == "deploy-source-set":
             return "/production?" + urlencode({"done": "deploy-source"})
+        if action == "at-once-set":
+            return "/engine?" + urlencode({"done": "at-once"}) + "#at-once"
         if action in ("engine-set", "feed-set"):
             return "/engine?" + urlencode({"done": action})
         if action in ("pause", "resume"):

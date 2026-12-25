@@ -47,6 +47,8 @@ from temporalio.client import Client
 from temporalio.common import WorkerDeploymentVersion
 from temporalio.service import RPCError, RPCStatusCode
 
+from factory_runtime import fanout
+
 from engine import behind, discuss, feeds, registry, schedules, sleeps
 from engine.recorded import confirmed
 from engine import settings as settings_mod
@@ -85,6 +87,7 @@ from engine.factory import tasks_store as factory_tasks_store
 from engine.factory import sources as factory_sources
 from engine.factory import starts as factory_starts
 from engine.factory import templates as factory_templates
+from engine.factory import atonce as factory_atonce
 from engine.factory import install, ui_fmt
 from engine.models import MACHINE, EmitInput, EmitResult, FlowInput, FlowRef, schedule_of
 from engine.settings import DEPLOYMENT, NAMESPACE, TASK_QUEUE, EngineSettings
@@ -110,6 +113,7 @@ class ScheduleView:
     next_run: datetime | None
     checkout: str = ""  # the checkout its runs start in, as the schedule holds it (schedules.checkout_in)
     coalesce: bool = False  # its flow runs one at a time (schedules.coalesced_in): turned on, it looks at once
+    last_run: datetime | None = None  # when it last started a run, as Temporal recorded it (recent_actions); None before
 
 
 @dataclass(frozen=True)
@@ -294,6 +298,34 @@ def set_feed(settings: EngineSettings, feed: str, values: dict[str, int], who: W
         data.setdefault("feeds", {}).setdefault(feed, {}).update(values)
     before, after = install.edit_settings(change)
     return log_action(settings, who, "feed-setting", feed, before.get("feeds", {}).get(feed), after["feeds"][feed])
+
+
+def at_once(settings: EngineSettings) -> list[factory_atonce.Shown]:
+    """How many of each kind of work run at once on this machine (sfactory/atonce.py): each count in effect, whether
+    the person set it, and the default it is derived from."""
+    shown: list[factory_atonce.Shown] = factory_atonce.shown(install.settings())
+    return shown
+
+
+def at_once_words(raw: dict[str, Any]) -> str:
+    """The counts in one line, as the action log keeps them."""
+    return ", ".join(f"{s.count.key}={'all' if s.value is None else s.value}" for s in factory_atonce.shown(raw))
+
+
+def set_at_once(settings: EngineSettings, changes: dict[str, str], who: Who = "cli") -> Change:
+    """Set how many of a kind run at once on this machine (engine.toml `max_parallel` and `[at_once]`): a whole number
+    of at least 1, or "" for its derived default. The engine reads it when it next starts its worker and Desk."""
+    try:
+        factory_atonce.changed(install.settings(), changes)
+    except ValueError as e:
+        raise OpError(str(e)) from None
+
+    def change(data: dict[str, Any]) -> None:
+        new = factory_atonce.changed(data, changes)
+        data.clear()
+        data.update(new)
+    before, after = install.edit_settings(change)
+    return log_action(settings, who, "at-once-setting", "engine", at_once_words(before), at_once_words(after))
 
 
 def engine_changeable(shown_only: frozenset[str] | set[str] = frozenset()) -> tuple[str, ...]:
@@ -571,9 +603,10 @@ async def schedule_views(client: Client) -> list[ScheduleView]:
         state = desc.schedule.state
         repo, name = split_id(sid)
         nxt = desc.info.next_action_times[0] if desc.info.next_action_times else None
+        last = max((a.started_at for a in desc.info.recent_actions), default=None)
         out.append(ScheduleView(sid, repo, name, state.paused, state.note or "", nxt,
                                 schedules.checkout_in(client, desc.schedule),
-                                schedules.coalesced_in(client, desc.schedule)))
+                                schedules.coalesced_in(client, desc.schedule), last))
     return out
 
 
@@ -864,11 +897,11 @@ async def _tell_held(client: Client) -> dict[str, str]:
     return told
 
 
-async def release_held(client: Client) -> list[str]:
+async def release_held(client: Client, settings: EngineSettings) -> list[str]:
     """The switch was turned on: tell every run held for it, and see each read it (its workflow's `recorded`). Says
     which."""
     told = await _tell_held(client)
-    await asyncio.gather(*(confirmed(client, workflow) for workflow in told.values()))
+    await fanout.gather(settings.at_once.temporal, (confirmed(client, workflow) for workflow in told.values()))
     return list(told)
 
 
@@ -880,7 +913,8 @@ async def tell_waiters(client: Client, settings: EngineSettings) -> list[str]:
     told = list(await _tell_held(client)) if settings_mod.load().unattended else []
     now = await asyncio.to_thread(places, settings)
     if now.used < now.machine:
-        free = {w.run for p in now.projects if p.waiting and len(p.holders) < p.limit for w in p.waiting}
+        free = {w.run for p in now.projects if p.waiting and (p.limit is None or len(p.holders) < p.limit)
+                for w in p.waiting}
         if free:
             told += await flow_acts.place_free(client, free)
     return told
@@ -1004,13 +1038,10 @@ class TriggerReads:
 
 
 def trigger_reads_figure(project_id: str, process: str, days: int | None = None) -> TriggerReads:
-    """The window's reads at the trigger (runlog.trigger_reads), counted: what the flow page shows. No window: every
-    read."""
+    """The window's reads at the trigger, counted in the database (runlog.trigger_read_counts): what the flow page
+    shows, at a cost that doesn't grow with how many there were. No window: every read."""
     since = window_since(days)
-    reads = factory_runlog.trigger_reads(project_id, process, since.isoformat() if since else "")
-    idle = [r for r in reads if r.idle]
-    return TriggerReads(len(reads), sum(1 for r in reads if r.run), len(idle),
-                        idle[-1].at if idle else "", idle[-1].said if idle else "")
+    return TriggerReads(*factory_runlog.trigger_read_counts(project_id, process, since.isoformat() if since else ""))
 
 
 @dataclass(frozen=True)
@@ -1027,7 +1058,7 @@ class FlowView:
     triggers: tuple[dict[str, Any], ...] = ()  # what starts it: {"manual": …}, {"schedule": cron}, {"event": name}
     engine: bool = False  # it may run in the engine (starts.allowed: its runs_in, else the project's)
     session: bool = True  # it may run in a developer's session (starts.allowed): only there does a step share a conversation
-    limits: dict[str, Any] = field(default_factory=dict)  # the flow's own: budget_usd, budget_minutes
+    limits: dict[str, Any] = field(default_factory=dict)  # the flow's own: budget_usd
     tools: tuple[tuple[str, ...], tuple[str, ...]] = ((), ())  # what its agents may and may not use ([agent])
     time_zone: str = "UTC"  # what its schedules mean
     draft: tuple[Any, ...] = ()  # flow.Done: the unpublished changes, shown applied
@@ -1105,6 +1136,20 @@ def ruler(settings: EngineSettings, project_id: str, since: datetime | None, unt
         raise OpError(str(e)) from e
 
 
+def run_lost(settings: EngineSettings, run: Any) -> dict[str, Any] | None:
+    """Where a run's machine time was lost (sfactory/flow.py `run_account`) over its project's flow as merged; None
+    when its project or flow can't be read here (the run's page and read then say nothing of it)."""
+    try:
+        root, cfg = _sdlc_repo(settings, run.project)
+        with factory_flow.at_ref(root, f"origin/{cfg.default_branch}") as project:
+            if run.process not in project.processes:
+                return None
+            found: dict[str, Any] = factory_flow.run_account(project, run)
+            return found
+    except (OpError, factory_flow.FlowError):
+        return None
+
+
 def limits(settings: EngineSettings, project_id: str) -> Any:
     """The line's limits now (sfactory/limits.py `read`, what dispatch holds by and support reports): each of the
     ruler's numbers over the window against its limit, and which are crossed."""
@@ -1130,10 +1175,9 @@ def landing(settings: EngineSettings, project_id: str) -> dict[str, Any]:
     def shown(e: Any) -> dict[str, Any]:
         return {**asdict(e), "log": "\n".join(e.log.splitlines()[-LANE_LOG_LINES:])}
 
-    every = lane_queue.entries(project_id)
-    left = sorted((e for e in every if e.state not in lane_queue.WAITING), key=lambda e: e.updated, reverse=True)
-    return {"held": held, "since": since, "queue": [shown(e) for e in every if e.state in lane_queue.WAITING],
-            "recent": [shown(e) for e in left[:LANE_RECENT]]}
+    done = tuple(s for s in lane_queue.STATES if s not in lane_queue.WAITING)
+    return {"held": held, "since": since, "queue": [shown(e) for e in lane_queue.waiting(project_id)],
+            "recent": [shown(e) for e in lane_queue.entries(project_id, done, newest_first=True, limit=LANE_RECENT)]}
 
 
 def flow_view(settings: EngineSettings, project_id: str, process: str, with_draft: bool = True,
@@ -1373,9 +1417,6 @@ def step_fields(view: FlowView, entry: dict[str, Any]) -> list[Field]:
                          ("Your conversation keeps what came before; a model runs it as a fresh subagent. "
                           if view.session else "") + MODEL_HELP,
                          options=(("", unset), *((m, m.capitalize()) for m in view.models))))
-        if view.engine:
-            out.append(Field("budget_minutes", "Time budget", "number",
-                             "An engine run stops the session after this long.", "min"))
         out.append(Field("description", "Name", "text"))
         out.append(Field("instructions", "Extra instructions", "longtext",
                          "Added after what the skill is asked, e.g. “keep the PR under 400 lines”."))
@@ -1404,8 +1445,6 @@ def flow_fields(view: FlowView) -> list[Field]:
     if view.engine:
         out.append(Field("limits.budget_usd", "Cost cap per run", "number",
                          "An engine run stops before its next agent step once it has spent this much.", "$"))
-        out.append(Field("limits.budget_minutes", "Time budget per agent step", "number",
-                         "Unless a step sets its own.", "min"))
     out.append(Field("runs_in", "Runs in", "choice", options=(
         ("default", f"Project default ({' and '.join(view.default_runs_in)})"), ("both", "The engine or your session"),
         ("engine", "The engine only"), ("session", "Your session only"))))
@@ -1670,10 +1709,9 @@ def preview_change(settings: EngineSettings, project_id: str, process: str, step
 
 
 CHANGE_LABELS = {"before": "Checks before it", "after": "Checks after it", "on_fail": "On failure", "stage": "Stage",
-                 "model": "Runs on", "budget_minutes": "Time budget", "instructions": "Extra instructions",
+                 "model": "Runs on", "instructions": "Extra instructions",
                  "description": "Name", "asks": "Asks you", "announce": "Announces", "makes": "Must make", "inputs": "Inputs", "review": "What you see", "trusted_since": "Trusted since",
-                 "runs_in": "Runs in", "limits.budget_usd": "Cost cap per run",
-                 "limits.budget_minutes": "Time budget per agent step"}
+                 "runs_in": "Runs in", "limits.budget_usd": "Cost cap per run"}
 
 
 def change_preview(view: FlowView, done: list[Any], labels: dict[str, str] | None = None) -> ChangePreview:
@@ -2341,7 +2379,7 @@ class PlaceRun:
 @dataclass(frozen=True)
 class ProjectPlaces:
     project: str
-    limit: int  # [dispatch] max_parallel, as merged; 0 when the project's config can't be read
+    limit: int | None  # [dispatch] max_parallel, as merged; None: the machine's alone (or its config can't be read)
     holders: tuple[PlaceRun, ...]
     waiting: tuple[PlaceRun, ...]  # in their turn
     problem: str = ""  # why its limit could not be read
@@ -2358,14 +2396,14 @@ class RunPlaces:
 def places(settings: EngineSettings) -> RunPlaces:
     """The run places now, from the run log and the same limits the runs take them by (flow_place)."""
     runs = factory_runlog.open_runs()
-    slots = factory_runlog.Slots(0, settings.max_parallel, waiting_ids(settings))
+    slots = factory_runlog.Slots(None, settings.max_parallel, waiting_ids(settings))
 
     def one(run: factory_runlog.Run) -> PlaceRun:
         return PlaceRun(run.id, run.process, run.target, run.subject, run.started, resume=bool(run.steps))
 
     out = []
     for root, project in flow_acts.repo_refs(settings):
-        limit, problem = 0, ""
+        limit, problem = None, ""
         try:
             limit = config.load_committed(root).dispatch.max_parallel
         except config.ConfigError as e:
@@ -2682,7 +2720,7 @@ async def emit_event(client: Client, settings: EngineSettings, event: str, repo:
     result = await flow_acts.emit(client, settings, EmitInput(event=event, repo=root, data=data or {}, who=who,
                                                               person=person))
     log_action(settings, who, "emit", event, None, {"repo": root, "started": result.started})
-    await asyncio.gather(*(flow_acts.started(client, w) for w in result.started))  # each run in the record
+    await fanout.gather(settings.at_once.temporal, (flow_acts.started(client, w) for w in result.started))  # each run in the record
     return result
 
 
