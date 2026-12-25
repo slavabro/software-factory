@@ -1677,7 +1677,7 @@ class StartsAndWaits(unittest.TestCase):
             ids = ops.waiting_ids(self.settings)
             marks = {r.id: r.waits_for_you for r in ops.open_flow_runs(self.settings, "local/demo")}
             before = steps_table()
-            lines = {r.id: run_line(runlog.get(r.id), ids) for r in runs.values()}
+            lines = {r.id: run_line(runlog.get(r.id), ops.waits(self.settings)) for r in runs.values()}
             self.assertEqual(steps_table(), before)  # the run line reads only
             return {x: (r.id in listed, r.id in ids, "Waits for you" in lines[r.id], marks.get(r.id, False))
                     for x, r in runs.items()}

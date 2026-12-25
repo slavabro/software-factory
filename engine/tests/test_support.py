@@ -1495,6 +1495,26 @@ class Faces(Department):
         ctx = api.Ctx(self.settings, "test", lambda op: asyncio.run_coroutine_threadsafe(op(self.client), loop).result())
         return await asyncio.to_thread(api.run, entry, ctx, {"project": PROJECT, **fields}, preview)
 
+    async def test_a_run_support_handles_is_marked_by_its_case_never_as_waiting_for_you(self) -> None:
+        """Its wait is the case's (flow.waiting `handled`): every mark of it names the case, as the inbox leaves its
+        question to the case; no face says the person is waited on."""
+        from engine import cli as engine_cli
+        from engine.desk import pages
+        from engine.readings import Reading
+
+        self.switch(False)  # the case opens and stays: support starts nothing
+        async with self.worker:
+            await self.current()
+            flaky = (await self.run_flow("flaky"))["run_id"]
+            await self.until(lambda: self.log.get(1), "the case")
+            [now] = ops.open_flow_runs(self.settings, PROJECT)
+            line = engine_cli.run_line(runlog.get(flaky), ops.waits(self.settings))
+            html = pages.flow_runs_now_html(PROJECT, Reading(ops.open_flow_runs(self.settings, PROJECT)))
+        self.assertEqual((now.id, now.waits_for_you, now.support_case), (flaky, False, 1))
+        for said in (line, html):
+            self.assertIn("Support case 1", said)
+            self.assertNotIn("Waits for you", said)
+
     async def test_a_case_is_reported_listed_shown_and_closed(self) -> None:
         self.switch(False)
         self.assertEqual(await self.cli("list"), "No open support cases.\n")
