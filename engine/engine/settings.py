@@ -220,8 +220,8 @@ READING_KEYS = frozenset({"fresh_seconds"})
 
 def reading_problem(kind: str, values: Any) -> str:
     """Why `[readings."<kind>"]` can't be taken, or "": a reader's kind (engine/readings.py READERS), and
-    `fresh_seconds` a whole number of seconds from 1 to below that reader's `stale` (a value is read again before a
-    page must call it stale)."""
+    `fresh_seconds` a whole number of seconds, at least 1 (a page calls a value stale the liveness bound after it, so
+    any is read again before it is stale)."""
     from engine.readings import READERS
     reader = READERS.get(kind)
     if reader is None:
@@ -229,8 +229,8 @@ def reading_problem(kind: str, values: Any) -> str:
     if not isinstance(values, dict) or not values or set(values) - READING_KEYS:
         return "give fresh_seconds"
     fresh = values["fresh_seconds"]
-    if type(fresh) is not int or not 1 <= fresh < reader.stale:
-        return f"fresh_seconds is whole seconds, at least 1 and below its stale age ({int(reader.stale)} s)"
+    if type(fresh) is not int or fresh < 1:
+        return "fresh_seconds is whole seconds, at least 1"
     return ""
 
 

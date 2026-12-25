@@ -7,8 +7,8 @@ only when it is
 
   (a) a cited fact of the outside world (an API's limit, a protocol's code, an exit status): its source in a comment on
       the statement or the line above it, `# source: <where it is defined>`; or
-  (b) a person's chosen value, declared as a setting (a field of a declaration in SETTINGS below, or a default in the
-      catalog or a block), with the written reason why no state, event, probe or derivation can decide it, next to
+  (b) a person's chosen value, declared as a setting (a field of a declaration in SETTINGS below, a keyword's value
+      in a declaration made of calls there, alone on its line, or a default in the catalog or a block), with the written reason why no state, event, probe or derivation can decide it, next to
       the declaration: `# chosen: <why>`. A reason anywhere else does not count, and neither does a reason for what
       the value means: it says why nothing the system knows can stand in for it.
 
@@ -58,6 +58,7 @@ SETTINGS = [FACTORY / "sfactory" / p for p in (
     "deploy/settings.py", "look/settings.py", "machine/settings.py", "merge/settings.py", "tasks/settings.py",
     "engine.py")] + [  # engine.py: engine.toml's keys its own processes read (Shared)
     ROOT / "engine" / "engine" / "settings.py",
+    ROOT / "engine" / "engine" / "readings.py",  # each reader's fresh: engine.toml's [readings."<kind>"] default
     ROOT / "runtime" / "factory_runtime" / "temporal" / "settings.py"]  # a product's Temporal settings (TemporalSettings)
 
 # The words of a name that say its value is a time, a wait, a try count, an interval, a cap or a threshold.
@@ -133,6 +134,16 @@ class _Scan(ast.NodeVisitor):
         if s is None:
             return False
         return any(mark.search(self.comments.get(n, "")) for n in range(s.lineno - 1, (s.end_lineno or s.lineno) + 1))
+
+    def _chosen_alone(self, k: ast.keyword) -> bool:
+        """A keyword's value in a settings file, with its `# chosen:` reason on its own line and no other number given
+        by keyword there: one reason never clears the keyword beside it."""
+        line, s = k.value.lineno, self.statement
+        if not self.settings or s is None or not CHOSEN.search(self.comments.get(line, "")):
+            return False
+        on_line = [n for n in ast.walk(s) if isinstance(n, ast.keyword) and literal(n.value)
+                   and n.value.lineno == line]
+        return len(on_line) == 1
 
     def say(self, what: str, node: ast.AST) -> None:
         self.seen.update(id(n) for n in ast.walk(node))
@@ -211,6 +222,8 @@ class _Scan(ast.NodeVisitor):
                     continue
                 if k.arg == "default" and worded(option):
                     self.say(f"{option} default={ast.unparse(k.value)}", k.value)
+                elif worded(k.arg) and self._chosen_alone(k):
+                    self.seen.update(id(n) for n in ast.walk(k.value))
                 elif worded(k.arg):
                     self.say(f"{k.arg}={ast.unparse(k.value)}", k.value)
         self.generic_visit(node)
@@ -424,6 +437,21 @@ class Recognises(unittest.TestCase):
         self.assertEqual(self.scan(source, settings=True),
                          ["const RANGE", "setting window=20 has no `# chosen:` reason"])
         self.assertEqual(self.scan(source), ["const RANGE", "window = 20"])
+
+    def test_a_settings_keyword_passes_with_its_reason_on_its_own_line_and_clears_no_neighbour(self):
+        """In a settings declaration made of calls (engine/readings.py READERS), each keyword is a setting's default:
+        its `# chosen:` reason counts on that keyword's own line only, never for the keyword beside it."""
+        source = """
+            READERS = (
+                Reader("a", "GitHub",
+                       fresh=600),  # chosen: GitHub's rate is the project's to spend
+                Reader("b", "GitHub",
+                       fresh=30),
+                Reader("c", "x", fresh=60, stale=120),  # chosen: one reason for two
+            )
+            """
+        self.assertEqual(self.scan(source, settings=True), ["fresh=30", "fresh=60", "stale=120"])
+        self.assertEqual(self.scan(source), ["fresh=600", "fresh=30", "fresh=60", "stale=120"])  # not a settings file
 
     def test_none_one_a_length_and_an_unworded_name_are_not_chosen_numbers(self):
         self.assertEqual(self.scan("""

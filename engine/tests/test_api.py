@@ -63,7 +63,7 @@ class TableTest(unittest.TestCase):
         self.assertIsNone(api.match("POST", "/engine/spend/off/preview"))  # it says what it does: no preview
 
     def test_one_encoder_for_every_value(self):
-        r = Reading({"a": (1, 2)}, time.time() - 5, "", 0, Reader("t", "GitHub", fresh=60, stale=600))
+        r = Reading({"a": (1, 2)}, time.time() - 5, "", 0, Reader("t", "GitHub", fresh=60, bound=540))
         out = api.encode(r)
         self.assertEqual(out["value"], {"a": [1, 2]})
         self.assertEqual((out["reading"]["source"], out["reading"]["stale"]), ("GitHub", False))
@@ -284,9 +284,8 @@ class ServedApiTest(unittest.TestCase, Isolated, Served):
         status, _, out = self.call("POST", path, self.act, body)
         self.assertEqual((status, out["data"]["action"]), (200, "reading-setting"))
         self.assertEqual(settings_mod.load().readings, {"github.ci": {"fresh_seconds": 120}})
-        stale = str(int(READERS["github.ci"].stale))
         for bad in ({"kind": "github.ci", "fresh_seconds": "0"}, {"kind": "nothing", "fresh_seconds": "30"},
-                    {"kind": "github.ci", "fresh_seconds": stale}, {"kind": "github.ci"}):
+                    {"kind": "github.ci", "fresh_seconds": "soon"}, {"kind": "github.ci"}):
             self.assertEqual(self.call("POST", path, self.act, bad)[0], 400, bad)
         status, _, out = self.call("GET", "/api/v1/engine/readings", self.read, None)
         self.assertEqual({r["kind"]: r["fresh_seconds"] for r in out["data"]}["github.ci"], 120)  # in force at once

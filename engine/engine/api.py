@@ -702,7 +702,7 @@ ACTIONS: dict[str, Action] = {a.name: a for a in (
             Field("reconcile_seconds", "seconds between full reads (at least 1)", False)), preview=_feed_set_preview,
            settings=("engine.toml:feeds",)),
     Action("reading-set", "/engine/readings/set",
-           "set how fresh a reading is kept: read again behind the pages after this many seconds (below its stale age)",
+           "set how fresh a reading is kept: read again behind the pages after this many seconds",
            lambda ctx, f: ops.set_reading(ctx.settings, _need(f, "kind")[0], _fresh_seconds(f), who=ctx.who),
            (Field("kind", "the reading, e.g. github.ci (the readings read lists them)"),
             Field("fresh_seconds", "seconds it is kept before it is read again")), preview=_reading_set_preview,

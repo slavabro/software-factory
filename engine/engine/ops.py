@@ -344,8 +344,8 @@ def set_feed(settings: EngineSettings, feed: str, values: dict[str, int], who: W
 
 
 def set_reading(settings: EngineSettings, kind: str, fresh_seconds: int, who: Who = "cli") -> Change:
-    """How fresh a reading is kept (engine.toml `[readings."<kind>"] fresh_seconds`): whole seconds, from 1 to below its
-    stale age. The Desk takes it at its next page."""
+    """How fresh a reading is kept (engine.toml `[readings."<kind>"] fresh_seconds`): whole seconds, at
+    least 1; stale the liveness bound after it. The Desk takes it at its next page."""
     if problem := settings_mod.reading_problem(kind, {"fresh_seconds": fresh_seconds}):
         raise OpError(f"{kind}: {problem}")
 

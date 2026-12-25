@@ -84,7 +84,8 @@ A **reading** is a value plus where it came from, when it was read, and why the 
   - its key pattern (`instance.health:<id>`, `machine.report:<id>`, `ci.snapshot:<project>`, `github.prs:<project>`);
   - its fetch function, or "reported" for facts that machines push;
   - `fresh` (seconds until it is read again, after a failure too; engine.toml `[readings."<kind>"] fresh_seconds`
-    overrides it) and `stale` (when a page must call it stale). A person tries a failed read again at once
+    overrides it); a page calls it stale once its refresh has not come back within the liveness bound after that
+    (`heartbeat_timeout_seconds`), no number of its own. A person tries a failed read again at once
     (`reading-again`).
 
   Freshness lives with the reader, never in a page.
