@@ -210,5 +210,23 @@ class TestAwake(unittest.IsolatedAsyncioTestCase):
                 self.assertIn(f'"{name}"', rest, f"{w.__name__}: no activity {name}")
 
 
+class TestRelease(unittest.TestCase):
+    """process.stop, the release every hold goes through (awake, recorded): a hold has nothing to save, so it ends by
+    KILL, which no process refuses, and the stop returns once the holder has exited: no grace waited, none needed."""
+
+    def test_a_hold_ends_by_kill_and_is_gone_when_the_stop_returns(self) -> None:
+        import signal
+        import subprocess
+
+        from engine import process
+
+        holder = subprocess.Popen(["sleep", "60"])
+        self.addCleanup(lambda: holder.poll() is None and holder.kill())
+        process.stop(holder)
+        self.assertEqual(holder.returncode, -signal.SIGKILL)
+        process.stop(holder)  # an ended hold: nothing to do
+        process.stop(None)  # this OS had no way to hold
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -57,7 +57,9 @@ link = ".venv"                                  # where the worktree sees it
 inputs = ["requirements.txt", ".python-version"] # their contents (with the build command, OS and CPU) are the key
 build = "python3 -m venv $ENV_DIR && $ENV_DIR/bin/python -m pip install -q -r requirements.txt"
                               # run in the worktree; must leave the finished environment in $ENV_DIR, the folder it
-                              # always lives in (a venv records its own path)
+                              # always lives in (a venv records its own path). A build that runs past engine.toml's
+                              # `env_build_minutes` (30; the Desk, the API, `factory engine settings`) is stopped with
+                              # all it started, and the run's setup fails saying so
 private_for = ["upgrade"]     # flows that install into it get a build of their own in the worktree, never the shared one
 inside = ""                   # the folder inside $ENV_DIR the link points at (default: $ENV_DIR itself). A tool that finds its
                               # dependencies by the NAME of the folder they sit in needs it: node walks up from a module's real

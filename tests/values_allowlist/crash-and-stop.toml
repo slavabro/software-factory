@@ -12,8 +12,6 @@ entries = [
   "engine/engine/desk/server.py | const REQUEST_TIMEOUT",
   "engine/engine/desk/server.py | param timeout=2.0",
   "engine/engine/desk/server.py | timeout=5",
-  "engine/engine/process.py | timeout=5",
-  "plugins/factory/sfactory/envcache.py | const BUILD_MINUTES",
   "plugins/factory/sfactory/hostos.py | sleep(0.5)",
   "plugins/factory/sfactory/look/providers/cdp.py | param timeout=30",
   "plugins/factory/sfactory/look/providers/cdp.py | param timeout=30",

@@ -148,6 +148,12 @@ class Shared:
     # is left is killed; the Desk, the API and `factory engine settings` change it
     # chosen: no process says how long its own clean exit takes, and a person decides what a stop may cost
     stop_grace: int = 30
+    # how long a shared environment's build (envcache: `[worktree.env.<name>] build`, once per change of its inputs)
+    # may run before it is stopped as stuck, and the run's setup fails saying so; the Desk, the API and `factory
+    # engine settings` change it. Its tools build quietly (`pip -q`, `npm ci --silent`), so no output tells a slow
+    # build from a stuck one, and a busy one is still the only build of its key every other run waits on
+    # chosen: what a project's dependencies take to build is the project's, and a person decides when one is stuck
+    env_build_minutes: int = 30
 
 
 def shared(path: Path | None = None) -> Shared:

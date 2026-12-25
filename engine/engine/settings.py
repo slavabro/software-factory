@@ -12,6 +12,7 @@ max_parallel = 10         # run places: task runs working at once on this machin
 glance = 4                # items a list shows besides what needs you (always shown); default 4 (sfactory/display.py)
 world_pause_seconds = 60  # how long a step the outside world failed waits before its one rerun (its own Retry-After wins)
 stop_grace = 30           # seconds stopped work (an agent session, a setup command) gets to save before it is killed
+env_build_minutes = 30    # how long a shared environment's build ([worktree.env.*] build) may run before it is stopped
 retention_days = 30       # how long Temporal keeps a closed run's history (the namespace's retention): how far back
                           # a read of it (a flow's trigger figure) can look
 heartbeat_timeout_seconds = 180  # how long a running step's worker may go unheard before Temporal takes it as lost
@@ -82,6 +83,7 @@ KEYS = {
     "at_once",
     "readings",
     "stop_grace",
+    "env_build_minutes",
     "retention_days",
     "heartbeat_timeout_seconds",
 }
@@ -128,6 +130,7 @@ class EngineSettings:
     # chosen: how soon a service, a network or a tool outside the factory comes back can't be seen from here
     world_pause_seconds: int = 60
     stop_grace: int = install.Shared.stop_grace  # seconds stopped work gets to save before it is killed (runner)
+    env_build_minutes: int = install.Shared.env_build_minutes  # a shared environment's build's bound (envcache)
     # how long Temporal keeps a closed workflow's history, the namespace's retention (ops.ensure_namespace sets it),
     # and so how far back a reader of history may look; 30 days is what the namespace kept before it was a setting
     # chosen: how long Temporal keeps what it ran is the operator's policy, its disk against how far back it reads
@@ -291,6 +294,8 @@ def parse(raw: dict[str, Any], path: Path | str = "engine.toml") -> EngineSettin
         raise ValueError(f"{path}: retention_days is a whole number of days, at least 1")
     if "world_pause_seconds" in raw and (type(raw["world_pause_seconds"]) is not int or raw["world_pause_seconds"] < 0):
         raise ValueError(f"{path}: world_pause_seconds is a whole number of seconds, 0 or more")
+    if "env_build_minutes" in raw and (type(raw["env_build_minutes"]) is not int or raw["env_build_minutes"] < 1):
+        raise ValueError(f"{path}: env_build_minutes is a whole number of minutes, at least 1")
     if "stop_grace" in raw and (type(raw["stop_grace"]) is not int or raw["stop_grace"] < 0):
         raise ValueError(f"{path}: stop_grace is a whole number of seconds, 0 or more")
     if "heartbeat_timeout_seconds" in raw and (type(raw["heartbeat_timeout_seconds"]) is not int
