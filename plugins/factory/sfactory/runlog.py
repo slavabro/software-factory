@@ -79,6 +79,11 @@ def db_path() -> Path:
 
 
 NUMBERS = "CREATE TABLE last(prefix TEXT PRIMARY KEY, n INTEGER NOT NULL);"  # the run-ids store's one table
+# the trigger-reads store's one table: each read a flow that decides at its trigger made (sdlc.trigger_read), what it
+# found (idle: nothing to do), what it said and the run it started ("" none: it was idle, or its start was refused)
+READS = ("CREATE TABLE IF NOT EXISTS reads(project TEXT NOT NULL, process TEXT NOT NULL, at TEXT NOT NULL, "
+         "trigger TEXT NOT NULL, event TEXT NOT NULL, idle INTEGER NOT NULL, said TEXT NOT NULL, run TEXT NOT NULL);"
+         "CREATE INDEX IF NOT EXISTS reads_flow ON reads(project, process, at);")
 
 
 def now() -> str:
@@ -948,3 +953,32 @@ def reasons(project: str, since: dt.datetime | None = None) -> dict[tuple[str, i
         return {(run, seq): note for run, seq, note in con.execute(sql, args).fetchall()}
     finally:
         con.close()
+
+
+@dataclass(frozen=True)
+class TriggerRead:
+    """One read of a flow that decides at its trigger: when, what started it, what it found, and the run it started
+    ("" none)."""
+
+    at: str
+    trigger: str
+    event: str
+    idle: bool  # it found nothing to do: no run started
+    said: str
+    run: str
+
+
+def read_at_trigger(project: str, process: str, trigger: str, event: str, idle: bool, said: str,
+                    run: str = "") -> None:
+    """Record a read a flow made at its trigger (flow_start): every one, whether it started a run or not."""
+    with contextlib.closing(_store(stores.path(_state(), "trigger-reads"), READS)) as con, con:
+        con.execute("INSERT INTO reads VALUES(?,?,?,?,?,?,?,?)",
+                    (project, process, now(), trigger, event, int(idle), said, run))
+
+
+def trigger_reads(project: str, process: str, since: str = "") -> list[TriggerRead]:
+    """The reads a flow made at its trigger since `since` (all when ""), oldest first."""
+    with contextlib.closing(_store(stores.path(_state(), "trigger-reads"), READS)) as con:
+        rows = con.execute("SELECT at, trigger, event, idle, said, run FROM reads WHERE project=? AND process=? AND at>=? "
+                           "ORDER BY at", (project, process, since)).fetchall()
+    return [TriggerRead(at, trigger, event, bool(idle), said, run) for at, trigger, event, idle, said, run in rows]

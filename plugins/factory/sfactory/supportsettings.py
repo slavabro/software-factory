@@ -11,6 +11,7 @@ from typing import Any
 
 NUMBERS = ("max_handling", "verify_minutes", "reopen_hours", "stuck_minutes", "log_lines")
 MODES = ("auto", "ask", "off")
+KEYS = ("enabled", "operations", "flows", "signal", "operation", *NUMBERS)  # [support]: every key it takes
 LIGHT_FLOW, AGENT_FLOW = "support", "support-diagnose"  # an operation or a question; a triage and a diagnosis
 # support's own flows: their signals are ignored (no loops), and their questions are a person's
 OWN_FLOWS = frozenset({LIGHT_FLOW, AGENT_FLOW, "support-sync", "support-close"})
@@ -89,9 +90,8 @@ def _command(item: Any, where: str) -> Command:
 def parse(raw: Any, where: str) -> SupportSettings:
     if not isinstance(raw, dict):
         raise SupportSettingsError(f"{where}: [support] must be a table")
-    known = {"enabled", "operations", "flows", "signal", "operation", *NUMBERS}
-    if unknown := sorted(set(raw) - known):
-        raise SupportSettingsError(f"{where}: unknown key support.{unknown[0]} (known: {', '.join(sorted(known))})")
+    if unknown := sorted(set(raw) - set(KEYS)):
+        raise SupportSettingsError(f"{where}: unknown key support.{unknown[0]} (known: {', '.join(sorted(KEYS))})")
     values: dict[str, Any] = {}
     if "enabled" in raw:
         if not isinstance(raw["enabled"], bool):

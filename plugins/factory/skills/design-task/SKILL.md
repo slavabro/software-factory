@@ -123,7 +123,8 @@ Mandatory sections, in this order:
 3. **Scope.** One fenced `toml` block: `files`, the same paths as the table, from the repo's root; and, when other
    tasks must be done first, `blocked_by`, their keys (`blocked_by = ["482"]`). The person approving sees which of
    the files hold the project's rules and which a change in flight also changes; the build may change exactly the
-   rules files listed here, and no other.
+   rules files listed here, and no other. What the plan needs that only a rules file grants (a tool an agent tier
+   runs, a setting, a permission, a lens) is that file's change: list the file and say what it grants.
 4. **Technical Design.** Architecture, data flow, components; a diagram for a complex flow; decisions as a table
    `Decision | Choice | Rationale`; for a refactor, before and after with exact import paths.
 5. **Code Examples**, inside Technical Design. These are specifications the build agent uses as written: each block
