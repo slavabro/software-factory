@@ -13,6 +13,7 @@ import subprocess
 import sys
 import tempfile
 import textwrap
+import threading
 import time
 import unittest
 from pathlib import Path
@@ -21,7 +22,7 @@ from unittest import mock
 import isolation  # noqa: F401,E402 — the user's state is never touched (tests/isolation.py)
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "plugins" / "factory"))
 
-from sfactory import cli, config, cost, costconfig, costpage, org, runner, usage  # noqa: E402
+from sfactory import cli, config, cost, costconfig, costpage, locks, org, runner, usage  # noqa: E402
 
 UTC = dt.timezone.utc
 NOW = dt.datetime(2026, 11, 17, 12, 0, tzinfo=UTC)
@@ -144,6 +145,54 @@ class StoreTests(Sandbox):
         self.assertEqual([r.message_id for r in self.recs()], ["m3"])
         for f in self.base.glob("usage.db*"):
             self.assertNotIn(SECRET.encode(), f.read_bytes())
+
+    def test_a_scan_asks_the_store_once_for_every_known_file_and_reads_only_the_changed_ones(self):
+        for n in range(5):
+            self.session([turn(f"m{n}", at(n), self.work)], name=f"s{n}")
+        self.assertEqual(usage.scan(), 5)
+        write_jsonl(self.projects / "p" / "s3.jsonl", [turn("m9", at(9), self.work)], append=True)
+        con = usage.connect()
+        asked: list[str] = []
+        con.set_trace_callback(asked.append)
+        try:
+            self.assertEqual(usage.scan(con=con), 1)  # the appended one; the directory itself may not have changed
+        finally:
+            con.close()
+        self.assertEqual(sum("FROM files" in q for q in asked), 1)  # one look for all five, not one each
+        self.assertEqual(len(self.recs()), 6)
+
+    def test_scans_at_once_take_turns_so_a_transcript_is_never_parsed_twice_together(self):
+        self.session([turn("m1", at(0), self.work)])
+        inside, most, gate = [0], [0], threading.Event()
+        real = usage.scan_file
+
+        def slow(con, path, known=None):
+            inside[0] += 1
+            most[0] = max(most[0], inside[0])
+            gate.wait(0.2)
+            try:
+                return real(con, path, known)
+            finally:
+                inside[0] -= 1
+        with mock.patch.object(usage, "scan_file", slow):
+            done = [threading.Thread(target=usage.scan) for _ in range(3)]
+            for t in done:
+                t.start()
+            gate.set()
+            for t in done:
+                t.join()
+        self.assertEqual(most[0], 1)
+        self.assertEqual(len(self.recs()), 1)
+        # the turn is the store's file lock, so another process (the Desk, the engine, a CLI) waits for it too
+        self.session([turn("m2", at(1), self.work)], name="s2")
+        store = self.base / "usage.db"
+        with locks.held(store.with_name(store.name + ".scan")):
+            other = threading.Thread(target=usage.scan)
+            other.start()
+            other.join(0.3)
+            self.assertTrue(other.is_alive())  # waiting for the holder
+        other.join()
+        self.assertEqual(len(self.recs()), 2)
 
     def test_since_until_and_the_shared_row_format(self):
         self.session([turn("m1", at(0, day=1), self.work), turn("m2", at(0), self.work)])
