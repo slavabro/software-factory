@@ -32,6 +32,7 @@ from . import manifests
 from .config import glob_match
 
 SKILLS_DIR = Path(__file__).resolve().parents[1] / "skills"
+RULES_DIR = Path(__file__).resolve().parents[1] / "rules"  # the rules every system the factory builds follows
 PREFIX = "practice-"  # a shipped practice's skill folder: practice-<name>
 SECTIONS = ("Digest", "Why and how")  # in SKILL.md
 CHECKS = ("Design checks", "Signs in a diff")  # in references/checks.md
@@ -288,6 +289,72 @@ def addendum_problems(cfg: config_mod.Config, practice: Practice, text: str, pat
         if len(plain.split()) >= 6 and plain in shipped_lines:
             found.append(f"{path}: `{line.strip()[:60]}...` is the factory's rule word for word: delete it (it is already read)")
     return found
+
+
+RULE_HEADING = re.compile(r"^## (\d+)\. (.+)$")
+
+
+def factory_rules() -> dict[str, Any]:
+    """The factory's rules files (`factory rules`), each rule by its number, title and text: what the faces show.
+    A project adds to them in its own rules and practices and never relaxes them, so no face of a project changes them."""
+    files = []
+    for path in sorted(RULES_DIR.glob("*.md")):
+        lines = path.read_text().splitlines()
+        rules: list[dict[str, str]] = []
+        for line in lines:
+            if m := RULE_HEADING.match(line):
+                rules.append({"number": m.group(1), "title": m.group(2).strip(), "text": ""})
+            elif rules:
+                rules[-1]["text"] += line + "\n"
+        for rule in rules:
+            rule["text"] = rule["text"].strip()
+        title = next((ln[2:].strip() for ln in lines if ln.startswith("# ")), path.stem)
+        files.append({"name": path.stem, "title": title, "rules": rules})
+    return {"files": files, "changes": "by a PR to the factory (plugins/factory/rules): every project follows them, "
+                                       "so no project changes them"}
+
+
+class PracticeError(ValueError):
+    """An addendum that can't be written: no such practice, or what `addendum_problems` says is wrong with it."""
+
+
+def addendum_file(cfg: config_mod.Config, name: str) -> str:
+    return f"{cfg.sdlc.dir}/practices/{name}.md"
+
+
+def shown(cfg: config_mod.Config) -> dict[str, Any]:
+    """Every practice of the project as the faces show it (CLAUDE.md rule 12): whether it applies and why, each rule
+    with whether the factory fixes it and the project's waiver of it, the addendum and its file, and whether the
+    addendum is changed from a face (a project's own practice is a folder of the repo, changed there)."""
+    found, problems = all_practices(cfg)
+    out = []
+    for practice, applies, why in applicability(cfg, found):
+        waived = {w.rule: w.reason or "(no reason)" for w in practice.waivers}
+        out.append({"name": practice.name, "description": practice.description, "source": practice.source,
+                    "version": practice.version, "reviewed": practice.reviewed, "mode": practice.mode,
+                    "applies": applies, "why": why, "file": addendum_file(cfg, practice.name),
+                    "rules": [{"id": r, "rule": text, "fixed": r in practice.fixed, "waived": waived.get(r, "")}
+                              for r, text in practice.digest],
+                    "addendum": practice.addendum, "changeable": practice.source == "factory"})
+    return {"practices": out, "problems": problems, "addendum_lines": cfg.practices.addendum_lines}
+
+
+def addendum_change(cfg: config_mod.Config, name: str, text: str) -> tuple[str, str]:
+    """(the addendum's file, its new text; "" takes it out) for a factory practice, checked as every run's reader
+    checks it (`addendum_problems`): PracticeError says what is wrong, before anything is written."""
+    found, _ = all_practices(cfg)
+    practice = found.get(name)
+    if practice is None or practice.source != "factory":
+        known = ", ".join(sorted(n for n, p in found.items() if p.source == "factory")) or "none"
+        raise PracticeError(f"no practice `{name}` of the factory's to add to (known: {known}); a project's own "
+                            "practice is a folder of the repo, changed there")
+    rel = addendum_file(cfg, name)
+    text = text.strip() and text.rstrip() + "\n"
+    if text:
+        candidate = replace(practice, addendum=text.strip(), waivers=waivers_of(text))
+        if wrong := addendum_problems(cfg, candidate, text, rel):
+            raise PracticeError("; ".join(wrong))
+    return rel, text
 
 
 def _norm(text: str) -> str:

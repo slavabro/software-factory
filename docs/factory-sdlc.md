@@ -741,9 +741,18 @@ check and preview the change, then start the catalog's `settings.change` action 
 fields as a JSON object). Its flow, `settings-change`, has one step, `factory:settings-change` (`factory step
 settings-change`), that opens the change as one PR off the default branch on `<prefix>-<run id>`, so a retried step
 opens no second PR. The kinds (`settings`, `tasks`, `ci`, `deploy-policy`, `verify`, `template`, `executors`,
-`dispatch`, `support`, `limits`, `landing`) live in `sfactory/settingskinds.py`: each takes fields, never a path, and
+`dispatch`, `support`, `limits`, `landing`, `practice`) live in `sfactory/settingskinds.py`: each takes fields, never a path, and
 touches only its own files. A setting the Flows page writes (`flow.configure`, or `flow.attach` with a setting) is
 written by its kind too (`config.WRITABLE_FACTS` names it).
+
+**Reviewers, practices and rules, in every face.** A project's Review tab on the Desk, the API's `lenses`,
+`practices` and `rules` reads, and `factory engine get lenses|practices|rules` show each reviewer that applies (its
+triggers and where it comes from: the factory, a practice, the project's `[[lens]]`), each practice (whether it applies
+here and why, its rules with the factory's fixed ones and the project's waivers marked, the project's addendum) and the
+factory's rules. The `practice-set` action (`factory engine do practice-set name=<practice> addendum=...`, the form
+under each practice) changes the project's addendum, waivers and all, as one PR through the `practice` kind, checked
+as every run's reader checks it. The factory's rules are shown only: every project follows them, so they change by a
+PR to the factory.
 
 **Every project setting, in every face.** A project's Settings tab on the Desk, the API's `settings` read and
 `settings-set` action, and `factory engine get settings` / `factory engine do settings-set` all show every setting of

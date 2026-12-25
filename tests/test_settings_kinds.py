@@ -56,6 +56,8 @@ CASES = {
     "limits": ("", {"window": "30", "open_hours": "8"}, {"open_hours": "soon"}),
     "landing": ("", {"candidates": "2", "ask_after_repair": "always", "unasked": "quick-change"},
                 {"candidates": "many"}),
+    "practice": ("testing", {"addendum": "Owners: `tests/CLAUDE.md`.\nwaive: testing.one-tier — one tier here\n"},
+                 {"addendum": "waive: testing.gone — x\n"}),
     "settings": ("", {"dispatch.max_parallel": "3", "merge.docs_only": "docs/**\n*.md", "agent.sandbox.local_binding": "yes"},
                  {"dispatch.max_parallel": "many"}),
 }
@@ -250,6 +252,25 @@ class EveryKindKeepsOneContract(Fixture):
                 change(self.cfg, "", fields)(tree)
         with self.assertRaisesRegex(settingskinds.KindError, "nothing to change"):
             change(self.cfg, "", {"merge.hold_label": "hold"})(tree)
+
+    def test_a_practice_addendum_is_written_checked_and_taken_out_when_empty(self):
+        """A project's addendum to a factory practice, with its waivers: written to `<sdlc dir>/practices/<name>.md`,
+        refused when the reader would refuse it, and removed when the form sends it empty."""
+        tree = self.base / "tree"
+        git("worktree", "add", "-q", "--detach", str(tree), "origin/main", cwd=self.repo)
+        change = settingskinds.KINDS["practice"].change
+        paths, title, body = change(self.cfg, "testing", {"addendum": "Owners: `tests/CLAUDE.md`.\n"})(tree)
+        self.assertEqual((paths, title), ([".factory/practices/testing.md"], "practice: the project's addendum to testing"))
+        self.assertEqual((tree / ".factory/practices/testing.md").read_text(), "Owners: `tests/CLAUDE.md`.\n")
+        with self.assertRaisesRegex(settingskinds.KindError, "nothing to change"):
+            change(self.cfg, "testing", {"addendum": "Owners: `tests/CLAUDE.md`.\n"})(tree)
+        change(self.cfg, "testing", {"addendum": ""})(tree)
+        self.assertFalse((tree / ".factory/practices/testing.md").exists())
+        for name, fields, said in (("testing", {"addendum": "waive: testing.one-tier\n"}, "gives no reason"),
+                                   ("nope", {"addendum": "x"}, "no practice `nope`"),
+                                   ("testing", {"text": "x"}, "takes only `addendum`")):
+            with self.subTest(said), self.assertRaisesRegex(settingskinds.REFUSALS, said):
+                change(self.cfg, name, fields)(tree)
 
     def test_a_table_is_changed_as_its_toml_and_checked_before_it_is_written(self):
         """A table or an array of tables (config.TABLES): the field is its TOML, with its header; it replaces the

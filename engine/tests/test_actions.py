@@ -660,6 +660,45 @@ class TheFacesOwnSavesOpenTheKindsPR(Base):
         with self.assertRaisesRegex(ops.OpError, "give only lens"):
             ops.project_settings_preview(self.s, PROJECT, {"lens": "[limits]\nwindow = 3\n"})
 
+    def test_practices_lenses_and_rules_are_read_and_an_addendum_is_saved_as_a_pr_from_every_face(self):
+        """CLAUDE.md rule 12: the practices (whether each applies, its rules, the addendum), the lenses (where each
+        comes from) and the factory's rules are reads of the one table, drawn on the Desk; the addendum, waivers and
+        all, changes by `practice-set` through the settings.change flow; the factory's rules are shown only."""
+        from engine import api
+        from engine.desk import review_pages
+
+        ctx = api.Ctx(self.s, "desk", lambda op: None, None, None)
+        read = api.perform(api.READS["practices"], ctx, {"project": PROJECT})
+        testing = next(x for x in read["practices"] if x["name"] == "testing")
+        self.assertTrue(testing["changeable"])
+        self.assertIn("testing.one-tier", [r["id"] for r in testing["rules"]])
+        lenses = api.perform(api.READS["lenses"], ctx, {"project": PROJECT})["lenses"]
+        self.assertIn("the factory", [x["from"] for x in lenses])
+        rules = api.perform(api.READS["rules"], ctx, {})
+        self.assertIn("a PR to the factory", rules["changes"])
+        addendum = "Owners: `tests/CLAUDE.md`.\nwaive: testing.one-tier — one tier here\n"
+        shown = api.perform(api.ACTIONS["practice-set"], ctx, {"project": PROJECT, "name": "testing",
+                                                                "addendum": addendum}, preview=True)
+        self.assertEqual(shown["changes"], [{"what": ".factory/practices/testing.md", "now": "none",
+                                             "after": "2 lines, 1 waiver (testing.one-tier)"}])
+        with self.assertRaisesRegex(api.Refused, "gives no reason"):
+            api.perform(api.ACTIONS["practice-set"], ctx, {"project": PROJECT, "name": "testing",
+                                                            "addendum": "waive: testing.one-tier\n"}, preview=True)
+        made = asyncio.run(ops.practice_save(None, self.s, PROJECT, "testing", addendum, who="desk"))  # type: ignore[arg-type]
+        self.assertEqual(self.changed("factory/practice-testing-run-1"), [".factory/practices/testing.md"])
+        self.assertEqual(self.logged("practice-set"), [{"pr": made["url"], "workflow": made["workflow"]}])
+        self.merged("factory/practice-testing-run-1")
+        now = next(x for x in ops.practices_view(self.s, PROJECT)["practices"] if x["name"] == "testing")
+        self.assertEqual(next(r["waived"] for r in now["rules"] if r["id"] == "testing.one-tier"), "one tier here")
+        html = review_pages.review_page(self.s, PROJECT, ops.practices_view(self.s, PROJECT),
+                                        ops.lenses_view(self.s, PROJECT), "", "tok", "", "")
+        self.assertIn('action="/act/practice-set"', html)
+        self.assertIn("one tier here", html)
+        self.assertIn("testing.one-tier", html)
+        page = review_pages.rules_page(self.s, ops.rules_view())
+        self.assertIn("Foundation first, no technical debt", page)
+        self.assertNotIn("<form", page)  # shown only: they change by a PR to the factory
+
 
 if __name__ == "__main__":
     unittest.main()

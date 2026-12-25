@@ -787,6 +787,16 @@ ACTIONS: dict[str, Action] = {a.name: a for a in (
                                                                                   _all_but_project(f)))},
            settings=tuple(f".factory.toml:{n}" for n in factory_config.declared()
                           if factory_settingskinds.writable(n))),
+    Action("practice-set", "/projects/{project}/practices/addendum",
+           "change the project's addendum to a factory practice, its waivers among it: opens a PR",
+           _saved(lambda ctx, f, c: ops.practice_save(c, ctx.settings, _project(ctx, f), _need(f, "name")[0],
+                                                      f.get("addendum", ""), who=ctx.who, person=ctx.person)),
+           (P, Field("name", "the practice's name (GET practices lists them)"),
+            Field("addendum", "the whole addendum: rules and pointers, a waiver one per line as `waive: <rule id> — "
+                              "<reason>`; empty takes it out", False)),
+           preview=lambda ctx, f: {"changes": _rows(ops.practice_preview(ctx.settings, _project(ctx, f),
+                                                                          _need(f, "name")[0],
+                                                                          f.get("addendum", "")))}),
     Action("tasks-settings", "/projects/{project}/settings/tasks",
            "change where the project's tasks live and how they map: opens a PR on .factory/tasks.toml",
            _saved(lambda ctx, f, c: backlog.settings_save(c, ctx.settings, _project(ctx, f), _settings_form(f),
@@ -956,6 +966,15 @@ READS: dict[str, Read] = {r.name: r for r in (
     Read("tasks-settings", "/projects/{project}/settings/tasks",
          "where the project's tasks live, how they map, the check and the feed",
          lambda ctx, p: backlog.settings_view(ctx.settings, _project(ctx, p)), settings=("tasks.toml:*",)),
+    Read("practices", "/projects/{project}/practices", "every practice of the project as its default branch has "
+         "it: whether it applies and why, its rules (fixed by the factory, waived by the project), the project's "
+         "addendum (practice-set changes it) and what is wrong in its files",
+         lambda ctx, p: ops.practices_view(ctx.settings, _project(ctx, p))),
+    Read("lenses", "/projects/{project}/lenses", "each reviewer that applies to the project: its skill, mode, "
+         "triggers, whether it is on, and where it comes from (the factory, a practice, the project's [[lens]])",
+         lambda ctx, p: ops.lenses_view(ctx.settings, _project(ctx, p))),
+    Read("rules", "/rules", "the factory's rules every project follows, each by its number: shown only, they "
+         "change by a PR to the factory", lambda ctx, p: ops.rules_view()),
     Read("routes", "/", "this table: every read and action", lambda ctx, p: describe()),
 )}
 

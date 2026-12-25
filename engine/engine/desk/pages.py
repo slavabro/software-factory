@@ -45,8 +45,8 @@ NAV = (
                          ui_frame.NavItem("/engine", "System", "system")), "Factory"))
 PROJECT_TABS = (("backlog", "Backlog", "/backlog"), ("runs", "Runs", "/runs"), ("flows", "Flows", "/flows"),
                 ("ci", "CI", "/ci/project"), ("production", "Production", "/production/project"),
-                ("settings", "Settings", "/settings"), ("setup", "Setup", "/projects"))  # the first is where the sidebar's project leads
-SYSTEM_TABS = (("Engine", "/engine"), ("Machines", "/fleet"))
+                ("review", "Review", "/review"), ("settings", "Settings", "/settings"), ("setup", "Setup", "/projects"))  # the first is where the sidebar's project leads
+SYSTEM_TABS = (("Engine", "/engine"), ("Machines", "/fleet"), ("Rules", "/rules"))
 DAYS = ("Sundays", "Mondays", "Tuesdays", "Wednesdays", "Thursdays", "Fridays", "Saturdays")
 
 
@@ -235,11 +235,11 @@ ACTIONS = ("production-deploy", "production-approve", "production-rollback", "pr
            "remove-repo", "deploy", "flow-change",
            "draft-add", "draft-undo", "draft-discard", "draft-publish",
            "sdlc-init", "answer", "discuss", "trust-stop", "flow-run", "flow-stop", "flow-resume", "template-override", "ci-use", "ci-tick", "ci-settings",
-           "act", "flow-projects", "task-sync", "tasks-settings", "settings-set")
+           "act", "flow-projects", "task-sync", "tasks-settings", "settings-set", "practice-set")
 CONFIRM = ("production-deploy", "production-approve", "production-rollback", "production-pause", "production-retire",
            "production-resume", "production-settings", "deploy-source-set", "fleet-remove", "spend-on", "remove-repo", "deploy", "flow-change", "sdlc-init", "flow-run", "flow-stop", "flow-resume",
            "draft-publish", "template-override", "ci-use", "ci-settings", "act", "flow-projects", "tasks-settings",
-           "settings-set")
+           "settings-set", "practice-set")
 
 
 def hidden(fields: dict[str, str]) -> str:
@@ -3493,8 +3493,9 @@ CONFIRM_TITLES = {  # the question a confirm page asks, from its fields; the act
     "deploy-source-set": "Change where the engine deploys from?",
     "flow-projects": "Change which projects have {flow_name}?",
     "settings-set": "Open a PR for this change?",
+    "practice-set": "Open a PR for this change to {name}?",
 }
-CONFIRM_LABELS = {"production-settings": "Open the PR", "settings-set": "Open the PR",
+CONFIRM_LABELS = {"production-settings": "Open the PR", "settings-set": "Open the PR", "practice-set": "Open the PR",
                   "deploy-source-set": "Change it",
                   "flow-projects": "Open the PRs"}  # the yes button, when "Yes, do it" says too little
 

@@ -55,7 +55,7 @@ from engine import health as engine_health
 from engine import settings as settings_mod
 from engine.activities import flows as flow_acts
 from engine.desk import act_pages, assets, backlog_pages, ci_pages, flows_pages, inbox_pages, overview, pages, repos
-from engine.desk import settings_pages
+from engine.desk import review_pages, settings_pages
 from engine.factory import board as factory_board
 from engine.factory import brief as factory_brief
 from engine.factory import report_page as factory_report_page
@@ -694,6 +694,22 @@ class Desk:
                 error = str(e)
             return Response(200, settings_pages.settings_page(settings, project, project_read, error, form, done,
                                                               args.get("pr", "")))
+        if path == "/review":
+            project = args.get("project", "")
+            if project not in {n for _, n in ops.ci_projects(settings)}:
+                return Response(404, pages.message_page(settings, "Not found", "That is not one of the engine's repos."))
+            ctx = api.Ctx(settings, "desk", lambda op: self.on_engine(settings, op), None, self.readings)
+            practices_read = lenses_read = None
+            try:
+                practices_read = api.perform(api.READS["practices"], ctx, {"project": project})
+                lenses_read, error = api.perform(api.READS["lenses"], ctx, {"project": project}), ""
+            except (ops.OpError, api.Refused) as e:
+                error = str(e)
+            return Response(200, review_pages.review_page(settings, project, practices_read, lenses_read, error, form,
+                                                          done, args.get("pr", "")))
+        if path == "/rules":
+            return Response(200, review_pages.rules_page(settings, api.perform(api.READS["rules"], api.Ctx(
+                settings, "desk", lambda op: self.on_engine(settings, op), None, self.readings), {})))
         if path in ("/flows", "/flows/one"):
             try:
                 catalogue, flows_read = self.catalogue(settings)
@@ -1070,6 +1086,16 @@ class Desk:
                                                       backlog_pages.settings_url(project_id)))
             return Response(200, backlog_pages.confirm_settings(settings, project_id, before, after, changes, fields,
                                                                  form))
+        if action == "practice-set":
+            fields = {k: v for k, v in args.items() if k not in ("action", "form", "confirmed")}
+            back = review_pages.review_url(fields.get("project", ""))
+            try:
+                shown = api.perform(api.ACTIONS[action], api.Ctx(settings, "desk",
+                                    lambda op: self.on_engine(settings, op), None, self.readings), fields, preview=True)
+            except api.Refused as e:
+                return Response(409, pages.error_page(settings, "Practice", str(e), back))
+            return Response(200, pages.confirm_preview(settings, api.ACTIONS[action].says, action, shown, fields,
+                                                       form, back))
         if action == "settings-set":
             fields = {k: v for k, v in args.items() if k not in ("action", "form", "confirmed")}
             back = settings_pages.settings_url(fields.get("project", ""))
@@ -1237,6 +1263,8 @@ class Desk:
             return "/projects?" + urlencode({"done": "remove-repo", "entry": result.entry, "about": result.project})
         if action == "settings-set":
             return settings_pages.settings_url(project, {"done": "settings-set", "pr": result["url"]})
+        if action == "practice-set":
+            return review_pages.review_url(project, {"done": "practice-set", "pr": result["url"]}) + "#practices"
         if action == "ci-settings":
             return ci_pages.ci_url(project) + "&" + urlencode({"done": "ci-settings", "pr": result["url"]}) + "#settings"
         if action in ("ci-use", "ci-tick"):

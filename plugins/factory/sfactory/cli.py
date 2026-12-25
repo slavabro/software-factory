@@ -109,11 +109,10 @@ def task(argv: list[str], repo: Path | None) -> int:
     return subprocess.run(cmd, shell=True, cwd=cfg.root).returncode
 
 
-RULES = Path(__file__).resolve().parents[1] / "rules"
-
-
 def show_rules(name: str) -> int:
     """`factory rules [NAME]`: the factory's rules files, so a project's skills read them from their one owner."""
+    from .practices import RULES_DIR as RULES
+
     files = sorted(RULES.glob("*.md"))
     if name:
         files = [f for f in files if f.stem == name]

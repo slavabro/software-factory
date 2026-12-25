@@ -33,7 +33,7 @@ from pathlib import Path
 
 from . import config as config_mod
 from . import flow as flow_mod
-from . import identity, supportsettings, templates, tomledit
+from . import identity, practices, supportsettings, templates, tomledit
 from . import sdlc as sdlc_mod
 from .ci import control as ci_control
 from .ci import write as ci_write
@@ -362,6 +362,32 @@ def apply(cfg: Config, text: str, fields: dict[str, str]) -> tuple[str, list[tup
     return new, rows
 
 
+def _practice(cfg: Config, name: str, fields: dict[str, str]) -> Change:
+    """The project's addendum to one of the factory's practices, its waivers among it (practices.addendum_change)."""
+    if set(fields) != {"addendum"}:
+        raise KindError(f"a practice change takes only `addendum` (given {', '.join(sorted(fields)) or 'nothing'})")
+    rel, text = practices.addendum_change(cfg, name, fields["addendum"])  # refused here, before a run makes a tree
+
+    def change(tree: Path) -> tuple[list[str], str, str]:
+        target = tree / rel
+        before = target.read_text() if target.is_file() else ""
+        if before == text:
+            raise KindError(f"nothing to change: {rel} already says that")
+        if text:
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_text(text)
+        else:
+            target.unlink()
+        waivers = practices.waivers_of(text)
+        said = ("\n\nIts waivers:\n\n" + "\n".join(f"- `{w.rule}`: {w.reason}" for w in waivers)) if waivers else ""
+        return [rel], f"practice: the project's addendum to {name}", (
+            (f"Sets `{rel}`, this project's addendum to the factory's `{name}` practice: the builders and the "
+             f"`{name}` reviewer read it after the practice.{said}" if text else
+             f"Takes out `{rel}`: the factory's `{name}` practice holds here as it ships.")
+            + "\n\nRuns read the default branch, so this applies once it merges.")
+    return change
+
+
 def _settings(cfg: Config, name: str, fields: dict[str, str]) -> Change:
     _no_name("settings", name)
     apply(cfg, "", fields)  # a field it can't take is refused here, before a run makes a tree
@@ -395,9 +421,10 @@ KINDS: dict[str, Kind] = {k.key: k for k in (
     Kind("limits", "factory/limits-settings", _limits),
     Kind("landing", "factory/landing-settings", _landing),
     Kind("settings", "factory/settings", _settings),
+    Kind("practice", "factory/practice", _practice),
 )}
 
-REFUSALS = (KindError, flow_mod.FlowError, tasks_settings.SettingsError, CiSettingsError, DeploySettingsError,
+REFUSALS = (KindError, practices.PracticeError, flow_mod.FlowError, tasks_settings.SettingsError, CiSettingsError, DeploySettingsError,
             ci_control.ProviderError, config_mod.ConfigError, tomledit.TomlEditError, tomllib.TOMLDecodeError)  # what a kind refuses with: publish says each as a KindError
 
 

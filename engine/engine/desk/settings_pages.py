@@ -1,10 +1,10 @@
 """The Desk's Settings tab of a project: every setting of its `.factory.toml` as the default branch has it, each with
-its value in force and whether the project sets it or its default holds, and one form per section that changes the
-one-value settings through the `settings-set` action (the same as the API and `factory engine do settings-set`).
+its value in force and whether the project sets it or its default holds, and one form per section that changes them
+through the `settings-set` action (the same as the API and `factory engine do settings-set`); a table as its TOML.
 
 The read and the change are engine/api.py's `settings` and `settings-set` (ops.project_settings, its preview and its
 save): the page draws what they return and posts to the one table, so the three faces can't differ (CLAUDE.md rule 12).
-A setting another form owns (CI's settings, the delivery policy) or a table is shown here and changed where it says.
+A setting another form owns (CI's settings, the delivery policy) is shown here and changed where it says.
 """
 
 from __future__ import annotations
