@@ -23,7 +23,7 @@ SCHEMA = """
 CREATE TABLE IF NOT EXISTS cases(
   id INTEGER PRIMARY KEY AUTOINCREMENT, project TEXT NOT NULL, key TEXT NOT NULL, state TEXT NOT NULL,
   body TEXT NOT NULL);
-CREATE UNIQUE INDEX IF NOT EXISTS one_open_case ON cases(project, key) WHERE state != 'closed';
+CREATE UNIQUE INDEX IF NOT EXISTS one_open_case ON cases(project, key) WHERE state != 'closed';  -- a rule: format
 CREATE TABLE IF NOT EXISTS signals(
   project TEXT NOT NULL, id TEXT NOT NULL, case_id INTEGER NOT NULL, event TEXT NOT NULL, data TEXT NOT NULL,
   at TEXT NOT NULL, PRIMARY KEY(project, id));
@@ -33,6 +33,8 @@ CREATE TABLE IF NOT EXISTS attempts(
   case_id INTEGER NOT NULL, run TEXT NOT NULL, level INTEGER NOT NULL, body TEXT NOT NULL,
   PRIMARY KEY(case_id, run, level));
 """
+# access aids, made in place (open_db): a project's cases by key, open or closed, and a project's cases in order
+INDEXES = "CREATE INDEX IF NOT EXISTS cases_by_key ON cases(project, key);"
 BUSY_SECONDS = 30  # how long a change waits for the one before it
 CASE_FIELDS = frozenset(f.name for f in fields(model.Case))
 ATTEMPT_FIELDS = frozenset(f.name for f in fields(model.Attempt))
@@ -51,12 +53,16 @@ def _attempt(body: str) -> model.Attempt:
     return model.Attempt(**{k: v for k, v in json.loads(body).items() if k in ATTEMPT_FIELDS})
 
 
-def open_db(path: Path, schema: str, timeout: float) -> sqlite3.Connection:
+_INDEXED: set[tuple[str, int, str]] = set()  # (file, its inode, its indexes) this process made sure of
+
+
+def open_db(path: Path, schema: str, timeout: float, indexes: str = "") -> sqlite3.Connection:
     """A connection (autocommit) to the SQLite file at `path`. A new file is made whole before anyone can open it:
     built under a name of its own (WAL journal, then `schema`), then linked into place, which fails when another
     process got there first, and theirs is kept. So no connection ever switches a file's journal mode while another
     holds it, the one change SQLite refuses at once (database is locked) whatever the timeout. The runtime's own copy
-    of the factory's way (sfactory/stores.py `open_db`): this package imports nothing of the factory."""
+    of the factory's way (sfactory/stores.py `open_db`): this package imports nothing of the factory. `schema` is the
+    format (its tables, and an index that is a rule); `indexes` are access aids, made in place with no new version."""
     if not path.exists():
         path.parent.mkdir(parents=True, exist_ok=True)
         fd, made = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.", suffix=".new")
@@ -64,7 +70,7 @@ def open_db(path: Path, schema: str, timeout: float) -> sqlite3.Connection:
         try:
             with closing(sqlite3.connect(made)) as con:
                 con.execute("PRAGMA journal_mode=WAL")
-                con.executescript(schema)
+                con.executescript(schema + indexes)
             try:
                 os.link(made, path)
             except FileExistsError:
@@ -72,7 +78,11 @@ def open_db(path: Path, schema: str, timeout: float) -> sqlite3.Connection:
         finally:
             for name in (made, f"{made}-wal", f"{made}-shm", f"{made}-journal"):
                 Path(name).unlink(missing_ok=True)
-    return sqlite3.connect(path, isolation_level=None, timeout=timeout)
+    con = sqlite3.connect(path, isolation_level=None, timeout=timeout)
+    if indexes and (key := (str(path), os.stat(path).st_ino, indexes)) not in _INDEXED:
+        con.executescript(indexes)
+        _INDEXED.add(key)
+    return con
 
 
 class SqliteCaseLog:
@@ -81,7 +91,7 @@ class SqliteCaseLog:
 
     @contextmanager
     def _open(self) -> Iterator[sqlite3.Connection]:
-        con = open_db(self.path, SCHEMA, BUSY_SECONDS)
+        con = open_db(self.path, SCHEMA, BUSY_SECONDS, INDEXES)
         try:
             yield con
         finally:

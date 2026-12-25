@@ -13,7 +13,8 @@ the events the event reader's poll would give for it, under the same ids, sent t
 on them wake within seconds and a word heard twice, or heard and polled, starts nothing twice. A stream that ends
 after it attached (its subscription expired, the connection was lost) attaches again while a run still waits on it.
 One that never attached (the forge's own refusal: its limit on subscriptions, no access) is said and left to the
-poll, the net, until the set changes. A forge with no stream has none: the poll is all it has."""
+poll, the net, until the set changes; so is one past the machine's count of streams (`[at_once] streams`), until a
+stream ends. A forge with no stream has none: the poll is all it has."""
 
 from __future__ import annotations
 
@@ -63,9 +64,11 @@ class Served:
     heard: dict[str, int] = field(default_factory=dict)
     refused: dict[str, str] = field(default_factory=dict)  # url → what the forge said when it never attached
     stopped: list[str] = field(default_factory=list)  # the urls it stopped once no run waited on them
+    polled: list[str] = field(default_factory=list)  # urls left to the poll a while: the machine's streams were full
 
 
 POKES: dict[str, asyncio.Event] = {}  # project → the poke of the `serve` running for it in this worker (`poke`)
+STREAMS: set[str] = set()  # the urls streamed in this worker now, over every project's `serve`: what `at_once` counts
 
 
 def poke(project: str) -> bool:
@@ -78,17 +81,21 @@ def poke(project: str) -> bool:
 
 
 async def serve(urls: set[str], argv_of: Callable[[str], list[str] | None], read: Callable[[str], Awaitable[None]],
-                wanted: Callable[[], Awaitable[set[str]]], poked: asyncio.Event | None = None) -> Served:
+                wanted: Callable[[], Awaitable[set[str]]], poked: asyncio.Event | None = None,
+                at_once: int | None = None) -> Served:
     """A stream on each pull request runs wait on, starting with `urls`: `read(url)` on each attach and each event. On
     each `poked`, and after any stream ends, it reconciles with `wanted()` (what runs wait on now): it starts the
     missing streams and stops the unwanted ones; one the forge refused is not started again until the set it was
-    refused in changed. Returns once no stream is left. Cancelled, it stops every stream."""
+    refused in changed. `at_once` (the machine's at_once.streams, over every project's streams in this worker; None:
+    every one): past it, a pull request is left to the poll until a stream ends. Returns once no stream is left.
+    Cancelled, it stops every stream."""
     served = Served()
     running: dict[str, asyncio.Future[None]] = {}
     refused_in: dict[str, frozenset[str]] = {}  # url → the set it was refused in
     changed = asyncio.Event()  # a stream ended: reconcile
 
     async def one(url: str) -> None:
+        STREAMS.add(url)
         try:
             while True:
                 argv = argv_of(url)
@@ -98,6 +105,7 @@ async def serve(urls: set[str], argv_of: Callable[[str], list[str] | None], read
                 if not await stream(url, argv) or url not in await wanted():
                     return  # never attached (the forge's word, said), or no run waits on it: it ends
         finally:
+            STREAMS.discard(url)
             changed.set()
 
     async def stream(url: str, argv: list[str]) -> bool:
@@ -139,8 +147,14 @@ async def serve(urls: set[str], argv_of: Callable[[str], list[str] | None], read
     def reconcile(now: set[str]) -> None:
         for url in sorted(set(running) - now):
             running.pop(url).cancel()
+            STREAMS.discard(url)
             served.stopped.append(url)
         for url in sorted(now - set(running) - set(refused_in)):  # refused in this very set: left to the poll
+            if at_once is not None and len(STREAMS | set(running)) >= at_once:  # full: the poll hears it until one ends
+                if url not in served.polled:
+                    served.polled.append(url)
+                    log.info(f"{url}: {at_once} streams at once already; the poll hears it")
+                continue
             served.refused.pop(url, None)
             running[url] = asyncio.ensure_future(one(url))
 
@@ -168,5 +182,6 @@ async def serve(urls: set[str], argv_of: Callable[[str], list[str] | None], read
     finally:
         for task in running.values():
             task.cancel()
-        await asyncio.gather(*running.values(), return_exceptions=True)
+        if running:
+            await asyncio.wait(running.values())  # each was cancelled: until each has ended
     return served

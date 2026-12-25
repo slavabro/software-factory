@@ -7,12 +7,15 @@ Everything here blocks; activities call it through `asyncio.to_thread` so the wo
 
 from __future__ import annotations
 
+import asyncio
 import fcntl
 import json
 import os
 import signal
 import subprocess
+import threading
 import time
+from collections.abc import Callable
 from pathlib import Path
 from typing import IO
 
@@ -113,27 +116,46 @@ class WorktreeLock:
     def __init__(self, worktree: Path) -> None:
         self.path = worktree / LOCKFILE
         self.handle: IO[str] | None = None
-        self.abandoned = False
 
-    def acquire(self, block: bool = True) -> bool:
-        """The worktree's lock. `block`: wait for its holder to let go, however long (its release is the event; a holder
-        that dies lets go with it); else False at once when it is held. A wait `abandon`ed lets go as soon as it gets it."""
+    def acquire(self) -> bool:
+        """Take the worktree now, or False when a session holds it."""
+        return self._take(blocking=False)
+
+    async def held(self, beat: Callable[[], None], every: float) -> None:
+        """Take the worktree once the session that holds it ends: its end releases the lock (flock), the event this
+        waits for, with no time of its own. `beat` is called every `every` seconds meanwhile (the activity's heartbeat,
+        so the server and a person see it alive and can stop it). Stopped while it waits, it never holds it after."""
+        if self.acquire():
+            return
+        loop = asyncio.get_running_loop()
+        took: asyncio.Future[bool] = loop.create_future()
+
+        def wait() -> None:  # a daemon thread: a worker that exits never waits on it
+            got = self._take(blocking=True)
+            if not loop.is_closed():
+                loop.call_soon_threadsafe(lambda: took.set_result(got) if not took.done() else self.release())
+            elif got:
+                self.release()
+        threading.Thread(target=wait, name=f"worktree-lock {self.path.parent.name}", daemon=True).start()
+        try:
+            while not took.done():
+                await asyncio.wait({took}, timeout=every)
+                if not took.done():
+                    beat()
+        except asyncio.CancelledError:
+            took.cancel()  # the thread releases what it takes after this
+            raise
+
+    def _take(self, blocking: bool) -> bool:
         self.path.parent.mkdir(parents=True, exist_ok=True)
         handle = open(self.path, "a")
         try:
-            fcntl.flock(handle, fcntl.LOCK_EX | (0 if block else fcntl.LOCK_NB))
+            fcntl.flock(handle, fcntl.LOCK_EX | (0 if blocking else fcntl.LOCK_NB))
         except BlockingIOError:
-            handle.close()
-            return False
-        if self.abandoned:
             handle.close()
             return False
         self.handle = handle
         return True
-
-    def abandon(self) -> None:
-        """Give up a wait another thread is in: when it gets the lock, it lets it go at once."""
-        self.abandoned = True
 
     def release(self) -> None:
         if self.handle is not None:

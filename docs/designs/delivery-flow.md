@@ -106,7 +106,7 @@ Written in full in `plugins/factory/sdlc/flows/feature-delivery.json`; settings 
 them today: per-step models, `requires: {approve: approved}` on build with `inputs.design_decision`, `exits` on both
 approvals (`changes` back to design or build, `rejected` to the end), `binds: head` on the merge approval, `on_fail
 back_to build` (2 retries on verify, 1 on the merge gate), `makes: review.json` on the gate, the bar step's
-`review-gate.md` as open-pr's `inputs.body`, `env: production` on merge, `on_fail: continue` on the watch, a `budget_minutes` per agent step.
+`review-gate.md` as open-pr's `inputs.body`, `env: production` on merge, `on_fail: continue` on the watch.
 
 Changes from the FamilyOffice flow, each tested:
 

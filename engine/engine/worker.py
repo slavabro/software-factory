@@ -57,8 +57,11 @@ def make_worker(
         workflows=WORKFLOWS,
         activities=activities if activities is not None else all_activities(client, settings),
         workflow_runner=build_workflow_runner(PASSTHROUGH),
+        max_concurrent_activities=settings.at_once.activities,  # the machine's [at_once] (sfactory/atonce.py)
+        max_concurrent_workflow_tasks=settings.at_once.workflow_tasks,
+        max_concurrent_local_activities=settings.at_once.local_activities,
         deployment_config=deployment,
-        interceptors=[Awake(still_open(client), sleeps.Record(settings.state))],  # the machine is held while a run has work in flight (engine/awake.py)
+        interceptors=[Awake(still_open(client), sleeps.Record(settings.state), at_once=settings.at_once.temporal)],  # the machine is held while a run has work in flight (engine/awake.py)
         # On stop: stop_grace for activities to finish, then they are cancelled and each stops what it started (up to
         # stop_grace again); the service manager allows both (sfactory/engine.py stop_allowance).
         graceful_shutdown_timeout=timedelta(seconds=settings.stop_grace),

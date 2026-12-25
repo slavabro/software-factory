@@ -5,7 +5,6 @@ from __future__ import annotations
 import asyncio
 import os
 import tempfile
-import itertools
 import json
 import signal
 import subprocess
@@ -194,24 +193,9 @@ result = "claude-stream"
         self.addCleanup(tmp.cleanup)
         self.env = ActivityEnvironment()
         plan = Plan(self.repo, "qa-20261113-stream")
-        self.step = StepInput(repo=str(self.repo), paths=plan.paths, prompt=plan.prompt, budget_minutes=1)
+        self.step = StepInput(repo=str(self.repo), paths=plan.paths, prompt=plan.prompt)
         await self.env.run(repo_acts.prepare_worktree, self.step)
         return Path(plan.paths.log).with_suffix(".agent.md")
-
-    async def test_an_agent_past_its_budget_is_stopped_once_and_keeps_what_it_did(self):
-        digest = await self.streaming("sleep 60")
-        clock = itertools.chain([0.0], itertools.repeat(10_000.0))  # the budget is spent at the first check: no test sleeps
-        began = time.monotonic()
-        with mock.patch.object(agent, "HEARTBEAT_EVERY", 0.3), mock.patch.object(agent, "CLOCK", lambda: next(clock)):
-            with self.assertRaises(ApplicationError) as caught:
-                await self.env.run(agent.run_agent_session, self.step)
-        self.assertLess(time.monotonic() - began, 10)  # the stop lands within a heartbeat of the budget, not a minute later
-        self.assertEqual((caught.exception.type, caught.exception.non_retryable), ("AgentOverBudget", True))
-        self.assertIn("1-minute budget", str(caught.exception))
-        text = digest.read_text()
-        self.assertTrue(text.startswith("## attempt 1"), text)
-        for want in ("Building now.", "Stopped: it ran past its 1-minute budget and was stopped.", "`make build`"):
-            self.assertIn(want, text)
 
     async def test_a_cancelled_step_keeps_what_it_did_and_says_it_was_cancelled(self):
         digest = await self.streaming("sleep 60")
@@ -510,42 +494,48 @@ class ProcessTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             first, second = process.WorktreeLock(Path(tmp)), process.WorktreeLock(Path(tmp))
             self.assertTrue(first.acquire())
-            self.assertFalse(second.acquire(block=False))  # a person's session asks once, and is told
+            self.assertFalse(second.acquire())
             first.release()
-            self.assertTrue(second.acquire(block=False))
+            self.assertTrue(second.acquire())
             second.release()
 
-    def test_a_session_waits_for_the_worktree_until_its_holder_lets_go_however_long(self):
-        """The holder's release is the event: no time is waited out, and none runs out."""
-        with tempfile.TemporaryDirectory() as tmp:
-            first, second = process.WorktreeLock(Path(tmp)), process.WorktreeLock(Path(tmp))
-            self.assertTrue(first.acquire())
-            got = threading.Thread(target=second.acquire)
-            got.start()
-            got.join(0.5)
-            self.assertTrue(got.is_alive())  # held: it waits
-            first.release()
-            got.join(10)
-            self.assertFalse(got.is_alive())
-            self.assertFalse(first.acquire(block=False))  # the second has it now
-            second.release()
+    def test_a_session_waits_for_the_one_holding_its_worktree_until_that_one_ends_with_no_time_of_its_own(self):
+        """The earlier session's end releases the lock (flock): that event, not a number of seconds, lets the next
+        one in; meanwhile it beats, so the server and a person see it is alive and can stop it."""
+        import asyncio
+        import inspect
 
-    def test_a_wait_given_up_lets_go_of_the_worktree_the_moment_it_gets_it(self):
-        """A cancelled activity cannot take back a thread blocked on the lock: once given up, the lock is let go as
-        soon as it comes, so nothing holds the worktree for a session that is gone."""
-        with tempfile.TemporaryDirectory() as tmp:
+        self.assertNotIn("timeout", inspect.signature(process.WorktreeLock.acquire).parameters)
+        self.assertFalse(hasattr(agent, "LOCK_WAIT"))
+
+        async def go(tmp: str) -> None:
             first, second = process.WorktreeLock(Path(tmp)), process.WorktreeLock(Path(tmp))
             self.assertTrue(first.acquire())
-            got = threading.Thread(target=second.acquire)
-            got.start()
-            got.join(0.3)
-            second.abandon()
+            beats: list[int] = []
+            waiting = asyncio.create_task(second.held(lambda: beats.append(1), every=0.05))
+            await asyncio.sleep(0.3)
+            self.assertFalse(waiting.done())
+            self.assertTrue(beats)  # alive while it waits
             first.release()
-            got.join(10)
-            self.assertFalse(got.is_alive())
+            await asyncio.wait_for(waiting, 5)
+            self.assertFalse(process.WorktreeLock(Path(tmp)).acquire())  # the second holds it now
+            second.release()
+            # stopped while it waits: it never holds the worktree afterwards
+            self.assertTrue(first.acquire())
             third = process.WorktreeLock(Path(tmp))
-            self.assertTrue(third.acquire(block=False))
-            third.release()
+            stopped = asyncio.create_task(third.held(lambda: None, every=0.05))
+            await asyncio.sleep(0.1)
+            stopped.cancel()
+            with self.assertRaises(asyncio.CancelledError):
+                await stopped
+            first.release()
+            await asyncio.sleep(0.2)
+            fourth = process.WorktreeLock(Path(tmp))
+            self.assertTrue(fourth.acquire())
+            fourth.release()
+
+        with tempfile.TemporaryDirectory() as tmp:
+            asyncio.run(go(tmp))
 
     def test_a_stop_gives_the_engines_stop_grace_and_no_more(self):
         """engine.toml's stop_grace is the one chosen time stopped work gets to save; a group that ignores TERM is

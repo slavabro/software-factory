@@ -24,7 +24,6 @@
       "block": "factory:design-task",
       "description": "Design",
       "model": "sonnet",
-      "budget_minutes": 45,
       "before": [
         {
           "name": "the task is on the board",
@@ -37,7 +36,6 @@
       "block": "factory:review-design",
       "description": "Design review",
       "model": "opus",
-      "budget_minutes": 60,
       "instructions": "Say which red flags of the factory:triage-tasks skill's table the design, as it now reads, has: keep flags.json in your output folder, {\"flags\": [{\"flag\": \"interface\", \"why\": \"...\"}]}, [] when none. The rule after you decides from it and your findings whether the person sees the design."
     },
     {
@@ -126,7 +124,6 @@
       "stage": "Build",
       "description": "Build",
       "model": "opus",
-      "budget_minutes": 120,
       "requires": {
         "approve": "approved"
       },
@@ -159,7 +156,6 @@
       "stage": "Land",
       "description": "Docs",
       "model": "sonnet",
-      "budget_minutes": 30,
       "after": [
         {
           "name": "skills check",
@@ -172,7 +168,6 @@
       "block": "factory:complete-feature",
       "description": "Complete",
       "model": "sonnet",
-      "budget_minutes": 20,
       "instructions": "Stop once it is checked: the factory commits the work, and this flow's next steps review it, push it to its PR and land it.",
       "makes": [
         "complete.md"
@@ -183,7 +178,6 @@
       "block": "factory:review-code",
       "description": "Review gate",
       "model": "opus",
-      "budget_minutes": 120,
       "instructions": "Gate mode: review as `/review-code --gate` does (non-interactive, the branch against the default branch).",
       "inputs": {
         "author": {
@@ -259,7 +253,6 @@
       "description": "Merge main and resolve the conflict",
       "side": true,
       "model": "sonnet",
-      "budget_minutes": 60,
       "inputs": {
         "design_decision": {
           "decision": "approve"

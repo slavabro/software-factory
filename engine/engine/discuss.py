@@ -198,7 +198,7 @@ async def discuss(client: Client, settings: EngineSettings, run_id: str, who: st
         with contextlib.ExitStack() as stack:
             stack.enter_context(locks.held(held(run_id), blocking=False))
             lock = process.WorktreeLock(worktree)
-            if not lock.acquire(block=False):
+            if not lock.acquire():
                 raise ops.OpError(f"an agent session holds {worktree}: try again once it has ended")
             stack.callback(lock.release)
             with flow_acts.merged(ref, run.id) as project:

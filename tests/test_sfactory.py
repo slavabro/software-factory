@@ -16,7 +16,7 @@ from unittest import mock
 import isolation  # noqa: F401,E402 — the user's state is never touched (tests/isolation.py)
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "plugins" / "factory"))
 
-from sfactory import config, costconfig, deprecations, guard, manifests, runlog, runner, upgrade, versions  # noqa: E402
+from sfactory import agentresult, config, costconfig, deprecations, guard, manifests, runlog, runner, upgrade, versions  # noqa: E402
 
 # `factory run` checks budgets first: never against the developer's own budget file (tests/isolation.py points
 # FACTORY_USER_CONFIG at the tests' own state).
@@ -530,9 +530,23 @@ class RunnerAndScheduleTests(Repo):
             self.assertEqual(got, code)
             self.assertNotIn(got, (runner._TIMED_OUT, runner._OVER_BUDGET, runner._BLOCKED))
 
-    def test_timeout_kills_the_agent(self):
-        log = (self.root / "t.log").open("w")
-        self.assertEqual(runner._sh(["sleep", "30"], self.root, {"PATH": "/usr/bin:/bin"}, log, timeout=0.5), runner._TIMED_OUT)
+    def test_no_wall_time_stops_the_agent_and_a_call_past_its_own_timeout_is_said_once(self):
+        """A session runs until it ends: the runner reads what it prints as it prints it, and a tool call whose own
+        declared timeout passed with nothing heard is said in the run's log, once for that call; nothing is killed."""
+        use = json.dumps({"type": "assistant", "message": {"content": [
+            {"type": "tool_use", "id": "1", "name": "Bash", "input": {"command": "make all", "timeout": 200}}]}})
+        script = f"import time; print({use!r}, flush=True); time.sleep(1.5); print('done', flush=True)"
+        with (self.root / "a.out").open("w") as out, (self.root / "a.log").open("w") as log:
+            code = runner.supervise([sys.executable, "-c", script], self.root, dict(os.environ), out, log,
+                                    agentresult.Heard("claude-stream", {}))
+        self.assertEqual(code, 0)
+        said = (self.root / "a.log").read_text()
+        self.assertEqual(said.count("nothing heard from the session"), 1)
+        self.assertIn("a Bash call in flight: make all", said)
+        self.assertTrue((self.root / "a.out").read_text().endswith("done\n"))
+        self.assertFalse({"watch", "every"} & set(__import__("inspect").signature(runner._sh).parameters))  # no clock poll
+        self.assertNotIn("timeout_minutes", config.SECTIONS["agent"])
+        self.assertIn("agent.timeout_minutes", config.RETIRED_KEYS)
 
     def test_dry_run_shows_the_default_branch_config_not_the_checkout(self):
         repo = self._origin({".factory.toml": '[worktree]\nsetup = ["echo from-main"]\n'})
