@@ -33,7 +33,6 @@ from typing import Any, Callable
 from . import agentresult, causes, designscope, keptpage, lenses, outputs, runlog, sdlc, templates
 
 DIFF_LIMIT = {"short": 0, "everything": 150_000}  # a code diff's bytes in the brief (short: the stat only)
-FILE_LIMIT = 200_000  # a kept text file shown in full up to this
 PROMPT_DIFF = 60_000  # what the written pass reads of the diff
 WRITTEN_TIMEOUT = 300
 TEXT = {".md", ".txt", ".json", ".toml", ".yaml", ".yml", ".csv", ".log", ".patch", ".diff", ".py", ".sql"}
@@ -453,7 +452,7 @@ def build(project: sdlc.Project, run: runlog.Run, step: str, *, write: bool = Tr
                 "seq": found["seq"] if found else 0,
                 "kind": _kind(want["file"]), "bytes": found["bytes"] if found else 0, "text": None,
                 "missing": found is None}
-        if found and item["kind"] == "text" and found["bytes"] <= FILE_LIMIT and Path(found["path"]).is_file():
+        if found and item["kind"] == "text" and Path(found["path"]).is_file():  # what is decided about: whole
             item["text"] = Path(found["path"]).read_text(errors="replace")
         files.append(item)
     form_part = None
@@ -597,7 +596,7 @@ def _report_files(run: runlog.Run) -> dict[str, str]:
             continue
         for k in o["kept"]:
             path = outputs.folder(run.id, o["step"], o["attempt"]) / k["name"]
-            if k["name"] in CASE_FILES and path.is_file() and path.stat().st_size <= FILE_LIMIT:
+            if k["name"] in CASE_FILES and path.is_file():
                 found[CASE_FILES[k["name"]]] = path.read_text(errors="replace")
     return found
 

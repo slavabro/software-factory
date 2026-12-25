@@ -17,17 +17,16 @@ from typing import Any
 from .model import PRIORITIES, SIZES, Task
 
 TITLE_LIMIT = 120  # characters: a title is a line, the rest is the body
-CLOSED_SHOWN = 40  # the latest closed tasks the agent sees, to say "this was already done"
-BODY_SHOWN = 400  # characters of each open task's body it sees
 FIELDS = ("title", "kind", "bucket", "priority", "size", "parent", "body")
 FOUND = ("duplicates", "conflicts")  # lists of {"task": key} or {"pr": number}, each with "why"
 
 
 def backlog_text(ask: str, tasks: Sequence[Task], kinds: Sequence[str], buckets: Sequence[str],
                  prs: str, waiting: Iterable[str] = ()) -> str:
-    """The words to draft from, then what the draft must fit and be compared with."""
+    """The words to draft from, then what the draft must fit and be compared with: every task, each body whole and the
+    closed ones newest first. It is a file the agent reads (backlog.md), a part at a time if it must."""
     open_ = [t for t in tasks if not t.is_closed]
-    closed = sorted((t for t in tasks if t.is_closed), key=lambda t: t.updated or "", reverse=True)[:CLOSED_SHOWN]
+    closed = sorted((t for t in tasks if t.is_closed), key=lambda t: t.updated or "", reverse=True)
     lines = ["# The words to draft a task from", "", ask.strip(), "", "# What a task's fields may hold", "",
              f"- kind: {', '.join(kinds) or '(none named: leave it empty)'}",
              f"- bucket (the plan): {', '.join(buckets) or '(none: leave it empty)'}",
@@ -35,14 +34,14 @@ def backlog_text(ask: str, tasks: Sequence[Task], kinds: Sequence[str], buckets:
     for t in open_:
         lines.append(f"## {t.key}: {t.title}")
         lines.append(f"{t.status} · kind {t.kind or '-'} · {t.bucket or 'no plan'} · {t.priority or '-'}")
-        if body := " ".join(t.body.split())[:BODY_SHOWN]:
+        if body := " ".join(t.body.split()):
             lines.append(body)
         lines.append("")
-    lines += [f"# Closed lately ({len(closed)})", ""]
+    lines += [f"# Closed ({len(closed)}), newest first", ""]
     lines += [f"- {t.key} ({t.status}): {t.title}" for t in closed]
     lines += ["", "# Open pull requests", "", prs.strip() or "(none)", ""]
     if others := [w for w in waiting if w.strip()]:
-        lines += ["# Other drafts waiting for an answer", ""] + [f"- {' '.join(w.split())[:BODY_SHOWN]}" for w in others]
+        lines += ["# Other drafts waiting for an answer", ""] + [f"- {' '.join(w.split())}" for w in others]
     return "\n".join(lines) + "\n"
 
 
