@@ -66,6 +66,16 @@ class StopGraceTests(unittest.TestCase):
         child.wait(timeout=10)
         self.assertLess(time.monotonic() - began, 10)
 
+    def test_a_stop_returns_once_the_child_has_ended_however_busy_the_machine(self):
+        """The child's end is what a stop waits for, not a moment: once it returns the child is gone and reaped, so
+        what follows (a profile removed, a port read again) never meets it still running."""
+        for script in ("sleep 60", "trap '' TERM; sleep 60"):  # ends on TERM; ignores it until KILL
+            with self.subTest(script=script):
+                child = subprocess.Popen(["sh", "-c", script], start_new_session=True)
+                self.addCleanup(lambda child=child: child.poll() is None and child.kill())
+                runner.stop_group(child, grace=0)
+                self.assertIsNotNone(child.returncode)  # waited for: no poll of ours made it so
+
 
 class VersionTests(unittest.TestCase):
     def test_releases_and_prereleases_per_ecosystem(self):
