@@ -600,7 +600,7 @@ read from a failure's words). `world`: the sandbox, a network, an agent that cra
 check, a test, a file it had to make). A world failure is tried again after a pause and never goes back to earlier
 work. The engine (Temporal) tries each activity once: an agent session that crashed, was stopped by a signal, hung or
 lost its worker fails the step `world`, which waits the world's pause and runs again, going on in its own session; when
-the machine slept through the lost session (the machine's own record of its sleep shows a sleep during the attempt, with it awake for less than its budget across its attempts), the step ends interrupted instead, with no class; a script step the world failed waits the same pause and runs again. Either runs again once for each cause (below). The pause is the failure's own
+the machine slept through the lost session (the machine's own record of its sleep shows a sleep during the attempt, before the server gave the session up, with it awake for less than its budget across its attempts), the step ends interrupted instead, with no class; a script step the world failed waits the same pause and runs again. Either runs again once for each cause (below). The pause is the failure's own
 `retry_after` (an ISO time a step's result file may give, a service's Retry-After) when that is later, else engine.toml
 `world_pause_seconds` (60): how soon something outside the factory comes back can't be seen from here. It is the only
 wait before a rerun; a person's or an event's wait is their own. The ruler counts failed runs by class (`factory sdlc ruler`); a run
@@ -776,8 +776,10 @@ and whether the page reads is judged from its image. Feature delivery (and the f
 shows the pictures, and the approval shows the file (after a conflict the lane found, the sync path reviews, checks and
 looks again, so that approval shows the looks of the merged head). Complete reads no look:
 it leaves a criterion citing `look:ID` unticked for the principal to judge at the merge approval. Every step that writes the design (the
-design, its revision and its review: the `design-task` and `review-design` blocks' default `after`) runs `factory look
---check`, which judges the block and its citations only, nothing about the project or the machine. A citation is a
+design, its revision and its review: the `design-task` and `review-design` blocks' default `after`) runs `factory task
+step scope`: the task's design is there, its looks block and citations hold (the rule `factory look --check` applies,
+nothing about the project or the machine), and its `## Scope` holds. It judges from the run: a run on no task, or in
+a project whose tasks live in no tracker, has no task's design and nothing to check, so a flow never turns it off. A citation is a
 `look:ID` in an acceptance criterion; written anywhere else it cites nothing. After the design review `look-plan`
 (`factory look --plan`) takes nothing and writes a `looks.md` saying which looks are planned, or that none can be taken
 and what stays unverified; the design report states it and the design approval shows it. `factory machine setup` installs a browser (the
@@ -851,7 +853,7 @@ injection**:
   answer a decision and to change production, and a run or an event the CLI starts is no person's.
 - Every agent the factory runs is denied `factory engine flow answer`, `factory sdlc run answer`,
   `factory engine do answer`, `factory engine do production-*`, `factory engine do flow-*`, `env`, `printenv`,
-  `export`, `unset`, any `factory engine` command naming support (`support`, `do support-close`, `act --action
+  a bare `export` and its options (`export -n` un-exports; setting a variable, `export NAME=value`, runs), `unset`, any `factory engine` command naming support (`support`, `do support-close`, `act --action
   support.close`) and anything naming `FACTORY_FLOW_RUN`
   (`runner.FLOW_DENIED`, which also guards held pull requests and git plumbing), whatever a project's `[agent]`
   allows: a deny wins over an allow such as `Bash(factory *)`. The brief writer gets no Bash at all: it only reads
