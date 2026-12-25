@@ -96,10 +96,26 @@ class TheSettings(unittest.TestCase):
 
 
 class TheReading(unittest.TestCase):
-    """`judge` over runs whose answers are worked out by hand."""
+    """`judge` over runs whose answers are worked out by hand, its window read from a run log that holds them."""
+
+    def setUp(self) -> None:
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        env = mock.patch.dict(os.environ, {"FACTORY_ENGINE_STATE": str(Path(tmp.name) / "state")})
+        env.start()
+        self.addCleanup(env.stop)
 
     def judge(self, runs: dict[str, list[runlog.Run]], lane: tuple = (), **given: int) -> limits.Reading:
-        return limits.judge(runs, {pid: PLAN for pid in runs}, config.Limits(**given), UNTIL, lane=lane)
+        con = runlog.connect()
+        try:
+            for r in (r for rs in runs.values() for r in rs):
+                runlog._insert(con, r)
+            con.commit()
+        finally:
+            con.close()
+        settings = config.Limits(**given)
+        window = [s for s, _ in runlog.latest_subjects("o/shop", sorted(runs), "task", UNTIL, settings.window)]
+        return limits.judge(runs, {pid: PLAN for pid in runs}, settings, UNTIL, window, lane=lane)
 
     def test_the_window_is_the_last_tasks_started_and_each_number_is_read_against_its_limit(self) -> None:
         ship = [
@@ -195,7 +211,7 @@ class TheRead(unittest.TestCase):
                     "started": started * H, "ended": None if ended is None else ended * H, "result": "ok",
                     "steps": [{"step": "build", "begun": started * H, "ended": None if ended is None else ended * H,
                                "result": "ok"}], **more}
-        written = write_run([one("old", "0", 50, 49),  # a task long before the window...
+        write_run([one("old", "0", 50, 49),  # a task long before the window...
                              one("again", "0", 0.5, None, result=None),  # ...with a run open now: not in the window
                              one("r1", "1", 10, 9), one("r2", "2", 8, 7), one("r3", "3", 6, 5),
                              one("r3b", "3", 4, 3),  # the same task again: its first start counts
@@ -217,9 +233,6 @@ class TheRead(unittest.TestCase):
         self.assertNotIn("old", loaded)  # history before the window is never loaded
         self.assertNotIn("r1", loaded)
         self.assertIn("again", loaded)  # an open run counts for how long the line holds a change open
-        # the run log's window is the one the in-memory rule finds over every run
-        by_flow = {"ship": [r for r in written if r.process == "ship"]}
-        self.assertEqual(limits.window_tasks(by_flow, project.cfg.limits, UNTIL), list(got.tasks))
 
 
 if __name__ == "__main__":

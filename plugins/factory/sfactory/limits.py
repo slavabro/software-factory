@@ -90,29 +90,17 @@ def _merged(units: Sequence[flowstats.Elapsed], end: str) -> flowstats.Elapsed:
                              tuple(x for u in units for x in u.lost))
 
 
-def window_tasks(runs: Mapping[str, Sequence[runlog.Run]], limits: config_mod.Limits, until: dt.datetime) -> list[str]:
-    """The window over runs in hand: the last `limits.window` tasks the line started before `until`, oldest first, by
-    their first run's start (the later name last on the same start). A run on no task, a refused start and one
-    started later are not the line's. `runlog.latest_subjects` is the same rule read from the run log's indexes."""
-    first: dict[str, str] = {}
-    for r in (r for rs in runs.values() for r in rs):
-        if r.on("task") and r.result != "skipped" and (runlog.parse_ts(r.started) or until) < until:
-            first[r.subject] = min(first.get(r.subject, r.started), r.started)
-    return sorted(first, key=lambda k: (first[k], k))[-limits.window:]
-
-
 def judge(runs: Mapping[str, Sequence[runlog.Run]], plans: Mapping[str, Sequence[Mapping[str, Any]]],
-          limits: config_mod.Limits, until: dt.datetime, waits: Mapping[tuple[str, int], float] | None = None,
-          lane: Sequence[Any] = (), window: Sequence[str] | None = None, **found: Any) -> Reading:
+          limits: config_mod.Limits, until: dt.datetime, window: Sequence[str],
+          waits: Mapping[tuple[str, int], float] | None = None, lane: Sequence[Any] = (), **found: Any) -> Reading:
     """The reading of the line. `runs`: each delivery flow's runs; `plans`: each one's plan (flow.plan); `waits`: a
     person's waits inside agent steps (flow.person_waits); `lane`: the lane's record (merge/queue.py); `found`: what
-    flowstats.rule reads to say where time was lost (outputs, keys, reasons). The window is the last `limits.window`
-    tasks the line started before `until` (`window`, when the caller read it from the run log; else `window_tasks`
-    over `runs`); a run on no task is not the line's."""
+    flowstats.rule reads to say where time was lost (outputs, keys, reasons). `window`: the tasks
+    measured, oldest first, as the run log gives them (runlog.latest_subjects: the last `limits.window` tasks the
+    line started before `until`); a run on no task is not the line's."""
     end = until.isoformat(timespec="microseconds")
     live = {pid: [r for r in rs if r.on("task") and r.result != "skipped" and (runlog.parse_ts(r.started) or until) < until]
             for pid, rs in runs.items()}
-    window = list(window_tasks(live, limits, until) if window is None else window)
     chosen = set(window)
     rules = [flowstats.rule([r for r in rs if r.subject in chosen], plans[pid], until, waits, lane, **found)
              for pid, rs in live.items()]
@@ -176,6 +164,6 @@ def read(project: sdlc.Project, until: dt.datetime | None = None) -> Reading:
     ids = [r.id for r in mine]
     lane = lane_queue.entries(pid, (lane_queue.LANDED,), landed_since=since.astimezone(dt.timezone.utc).isoformat(
         timespec="microseconds")) if since else []  # the window's landings, and their reverts
-    return judge(runs, plans, project.cfg.limits, until, flow.person_waits(pid, mine, since, until), lane,
-                 window=window, outputs=runlog.outputs_of(ids), keys=flow.cause_keys(mine),
+    return judge(runs, plans, project.cfg.limits, until, window, flow.person_waits(pid, mine, since, until), lane,
+                 outputs=runlog.outputs_of(ids), keys=flow.cause_keys(mine),
                  reasons=runlog.reasons_of(ids))
