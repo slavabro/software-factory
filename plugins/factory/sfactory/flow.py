@@ -296,6 +296,8 @@ def _runs_again(entry: dict[str, Any], cls: str) -> bool:
 # What an agent step's own session is told when it goes on after the world failed it (flow_next, `after_world`)
 WORLD_GO_ON = ("Your session was stopped by a failure outside the change (the machine slept, a network, the engine), "
                "not by your work. Go on with the step from where you stopped.")
+SLEPT_GO_ON = ("Your session was cut off while the machine slept, not by your work. Go on with the step from where you "
+               "stopped.")
 
 
 # ---- the one rule for trying again: once per cause -------------------------------------------------------------------
@@ -463,6 +465,13 @@ def world_retry(run: runlog.Run, step: str) -> bool:
     first (engine.toml `world_pause_seconds`, or the failure's own `world_retry_after`)."""
     last = run.steps[-1] if run.steps else None
     return last is not None and last.step == step and last.result == "failed" and last.cause == runlog.WORLD
+
+
+def slept_retry(run: runlog.Run, step: str) -> bool:
+    """`step` runs again because its last try ended `interrupted` (the machine slept through it): its own session goes
+    on from where it stopped, with no pause (nothing outside is failing)."""
+    last = run.steps[-1] if run.steps else None
+    return last is not None and last.step == step and last.result == "interrupted"
 
 
 def _go(by: dict[str, dict[str, Any]], order: list[str], step: str, target: str,
