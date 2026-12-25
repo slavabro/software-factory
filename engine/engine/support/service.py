@@ -30,7 +30,7 @@ from factory_runtime.support.events import CLEARED, REPORTED
 from engine import ops
 from engine import settings as settings_mod
 from engine.activities import flows as flow_acts
-from engine.factory import ci_providers, config, flow as factory_flow, identity, runlog, stores, tasks_store
+from engine.factory import agentsession, ci_providers, config, flow as factory_flow, identity, runlog, stores, tasks_store
 from engine.factory import events as factory_events, lane_queue
 from engine.factory import limits as factory_limits
 from engine.models import EmitInput, FlowInput, FlowRef, SignalInput
@@ -198,8 +198,7 @@ def signal_of(support: Any, event: str, data: dict[str, str], id: str, at: dt.da
     support's own flows (no loops), or no kind takes it. The one rule, where an event is sent and where it is written.
     Settings with a problem still take it: the sweep acts on nothing until they are fixed. CI on the lane's candidates
     is the lane's own: it puts a change out with the log itself."""
-    flow = data.get("flow")
-    if not support.enabled or flow in catalog.OWN_FLOWS or flow in support.flows.values():
+    if not support.takes(data.get("flow")):
         return None
     if data.get("branch", "").startswith(factory_events.LANE_HEADS):  # a candidate's CI is the lane's: it puts it out
         return None
@@ -337,6 +336,39 @@ async def _end_old_questions(client: Client, settings: EngineSettings, project: 
     return said
 
 
+def _left_asking(cfg: Any, log: Any) -> list[tuple[Any, str, model.Case]]:
+    """The project's runs whose question about failing the same way again support took (flow.asks_again,
+    `SupportSettings.takes`), while the case it took it by has closed with no answer to it: (run, step, the case).
+    The case is the one the run's run.again opens (`read`: its cause), seen at or after the ask; while it is being
+    opened there is none, and the run is left as it is."""
+    asking = [(r, step) for r in runlog.open_runs() if r.project == cfg.project and r.executor == "engine"
+              and cfg.support.takes(r.process) and (step := factory_flow.asks_again(r))]
+    cases = log.cases(cfg.project, closed=True) if asking else []
+    out = []
+    for run, step in asking:
+        asked = runlog.parse_ts(str(agentsession.asks(run.id, step)[-1]["asked"]))
+        asked = asked.replace(microsecond=0) if asked else None  # support keeps its times to the second (`stamp`)
+        taken = read(catalog.kinds(cfg.support), "run.again", {"flow": run.process, "subject": run.subject}, "",
+                     asked or now())
+        about = [c for c in cases if taken is not None and c.key == taken.key and asked is not None
+                 and (seen := runlog.parse_ts(c.seen)) is not None and seen >= asked]
+        if about and all(c.state == model.CLOSED for c in about):
+            out.append((run, step, max(about, key=lambda c: c.closed)))
+    return out
+
+
+async def _end_left_asking(client: Client, settings: EngineSettings, cfg: Any, log: Any) -> list[str]:
+    """A case that closes ends the question it took from its run: the run stops there, with the case's why. The
+    person's "leave it", a case closed by hand or into another: nothing else answers it, and the inbox does not show
+    it while support takes the run."""
+    said = []
+    for run, step, case in await asyncio.to_thread(_left_asking, cfg, log):
+        why = f"support case {case.id} closed: {case.closed_why}"
+        await ops.answer_flow(client, settings, run.id, step, factory_flow.STOP, who="support", person=False, note=why)
+        said.append(f"run {run.id} stops at {step}: {why}")
+    return said
+
+
 def _stuck(settings: EngineSettings, project: str, minutes: int, now: dt.datetime) -> list[EmitInput]:
     """The project's open engine runs that stand still: a step no person is asked for that began too long ago, or one
     held for a spend switch that is on. A step that waits for an event is not standing still: the event moves it."""
@@ -430,6 +462,7 @@ async def sweep(client: Client, settings: EngineSettings, repo: Path, now: dt.da
     for stuck in await asyncio.to_thread(_stuck, settings, cfg.project, cfg.support.stuck_minutes, now):
         await flow_acts.emit(client, settings, stuck.model_copy(update={"repo": str(repo)}))
     support = compose(client, settings, repo, cfg)
+    said += await _end_left_asking(client, settings, cfg, support.log)
     for owner, read in (("the limits", _limits), ("the lane", _landing)):
         try:
             cases = await asyncio.to_thread(read, settings, cfg.project, support.log, now)

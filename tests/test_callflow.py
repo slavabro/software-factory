@@ -31,7 +31,7 @@ def flow_of(*steps, triggers=None, name="A flow"):
 # The called flow: one step for each reference kind `_rewrite` re-points, and a parallel group with one inside it.
 LAND = flow_of(
     {"id": "write", "block": "repo:make", "makes": ["notes.md"], "stage": "Its own stage"},
-    {"id": "check", "block": "repo:make", "on_fail": {"back_to": "write", "retries": 1},
+    {"id": "check", "block": "repo:make", "on_fail": {"back_to": "write"},
      "inputs": {"notes": {"from": "write", "file": "notes.md"}}},
     {"id": "approve", "block": "factory:approve", "exits": {"changes": "write", "rejected": "end"},
      "review": {"files": [{"from": "write", "file": "notes.md"}]}},
@@ -77,7 +77,7 @@ class ExpansionTests(Base):
         by = {s["id"]: s for s in made.steps}
         self.assertEqual([s["id"] for s in by["land.both"]["steps"]], ["land.left", "land.right"])
         # each reference kind, written out by hand
-        self.assertEqual(by["land.check"]["on_fail"], {"back_to": "land.write", "retries": 1})
+        self.assertEqual(by["land.check"]["on_fail"], {"back_to": "land.write"})
         self.assertEqual(by["land.check"]["inputs"], {"notes": {"from": "land.write", "file": "notes.md"}})
         self.assertEqual(by["land.approve"]["exits"], {"changes": "land.write", "rejected": "end"})
         self.assertEqual(by["land.approve"]["review"], {"files": [{"from": "land.write", "file": "notes.md"}]})

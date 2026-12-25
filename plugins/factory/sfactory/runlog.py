@@ -161,7 +161,8 @@ class Run:
         return sum(s.step == step and s.result == "failed" and s.cause in (CHANGE, "") for s in self.steps)
 
     def interruptions(self, step: str) -> int:
-        """How many times the machine's sleep cut the step short: no verdict on the work, so not a failure."""
+        """How many times the machine's sleep cut the step short since a person last let it go on: no verdict on the
+        work, so not a failure."""
         count = 0
         for s in reversed(self.steps):  # back to the last time a person let the step go on
             if s.step == step and resumed(s.cause):
@@ -178,8 +179,7 @@ class Run:
         return sum(s.step == step and s.result == "ok" and s.cause == word for s in self.steps)
 
     def transients(self, step: str) -> int:
-        """How many times the step failed because of the world, not its work (a cancelled runner, a network): what its
-        `transient_retries` bound."""
+        """How many times the step failed because of the world, not its work (a cancelled runner, a network)."""
         return self.caused(step, WORLD)
 
     def as_dict(self) -> dict:
@@ -623,6 +623,7 @@ def hook(run_id: str, seq: int, phase: str, name: str, kind: str, code: int, sec
 
 
 WAITED = "waited"  # a hook phase: inside an agent step, a person's answer to its question was waited for (`seconds`)
+GRANTED = "granted"  # a hook phase: a person gave the step one more time budget in this run (flow.budget_left)
 
 
 def waits(project: str, since: dt.datetime | None = None) -> dict[tuple[str, int], float]:
@@ -753,10 +754,8 @@ def why(run: Run) -> str:
         return "no step failed: the engine failed the run between steps"
     note = next((str(o["note"]) for o in outputs(run.id) if o["seq"] == failed.seq and o["note"]), "")
     said = f"step `{failed.step}` failed"
-    if failed.cause == WORLD:  # it ran again by itself until its tries were spent: what is left is a person's
-        times = run.transients(failed.step)
-        said += (f" outside the change {'once' if times == 1 else f'{times} times'} and ran out of tries; resume the "
-                 "run once what failed it is back")
+    if failed.cause == WORLD:  # outside the change: what is left is a person's
+        said += " outside the change; resume the run once what failed it is back"
     return said + (f": {note}" if note else "")
 
 

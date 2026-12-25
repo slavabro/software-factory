@@ -223,23 +223,23 @@ class ScriptFieldsTest(unittest.TestCase):
         return ops.FlowView(v.project_id, v.root, v.process, v.name, v.ref, [*v.plan, verify], v.spend, v.models)
 
     def test_if_it_fails_and_announce_are_fields_and_come_back_as_changes(self):
-        v = self.view({"back_to": "build", "retries": 2})
+        v = self.view({"back_to": "build"})
         entry = v.plan[-1]
         fields = {f.key: f for f in ops.step_fields(v, entry)}
         self.assertEqual([o for o, _ in fields["on_fail"].options], ["stop", "continue", "back:design", "back:build"])
         self.assertEqual(ops.field_now(v, entry, fields["on_fail"])[0], "back:build")
-        self.assertIn("on_fail.retries", fields)
+        self.assertNotIn("on_fail.retries", fields)  # no count: the same failure again asks you
         self.assertIn("announce", fields)
+        self.assertIn("once for each cause", pages.step_sentence(v, entry, {"build": "Build"}))
         go_on = ops.form_changes(v, "verify", {"f.on_fail": "continue"})
         self.assertEqual([(c.key, c.value) for c in go_on], [("on_fail", "continue")])
         back = ops.form_changes(v, "verify", {"f.on_fail": "back:design", "f.announce": "demo.checked"})
         self.assertEqual([(c.key, c.value) for c in back],
-                         [("on_fail", {"back_to": "design", "retries": 1}), ("announce", "demo.checked")])
+                         [("on_fail", {"back_to": "design"}), ("announce", "demo.checked")])
         made = ops.form_changes(v, "verify", {"f.makes": "notes.md, plan.md"})
         self.assertEqual([(c.key, c.value) for c in made], [("makes", ["notes.md", "plan.md"])])
         self.assertIn('name="f.makes"', pages.settings_form(v, entry, "tok"))
         stop = self.view("stop")
-        self.assertNotIn("on_fail.retries", {f.key for f in ops.step_fields(stop, stop.plan[-1])})
         sentence = pages.step_sentence(stop, stop.plan[-1], {"build": "Build"})
         self.assertIn("a failure stops the flow", sentence)
 

@@ -37,8 +37,7 @@
       "block": "factory:check-doc",
       "description": "Check the doc",
       "on_fail": {
-        "back_to": "write",
-        "retries": 1
+        "back_to": "write"
       },
       "inputs": {
         "document": {

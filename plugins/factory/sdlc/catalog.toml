@@ -7,8 +7,6 @@ asks = ["always", "until-trusted", "never"]   # how a human step asks
 executors = ["session", "engine"]             # where a process may run
 human_outcomes = ["approved", "revise", "changes", "rejected", "timeout"]   # a human step's exits (revise: offered only where `exits` routes it)
 trust_after = 10                              # approvals as is in a row before trust is offered (D-7)
-max_retries = 5                               # a script's on_fail.retries ceiling (and its transient_retries')
-sleep_retries = 3                             # an agent step the machine's sleep cut short runs again this many times before the run ends interrupted
 binds = ["none", "head"]                      # what a human decision is bound to: nothing, or the work's head commit
 gated_resources = ["deploy"]                  # what a step may touch only behind a decision it `requires`, in a process that asks
 chain_depth = 3                               # processes starting each other through events stop at this depth
@@ -50,6 +48,7 @@ production = "the run's environment, changed through its deploy record: only the
 "pr.behind" = "GitHub: a factory pull request is behind the default branch"
 "pr.clean" = "GitHub: a factory pull request merges cleanly again"
 "run.failed" = "the engine: a flow run ended and did not succeed; `cause` says whether the world failed it"
+"run.again" = "the engine: a flow run's step failed the same way again, and the run waits on whether it goes on; `cause` says whether the world failed it"
 "run.succeeded" = "the engine: a flow run ended well"
 "run.stuck" = "the engine: an open run stands still"
 "schedule.paused" = "the engine: a flow's schedules were paused after repeated failures"
@@ -68,17 +67,17 @@ production = "the run's environment, changed through its deploy record: only the
 [defaults.agent]
 model = "sonnet"
 budget_minutes = 30
-# A session the world failed (it crashed, a signal stopped it, it timed out while the machine slept) is tried again by
-# the engine; once those tries are spent the step itself runs again in its own session, up to transient_retries times.
-transient_retries = 2
+# A session the world failed (it crashed, a signal stopped it) is tried again by the engine; once those tries are spent
+# the step itself runs again in its own session, once for each cause: the same cause again asks a person. Its budget
+# covers all its attempts in the run.
 
 [defaults.script]
 on_fail = "stop"
 # A failure the world caused, not the work (a cancelled runner, a network, a busy service), is told apart by the exit
-# code the step ends with (75 is sysexits' "temporary failure"): the step runs again, up to transient_retries times, and
-# never goes back to earlier work, which is for a failure of the work. A step or block may name other codes, or none.
+# code the step ends with (75 is sysexits' "temporary failure"): the step runs again once for each cause (the same
+# cause again asks a person), and never goes back to earlier work, which is for a failure of the work. A step or block
+# may name other codes, or none.
 transient_exits = [75]
-transient_retries = 2
 
 [defaults.human]
 asks = "always"

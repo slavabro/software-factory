@@ -40,7 +40,6 @@ import contextlib
 import hashlib
 import json
 import subprocess
-import time
 import uuid
 from contextlib import contextmanager
 from pathlib import Path
@@ -257,7 +256,7 @@ class FlowActivities:
                     prompt += "\n\n" + entry["instructions"]
                 prompt += "\n\n" + factory_flow.context(project, entry, run, int(nxt["attempt"]))
                 model = entry.get("model", "")  # every engine step is its own session: the step's model applies
-                minutes = factory_flow.step_minutes(entry, process)
+                minutes = factory_flow.budget_left(run, entry, process, self._asleep)  # all its attempts, awake
                 resume_from = entry.get("resume", "")  # a revision continues the session of the step it revises
                 if nxt["open"] and (answered := factory_flow.answer_prompt(run.id, entry["id"])):
                     # a person answered the step's question: their words go back to its own session
@@ -266,7 +265,7 @@ class FlowActivities:
                     prompt, fallback = factory_flow.WORLD_GO_ON, prompt
             return FlowNext(state="step", step=entry["id"], kind=entry["kind"], how=nxt["how"], prompt=prompt,
                             resume=bool(fallback), fallback_prompt=fallback, world_pause=factory_flow.WORLD_PAUSE,
-                            after_world=after_world,
+                            after_world=after_world, question=str(nxt.get("question") or ""),
                             attempt=int(nxt["attempt"]), resume_from=resume_from,
                             model=model, edits_rules=bool(entry.get("edits_rules")),
                             read_only=bool(entry.get("read_only")), budget_minutes=minutes, paths=paths,
@@ -351,7 +350,8 @@ class FlowActivities:
     @activity.defn(name="flow_check")
     async def flow_check(self, inp: FlowStepInput) -> FlowCheck:
         """The agent said it is done: its step's `after` actions run, the step stays open. A failure comes back with
-        the prompt that sends it to the agent, and whether the run's cost cap leaves room for that."""
+        the prompt that sends it to the agent, and whether the run's cost cap leaves room for that; one that failed the
+        same way again in this run comes back with the question its step now waits on instead (flow.check)."""
         def go() -> FlowCheck:
             with merged(inp.ref, inp.run_id) as project:
                 try:
@@ -363,25 +363,30 @@ class FlowActivities:
                 assert run is not None
                 cap = project.processes[inp.ref.process].get("limits", {}).get("budget_usd")
                 capped = bool(cap) and not done["ok"] and factory_flow.run_cost(run) >= float(cap)
-            return FlowCheck(ok=bool(done["ok"]), why=done["why"], feedback=done["feedback"],
-                             retries=done["retries"], capped=capped)
+            return FlowCheck(ok=bool(done["ok"]), why=done["why"], feedback=done["feedback"], asks=done["asks"],
+                             capped=capped)
 
         return await asyncio.to_thread(go)
 
+    def _asleep(self, begun: str, ended: str) -> float:
+        """Seconds the machine slept between two run log times, by its record (engine/sleeps.py)."""
+        return sleeps.Record(self.settings.state).slept(_wall(begun), _wall(ended))
+
     def _slept_through(self, inp: FlowStepInput) -> tuple[bool, int]:
-        """Whether the machine slept through this step's open attempt, and was awake for less than its budget (so
-        without the sleep it would not have run out of time), by the machine's record (engine/sleeps.py); and the
-        budget in minutes. Where the OS keeps no record, it did not, as far as anyone can say."""
+        """Whether the machine slept through this step's open attempt while its budget, counted awake across all its
+        attempts in the run (flow.budget_left), is not used up: without the sleep it would not have run out of time.
+        By the machine's record (engine/sleeps.py); where the OS keeps none, it did not, as far as anyone can say. And
+        the step's budget in minutes."""
         with merged(inp.ref, inp.run_id) as project:
             entry = next(e for e in factory_flow.plan(project, inp.ref.process) if e["id"] == inp.step)
-            minutes = factory_flow.step_minutes(entry, project.processes[inp.ref.process])
+            process = project.processes[inp.ref.process]
+            minutes = factory_flow.step_minutes(entry, process)
         run = runlog.get(inp.run_id)
         row = run.open_step if run is not None else None
-        if row is None or row.step != inp.step:
+        if run is None or row is None or row.step != inp.step:
             return False, minutes
-        began, now = _wall(row.begun), time.time()
-        slept = sleeps.Record(self.settings.state).slept(began, now)
-        return slept > 0 and now - began - slept < minutes * 60, minutes
+        slept = self._asleep(row.begun, runlog.now()) > 0
+        return slept and factory_flow.budget_left(run, entry, process, self._asleep) > 0, minutes
 
     def _slept_since(self, begun: str) -> bool:
         """Whether the machine slept since `begun` (a step's start in the run log), by its record."""
@@ -686,7 +691,21 @@ class FlowActivities:
         waits = await asyncio.to_thread(go)
         if waits.ok:
             await self._freed(inp.ref, inp.run_id, "run.waiting")
+            await self._asks_again(inp)
         return waits
+
+    async def _asks_again(self, inp: FlowStepInput) -> None:
+        """A run that waits on whether it goes on after failing the same way again (flow.asks_again) is news, as a
+        failed run is (`ended`): run.again, with the failure's class. Its id is the ask's, so a retried wait tells once."""
+        run = runlog.get(inp.run_id)
+        step = factory_flow.asks_again(run) if run is not None else ""
+        if run is None or not step:
+            return
+        asked = str(agentsession.asks(run.id, step)[-1]["asked"])
+        await self._tell(inp, run, EmitInput(
+            event="run.again", repo=inp.ref.repo, depth=run.depth + 1, id=f"again:{run.id}:{step}:{asked}", at=asked,
+            data={"run": run.id, "flow": run.process, "subject": run.subject, "step": step,
+                  "cause": factory_flow.again_class(run.id, step)}))
 
     @activity.defn(name="flow_answer")
     async def flow_answer(self, inp: FlowStepInput) -> FlowStepResult:

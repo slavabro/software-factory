@@ -62,8 +62,7 @@
         "looks.md"
       ],
       "on_fail": {
-        "back_to": "design",
-        "retries": 1
+        "back_to": "design"
       }
     },
     {
@@ -192,8 +191,7 @@
       "block": "factory:review-bar",
       "description": "Hold the change to the review's bar: findings at it go back to the build, which fixes each or says why it stands",
       "on_fail": {
-        "back_to": "build",
-        "retries": 2
+        "back_to": "build"
       }
     },
     {
@@ -213,8 +211,7 @@
       "block": "factory:ci-checks",
       "description": "Wait for the checks on the head you are asked about: red goes back to the build with the failed jobs' log",
       "on_fail": {
-        "back_to": "build",
-        "retries": 2
+        "back_to": "build"
       }
     },
     {
@@ -225,8 +222,7 @@
         "looks.md"
       ],
       "on_fail": {
-        "back_to": "build",
-        "retries": 2
+        "back_to": "build"
       }
     },
     {
@@ -240,8 +236,7 @@
         "tiers.md"
       ],
       "on_fail": {
-        "back_to": "build",
-        "retries": 1
+        "back_to": "build"
       }
     },
     {
@@ -370,8 +365,7 @@
         "approve-merge": "approved"
       },
       "on_fail": {
-        "back_to": "build",
-        "retries": 1
+        "back_to": "build"
       }
     }
   ]

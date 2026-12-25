@@ -271,15 +271,18 @@ class Processes(Project):
         self.proc("sample", process(limits={"concurrent": 1}))
         self.assertProblem("limits: unknown `concurrent`")
 
-    def test_check_retries_is_a_whole_number_from_0_to_5(self):
-        for good in (0, 2, 5):
-            with self.subTest(good=good):
-                self.proc("sample", process(limits={"check_retries": good}))
-                self.assertEqual(self.errors(), [])
-        for bad in (-1, 6, True, 1.5, "2"):
-            with self.subTest(bad=bad):
-                self.proc("sample", process(limits={"check_retries": bad}))
-                self.assertProblem("limits.check_retries: extra turns a failing check gives the agent, 0 to 5")
+    def test_a_retired_count_of_tries_still_loads_and_is_said_with_what_decides_now(self):
+        steps = [{"id": "build", "block": "factory:verify", "transient_retries": 2},
+                 {"id": "verify", "block": "factory:verify", "on_fail": {"back_to": "build", "retries": 3}}]
+        for bad in (2, -1, "x"):  # any value: it is not read
+            with self.subTest(value=bad):
+                self.proc("sample", process(limits={"check_retries": bad}, steps=steps))
+                report = sdlc.check(config.load(self.root))
+                self.assertEqual(report.errors, [])
+                said = "\n".join(report.warnings)
+                for key in ("limits.check_retries", "step `build`: transient_retries", "step `verify`: on_fail.retries"):
+                    self.assertIn(f"{key} is no longer read", said)
+                self.assertIn("the same cause again asks you", said)
 
     def test_block_must_exist_and_run_where_the_process_runs(self):
         self.proc("sample", process(steps=[{"id": "verify", "block": "factory:nope"}]))
@@ -322,7 +325,7 @@ class Processes(Project):
         self.assertProblem("stage must be a name")
 
     def test_human_exits_trust_and_check_on_fail(self):
-        steps = [{"id": "a", "block": "factory:verify", "on_fail": {"back_to": "b", "retries": 2}},
+        steps = [{"id": "a", "block": "factory:verify", "on_fail": {"back_to": "b"}},
                  {"id": "b", "block": "factory:approve", "exits": {"approved": "nowhere", "maybe": "end"},
                   "trusted_since": "2026-12-01"}]
         self.proc("sample", process(steps=steps))

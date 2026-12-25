@@ -18,6 +18,6 @@
     {"id": "triage", "block": "factory:triage-tasks", "description": "Judge the top tasks and choose their flows",
      "inputs": {"queue": {"from": "look", "file": "queue.json"}}, "makes": ["triage.json"]},
     {"id": "start", "block": "factory:dispatch-start", "description": "Check the triage and start",
-     "inputs": {"triage": {"from": "triage", "file": "triage.json"}}, "on_fail": {"back_to": "triage", "retries": 1}}
+     "inputs": {"triage": {"from": "triage", "file": "triage.json"}}, "on_fail": {"back_to": "triage"}}
   ]
 }

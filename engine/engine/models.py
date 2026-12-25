@@ -120,6 +120,7 @@ class FlowNext(BaseModel):
     # a failure of the world, not the change, is tried again after this pause, never counted against the change's tries:
     # an agent session by Temporal's retry, a step the world failed (`after_world`, flow.world_retry) by the flow
     world_pause: int = 60
+    question: str = ""  # with how "ask" at a step that is not a person's: what it asks (it failed the same way again)
     after_world: bool = False  # this step runs again because the world failed its last try: it waits `world_pause` first
 
 
@@ -161,7 +162,8 @@ class FlowCheck(BaseModel):
     ok: bool
     why: str = ""  # the failing check and what it printed
     feedback: str = ""  # the prompt that sends it back to the agent
-    retries: int = 0  # the process's bound on extra turns
+    asks: str = ""  # it failed the same way it did before in this run: the question its open step now waits on
+    retries: int = 0  # read only by a workflow begun before once-per-cause, replaying a check it already ran
     capped: bool = False  # the run's cost cap is reached: no more turns
 
 

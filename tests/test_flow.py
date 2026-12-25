@@ -46,7 +46,7 @@ FEATURE = {
         {"id": "approve", "block": "factory:approve", "exits": {"changes": "design", "rejected": "end"}},
         {"id": "build", "block": "repo:build", "stage": "Build", "model": "sonnet",
          "after": [{"name": "soft check", "run": "exit 4", "blocking": False}]},
-        {"id": "verify", "block": "factory:verify", "on_fail": {"back_to": "build", "retries": 1}},
+        {"id": "verify", "block": "factory:verify", "on_fail": {"back_to": "build"}},
     ],
 }
 READY = '#!/bin/sh\necho "ready $FACTORY_RUN $FACTORY_STEP $FACTORY_PHASE $FACTORY_SUBJECT $1" >> hooks.log\n'
@@ -355,13 +355,12 @@ class RunTests(Base):
     def test_check_runs_the_after_actions_leaving_the_step_open_and_end_does_not_run_them_again(self):
         strict = json.loads(json.dumps(FEATURE))
         strict["steps"][0]["after"] = [{"name": "gate", "run": "test -f fixed || { echo 'fixed is missing'; exit 3; }"}]
-        strict["limits"] = {"check_retries": 1}
         repo = make_project(self.base / "strict", {"feature": strict})
         run = runlog.start(SHOP, str(repo), "feature")
         with flow.at_ref(repo, "origin/main") as p:
             flow.begin(p, run.id, "design")
             first = flow.check(p, run.id, "design", attempt=1)
-            self.assertEqual((first["ok"], first["retries"]), (False, 1))
+            self.assertEqual((first["ok"], first["asks"]), (False, ""))  # a first cause: back to the agent
             self.assertEqual(first["why"], "`gate` failed (exit 3):\nfixed is missing")
             self.assertIn("The check `gate` ran after you said you were done and failed (exit 3)", first["feedback"])
             self.assertIn("fixed is missing", first["feedback"])
@@ -373,11 +372,20 @@ class RunTests(Base):
             self.assertEqual((ended["ok"], ended["hooks"]), (True, []))  # checked: not run a third time
         self.assertEqual([(h["phase"], h["name"], h["code"]) for h in runlog.hooks(run.id)],
                          [("before", "task is ready", 0), ("after", "gate", 3), ("after", "gate", 0)])
-        runlog.finish(run.id, "ok")
-        with self.merged() as p:  # no `limits.check_retries`: the default
-            other = runlog.start(SHOP, str(self.repo), "feature")
-            flow.begin(p, other.id, "design")
-            self.assertEqual(flow.check(p, other.id, "design", attempt=1)["retries"], flow.CHECK_RETRIES)
+
+    def test_a_check_that_fails_the_same_way_twice_asks_naming_both_tries(self):
+        strict = json.loads(json.dumps(FEATURE))
+        strict["steps"][0]["after"] = [{"name": "gate", "run": "echo 'fixed is missing'; exit 3"}]
+        repo = make_project(self.base / "strict", {"feature": strict})
+        run = runlog.start(SHOP, str(repo), "feature")
+        with flow.at_ref(repo, "origin/main") as p:
+            flow.begin(p, run.id, "design")
+            self.assertEqual(flow.check(p, run.id, "design", attempt=1)["asks"], "")
+            asks = flow.check(p, run.id, "design", attempt=1)["asks"]
+            self.assertIn("`design` failed the same way again", asks)
+            self.assertIn("fixed is missing", asks)
+            nxt = flow.advance(p, runlog.get(run.id))
+            self.assertEqual((nxt["step"]["id"], nxt["how"], nxt["outcomes"]), ("design", "ask", ["continue", "stop"]))
 
     def test_a_failed_checks_reason_keeps_its_output_bounded(self):
         tail = [f"line {n}" for n in range(1, 41)]
@@ -396,7 +404,7 @@ class RunTests(Base):
             flow.end(p, run.id, "design", "failed", "the agent was refused 1 command it needed")
         self.assertEqual([o["note"] for o in runlog.outputs(run.id)], ["the agent was refused 1 command it needed"])
 
-    def test_a_check_out_of_retries_fails_the_run_and_a_rejection_ends_it(self):
+    def test_a_check_that_fails_the_same_way_again_asks_and_a_rejection_ends_it(self):
         run = runlog.start(SHOP, str(self.repo), "feature")
         with self.merged() as p:
             flow.begin(p, run.id, "design")
@@ -412,7 +420,9 @@ class RunTests(Base):
                 flow.begin(p, run.id, "build")
                 flow.end(p, run.id, "build", "ok")
                 flow.execute(p, run.id, "verify")
-            self.assertEqual(flow.advance(p, runlog.get(run.id))["result"], "failed")
+            self.assertEqual(flow.advance(p, runlog.get(run.id))["how"], "ask")
+            flow.answer(p, run.id, "verify", "stop", who="cli", person=True)
+            self.assertEqual(runlog.get(run.id).result, "stopped")
 
     def test_a_script_that_fails_stops_the_flow_or_carries_on_as_it_says(self):
         for on_fail, result in (("stop", "failed"), ("continue", "ok")):
@@ -941,7 +951,7 @@ class InitTests(Base):
         self.assertEqual((entries[0]["runs"], entries[2]["runs"], entries[2]["model"]),
                          ("conversation", "subagent", "opus"))
         self.assertEqual(entries[1]["exits"], {"changes": "design-task", "rejected": "end"})
-        self.assertEqual(entries[3]["on_fail"], {"back_to": "implement-feature", "retries": 2})
+        self.assertEqual(entries[3]["on_fail"], {"back_to": "implement-feature"})
         card = sdlc.card(sdlc.load(config.load(repo)), "skill:implement-feature")
         self.assertEqual(card["does"], "Implements an approved design.")  # from SKILL.md, its one owner
         with self.assertRaisesRegex(flow.FlowError, "already exists"):
@@ -1407,7 +1417,7 @@ CHECKED = {
     "triggers": [{"manual": True}],
     "steps": [
         {"id": "build", "block": "repo:build", "stage": "Build"},
-        {"id": "checks", "block": "factory:ci-checks", "on_fail": {"back_to": "build", "retries": 1}},
+        {"id": "checks", "block": "factory:ci-checks", "on_fail": {"back_to": "build"}},
     ],
 }
 GH_HINT = ("hint: if you need to wait for this pull request to be reviewed, merged, or closed before continuing, use "

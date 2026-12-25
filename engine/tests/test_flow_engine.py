@@ -658,16 +658,23 @@ class FlowEngineTest(EngineCase):
         res, run = await self.checked_run("passing")
         self.assertEqual((res["state"], len(self.prompts()), self.gates(run.id)), ("ok", 1, [0]))
 
-    async def test_a_check_that_never_passes_fails_after_its_retries_saying_which_check_and_why(self):
-        res, run = await self.checked_run("stubborn")
-        self.assertEqual(res["state"], "failed")
-        self.assertEqual((len(self.prompts()), self.gates(run.id)), (3, [3, 3, 3]))  # 2 extra turns: the default
-        self.assertEqual([(s.step, s.result, s.cause) for s in run.steps], [("plan", "failed", "change")])  # the change's
-        why = "`gate` failed (exit 3):\nline one of why\nthe gate says no\n(2 sends back did not satisfy it)"
-        self.assertEqual([o["note"] for o in runlog.outputs(run.id)], [why])  # the step's note
-        self.assertIn(why, self.engine_log(run.id))  # the engine log
-        self.assertIn(why, res["summary"])  # the workflow's result
-        self.assertEqual(runlog.why(run), f"step `plan` failed: {why}")  # what the Desk and the run log show
+    async def test_a_check_that_fails_the_same_way_again_asks_the_person_naming_both_tries(self):
+        async with self.worker:
+            await self.current()
+            res = await self.result(await ops.run_flow(self.client, self.settings, str(self.repo), "stubborn"))
+            self.assertEqual(res["state"], "waiting")
+            run = runlog.get(res["run_id"])
+            self.assertEqual((len(self.prompts()), self.gates(run.id)), (2, [3, 3]))  # one send back, then the same
+            self.assertEqual(run.open_step.step, "plan")  # the step stays open, its session kept
+            [item] = ops.inbox(self.settings)
+            self.assertEqual((item["step"], item["outcomes"]), ("plan", ["continue", "stop"]))
+            for said in ("`plan` failed the same way again",
+                         "Try 1 (attempt 1): `gate` failed (exit 3): … the gate says no", "Try 2 (attempt 1)"):
+                self.assertIn(said, item["question"])
+            done = await self.result(await ops.answer_flow(self.client, self.settings, run.id, "plan", "stop"))
+        self.assertEqual(done["state"], "stopped")
+        self.assertEqual(len(self.prompts()), 2)  # nothing ran after the stop
+        self.assertEqual(runlog.get(run.id).result, "stopped")
 
     async def test_no_extra_turn_once_the_runs_cost_cap_is_reached(self):
         def cost(run: runlog.Run) -> float:  # spent the cap once the step's check has run
@@ -678,10 +685,14 @@ class FlowEngineTest(EngineCase):
         self.assertEqual((res["state"], len(self.prompts()), self.gates(run.id)), ("failed", 1, [3]))
         self.assertIn("the gate says no\n(the run's cost cap is reached)", res["summary"])
 
-    async def test_no_extra_turn_once_the_steps_time_budget_is_spent(self):
-        res, run = await self.checked_run("brief")  # a 1-minute step: under a minute is left after its first turn
-        self.assertEqual((res["state"], len(self.prompts()), self.gates(run.id)), ("failed", 1, [3]))
-        self.assertIn("the gate says no\n(the step's time budget is spent)", res["summary"])
+    async def test_a_step_whose_attempts_used_its_budget_asks_before_another_session(self):
+        # every try failed some new way: its budget, which covers all its attempts in the run, is what is left of it
+        with mock.patch.object(factory_flow, "budget_left", lambda *a: 0):
+            res, run = await self.checked_run("brief")
+        self.assertEqual((res["state"], len(self.prompts()), self.gates(run.id)), ("waiting", 0, []))
+        [item] = ops.inbox(self.settings)
+        self.assertEqual((item["step"], item["outcomes"]), ("plan", ["continue", "stop"]))
+        self.assertIn("used its 1-minute time budget across its tries in this run", item["question"])
 
     async def revised(self, note: str, before: Callable[[str], None] = lambda run_id: None) -> runlog.Run:
         """A run of the revise flow: plan and review, then `revise` at the decision with `note` (after `before(run)`),
@@ -810,9 +821,9 @@ class StepResultTest(EngineCase):
 
 
 class FailureClassTest(EngineCase):
-    """A failure's class is set where it happens. The world's is tried again after a pause and uses none of the
-    change's tries: an agent session that crashed goes on in its own session (Temporal's retry), a script step the world
-    failed runs again (its `transient_retries`). The change's counts against them; the contract's ends the step
+    """A failure's class is set where it happens. The world's is tried again after a pause and goes nowhere earlier: an
+    agent session that crashed goes on in its own session (Temporal's retry), a script step the world failed runs
+    again, once for each cause. The change's takes the step's `on_fail`; the contract's ends the step
     (StepResultTest)."""
 
     async def test_an_agent_that_crashed_goes_on_in_its_own_session_without_using_a_try(self):
@@ -849,7 +860,7 @@ class FailureClassTest(EngineCase):
                          "name": "Waits", "runs_in": ["engine"], "triggers": [{"manual": True}],
                          "steps": [{"id": "build", "block": "repo:before"},
                                    {"id": "landed", "block": "repo:waits", "transient_exits": [],
-                                    "on_fail": {"back_to": "build", "retries": 1}}]})})
+                                    "on_fail": {"back_to": "build"}}]})})
         async with self.worker:
             await self.current()
             res = await self.result(await ops.run_flow(self.client, self.settings, str(self.repo), "waits"))
@@ -988,7 +999,8 @@ class OverBudgetTest(EngineCase):
         self.assertTrue(went_on.startswith("You ran past this step's time budget"), went_on)
         run = runlog.get(run_id)
         self.assertEqual([(s.step, s.result) for s in run.steps], [("look", "ok")])  # one attempt, no try used
-        self.assertEqual([h["phase"] for h in runlog.hooks(run_id)], [runlog.WAITED])  # the person's wait, kept
+        # the person's wait, kept, and their go-on: one more budget for the step in this run (flow.budget_left)
+        self.assertEqual(sorted(h["phase"] for h in runlog.hooks(run_id)), sorted([runlog.WAITED, runlog.GRANTED]))
 
     async def test_stop_fails_the_step_with_the_budgets_class(self):
         async with self.worker:
@@ -1463,19 +1475,33 @@ class Dispatching(EngineCase):
             for a, b in zip(self.runs("dispatch"), self.runs("dispatch")[1:]):
                 self.assertLessEqual(a.ended, b.started)
 
-    async def test_a_malformed_triage_goes_back_once_then_the_run_fails(self):
+    async def test_a_malformed_triage_goes_back_once_then_asks_the_person(self):
         async with self.worker:
             await self.current()
             key = await self.task("Top")
             (self.base / "triage.json").write_text("{}")
             await self.turn_on()
             await self.act("task.approve", key)
-            await self.quiet()
-            runs = self.runs("dispatch")
-            self.assertIn(len(runs), (1, 2))  # the approval, and the end of the run that made it
-            for run in runs:
-                self.assertEqual(([(s.step, s.result) for s in run.steps], run.result), ([
-                    ("look", "ok"), ("triage", "ok"), ("start", "failed"), ("triage", "ok"), ("start", "failed")], "failed"))
+            stopped: list[str] = []
+            since = 0
+            for _ in range(900):  # each run that waits for a person is told stop, until no run is open and none follows
+                for run_id in sorted(set(ops.waiting_ids(self.settings)) - set(stopped)):
+                    run = runlog.get(run_id)
+                    self.assertEqual([(s.step, s.result) for s in run.steps], [
+                        ("look", "ok"), ("triage", "ok"), ("start", "failed"), ("triage", "ok"), ("start", None)])
+                    [item] = [i for i in ops.inbox(self.settings) if i["run"] == run_id]
+                    self.assertEqual((item["step"], item["outcomes"]), ("start", ["continue", "stop"]))
+                    self.assertIn("`start` failed the same way again", item["question"])
+                    await self.result(await ops.answer_flow(self.client, self.settings, run_id, "start", "stop"))
+                    stopped.append(run_id)
+                since = 0 if runlog.open_runs() else since + 1
+                if since >= 20:
+                    break
+                await asyncio.sleep(0.1)
+            else:
+                self.fail("runs kept coming")
+            self.assertIn(len(stopped), (1, 2))  # the approval, and the end of the run that made it
+            self.assertEqual({runlog.get(r).result for r in stopped}, {"stopped"})
             self.assertEqual(self.runs("deliver"), [])
 
     async def test_a_task_that_always_fails_is_tried_twice_then_left_alone(self):
