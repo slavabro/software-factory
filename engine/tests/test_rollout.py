@@ -130,6 +130,7 @@ class RolloutTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((got.outcome, got.reached), ("done", ["production/internal", "production/eu",
                                                                "production/us"]))
         self.assertEqual(world.asked, ["production/internal", "production/eu", "production/us"])
+        self.assertEqual(got.asked, {k: f"id-{k}" for k in world.asked})  # what the feed fetches by id if unlisted
         self.assertGreater(world.turns["production/internal"], 30)  # the feed's turns went on through its soak
         self.assertEqual([p.outcome for p in world.ended], ["done"])  # logged how it ended
 
@@ -282,6 +283,29 @@ class RecordRequestTest(unittest.TestCase):
         self.assertIn(("POST", "repos/{owner}/{repo}/environments/production/variables",
                        {"name": "FACTORY_DEPLOY_PAUSED", "value": "a migration is being checked"}), calls)
         self.assertEqual(calls[-1][0], "DELETE")
+
+    def test_a_rollout_is_read_by_its_id_whatever_came_after_it(self):
+        """By id, never found among the newest few: one deployment and its statuses; one of another environment, or
+        one GitHub doesn't have, is none."""
+        sha = "abc1234" + "0" * 33
+
+        def fake(root, path, method="GET", **_):
+            if path.endswith("/deployments/7"):
+                return {"id": 7, "sha": sha, "environment": "production/eu", "created_at": "2026-12-06T10:00:00Z"}
+            if path.endswith("/deployments/8"):
+                return {"id": 8, "sha": sha, "environment": "staging/default", "created_at": "2026-12-06T10:00:00Z"}
+            if "/deployments/7/statuses" in path:
+                return [{"state": "success", "created_at": "2026-12-06T10:05:00Z", "description": "out"}]
+            if "/pulls" in path:
+                return []
+            raise gh.GhError("GitHub said: Not Found (HTTP 404)")
+
+        record = deploy_records.GitHubDeployments()
+        with mock.patch.object(deploy_records.gh, "api", side_effect=fake):
+            got = record.rollout(".", "production/eu", "7")
+            self.assertEqual((got.id, got.outcome, got.version), ("7", "deployed", sha))
+            self.assertIsNone(record.rollout(".", "production/eu", "8"))  # another environment's
+            self.assertIsNone(record.rollout(".", "production/eu", "9"))  # none such
 
 
 if __name__ == "__main__":
