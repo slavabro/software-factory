@@ -29,6 +29,7 @@ import os
 import re
 from collections.abc import Mapping
 from pathlib import Path
+from typing import Any
 
 from .. import config as config_mod
 from .. import board, designscope, outputs, runlog, targets
@@ -98,9 +99,9 @@ def change_from(given: Mapping[str, str]) -> Change:
     return Change(values)
 
 
-def record(run: runlog.Run, tracker: Tracker, task: Task | list[Task], env: Mapping[str, str]) -> list[str]:
+def record(run: runlog.Run, tracker: Tracker, task: Task | list[Task], env: Mapping[str, str]) -> list[dict[str, Any]]:
     """The task (or tasks) as the tracker returned it, into the projection now; their events left for the runner to
-    deliver, all in the step's one result file."""
+    deliver, all in the step's one result file (when it runs as a step), and returned."""
     tasks = task if isinstance(task, list) else [task]
     moved = TaskStore().apply(run.project, tracker.where(), tasks)
     events = [{"event": m.event, "data": {"task": m.task.key}} for m in moved if m.event]
@@ -111,7 +112,7 @@ def record(run: runlog.Run, tracker: Tracker, task: Task | list[Task], env: Mapp
                                             "links": [{"label": f"Task {t.key}", "url": t.url} for t in tasks
                                                       if t.url.startswith(("https://", "http://"))],
                                             "events": events}))
-    return [e["event"] for e in events]
+    return events
 
 
 def _found_or_made(tracker: Tracker, draft: Draft) -> Task:
@@ -260,19 +261,30 @@ def kept_files(run: runlog.Run) -> list[Path]:
 
 
 def file_tasks(env: Mapping[str, str], cwd: Path) -> str:
-    """Every task the run's steps kept (`kept_files`), filed: the one path a task left for later takes. A step keeps
-    its tasks typed, in KEPT_TASKS, because an agent's box cannot write the task store; this step, outside it, files
-    them. Each is filed once in the run (its marker: the run and its title), and a later round that keeps it again with
-    another body changes the body of the one filed. A task an open one already has the title of is not filed again:
-    the open one takes the higher of the two priorities (a reason given twice is raised). Filing that fails fails
-    the step, which says where the tasks are kept; what was filed before is recorded."""
+    """The file-tasks step: every task the run's steps kept, filed (`file_kept`). Filing that fails fails the step."""
     run = runlog.get(env.get("FACTORY_RUN", ""))
     if run is None:
         raise StepError("this runs inside a flow run (no FACTORY_RUN)")
+    return _file(run, env, cwd)[0]
+
+
+def file_kept(run: runlog.Run, cwd: Path) -> list[dict[str, Any]]:
+    """What the run's steps kept and no step filed, filed as its end does it (flow.close): the events of what it filed.
+    StepError says what failed to file and where it is kept."""
+    return _file(run, {"FACTORY_RUN": run.id}, cwd)[1]
+
+
+def _file(run: runlog.Run, env: Mapping[str, str], cwd: Path) -> tuple[str, list[dict[str, Any]]]:
+    """Every task the run's steps kept (`kept_files`), filed: the one path a task left for later takes. A step keeps
+    its tasks typed, in KEPT_TASKS, because an agent's box cannot write the task store; this, outside it, files
+    them. Each is filed once in the run (its marker: the run and its title), and a later round that keeps it again with
+    another body changes the body of the one filed. A task an open one already has the title of is not filed again:
+    the open one takes the higher of the two priorities (a reason given twice is raised). Filing that fails says where
+    the tasks are kept (StepError); what was filed before is recorded. Returns what it says and the events."""
     paths = kept_files(run)
     kept = [(path, read_kept(path)) for path in paths]
     if not any(drafts for _, drafts in kept):
-        return "nothing to file"
+        return "nothing to file", []
     _, _, _, tracker = context(env, cwd)
     made: list[Task] = []
     try:
@@ -298,9 +310,8 @@ def file_tasks(env: Mapping[str, str], cwd: Path) -> str:
         if made:  # what was filed before the failure is in the tracker: the projection shows it too
             record(run, tracker, made, env)
         raise StepError(f"the tasks could not be filed ({e}); they are kept in {', '.join(map(str, paths))}") from None
-    if made:
-        record(run, tracker, made, env)
-    return "; ".join(f"{t.key} {t.title}" for t in made) or "nothing new to file"
+    events = record(run, tracker, made, env) if made else []
+    return "; ".join(f"{t.key} {t.title}" for t in made) or "nothing new to file", events
 
 
 STATUS_LINE = re.compile(r"(?m)^\*\*Design:\*\*.*$")  # a design's status line (design-task writes it under the title)

@@ -2,7 +2,7 @@
 
     factory task board [--view board|list|plan] [--q TEXT] [--kind K] [--department D] [--bucket B] [--priority P]
                        [--size S] [--column C] [--blocked] [--in-flow] [--has-pr] [--days N] [--lanes L] [--json]
-    factory task show KEY [--json]               a task: every field, its links, its runs, what it can run
+    factory task show KEY [--json]               a task: every field, its comments, its links, its runs, what it can run
     factory task new --title T [--kind K] [--bucket B] [--priority P] [--size S] [--body-file F] [--preview]
     factory task run KEY [--flow ID] [--preview] start the task: its kind's flow, or another that takes it
     factory task change KEY [--title T] [--kind K] [--bucket B] [--priority P] [--size S] [--preview]
@@ -150,6 +150,9 @@ def render_task(c: board_mod.Card, b: board_mod.Board, flows: list[tuple[board_m
     out.append("  can run: " + ", ".join(f.name + (" (its kind's)" if bound else "") for f, bound in flows))
     if t.body:
         out += ["", *("  " + line for line in t.body.splitlines())]
+    for c in t.comments:  # part of the ask: whoever reads the task reads them
+        out += ["", f"  comment by {c['author'] or 'someone'}, {c['at'][:16].replace('T', ' ')}:",
+                *("    " + line for line in c["body"].splitlines())]
     return "\n".join(out)
 
 

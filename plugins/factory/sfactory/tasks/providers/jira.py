@@ -18,7 +18,8 @@
 Status comes from the status's category (To Do → open, In Progress → in_progress, Done → done, or dropped when its
 resolution is the mapped one); a status change takes the issue's first transition into that category. The status
 `approved` names, when it is not in the Done category, reads as approved, and no other change lands on it. The body is
-plain text kept as Atlassian document paragraphs. Blocked-by is the "Blocks" link; parent is Jira's parent.
+plain text kept as Atlassian document paragraphs, and so is each comment's. Blocked-by is the "Blocks" link; parent is
+Jira's parent.
 """
 
 from __future__ import annotations
@@ -48,7 +49,7 @@ VOCABULARY = {"kind": ("issuetype", "label:"), "priority": ("priority", "label:"
               "bucket": ("fixVersion",), "approved": ("status:",), "dropped": ("resolution:",)}
 CATEGORY = {"new": "open", "indeterminate": "in_progress", "done": "done"}
 FIELDS = "summary,description,status,resolution,issuetype,priority,labels,fixVersions,parent,issuelinks,created," \
-         "updated,resolutiondate,assignee,reporter"
+         "updated,resolutiondate,assignee,reporter,comment"
 MARKER = re.compile(r"\n*\[factory:moved-from (?P<old>[^\]]+)\]\s*$")
 TIMEOUT = 30
 
@@ -184,7 +185,17 @@ class JiraTracker:
                     bucket=versions[0]["name"] if versions else "", priority=priority, size=from_label("size"),
                     parent=(f.get("parent") or {}).get("key", ""), blocked_by=tuple(blocked),
                     url=f"{self.url}/browse/{issue['key']}", created=f.get("created", ""), updated=f.get("updated", ""),
-                    closed=f.get("resolutiondate") or "", marker=marker, extra=extra)
+                    closed=f.get("resolutiondate") or "", marker=marker, extra=extra,
+                    comments=self._comments(issue["key"], f.get("comment") or {}))
+
+    def _comments(self, key: str, page: Mapping[str, Any]) -> tuple[dict[str, str], ...]:
+        """Every comment on the issue: the page the issue came with, then the rest from where Jira stopped."""
+        found = list(page.get("comments") or [])
+        while page.get("comments") and len(found) < int(page.get("total") or 0):
+            page = self._call("GET", f"/rest/api/3/issue/{urllib.parse.quote(key)}/comment?startAt={len(found)}")
+            found += page.get("comments") or []
+        return tuple({"author": (c.get("author") or {}).get("displayName", ""), "at": c.get("created", ""),
+                      "body": text_of(c.get("body"))} for c in found)
 
     def _search(self, jql: str) -> list[Task]:
         out, token = [], ""

@@ -578,6 +578,27 @@ class Steps(unittest.TestCase):
         self.assertEqual(steps.file_tasks(env, self.repo), "nothing new to file")
         self.assertEqual(self.tracker.get(key).priority, "P1")  # never lowered
 
+    def test_a_run_that_ends_before_its_filer_still_files_what_it_kept_once(self):
+        # the one end path (flow.close): a person's stop, a failure, any end files what the run kept and did not file
+        run = runlog.start(self.project, str(self.repo), "upgrade")
+        self.kept(run, "upgrade", [{"title": "Upgrade db 15 → 17", "body": "Needs a migration."}])
+        with flow.at_ref(self.repo, "origin/main") as project:
+            ended = flow.close(project, run.id, "stopped")
+            self.assertTrue(flow.close(project, run.id, "failed", cause=runlog.ENGINE)["already"])  # ends once
+        self.assertEqual([t.title for t in self.tracker.tasks()], ["Upgrade db 15 → 17"])
+        self.assertEqual([e["event"] for e in ended["events"]], ["task.created"])  # for its executor to send
+        self.assertEqual(runlog.get(run.id).result, "stopped")
+
+    def test_a_filing_that_fails_at_the_end_is_said_and_the_run_still_ends(self):
+        run = runlog.start(self.project, str(self.repo), "upgrade")
+        self.kept(run, "upgrade", [{"title": "Upgrade db", "body": "x"}])
+        with mock.patch.object(memory.MemoryTracker, "create", side_effect=steps.TrackerError("the tracker is down")), \
+                flow.at_ref(self.repo, "origin/main") as project:
+            flow.close(project, run.id, "stopped")
+        ended = runlog.get(run.id)
+        self.assertEqual(ended.result, "stopped")
+        self.assertRegex(ended.says, "could not be filed .*the tracker is down.*kept in .*tasks.json")
+
     def test_nothing_kept_files_nothing(self):
         run = runlog.start(self.project, str(self.repo), "efficiency")
         self.assertEqual(steps.file_tasks(self.env(run), self.repo), "nothing to file")  # no step kept any
@@ -724,6 +745,16 @@ class Steps(unittest.TestCase):
         code, text = said("show", key)
         self.assertEqual(code, 0, text)
         self.assertIn("Feeds", text)
+        # a comment is part of the ask: the step that reads the task (`factory task show`) reads its words
+        self.tracker.outside_comment(key, "ana", "Also cover the empty board.\nIt counts as done only then.")
+        TaskStore().apply(self.project, "Mem", [self.tracker.get(key)])
+        code, text = said("show", key)
+        self.assertIn("Also cover the empty board.", text)
+        self.assertIn("It counts as done only then.", text)
+        self.assertIn("ana", text)
+        code, text = said("show", key, "--json")
+        self.assertEqual([(c["author"], c["body"]) for c in json.loads(text)["comments"]],
+                         [("ana", "Also cover the empty board.\nIt counts as done only then.")])
         self.assertEqual(said("show", "nope")[0], 1)
         code, text = said("check")
         self.assertEqual(code, 0, text)

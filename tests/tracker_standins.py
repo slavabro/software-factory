@@ -68,7 +68,7 @@ class FakeGitHub:
             self.issues[n] = {"id": 1000 + n, "number": n, "title": body["title"], "body": body.get("body", ""),
                               "state": "OPEN", "stateReason": None, "labels": list(body.get("labels", [])),
                               "milestone": body.get("milestone"), "parent": None, "blocked_by": [],
-                              "createdAt": stamp, "updatedAt": stamp, "closedAt": None}
+                              "comments": [], "createdAt": stamp, "updatedAt": stamp, "closedAt": None}
             return {"number": n, "id": 1000 + n}
         m = re.fullmatch(r"issues/(\d+)(/.*)?", rest)
         assert m, rest
@@ -102,6 +102,19 @@ class FakeGitHub:
         issue["updatedAt"] = self._stamp()
         return {}
 
+    def comment(self, number: int, author: str, body: str) -> None:
+        """Someone comments on the issue on GitHub (which moves its updatedAt)."""
+        issue = self.issues[number]
+        stamp = self._stamp()
+        issue["comments"].append({"author": {"login": author}, "createdAt": stamp, "body": body})
+        issue["updatedAt"] = stamp
+
+    def comments(self, i: dict[str, Any], after: str | None) -> dict[str, Any]:
+        start = int(after or 0)
+        page = i["comments"][start:start + 2]  # small pages, so paging is exercised
+        return {"totalCount": len(i["comments"]), "nodes": page,
+                "pageInfo": {"hasNextPage": start + 2 < len(i["comments"]), "endCursor": str(start + 2)}}
+
     def node(self, i: dict[str, Any]) -> dict[str, Any]:
         milestone = self.milestones.get(i["milestone"]) if i["milestone"] else None
         return {"number": i["number"], "databaseId": i["id"], "title": i["title"], "body": i["body"], "state": i["state"],
@@ -111,10 +124,13 @@ class FakeGitHub:
                 "milestone": {"title": milestone["title"], "dueOn": None, "state": "OPEN"} if milestone else None,
                 "parent": {"number": i["parent"]} if i["parent"] else None,
                 "blockedBy": {"nodes": [{"number": n} for n in i["blocked_by"]]},
-                "assignees": {"nodes": []}, "author": {"login": "someone"}, "comments": {"totalCount": 0},
+                "assignees": {"nodes": []}, "author": {"login": "someone"}, "comments": self.comments(i, None),
                 "closedByPullRequestsReferences": {"nodes": []}}
 
     def graphql(self, query: str, variables: Any) -> Any:
+        if "number" in variables and variables.get("comments"):  # the rest of one issue's comments
+            issue = self.issues.get(variables["number"])
+            return {"repository": {"issue": {"comments": self.comments(issue, variables["comments"])} if issue else None}}
         if "number" in variables:
             issue = self.issues.get(variables["number"])
             return {"repository": {"issue": self.node(issue) if issue else None}}
@@ -144,9 +160,24 @@ class FakeJira:
     def _stamp(self) -> str:
         return self.clock.tick().strftime("%Y-%m-%dT%H:%M:%S.000+0000")
 
+    def comment(self, key: str, author: str, body: str) -> None:
+        """Someone comments on the issue in Jira (which moves its updated)."""
+        i = self.issues[key]
+        stamp = self._stamp()
+        i.setdefault("comments", []).append({"author": {"displayName": author}, "created": stamp, "body": {
+            "type": "doc", "version": 1, "content": [{"type": "paragraph", "content": [{"type": "text", "text": line}]}
+                                                     for line in body.split("\n")]}})
+        i["fields"]["updated"] = stamp
+
+    def comments(self, key: str, start: int) -> dict[str, Any]:
+        found = self.issues[key].get("comments", [])
+        return {"comments": found[start:start + 2], "startAt": start, "maxResults": 2,  # small pages, to exercise paging
+                "total": len(found)}
+
     def issue(self, key: str) -> dict[str, Any]:
         i = self.issues[key]
         f = dict(i["fields"])
+        f["comment"] = self.comments(key, 0)
         f["issuelinks"] = [{"id": str(n), "type": {"name": "Blocks"}, "inwardIssue": {"key": a}}
                            for n, (a, b) in self.links.items() if b == key]
         f["status"] = {"name": i["status"], "statusCategory": {"key": self.CATEGORIES[i["status"]]}}
@@ -164,6 +195,9 @@ class FakeJira:
                         if cutoff is None or dt.datetime.strptime(i["fields"]["updated"], "%Y-%m-%dT%H:%M:%S.000+0000")
                         .replace(tzinfo=dt.timezone.utc) >= cutoff]
                 return 200, {"issues": [self.issue(k) for k in keys], "isLast": True}
+            m = re.fullmatch(r"/rest/api/3/issue/([A-Z]+-\d+)/comment", p)
+            if m and method == "GET":
+                return 200, self.comments(m[1], int(query.get("startAt", ["0"])[0]))
             m = re.fullmatch(r"/rest/api/3/issue(?:/([A-Z]+-\d+))?(/transitions)?", p)
             if m:
                 key, transitions = m[1], m[2]

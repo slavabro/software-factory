@@ -17,7 +17,7 @@ for building (its test layout, its conventions). Follow it as you follow the rep
 ## 1. Find the design and the task
 
 - No key: stop. Interactive runs ask for one; list the open tasks with `factory task board`.
-- `factory task show KEY --json` gives the task (fields, parent, the ask). `factory task design-path KEY` prints where
+- `factory task show KEY --json` gives the task (fields, parent, the ask: its body and `comments`). `factory task design-path KEY` prints where
   its design lives: use what it prints, never build the path yourself. A design split into parts (a backend file, a
   frontend file) sits beside the main file: read them all.
 - No design: say the task has none yet and stop. It needs the design stage first.

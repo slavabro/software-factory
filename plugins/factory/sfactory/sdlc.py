@@ -2756,8 +2756,10 @@ def _flow_main(args: argparse.Namespace, cfg: Config, project: Project) -> int:
         if args.run_action == "outputs":
             print(flow.outputs_text(run))
             return 0
-        if args.run_action == "stop":
-            out(runlog.finish(run.id, "stopped").as_dict())
+        if args.run_action == "stop":  # read at the checkout: a stop holds even when the run's worktree has gone
+            with flow.at_ref(cfg.root, f"origin/{cfg.default_branch}") as merged:
+                ended = flow.close(merged, run.id, "stopped", who="cli")
+            out(runlog.get(run.id).as_dict() | {"events": ended["events"]})
             return 0
         with flow.at_ref(Path(run.root), f"origin/{cfg.default_branch}") as merged:
             if args.run_action == "next":

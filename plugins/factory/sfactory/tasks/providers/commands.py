@@ -1,6 +1,7 @@
 """The commands adapter: any tracker with no adapter of its own, through the project's commands (backlog.md, section
 4). Each operation is a command in `[tracker.commands]`, run in the repo's root with its request as JSON on stdin; it
-prints JSON on stdout: a task is the model's fields by name (task.to_dict), anything else under `extra`.
+prints JSON on stdout: a task is the model's fields by name (task.to_dict), its comments as `comments`
+([{author, at, body}, …], oldest first), anything else under `extra`.
 
     tasks    {}                                  → [task, …]
     get      {"key": "12"}                       → task
