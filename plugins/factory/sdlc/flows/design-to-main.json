@@ -5,6 +5,7 @@
   "department": "design",
   "patch": {
     "skip": [
+      "design-unasked",
       "build",
       "docs",
       "look",

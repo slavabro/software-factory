@@ -405,6 +405,8 @@ class DesignReview(Session):
         began = flow.begin(self.p, run_id, "review")
         self.assertTrue(began["ok"], began)
         (Path(began["out"]) / "review-findings.md").write_text(findings)  # what the skill keeps, as it says to
+        (Path(began["out"]) / "review.json").write_text('{"lenses": [], "findings": []}')
+        (Path(began["out"]) / "flags.json").write_text('{"flags": []}')
         flow.end(self.p, run_id, "review", "ok")
         return began
 
@@ -425,7 +427,8 @@ class DesignReview(Session):
         self.assertIn("please do a full review", began["context"])  # the words reach the prompt verbatim
         files = files_of(run_id, "review", 2)
         self.assertEqual(sorted(files), sorted(flow.REENTRY_FILES))
-        self.assertIn(f"in {outputs.folder(run_id, 'review', 1)}: review-findings.md.", files["previous.md"])
+        self.assertIn(f"in {outputs.folder(run_id, 'review', 1)}: flags.json, review-findings.md, review.json.",
+                      files["previous.md"])
         self.assertIn("Attempt 1 ended ok.", files["previous.md"])
         self.assertIn("in these words: Name the table; please do a full review", files["feedback.md"])
         self.assertIn("- design.md: changed (+1 -0)", files["changes.md"])

@@ -409,6 +409,37 @@ class Steps(unittest.TestCase):
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(f"# #{key}: x\n\n## Scope\n\n```toml\n{scope}\n```\n\n## Technical Design\n")
 
+    def judged(self, findings: list[dict], flags: list[dict]) -> tuple[str, Path, dict[str, str]]:
+        """`design-unasked` on a review that kept these findings and flags: what it said, its folder, its env."""
+        kept, out = (Path(tempfile.mkdtemp(dir=self.base)) for _ in range(2))  # the rule reads files, not the run
+        (kept / "review.json").write_text(json.dumps({"lenses": [{"name": "architect", "reported": True}],
+                                                      "findings": findings}))
+        (kept / "flags.json").write_text(json.dumps({"flags": flags}))
+        env = {"FACTORY_RESULT": str(out / "result.json"), "FACTORY_OUT": str(out), "FACTORY_IN_REVIEW": str(kept / "review.json"),
+               "FACTORY_IN_FLAGS": str(kept / "flags.json")}
+        return steps.design_unasked(env, self.repo), out, env
+
+    def test_design_unasked_keeps_auto_ok_only_with_no_blocking_finding_left_and_no_red_flag(self):
+        """Whether the person sees the design is the rule's, from the review's typed findings and the flags it named:
+        the agent only says which flags apply."""
+        blocking = {"lenses": ["architect"], "severity": "blocking", "place": "Technical Design",
+                    "finding": "two owners of the table", "applied": False}
+        said, out, _ = self.judged([blocking], [])
+        self.assertFalse((out / "auto-ok.md").exists())
+        self.assertIn("a blocking finding is left: Technical Design: two owners of the table", said)
+        said, out, _ = self.judged([], [{"flag": "interface", "why": "the CLI's output changes"}])
+        self.assertFalse((out / "auto-ok.md").exists())
+        self.assertIn("red flag interface: the CLI's output changes", said)
+        said, out, _ = self.judged([{**blocking, "applied": True}, {**blocking, "severity": "major"}], [])
+        self.assertEqual((out / "auto-ok.md").read_text().strip(), said)
+        self.assertIn("no blocking finding is left and no red flag applies", said)
+
+    def test_design_unasked_refuses_flags_out_of_the_triage_list_and_findings_without_applied(self):
+        with self.assertRaisesRegex(steps.StepError, "`risky` is not a red flag \\(data, interface"):
+            self.judged([], [{"flag": "risky", "why": "x"}])
+        with self.assertRaisesRegex(steps.StepError, "finding 1: `applied` is true or false"):
+            self.judged([{"lenses": ["architect"], "severity": "minor", "place": "p", "finding": "f"}], [])
+
     def test_scope_adds_the_designs_blockers_to_the_task_and_writes_no_result(self):
         first, second = (self.tracker.create(Draft(title=t)).key for t in ("One", "Two"))
         key = self.tracker.create(Draft(title="Three", blocked_by=(first,))).key

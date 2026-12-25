@@ -1077,7 +1077,7 @@ class TheShippedStageSkills(unittest.TestCase):
 
 
 class TheShippedFlow(unittest.TestCase):
-    IDS = ["start", "design", "review", "look-plan", "report", "approve", "revise-design", "build", "docs", "complete",
+    IDS = ["start", "design", "review", "look-plan", "design-unasked", "report", "approve", "revise-design", "build", "docs", "complete",
            "gate", "bar", "open-pr", "checks", "look", "evals", "name-in-pr", "sync", "unasked", "report-merge",
            "approve-merge", "revise-merge", "queue", "landed"]
     PLAN = IDS  # it calls no other flow: CI on the pull request is the one full test run
