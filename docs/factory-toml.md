@@ -155,11 +155,12 @@ replace = { "factory:design-task" = "skill:my-design" }  # a factory block the r
 name = "data-access"
 skill = "data-access-layer"   # a skill of the repo, or factory:<skill>
 mode = "both"                 # design, code or both
-when = ["common/data/**", "storage/**"]   # changed paths (code) or paths the design names (design); the one glob dialect of
+when = ["common/data/**", "storage/**"]   # changed paths (code), or the design's `## Scope` files (design; a design with no
+                                          # Scope: the paths it names, and its words decide too); the one glob dialect of
                                           # [[verify.tier]]: `**` crosses folders, `*` does not cross `/`
 when_also = ["more/paths/**"]             # path globs ADDED to the lens's own `when` (a shipped lens's or a practice's), so a
                                           # project adds its places without restating the factory's globs
-when_text = ["schema", "migration"]       # regexes on the design's words (design mode)
+when_text = ["schema", "migration"]       # regexes on the words of a design that declares no Scope (design mode)
 when_added = ["send_notification"]        # regexes on the diff's added lines (code mode)
 
 [practices]                   # best practice the factory ships, read by builders and reviewers (docs/designs/practice-rules.md)
