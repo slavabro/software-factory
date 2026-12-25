@@ -390,17 +390,17 @@ class EngineInstallTest(unittest.TestCase):
         drained = subprocess.CompletedProcess([], 0, json.dumps({"b1": {"may_stop": True, "said": "drained"}}), "")
         with mock.patch.object(engine, "engine_cli", return_value=drained) as cli:
             self.assertEqual(engine.retire(self.tmp / "py", keep="b2"), ["retired build b1 (drained)"])
-        # every old build asked at once, waited for by the engine against one deadline (engine/ops.py, wait_drained)
-        cli.assert_called_once_with(self.tmp / "py", "drained", "--build-id", "b1", "--wait", "--json", capture=True)
+        # every old build asked once, at once: one not drained yet is kept for a later upgrade, never waited for
+        cli.assert_called_once_with(self.tmp / "py", "drained", "--build-id", "b1", "--json", capture=True)
         self.assertFalse(engine.worker_log("b1").exists())  # a retired build leaves no log behind
         self.assertTrue(engine.worker_log("b2").exists())
         (engine.BUILDS / "b3").mkdir(parents=True)
         engine.worker_log("b3").write_text("started\n")
         pinned = subprocess.CompletedProcess([], 1, json.dumps({"b3": {"may_stop": False, "said": "1 open run(s)"}}), "")
         with mock.patch.object(engine, "engine_cli", return_value=pinned) as cli:
-            self.assertEqual(engine.retire(self.tmp / "py", keep="b2", wait=False),
+            self.assertEqual(engine.retire(self.tmp / "py", keep="b2"),
                              ["build b3 kept: 1 open run(s); it is retired at an upgrade after that"])
-        cli.assert_called_once_with(self.tmp / "py", "drained", "--build-id", "b3", "--json", capture=True)  # no wait
+        cli.assert_called_once_with(self.tmp / "py", "drained", "--build-id", "b3", "--json", capture=True)
         unreadable = subprocess.CompletedProcess([], 2, "", "no server")
         with mock.patch.object(engine, "engine_cli", return_value=unreadable):
             self.assertEqual(engine.retire(self.tmp / "py", keep="b2"),
@@ -475,8 +475,8 @@ class EngineInstallTest(unittest.TestCase):
                     self.assertEqual(engine.prune_stores("b2"), ["deleted old store files: api.db"])
         self.assertTrue((state / "runs.db").exists())  # the service's run log, though no longer this one's name
 
-    def test_a_deploy_skips_the_upkeep_wait_when_reconcile_failed_and_says_so(self):
-        waited = []
+    def test_a_deploy_whose_reconcile_failed_says_so_and_still_retires_what_is_drained(self):
+        retired = []
         with mock.patch.object(engine, "snapshot", return_value=("b1", self.tmp / "b1")), \
              mock.patch.object(engine, "ensure_venv", return_value=self.tmp / "py"), \
              mock.patch.object(engine, "_service_present", return_value=True), \
@@ -484,12 +484,11 @@ class EngineInstallTest(unittest.TestCase):
              mock.patch.object(engine, "engine_cli", lambda python, *a, capture=False: subprocess.CompletedProcess(
                                a, 1 if a[0] == "reconcile" else 0, "", "no server" if a[0] == "reconcile" else "")), \
              mock.patch.object(engine, "start_desk", return_value=None), \
-             mock.patch.object(engine, "retire", lambda python, keep, wait=True: waited.append(wait) or []), \
+             mock.patch.object(engine, "retire", lambda python, keep: retired.append(keep) or []), \
              mock.patch.object(engine, "prune_stores", return_value=[]):
             out = engine.deploy()
-        self.assertEqual(waited, [False])
-        self.assertIn("reconcile failed, so the engine's upkeep was not moved: old builds it holds are kept, not "
-                      "waited for", out)
+        self.assertEqual(retired, ["b1"])  # read once either way: nothing is waited for
+        self.assertIn("reconcile failed, so the engine's upkeep was not moved: old builds it holds are kept", out)
 
     def test_a_deploy_ends_by_deleting_old_store_files(self):
         with mock.patch.object(engine, "snapshot", return_value=("b1", self.tmp / "b1")), \

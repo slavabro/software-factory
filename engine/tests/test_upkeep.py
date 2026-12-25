@@ -1,5 +1,5 @@
 """The engine's own upkeep leaves an old build at a deploy (engine/workflows/__init__.py, UPKEEP; ops.move_upkeep,
-ops.wait_drained), against a real local Temporal server with two Pinned workers: a feed continues as new onto the
+ops.build_status), against a real local Temporal server with two Pinned workers: a feed continues as new onto the
 new build, a scheduled pass ends on the old one, and then nothing holds the old build. A feed outlives a read that
 fails. Stand-in activities say which build ran them."""
 
@@ -220,6 +220,18 @@ class ForgetVersionsTest(unittest.IsolatedAsyncioTestCase):
         except RPCError:  # no worker has polled yet
             return []
         return sorted(v.deployment_version.build_id for v in d.worker_deployment_info.version_summaries)
+
+    async def test_a_replaced_build_may_stop_once_the_server_calls_it_drained(self):
+        async with make_worker(self.client, self.settings, build="first", activities=[]):
+            await self.current("first")
+            async with make_worker(self.client, self.settings, build="second", activities=[]):
+                await self.current("second")
+                self.assertFalse((await ops.build_status(self.client, "first")).may_stop)
+
+                async def drained() -> bool:
+                    return (await ops.build_status(self.client, "first")).may_stop
+
+                await eventually(drained, "the server's own drainage (its grace: a second here)")
 
     async def test_the_servers_records_of_old_builds_go_once_drained_and_unpolled_never_the_current_or_installed(self):
         for build in ("never", "kept"):  # workers that polled, never current: one no longer installed, one still is

@@ -24,7 +24,7 @@ import threading
 import time
 import uuid
 from collections import Counter
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import asdict, dataclass, field, replace
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -157,7 +157,8 @@ class BuildStatus:
     current: bool
     pinned: int = 0  # open runs pinned to it, counted now (the server's own drainage status lags by minutes)
     upkeep: int = 0  # how many of those are the engine's own upkeep (workflows.UPKEEP), which a deploy moves off it
-    settled: bool = True  # not replaced so lately that the count may miss a run (VISIBILITY_GRACE)
+    settled: bool = True  # the server calls it drained (its own visibility grace passed), or it was never current
+    since: str = ""  # when it stopped being current (ISO), as the server has it; "" for the current one
 
     @property
     def may_stop(self) -> bool:
@@ -166,7 +167,8 @@ class BuildStatus:
 
     @property
     def settling(self) -> bool:
-        """Nothing counted on it, but replaced too lately to trust that yet: free within VISIBILITY_GRACE."""
+        """Nothing counted on it, but the server does not call it drained yet (its own grace): free at an upgrade
+        after it does."""
         return self.known and not self.current and not self.pinned and not self.settled
 
     @property
@@ -517,19 +519,9 @@ def pinned_query(build: str) -> str:
             f" AND {still_open}")
 
 
-VISIBILITY_GRACE = 180.0  # seconds after a build stops being current before a count of runs pinned to it is trusted:
-# the server's visibility can lag what was just started on it (the server's own drainage check waits as long)
-
-
-def upkeep_patience() -> float:
-    """Seconds a deploy waits for the engine's upkeep to leave old builds: its longest run (workflows.UPKEEP_LONGEST,
-    from each upkeep workflow's own activity timeouts) and a minute."""
-    from engine.workflows import UPKEEP_LONGEST
-
-    return UPKEEP_LONGEST.total_seconds() + 60
-
-
-async def build_status(client: Client, build: str, grace: float = VISIBILITY_GRACE) -> BuildStatus:
+async def build_status(client: Client, build: str) -> BuildStatus:
+    """The build as the server has it: current or not, when it stopped being, whether the server calls it drained (its
+    own drainage, which waits out its visibility's lag), and the open runs pinned to it counted now."""
     version = WorkerDeploymentVersion(deployment_name=DEPLOYMENT, build_id=build)
     try:
         resp = await client.workflow_service.describe_worker_deployment_version(
@@ -541,34 +533,33 @@ async def build_status(client: Client, build: str, grace: float = VISIBILITY_GRA
         raise
     info = resp.worker_deployment_version_info
     current = info.status == WorkerDeploymentVersionStatus.WORKER_DEPLOYMENT_VERSION_STATUS_CURRENT
-    settled = True
-    changed = [getattr(info, f) for f in ("routing_changed_time", "last_deactivation_time") if info.HasField(f)]
-    if not current and changed:  # its routing last changed then: when it stopped being current
-        latest = max(t.ToDatetime(tzinfo=timezone.utc) for t in changed)
-        settled = (datetime.now(timezone.utc) - latest).total_seconds() >= grace
+    changed = [getattr(info, f).ToDatetime(tzinfo=timezone.utc) for f in ("routing_changed_time", "last_deactivation_time")
+               if info.HasField(f)]
+    since = max(changed).isoformat() if changed and not current else ""
+    drained = info.drainage_info.status == VersionDrainageStatus.VERSION_DRAINAGE_STATUS_DRAINED
+    # the server drains a build once it stops being current: one it never began draining was never current
+    never_current = info.drainage_info.status == VersionDrainageStatus.VERSION_DRAINAGE_STATUS_UNSPECIFIED
     query = pinned_query(build)
     pinned = (await client.count_workflows(query)).count
     upkeep = (await client.count_workflows(f"{query} AND WorkflowType IN ({_upkeep_types()})")).count if pinned else 0
-    return BuildStatus(build, known=True, current=current, pinned=pinned, upkeep=upkeep, settled=settled)
+    return BuildStatus(build, known=True, current=current, pinned=pinned, upkeep=upkeep,
+                       settled=current or drained or never_current, since=since)
 
 
-async def wait_drained(client: Client, builds: list[str], patience: float | None = None, every: float = 2.0,
-                       grace: float = VISIBILITY_GRACE) -> dict[str, BuildStatus]:
-    """Each build's status, all asked at once against one deadline (`patience` seconds; by default
-    upkeep_patience()): a build is waited for while only the engine's upkeep holds it or it was replaced too lately for
-    its count to be trusted, and answered at once when it may stop or a person's or a flow's run holds it (which ends
-    when it ends)."""
-    deadline = time.monotonic() + (upkeep_patience() if patience is None else patience)
-
-    async def one(build: str) -> BuildStatus:
-        while True:
-            status = await build_status(client, build, grace)
-            if not (status.held_by_upkeep or status.settling) or time.monotonic() >= deadline:
-                return status
-            await asyncio.sleep(every)
-
-    got = await asyncio.gather(*(one(b) for b in builds))
-    return dict(zip(builds, got))
+def kept_words(builds: Sequence[BuildView]) -> str:
+    """The builds kept besides the current one, each with its worker up: "kept: N builds draining (oldest since T
+    ago)", and those drained, which the next upgrade retires; "" when none is kept."""
+    old = [b for b in builds if not b.current and b.server is not None and b.server.known]
+    draining = [b for b in old if not b.server.may_stop]  # type: ignore[union-attr]
+    drained = len(old) - len(draining)
+    said = []
+    if draining:
+        times = [datetime.fromisoformat(b.server.since) for b in draining if b.server and b.server.since]
+        oldest = f" (oldest since {ui_fmt.ago((datetime.now(timezone.utc) - min(times)).total_seconds())})" if times else ""
+        said.append(f"kept: {ui_fmt.plural(len(draining), 'build')} draining{oldest}")
+    if drained:
+        said.append(("kept: " if not draining else "") + f"{drained} drained, retired at the next upgrade")
+    return "; ".join(said)
 
 
 async def current_version(client: Client) -> str | None:
