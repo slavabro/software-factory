@@ -942,7 +942,7 @@ then changes like any flow of its own:
 |---|---|
 | `release-notes` | Write the notes (Fill a template `release-notes`, from merged PRs and commits since the last tag) → Check the notes (back once) → Approve the notes (Document review, notes.md in full) → Add to the changelog (`CHANGELOG.md`, at the top) → Open the PR → Publish the release (once merged; the tag is the run's data `tag`) |
 | `architecture-doc` | Write the architecture doc (Fill a template `architecture`, from the repo map, into `docs/architecture.md` and kept) → Check the doc (back once) → Approve the doc → Open the PR |
-| `upgrade` | Upgrade agent (one change on the run's branch, `pr.md`) → Is there an upgrade to land? (no: the run ends) → No deprecations in our code (back once) → Open the upgrade PR → Wait for the checks (red: back to the upgrade with the log, twice) |
+| `upgrade` | Plan the upgrade (code, `factory upgrade plan`: less what an open PR moves, each package's class from its advisories, bump and the `[upgrade] risky` glob, and this run's one PR; nothing left: the run ends without an agent) → Upgrade agent (reads the notes of the planned moves; one change on the run's branch, `pr.md`) → Is there an upgrade to land? (no: the run ends) → No deprecations in our code (back once) → Open the upgrade PR → Wait for the checks (red: back to the upgrade with the log, twice) |
 | `efficiency` · `skills-review` | the factory's own capabilities, as flows |
 
 Flows the factory ships to every project (no copy needed; patch them as above): `doctor`, `test-suite` and `deprecation-check` (Quality's, called by the others, below), `feature-delivery` (start → design →

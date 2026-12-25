@@ -2,6 +2,7 @@
 
     factory config                         the repo's resolved .factory.toml
     factory upgrade scan [--json|--md]     what can be upgraded, how far, with release-notes links
+    factory upgrade plan [--json]          the run's plan: what one PR takes, what waits, what becomes a task
     factory upgrade deprecations [FILE]    deprecation warnings from our own code in test/build output (stdin if no FILE)
     factory efficiency scan [--since 7d] [--all] [--json] [--top N]
                                            wasted tokens and repeated work in agent sessions, factory runs and the
@@ -250,6 +251,12 @@ def step(cfg: config_mod.Config, args: argparse.Namespace) -> int:
             from . import upgrade
 
             summary, links = upgrade.check_deprecations(cfg), []
+        elif args.action == "upgrade-plan":
+            from . import upgrade
+
+            made = upgrade.plan(cfg.root, upgrade.scan(cfg))
+            out = Path(os.environ["FACTORY_OUT"]) if os.environ.get("FACTORY_OUT") else Path.cwd()
+            summary, links, outcome = upgrade.write_plan(made, out), [], made["outcome"]
         else:
             src = args.file or as_file(given("file"))
             into = args.into or given("into")  # a folder: the file is named after the day and what the run acts on
@@ -496,6 +503,8 @@ def main(argv: list[str] | None = None) -> int:
     up = sub.add_parser("upgrade").add_subparsers(dest="action", required=True)
     sc = up.add_parser("scan")
     sc.add_argument("--json", action="store_true")
+    pl = up.add_parser("plan")
+    pl.add_argument("--json", action="store_true")
     dp = up.add_parser("deprecations")
     dp.add_argument("file", nargs="?", type=Path)
     dp.add_argument("--json", action="store_true")
@@ -553,6 +562,8 @@ def main(argv: list[str] | None = None) -> int:
     st.add_parser("changed", help="did a step (input step), or the run's branch, change files: reports `changed` or `unchanged`")
     st.add_parser("bar", help="hold the change to the review's bar (inputs review, fix): findings at it go back to the build")
     st.add_parser("deprecations", help="run [upgrade] deprecation_check; fails on a deprecation from our code")
+    st.add_parser("upgrade-plan", help="the upgrade's plan (plan.json, plan.md): what this run's PR takes, what waits, "
+                  "what becomes a task; reports `nothing` when nothing is left for the agent")
     ef = sub.add_parser("efficiency").add_subparsers(dest="action", required=True)
     es = ef.add_parser("scan")
     es.add_argument("--since", help="window: 7d, 24h, 2w or a date (default: [efficiency] since)")
@@ -588,6 +599,17 @@ def main(argv: list[str] | None = None) -> int:
     if args.cmd == "upgrade" and args.action == "scan":
         result = upgrade.scan(cfg)
         print(json.dumps(result.as_dict(), indent=2) if args.json else upgrade.markdown(result))
+        return 0
+    if args.cmd == "upgrade" and args.action == "plan":
+        made = upgrade.plan(cfg.root, upgrade.scan(cfg))
+        if args.json:
+            print(json.dumps(made, indent=2))
+        else:
+            import tempfile
+
+            with tempfile.TemporaryDirectory() as tmp:
+                upgrade.write_plan(made, tmp)
+                print((Path(tmp) / "plan.md").read_text(), end="")
         return 0
     if args.cmd == "upgrade" and args.action == "deprecations":
         text = args.file.read_text(errors="replace") if args.file else sys.stdin.read()

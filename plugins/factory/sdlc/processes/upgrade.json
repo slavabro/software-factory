@@ -19,13 +19,27 @@
   },
   "steps": [
     {
+      "id": "plan",
+      "block": "factory:upgrade-plan",
+      "stage": "Upgrade",
+      "description": "Plan the upgrade",
+      "exits": {
+        "nothing": "end"
+      }
+    },
+    {
       "id": "upgrade",
       "block": "factory:upgrade",
-      "stage": "Upgrade",
       "makes": [
         "pr.md",
         "tasks.json"
-      ]
+      ],
+      "inputs": {
+        "plan": {
+          "from": "plan",
+          "file": "plan.md"
+        }
+      }
     },
     {
       "id": "file-tasks",
