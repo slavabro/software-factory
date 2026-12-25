@@ -197,6 +197,13 @@ class Board(unittest.TestCase):
                          ["open", "approved", "stage:Design", "stage:Build", "stage:Land", "done", "dropped"])
         self.assertEqual(b.card("2").column, "done")
 
+    def test_a_board_reads_the_runs_on_its_tasks_and_no_others(self):
+        with runs_db():
+            on_task = runlog.start("o/r", "/x", "feature-delivery", target="task", subject="1", executor="engine")
+            runlog.start("o/r", "/x", "dispatch", executor="engine")  # on the project: not the board's
+            runlog.start("o/other", "/x", "feature-delivery", target="task", subject="1", executor="engine")
+            self.assertEqual([r.id for r in board.runs_of("o/r")], [on_task.id])
+
     def test_an_approved_task_sits_in_its_column_until_a_run_takes_it(self):
         from sfactory.tasks import cli as tasks_cli
         b = self.make([task("1", status="approved"), task("2")])

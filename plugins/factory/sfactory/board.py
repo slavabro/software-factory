@@ -463,12 +463,20 @@ def flows_of(project: Any, known: frozenset[str]) -> dict[str, FlowInfo]:
     return out
 
 
+def runs_of(project: str) -> list[Any]:
+    """The runs a board reads: those on the project's tasks, through the run log's subject index, so the runs of
+    support, dispatch and the like cost it nothing. A page that builds the board more than once reads them once and
+    passes them to each build (`load`'s `runs`)."""
+    from . import runlog
+
+    return runlog.find(project, target="task")
+
+
 def load(project: Any, filters: Filters, *, store: Any = None, runs: list[Any] | None = None,
          designs_root: Path | None = None) -> tuple[Board, TaskSettings, Bindings]:
     """The board of an SDLC project (sdlc.load, or flow.at_ref for the default branch's): its settings and flows,
     its tasks from the projection, its runs from the run log."""
     from . import org as org_mod
-    from . import runlog
     from .tasks import port, settings as settings_mod
     from .tasks.store import TaskStore
 
@@ -489,7 +497,7 @@ def load(project: Any, filters: Filters, *, store: Any = None, runs: list[Any] |
     departments = {d.id: d.name for d in org_mod.load().departments}
     default = project.catalog.actions.get("task.start", {}).get("flow", "")
     built = build(cfg.project, settings, store.tasks(cfg.project), store.buckets(cfg.project),
-                  store.feed(cfg.project), runlog.runs(cfg.project) if runs is None else runs, flows_of(project, frozenset(departments)),
+                  store.feed(cfg.project), runs_of(cfg.project) if runs is None else runs, flows_of(project, frozenset(departments)),
                   bindings, default, filters, departments, source=source, link=link,
                   root=designs_root or cfg.root)
     return built, settings, bindings

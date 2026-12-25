@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import io
 import json
 import os
 import re
@@ -24,7 +25,7 @@ import threading
 import time
 import uuid
 from collections import Counter
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterator, Mapping
 from dataclasses import asdict, dataclass, field, replace
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -242,6 +243,36 @@ def read_actions(settings: EngineSettings) -> list[Change]:
     return out
 
 
+def actions_newest(settings: EngineSettings) -> Iterator[Change]:
+    """The log's changes newest first, read backwards from its end a file-system block at a time: a reader that wants
+    a recent window stops at its edge and reads that much, however long the log has grown. A line that isn't a whole
+    change is skipped, as `read_actions` skips it."""
+    path = settings.state / ACTIONS_LOG
+    try:
+        f = open(path, "rb")
+    except FileNotFoundError:
+        return
+    with f:
+        block = os.fstat(f.fileno()).st_blksize or io.DEFAULT_BUFFER_SIZE  # the file system's own read size
+        end = f.seek(0, os.SEEK_END)
+        rest = b""  # the start of a line whose beginning is in a block not read yet
+        while end > 0:
+            start = max(0, end - block)
+            f.seek(start)
+            lines = (f.read(end - start) + rest).split(b"\n")
+            end, rest = start, lines[0] if start else b""
+            for line in reversed(lines[1:] if start else lines):
+                if change := _change(line):
+                    yield change
+
+
+def _change(line: bytes) -> Change | None:
+    try:
+        return Change(**json.loads(line.decode(errors="replace")))
+    except (ValueError, TypeError):
+        return None
+
+
 @dataclass(frozen=True)
 class TestServerSweeps:
     """What the engine's sweeps of leftover test servers did in a window (activities/upkeep.py logs each)."""
@@ -253,13 +284,16 @@ class TestServerSweeps:
 
 def test_server_sweeps(settings: EngineSettings, hours: int = 24) -> TestServerSweeps:
     since = (datetime.now(timezone.utc) - timedelta(hours=hours)).isoformat(timespec="seconds")
-    stopped, failed, last = 0, [], None
-    for c in read_actions(settings):
-        if c.action != upkeep_acts.ACTION or c.time < since or not isinstance(c.after, dict):
+    stopped, last = 0, None
+    failed: list[str] = []
+    for c in actions_newest(settings):
+        if c.time < since:
+            break  # older than the window: the rest is older still
+        if c.action != upkeep_acts.ACTION or not isinstance(c.after, dict):
             continue
         stopped += len(c.after.get("stopped", []))
-        failed += c.after.get("failed", [])
-        last = c.time
+        failed[:0] = c.after.get("failed", [])  # oldest first, as the sweeps logged them
+        last = last or c.time
     return TestServerSweeps(stopped, tuple(failed), last)
 
 
@@ -2313,7 +2347,7 @@ def answered(settings: EngineSettings, days: int = ANSWERED_DAYS) -> list[dict[s
     action log: when, who, the run and step, and the answer. A run in a developer's session is answered there."""
     since = datetime.now(timezone.utc) - timedelta(days=days)
     out = []
-    for c in reversed(read_actions(settings)):
+    for c in actions_newest(settings):
         if c.action != "flow-answer":
             continue
         try:
