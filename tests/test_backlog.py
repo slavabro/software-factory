@@ -622,9 +622,8 @@ class Steps(unittest.TestCase):
 
     def test_every_shipped_flow_files_what_a_step_kept_before_a_person_is_asked(self):
         # one path: a step keeps its tasks typed (tasks.json) and a filing step after it files them, before any person
-        # is asked (an answer may end the run). Not always the very next step: a step that needs no code gives the run's
-        # place back (runlog.step_away), so the delivery flows file with the other no-code steps before the merge
-        # question rather than between the bar and Open the PR.
+        # is asked (an answer may end the run). Not always the very next step: the delivery flows file with the other
+        # no-code steps before the merge question rather than between the bar and Open the PR.
         flows = {f"starter {name}": json.loads(path.read_text()).get("steps", []) for name, path in sdlc.starters().items()}
         project = sdlc.load(config.load(ROOT))
         flows.update({name: flow.plan(project, name) for name in project.processes})
