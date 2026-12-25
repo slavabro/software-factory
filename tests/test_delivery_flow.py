@@ -1077,13 +1077,25 @@ class TheShippedStageSkills(unittest.TestCase):
 
 
 class TheShippedFlow(unittest.TestCase):
-    IDS = ["start", "design", "review", "look-plan", "report", "approve", "revise-design", "build", "docs", "complete",
+    IDS = ["start", "design", "review", "look-plan", "report", "approve", "revise-design", "build", "scope", "docs",
+           "complete",
            "gate", "bar", "open-pr", "checks", "look", "evals", "name-in-pr", "sync", "unasked", "report-merge",
            "approve-merge", "revise-merge", "queue", "landed"]
     PLAN = IDS  # it calls no other flow: CI on the pull request is the one full test run
 
     def project(self, text='[verify]\ncommands = ["true"]\n[ci]\ngate = "Tests"\n', **kw):
         return sdlc.load(repo_with(self, text, **kw))
+
+    def test_a_build_that_needs_a_rules_file_goes_back_to_the_design_approval_before_anything_else(self):
+        """The approval opens the rules files the design lists, and no other (designscope.allowed). A build that finds
+        it needs another lists it in the design's Scope; the step right after it reports `widened`, and the run goes
+        to the person's approval of the wider scope before docs, completion or the gate spend anything on it."""
+        steps = {s["id"]: s for s in sdlc.shipped("feature-delivery")["steps"]}
+        order = [s["id"] for s in sdlc.shipped("feature-delivery")["steps"]]
+        self.assertEqual(order[order.index("build") + 1], "scope")
+        self.assertEqual((steps["scope"]["block"], steps["scope"]["exits"]), ("factory:scope", {"widened": "approve"}))
+        self.assertEqual(sdlc.factory_blocks()["factory:scope"].outcomes, ["widened"])
+        self.assertNotIn("scope", [s["id"] for s in sdlc.shipped("design-to-main")["steps"]])  # it builds nothing
 
     def test_the_step_ids_are_the_public_contract_a_patch_relies_on(self):
         steps = json.loads((ROOT / "plugins/factory/sdlc/flows/feature-delivery.json").read_text())["steps"]

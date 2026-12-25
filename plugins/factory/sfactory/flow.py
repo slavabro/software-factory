@@ -621,14 +621,16 @@ def preapproved(project: sdlc.Project, run: runlog.Run, entry: dict[str, Any]) -
     step that read the work agreed), or there is no `data` and that step is a script (a rule the project set, applied
     by a command, says it may). No file, no pass: the person is asked. Once somebody has answered the step in this run,
     it always asks (who sent work back sees it again), unless the rule is a script's and the last answer was a yes:
-    that script then says whether the yes still stands for the work as it is now."""
+    that script then says whether the yes still stands for the work as it is now. A `data` rule passes the step once
+    in a run: a run that comes back to it (a build that widened the approved scope) asks, for what the step that
+    agreed never saw."""
     rule = entry.get("preapproved") or {}
     if not rule:
         return False
     need = rule["if_kept"]
     answers = [s.result for s in run.steps if s.step == entry["id"] and not s.auto]
     if "data" in rule:
-        if not run.data.get(rule["data"]) or answers:
+        if not run.data.get(rule["data"]) or any(s.step == entry["id"] for s in run.steps):
             return False
     elif plan_kind(project, run.process, need["from"]) != "script" or answers[-1:] not in ([], ["approved"]):
         return False
@@ -1061,10 +1063,12 @@ def _reasons(project: sdlc.Project, run: runlog.Run, entry: dict[str, Any]) -> l
         said = next((str(o.get("note") or "").strip() for o in runlog.outputs(run.id) if o["seq"] == prev.seq), "")
         return [f"- {by[prev.step]['name']} failed" + (f": {_clip(said)}" if said else "") + "."]
     by = {e["id"]: e for e in plan(project, run.process)}
-    notes = {o["seq"]: str(o.get("note") or "").strip() for o in runlog.outputs(run.id)}
+    written = runlog.outputs(run.id)
+    notes = {o["seq"]: str(o.get("note") or "").strip() for o in written}
+    summaries = {o["seq"]: str(o.get("summary") or "").strip() for o in written}
     why = []
     for r in rows[mine[-1]:]:
-        if not _sends_back(r, by):
+        if not _sends_back(r, by) and not _routed(r, by):
             continue
         name, said = (by.get(r.step) or {}).get("name", r.step), notes.get(r.seq, "")
         if r.result in ("changes", "revise") and said:
@@ -1075,7 +1079,31 @@ def _reasons(project: sdlc.Project, run: runlog.Run, entry: dict[str, Any]) -> l
                        "Questions, then do that.")
         elif r.result in ("failed", "rejected"):
             why.append(f"- {name} {r.result}" + (f": {_clip(said)}" if said else "") + ".")
+        elif _routed(r, by):  # a passing word: what its command said is its summary
+            said = summaries.get(r.seq) or said
+            why.append(f"- {name} reported {r.cause}" + (f": {_clip(said)}" if said else "") + ".")
     return why[:REASONS_SHOWN]
+
+
+def _routed(row: runlog.StepRow, by: dict[str, dict[str, Any]]) -> bool:
+    """A step that passed reporting a word its `exits` routed (the build's wider scope, sent to the approval)."""
+    return row.result == "ok" and bool(row.cause) and row.cause in ((by.get(row.step) or {}).get("exits") or {})
+
+
+def goes_on(project: sdlc.Project, run: runlog.Run, entry: dict[str, Any]) -> str:
+    """What the step's own session is told when the run comes back to it with nothing sent back: its last attempt
+    ended done, a later step routed a word (and a person said yes to what it asked), and no failure, rejection or
+    request for changes came between. The session goes on from where it was, so only what is left is done; ""
+    when the step starts afresh."""
+    rows = [r for r in run.steps if r.ended]
+    mine = [i for i, r in enumerate(rows) if r.step in _mine(entry)]
+    if not mine or rows[mine[-1]].result != "ok":
+        return ""
+    by = {e["id"]: e for e in plan(project, run.process)}
+    since = rows[mine[-1] + 1:]
+    if any(_sends_back(r, by) for r in since) or not any(_routed(r, by) for r in since):
+        return ""
+    return feedback(project, run, entry)
 
 
 def _sends_back(row: runlog.StepRow, by: dict[str, dict[str, Any]]) -> bool:

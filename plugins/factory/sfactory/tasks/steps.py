@@ -224,6 +224,41 @@ def scope(env: Mapping[str, str], cwd: Path) -> str:
     return said
 
 
+def widened(env: Mapping[str, str], cwd: Path) -> str:
+    """After the build: the rules files the design's `## Scope` lists now and the approved design did not (the build
+    found it needs them, and the guard holds them until a person approves). Reports `widened`, naming them: the flow
+    takes the run back to the design approval, and the build goes on once the person approves the wider scope. A
+    file that is no rule needs no approval, so it is not named."""
+    run, root, settings, tracker = context(env, cwd)
+    key = run.on("task")
+    if not key:
+        raise StepError("the run has no task")
+    path = board.find_design(cwd, settings.designs, tracker.get(key))
+    if not path:
+        raise StepError(f"task {key} has no design file ({settings.designs})")
+    found, problems = designscope.read((cwd / path).read_text())
+    if found is None:
+        raise StepError(f"{path}: " + "; ".join(problems))
+    cfg = config_mod.governing(root, run.project, run.id)
+    opened = designscope.allowed(run.id, cwd, cfg.default_branch)
+    new = [f for f in designscope.rules(cfg, found.files) if f not in opened]
+    if not new:
+        said = "the build stayed within the approved scope"
+        _result(env, {"summary": said})
+        return said
+    named = ", ".join(f"`{f}`" for f in new)
+    said = (f"the design's Scope now lists {named}, which the approved design did not: the person approves the wider "
+            "scope, then the build writes " + ("it" if len(new) == 1 else "them") + " and what depends on "
+            + ("it" if len(new) == 1 else "them") + "; the rest of its last attempt stands")
+    _result(env, {"summary": said, "outcome": "widened"})
+    return said
+
+
+def _result(env: Mapping[str, str], result: Mapping[str, str]) -> None:
+    if path := env.get("FACTORY_RESULT"):
+        Path(path).write_text(json.dumps(dict(result)))
+
+
 KEPT_TASKS = "tasks.json"  # what a step leaves for later: {"tasks": [{"title", "body", "priority"?}]}
 
 
@@ -479,7 +514,7 @@ def intake_create(env: Mapping[str, str], cwd: Path) -> str:
 
 
 MOVE_PACE = 1.0  # seconds between writes: trackers rate-limit creation (GitHub's secondary limits)
-STEPS = {"apply": apply, "start": start, "scope": scope, "approved": approved, "file-tasks": file_tasks,
+STEPS = {"apply": apply, "start": start, "scope": scope, "widened": widened, "approved": approved, "file-tasks": file_tasks,
          "close": close, "move-check": move_check, "move": move, "intake-context": intake_context,
          "intake-check": intake_check, "intake-create": intake_create}
 

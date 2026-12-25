@@ -169,6 +169,8 @@ Re-read the whole design and make it consistent end to end:
 - No two lenses left conflicting instructions; each acceptance criterion is verifiable.
 - The `## Principles` section answers every rule of the `principles` practice, and the answers still hold for the
   design as the lenses left it.
+- What the plan needs that only a rules file grants (a tool an agent tier runs, a setting, a permission) has that
+  file in `## Scope`: the build may write no rules file the approval did not see.
 - It meets the factory's engineering rules (`factory rules engineering`): the generic base and its contract tests
   before the first implementation, each layer to its duty, every change of state a workflow run.
 - The design's own checks still hold, the same ones the design step answered: `factory look --check DESIGN` (only an
