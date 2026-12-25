@@ -137,7 +137,10 @@ class StaticRule(Repo):
         incident = project.processes["incident"]
         self.assertEqual(incident["triggers"], [ON_ENV])  # bound to no event by default
         entries = {e["id"]: e for e in flow.plan(project, "incident")}
-        self.assertEqual(list(entries), ["facts", "write", "approve", "revise-write", "hold", "add", "open-pr"])
+        self.assertEqual(list(entries), ["facts", "write", "check", "approve", "revise-write", "hold", "add", "open-pr"])
+        # code checks every section of the template is answered before a person reads it (engineering rules §7)
+        self.assertEqual((entries["check"]["block"], entries["check"]["inputs"]["template"]),
+                         ("factory:check-doc", {"template": "incident-report"}))
         self.assertEqual((entries["hold"]["face"], entries["hold"]["when"]), ("production", "hold_releases"))
         self.assertEqual(project.catalog.actions["environment.incident"]["flow"], "incident")
         # a project binds it to production's events in its own copy: a decision comes before the hold

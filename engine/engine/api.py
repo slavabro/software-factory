@@ -916,9 +916,10 @@ READS: dict[str, Read] = {r.name: r for r in (
     Read("pipeline", "/projects/{project}/ci/pipelines/{id}", "one CI run, as its stages", _pipeline),
     Read("runs", "/runs", "the latest flow runs (limit, up to 200)",
          lambda ctx, p: factory_runlog.recent(_bounded(p, "limit", 20, 200))),
-    Read("run", "/runs/{id}", "one run: its steps and what each did, and where its machine time was lost (`lost`: "
-         "each class's seconds, `lost_parts` with each round's sender and cause, each lost attempt; null when its "
-         "flow can't be read)", _run),
+    Read("run", "/runs/{id}", "one run: its steps and what each did (actions: each command and its exit; a `woke` "
+         "row is the event a waiting step's wait was for, ts when it happened and seconds the lag to hear it), and "
+         "where its machine time was lost (`lost`: each class's seconds, `lost_parts` with each round's sender and "
+         "cause, each lost attempt; null when its flow can't be read)", _run),
     Read("deploy", "/engine/deploys/{id}", "an engine deploy: its log and whether it has ended", _deploy),
     Read("templates", "/projects/{project}/templates", "every document template the project's flows can use",
          lambda ctx, p: ops.templates_view(ctx.settings, _project(ctx, p))),

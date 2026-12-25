@@ -152,7 +152,7 @@ Say: task key and name, the design's path, files created and changed, checklist 
 each acceptance criterion, the named tests' result, and what comes next (docs, then completion).
 
 Boundaries: never edit the project's rules (its skills folders, `.factory.toml`, the SDLC folder `.factory/`) beyond
-the rules files the approved design's `## Scope` lists; the guard holds every other. A build that needs one more adds
-it to the design's `## Scope` `files`, says in its Open Questions what the file must grant and why, does the rest of
+the rules files the approved design's Files table lists; the guard holds every other. A build that needs one more adds
+it to the design's Files table (a row, Action Modify), says in its Open Questions what the file must grant and why, does the rest of
 the work, and returns done without touching that file: the step after it takes the run back to the person, who
 approves the wider scope, and this same session goes on to write it and what depends on it.

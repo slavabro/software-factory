@@ -63,7 +63,7 @@ from engine.readings import Kept, Reading, Readings, Stamped, Unanswered
 from engine.factory import agent as factory_agent
 from engine.factory import flow as factory_flow
 from engine.factory import install, keptpage, outputs, runlog, ui
-from engine.models import FlowRef, FlowResult
+from engine.models import FlowRef
 from engine.settings import EngineSettings
 from engine.support import service as support_service
 
@@ -515,8 +515,7 @@ class Desk:
             still = any(i["run"] == args.get("run") and i["step"] == args.get("step") for i in items)
             notice += pages.answer_notice(args, recorded=not still)
         elif args.get("done") == "act":  # a support case closed from its row
-            notice += (pages.notice("done", "Done", f"{args.get('what', '')}.") if args.get("finished") else
-                      pages.notice("running", "Started", f"{args.get('what', '')}: {args.get('flow_name', '')} runs now."))
+            notice += pages.notice("running", "Started", f"{args.get('what', '')}: {args.get('flow_name', '')} runs now.")
         elif args.get("done") == "discuss":
             with self._flows_lock:
                 said = self._discussed.get(args.get("run", ""))
@@ -818,9 +817,8 @@ class Desk:
             costs = self.readings.ask("costs", "costs", lambda: ops.costs_view(settings))  # never waits for it
             started = (pages.notice("running", "Started", f"{args.get('what', '')}: {args.get('flow_name', '')} runs "
                                     "now; Running now shows where it is.") if args.get("done") == "act" else "")
-            if args.get("done") == "production-settings":  # a PR, or its settings.change run still going: not Done
-                started = (pages.notice("running", "PR opened", f"{args['pr']}; the change applies once you merge it.")
-                           if args.get("pr") else pages.change_started())
+            if args.get("done") == "production-settings":  # its settings.change run opens the PR: not Done
+                started = pages.change_started()
             return Response(200, pages.product_production_page(
                 settings, chosen, machines, control, form, pages.notice("done", "Done", said) if said else started,
                 fleet=fleet, spend=costs,
@@ -930,7 +928,7 @@ class Desk:
             return Response(404, pages.message_page(settings, "Not found", "That is not one of the engine's repos."))
         if path == "/ci/project":
             read = self.ci(settings, name)
-            note = ci_pages.ci_notice(args.get("done", ""), read.value, args.get("pr", ""))
+            note = ci_pages.ci_notice(args.get("done", ""), read.value)
             return Response(200, ci_pages.ci_project_page(settings, name, read, form, note, now))
         try:
             ci_settings, view = ops.ci_pipeline(settings, name, args.get("id", ""))
@@ -1103,22 +1101,6 @@ class Desk:
             return Response(200, pages.confirm_deploy(settings, plan, form))
         return Response(404, pages.message_page(settings, "Not found", "The desk has no such change."))
 
-    def finished(self, settings: EngineSettings, workflow_id: str) -> FlowResult | None:
-        """How a light run ended, waited for briefly, so the page shown next holds what it did; None while it is still
-        going (a step that waits for a person ends the workflow as `waiting`)."""
-        from engine.workflows.flow import FlowWorkflow
-
-        async def wait(client: Client) -> FlowResult | None:
-            handle = client.get_workflow_handle_for(FlowWorkflow.run, workflow_id)
-            try:
-                return await asyncio.wait_for(handle.result(), actions.LIGHT_RUN_WAIT)
-            except Exception:  # noqa: BLE001 — still going, or unreadable: the change was started all the same
-                return None
-        try:
-            return self.on_engine(settings, wait, actions.LIGHT_RUN_WAIT + CONNECT_TIMEOUT)
-        except (EngineDown, TimeoutError):
-            return None
-
     def post(self, path: str, form: dict[str, str], settings: EngineSettings, back: str = "/",
              local: bool = False) -> Response:
         """A change, then a redirect to the page that reads it back (post-redirect-get). A refusal or an engine that
@@ -1214,7 +1196,7 @@ class Desk:
         if action == "remove-repo":
             return "/projects?" + urlencode({"done": "remove-repo", "entry": result.entry, "about": result.project})
         if action == "ci-settings":
-            return ci_pages.ci_url(project) + "&" + urlencode({"done": "ci-settings", "pr": result["url"]}) + "#settings"
+            return ci_pages.ci_url(project) + "&" + urlencode({"done": "ci-settings"}) + "#settings"
         if action in ("ci-use", "ci-tick"):
             self.readings.of("ci.snapshot").reread(project, partial(ops.ci_snapshot, settings, project))
             return ci_pages.ci_url(project) + "&" + urlencode({"done": action})
@@ -1233,17 +1215,12 @@ class Desk:
                                              "pr": result["url"]}) + "#" + pages.anchor(project)
         if action == "template-override":
             self.github.forget(ops.repo_root(settings, project))
-            return pages.templates_url(project) + "&" + urlencode({"done": "template-override",
-                                                                    "name": f.get("name", ""), "pr": result["url"]})
+            return pages.templates_url(project) + "&" + urlencode({"done": "template-override", "name": f.get("name", "")})
         if action == "trust-stop":
             return pages.flow_url(project, process) + "&" + urlencode({"done": "trust-stop", "step": step})
         if action == "flow-projects":
             for made in result:
                 self.github.forget(ops.repo_root(settings, made.plan.project))
-            for made in result:
-                ended = self.finished(settings, made.workflow_id)
-                if ended is not None and ended.state == "failed":
-                    raise ops.OpError(f"{made.plan.project}: {ended.summary or 'see its run'}")
             what = f"{len(result)} project{'' if len(result) == 1 else 's'} to change"
             return act_pages.with_query(act_pages.default_back("", f), {"done": "act", "what": what})
         back = pages.flow_url(project, process)
@@ -1261,31 +1238,20 @@ class Desk:
             back = act_pages.act_back(p, f.get("back", ""))
             what = p.action_name + (f" {factory_targets.BY_KEY[p.target].display(p.subject)}" if p.subject else "")
             done = {"done": "act", "flow_name": p.flow_name, "what": what} | ({"asks": "1"} if p.spends else {})
-            if p.light and not p.spends and (ended := self.finished(settings, result.workflow_id)) is not None:
-                if ended.state == "failed":
-                    raise ops.OpError(f"{p.flow_name} failed: {ended.summary or 'see its run'}")
-                if ended.state == "ok":
-                    done["finished"] = "1"
-                    run = runlog.get(ended.run_id)
-                    if run is not None and run.target == "task" and not p.subject:  # the task this run made: open it
-                        done |= {"task": run.subject,
-                                 "what": f"{p.action_name} {factory_targets.BY_KEY['task'].display(run.subject)}"}
-            return act_pages.with_query(back, done)
+            return act_pages.with_query(back, done)  # never waits on the run: the page shows it as it goes
         if action == "task-sync":
             back = backlog_pages.settings_url(project) if f.get("full") else backlog_pages.backlog_url(project)
             read = {} if ": reading " in str(result) else {"read": "1"}
             return back + "&" + urlencode({"done": "task-sync", **read})
         if action == "tasks-settings":
             self.github.forget(ops.repo_root(settings, project))
-            return backlog_pages.settings_url(project) + "&" + urlencode({"done": "tasks-settings",
-                                                                           "pr": result.get("url", "")})
+            return backlog_pages.settings_url(project) + "&" + urlencode({"done": "tasks-settings"})
         if action.startswith("production-"):
             for kind in ("deploy.record", "deploy.paused", "rollout.run"):
                 for key in [k for k in self.readings.of(kind).keys() if isinstance(k, tuple) and k[0] == project]:
                     self.readings.of(kind).forget(key)  # read again: the next page shows what it did
             self.readings.of("production").forget("all")  # the next page composes the view again, from what it changed
-            pr = {"pr": result["url"]} if action == "production-settings" and isinstance(result, dict) else {}
-            return pages.production_url(project) + "&" + urlencode({"done": action, **pr})
+            return pages.production_url(project) + "&" + urlencode({"done": action})
         if action in ("fleet-set", "fleet-remove"):
             return "/fleet?" + urlencode({"done": action})
         return back
