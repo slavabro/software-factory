@@ -64,6 +64,12 @@ def _sh(cmd: str | list[str], cwd: Path, env: dict, log, timeout: float | None =
         raise
 
 
+def stop_grace() -> float:
+    """How long work being stopped gets to save before what is left is killed: engine.toml's `stop_grace`, read at each
+    stop (a change holds from the next)."""
+    from . import engine as install
+
+    return float(install.shared().stop_grace)
 def supervise(argv: list[str], cwd: Path, env: dict, out, log, heard: agentresult.Heard,
               watch: Callable[[], str | None] | None = None) -> int:
     """Run an agent session in its own process group until it ends: no wall time bounds it. What it prints goes into
@@ -118,9 +124,9 @@ def supervise(argv: list[str], cwd: Path, env: dict, out, log, heard: agentresul
 
 
 def stop_group(proc: subprocess.Popen, grace: float | None = None) -> None:
-    """TERM the child's process group, wait up to `grace` seconds (FACTORY_STOP_GRACE, default 30), then KILL what
+    """TERM the child's process group, wait for the child to exit up to `grace` seconds (stop_grace()), then KILL what
     ignored it."""
-    grace = float(os.environ.get("FACTORY_STOP_GRACE", 30)) if grace is None else grace
+    grace = stop_grace() if grace is None else grace
     try:
         os.killpg(proc.pid, signal.SIGTERM)
         proc.wait(timeout=grace)
