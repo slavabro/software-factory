@@ -69,7 +69,7 @@ from pathlib import Path
 from typing import Any
 
 from . import config as config_mod
-from . import deprecations, efficiency, engine, runner, sdlc, specs, taskfiles, upgrade
+from . import deprecations, efficiency, engine, sdlc, specs, taskfiles, upgrade
 
 
 def _root(path: Path | None) -> Path:
@@ -657,11 +657,7 @@ def main(argv: list[str] | None = None) -> int:
     sub.add_parser("machine", help="set up and leave this machine: factory machine --help")
     sub.add_parser("ci", help="the repo's CI, and where it runs: factory ci --help")  # parsed by ci.cli above
     sub.add_parser("pr", help="the merge gate and the lane: may a pull request land, and landing it: factory pr --help")  # parsed by merge.cli above
-    rn = sub.add_parser("run")
-    rn.add_argument("capability")
-    rn.add_argument("--dry-run", action="store_true")
-    rn.add_argument("--keep", action="store_true", help="keep the worktree even if nothing was pushed")
-    for p in (sc, dp, rn, spc, osc, es, eh, dc, so, sr, sa, bf, ib):
+    for p in (sc, dp, spc, osc, es, eh, dc, so, sr, sa, bf, ib):
         p.add_argument("--repo", type=Path, default=argparse.SUPPRESS)
     args = ap.parse_args(argv)
 
@@ -750,8 +746,6 @@ def main(argv: list[str] | None = None) -> int:
             return 1
         print(json.dumps(efficiency.timeline(s), indent=2) if args.json else efficiency.show_text(s))
         return 0
-    if args.cmd == "run":
-        return runner.run(cfg, args.capability, dry_run=args.dry_run, keep=args.keep)
     return 2
 
 

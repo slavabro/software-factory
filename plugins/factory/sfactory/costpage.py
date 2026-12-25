@@ -271,8 +271,7 @@ def budgets_section(m: Model) -> str:
         shown = [x for x in m.meters if not x.each or x.state != WITHIN]
         folded = Counter((", ".join(x.scope), x.window) for x in m.meters if x.each and x.state == WITHIN)
         for x in shown:
-            kind = ("hard limit: stops factory runs" if x.hard and not x.runtime and x.window != "latest run"
-                    else "hard limit: stops the run" if x.hard and x.window == "latest run"
+            kind = ("hard limit: stops factory runs" if x.hard and not x.runtime
                     else "hard limit: the product enforces it" if x.hard else "alert only")
             rows.append(f'<strong>{esc(x.label)}</strong> <span class="note">{esc(x.window)} · {kind}</span><br>'
                         f'{meter(x)} <span class="note">{esc(x.figure(x.used))} of {esc(x.figure(x.limit))}</span>')

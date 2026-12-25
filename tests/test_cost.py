@@ -1,5 +1,5 @@
 """Agent spend: the transcript reader and store (sfactory/usage.py), the org (org.py), attribution, budgets
-(cost.py, costconfig.py), the run gate and per-run cap (runner.py), landed tasks, runtime usage, the SessionStart
+(cost.py, costconfig.py), the run gate, landed tasks, runtime usage, the SessionStart
 line and the page (costpage.py). Every transcript here is synthetic.
 Run: python3 -m unittest discover -s tests"""
 
@@ -7,7 +7,6 @@ import contextlib
 import datetime as dt
 import io
 import json
-import os
 import re
 import subprocess
 import sys
@@ -22,7 +21,7 @@ from unittest import mock
 import isolation  # noqa: F401,E402 — the user's state is never touched (tests/isolation.py)
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "plugins" / "factory"))
 
-from sfactory import agentresult, cli, config, cost, costconfig, costpage, locks, org, runner, usage  # noqa: E402
+from sfactory import cli, config, cost, costconfig, costpage, locks, org, usage  # noqa: E402
 
 UTC = dt.timezone.utc
 NOW = dt.datetime(2026, 11, 17, 12, 0, tzinfo=UTC)
@@ -319,7 +318,7 @@ class ConfigTests(Sandbox):
             monthly_spend_usd = 400
             [[budgets]]
             capability = "upgrade"
-            run_spend_usd = 15
+            monthly_spend_usd = 15
             [[budgets]]
             runtime = true
             monthly_spend_usd = 30
@@ -345,7 +344,7 @@ class ConfigTests(Sandbox):
             "[[budgets]]\nmonthly_spend_usd = 5\ndepartment = 'a'\nagent = 'b'\n": "one of department, agent",
             "[[budgets]]\ndepartment = 'a'\n": "at least one of",
             "[[budgets]]\nmonthly_usd = 5\n": "unknown monthly_usd",
-            "[[budgets]]\nrun_spend_usd = 5\n": "set capability",
+            "[[budgets]]\ncapability = 'upgrade'\nrun_spend_usd = 5\n": "run_spend_usd is no longer read",
             "[[budgets]]\nproject = 'other'\nmonthly_spend_usd = 5\n": "only its own spend",
             "[[budgets]]\nmonthly_spend_usd = 5\nwarn = 95\ndanger = 90\n": "warn < danger",
             "[cost]\ntask_pattern = '('\n": "not a valid regex",
@@ -394,7 +393,6 @@ class BudgetTests(unittest.TestCase):
             costconfig.Budget(department="engineering", project="shop", monthly_spend_usd=60, daily_spend_usd=20),
             costconfig.Budget(task="T-*", monthly_spend_usd=35),
             costconfig.Budget(project="blog", monthly_call_count=1),
-            costconfig.Budget(capability="upgrade", run_spend_usd=8, hard=True),
             costconfig.Budget(runtime=True, department="investment", monthly_spend_usd=2),
         ]
         found = {(m.label, m.window, m.unit): m for m in cost.meters(rows, budgets, NOW)}
@@ -403,7 +401,6 @@ class BudgetTests(unittest.TestCase):
         self.assertEqual(found[("task T-1", "this month", "usd")].state, cost.OVER)
         self.assertEqual(found[("task T-2", "this month", "usd")].state, cost.APPROACHING)
         self.assertEqual(found[("project blog", "this month", "calls")].state, cost.OVER)
-        self.assertEqual(found[("capability upgrade", "latest run", "usd")].used, 9)  # the latest run, not the month
         self.assertEqual(found[("department investment (runtime)", "this month", "usd")].used, 3)
 
     def test_a_run_is_stopped_only_by_hard_budgets_over_the_limit_that_cover_it(self):
@@ -416,7 +413,7 @@ class BudgetTests(unittest.TestCase):
         self.assertEqual(len(cost.blockers([mk(), mk(scope={"project": "shop", "department": "upkeep"})], probe)), 2)
         self.assertEqual(cost.blockers([mk(hard=False), mk(state=cost.NEAR), mk(scope={"project": "blog"}),
                                         mk(scope={"department": "design"}), mk(scope={"task": "T-1"}),
-                                        mk(runtime=True), mk(window="latest run")], probe), [])
+                                        mk(runtime=True)], probe), [])
 
 
 class GateTests(Sandbox):
@@ -427,15 +424,10 @@ class GateTests(Sandbox):
         self.session([turn("m1", now, cwd, inp=1_000_000, out=0)])  # $4
         return repo
 
-    def test_factory_run_refuses_to_start_over_a_hard_limit_and_says_why(self):
+    def test_a_run_over_a_hard_limit_that_covers_it_is_refused_and_says_why(self):
         repo = self.seed()
         self.user('[[budgets]]\ncapability = "efficiency"\nmonthly_spend_usd = 1\n')
-        out = io.StringIO()
-        with contextlib.redirect_stdout(out), mock.patch.object(runner, "HOME", self.base / "h"):
-            self.assertEqual(runner.run(config.load(repo), "efficiency"), 1)
-        self.assertIn("not started — budget ✕ Over limit: capability efficiency, this month — $4.00 of $1.00",
-                      out.getvalue())
-        self.assertFalse((self.base / "h" / "runs").exists())  # nothing was created
+        self.assertIn("Over limit: capability efficiency, this month — $4.00 of $1.00", cost.run_blockers(repo, "efficiency")[0])
         self.assertEqual(cost.run_blockers(repo, "upgrade"), [])  # another capability: not covered
 
     def test_a_repo_with_its_own_settings_is_held_by_its_budget(self):
@@ -451,25 +443,6 @@ class GateTests(Sandbox):
                   '[[budgets]]\nproject = "blog"\nmonthly_spend_usd = 1\n')
         self.assertEqual(cost.run_blockers(repo, "upgrade"), [])
         self.assertEqual(cost.run_blockers(self.git_repo("nobudgets"), "upgrade"), [])
-
-    def test_a_run_over_its_per_run_cap_is_stopped_while_it_runs(self):
-        repo = self.git_repo("shop", '[[budgets]]\ncapability = "upgrade"\nrun_spend_usd = 3\n')
-        wt = self.base / "wt" / "upgrade-1"
-        watch = runner.run_budget_watch(config.load(repo), "upgrade", wt)
-        self.assertIsNone(watch())
-        write_jsonl(self.projects / usage.encode_project_dir(wt) / "s.jsonl",
-                    [turn("m1", at(0), wt, inp=1_000_000, out=0)])
-        self.assertIn("spent $4.00 of its $3.00 per-run cap", watch())
-        # checked as the session reports a reply (its own event), never on a clock: the cap is met at the first one
-        reply = json.dumps({"type": "assistant", "message": {"content": [{"type": "text", "text": "working"}]}})
-        script = f"import sys, time; print({reply!r}, flush=True); time.sleep(30)"
-        with open(self.base / "run.out", "w") as out, open(self.base / "run.log", "w") as log:
-            code = runner.supervise([sys.executable, "-c", script], self.base, dict(os.environ), out, log,
-                                    agentresult.Heard("claude-stream", {}), watch)
-        self.assertEqual(code, runner._OVER_BUDGET)
-        self.assertIn("stopped — spent $4.00", (self.base / "run.log").read_text())
-        self.assertIn("working", (self.base / "run.out").read_text())  # what it printed is kept as it printed it
-        self.assertIsNone(runner.run_budget_watch(config.load(self.git_repo("free")), "upgrade", wt))
 
 
 class LandedTests(Sandbox):
