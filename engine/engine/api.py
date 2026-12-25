@@ -10,9 +10,10 @@ encoder: the Desk renders the same objects the API returns. Nothing here knows H
 from __future__ import annotations
 
 import dataclasses
+import itertools
 import json
 import re
-from collections.abc import Callable, Coroutine
+from collections.abc import Callable, Coroutine, Iterable
 from dataclasses import dataclass, field
 from functools import partial
 from datetime import datetime
@@ -975,10 +976,9 @@ def _limits(ctx: Ctx, p: dict[str, str]) -> Any:
 def _landing(ctx: Ctx, p: dict[str, str]) -> Any:
     project = _project(ctx, p)
     try:
-        read = ops.landing(ctx.settings, project)
+        return ops.landing(ctx.settings, project, _page(p))  # every change that left, a page at a time
     except ops.OpError as e:
         raise Refused(str(e)) from None
-    return {**read, "recent": _paged(read["recent"], p)}  # every change that left, a page at a time
 
 
 def _flows_figures(ctx: Ctx, view: ops.FlowsView, days: int | None) -> ops.FlowsFigures:
@@ -1039,8 +1039,8 @@ def _kept(ctx: Ctx, p: dict[str, str]) -> Any:
     return got
 
 
-def _paged(items: list[Any], p: dict[str, str]) -> list[Any]:
-    """One page of a list (`per` items, page `page` from 1): every item is reachable, none cut. `per` defaults to a list
+def _page(p: dict[str, str]) -> tuple[int, int]:
+    """Where the asked page starts and how many it holds (`per` items, page `page` from 1). `per` defaults to a list
     page's own size (listview.Spec.per), as the Desk's lists do."""
     try:
         per = int(p.get("per") or ui_list.Spec.per)
@@ -1049,7 +1049,14 @@ def _paged(items: list[Any], p: dict[str, str]) -> list[Any]:
         raise Refused("per and page: whole numbers") from None
     if per < 1 or page < 1:
         raise Refused("per and page: whole numbers of at least 1")
-    return items[(page - 1) * per:page * per]
+    return (page - 1) * per, per
+
+
+def _paged(items: Iterable[Any], p: dict[str, str]) -> list[Any]:
+    """One page of a list: every item is reachable, none cut. `items` is read only as far as the page reaches, so a
+    reader that yields newest first as it reads (runlog.each, ops.actions_newest) costs a page, not the history."""
+    start, per = _page(p)
+    return list(itertools.islice(items, start, start + per))
 
 
 def _window(p: dict[str, str]) -> int | None:
@@ -1122,7 +1129,7 @@ READS: dict[str, Read] = {r.name: r for r in (
          lambda ctx, p: ops.ci_snapshot(ctx.settings, _project(ctx, p)), settings=CI_FORM),
     Read("pipeline", "/projects/{project}/ci/pipelines/{id}", "one CI run, as its stages", _pipeline),
     Read("runs", "/runs", "every flow run, newest first, a page at a time (per, page)",
-         lambda ctx, p: _paged(factory_runlog.recent(), p)),
+         lambda ctx, p: _paged(factory_runlog.each(), p)),
     Read("run", "/runs/{id}", "one run: its steps and what each did (actions: each command and its exit; a `woke` "
          "row is the event a waiting step's wait was for, ts when it happened and seconds the lag to hear it), with "
          "the files each step attempt kept (by name and size), and where its machine time was lost (`lost`: each "
@@ -1132,7 +1139,7 @@ READS: dict[str, Read] = {r.name: r for r in (
          "a verify step's tiers.md with its per-case table; offset= and limit= read it a page of lines at a time "
          "(next_offset: where the next starts, 0 at the end; no limit: to the end)", _kept),
     Read("deploys", "/engine/deploys", "every engine deploy, newest first, a page at a time (per, page): each with its log "
-         "and whether it has ended", lambda ctx, p: _paged(ops.recent_deploys(ctx.settings), p)),
+         "and whether it has ended", lambda ctx, p: _paged(ops.deploys_newest(ctx.settings), p)),
     Read("deploy", "/engine/deploys/{id}", "an engine deploy: its log and whether it has ended", _deploy),
     Read("templates", "/projects/{project}/templates", "every document template the project's flows can use",
          lambda ctx, p: ops.templates_view(ctx.settings, _project(ctx, p))),
@@ -1156,7 +1163,7 @@ READS: dict[str, Read] = {r.name: r for r in (
     Read("costs", "/costs", "agent spend, every day since the first or over the last `days`",
          lambda ctx, p: ops.costs_view(ctx.settings, days=_window(p))),
     Read("actions", "/actions", "every change made, by whom, newest first, a page at a time (per, page)",
-         lambda ctx, p: _paged(ops.read_actions(ctx.settings)[::-1], p)),
+         lambda ctx, p: _paged(ops.actions_newest(ctx.settings), p)),
     Read("support", "/projects/{project}/support",
          "a project's open support cases, what support may do there and how each is set, and why it is not working",
          _support),

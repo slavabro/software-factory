@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import contextlib
 import io
 import json
@@ -96,6 +97,18 @@ class JsonFieldsTest(unittest.TestCase):
         for wrong in ({"per": "0"}, {"page": "-1"}, {"per": "many"}):
             with self.assertRaises(api.Refused):
                 api._paged(items, wrong)
+
+    def test_a_page_reads_its_list_only_as_far_as_it_reaches(self):
+        """A reader that yields as it reads (newest first) costs the page asked for, however long the list."""
+        reached: list[int] = []
+
+        def items():
+            for n in range(1, 10_001):
+                reached.append(n)
+                yield n
+
+        self.assertEqual(api._paged(items(), {"per": "10", "page": "2"}), list(range(11, 21)))
+        self.assertEqual(len(reached), 20)
 
     def test_a_window_is_every_record_unless_one_is_asked_for_and_a_wrong_one_is_refused(self):
         self.assertEqual([api._window(p) for p in ({}, {"days": ""}, {"days": "all"}, {"days": "40000"})],
@@ -549,7 +562,7 @@ class FlowsReadTest(Fixture, unittest.TestCase):
         deploys = [ops.DeployRun(f"202611{n:02}T090000Z", "", "done", 0, {}) for n in range(28, 1, -1)]
         ctx = api.Ctx(self.settings, "cli", lambda op: self.fail("a read needs no engine"), readings=Readings())
         entry, values, _ = api.match("GET", "/engine/deploys")
-        with mock.patch.object(ops, "recent_deploys", return_value=deploys):
+        with mock.patch.object(ops, "deploys_newest", side_effect=lambda settings: iter(deploys)):
             self.assertEqual(len(api.encode(api.run(entry, ctx, values))), 27)
             page = api.encode(api.run(entry, ctx, {"per": "10", "page": "3"}))
         self.assertEqual([d["deploy_id"][:8] for d in page], [f"202611{n:02}" for n in range(8, 1, -1)])
@@ -566,8 +579,77 @@ class FlowsReadTest(Fixture, unittest.TestCase):
         ctx = api.Ctx(self.settings, "cli", lambda op: self.fail("a read needs no engine"), readings=Readings())
         entry, values, _ = api.match("GET", "/projects/local/web/landing")
         self.assertEqual(len(api.encode(api.run(entry, ctx, values))["recent"]), 25)
-        page = api.encode(api.run(entry, ctx, {**values, "per": "10", "page": "3"}))["recent"]
-        self.assertEqual(len(page), 5)
+        asked: list[dict] = []
+        entries = lane_queue.entries
+
+        def spied(*a, **k):
+            asked.append(k)
+            return entries(*a, **k)
+
+        with mock.patch.object(ops.lane_queue, "entries", spied):
+            page = api.encode(api.run(entry, ctx, {**values, "per": "10", "page": "3"}))["recent"]
+        self.assertEqual([e["pr"] for e in page], [5, 4, 3, 2, 1])
+        self.assertEqual([(k["offset"], k["limit"]) for k in asked if "offset" in k], [(20, 10)])  # the page, in SQL
+
+    def test_the_test_server_sweeps_are_read_back_to_the_latest_sweep_not_the_whole_log(self):
+        """Every server stopped so far is the total the latest sweep's record carries; a record kept before the total
+        adds its own. Newer changes of any other kind are walked past, older ones never read."""
+        from engine.activities import upkeep
+
+        def swept(stopped: int, total: int | None = None, failed: tuple[str, ...] = ()) -> None:
+            after = {"stopped": [f"server {n}" for n in range(stopped)], "failed": list(failed), "told": []}
+            ops.log_action(self.settings, "engine", upkeep.ACTION, "this machine", None,
+                           after if total is None else {**after, ops.SWEEP_TOTAL: total})
+
+        swept(2)
+        swept(1, failed=("pid 9: did not stop",))  # kept before the total: summed
+        self.assertEqual(ops.test_server_sweeps(self.settings).stopped, 3)
+        swept(1, total=4)
+        for n in range(100):
+            ops.log_action(self.settings, "cli", "user-set", f"key{n}", n, n + 1)
+        newest, walked = ops.actions_newest, []
+
+        def counted(settings):
+            for c in newest(settings):
+                walked.append(c)
+                yield c
+
+        with mock.patch.object(ops, "actions_newest", counted):
+            sweeps = ops.test_server_sweeps(self.settings)
+        self.assertEqual((sweeps.stopped, sweeps.failed), (4, ()))
+        self.assertEqual(len(walked), 101)  # the 100 newer changes and the sweep: none before it
+        with mock.patch.object(upkeep.servers, "sweep", return_value=(["a", "b"], [])), \
+                mock.patch.object(upkeep.settings_mod, "load", return_value=self.settings):
+            asyncio.run(upkeep.sweep_test_servers())
+        self.assertEqual(ops.read_actions(self.settings)[-1].after[ops.SWEEP_TOTAL], 6)  # the next sweep goes on from it
+        self.assertEqual(ops.test_server_sweeps(self.settings).stopped, 6)
+
+    def test_runs_and_changes_are_read_a_page_at_a_time_not_the_history(self):
+        """/runs and /actions read newest first as they go: the page asked for, never the whole log."""
+        from sfactory import runlog as factory_runlog
+
+        now = datetime.now(timezone.utc)
+        write_run([{"id": f"r{n}", "project": "local/web", "process": "upgrade", "started": 3600 * (60 - n),
+                    "ended": None, "result": None, "steps": []} for n in range(50)], now)
+        for n in range(50):
+            ops.log_action(self.settings, "cli", "user-set", f"key{n}", n, n + 1)
+        ctx = api.Ctx(self.settings, "cli", lambda op: self.fail("a read needs no engine"), readings=Readings())
+        loads, read = factory_runlog._loads, []
+
+        def counted(con, rows):
+            got = loads(con, rows)
+            read.append(len(got))
+            return got
+
+        entry, values, _ = api.match("GET", "/runs")
+        with mock.patch.object(factory_runlog, "_loads", counted):
+            page = api.encode(api.run(entry, ctx, {**values, "per": "5", "page": "2"}))
+        self.assertEqual([r["id"] for r in page], [f"r{n}" for n in range(44, 39, -1)])
+        self.assertEqual(sum(read), 10)  # the two pages it walked, of the 50
+        entry, values, _ = api.match("GET", "/actions")
+        with mock.patch.object(ops, "read_actions", side_effect=AssertionError("the whole log is not read")):
+            page = api.encode(api.run(entry, ctx, {**values, "per": "5"}))
+        self.assertEqual([c["target"] for c in page], [f"key{n}" for n in range(49, 44, -1)])
 
 
 if __name__ == "__main__":

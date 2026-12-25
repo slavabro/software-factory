@@ -31,7 +31,10 @@ async def sweep_test_servers() -> SweepResult:
         stopped, failed = servers.sweep()
         result = SweepResult(stopped=[str(s) for s in stopped], failed=failed)
         if stopped or failed:
-            ops.log_action(settings_mod.load(), "engine", ACTION, "this machine", None, result.model_dump())
+            settings = settings_mod.load()
+            total = ops.test_server_sweeps(settings).stopped + len(stopped)  # read back to the last sweep's record
+            ops.log_action(settings, "engine", ACTION, "this machine", None,
+                           {**result.model_dump(), ops.SWEEP_TOTAL: total})
             for line in (*result.stopped, *result.failed):
                 activity.logger.info(f"test servers: {line}")
         return result

@@ -133,11 +133,12 @@ def put(entry: Entry, **changes: object) -> Entry:
 
 def entries(project: str, states: tuple[str, ...] = (), *, prs: tuple[int, ...] = (), by: str = "",
             rollout_in: tuple[str, ...] = (), rollout_not_in: tuple[str, ...] = (), landed_since: str = "",
-            newest_first: bool = False, limit: int = 0) -> list[Entry]:
+            newest_first: bool = False, limit: int = 0, offset: int = 0) -> list[Entry]:
     """The project's entries that match, read through the lane's indexes: in `states`, of the pull requests `prs`,
     of the run `by`, whose rollout state is (`rollout_in`) or is not (`rollout_not_in`) one of these, landed at
     `landed_since` or later; in their order in the lane (first the ones marked to go first, then by when they were
-    queued), or the latest change first; at most `limit` (0 all). The one read of the lane's record, so a reader asks
+    queued), or the latest change first; at most `limit` (0 all), after the first `offset` (a page of them). The one
+    read of the lane's record, so a reader asks
     for what it needs and never loads its history."""
     where, args = ["project=?"], [project]
 
@@ -159,7 +160,7 @@ def entries(project: str, states: tuple[str, ...] = (), *, prs: tuple[int, ...] 
     order = "updated DESC" if newest_first else "priority DESC, queued, pr"
     with _db() as con:
         rows = con.execute(f"SELECT {', '.join(COLUMNS)} FROM entries WHERE {' AND '.join(where)} ORDER BY {order}"
-                           + (" LIMIT ?" if limit else ""), [*args, *([limit] if limit else [])]).fetchall()
+                           + (" LIMIT ? OFFSET ?" if limit else ""), [*args, *([limit, offset] if limit else [])]).fetchall()
     return [_entry(r) for r in rows]
 
 
