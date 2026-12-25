@@ -180,7 +180,7 @@ async def run_agent_session(inp: StepInput) -> StepResult:
                 agentsession.withdraw(inp.run_id, inp.step, agentsession.OVERDUE)  # the session is over: none stands
                 keep(result.session or chosen.session)
                 # Background processes the agent left behind (a dev server, a watcher) go with the session.
-                await asyncio.to_thread(process.kill_group, proc.pid, 10.0 if stop is None else 0.0)
+                await asyncio.to_thread(process.kill_group, proc.pid, None if stop is None else 0.0)
                 await asyncio.to_thread(process.clear_pidfile, worktree, proc.pid)
             if stop == "stuck":
                 with open(inp.paths.log, "a") as log:

@@ -50,7 +50,7 @@ there would change every other worktree. The repo's `[worktree] setup` creates p
 ## Deprecations
 
 - The flow's deprecation step runs `[upgrade] deprecation_check` (e.g. the tests with warnings shown, a build log) and
-  fails while any warning comes from our code, naming `file:line`; its `Full output` file has the messages. To check one
+  fails while any warning comes from our code, naming `file:line`; the step's note quotes them, and names the whole after `whole:` when it was cut. To check one
   test you name, pipe it: `<command> 2>&1 | factory upgrade deprecations`. For a tool run in a subfolder (`cd web && npm run build`), add
   `--base web` so its relative paths resolve.
 - Fix by calling the replacement the warning or the release notes name. Never silence a warning with a filter.

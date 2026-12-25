@@ -256,6 +256,14 @@ class Commits:
     style: str = "plain"
 
 
+@dataclass
+class Logs:
+    """`[logs]`: how much of a long output a reader is told (sfactory/excerpt.py, docs/factory-toml.md#logs): a step's
+    failed command, a stopped agent's commands, a failed CI log, what support reads about a case. The lines that name
+    a failure come first, then the end; the excerpt says where the whole is."""
+    excerpt_lines: int = 150  # chosen: a test run's failures and its summary, with room for a traceback each
+
+
 COMMIT_STYLES = ("plain", "conventional")
 ASK_AFTER_REPAIR = ("beyond", "always")  # beyond: only when the resolution changed more than the conflicting lines
 
@@ -329,6 +337,7 @@ class Config:
     limits: Limits = field(default_factory=Limits)  # [limits]
     landing: Landing = field(default_factory=Landing)  # [landing]
     commits: Commits = field(default_factory=Commits)  # [commits]
+    logs: Logs = field(default_factory=Logs)  # [logs]
     specs: Specs = field(default_factory=Specs)
     sdlc: Sdlc = field(default_factory=Sdlc)
     files: Files = field(default_factory=Files)
@@ -383,6 +392,7 @@ SECTIONS = {
     "limits": {f.name for f in fields(Limits)},
     "landing": {f.name for f in fields(Landing)},
     "commits": {f.name for f in fields(Commits)},
+    "logs": {f.name for f in fields(Logs)},
     "specs": {f.name for f in fields(Specs)},
     "sdlc": {f.name for f in fields(Sdlc)},
     "files": {f.name for f in fields(Files)},
@@ -492,7 +502,7 @@ def _check(raw: dict, path: Path) -> None:
     for section, defaults in (("upgrade", Upgrade()), ("merge", Merge()), ("specs", Specs()), ("sdlc", Sdlc()), ("files", Files()),
                               ("review", Review()), ("efficiency", Efficiency()), ("practices", Practices()),
                               ("dispatch", Dispatch()), ("limits", Limits()), ("landing", Landing()),
-                              ("commits", Commits())):
+                              ("commits", Commits()), ("logs", Logs())):
         for key, value in raw.get(section, {}).items():
             if getattr(defaults, key) is None:  # an optional count: checked as a whole number of its own, below
                 continue
@@ -992,6 +1002,10 @@ def parse(root: Path, text: str | None, path: Path, project: str | None = None) 
         setattr(cfg.landing, key, value)
     for key, value in raw.get("commits", {}).items():
         setattr(cfg.commits, key, value)
+    for key, value in raw.get("logs", {}).items():
+        setattr(cfg.logs, key, value)
+    if cfg.logs.excerpt_lines < 1:
+        raise ConfigError(f"{path}: logs.excerpt_lines is at least 1")
     if cfg.commits.style not in COMMIT_STYLES:
         raise ConfigError(f"{path}: commits.style is {' or '.join(COMMIT_STYLES)}")
     if cfg.landing.candidates < 1:

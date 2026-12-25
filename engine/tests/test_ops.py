@@ -12,7 +12,7 @@ import tempfile
 import unittest
 import sys
 import uuid
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from unittest import mock
 
@@ -22,6 +22,7 @@ from temporalio.service import RPCError
 from factory_runtime.temporal import data_converter
 from factory_runtime.testing import local_env
 from engine import cli, ops, schedules, settings as settings_mod
+from engine.activities import upkeep
 from engine.desk import overview, pages
 from engine.factory import flowstats as factory_flowstats
 from engine.factory import install, runlog
@@ -452,6 +453,33 @@ def asyncio_run(coro):  # type: ignore[no-untyped-def]
     return asyncio.run(coro)
 
 
+class ActionsLogTest(unittest.TestCase):
+    """The actions log read newest first from its end: whole changes only, as read_actions reads them, and a reader
+    with a window stops at its edge."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.settings = mock.Mock(state=Path(tmp.name))
+        self.log = Path(tmp.name) / ops.ACTIONS_LOG
+
+    def write(self, changes: list[ops.Change], torn: bool = False) -> None:
+        with open(self.log, "a") as f:
+            for c in changes:
+                f.write(json.dumps(c.__dict__) + "\n")
+                if torn:
+                    f.write('{"time": "cut off' + "\n")
+
+    def test_it_reads_every_whole_change_newest_first_across_blocks(self):
+        self.assertEqual(list(ops.actions_newest(self.settings)), [])  # no log yet
+        block = os.stat(self.log.parent).st_blksize or io.DEFAULT_BUFFER_SIZE
+        changes = [ops.Change(f"2026-12-0{1 + i % 9}T00:00:{i % 60:02d}+00:00", "cli", "a", f"t{i}", None,
+                              "x" * (block * 3 if i == 7 else i)) for i in range(300)]  # one line spans blocks
+        self.write(changes, torn=True)
+        self.assertEqual(list(ops.actions_newest(self.settings)), ops.read_actions(self.settings)[::-1])
+        self.assertEqual(list(ops.actions_newest(self.settings)), changes[::-1])
+
+
 class SettingsKeysTest(unittest.TestCase):
     def load(self, text: str) -> EngineSettings:
         with tempfile.NamedTemporaryFile("w", suffix=".toml", delete=False) as f:
@@ -492,6 +520,27 @@ class SettingsKeysTest(unittest.TestCase):
             self.assertIn(words, str(caught.exception), text)
         self.assertEqual(self.load('machine = "home-mbp"\n').machine, "home-mbp")
         self.assertRegex(EngineSettings().machine, r"^[a-z0-9-]+$")  # the default: from the host name
+
+    def test_a_draining_builds_reader_skips_a_key_it_does_not_know_and_the_current_one_refuses_it(self):
+        """The one writer and the current build validate; an older build, draining, never acts on a newer setting, so
+        its reader leaves a key it doesn't know aside and says so in its log, instead of refusing the whole file."""
+        from engine import settings as settings_mod
+        from engine.factory import install
+        with tempfile.TemporaryDirectory() as folder:
+            builds = Path(folder) / "builds"
+            mine = builds / "old1" / "engine" / "engine" / "settings.py"
+            with mock.patch.object(install, "BUILDS", builds), \
+                 mock.patch.object(install, "current_build", return_value="new2"):
+                self.assertFalse(settings_mod.current_reader(mine))
+                self.assertTrue(settings_mod.current_reader(builds / "new2" / "engine" / "engine" / "settings.py"))
+                self.assertTrue(settings_mod.current_reader(Path(folder) / "checkout" / "engine" / "settings.py"))
+            text = 'machine = "home-mbp"\nnewer_key = 1\n'
+            with mock.patch.object(settings_mod, "current_reader", return_value=False), \
+                 self.assertLogs("engine.settings", "WARNING") as said:
+                self.assertEqual(self.load(text).machine, "home-mbp")
+            self.assertIn("newer_key", said.output[0])
+            with mock.patch.object(settings_mod, "current_reader", return_value=True), self.assertRaises(ValueError):
+                self.load(text)
 
     def test_the_machines_limit_on_runs_is_a_whole_number_of_at_least_one(self):
         with tempfile.TemporaryDirectory() as folder:
@@ -551,18 +600,22 @@ class RunsBehindTest(Fixture, unittest.TestCase):
             {"id": "a1", "project": API, "process": "upgrade", "started": 5000, "ended": 4000, "result": "failed",
              "steps": [{"step": "upgrade", "begun": 5000, "ended": 4000, "result": "failed"}]},
         ], now)
-        metric, runs, times, name = ops.runs_behind(self.settings, "upgrade", "failed", "upgrade", home="", now=now)
+        metric, runs, times, name = ops.runs_behind(self.settings, "upgrade", "failed", "upgrade", home="", now=now,
+                                                  days=30)  # w-old is outside it
         self.assertEqual(metric.key, "failed")
         self.assertEqual([(r.id, r.project) for r in runs], [("a1", API), ("w1", WEB)])  # newest first, each its own
         self.assertEqual((times.failed, times.attempts), (2, 3))
-        row = ops.flows_figures(self.settings, ops.flows_view(self.settings), now).by_flow[("", "upgrade")]
+        row = ops.flows_figures(self.settings, ops.flows_view(self.settings), now, 30).by_flow[("", "upgrade")]
         self.assertEqual(metric.value(row.times.steps["upgrade"]), metric.value(times))  # what the list row shows
         self.assertEqual([(w.project, w.text) for w in times.whys], [(API, ""), (WEB, "web broke")])
         self.assertTrue(name)
-        _, mine, own, _ = ops.runs_behind(self.settings, "upgrade", "failed", "upgrade", project=WEB, now=now)
+        _, mine, own, _ = ops.runs_behind(self.settings, "upgrade", "failed", "upgrade", project=WEB, now=now,
+                                         days=30)
         self.assertEqual(([r.id for r in mine], own.failed), (["w1"], 1))
-        _, unfinished, whole, _ = ops.runs_behind(self.settings, "upgrade", "finish", home="", now=now)
+        _, unfinished, whole, _ = ops.runs_behind(self.settings, "upgrade", "finish", home="", now=now, days=30)
         self.assertEqual(([r.id for r in unfinished], whole.ended, whole.finished), (["a1"], 2, 1))
+        _, every, _, _ = ops.runs_behind(self.settings, "upgrade", "failed", "upgrade", home="", now=now)
+        self.assertEqual([r.id for r in every], ["a1", "w1", "w-old"])  # no window picked: every run
         for why, call in (
                 ("unknown figure", lambda: ops.runs_behind(self.settings, "upgrade", "speed", home="", now=now)),
                 ("both", lambda: ops.runs_behind(self.settings, "upgrade", "finish", project=WEB, home="", now=now)),

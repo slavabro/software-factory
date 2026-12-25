@@ -8,8 +8,10 @@ A provider is built for one project checkout (`root`) and its `[ci]` settings.
 from __future__ import annotations
 
 from abc import ABC, abstractmethod
+from collections.abc import Callable
 from pathlib import Path
 
+from .. import excerpt
 from .model import Health, Job, Pipeline, Runner, State, Target
 from .settings import CiSettings
 
@@ -32,18 +34,29 @@ class Provider(ABC):
         """The newest pipelines, newest first, without their jobs."""
 
     @abstractmethod
+    def pipeline(self, pipeline_id: str) -> Pipeline | None:
+        """One pipeline, read by its id; None when the system has no such pipeline."""
+
+    @abstractmethod
+    def pipelines_where(self, commit: str = "", branch: str = "", since: float | None = None, failed: bool = False,
+                        enough: Callable[[list[Pipeline]], bool] | None = None) -> list[Pipeline]:
+        """Every pipeline of `commit`, of `branch`, started at or after `since`, that failed: each one asked for,
+        newest first, however many there are; with `enough`, read until what is read is enough."""
+
+    @abstractmethod
     def jobs(self, pipeline: Pipeline) -> tuple[Job, ...]:
         """A pipeline's jobs (its latest attempt)."""
 
     @abstractmethod
-    def failed_log(self, pipeline_id: str, lines: int) -> str:
-        """The last `lines` lines of what the pipeline's failed jobs printed; "" when the system keeps none."""
+    def failed_log(self, pipeline_id: str) -> str:
+        """What the pipeline's failed jobs printed, whole; "" when the system keeps none."""
 
-    def failed_logs(self, commit: str, lines: int, recent: int = 100) -> str:
-        """What the failed pipelines of `commit` printed (each one's last `lines` lines, under its name and link), from
-        the newest `recent` pipelines; "" when none of them failed or the system keeps no log."""
-        failed = [p for p in self.pipelines(recent) if p.commit == commit and p.state is State.FAILED]
-        return "\n\n".join(f"{p.workflow} ({p.url or p.id}):\n{self.failed_log(p.id, lines)}" for p in failed)
+    def failed_logs(self, commit: str, lines: int) -> str:
+        """What the failed pipelines of `commit` printed (each one's excerpt of `lines`, under its name and link); ""
+        when none of them failed or the system keeps no log."""
+        failed = [p for p in self.pipelines_where(commit=commit, failed=True) if p.state is State.FAILED]
+        return "\n\n".join(f"{p.workflow} ({p.url or p.id}):\n{excerpt.excerpt(self.failed_log(p.id), lines, p.url or p.id)}"
+                           for p in failed)
 
     def suite_files(self) -> dict[str, str]:
         """The workflow files that run `[ci.suites]` in shards, by path; none for a system that has not got them."""
