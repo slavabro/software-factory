@@ -36,10 +36,12 @@ from concurrent.futures import ProcessPoolExecutor
 from dataclasses import asdict, dataclass, field
 from fnmatch import fnmatch
 from pathlib import Path
+from typing import Any
 
 from . import identity
 from . import runner
 from . import sdlc, usage
+from . import config as config_mod
 from .config import Config, Efficiency
 from .ui import fmt as ui_fmt
 
@@ -55,9 +57,21 @@ DETECTORS = (
 # Detectors that count events rather than dollars: reported by count, never dropped by min_usd.
 COUNTED = {"permission-prompts", "user-correction"}
 
-# Departments are functions; the project is a separate dimension. Work with no declared owner is the principal's own.
-DEPARTMENTS = ("Chief of Staff", "Product", "Design", "Engineering", "Quality", "Release", "Upkeep", "Direct")
-DIRECT = "Direct"
+# Departments are functions (the org's, org.load: the one owner); the project is a separate dimension. Work with no
+# declared owner is the principal's own: the org's Direct bucket.
+
+
+@functools.cache
+def _org() -> Any:
+    from . import org as org_mod
+
+    return org_mod.load()  # read once per scan: a scan's sessions are attributed against one org
+
+
+def direct() -> str:
+    """The name of the org's bucket for work no skill, subagent type or capability claims."""
+    return str(_org().name_of(_org().direct))
+
 UNASSIGNED = "unassigned"  # a runtime record that names no department
 
 EDIT_TOOLS = {"Edit", "Write", "MultiEdit", "NotebookEdit"}
@@ -181,7 +195,7 @@ class Session:
     origin: str = "session"  # session | factory-run
     capability: str = ""
     children_usd: float = 0.0
-    department: str = DIRECT
+    department: str = field(default_factory=direct)
 
     @property
     def start(self) -> float:
@@ -539,8 +553,13 @@ class Org:
 
 
 def normalise_department(value: str) -> str:
+    """A declared department as the org names it, matched by its id or its name in any case and spelling of spaces;
+    as written when the org has none such."""
+    def key(text: str) -> str:
+        return " ".join(text.replace("-", " ").replace("_", " ").split()).lower()
+
     v = " ".join(value.replace("-", " ").replace("_", " ").split())
-    return next((d for d in DEPARTMENTS if d.lower() == v.lower()), v)
+    return next((d.name or d.id for d in _org().departments if key(v) in (key(d.id), key(d.name))), v)
 
 
 def capability_skill(capability: str) -> str:
@@ -562,7 +581,7 @@ def department_of(s: Session, org: Org, parent: Session | None = None) -> str:
         return parent.department
     if s.capability and org.of(capability_skill(s.capability)):
         return org.of(capability_skill(s.capability))
-    return DIRECT
+    return direct()
 
 
 HOME_DIR = str(Path.home())
@@ -652,14 +671,15 @@ class Scout:
         return any(fnmatch(path, g) for g in self.eff.ignore)
 
     def add(self, s: Session | None, detector: str, calls_or_cost, count: int, what: str, items=None, repo="",
-            department=DIRECT):
+            department=""):
         if not self.on(detector):
             return
         tokens, usd, *took = calls_or_cost
         if detector not in COUNTED and usd < self.lim("min_usd"):
             return
         self.findings.append(Finding(
-            detector, s.repo if s else repo, s.department if s else department, s.id if s else "", round(usd, 2),
+            detector, s.repo if s else repo, s.department if s else (department or direct()), s.id if s else "",
+            round(usd, 2),
             int(tokens), count, what,
             _source(s) if s else "session", _when(s.start) if s else "", items=list(items or []),
             seconds=round(took[0], 1) if took else 0.0,
@@ -854,6 +874,9 @@ class Scout:
                 kids[s.parent_id].append(s)
         need, ratio = self.lim("duplicate_shared_files"), self.lim("duplicate_overlap")
         for repo, group in by_repo.items():
+            root = next((s.repo_root or s.worktree for s in group if (s.repo_root or s.worktree)
+                         and Path(s.repo_root or s.worktree).is_dir()), "")
+            trunk = config_mod.default_branch(Path(root)) if root else ""  # its work is many tasks, not one
             edits = {s.id: {rel(x, c.target) for x in [s, *kids[s.id]] for c in x.calls
                             if c.name in EDIT_TOOLS and c.target and not self.ignored(c.target)} for s in group}
             freq = Counter(f for files in edits.values() for f in files)
@@ -873,7 +896,7 @@ class Scout:
                         continue  # one worktree: the same task carried on, not done twice
                     shared = edits[a.id] & edits[b.id]
                     small = min(len(edits[a.id]), len(edits[b.id])) or 1
-                    same_branch = a.branch and a.branch == b.branch and a.branch not in ("main", "master", "HEAD")
+                    same_branch = a.branch and a.branch == b.branch and a.branch not in (trunk, "HEAD")  # HEAD: detached
                     if (len(shared) >= need and len(shared) / small >= ratio) or same_branch:
                         parent[find(a.id)] = find(b.id)
             clusters: dict[str, list[Session]] = defaultdict(list)
