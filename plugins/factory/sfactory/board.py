@@ -271,6 +271,16 @@ def find_design(root: Path | None, pattern: str, task: Task) -> str:
     return found[0].relative_to(root).as_posix() if found else ""
 
 
+def design_file(root: Path, pattern: str, task: Task) -> tuple[str, bool]:
+    """Where the task's design is: (its repo path, whether it exists). The existing file, else the path to write from
+    `pattern` (tasks.toml's `designs`) with the task's key and a slug of its title."""
+    from . import taskfiles
+
+    if found := find_design(root, pattern, task):
+        return found, True
+    return pattern.replace("{key}", task.key).replace("{slug}", taskfiles.slugify(task.title) or "task"), False
+
+
 def build(project: str, settings: TaskSettings, tasks: list[Task], buckets: list[Bucket], feed: Feed | None,
           runs: list[Any], flows: Mapping[str, FlowInfo], bindings: Bindings, default_flow: str,
           filters: Filters, departments: Mapping[str, str], source: str = "", link: str = "",

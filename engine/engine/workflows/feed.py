@@ -7,7 +7,8 @@ schedules; what it reads is its kind's (engine/feedkinds.py):
           interval → … ; continue as new every TURNS reads, so its history stays small
 
 `configure` brings new intervals to a running feed; `reconcile` asks for a full read now. A read that fails is said
-(`status`) and the next turn tries again: the feed never ends on its own.
+(`status`) and the next turn tries again: the feed never ends on its own. `recorded` (an Update, engine/recorded.py)
+answers once the read that follows what it was told (its start, a `poke` or `reconcile`) has ended.
 
 It is the engine's own upkeep (engine/workflows/__init__.py, UPKEEP), Pinned like every workflow, and moves to a new
 build by continuing as new: at a deploy `move` (ops.move_upkeep) ends the run after the read in flight, and the next
@@ -28,7 +29,6 @@ with workflow.unsafe.imports_passed_through():
 
 TURNS = 300  # reads before it continues as new
 READ = timedelta(minutes=5)
-LONGEST = READ  # the longest a moving feed's run stays open: the read in flight, tried once (UPKEEP_LONGEST)
 MOVE = "move"  # the signal that moves it to the current build
 
 
@@ -43,14 +43,30 @@ class FeedWorkflow:
         self.last: FeedResult | None = None
         self.read_at: float | None = None  # workflow time (epoch s) of the last read that ended
         self.changed_at: float | None = None  # ... and of the last that found a change
+        self.told = 0  # what `recorded` answers by: the pokes told, and how many of them the last read that ended
+        self.read_after: int | None = None  # began after (None: none has ended yet)
+        self.ending = False  # it goes on as new: a poke it has not read is the next run's first read
 
     @workflow.signal
     def poke(self) -> None:
         self.poked = True
+        self.told += 1
 
     @workflow.signal
     def reconcile(self) -> None:
         self.full = self.poked = True
+        self.told += 1
+
+    @workflow.update(name="recorded")
+    async def recorded(self) -> bool:
+        """True once a read that began after everything it was told so far has ended; False when the run goes on as
+        new first (the next run reads at once): sent, not yet seen. Its own reads decide it, never a time."""
+        told = self.told
+        await workflow.wait_condition(lambda: self._read_after(told) or self.ending)
+        return self._read_after(told)
+
+    def _read_after(self, told: int) -> bool:
+        return self.read_after is not None and self.read_after >= told
 
     @workflow.signal
     def configure(self, ref: FeedRef) -> None:
@@ -75,6 +91,7 @@ class FeedWorkflow:
             now = workflow.time()
             full = self.full or not reconciled or now - reconciled >= self.ref.reconcile_seconds
             self.poked = self.full = False
+            reading_after = self.told
             try:
                 self.last = await workflow.execute_activity(
                     "feed_read", FeedState(ref=self.ref, reconciled_at=0.0 if full else reconciled),
@@ -84,6 +101,7 @@ class FeedWorkflow:
             except ActivityError as e:  # e.g. a config this build can't read: said, and tried again next turn
                 self.last = FeedResult(ok=False, message=str(e.cause or e))
             self.read_at = workflow.time()
+            self.read_after = reading_after
             if self.last.ok and self.last.changed:
                 self.changed_at = self.read_at
             if full and self.last.ok:
@@ -96,6 +114,8 @@ class FeedWorkflow:
             if self.moving:
                 break
         # The next run's first task goes to the current build (and is pinned there): how a feed moves to a new build.
-        # A full read asked for (`reconcile`) and not yet done goes with it.
+        # A full read asked for (`reconcile`) and not yet done goes with it; every `recorded` asked is answered first.
+        self.ending = True
+        await workflow.wait_condition(workflow.all_handlers_finished)
         workflow.continue_as_new(FeedState(ref=self.ref, reconciled_at=0.0 if self.full else reconciled),
                                  initial_versioning_behavior=workflow.ContinueAsNewVersioningBehavior.AUTO_UPGRADE)

@@ -17,7 +17,6 @@ from pathlib import Path
 
 from . import gh, runlog
 
-MAX_BYTES = 400_000  # a source file is cut here, with a line saying so
 MAX_COMMITS = 500
 MAX_PRS = 200
 
@@ -50,7 +49,38 @@ def _task(root: Path, run: runlog.Run) -> str:
     if run.event:
         lines.append(f"- Started by: {run.event}")
     lines += [f"- {k}: {v}" for k, v in sorted(run.data.items())]  # what it was given: a release's tag, an input
+    if key := run.on("task"):
+        lines += ["", *_the_task(root, key)]
     return "\n".join(lines) + "\n"
+
+
+def _the_task(root: Path, key: str) -> list[str]:
+    """The task a run works on, from the project's tracker: its fields, its design file (the one owner of where it is,
+    `board.design_file`), the ask and the comments that add to it. What `factory task show` and `factory task
+    design-path` say, given once by code so no agent step looks them up (engineering rules §7)."""
+    from . import board, config
+    from .tasks import settings as settings_mod
+    from .tasks.port import TrackerError, open_tracker
+
+    try:
+        cfg = config.load(root)
+        settings = settings_mod.load(cfg)
+        task = open_tracker(settings, cfg.root, cfg.project).get(key) if settings else None
+    except (TrackerError, ValueError, OSError) as e:
+        return [f"The task could not be read from the tracker: {e}"]
+    if task is None:
+        return [f"No task {key} on the project's board."]
+    path, exists = board.design_file(cfg.root, settings.designs, task)
+    lines = [f"- Task: {task.key} {task.title}"]
+    lines += [f"- {name}: {value}" for name, value in (
+        ("Kind", task.kind), ("Status", task.status), ("Parent", task.parent), ("Size", task.size),
+        ("Priority", task.priority), ("Blocked by", ", ".join(task.blocked_by)), ("Link", task.url)) if value]
+    lines.append(f"- Design file: {path} ({'it exists' if exists else 'not written yet: write it there'})")
+    lines += ["", "## The ask", "", task.body.strip() or "(no description)"]
+    for c in task.comments:  # part of the ask: whoever reads the task reads them
+        lines += ["", f"### Comment by {c.get('author') or 'someone'}, {str(c.get('at', ''))[:16].replace('T', ' ')}",
+                  "", str(c.get("body", "")).strip()]
+    return lines
 
 
 def _diff(root: Path, run: runlog.Run) -> str:
@@ -123,8 +153,9 @@ def _repo_map(root: Path, run: runlog.Run) -> str:
 
 
 SOURCES: dict[str, Source] = {
-    "task": Source("what the run acts on, what it was given (its data: a release's tag), and the event that started it",
-                   _task),
+    "task": Source("what the run acts on, what it was given (its data: a release's tag), and the event that started it; "
+                   "for a task, its fields, design file, ask and comments (every agent step of a run on a task is "
+                   "given it)", _task),
     "diff": Source("everything the run has changed so far, as a patch", _diff),
     "commits-since-release": Source("the commits since the latest release tag", _commits),
     "merged-prs-since-release": Source("the pull requests merged since the latest release tag, with their "
@@ -141,9 +172,6 @@ def make(name: str, root: Path, run: runlog.Run, dest: Path) -> Path:
         text = source.make(root, run)
     except (OSError, subprocess.TimeoutExpired) as e:
         raise SourceError(f"{name}: {e}") from None
-    data = text.encode()
-    if len(data) > MAX_BYTES:
-        data = data[:MAX_BYTES] + f"\n\n… cut at {MAX_BYTES // 1000} KB\n".encode()
     dest.parent.mkdir(parents=True, exist_ok=True)
-    dest.write_bytes(data)
+    dest.write_text(text)  # whole: the step reads it a part at a time if it must
     return dest

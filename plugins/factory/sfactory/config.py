@@ -12,6 +12,8 @@ import re
 import subprocess
 import tomllib
 from dataclasses import asdict, dataclass, field, fields, is_dataclass
+from collections.abc import Callable, Mapping
+from enum import Enum
 from typing import Any
 from pathlib import Path
 
@@ -401,6 +403,74 @@ def declared() -> tuple[str, ...]:
     return (*out, *(f"agent.sandbox.{k}" for k in sorted(SANDBOX_KEYS)), "budgets", "lens")
 
 
+# Where a setting's value in force sits on Config, when it is neither `cfg.<section>.<key>` nor `cfg.<section>_<key>`.
+# A key a reader folds into another (`extra_allowed_tools` into `allowed_tools`) is in force as the file says it.
+IN_FORCE: dict[str, Callable[["Config", Any], Any]] = {
+    "repo.default_branch": lambda c, raw: c.default_branch,
+    "verify.commands": lambda c, raw: c.verify,
+    "verify.tier": lambda c, raw: c.verify_tiers,
+    "tasks.new": lambda c, raw: c.new_task,
+    "tasks.exists": lambda c, raw: c.task_exists,
+    "worktree.env": lambda c, raw: c.worktree_envs,
+    "report.with": lambda c, raw: c.report_with,
+    "agent.extra_allowed_tools": lambda c, raw: raw if raw is not None else [],
+    "agent.extra_disallowed_tools": lambda c, raw: raw if raw is not None else [],
+    "deploy.order": lambda c, raw: [e.name for e in c.deploy.environments],
+    "machine.dev": lambda c, raw: c.machine.roles.get("dev"),
+    "machine.production": lambda c, raw: c.machine.roles.get("production"),
+    "support.operations": lambda c, raw: c.support.modes,
+    "support.signal": lambda c, raw: c.support.signals,
+    "support.operation": lambda c, raw: c.support.commands,
+    **{f"cost.{k}": (lambda key: lambda c, raw: getattr(c.cost.settings, key))(k) for k in costconfig.COST_KEYS},
+    **{f"org.{k}": (lambda key: lambda c, raw: c.cost.org.get(key, {}))(k) for k in costconfig.REPO_ORG_KEYS},
+    "budgets": lambda c, raw: c.cost.budgets,
+    "lens": lambda c, raw: c.lenses,
+}
+
+
+def as_written(text: str | None, name: str) -> Any:
+    """What `.factory.toml`'s text says for the setting `name` (`section.key`, `agent.sandbox.key`), or None."""
+    value: Any = tomllib.loads(text or "")
+    for part in name.split("."):
+        if not isinstance(value, dict) or part not in value:
+            return None
+        value = value[part]
+    return value
+
+
+def in_force(cfg: "Config", name: str, raw: Any = None) -> Any:
+    """The value the setting `name` (one of declared()) has for runs: what the file says, else its default. `raw` is
+    what the file says (as_written), for a key a reader folds into another."""
+    if name in IN_FORCE:
+        return IN_FORCE[name](cfg, raw)
+    section, _, key = name.rpartition(".")
+    owner: Any = cfg.agent_sandbox if section == "agent.sandbox" else getattr(cfg, section, None)
+    if owner is not None and is_dataclass(owner) and hasattr(owner, key):
+        return getattr(owner, key)
+    return getattr(cfg, f"{section}_{key}")
+
+
+# The settings whose value is a table or an array of tables: a form gives each as its TOML. The rest are one value: a
+# whole number, yes or no, a word or a line, or a list of them.
+TABLES = frozenset({"verify.tier", "worktree.env", "lens", "budgets", "sdlc.replace", "efficiency.thresholds",
+                    "ci.suites", "ci.targets", "ci.stages", "ci.checks", "deploy.environments", "deploy.services",
+                    "machine.dev", "machine.production", "machine.secret_store", "machine.tools", "os.exempt",
+                    "support.flows", "support.signal", "support.operation", "support.operations", "cost.prices",
+                    "org.agents", "org.capabilities", "org.skills"})
+
+
+def settings_shown(cfg: "Config", text: str | None) -> list[dict[str, Any]]:
+    """Every setting `.factory.toml` takes (declared()), each with its value in force, what the file says (None: the
+    default holds), its default and whether it is a table (TABLES): what the faces show (CLAUDE.md rule 12)."""
+    defaults = Config(root=cfg.root)
+    out = []
+    for name in declared():
+        raw = as_written(text, name)
+        out.append({"name": name, "value": plain(in_force(cfg, name, raw)), "written": plain(raw),
+                    "default": plain(in_force(defaults, name)), "table": name in TABLES})
+    return out
+
+
 def _check(raw: dict, path: Path) -> None:
     for section, body in raw.items():
         if section == "lens":
@@ -560,6 +630,12 @@ def plain(value: Any) -> Any:
         return {k: plain(v) for k, v in asdict(value).items()}
     if isinstance(value, (list, tuple)):
         return [plain(v) for v in value]
+    if isinstance(value, Mapping):
+        return {str(k): plain(v) for k, v in value.items()}
+    if isinstance(value, Enum):
+        return plain(value.value)
+    if isinstance(value, Path):
+        return str(value)
     return value
 
 
@@ -570,6 +646,7 @@ class Tier:
     name: str
     when: list[str]  # path globs (`common/**`, `*.sql`) a change must touch for it to run
     commands: list[str]  # empty: the paths it declares need only the gate
+    result: str = ""  # the file its commands write in the step's folder ($FACTORY_OUT): its typed result, kept whole
 
 
 def _tiers(raw: object, path: Path) -> list[Tier]:
@@ -581,8 +658,8 @@ def _tiers(raw: object, path: Path) -> list[Tier]:
         where = f"{path}: verify.tier #{n}"
         if not isinstance(body, dict):
             raise ConfigError(f"{where} must be a table")
-        if bad := sorted(set(body) - {"name", "when", "commands"}):
-            raise ConfigError(f"{where}: unknown key {', '.join(bad)} (known: name, when, commands)")
+        if bad := sorted(set(body) - {"name", "when", "commands", "result"}):
+            raise ConfigError(f"{where}: unknown key {', '.join(bad)} (known: name, when, commands, result)")
         name = body.get("name")
         if not isinstance(name, str) or not name.strip():
             raise ConfigError(f"{where}.name must be text")
@@ -591,7 +668,11 @@ def _tiers(raw: object, path: Path) -> list[Tier]:
             raise ConfigError(f"{where} ({name}).when must be a non-empty list of text")
         if not isinstance(commands, list) or not all(isinstance(v, str) and v.strip() for v in commands):
             raise ConfigError(f"{where} ({name}).commands must be a list of text (empty: its paths need only the gate)")
-        out.append(Tier(name, list(body["when"]), list(body["commands"])))
+        result = body.get("result", "")
+        if not isinstance(result, str) or (result and (Path(result).name != result or result in (".", ".."))):
+            raise ConfigError(f"{where} ({name}).result must be a file name: the file its commands write in the step's "
+                              "folder ($FACTORY_OUT)")
+        out.append(Tier(name, list(body["when"]), list(body["commands"]), result))
     if len({t.name for t in out}) != len(out):
         raise ConfigError(f"{path}: verify.tier names must be distinct")
     return out
