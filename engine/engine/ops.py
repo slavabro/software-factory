@@ -113,6 +113,7 @@ class ScheduleView:
     next_run: datetime | None
     checkout: str = ""  # the checkout its runs start in, as the schedule holds it (schedules.checkout_in)
     coalesce: bool = False  # its flow runs one at a time (schedules.coalesced_in): turned on, it looks at once
+    last_run: datetime | None = None  # when it last started a run, as Temporal recorded it (recent_actions); None before
 
 
 @dataclass(frozen=True)
@@ -599,9 +600,10 @@ async def schedule_views(client: Client) -> list[ScheduleView]:
         state = desc.schedule.state
         repo, name = split_id(sid)
         nxt = desc.info.next_action_times[0] if desc.info.next_action_times else None
+        last = max((a.started_at for a in desc.info.recent_actions), default=None)
         out.append(ScheduleView(sid, repo, name, state.paused, state.note or "", nxt,
                                 schedules.checkout_in(client, desc.schedule),
-                                schedules.coalesced_in(client, desc.schedule)))
+                                schedules.coalesced_in(client, desc.schedule), last))
     return out
 
 

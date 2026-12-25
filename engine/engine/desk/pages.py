@@ -2108,18 +2108,20 @@ RUN_EXPLAINED = ("Run <code>{id}</code>. A step's tokens and cost are its sessio
 
 
 def schedule_words(scheduled: list[ops.FlowSchedule], settings: EngineSettings, form: str) -> str:
-    """A flow's schedules in the engine: paused (with its note and Resume) or the next run (with Pause)."""
+    """A flow's schedules in the engine: paused (with its note and Resume) or the next run (with Pause), and when it
+    last started a run, as Temporal recorded it."""
     out = []
     for fs in scheduled:
         s = fs.schedule
+        last = f" · last ran {when(s.last_run, settings)}" if s.last_run else " · never run"
         if s.paused:
             act = ("" if not form else confirm_button("resume", {"schedule": s.schedule_id}, "Turn on…") if s.coalesce
                    else post_form("resume", {"schedule": s.schedule_id}, "Resume", form))
-            out.append(f'{mark("paused", "Schedule paused")} <span class="note">{e(s.note)}</span> {act}')
+            out.append(f'{mark("paused", "Schedule paused")} <span class="note">{e(s.note)}{last}</span> {act}')
         else:
             nxt = f"next {when(s.next_run, settings)}" if s.next_run else "no next run"
             act = post_form("pause", {"schedule": s.schedule_id}, "Pause", form) if form else ""
-            out.append(f'{mark("active", "Scheduled")} <span class="note">{nxt}</span> {act}')
+            out.append(f'{mark("active", "Scheduled")} <span class="note">{nxt}{last}</span> {act}')
     return "".join(f"<div>{x}</div>" for x in out)
 
 
