@@ -161,7 +161,7 @@ class ServedApiTest(unittest.TestCase, Isolated, Served):
         status, _, out = self.call("POST", path, self.act, body)
         self.assertEqual((status, out["data"]["action"], out["data"]["who"]), (200, "feed-setting", "token:script"))
         self.assertEqual(settings_mod.load().feeds, {"machine/delivery": {"pull_seconds": 20}})
-        for bad in ({"feed": "machine/delivery", "pull_seconds": "5"}, {"feed": "machine/delivery"},
+        for bad in ({"feed": "machine/delivery", "pull_seconds": "0"}, {"feed": "machine/delivery"},
                     {"feed": "nowhere", "pull_seconds": "30"}, {"feed": "machine/delivery", "pull_seconds": "soon"}):
             self.assertEqual(self.call("POST", path, self.act, bad)[0], 400, bad)
         self.assertEqual(settings_mod.load().feeds, {"machine/delivery": {"pull_seconds": 20}})  # refused: nothing written

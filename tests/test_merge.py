@@ -23,7 +23,8 @@ from sfactory.merge import cli as merge_cli  # noqa: E402
 from sfactory.merge import decide as d  # noqa: E402
 from sfactory.merge import checks, github, settings  # noqa: E402
 from sfactory.merge.forge import ForgeError  # noqa: E402
-from sfactory.merge.model import TEMPFAIL, BaseCi, Check, PullRequest, Verdict  # noqa: E402
+from sfactory.causes import TEMPFAIL  # noqa: E402
+from sfactory.merge.model import BaseCi, Check, PullRequest, Verdict  # noqa: E402
 
 HEAD = "a" * 40
 NOW = 2_000_000_000.0

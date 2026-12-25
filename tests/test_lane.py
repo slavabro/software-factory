@@ -23,7 +23,8 @@ from sfactory.deploy.model import Rollout  # noqa: E402
 from sfactory.merge import gitrepo, lane, queue, rollouts, unasked  # noqa: E402
 from sfactory.merge.decide import Policy  # noqa: E402
 from sfactory.merge.gitrepo import PlainGit  # noqa: E402
-from sfactory.merge.model import TEMPFAIL, BaseCi, Check, PullRequest  # noqa: E402
+from sfactory.causes import TEMPFAIL  # noqa: E402
+from sfactory.merge.model import BaseCi, Check, PullRequest  # noqa: E402
 
 GREEN = (Check("Tests", True, "success"), Check("CI OK", True, "success"))
 RED = (Check("Tests", True, "failure"), Check("CI OK", True, "failure"))

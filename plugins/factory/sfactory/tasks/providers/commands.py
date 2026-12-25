@@ -31,6 +31,7 @@ from ..settings import TaskSettings
 
 OPERATIONS = ("tasks", "get", "create", "update", "changes", "buckets", "setup")
 LINKS = ("parent", "blocked_by", "closes_on_merge", "rank")
+# source: the commands protocol in this module's docstring: exit 4 means no such task
 NOT_FOUND = 4
 TIMEOUT = 120
 

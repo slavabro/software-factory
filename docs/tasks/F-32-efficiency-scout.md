@@ -78,7 +78,7 @@ can be turned off with `[efficiency] disabled`. A finding below `min_usd` (0.25)
 | permission-prompts | `permission_prompts` (5)+ calls waiting for approval (AskUserQuestion excluded) | counted; lists the commands to allowlist |
 | user-correction | a typed prompt matching a correction pattern (`no`, `stop`, `repeat` "I said", `wrong`, `revert`, `why did…`) or an interrupt | the work since the prompt before it; learning-loop candidates |
 | runtime-repeat-prompt | `runtime_repeat_min` (3)+ calls with one `prompt_hash` | the repeats: a cache candidate |
-| runtime-expensive-model | an agent/task on `expensive_models` (`*opus*`), 5+ calls, median output ≤ `runtime_trivial_output_tokens` (500) | 60% of its cost (one tier down) |
+| runtime-expensive-model | an agent/task on `expensive_models` (`*opus*`), 5+ calls, median output ≤ `runtime_trivial_output_tokens` (500) | what its calls would cost less one tier down: their tokens at the next tier's list prices |
 | runtime-retry | calls with outcome error, retry or expired, or attempt > 1 | their cost |
 | runtime-unused | `output_used = false` | their cost |
 

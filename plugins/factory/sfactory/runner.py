@@ -36,13 +36,13 @@ PROMPTS = {
 # git ignores it there, and the runner copies it out before cleanup.
 
 NOT_OPTED_IN = "not opted in"  # how a run in a repo with no .factory.toml on its default branch ends
-_NOT_CREATED = -1000
-_NOT_OPTED_IN = -1001
-_INVALID_CONFIG = -1002
-_SETUP_FAILED = -1003
-_TIMED_OUT = 124
-_OVER_BUDGET = 125  # the run's hard per-run cap ([[budgets]] run_spend_usd) was passed
-_BLOCKED = 126  # the agent was refused commands it needed (`[agent] on_denied = "fail"`)
+# The runner's own ends, told apart from every code a command ends with: an exit status is 0 to 255, and a command a
+# signal ended is minus the signal's number (subprocess), so each of these is below minus every signal's. _OVER_BUDGET:
+# the run's hard per-run cap ([[budgets]] run_spend_usd) was passed; _BLOCKED: the agent was refused commands it
+# needed (`[agent] on_denied = "fail"`).
+_NOT_CREATED, _NOT_OPTED_IN, _INVALID_CONFIG, _SETUP_FAILED, _TIMED_OUT, _OVER_BUDGET, _BLOCKED = range(
+    -signal.NSIG - 1, -signal.NSIG - 8, -1)
+_ENDED = {_TIMED_OUT: "timed out", _OVER_BUDGET: "stopped at its spend cap", _BLOCKED: "refused commands it needed"}
 RESULT_SCHEMA_NAME = "result-schema.json"  # in the run's folder: agentresult.SCHEMA, for a client that reads it from a file
 
 
@@ -316,8 +316,8 @@ def run(cfg: Config, capability: str, dry_run: bool = False, keep: bool = False)
             print(f"factory: {capability} run timed out — log {log_path}")
         collect_report(worktree, log_path, report)
         deliver(cfg, report, worktree, env, log_path)
-        print(f"factory: {capability} run finished (agent exit {code}) — log {log_path}")
-        return code
+        print(f"factory: {capability} run finished ({_ENDED.get(code, f'agent exit {code}')}) — log {log_path}")
+        return code if code >= 0 else 1  # the runner's own end, or a signal's: a failure, which the line above names
     finally:
         if created and not keep:
             with open(log_path, "a") as log:

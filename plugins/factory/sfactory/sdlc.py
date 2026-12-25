@@ -132,6 +132,7 @@ RETIRED_SETTINGS = {
     "limits.check_retries": "a failing check goes back to the agent once for each cause; the same cause again asks you, "
                             "and the step's budget covers all its turns",
 }
+# source: crontab(5): minute 0-59, hour 0-23, day of month 1-31, month 1-12, day of week 0-7 (0 and 7 are Sunday)
 CRON_RANGES = ((0, 59), (0, 23), (1, 31), (1, 12), (0, 7))
 # A deterministic action an agent step runs before or after its agent: a shell command (`run`) or a repo script.
 HOOK_KEYS = frozenset({"name", "run", "script", "args", "blocking", "timeout_seconds"})
@@ -262,6 +263,7 @@ def load_catalog(directory: Path = FACTORY_DIR) -> Catalog:
     defaults = raw.get("defaults", {})
     if unknown := sorted(set(defaults) - set(KINDS)):
         raise SdlcError(f"{path}: [defaults] for unknown kinds {unknown}")
+    defaults.setdefault("script", {}).setdefault("transient_exits", [causes.TEMPFAIL])  # the world's exit: one owner
     views, review_sets = raw.get("views", {}), raw.get("review_sets", {})
     problems = []
     for vid, view in views.items():
@@ -1064,6 +1066,7 @@ def _setting_problems(kind: str, key: str, value: Any, catalog: Catalog, step_id
     if key == "transient_retries":  # no longer read (RETIRED_SETTINGS): any value loads
         return []
     if key == "transient_exits":
+        # source: POSIX wait(2): a process's exit status is its low 8 bits, so a failing one ends with 1 to 255
         ok = isinstance(value, list) and all(isinstance(v, int) and not isinstance(v, bool) and 1 <= v <= 255 for v in value)
         return [] if ok else ["transient_exits: a list of exit codes (1 to 255) that mean the world failed, not the work; [] for none"]
     if key == "inputs":

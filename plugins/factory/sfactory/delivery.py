@@ -78,14 +78,13 @@ def _branch(cfg: Config, branch: str) -> str:
 # ---- the run's record ---------------------------------------------------------------------------------------------
 
 KEPT_SHOWN = 6  # kept files named per step in the record: a step that kept a folder's worth is said so, not listed
-BODY_LIMIT = 60_000  # a forge refuses a PR body past its limit (GitHub: 65,536 characters); leave room for its own wrapping
 
 OPEN_PR = "factory:open-pr"  # the block whose step opens the run's PR: the PR whose body is the run's
 PR_LINK = re.compile(r"PR #\d+$")  # the label of the link Open the PR leaves: the run's PR
 TASK_LINK = re.compile(r"Task (\S+)$")  # the label of the link a task step leaves (`tasks.steps.record`)
 
 
-def fit_body(record: str, extra: str, limit: int = BODY_LIMIT) -> str:
+def fit_body(record: str, extra: str, limit: int = gh_mod.BODY_CHARS) -> str:
     """The PR body: the run's record, then `extra` (the review block a merge bar may require). `extra` is kept whole when it fits
     and the record gives way first, cut at a line with a word saying so; an `extra` that alone is too long is cut last."""
     extra = extra.strip()

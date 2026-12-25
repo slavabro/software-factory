@@ -606,7 +606,8 @@ the machine slept through the lost session (the machine's own record of its slee
 wait before a rerun; a person's or an event's wait is their own. The ruler counts failed runs by class (`factory sdlc ruler`); a run
 that failed outside any step is the world's, and a step a person resumed keeps its class beside the mark
 (`resumed:change`). The line's limits on the ruler's numbers, and the stop rule, are `[limits]` (docs/factory-toml.md). A script step that fails ends with an exit code. The codes in
-its `transient_exits` (the catalog's default: `[75]`, sysexits' "temporary failure") mean the world failed, not the work
+its `transient_exits` (by default `[75]`, sysexits' "temporary failure": `causes.TEMPFAIL`, which the catalog's reader
+gives `[defaults.script]`) mean the world failed, not the work
 (a cancelled runner, a network, a busy service): the run records the class `world` and runs the *same step* again,
 once for each cause, and never goes back to earlier work. A command a signal from outside stopped (hang-up, interrupt, kill or terminate: a shutdown, a
 restart, a stop) is the world's too, whatever the step lists (`causes.stopped`: a negative code, or 128 plus the signal

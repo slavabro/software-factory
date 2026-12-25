@@ -19,8 +19,8 @@ discuss_in = "terminal"   # where a discussion with a step's agent opens on this
                           # OPENERS): "terminal" (a new window of the system's terminal) or "orca"
 
 [feeds."owner/repo/tasks"]  # a feed's intervals (docs/designs/platform.md §5): "<subject>/<kind>", e.g. machine/delivery;
-pull_seconds = 60         # "<subject>" alone sets all of that subject's feeds. Read what changed this often (at least 10)
-reconcile_seconds = 3600  # read everything this often (at least 10)
+pull_seconds = 60         # "<subject>" alone sets all of that subject's feeds. Read what changed this often (at least 1)
+reconcile_seconds = 3600  # read everything this often (at least 1)
 ```
 
 The file is machine-written (`sfactory/engine.py`'s settings writer: install, the CLI and the desk), so it keeps no
@@ -189,13 +189,14 @@ def load(path: Path | None = None) -> EngineSettings:
         raw["repos"] = tuple(str(r) for r in raw["repos"])
     for project, feed in raw.get("feeds", {}).items():
         if not isinstance(feed, dict) or set(feed) - FEED_KEYS or not all(
-                isinstance(v, int) and not isinstance(v, bool) and v >= 10 for v in feed.values()):
+                isinstance(v, int) and not isinstance(v, bool) and v >= 1 for v in feed.values()):
             raise ValueError(f"{path}: [feeds.\"{project}\"]: pull_seconds and reconcile_seconds, whole seconds of at "
-                             "least 10")
+                             "least 1")
     if "machine" in raw and not MACHINE_ID.fullmatch(str(raw["machine"])):
         raise ValueError(f"{path}: machine = {raw['machine']!r}: a fleet id is lowercase letters, digits and hyphens")
     if "listen" in raw:
         host, sep, port = str(raw["listen"]).rpartition(":")
+        # source: RFC 793, 3.1: a TCP port is 16 bits
         if not sep or not host or ":" in host or "[" in host or not port.isdigit() or not 0 < int(port) < 65536:
             raise ValueError(f"{path}: listen = {raw['listen']!r}: give an IPv4 host:port, e.g. 127.0.0.1:8245")
     if "public_url" in raw:

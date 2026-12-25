@@ -21,6 +21,7 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import datetime, timezone
+from http import HTTPStatus
 from pathlib import Path
 
 from engine.factory import stores
@@ -162,7 +163,7 @@ def claim(settings: EngineSettings, token: str, key: str, action: str, asked: st
 def settle(settings: EngineSettings, token: str, key: str, status: int, body: str) -> None:
     """What the action answered, kept for its key; a 5xx (the engine down, a timeout) is not kept, so a retry acts."""
     with _db(settings) as con:
-        if status >= 500:
+        if status >= HTTPStatus.INTERNAL_SERVER_ERROR:
             con.execute("DELETE FROM done WHERE token = ? AND key = ?", (token, key))
         else:
             con.execute("UPDATE done SET status = ?, body = ? WHERE token = ? AND key = ?", (status, body, token, key))

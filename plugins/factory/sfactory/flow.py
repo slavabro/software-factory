@@ -2057,27 +2057,16 @@ def run_timelines(runs: Iterable[runlog.Run], records: list[Any]) -> list[dict[s
     return out
 
 
-def model_id(alias: str) -> str:
-    """A catalog alias (opus, sonnet, haiku) as the newest model id the price table knows, e.g. claude-opus-5-5."""
-    from .usage import DEFAULT_PRICES
-
-    def version(name: str) -> tuple[int, ...]:
-        return tuple(int(x) for x in name.split("-")[2:] if x.isdigit())
-
-    known = [m for m in DEFAULT_PRICES.models if m.startswith(f"claude-{alias}-")]
-    return max(known, key=version) if known else alias
-
-
 def estimate(spend: dict[str, Any], models: Iterable[str]) -> dict[str, Any]:
     """What one session of a step would cost on each model, from the step's own token mix over the window."""
-    from .usage import DEFAULT_PRICES
+    from .usage import DEFAULT_PRICES, newest
 
     sessions = max(spend.get("sessions") or 0, 1)
     if not spend.get("tokens"):
         return {"tokens": 0, "per_model": {}}
     per = {k: spend[k] / sessions for k in ("input", "output", "cache_write", "cache_read")}
     return {"tokens": int(spend["tokens"] / sessions), "per_model": {
-        m: round(DEFAULT_PRICES.cost(model_id(m), int(per["input"]), int(per["output"]), int(per["cache_write"]), 0,
+        m: round(DEFAULT_PRICES.cost(newest(m), int(per["input"]), int(per["output"]), int(per["cache_write"]), 0,
                                      int(per["cache_read"]))[0], 2) for m in models}}
 
 

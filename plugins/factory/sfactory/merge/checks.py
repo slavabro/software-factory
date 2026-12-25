@@ -19,9 +19,10 @@ from dataclasses import dataclass
 from enum import StrEnum
 from pathlib import Path
 
+from ..causes import TEMPFAIL
 from .decide import Policy, ci_words, gate_green, short, standing, world_failed
 from .forge import Forge, ForgeError
-from .model import FAILED_CONCLUSIONS, MERGED, TEMPFAIL, Check, PullRequest
+from .model import FAILED_CONCLUSIONS, MERGED, Check, PullRequest
 
 Say = Callable[[str], None]
 

@@ -25,7 +25,8 @@ from .. import stores
 from .model import Task
 from .port import Bucket
 
-SCHEMA_VERSION = 2  # 2: a task carries its comments
+# 2: a task carries its comments
+SCHEMA_VERSION = 2  # source: the version of SCHEMA below, kept in the file (PRAGMA user_version)
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS tasks(
   project TEXT NOT NULL, key TEXT NOT NULL, status TEXT NOT NULL, kind TEXT NOT NULL, bucket TEXT NOT NULL,
