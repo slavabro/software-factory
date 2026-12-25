@@ -530,9 +530,15 @@ class RouterTest(unittest.TestCase):
                   ".github/workflows/short.yml": "on: [push]\njobs: {}\n"}
         self.assertEqual(github.concurrency_problems(pushes), [])  # no pull request starts them: nothing to cancel
         self.assertEqual(len(github.concurrency_problems({"a.yml": "on: [push, pull_request]\njobs: {}\n"})), 1)
+        # a pull request is its own group; a push is its branch's (one going, the newest waiting), never cancelled
         self.assertIn("group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && format('pr-{0}', "
-                      "github.event.pull_request.number) || github.run_id }}", github.CONCURRENCY)
+                      "github.event.pull_request.number) || github.ref }}", github.CONCURRENCY)
         self.assertIn("cancel-in-progress: ${{ github.event_name == 'pull_request' }}", github.CONCURRENCY)
+        old = ("concurrency:\n  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && format('pr-{0}', "
+               "github.event.pull_request.number) || github.run_id }}\n"
+               "  cancel-in-progress: ${{ github.event_name == 'pull_request' }}\n")
+        [problem] = github.concurrency_problems({".github/workflows/ci.yml": "on:\n  pull_request:\n" + old + "jobs: {}\n"})
+        self.assertIn(github.CONCURRENCY, problem)  # a repo with the old block is told the new one, word for word
         for text in (github.render_router(settings()), github.render_suite()):
             self.assertNotIn("concurrency", text)
         written = {**self.files(), github.SUITE_PATH: github.render_suite()}

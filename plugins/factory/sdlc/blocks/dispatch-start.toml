@@ -1,4 +1,5 @@
 kind = "script"
+role = "dispatch_start"
 name = "Start what was chosen"
 does = "Checks the triage against the queue as it is now and starts what holds, each in its flow."
 run = ["factory dispatch start"]

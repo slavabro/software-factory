@@ -6,6 +6,7 @@ What is checked, each problem naming its step:
 
 - the definition is a mapping with a `steps:` list; each step a mapping with a unique string `id` and a known `type`;
 - `interpreter:`, when the product lists its interpreters (`ProcessSettings.interpreters`), is one of them;
+- `at_once:`, how many of a parallel process's steps run at once (none: every one), is a whole number of at least 1;
 - the keys of each step: every type's `required` keys are there, and (for a type that lists its `optional` keys)
   nothing else but `COMMON_STEP_KEYS`;
 - `on_error` is `continue`; `condition` is a non-empty expression the safe evaluator accepts;
@@ -164,6 +165,9 @@ def process_problems(
         return ["`steps:` must be a list of steps"]
 
     problems: list[str] = _interpreter_problems(process_def, interpreters, default_interpreter)
+    at_once = process_def.get("at_once")
+    if at_once is not None and (type(at_once) is not int or at_once < 1):
+        problems.append("`at_once:` is how many steps run at once: a whole number of at least 1")
     all_ids = {s["id"] for s in steps if isinstance(s, Mapping) and isinstance(s.get("id"), str)}
     earlier: list[str] = []
     seen: set[str] = set()

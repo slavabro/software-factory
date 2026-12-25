@@ -16,8 +16,9 @@ numbers, branches, titles and links are read: never a body, a comment or a log.
 from __future__ import annotations
 
 import json
+import re
 import subprocess
-from collections.abc import Callable, MutableMapping
+from collections.abc import Callable, Iterable, MutableMapping
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
@@ -132,6 +133,11 @@ def _pr_ended(pr: dict[str, Any], wanted: set[str], read_at: str) -> list[Event]
     return [Event(name, f"{name}:#{pr['number']}", _pr_data(pr), str(pr.get("updatedAt") or read_at))]
 
 
+def pr_numbers(abouts: Iterable[str]) -> list[int]:
+    """The pull requests among what runs wait on (runlog.listened: a pull request's url, `.../pull/<n>`), by number."""
+    return sorted({int(m.group(1)) for a in abouts if (m := re.search(r"/pull/(\d+)/?$", a))})
+
+
 def read_pr(root: Path, number: int, wanted: set[str], gh: str = "gh") -> list[Event]:
     """The events `wanted` names about one pull request, as GitHub shows them now: the CI runs on its head and how it
     ended. The same events, under the same ids, as `read` gives for it, so a word read here and by the poll starts
@@ -193,12 +199,15 @@ def _runs_reached(runs: list[dict[str, Any]], before: str) -> str:
 
 
 def read(root: Path, default_branch: str, wanted: set[str], gh: str = "gh",
-         conflicts: Conflicts | None = None, since: MutableMapping[str, str] | None = None) -> list[Event]:
+         conflicts: Conflicts | None = None, since: MutableMapping[str, str] | None = None,
+         waited: Iterable[int] = ()) -> list[Event]:
     """The GitHub events `wanted` names, as GitHub shows them now. A pull request the forge says conflicts is
     `pr.conflicted` only once git says so too (`conflicts`, default: git in `root`): one git merges clean is behind,
     and one git cannot be asked about yet fires nothing. `since` (since_of: where each list's last read reached) is
     where each list is read from, to its end, and is moved to where this read reached; none for a list: its newest
-    page, as its first read takes stock. What stands now (the open pull requests) is read whole each time."""
+    page, as its first read takes stock. What stands now (the open pull requests) is read whole each time. Each pull
+    request a run waits on (`waited`, by number) is read by itself too (`read_pr`), so it is heard however far back
+    it is."""
     out: list[Event] = []
     read_at = datetime.now(timezone.utc).isoformat(timespec="seconds")
     since = {} if since is None else since
@@ -245,6 +254,12 @@ def read(root: Path, default_branch: str, wanted: set[str], gh: str = "gh",
                     out.append(Event("issue.labeled", f"issue.labeled:#{issue['number']}:{name}", {**data, "label": name},
                                      at))
         since["issue"] = _reached(issues, "updated_at", since.get("issue", ""))
+    have = {e.id for e in out}
+    for number in sorted(set(waited)):
+        for e in read_pr(root, number, wanted, gh):
+            if e.id not in have:  # the lists showed it already: the same event under the same id
+                have.add(e.id)
+                out.append(e)
     return out
 
 

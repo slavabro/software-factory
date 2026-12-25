@@ -9,8 +9,7 @@ why. It sits next to `design.md` in the task's design folder (the folder `factor
 - Promises that change are bullets, one per ADDED, MODIFIED or REMOVED requirement, in the person's words, with no slugs
   and no test names: the approver approves promises, not code.
 - No tables, no code blocks, no checklists, no test lists: those live in `design.md`.
-- No bold around code paths (it renders as literal asterisks on some viewers): a path in backticks as a bullet, its
-  description indented on the next line.
+- No bold around code paths (it renders as literal asterisks on some viewers): a path in backticks.
 
 ## Sections
 
@@ -34,17 +33,11 @@ One sentence: the capability this adds or the problem it fixes.
 - `store_or_table`
   Add field `x` (type). Needed because...
 
-## New Files
+## New Files, Modified Files, Deleted Files and Totals
 
-- `path/to/new_file`
-  Does X because nothing existing covers Y.
-
-## Modified Files
-
-- `path/to/existing_file`
-  Change function_name() to ... Because...
-
-Totals: N new, M modified
+> Drawn by the factory from the design's Files table (`factory task step review-files`, after every step that writes
+> the design): write no file list here. Each file's line is its `Description` cell, so write that cell for the
+> person approving.
 
 ## Promises That Change
 
@@ -73,4 +66,5 @@ Totals: N new, M modified
 
 If the task is split into sub-tasks, one REVIEW.md in the parent's folder covers the whole scope, its approval covers
 every sub-task, and it gets a `## Sub-Tasks` section after "What This Does" (one bullet per sub-task: key, what it
-delivers, what it depends on); group the file bullets by sub-task key.
+delivers, what it depends on); group the file bullets by sub-task key. This is the one REVIEW.md whose file lists
+you write: a parent design has no Files table to draw them from.
