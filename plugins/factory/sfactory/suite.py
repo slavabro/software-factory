@@ -8,6 +8,7 @@ listed, a listed `make` target behind make's own flags, backquotes, and a loop o
 
 from __future__ import annotations
 
+import functools
 import os
 import re
 from collections.abc import Iterable, Iterator
@@ -167,13 +168,22 @@ def _factory(command: list[str]) -> list[str] | None:
     return args[2:] if args[:1] == ["--repo"] else args
 
 
+@functools.cache
+def _gate_runs() -> tuple[tuple[str, ...], ...]:
+    """The factory commands its gate blocks run (role `verify`, each a command's words after `factory`)."""
+    from . import sdlc
+
+    return tuple(tuple(args) for b in sdlc.factory_blocks().values() if b.role == "verify" for line in b.run
+                 for c in _commands(line) if (args := _factory(c)) is not None)
+
+
 def full_run(command: str, gate: Iterable[str]) -> str:
     """The part of `command` that runs the full suite, or "" when none does. `gate`: the project's gate commands."""
     listed = [c for line in gate for c in _commands(line) if c[0] not in CHECKERS and _factory(c) is None]
     for words in _commands(command):
         args = _factory(words)
         if args is not None:
-            if (args[:1] == ["doctor"] or args[:2] == ["step", "deprecations"]
+            if (args[:1] == ["doctor"] or any(tuple(args[:len(g)]) == g for g in _gate_runs())
                     or args[:1] == ["verify"] and not {"--list", "--help", "-h"} & set(args)):
                 return " ".join(words)
             continue

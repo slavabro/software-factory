@@ -110,7 +110,21 @@ class RenderTest(unittest.TestCase):
         self.assertIn("/run?project=owner%2Fdemo&amp;process=qa&amp;id=qa-1", page)  # what was answered, and its run
         empty = inbox_pages.inbox_page(self.settings, [], [])
         self.assertIn("Nothing waits for you.", empty)
-        self.assertIn("Nothing answered here in the last 7 days.", empty)
+        self.assertIn("Nothing answered here so far.", empty)  # every answer by default: no window counted for the person
+        self.assertIn('<a href="/inbox?days=30">30 days</a>', empty)  # the window is the person's to pick
+        picked = inbox_pages.inbox_page(self.settings, [], [], answered_days=30)
+        self.assertIn("Nothing answered here in the last 30 days.", picked)
+        self.assertIn('<a href="/inbox">All</a>', picked)
+        self.assertIn('<a href="/inbox?days=30" aria-current="true">30 days</a>', picked)
+
+    def test_an_answer_from_long_ago_is_listed_until_the_person_picks_a_window(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            settings = EngineSettings(time_zone="UTC", state=Path(tmp))
+            ops.log_action(settings, "desk", "flow-answer", "owner/demo/qa/qa-1.approve", None, "approved")
+            log = settings.state / "actions.jsonl"
+            log.write_text(log.read_text().replace(f'"{datetime.now(timezone.utc).year}-', '"2001-', 1))
+            self.assertEqual([a["run"] for a in ops.answered(settings)], ["qa-1"])
+            self.assertEqual(ops.answered(settings, days=365), [])
 
     def test_a_refused_change_goes_back_to_the_page_it_came_from(self):
         came = desk_server.came_from
@@ -864,16 +878,16 @@ class SafetyTest(unittest.TestCase, Isolated, Served):
         self.sign_in()
         page = self.get("/engine")[2]
         self.assertIn('action="/act/engine-set"', page)
-        self.assertIn('name="max_parallel"', page)
+        self.assertIn('name="world_pause_seconds"', page)
         self.assertNotIn('name="machine"', page)  # the fleet's identity: shown, never changed here
-        status, headers, _ = self.post("engine-set", max_parallel="4")
+        status, headers, _ = self.post("engine-set", world_pause_seconds="90")
         self.assertTrue(headers["location"].startswith("/confirm?action=engine-set"))
         confirm = self.get(headers["location"])[2]
         self.assertIn("Change this machine&#x27;s engine settings?", confirm)
-        self.assertEqual(settings_mod.load().max_parallel, EngineSettings().max_parallel)  # nothing yet
-        status, headers, _ = self.post("engine-set", confirmed="yes", max_parallel="4")
+        self.assertEqual(settings_mod.load().world_pause_seconds, EngineSettings().world_pause_seconds)  # nothing yet
+        status, headers, _ = self.post("engine-set", confirmed="yes", world_pause_seconds="90")
         self.assertEqual((status, headers["location"]), (303, "/engine?done=engine-set"))
-        self.assertEqual(settings_mod.load().max_parallel, 4)
+        self.assertEqual(settings_mod.load().world_pause_seconds, 90)
         (change,) = [c for c in ops.read_actions(self.settings) if c.action == "engine-setting"]
         self.assertEqual(change.who, "desk")
 
@@ -896,6 +910,24 @@ class SafetyTest(unittest.TestCase, Isolated, Served):
         self.assertEqual(status, 409)  # a refused value says what is allowed and writes nothing
         self.assertIn("one of origin, checkout", body)
         self.assertEqual(install.deploy_source_config().source, "checkout")
+
+    def test_how_many_run_at_once_shows_each_default_and_is_changed_after_a_review(self):
+        self.sign_in()
+        page = self.get("/engine")[2]
+        self.assertIn("How many at once", page)
+        self.assertIn("default: this machine&#x27;s cores", page)  # what each default is derived from
+        self.assertIn('name="streams"', page)  # every count can be changed here
+        status, headers, _ = self.post("at-once-set", streams="4")
+        self.assertEqual(status, 303)  # a change asks first
+        confirm = self.get(headers["location"])[2]
+        self.assertIn("Change how many run at once?", confirm)
+        self.assertNotIn("at_once", install.settings())  # nothing yet
+        status, headers, _ = self.post("at-once-set", confirmed="yes", streams="4")
+        self.assertEqual((status, headers["location"]), (303, "/engine?done=at-once#at-once"))
+        self.assertEqual(settings_mod.load().at_once.streams, 4)
+        (change,) = [c for c in ops.read_actions(self.settings) if c.action == "at-once-setting"]
+        self.assertEqual(change.who, "desk")
+        self.assertIn("How many run at once is changed", self.get("/engine?done=at-once")[2])
 
     def test_nothing_to_deploy_when_the_build_is_the_checkouts_head(self):
         self.sign_in()
@@ -1123,7 +1155,7 @@ class KeptReadsTest(unittest.TestCase, Isolated, Served):
             go.set()
             for kind in ("overview.runs", "overview.fleet", "overview.plan"):
                 self.settled(kind, self.settings.repos)
-            self.settled("answered", ops.ANSWERED_DAYS)
+            self.settled("answered", None)
             self.settled("answered", 1)
             overview_page, inbox = self.look("/", "/inbox", times=1)
         self.assertIn("No run in the last 24 h", overview_page)
@@ -1152,7 +1184,7 @@ class KeptReadsTest(unittest.TestCase, Isolated, Served):
             return read
         answered: list[int] = []
 
-        def answered_in(settings: EngineSettings, days: int = ops.ANSWERED_DAYS) -> list[dict[str, Any]]:
+        def answered_in(settings: EngineSettings, days: int | None = None) -> list[dict[str, Any]]:
             answered.append(days)
             return []
         with mock.patch.object(runlog, "started_since", counted("runs", [])), \
@@ -1161,7 +1193,7 @@ class KeptReadsTest(unittest.TestCase, Isolated, Served):
                 mock.patch.object(ops, "answered", answered_in):
             self.look("/", "/inbox", times=3)
         self.assertEqual(calls, {"runs": 1, "fleet": 1, "plan": 1})
-        self.assertEqual(sorted(answered), [1, ops.ANSWERED_DAYS])  # one read for each look-back, shared
+        self.assertEqual(sorted(answered, key=str), [1, None])  # one read for each look-back, shared
 
     def test_a_page_being_read_hears_from_the_desk_when_a_read_ends(self):
         self.engine(pages.Live(snapshot(settings=self.settings)))
@@ -1436,7 +1468,7 @@ class KeptReadsTest(unittest.TestCase, Isolated, Served):
             self.assertIn('data-every="0"', reading)  # asked again when a read ends while it is being read
             self.assertIn("the action log: its first read is under way", reading)
             go.set()
-            self.settled("answered", ops.ANSWERED_DAYS)
+            self.settled("answered", None)
             done = region(self.look("/inbox", times=1)[0])
         self.assertIn("Nothing answered", done)  # the same region, now with its value
         self.assertNotIn("Reading…", done)

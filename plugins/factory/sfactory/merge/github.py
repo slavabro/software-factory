@@ -85,13 +85,15 @@ class GitHubForge:
                                    for n in (f["filename"], f.get("previous_filename")) if n))
 
     def base_ci(self, base: str) -> BaseCi:
-        """The newest of the base's commits CI has a verdict on (one it still runs on, or skipped, says nothing yet),
-        judged by the one verdict (checks.judge): red names its first failed check."""
+        """The newest of the base's commits CI has a verdict on, judged by the one verdict (checks.judge): red names
+        its first failed check. One CI still runs on, skipped, or whose every red check the world ended (cancelled,
+        timed out: a newer push replaced it, or a person stopped it) says nothing of the code, and the one before it
+        is read."""
         commits = self._api(f"{REPO}/commits?sha={quote(base, safe='')}&per_page={BASE_COMMITS_LOOKED_AT}") or []
         for commit in commits:
             found = self.commit_checks(commit["sha"])
             seen = judge(found, self.policy)
-            if seen.state in (State.RED, State.WORLD):
+            if seen.state is State.RED:
                 return BaseCi(red=True, url=next((c.url for c in standing(found) if self.policy.gating(c.name)
                                                   and c.conclusion in FAILED_CONCLUSIONS), ""))
             if seen.state is State.PASSED:

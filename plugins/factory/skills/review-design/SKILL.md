@@ -197,7 +197,7 @@ Re-read the whole design and make it consistent end to end:
 
 - Regenerate `REVIEW.md` in the design folder, following the template of the `design-task` skill
   ([references/review-template.md](../design-task/references/review-template.md)), so it reflects what the lenses
-  changed.
+  changed. Its file lists are drawn from the Files table after this step: write none.
 - If a lens that judges what a person sees ran (the designer lens, or a project lens for UI) or the design has UI,
   regenerate `mockup.html` following [references/mockup-spec.md](../design-task/references/mockup-spec.md).
   Otherwise leave it.

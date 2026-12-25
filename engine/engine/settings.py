@@ -6,7 +6,9 @@ repos = ["~/Dev/my-app", "~/Dev/solo"]   # repos whose flows the engine runs
 server_port = 7243        # host port of the engine's own Temporal server (container port stays 7233)
 ui_port = 8243
 unattended = true         # false: no flow starts an agent session (the spend switch)
-max_parallel = 2          # task runs working at once on this machine, over every project ([dispatch] max_parallel: per project)
+max_parallel = 10         # run places: task runs working at once on this machine, over every project; default: its
+                          # cores. Each holds a worktree, an agent session and the project's environment ([dispatch]
+                          # max_parallel: a project's own)
 world_pause_seconds = 60  # how long a step the outside world failed waits before its one rerun (its own Retry-After wins)
 time_zone = "Asia/Jerusalem"  # the company's zone: flows' cron schedules, "today" on the Desk; default: the system's
 machine = "home-mbp"      # this machine's fleet id (docs/designs/fleet.md); default: from its host name
@@ -17,6 +19,9 @@ network_encrypts = false  # true: the network between devices encrypts (Tailscal
                           # loopback is allowed. How devices reach this machine is the network's business.
 discuss_in = "terminal"   # where a discussion with a step's agent opens on this machine (sfactory/terminals.py
                           # OPENERS): "terminal" (a new window of the system's terminal) or "orca"
+
+[at_once]                 # how many of each kind of work run at once on this machine (sfactory/atonce.py: each
+local = 10                # key, and the default it is derived from)
 
 [feeds."owner/repo/tasks"]  # a feed's intervals (docs/designs/platform.md §5): "<subject>/<kind>", e.g. machine/delivery;
 pull_seconds = 60         # "<subject>" alone sets all of that subject's feeds. Read what changed this often (at least 1)
@@ -45,7 +50,7 @@ from typing import Any
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from factory_runtime.temporal import TemporalSettings
-from engine.factory import install, terminals
+from engine.factory import atonce, install, terminals
 
 
 
@@ -67,11 +72,12 @@ TASK_QUEUE = "factory"
 DEPLOYMENT = "factory-engine"
 KEYS = {
     "repos", "server_host", "server_port", "ui_port", "unattended", "time_zone", "machine", "listen", "public_url",
-    "network_encrypts", "feeds", "control_plane_url", "max_parallel", "discuss_in", "world_pause_seconds", "readings",
+    "network_encrypts", "feeds", "control_plane_url", "max_parallel", "discuss_in", "world_pause_seconds", "at_once",
+    "readings",
 }
 FEED_KEYS = {"pull_seconds", "reconcile_seconds"}
 OWN_ACTIONS = {"repos": "add-repo and remove-repo", "unattended": "spend-on and spend-off", "feeds": "feed-set",
-               "readings": "reading-set"}
+               "max_parallel": "at-once-set", "at_once": "at-once-set", "readings": "reading-set"}
 AT_START = frozenset({"listen", "server_host", "server_port", "ui_port"})  # read once, when the engine's processes start
 MACHINE_ID = re.compile(r"[a-z0-9](?:[a-z0-9-]{0,38}[a-z0-9])?")
 
@@ -104,7 +110,8 @@ class EngineSettings:
     server_port: int = 7243
     ui_port: int = 8243
     unattended: bool = True
-    max_parallel: int = 2  # task runs working at once on this machine, over every project
+    max_parallel: int = field(default_factory=atonce.cores)  # run places on this machine, over every project
+    at_once: atonce.AtOnce = field(default_factory=atonce.AtOnce)  # how many of each kind of work (sfactory/atonce.py)
     # how long a step the outside world failed waits before its one rerun, when its failure gives no later Retry-After
     # chosen: how soon a service, a network or a tool outside the factory comes back can't be seen from here
     world_pause_seconds: int = 60
@@ -255,6 +262,7 @@ def parse(raw: dict[str, Any], path: Path | str = "engine.toml") -> EngineSettin
         raise ValueError(f"{path}: discuss_in = {raw['discuss_in']!r}: one of {', '.join(terminals.OPENERS)}")
     if "max_parallel" in raw and (type(raw["max_parallel"]) is not int or raw["max_parallel"] < 1):
         raise ValueError(f"{path}: max_parallel is a whole number of at least 1")
+    raw["at_once"] = atonce.parse(raw.get("at_once"), str(path))
     if "world_pause_seconds" in raw and (type(raw["world_pause_seconds"]) is not int or raw["world_pause_seconds"] < 0):
         raise ValueError(f"{path}: world_pause_seconds is a whole number of seconds, 0 or more")
     return EngineSettings(**raw)

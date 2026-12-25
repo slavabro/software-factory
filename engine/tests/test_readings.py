@@ -8,11 +8,12 @@ import time
 import unittest
 from dataclasses import replace
 from typing import Any
+from unittest import mock
 
 from engine.desk import pages
 from engine import readings as readings_mod
-from engine.readings import HEAVY_WORKERS, READERS, Kept, Reader, Reading, Readings, Stamped, Unanswered, every
-from engine.factory import ui
+from engine.readings import READERS, Kept, Reader, Reading, Readings, Stamped, Unanswered, every
+from engine.factory import atonce, ui
 
 
 class ReadingsTest(unittest.TestCase):
@@ -271,7 +272,9 @@ class ReadingsTest(unittest.TestCase):
 
     def test_heavy_readers_share_their_slots(self):
         readers = {k: Reader(k, "the session transcripts", fresh=60, stale=600, heavy=True) for k in ("a", "b")}
-        readings = Readings(readers=readers)
+        HEAVY_WORKERS = 2  # the machine's `[at_once] local`, as the person set it
+        with mock.patch.object(atonce, "machine", return_value=atonce.AtOnce(local=HEAVY_WORKERS)):
+            readings = Readings(readers=readers)
         lock, running, peak, go = threading.Lock(), [0], [0], threading.Event()
         self.addCleanup(go.set)
 

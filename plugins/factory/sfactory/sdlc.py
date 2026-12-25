@@ -56,19 +56,19 @@ EXIT_TARGETS = ("next", "end")  # besides a step id
 # Settings a step of each kind may carry (and its block may default), besides COMMON_KEYS. An agent step that (or
 # whose block) names a model runs on its own context in a session; without one it runs in the conversation.
 KIND_SETTINGS: dict[str, frozenset[str]] = {
-    "agent": frozenset({"model", "budget_minutes", "instructions", "before", "after", "makes", "inputs", "exits", "resume",
-                        "transient_retries"}),  # transient_retries: RETIRED_SETTINGS, accepted and not read
+    "agent": frozenset({"model", "instructions", "before", "after", "makes", "inputs", "exits", "resume",
+                        "transient_retries", "budget_minutes"}),  # the last two: RETIRED_SETTINGS, accepted, not read
     "script": frozenset({"on_fail", "announce", "env", "makes", "inputs", "transient_exits", "transient_retries", "exits"}),
     "human": frozenset({"asks", "shows", "exits", "trusted_since", "review", "binds", "preapproved"}),
     "flow": frozenset({"flow"}),
 }
 # What a step that resumes another takes from it, unless it sets its own (`resumed_steps`)
-INHERITED = ("model", "budget_minutes", "inputs", "makes", "before", "after")
+INHERITED = ("model", "inputs", "makes", "before", "after")
 COMMON_KEYS = frozenset({"id", "block", "stage", "description", "when", "requires", "side"})
 PARALLEL_KEYS = frozenset({"id", "steps", "stage", "description"})
 BLOCK_KEYS = frozenset({"kind", "name", "does", "skill", "run", "run_from", "runs_in", "needs", "reads", "touches", "takes",
                         "defaults", "checkout", "production", "edits_rules", "read_only", "merges_main", "changes_code",
-                        "outcomes", "hands_over", "needs_after", "step_inputs", "waits"})
+                        "outcomes", "hands_over", "needs_after", "step_inputs", "waits", "role"})
 INPUT = re.compile(r"[a-z][a-z0-9_]*")  # an input's name: $FACTORY_IN_<NAME> for a script
 # Words a script block may not report as an outcome: a step's results and the run log's own causes
 NOT_OUTCOMES = ("ok", "failed", *causes.CLASSES, causes.ENGINE, causes.RESUMED)
@@ -121,16 +121,19 @@ ACTION_INPUT_TYPES = ("text", "long", "choice", "flag")  # flag: ticked ("yes") 
 ACTION_CHOICES = tuple(c.of for c in targets.CHOICES)  # where a choice's options come from
 ACTION_DATA = frozenset({"action", "target"}) | targets.DATA_NAMES  # what a run's data holds besides its inputs
 TRIGGER_KINDS = ("event", "schedule", "manual")
-LIMIT_KEYS = frozenset({"budget_minutes", "budget_usd", "check_retries"})  # check_retries: RETIRED_SETTINGS
+LIMIT_KEYS = frozenset({"budget_usd", "budget_minutes", "check_retries"})  # the last two: RETIRED_SETTINGS
 # Settings a flow may still carry that are no longer read, and what decides instead: `factory sdlc check` says so, and a
 # flow that has one still loads. Add a row when a setting is removed. One rule now decides whether work runs again: once
-# for each cause, a cause already seen in the run asks a person, and a step's budget covers all its attempts in the run.
+# for each cause, a cause already seen in the run asks a person, and an agent step the run comes back to with nothing
+# changed since its last attempt asks a person.
 RETIRED_SETTINGS = {
     "transient_retries": "a failure of the world runs the step again once for each cause; the same cause again asks you",
-    "on_fail.retries": "a failure goes back once for each cause; the same cause again asks you, and the budget of the "
-                       "agent step it goes back to covers all its attempts in the run",
-    "limits.check_retries": "a failing check goes back to the agent once for each cause; the same cause again asks you, "
-                            "and the step's budget covers all its turns",
+    "on_fail.retries": "a failure goes back once for each cause; the same cause again asks you",
+    "limits.check_retries": "a failing check goes back to the agent once for each cause; the same cause again asks you",
+    "budget_minutes": "no wall time bounds an agent step: the client bounds its own requests, a call past the timeout "
+                      "it declared asks you, and you can stop a run",
+    "limits.budget_minutes": "no wall time bounds an agent step: the client bounds its own requests, a call past the "
+                             "timeout it declared asks you, and you can stop a run",
 }
 # source: crontab(5): minute 0-59, hour 0-23, day of month 1-31, month 1-12, day of week 0-7 (0 and 7 are Sunday)
 CRON_RANGES = ((0, 59), (0, 23), (1, 31), (1, 12), (0, 7))
@@ -163,6 +166,7 @@ class Catalog:
     unattended: str = ""  # said once to every agent step the engine runs: nobody is there to answer a question
     review_sets: dict[str, dict[str, Any]] = field(default_factory=dict)  # id -> name, views, detail
     actions: dict[str, dict[str, Any]] = field(default_factory=dict)  # id -> name, does, on, flow, needs, inputs
+    roles: dict[str, str] = field(default_factory=dict)  # a step's part in a flow, said by its block -> what it means
 
 
 @dataclass
@@ -195,6 +199,7 @@ class Block:
     step_inputs: list[str] = field(default_factory=list)  # its inputs that name an earlier step of the flow
     waits: list[str] = field(default_factory=list)  # script: the events its step may wait on (its command says which
     # data, flow.execute): the step stays open, the run holding no place, until one of them comes
+    role: str = ""  # its step's part in a flow (catalog [roles]): what code finds the step by, never the block's name
 
 
 @dataclass
@@ -242,7 +247,7 @@ def load_catalog(directory: Path = FACTORY_DIR) -> Catalog:
     path = directory / "catalog.toml"
     raw = _toml(path)
     lists = ("models", "asks", "executors", "human_outcomes", "binds", "gated_resources", "person_acts")
-    tables = ("resources", "events")
+    tables = ("resources", "events", "roles")
     ints = ("trust_after", "chain_depth", "call_depth")
     known = set(lists) | set(tables) | set(ints) | {"defaults", "views", "review_sets", "actions", "cheap_model", "unattended"}
     if unknown := sorted(set(raw) - known):
@@ -284,7 +289,7 @@ def load_catalog(directory: Path = FACTORY_DIR) -> Catalog:
         chain_depth=raw["chain_depth"],
         call_depth=raw["call_depth"],
         resources=raw["resources"], events=raw["events"], defaults=defaults, views=views, review_sets=review_sets,
-        actions=actions, unattended=str(raw.get("unattended", "")).strip(),
+        actions=actions, unattended=str(raw.get("unattended", "")).strip(), roles=raw["roles"],
     )
     for kind, values in defaults.items():
         problems += [f"[defaults.{kind}] {key}: not a {kind} setting" for key in values if key not in KIND_SETTINGS[kind]]
@@ -375,6 +380,8 @@ def load_block(path: Path, ref: str, catalog: Catalog) -> tuple[Block | None, li
         problems.append("`runs_in` names where it can run")
     if raw.get("touches") and raw["touches"] not in catalog.resources:
         problems.append(f"touches unknown resource `{raw['touches']}`")
+    if "role" in raw and raw["role"] not in catalog.roles:
+        problems.append(f"role `{raw['role']}` is none of the catalog's ({', '.join(catalog.roles)})")
     if kind == "agent" and not raw.get("skill"):
         problems.append("an agent names the `skill` it runs")
     if kind != "agent" and raw.get("skill"):
@@ -409,6 +416,7 @@ def load_block(path: Path, ref: str, catalog: Catalog) -> tuple[Block | None, li
         hands_over=list(raw.get("hands_over", [])) if kind == "script" and not _hands_over_problems(raw, catalog) else [],
         needs_after=_needs_after(raw), step_inputs=list(raw.get("step_inputs", [])),
         waits=list(raw.get("waits", [])) if kind == "script" and not _waits_problems(raw, catalog) else [],
+        role=str(raw.get("role", "")) if raw.get("role") in catalog.roles else "",
     )
     return block, [f"{path}: {p}" for p in problems]
 
@@ -564,7 +572,7 @@ def with_guidance(project: "Project", block: Block, instructions: str) -> str:
 def skill_blocks(cfg: Config) -> dict[str, Block]:
     """Every skill of the repo as an agent block, `skill:<name>`: a step names a skill directly, and the skill's own
     SKILL.md stays the one owner of what it does (no block file restating it). A repo block (`repo:<id>`) is only
-    for defaults of its own (a model, a budget) on top of a skill."""
+    for defaults of its own (a model, instructions) on top of a skill."""
     out: dict[str, Block] = {}
     for d in cfg.sdlc.skills_dirs:
         for md in sorted((cfg.root / d).glob("*/SKILL.md")):
@@ -1011,9 +1019,13 @@ def load(cfg: Config) -> Project:
         elif blocks[old].kind != blocks[new].kind:
             report.errors.append(f"{CONFIG_NAME}: sdlc.replace `{old}` = `{new}`: a {blocks[old].kind} block cannot be "
                                  f"replaced by a {blocks[new].kind} one")
+        elif blocks[new].role and blocks[old].role and blocks[new].role != blocks[old].role:
+            report.errors.append(f"{CONFIG_NAME}: sdlc.replace `{old}` = `{new}`: `{new}` says role "
+                                 f"`{blocks[new].role}`, and the step it stands in for is `{blocks[old].role}`")
         else:
-            stands = blocks[new]  # it does the replaced step's work, so it changes code where that one did
-            blocks[old] = dataclasses.replace(stands, changes_code=stands.changes_code or blocks[old].changes_code)
+            stands = blocks[new]  # it does the replaced step's work, so it changes code where that one did, in its role
+            blocks[old] = dataclasses.replace(stands, changes_code=stands.changes_code or blocks[old].changes_code,
+                                              role=stands.role or blocks[old].role)
             replaced[old] = new
     processes, paths = {}, {}
     for path in sorted((folder / "processes").glob("*.json")) if (folder / "processes").is_dir() else []:
@@ -1052,8 +1064,8 @@ def _setting_problems(kind: str, key: str, value: Any, catalog: Catalog, step_id
 
     if key == "model":
         return one_of(catalog.models)
-    if key == "budget_minutes":
-        return whole(1)
+    if key in RETIRED_SETTINGS:  # no longer read: any value loads, and `retired_settings` says to delete it
+        return []
     if key == "trusted_since":
         ok = isinstance(value, str) and re.fullmatch(r"\d{4}-\d{2}-\d{2}", value)
         return [] if ok else ["trusted_since: the date the principal trusted it, YYYY-MM-DD (D-7)"]
@@ -1063,8 +1075,6 @@ def _setting_problems(kind: str, key: str, value: Any, catalog: Catalog, step_id
         return one_of(catalog.asks)
     if key == "binds":
         return one_of(catalog.binds)
-    if key == "transient_retries":  # no longer read (RETIRED_SETTINGS): any value loads
-        return []
     if key == "transient_exits":
         # source: POSIX wait(2): a process's exit status is its low 8 bits, so a failing one ends with 1 to 255
         ok = isinstance(value, list) and all(isinstance(v, int) and not isinstance(v, bool) and 1 <= v <= 255 for v in value)
@@ -1530,9 +1540,6 @@ def process_problems(process: Any, project: Project, known_events: set[str], pid
         problems.append("`limits` must be an object")
     else:
         problems += [f"limits: unknown `{k}`" for k in sorted(set(limits) - LIMIT_KEYS)]
-        problems += [f"limits.{k}: must be a whole number of at least 1" for k, v in limits.items()
-                     if k in LIMIT_KEYS - {"budget_usd", "check_retries"}
-                     and (not isinstance(v, int) or isinstance(v, bool) or v < 1)]
         usd = limits.get("budget_usd")
         if "budget_usd" in limits and (not isinstance(usd, (int, float)) or isinstance(usd, bool) or usd <= 0):
             problems.append("limits.budget_usd: dollars a run may spend, more than 0")
@@ -1629,7 +1636,7 @@ def preceding(ids: Sequence[Any], side: Container[Any], at: Any) -> list[Any]:
 def lap_problems(steps: list[Any], project: Project) -> list[str]:
     """A lap nothing bounds: steps that lead back round to themselves when each passes (an agent's or a script's next
     step, or its `exits.ok`), with no person in it (a human step that always asks and is never skipped). A failure's
-    way back is bounded (it runs through an agent step, whose budget covers all its attempts in the run, or a person:
+    way back is bounded (it runs through an agent step, whose return with nothing changed asks a person, or a person:
     `back_problems`) and a person's answer is theirs; a pass is
     neither, so such a lap would run, and pay, without end. Any other step (a person who may not be asked, a call)
     passes on. Only a lap through what #365 added is checked (a side step, an `exits.ok`): a lap of a person's
@@ -1673,9 +1680,9 @@ def lap_problems(steps: list[Any], project: Project) -> list[str]:
 def back_notes(steps: list[Any], project: Project) -> list[str]:
     """A way back only its causes bound: a step's route to an earlier step (its `on_fail.back_to`, or a word its `exits`
     route) with neither an agent step nor a person's step on the way round. No route counts its tries: a failure whose
-    cause came before goes to a person, and an agent step's budget covers all its attempts in the run, so a way back
-    through one ends at its budget question however each try fails. Scripts alone have no budget, so each time round
-    after the first asks the person (flow._unbudgeted): said, so the flow's author knows."""
+    cause came before goes to a person, and an agent step the run comes back to with nothing changed asks a person
+    (flow._no_progress). Scripts alone change nothing to tell by, so each time round after the first asks the person
+    (flow._scripts_round): said, so the flow's author knows."""
     order: list[dict[str, Any]] = []
     for step in steps:
         if isinstance(step, dict):
@@ -1694,7 +1701,7 @@ def back_notes(steps: list[Any], project: Project) -> list[str]:
             way = order[ids.index(target):at + 1]
             if not any(kind(s) in ("agent", "human", "flow") for s in way):
                 found.append(f"step `{step.get('id')}` goes back to `{target}` with no agent or person's step on the way "
-                             "round, so no budget ends it: each time round after the first asks you, whatever the "
+                             "round, so nothing tells a round that works from one that does not: each time round after the first asks you, whatever the "
                              "failure. Put the agent step that fixes it on the way round to let it go on by itself")
     return found
 
@@ -2080,24 +2087,23 @@ RETIRED_ENV = {
 def retired_settings(project: Project) -> list[str]:
     """Where a flow or a block still sets what is no longer read (RETIRED_SETTINGS): one warning each, saying what
     decides instead. The flow still loads."""
+    def said(key: str) -> str:
+        return f"{key} is no longer read ({RETIRED_SETTINGS[key]}): delete it"
+
+    def holds(where: Any, key: str) -> bool:
+        head, _, rest = key.partition(".")
+        return isinstance(where, dict) and head in where and (not rest or holds(where[head], rest))
+
     found = []
     for pid, proc in project.processes.items():
         if not isinstance(proc, dict):
             continue
-        if isinstance(proc.get("limits"), dict) and "check_retries" in proc["limits"]:
-            found.append(f"{project.paths[pid]}: limits.check_retries is no longer read "
-                         f"({RETIRED_SETTINGS['limits.check_retries']}): delete it")
+        found += [f"{project.paths[pid]}: {said(k)}" for k in RETIRED_SETTINGS if k.startswith("limits.") and holds(proc, k)]
         for step in _all_steps(proc):
-            on_fail = step.get("on_fail")
-            for key, there in (("transient_retries", "transient_retries" in step),
-                               ("on_fail.retries", isinstance(on_fail, dict) and "retries" in on_fail)):
-                if there:
-                    found.append(f"{project.paths[pid]}: step `{step.get('id')}`: {key} is no longer read "
-                                 f"({RETIRED_SETTINGS[key]}): delete it")
+            found += [f"{project.paths[pid]}: step `{step.get('id')}`: {said(k)}" for k in RETIRED_SETTINGS
+                      if not k.startswith("limits.") and holds(step, k)]
     for block in project.blocks.values():
-        if "transient_retries" in block.defaults:
-            found.append(f"{block.path}: transient_retries is no longer read ({RETIRED_SETTINGS['transient_retries']}): "
-                         "delete it")
+        found += [f"{block.path}: {said(k)}" for k in RETIRED_SETTINGS if holds(block.defaults, k)]
     return found
 
 
@@ -2279,7 +2285,7 @@ def flow_findings(cfg: Config, pid: str) -> dict[str, list[str]]:
             for kind, lines in (("errors", report.errors), ("warnings", report.warnings))}
 
 
-REVIEW_BLOCK, CI_BLOCK = "factory:review-code", "factory:ci-checks"  # the judgments a head is asked about after
+REVIEW, CI = "review", "ci"  # the roles (catalog [roles]) of the judgments a head is asked about after
 
 
 def unchecked_heads(entries: list[dict[str, Any]]) -> list[str]:
@@ -2290,8 +2296,8 @@ def unchecked_heads(entries: list[dict[str, Any]]) -> list[str]:
     `entries` are the flow's steps in order, each with its block's `kind`."""
     by = {e["id"]: e for e in entries}
     order = [e["id"] for e in entries]
-    reviewed = any(e.get("block") == REVIEW_BLOCK for e in entries)
-    checked = any(e.get("block") == CI_BLOCK for e in entries)
+    reviewed = any(e.get("role") == REVIEW for e in entries)
+    checked = any(e.get("role") == CI for e in entries)
     if not (reviewed or checked):
         return []  # no judgment to hold a head to: a flow that has neither asks about the work as it is
     done = 2 if checked else 1  # the phase a head must reach: past the review (when the flow has one), then CI
@@ -2308,7 +2314,7 @@ def unchecked_heads(entries: list[dict[str, Any]]) -> list[str]:
                 out.append(nxt)
         return out
 
-    writers = [e["id"] for e in entries if e.get("kind") == "agent" and e.get("block") != REVIEW_BLOCK]
+    writers = [e["id"] for e in entries if e.get("kind") == "agent" and e.get("role") != REVIEW]
     found: list[str] = []
     for writer in writers:
         seen: set[tuple[str, int]] = set()
@@ -2318,9 +2324,9 @@ def unchecked_heads(entries: list[dict[str, Any]]) -> list[str]:
             e = by[sid]
             if sid in writers:  # a later writer: its own walk says what it reaches
                 continue
-            if e.get("block") == REVIEW_BLOCK:
+            if e.get("role") == REVIEW:
                 phase = max(phase, 1)
-            elif e.get("block") == CI_BLOCK:
+            elif e.get("role") == CI:
                 phase = 2 if phase == 1 else phase
             if (sid, phase) in seen:
                 continue
@@ -2335,7 +2341,7 @@ def unchecked_heads(entries: list[dict[str, Any]]) -> list[str]:
 
 def head_problems(project: "Project", process: dict[str, Any]) -> list[str]:
     """`unchecked_heads` on a flow as it runs (its calls expanded), in `check`'s words."""
-    entries = [{**s, "kind": block.kind} for s in _all_steps(process)
+    entries = [{**s, "kind": block.kind, "role": block.role} for s in _all_steps(process)
                if isinstance(s.get("block"), str) and (block := project.blocks.get(s["block"])) is not None]
     return [f"step `{route.split(' → ')[1]}` asks about a head that step `{route.split(' → ')[0]}` may have changed with "
             "no review and CI after it: an agent step's work is committed, so put it before the review or make it a "
@@ -2383,7 +2389,7 @@ def card(project: Project, ref: str) -> dict[str, Any]:
     used = [f"{pid}:{s.get('id')}" for pid, proc in project.processes.items()
             for s in _all_steps(process_steps(project, pid, proc)) if s.get("block") == ref]
     return {
-        "ref": block.ref, "kind": block.kind, "name": block.name, "does": block.does,
+        "ref": block.ref, "kind": block.kind, "name": block.name, "does": block.does, "role": block.role,
         "source": str(block.path.relative_to(project.cfg.root) if block.path.is_relative_to(project.cfg.root) else block.path),
         "skill": block.skill, "replaces": project.replaced.get(ref, ""), "guidance": guidance_path(project, block),
         "edits_rules": block.edits_rules, "read_only": block.read_only, "merges_main": block.merges_main,
@@ -2396,7 +2402,7 @@ def card(project: Project, ref: str) -> dict[str, Any]:
 
 def _card_text(c: dict[str, Any]) -> str:
     lines = [f"{c['name']}  ({c['kind']}, {c['ref']})", f"  {c['does']}", ""]
-    for label, key in (("Source", "source"), ("Skill", "skill"), ("Replaces", "replaces"), ("Guidance", "guidance"), ("Runs", "run"), ("Runs in", "runs_in"),
+    for label, key in (("Role", "role"), ("Source", "source"), ("Skill", "skill"), ("Replaces", "replaces"), ("Guidance", "guidance"), ("Runs", "run"), ("Runs in", "runs_in"),
                        ("Needs", "needs"), ("Reads", "reads"), ("Touches", "touches"), ("Takes", "takes"), ("Defaults", "defaults"),
                        ("Used by", "used_by")):
         value = c[key]
@@ -2676,7 +2682,7 @@ def main(argv: list[str], cfg: Config) -> int:
 
 def _ruler_main(args: argparse.Namespace, cfg: Config) -> int:
     """`ruler`: flow.ruler over the flows as merged on the default branch (as the engine reads them), printed."""
-    from . import flow
+    from . import flow, flowstats
     from .ui import fmt
 
     try:
@@ -2701,6 +2707,12 @@ def _ruler_main(args: argparse.Namespace, cfg: Config) -> int:
     def share(value: float | None) -> str:
         return fmt.share(value, 1) if value is not None else fmt.DASH
 
+    def lost_words(of: dict[str, Any], head: str) -> None:
+        """A window's or a task's time lost (flowstats.lost_said), when it had machine time."""
+        said = flowstats.lost_said([flowstats.Part(**p) for p in of["lost_parts"]], of["machine"], fmt.duration)
+        if said:
+            print(head + said)
+
     print(f"{data['project']} · {data['since'][:16]} to {data['until'][:16]}")
     for pid, f in data["flows"].items():
         if not f["runs"]:
@@ -2719,6 +2731,10 @@ def _ruler_main(args: argparse.Namespace, cfg: Config) -> int:
               + f" · stopped by a person mid-session {f['sessions_stopped']}")
         print(f"  machine time on repeated steps {share(f['repeated_share'])} · landings {f['landings']}, "
               f"rollout failed {f['rollouts_failed']} ({share(f['rollout_failed_share'])})")
+        lost_words(f, "  time lost: ")
+        for t in f["tasks"]:  # each task that lost time; a run on no task is in the flow's line only
+            if t["unit"].startswith(flowstats.TASK_UNIT) and t["lost_parts"]:
+                lost_words(t, f"    {t['unit']}: ")
         for sid, s in f["steps"].items():
             if not s["attempts"]:
                 continue
