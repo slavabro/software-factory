@@ -127,8 +127,8 @@ def order_in_force(settings: CiSettings, live: dict[str, str]) -> tuple[tuple[st
         return settings.order, "file", f"the live order {raw!r} is not usable ({e}); the file's order is in force"
 
 
-def routable(provider: Provider, ref: str) -> tuple[bool, list[str]]:
-    problems = provider.router_problems(provider.ci_files(ref))
+def routable(provider: Provider, ref: str, files: dict[str, str] | None = None) -> tuple[bool, list[str]]:
+    problems = provider.router_problems(provider.ci_files(ref) if files is None else files)
     return not problems, problems
 
 
@@ -178,7 +178,9 @@ def snapshot(root: Path, provider: Provider | None = None, now: float | None = N
     provider = provider or for_project(proj.root, proj.settings)
     s = proj.settings
     try:
-        ok, problems = routable(provider, f"origin/{proj.default_branch}")
+        files = provider.ci_files(f"origin/{proj.default_branch}")
+        ok, problems = routable(provider, "", files)
+        superseded = provider.concurrency_problems(files)
         r = read(proj, provider, now)
     except ProviderError as e:
         return Snapshot(proj.name, s.provider, s.order, "file", "", False, s.declared, (), dict(s.targets),
@@ -190,7 +192,7 @@ def snapshot(root: Path, provider: Provider | None = None, now: float | None = N
                     tuple(problems), dict(s.targets), r.health, tuple(r.runners), tuple(r.pipelines), tuple(found),
                     s.gate, moves(proj.name), error=r.note,
                     views={p.id: view_mod.build(p, s, plumbing) for p in r.pipelines if p.jobs is not None},
-                    fields=write_mod.to_fields(s))
+                    fields=write_mod.to_fields(s), superseded=tuple(superseded))
 
 
 def will_rescue(found: list, pipelines: list[Pipeline]) -> list:
@@ -317,7 +319,7 @@ def summary(snap: Snapshot, now: float) -> dict:
     return {
         "project": snap.project, "provider": snap.provider, "order": list(snap.order), "order_source": snap.order_source,
         "current": snap.current, "routable": snap.routable, "steered": snap.steered, "problems": list(snap.problems),
-        "gate": snap.gate, "error": snap.error,
+        "superseded": list(snap.superseded), "gate": snap.gate, "error": snap.error,
         "health": {k: {"ok": h.ok, "why": h.why, "online": h.online, "busy": h.busy} for k, h in snap.health.items()},
         "runners": [{"name": r.name, "online": r.online, "busy": r.busy, "labels": list(r.labels)} for r in snap.runners],
         "pipelines": [{"id": p.id, "workflow": p.workflow, "state": p.state.value, "branch": p.branch,

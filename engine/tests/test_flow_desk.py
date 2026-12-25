@@ -135,14 +135,14 @@ def pinned_view() -> ops.FlowView:
 # sha256 of the project page's HTML for pinned_view(), captured before #367 moved a line of it: a change that alters
 # a project's panel or body re-pins here, in the same change, on purpose
 PINNED = {
-    "build/": "3f125c111099b5ca0c9bbb559bb711279dbbe13b0760fedb5654e9f4bfe04fe1",  # #434: on the design system's components; #450: Time and rework; every other setting
-    "build/tok": "bffca409849f99dd7851251c9a80de35192fe995d47fd9b9dbafcbbecdb49149",  # #434: on the design system's components; #450: Time and rework; every other setting
+    "build/": "7979523359f49dee553b8d580f1072cda704ef00996f52b460f6f87e22ad3a07",  # #434: on the design system's components; #450: Time and rework; code hands an agent step on a task its task file; every other setting
+    "build/tok": "b322c39a36651fab8b88fbd20294357ec0579beeb6279b0c193f5b7c7099ca3a",  # #434: on the design system's components; #450: Time and rework; code hands an agent step on a task its task file; every other setting
     "approve/": "122fe79dcbe8f554166454a67fa7a2af864d49ada78ee1274ccf9b29516f9c8b",  # #434: on the design system's components; #456: the Revise section; #450: Time and rework; every other setting
     "approve/tok": "163f0a5f2ddaa8b8d25916a40f4bb06deef0de060dda15e99fca87c227ddc834",  # #434: on the design system's components; #456; #450: Time and rework; every other setting
     "check/": "75532f7c7ca41a71778a20d0efa909ed5c97e5121d3f5ae8fae0c4b1c6d97cde",  # #434: on the design system's components
     "check/tok": "b69e8769870a7c091f2614ac83c2786ab9c35777805c4fa080cb9101db1dce89",  # #434: on the design system's components
-    "body/": "510a9113733a059518081af8b3c29c57aa47e223a69238882032fa754ab8edbe",  # #434: on the design system's components; #456; #450: Time and rework; every other setting
-    "body/tok": "897780ae3d8ce99cc033510a45b89fa9e0f9ee39473c5752c436ef6f64938c4f",  # #434: on the design system's components; #456; #450: Time and rework; every other setting
+    "body/": "0191fafd4512ef54f499fb74903405b02a98371ab9d336dce7e908aa3c39776b",  # #434: on the design system's components; #456; #450: Time and rework; code hands an agent step on a task its task file; every other setting
+    "body/tok": "4fd89c85e07bac3ce4613405bc8e1913e347e210ed946d6ef43fa37c35226352",  # #434: on the design system's components; #456; #450: Time and rework; code hands an agent step on a task its task file; every other setting
 }
 
 
@@ -344,10 +344,13 @@ class FlowRenderTest(unittest.TestCase):
         self.assertIn("One session on each model", html)
         run_html = pages.run_page(settings, v, v.spend["runs"][0], [
             {"seq": 2, "phase": "after", "name": "skills check", "kind": "command", "code": 0, "seconds": 1.5,
-             "ts": "x"}])
+             "ts": "x"}, {"seq": 2, "phase": "woke", "name": "lane.landed", "kind": "event", "code": 0, "seconds": 90.0,
+                          "ts": "2026-12-24T21:00:00+00:00"}])
         self.assertIn("<dt>Flow</dt><dd>Feature delivery</dd><dt>On</dt><dd><strong>task T-7</strong></dd>", run_html)
         self.assertIn("<dt>Took</dt><dd>4 min</dd>", run_html)
         self.assertIn("after: skills check · exit 0 · 2 s", run_html)
+        self.assertIn("woke: <code>lane.landed</code> came ", run_html)  # its own time, and the lag to hear it
+        self.assertIn(" · heard 1 min 30 s later</li>", run_html)
         self.assertIn('<a class="back" href="/runs?project=demo">', run_html.split("<main")[1].split("<h1>")[0])
         shown = ops.ChangePreview((("Model · Build", "Sonnet", "Haiku"),), True,
                                   (factory_flow.Change("build", "model", "haiku"),))
@@ -1727,7 +1730,7 @@ class FlowDeskTest(unittest.TestCase, Isolated, Served):
         self.assertEqual(status, 303)
         self.assertIn("Override release-notes for demo?", self.get(headers["location"])[2])
         body = self.follow("template-override", confirmed="yes", project="local/demo", name="release-notes")
-        self.assertIn("the override is opened as https://github.com/o/demo/pull/7", body)
+        self.assertIn("release-notes: the change runs now; its PR is opened in a moment", body)  # never waits on its run
         branch = next(json.loads(line)[5] for line in self.gh_log.read_text().splitlines()
                       if line.startswith('["pr", "create"'))
         changed = set(subprocess.run(["git", "diff", "--name-only", "origin/main", f"origin/{branch}"], cwd=self.repo,

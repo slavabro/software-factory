@@ -5,6 +5,8 @@ from __future__ import annotations
 
 from typing import Any
 
+from ..ui import fmt
+
 from .. import status
 
 
@@ -13,9 +15,10 @@ def _state(word: str, text: str) -> str:
     return f"[{st.glyph} {st.word.upper():<13}] {text}"
 
 
-def _minutes(m: float) -> str:
-    seconds = round(m * 60)
-    if seconds < 60:
+def minutes(m: float) -> str:
+    """A duration given in minutes, in words: `59 seconds`, `1 minute`, `2.5 minutes`."""
+    seconds = round(m * fmt.MINUTE)
+    if seconds < fmt.MINUTE:
         return f"{seconds} second{'' if seconds == 1 else 's'}"
     x = round(m, 1)
     return f"{x:g} minute{'' if x == 1 else 's'}"
@@ -33,9 +36,9 @@ def render(report: dict[str, Any]) -> str:
     if tl := report.get("timeline"):
         out += ["", f"Where the time went: {tl['claim']}"]
         for r in tl["rows"]:
-            usual = "no usual yet" if r.get("usual") is None else f"usual {_minutes(r['usual'])}"
+            usual = "no usual yet" if r.get("usual") is None else f"usual {minutes(r['usual'])}"
             slow = "  ▲ slower than usual" if r.get("flag") == "slow" else ""
-            out.append(f"  {r['step']:<22} {_minutes(r['duration']):>14}   {usual}{slow}")
+            out.append(f"  {r['step']:<22} {minutes(r['duration']):>14}   {usual}{slow}")
     if proof := report.get("proof"):
         out += ["", "Proof:"]
         out += [f"  {b['label']}: {b.get('note', '')}  ({b['ok']:g} ok, {b['bad']:g} not, of {b['total']:g})" for b in proof.get("bars", [])]
