@@ -129,10 +129,6 @@ class World:
             self.calls.append("flow_close")
             return FlowStepResult(ok=True)
 
-        @activity.defn(name="flow_away")
-        async def away(inp: FlowStepInput) -> None:
-            self.calls.append(f"away before {inp.step}")
-
         @activity.defn(name="flow_wait")
         async def wait(inp: FlowStepInput) -> FlowStepResult:
             self.waited.append(inp.step)
@@ -144,7 +140,7 @@ class World:
             return FlowStepResult(ok=True)
 
         return [start, nxt, hold, place, agent, ok("flow_begin"), check, end, close, prepare, fail,
-                wait, ok("flow_answer"), step_ok("deliver_report"), step_ok("remove_worktree"), away, execute]
+                wait, ok("flow_answer"), step_ok("deliver_report"), step_ok("remove_worktree"), execute]
 
 
 class FlowHoldTest(unittest.IsolatedAsyncioTestCase):
@@ -284,14 +280,17 @@ class FlowHoldTest(unittest.IsolatedAsyncioTestCase):
                                         answer="approved")).result()
         self.assertEqual((third.state, world.places), ("ok", ["plan", "build"]))  # the resume takes one again
 
-    async def test_a_step_that_needs_no_code_gives_the_place_back_and_the_next_with_code_takes_one(self):
+    async def test_a_run_whose_steps_never_wait_keeps_its_place_until_it_ends(self):
+        """A place follows the run's state, as the machine's hold does (engine/awake.py): held from its first step with
+        code until it waits on a person or an event, or ends. A step that merely needs no code gives nothing back, so
+        no other run takes the place halfway and this one never waits for a place it just had."""
         world = World(on=True)
         world.plan = [*self.steps(("build", "subagent", True))[:-1],
-                      FlowNext(state="step", step="landed", kind="script", how="exec", paths=PATHS),  # the lane's wait
+                      FlowNext(state="step", step="name-in-pr", kind="script", how="exec", paths=PATHS),  # no code
                       *self.steps(("sync", "subagent", False))]
         got = await (await self.start(world)).result()
-        self.assertEqual((got.state, world.places), ("ok", ["build", "sync"]))  # taken again before the sync works
-        self.assertEqual(world.calls[:3], ["prepare_worktree", "away before landed", "landed"])
+        self.assertEqual((got.state, world.places), ("ok", ["build"]))  # taken once, kept through the no-code step
+        self.assertEqual(world.calls[:2], ["prepare_worktree", "name-in-pr"])
 
     def steps(self, *steps: tuple[str, str, bool]) -> list[FlowNext]:
         """Each (step, how, needs the worktree now), then the run's end."""

@@ -521,7 +521,7 @@ class Scenario(EngineCase):
             for run_id in runs[:2]:  # answered, each goes on before the third: a resume before a new start
                 await self.answer(run_id, "approve-merge")
             await self.land(*runs[:2])
-            await self.answer(runs[2], "approve-merge")  # the third began once a place was free
+            await self.answer(runs[2], "approve-merge")  # the third began once a place was free: a run waits on a person
             await self.land(runs[2])
             for run_id in runs:
                 await self.ended(run_id)
@@ -530,8 +530,10 @@ class Scenario(EngineCase):
             self.assertEqual([len(self.calls_of(task, s)) for s in ("quick-change", "review-code")], [1, 1], task)
         third = runlog.get(runs[2])
         built = min(runlog.parse_ts(s.begun) for s in third.steps if s.step == "build")  # its first step with code
-        away = min(runlog.parse_ts(s.begun) for r in runs[:2] for s in runlog.get(r).steps if s.step == "name-in-pr")
-        self.assertGreater(built, away)  # it worked once one of the first two had no code left before the person
+        # a run keeps its place through its steps that need no code (name-in-pr, the bar's reads), until it waits on a
+        # person: so the third works only once one of the first two is asked the merge question
+        asked = min(runlog.parse_ts(s.begun) for r in runs[:2] for s in runlog.get(r).steps if s.step == "approve-merge")
+        self.assertGreater(built, asked)
 
 
     async def test_two_changes_waiting_to_land_do_not_stop_a_third_task_from_working(self):
