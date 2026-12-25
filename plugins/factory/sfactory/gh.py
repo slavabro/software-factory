@@ -8,6 +8,7 @@ message) gets what broke and not advice for a terminal."""
 
 from __future__ import annotations
 
+import itertools
 import json
 import os
 import re
@@ -88,6 +89,20 @@ def every(read: Callable[[int], list[Any]]) -> list[Any]:
     while len(got := read(limit)) >= limit:
         limit *= 2
     return got
+
+
+def api_all(root: Path, path: str, key: str = "", until: Callable[[list[Any]], bool] | None = None,
+            run_: Run | None = None) -> list[Any]:
+    """Every item of a REST list (`path`, under `key` when the answer is an object), a page at a time to the last; with
+    `until`, it stops after the first page `until` says is past what is wanted (a list sorted newest first)."""
+    out: list[Any] = []
+    for page in itertools.count(1):
+        got = api(root, f"{path}{'&' if '?' in path else '?'}per_page={PER_PAGE}&page={page}", run_=run_) or []
+        items = list(got.get(key, []) if key else got)
+        out += items
+        if len(items) < PER_PAGE or (until is not None and until(items)):
+            return out
+    return out
 
 
 def missing(e: GhError) -> bool:

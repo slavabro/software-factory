@@ -451,7 +451,7 @@ class LandedTests(Sandbox):
         cost.merged_branches("/shop", now=first, gh=gh)
         later = first + dt.timedelta(hours=cost.LANDED_REFRESH_HOURS + 1)
         self.assertEqual(cost.merged_branches("/shop", now=later, gh=gh), {"t-1", "t-2"})
-        self.assertEqual(asked, ["", "2026-11-02"])
+        self.assertEqual(asked, ["", "2026-11-01"])  # the newest merge kept, inclusive: GitHub's own clock
 
 
 class RuntimeTests(Sandbox):

@@ -22,7 +22,6 @@ entries = [
   "plugins/factory/sfactory/ci/github.py | const CANCEL_WAIT",
   "plugins/factory/sfactory/ci/github.py | timeout=120",
   "plugins/factory/sfactory/ci/github.py | timeout=15",
-  "plugins/factory/sfactory/cost.py | timeout=60",
   "plugins/factory/sfactory/delivery.py | timeout=300",
   "plugins/factory/sfactory/delivery.py | timeout=300",
   "plugins/factory/sfactory/deploy/records.py | const REQUEST_WAIT",

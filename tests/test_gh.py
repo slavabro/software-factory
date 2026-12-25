@@ -73,3 +73,49 @@ class OpenPullRequestsTest(unittest.TestCase):
         with mock.patch.object(subprocess, "run", side_effect=answer):
             got, why = designscope.open_prs(Path("."))
         self.assertEqual((len(got), why), (150, ""))
+
+
+class ApiAllTest(unittest.TestCase):
+    def pages(self, items, asked):
+        def run(cmd, **kw):
+            path = cmd[cmd.index("GET") + 1]
+            asked.append(path)
+            page = int(path.rsplit("page=", 1)[1])
+            return subprocess.CompletedProcess(cmd, 0, json.dumps(items[(page - 1) * gh.PER_PAGE:page * gh.PER_PAGE]), "")
+        return run
+
+    def test_a_list_is_read_page_by_page_to_the_last(self):
+        asked = []
+        got = gh.api_all(Path("."), "repos/{owner}/{repo}/pulls?state=closed", run_=self.pages(list(range(230)), asked))
+        self.assertEqual(got, list(range(230)))
+        self.assertEqual(asked[-1], f"repos/{{owner}}/{{repo}}/pulls?state=closed&per_page={gh.PER_PAGE}&page=3")
+
+    def test_it_stops_at_the_first_page_past_what_is_wanted(self):
+        asked = []
+        got = gh.api_all(Path("."), "x", until=lambda page: page[-1] >= 150, run_=self.pages(list(range(1000)), asked))
+        self.assertEqual((len(got), len(asked)), (200, 2))
+
+
+class MergedPullRequestsTest(unittest.TestCase):
+    def test_merged_ones_are_read_past_any_search_cap_and_only_back_to_the_cursor(self):
+        from sfactory import cost
+
+        def pr(n, merged, updated):
+            return {"number": n, "head": {"ref": f"b{n}"}, "merged_at": merged, "updated_at": updated}
+        closed = [pr(n, f"2026-11-{30 - n // 100:02d}T00:00:00Z" if n % 2 == 0 else None,
+                     f"2026-11-{30 - n // 100:02d}T00:00:00Z") for n in range(1500)]  # past search's 1,000
+        asked = []
+
+        def run(cmd, **kw):
+            path = cmd[cmd.index("GET") + 1]
+            asked.append(path)
+            page = int(path.rsplit("page=", 1)[1])
+            return subprocess.CompletedProcess(cmd, 0, json.dumps(closed[(page - 1) * 100:page * 100]), "")
+        with mock.patch.object(gh, "run", side_effect=lambda root, *a, runner=None, **kw: json.loads(
+                run(["gh", *a], **kw).stdout)):
+            every = cost._gh_merged("/r", "")
+            self.assertEqual(len(every), 750)  # every merged one, the closed-unmerged left out
+            asked.clear()
+            later = cost._gh_merged("/r", "2026-11-29T00:00:00Z")
+        self.assertEqual({p["mergedAt"] for p in later}, {"2026-11-30T00:00:00Z", "2026-11-29T00:00:00Z"})
+        self.assertEqual(len(asked), 3)  # pages back to the cursor, inclusive, and no further
