@@ -114,8 +114,12 @@ def tally_words(files: list[dict[str, Any]]) -> str:
 
 # ---- the repo before and after -------------------------------------------------------------------------------------
 
-def _git(root: Path, *args: str, env: dict[str, str] | None = None, check: bool = True, timeout: float = 300) -> str:
-    done = subprocess.run(["git", *args], cwd=root, capture_output=True, text=True, env=env, timeout=timeout)
+def _git(root: Path, *args: str, env: dict[str, str] | None = None, check: bool = True) -> str:
+    """git's answer, through the one door for outside commands (runner.outside: unheard for the liveness bound, it is
+    taken as gone, subprocess.TimeoutExpired); OSError when it fails and `check`."""
+    from .runner import outside  # the runner reads this module's snapshots
+
+    done = outside(["git", *args], cwd=root, env=env)
     if check and done.returncode:
         raise OSError(f"git {' '.join(args[:3])}: {done.stderr.strip() or done.returncode}")
     return done.stdout
@@ -140,34 +144,33 @@ def snapshot(root: Path) -> str:
         return _git(root, "write-tree", env=env).strip()
 
 
-def branch_paths(root: Path, commit: str, tree: str, default_branch: str, *, timeout: float) -> set[str] | None:
+def branch_paths(root: Path, commit: str, tree: str, default_branch: str) -> set[str] | None:
     """The paths the branch changes as of `commit` (its work as `tree`, a tree or that commit): its diff from where it
     meets the default branch, so what a merge of that branch brought in is not the branch's own. None when git cannot
     tell (`commit` is no commit, no common ancestor)."""
     for ref in (f"origin/{default_branch}", default_branch):
-        found = subprocess.run(["git", "merge-base", commit, ref], cwd=root, capture_output=True, text=True,
-                               timeout=timeout, stdin=subprocess.DEVNULL)
-        if found.returncode == 0 and found.stdout.strip():
-            names = _git(root, "diff", "--name-only", "-z", "--no-renames", found.stdout.strip(), tree, timeout=timeout)
+        found = _git(root, "merge-base", commit, ref, check=False)
+        found_sha = found.strip()
+        if found_sha:
+            names = _git(root, "diff", "--name-only", "-z", "--no-renames", found_sha, tree)
             return {n for n in names.split("\0") if n}
     return None
 
 
-def changes(root: Path, before: str, after: str, rules: list[tuple[str, tuple[str, ...]]],
-            timeout: float = 300) -> list[dict[str, Any]]:
+def changes(root: Path, before: str, after: str, rules: list[tuple[str, tuple[str, ...]]]) -> list[dict[str, Any]]:
     """Each path that differs between two snapshots: {path, change (added, changed, deleted, renamed), added,
-    removed (lines; None for a binary file), kind}. `timeout`: seconds each git read may take
-    (`subprocess.TimeoutExpired` past it)."""
+    removed (lines; None for a binary file), kind}. Each git read is one answer (`_git`: subprocess.TimeoutExpired once
+    unheard for the liveness bound)."""
     if not before or not after or before == after:
         return []
     words = {"A": "added", "M": "changed", "D": "deleted", "R": "renamed", "T": "changed", "C": "added"}
     status: dict[str, str] = {}
-    for line in _git(root, "diff", "--name-status", "-M", "--no-color", before, after, timeout=timeout).splitlines():
+    for line in _git(root, "diff", "--name-status", "-M", "--no-color", before, after).splitlines():
         parts = line.split("\t")
         if len(parts) >= 2:
             status[parts[-1]] = words.get(parts[0][:1], "changed")
     out = []
-    for line in _git(root, "diff", "--numstat", "-M", "--no-color", before, after, timeout=timeout).splitlines():
+    for line in _git(root, "diff", "--numstat", "-M", "--no-color", before, after).splitlines():
         parts = line.split("\t")
         if len(parts) < 3:
             continue
@@ -223,8 +226,9 @@ def catch_up(root: Path, branch: str) -> None:
     if merging(root):
         return
     _git(root, "fetch", "--quiet", "origin", branch)
-    done = subprocess.run(["git", "merge", "--quiet", "--no-edit", f"origin/{branch}"], cwd=root, capture_output=True,
-                          text=True, timeout=300)
+    from .runner import outside
+
+    done = outside(["git", "merge", "--quiet", "--no-edit", f"origin/{branch}"], cwd=root)
     if done.returncode and not (merging(root) and conflicted(root)):
         if merging(root):
             _git(root, "merge", "--abort", check=False)

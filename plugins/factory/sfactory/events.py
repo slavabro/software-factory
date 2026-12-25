@@ -57,7 +57,7 @@ class EventReadError(RuntimeError):
 
 
 def _gh(root: Path, gh: str, *args: str) -> Any:
-    done = gh_mod.call(root, *args, gh=gh, timeout=60)
+    done = gh_mod.call(root, *args, gh=gh)
     if done.returncode:
         raise EventReadError(f"gh {args[0]} {args[1]} failed: {(done.stderr or done.stdout).strip()[-200:]}")
     return json.loads(done.stdout or "[]")

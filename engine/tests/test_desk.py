@@ -313,11 +313,11 @@ class GitHubReadTest(unittest.TestCase):
         self.assertEqual(gh_call.call_count, 2)  # one try per read; the failure is not retried at once
 
     def test_gh_has_a_timeout_and_a_missing_gh_is_a_reason(self):
-        from engine.factory import gh
+        from engine.factory import gh, runner
         with mock.patch.object(gh.subprocess, "run", side_effect=FileNotFoundError) as call:
             with self.assertRaisesRegex(repos.GhError, "not installed"):
                 repos.run_gh(self.root, "pr", "list")
-        self.assertEqual(call.call_args.kwargs["timeout"], gh.TIMEOUT)  # the one GitHub runner's
+        self.assertEqual(call.call_args.kwargs["timeout"], runner.liveness_bound())  # the one liveness bound
 
     def test_pages_loading_at_once_run_gh_once(self):
         gh, calls = repos.GitHub(), []

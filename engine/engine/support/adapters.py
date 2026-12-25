@@ -22,7 +22,7 @@ from factory_runtime.support.core.operations import Operation, Outcome
 from engine import ops
 from engine.activities import flows as flow_acts
 from engine.factory import ci_providers, config, events as factory_events, hostos, runenv, runlog, tasks_model, tasks_steps
-from engine.factory import flow as factory_flow, limits as factory_limits, tasks_store
+from engine.factory import flow as factory_flow, limits as factory_limits, runner, tasks_store
 from engine.models import FlowRef
 from engine.settings import EngineSettings
 
@@ -51,7 +51,8 @@ def owner(settings: EngineSettings, branch: str) -> Any | None:
 
 
 def git(cwd: Path, *args: str) -> subprocess.CompletedProcess[str]:
-    return subprocess.run(["git", *args], cwd=cwd, capture_output=True, text=True, timeout=120)
+    done: subprocess.CompletedProcess[str] = runner.outside(["git", *args], cwd=cwd)
+    return done
 
 
 def heads(root: Path) -> set[str] | None:

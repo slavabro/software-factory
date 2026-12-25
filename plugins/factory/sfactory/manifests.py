@@ -55,7 +55,10 @@ class Dep:
 
 def _tracked(root: Path) -> list[str]:
     try:
-        out = subprocess.run(["git", "ls-files"], cwd=root, capture_output=True, text=True, timeout=30, check=True)
+        from .runner import outside
+
+        out = outside(["git", "ls-files"], cwd=root)
+        out.check_returncode()
         return [f for f in out.stdout.splitlines() if not any(s in f for s in SKIP)]
     except (OSError, subprocess.SubprocessError):
         return [p.relative_to(root).as_posix() for p in root.rglob("*") if p.is_file() and not any(s in p.as_posix() for s in SKIP)]

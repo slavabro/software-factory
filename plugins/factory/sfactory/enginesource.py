@@ -61,8 +61,6 @@ SETTINGS = (
             "<share>/deploy-clone, or the checkout the engine was last deployed from"),
 )
 FROM = tuple(o.value for o in SETTINGS[0].options)
-FETCH_TIMEOUT = 60  # seconds a fetch may take: the desk's button waits on it
-CLONE_TIMEOUT = 240  # the first clone: inside the upkeep activity's five minutes, so a kill never lands mid-clone
 
 
 class SourceError(Exception):
@@ -129,13 +127,17 @@ def with_changes(cfg: Config, changes: dict[str, str]) -> Config:
     return parse("".join(f'{k} = "{v}"\n' for k, v in current.items() if v != ""))
 
 
-def git(root: Path, *args: str, timeout: float = 30) -> subprocess.CompletedProcess:
-    return subprocess.run(["git", "-C", str(root), *args], capture_output=True, text=True, timeout=timeout)
+def git(root: Path, *args: str) -> subprocess.CompletedProcess:
+    """git in `root`, through the one door for outside commands (runner.outside): a fetch is heard while it moves,
+    any other read is one answer; unheard for the liveness bound, subprocess.TimeoutExpired."""
+    from .runner import outside  # the runner's settings read the deploy source's
+
+    return outside(["git", "-C", str(root), *args])
 
 
 def _out(root: Path, *args: str) -> str | None:
     try:
-        done = git(root, *args, timeout=10)
+        done = git(root, *args)
     except (OSError, subprocess.TimeoutExpired):
         return None
     return (done.stdout.strip() or None) if done.returncode == 0 else None
@@ -198,8 +200,9 @@ class OriginClone:
         self.root.parent.mkdir(parents=True, exist_ok=True)
         subprocess.run(["rm", "-rf", str(part)], capture_output=True)
         try:
-            done = subprocess.run(["git", "clone", "--quiet", "--no-checkout", self.url, str(part)],
-                                  capture_output=True, text=True, timeout=CLONE_TIMEOUT)
+            from .runner import outside
+
+            done = outside(["git", "clone", "--quiet", "--no-checkout", self.url, str(part)])  # heard while it moves
         except (OSError, subprocess.TimeoutExpired) as e:
             subprocess.run(["rm", "-rf", str(part)], capture_output=True)
             raise SourceError(f"cloning {self.url} failed: {e}") from e
@@ -216,7 +219,7 @@ class OriginClone:
     def refresh(self) -> None:
         self._prepare()
         try:
-            done = git(self.root, "fetch", "--quiet", "origin", self.branch(), timeout=FETCH_TIMEOUT)
+            done = git(self.root, "fetch", "--quiet", "origin", self.branch())
         except (OSError, subprocess.TimeoutExpired) as e:
             raise SourceError(f"fetching {self.url} failed: {e}") from e
         if done.returncode:

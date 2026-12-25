@@ -19,7 +19,9 @@ from . import lenses
 
 
 def _git(root: Path, *args: str) -> str | None:
-    done = subprocess.run(["git", *args], cwd=root, capture_output=True, text=True, timeout=120)
+    from .runner import outside
+
+    done = outside(["git", *args], cwd=root)
     return done.stdout if done.returncode == 0 else None
 
 

@@ -719,8 +719,7 @@ def exists(query: str, root: Path) -> bool:
         for path in sorted((root / folder).rglob("*.md")) if (root / folder).is_dir() else []:
             if needle in path.read_text(errors="replace").lower():
                 return True
-    found = gh.call(root, "pr", "list", "--state", "open", "--search", query, "--json", "number", "--jq", "length > 0",
-                    timeout=60)
+    found = gh.call(root, "pr", "list", "--state", "open", "--search", query, "--json", "number", "--jq", "length > 0")
     return found.returncode == 0 and found.stdout.strip() == "true"
 
 

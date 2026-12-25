@@ -31,7 +31,9 @@ class Source:
 
 
 def _git(root: Path, *args: str) -> str:
-    done = subprocess.run(["git", *args], cwd=root, capture_output=True, text=True, timeout=120)
+    from .runner import outside
+
+    done = outside(["git", *args], cwd=root)
     if done.returncode:
         raise SourceError(f"git {' '.join(args[:2])}: {done.stderr.strip() or done.returncode}")
     return done.stdout
@@ -114,7 +116,7 @@ def _merged_prs(root: Path, run: runlog.Run) -> str:
 
     def read(limit: int) -> list[Any]:
         done = gh.call(root, "pr", "list", "--state", "merged", "--search", search, "--limit", str(limit),
-                       "--json", "number,title,url,author,mergedAt,labels,body", timeout=120)
+                       "--json", "number,title,url,author,mergedAt,labels,body")
         if done.returncode:
             raise SourceError(f"gh pr list: {done.stderr.strip() or done.returncode}")
         try:
