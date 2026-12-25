@@ -46,7 +46,9 @@ REVIEWED = {
     "triggers": [{"manual": True}],
     "steps": [
         {"id": "design", "block": "repo:design", "stage": "Design"},
-        {"id": "review", "block": "factory:review-design", "description": "Design review", "stage": "Design"},
+        # its design is no task's: the block's own checks of a task's design (test_sdlc) are not what this proves
+        {"id": "review", "block": "factory:review-design", "description": "Design review", "stage": "Design",
+         "after": []},
         {"id": "approve", "block": "factory:approve", "exits": {"changes": "design", "rejected": "end"}},
     ],
 }
