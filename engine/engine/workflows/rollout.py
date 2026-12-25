@@ -144,11 +144,13 @@ class RolloutWorkflow:
                         summary=f"ask {key} for {inp.version[:7]}")
                 except ActivityError as e:
                     raise Stop("stopped", f"wave {n}: {key} couldn't be asked: {_why(e)}") from None
+            self._p.asked = dict(asked)  # the feed reads these by id when its listing no longer holds them
             self._doing("deploying")
             await self._until_deployed(inp, n, asked)
             self._doing("soaking")
             await self._soak(inp, n, asked, plan.soak_minutes)
             self._p.reached += wave.instances
+            self._p.asked = {}
 
     async def _waited(self, cond: object, within: timedelta) -> bool:
         try:

@@ -182,9 +182,13 @@ class Record:
                      "production/eu": [rollout("2222222", "deployed", 3)]}
         self.pauses: dict[str, str] = {}
         self.asked: list[tuple[str, str, bool]] = []
+        self.by_id: dict = {}  # rollouts read by their id, past what `rollouts` lists
 
     def rollouts(self, root, record_name, limit):
         return self.kept.get(record_name, [])
+
+    def rollout(self, root, record_name, rid):
+        return next((r for r in self.kept.get(record_name, []) if r.id == rid), None) or self.by_id.get(rid)
 
     def request(self, root, record_name, version, rollback, by):
         self.asked.append((record_name, version, rollback))

@@ -113,6 +113,18 @@ class EngineRecordTest(unittest.TestCase):
                              ["engine upgrade", f"engine do {enginedeploy.TELL_DELIVERY}"])
             self.assertEqual(log.read_text().splitlines()[-1], f"{enginedeploy.EXIT_MARK}{code}")
 
+    def test_a_deploy_is_read_by_its_id_however_many_came_after_it(self):
+        self.build("b1", "a" * 40, current=True)
+        first = self.deploy("a" * 40, "0", age=900)
+        for n in range(60):  # more than any listing keeps
+            self.deploy(f"{n:02d}" + "b" * 38, "3")
+        got = RECORD.rollout(ROOT, "production/engine", first)
+        self.assertEqual((got.id, got.outcome, got.version), (first, "deployed", "a" * 40))
+        self.assertEqual(RECORD.rollout(ROOT, "production/engine", self.deploy("c" * 40, "1")).outcome, "failed")
+        self.assertEqual(RECORD.rollout(ROOT, "production/engine", self.deploy("a" * 40, "0")).outcome, "deployed")
+        self.assertEqual(RECORD.rollout(ROOT, "production/engine", first).outcome, "superseded")  # a newer one runs it
+        self.assertIsNone(RECORD.rollout(ROOT, "production/engine", "20261201T000000Z"))
+
     def test_a_deploy_is_deployed_only_while_its_commit_is_what_runs(self):
         self.build("b2", "bbb", current=True)
         self.deploy("aaa", "0")
