@@ -1029,7 +1029,9 @@ class Desk:
                 return Response(200, backlog_pages.new_task_page(settings, made, form, words))
             if path == "/backlog":
                 filters = factory_board.Filters.parse(backlog_pages.board_query(args))
-                runs = factory_board.runs_of(project_id)  # read once for the page's three builds
+                runs = factory_board.runs_of(project_id, filters.days, [args["task"]] if args.get("task") else [])
+                # read once for the page's three builds: the whole board places a task closed before the window by
+                # its open runs, and the card a link opens (`task`) is whole wherever it sits
                 shown = backlog.board(settings, project_id, filters, runs)
                 whole = backlog.board(settings, project_id, backlog_pages.whole_filters(filters), runs).board  # counts
                 snap = self.live(settings).snap

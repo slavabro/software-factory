@@ -203,7 +203,56 @@ class Board(unittest.TestCase):
             on_task = runlog.start("o/r", "/x", "feature-delivery", target="task", subject="1", executor="engine")
             runlog.start("o/r", "/x", "dispatch", executor="engine")  # on the project: not the board's
             runlog.start("o/other", "/x", "feature-delivery", target="task", subject="1", executor="engine")
-            self.assertEqual([r.id for r in board.runs_of("o/r")], [on_task.id])
+            self.assertEqual([r.id for r in board.runs_of("o/r", None, tasks=[task("1")])], [on_task.id])
+
+    def test_a_board_reads_the_runs_of_open_work_and_its_window_however_long_the_log(self):
+        """What the board reads is the runs of the tasks still open, of those closed inside the done window, of a task
+        a run is still going on and of one a link opens: a task closed before the window costs it nothing, so its
+        read stays the same while the log's history grows ten times; and the board it builds is the one every run
+        gives."""
+        long_ago, lately = "2026-11-01T00:00:00Z", "2026-12-04T00:00:00Z"
+        tasks = [task("1"), task("2", status="done", closed=long_ago), task("3", status="done", closed=long_ago),
+                 task("4", status="done", closed=lately)]
+
+        def ran(key: str, ended: bool = True) -> str:
+            r = runlog.start("o/r", "/x", "feature-delivery", target="task", subject=key, executor="engine")
+            runlog.begin(r.id, "build")
+            if ended:
+                runlog.end(r.id, "ok")
+                runlog.finish(r.id, "ok")
+            return r.id
+
+        with runs_db():
+            wanted = {ran("1"), ran("1"), ran("3"), ran("3", ended=False), ran("4")}
+            old = {ran("2"), ran("2")}
+            read: list[int] = []
+            loads = runlog._loads
+
+            def counted(con, rows):
+                got = loads(con, rows)
+                read.append(len(got))
+                return got
+
+            self.assertEqual({r.id for r in board.runs_of("o/r", 14, ["2"], tasks=tasks, now=self.NOW)},
+                             wanted | old)  # a link opens a task closed before the window: its card is whole
+            with mock.patch.object(runlog, "_loads", counted):
+                self.assertEqual({r.id for r in board.runs_of("o/r", 14, tasks=tasks, now=self.NOW)}, wanted)
+            first, read[:] = sum(read), []
+            more = [task(f"h{n}", status="done", closed=long_ago) for n in range(10 * len(tasks))]
+            for t in more:
+                ran(t.key)
+            with mock.patch.object(runlog, "_loads", counted):
+                self.assertEqual({r.id for r in board.runs_of("o/r", 14, tasks=tasks + more, now=self.NOW)}, wanted)
+            self.assertEqual(sum(read), first)  # the open run read twice: going on, and among its task's
+            every = runlog.find("o/r", target="task")
+            bounded = board.runs_of("o/r", 14, tasks=tasks + more, now=self.NOW)
+        whole, cut = self.make(tasks + more, every), self.make(tasks + more, bounded)
+        self.assertEqual([(c.task.key, c.column, c.run, c.stopped, c.runs) for c in cut.cards],
+                         [(c.task.key, c.column, c.run, c.stopped, c.runs) for c in whole.cards])
+        self.assertEqual((cut.counts, cut.columns), (whole.counts, whole.columns))
+        everything = board.Filters(days=None)  # the whole board counts every task: only open runs place a closed one
+        self.assertEqual([(c.task.key, c.column, c.run) for c in self.make(tasks + more, bounded, everything).cards],
+                         [(c.task.key, c.column, c.run) for c in self.make(tasks + more, every, everything).cards])
 
     def test_an_approved_task_sits_in_its_column_until_a_run_takes_it(self):
         from sfactory.tasks import cli as tasks_cli

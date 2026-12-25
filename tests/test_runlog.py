@@ -155,6 +155,17 @@ class SlotsTest(unittest.TestCase):
         self.assertEqual([r.subject for r in runlog.recent(3)], ["5", "4", "3"])
         self.assertEqual(runlog.recent(3, "nowhere"), [])
 
+    def test_a_column_matched_against_a_list_is_any_of_them_however_long_the_list(self) -> None:
+        on = {key: start("p", key).id for key in ("1", "2", "3")}
+        start("other", "1")
+        self.assertEqual({r.id for r in runlog.find("p", subject=["1", "3"])}, {on["1"], on["3"]})
+        self.assertEqual(runlog.find("p", subject=[]), [])
+        with sqlite3.connect(self.db) as con:  # more values than one statement takes as its own
+            many = con.getlimit(sqlite3.SQLITE_LIMIT_VARIABLE_NUMBER) + 1
+        con.close()
+        self.assertEqual({r.id for r in runlog.find("p", subject=[str(n) for n in range(many)])}, {on["1"], on["2"],
+                                                                                                    on["3"]})
+
     def test_two_processes_on_one_free_place_place_one_run(self) -> None:
         ids = [start("p", key, placed=False).id for key in ("1", "2")]
         ctx = multiprocessing.get_context("spawn")

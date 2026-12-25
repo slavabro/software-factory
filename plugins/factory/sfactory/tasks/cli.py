@@ -318,10 +318,11 @@ def main(argv: list[str], cfg: Config) -> int:
     # board, show: the read model over the default branch's settings and flows
     from ..flow import FlowError, at_ref
 
-    filters = _filters(a) if a.cmd == "board" else board_mod.Filters(days=None)
+    filters = _filters(a) if a.cmd == "board" else board_mod.Filters(days=None)  # show: the task wherever it sits
+    runs = None if a.cmd == "board" else board_mod.runs_of(cfg.project, board_mod.Filters().days, [a.key.lstrip("#")])
     try:
         with at_ref(cfg.root, f"origin/{cfg.default_branch}") as project:
-            built, settings, bindings = board_mod.load(project, filters, designs_root=cfg.root)
+            built, settings, bindings = board_mod.load(project, filters, runs=runs, designs_root=cfg.root)
             default = project.catalog.actions.get("task.start", {}).get("flow", "")
     except (board_mod.BoardError, FlowError) as e:
         print(f"factory task {a.cmd}: {e}", file=sys.stderr)

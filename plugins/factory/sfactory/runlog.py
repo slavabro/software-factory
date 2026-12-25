@@ -38,7 +38,7 @@ import json
 import os
 import re
 import sqlite3
-from collections.abc import Iterable, Iterator, Sequence
+from collections.abc import Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -425,8 +425,9 @@ FIND_DATA = ("handover",)  # keys of a run's data `find` matches (runs_handover)
 
 
 def _where(project: str, since: dt.datetime | str | None, open_only: bool, data: dict[str, str] | None,
-           match: dict[str, str]) -> tuple[str, list[Any]]:
-    """The WHERE clause of `find` and `each`, and its values."""
+           match: Mapping[str, str | Sequence[str]]) -> tuple[str, list[Any]]:
+    """The WHERE clause of `find` and `each`, and its values: a column matched against a list is any of them, sent as
+    one value (json_each), so a list of any length is one statement."""
     if bad := set(match) - set(FIND_BY) | set(data or {}) - set(FIND_DATA):
         raise RunLogError(f"find matches {FIND_BY} and data {FIND_DATA}, not {sorted(bad)}")
     where, args = [], []
@@ -434,8 +435,12 @@ def _where(project: str, since: dt.datetime | str | None, open_only: bool, data:
         where.append("project=?")
         args.append(project)
     for column, value in match.items():
-        where.append(f"{column}=?")
-        args.append(value)
+        if isinstance(value, str):
+            where.append(f"{column}=?")
+            args.append(value)
+        else:
+            where.append(f"{column} IN (SELECT value FROM json_each(?))")
+            args.append(json.dumps(list(value)))
     for key, value in (data or {}).items():
         where.append(f"json_extract(data, '$.{key}')=?")
         args.append(value)
@@ -449,10 +454,11 @@ def _where(project: str, since: dt.datetime | str | None, open_only: bool, data:
 
 
 def find(project: str = "", *, since: dt.datetime | str | None = None, open_only: bool = False,
-         newest_first: bool = False, limit: int = 0, data: dict[str, str] | None = None, **match: str) -> list[Run]:
+         newest_first: bool = False, limit: int = 0, data: dict[str, str] | None = None,
+         **match: str | Sequence[str]) -> list[Run]:
     """The runs that match, through the run log's indexes, each with its steps (one read per batch): of `project`
-    ("" every project), started at `since` or later, only those not ended, the columns in `match` (FIND_BY) and
-    the data keys in `data` (FIND_DATA) equal; oldest first, or newest first; at most `limit` (0 all). The one way a
+    ("" every project), started at `since` or later, only those not ended, the columns in `match` (FIND_BY) equal
+    (or any of a list) and the data keys in `data` (FIND_DATA) equal; oldest first, or newest first; at most `limit` (0 all). The one way a
     caller looks for runs, so what it reads grows with what it asks for, never with the log's history."""
     where, args = _where(project, since, open_only, data, match)
     sql = (f"SELECT {RUN_COLUMNS} FROM runs{where} ORDER BY started{' DESC' if newest_first else ''}"

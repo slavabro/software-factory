@@ -475,13 +475,24 @@ def flows_of(project: Any, known: frozenset[str]) -> dict[str, FlowInfo]:
     return out
 
 
-def runs_of(project: str) -> list[Any]:
-    """The runs a board reads: those on the project's tasks, through the run log's subject index, so the runs of
-    support, dispatch and the like cost it nothing. A page that builds the board more than once reads them once and
-    passes them to each build (`load`'s `runs`)."""
+def runs_of(project: str, days: int | None, also: Iterable[str] = (), *, tasks: Iterable[Task] | None = None,
+            now: dt.datetime | None = None) -> list[Any]:
+    """The runs a board reads, through the run log's subject index: every run on a task still open, on one closed
+    inside the done window (`days`, Filters.days; None: every one), on one a run is still going on, and on the tasks
+    in `also` (a card a link opens, whatever its window). A task closed before the window is placed by its open runs
+    only and its card is not shown, so its history costs nothing: the read grows with the open work and the window,
+    never with the log. `tasks`: the projection's, when the caller read them. A page that builds the board more than
+    once reads them once and passes them to each build (`load`'s `runs`)."""
     from . import runlog
+    from .tasks.store import TaskStore
 
-    return runlog.find(project, target="task")
+    now = now or dt.datetime.now(dt.timezone.utc)
+    cutoff = None if days is None else now - dt.timedelta(days=days)
+    going = runlog.find(project, target="task", open_only=True)
+    keys = {t.key for t in (TaskStore().tasks(project) if tasks is None else tasks)
+            if not t.is_closed or cutoff is None or (_ts(t.closed or t.updated) or now) >= cutoff}
+    keys |= {r.subject for r in going} | set(also)
+    return runlog.find(project, target="task", subject=sorted(keys)) if keys else []
 
 
 def load(project: Any, filters: Filters, *, store: Any = None, runs: list[Any] | None = None,
@@ -508,8 +519,10 @@ def load(project: Any, filters: Filters, *, store: Any = None, runs: list[Any] |
         source, link = f"{settings.tracker_kind}: {e}", ""
     departments = {d.id: d.name for d in org_mod.load().departments}
     default = project.catalog.actions.get("task.start", {}).get("flow", "")
-    built = build(cfg.project, settings, store.tasks(cfg.project), store.buckets(cfg.project),
-                  store.feed(cfg.project), runs_of(cfg.project) if runs is None else runs, flows_of(project, frozenset(departments)),
+    tasks = store.tasks(cfg.project)
+    built = build(cfg.project, settings, tasks, store.buckets(cfg.project), store.feed(cfg.project),
+                  runs_of(cfg.project, filters.days, tasks=tasks) if runs is None else runs,
+                  flows_of(project, frozenset(departments)),
                   bindings, default, filters, departments, source=source, link=link,
                   root=designs_root or cfg.root)
     return built, settings, bindings

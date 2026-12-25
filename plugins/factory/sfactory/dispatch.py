@@ -137,8 +137,10 @@ def simple_flows(project: sdlc.Project) -> list[str]:
 def of_project(project: sdlc.Project, open_runs: list[runlog.Run], waiting: Collection[str],
                machine_max: int, runs: list[runlog.Run] | None = None) -> Queue:
     """The queue of a project as merged, from its board, the run log and the line's limits (the stop rule); `runs`:
-    the board's runs when the caller has read them already (board.runs_of). board.BoardError with no task settings."""
-    built, settings, bindings = board_mod.load(project, board_mod.Filters(days=None), runs=runs)
+    the board's runs when the caller has read them already (board.runs_of). Only the Approved cards count, and an
+    approved task is open: the board's own window reads no closed task's history. board.BoardError with no task
+    settings."""
+    built, settings, bindings = board_mod.load(project, board_mod.Filters(), runs=runs)
     default = str(project.catalog.actions["task.start"]["flow"])
     cards = [c for lane in built.lanes for c in lane.cards.get(board_mod.APPROVED, [])]
     name, cfg = project.cfg.project, dataclasses.replace(project.cfg.dispatch, flows=simple_flows(project))
