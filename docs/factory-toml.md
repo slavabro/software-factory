@@ -486,6 +486,22 @@ unasked = []     # flows whose changes land without asking (a clean review, gree
 Changed through the `settings.change` action, kind `landing`; in force once its pull request merges. The project's CI
 must run on a push to the lane's branches (`lane/**`); `factory ci check` says when it does not.
 
+## Commit messages (`[commits]`)
+
+The factory makes every commit of a run (an agent step leaves its changes and the factory commits them), so it names
+them in the project's own convention, read from what is known: the run's task, its kind and title, and the task's
+reference as a pull request names it (`flow.commit_message`). A convention written as prose for an agent is never read.
+
+```toml
+[commits]
+style = "plain"   # "#12 Build: Export to CSV"; "conventional": Conventional Commits 1.0.0, "fix(#12): Export to CSV"
+```
+
+Conventional takes its type from the task's kind: `feature` is `feat` and `bug` is `fix`, as the spec
+(https://www.conventionalcommits.org/en/v1.0.0/) defines them; any other kind is its own type (`upkeep(#12): …`), and a
+run with no task takes its flow's id (`upgrade: Upgrade dependencies`). The task as its scope, the task's title as the
+description; the body names the files, the step and run it came from, and ends with the reference ("Part of #12").
+
 ## Merged branches (`[branches]`)
 
 `factory branches tidy` deletes branches fully merged into the default branch, in this clone and on the remote, and

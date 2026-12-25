@@ -19,7 +19,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "plugins" / "factory"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from sfactory import flow, lenses, runlog, runner, sdlc  # noqa: E402
+from sfactory import config, flow, lenses, runlog, runner, sdlc, targets  # noqa: E402
 from test_reentry import Session  # noqa: E402
 
 SKILLS = ROOT / "plugins" / "factory" / "skills"
@@ -130,6 +130,42 @@ class TheGateChangesNothing(Session):
         checked = self.review(run_id, head="0000000")
         self.assertFalse(checked["ok"])
         self.assertIn("`head` is 0000000", checked["feedback"])
+
+
+class TheProjectsCommitConvention(unittest.TestCase):
+    """`[commits] style`: the project's own convention for the commits the factory makes, read from what is known: the
+    run's task (its kind and title) and its reference (`targets`), never a template."""
+
+    def message(self, style: str, target: str = "task", kind: str = "bug") -> str:
+        cfg = config.parse(ROOT, f'[commits]\nstyle = "{style}"\n', ROOT / ".factory.toml")
+        run = mock.Mock(id="r1", process="quick-change", target=target, subject="12" if target == "task" else "")
+        row = mock.Mock(seq=3, attempt=1)
+        found = targets.Subject(id="12", title="Tidy the scan", value=kind)
+        with mock.patch.object(targets, "naming", return_value=("#12", "Part of #12") if target == "task" else ("", "")), \
+                mock.patch.object(targets, "found", return_value=found if target == "task" else None):
+            return flow.commit_message(mock.Mock(cfg=cfg), run, row, {"name": "Build"}, True,
+                                       [{"path": "a.py", "kind": "code"}])
+
+    def test_plain_names_the_subject_and_the_step_as_before(self):
+        self.assertEqual(self.message("plain").splitlines()[0], "#12 Build: Tidy the scan")
+        self.assertEqual(config.parse(ROOT, "", ROOT / ".factory.toml").commits.style, "plain")  # the default
+
+    def test_conventional_takes_its_type_from_the_tasks_kind(self):
+        # Conventional Commits 1.0.0: `feat` adds a feature, `fix` patches a bug; any other type may be used
+        for kind, first in (("bug", "fix(#12): Tidy the scan"), ("feature", "feat(#12): Tidy the scan"),
+                            ("upkeep", "upkeep(#12): Tidy the scan")):
+            with self.subTest(kind=kind):
+                said = self.message("conventional", kind=kind)
+                self.assertEqual(said.splitlines()[0], first)
+                self.assertIn("Build, in quick-change run r1, step 3: ok.", said)  # the step, in the body
+                self.assertTrue(said.endswith("Part of #12"))
+
+    def test_conventional_with_no_task_takes_the_flow_as_its_type(self):
+        self.assertEqual(self.message("conventional", target="project").splitlines()[0], "quick-change: Build")
+
+    def test_a_style_it_does_not_know_is_refused(self):
+        with self.assertRaisesRegex(config.ConfigError, "commits.style is plain or conventional"):
+            config.parse(ROOT, '[commits]\nstyle = "angular"\n', ROOT / ".factory.toml")
 
 
 if __name__ == "__main__":

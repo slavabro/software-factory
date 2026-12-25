@@ -239,6 +239,15 @@ class Landing:
     # checks, no protected file); none: every change asks
 
 
+@dataclass
+class Commits:
+    """`[commits]`: how the commits the factory makes for a run's steps are named (flow.commit_message), the project's
+    own choice of convention (docs/factory-toml.md#commits): "plain" ("#12 Build: Export to CSV") or "conventional"
+    (Conventional Commits 1.0.0: "fix(#12): Export to CSV", its type from the task's kind)."""
+    style: str = "plain"
+
+
+COMMIT_STYLES = ("plain", "conventional")
 ASK_AFTER_REPAIR = ("beyond", "always")  # beyond: only when the resolution changed more than the conflicting lines
 
 
@@ -311,6 +320,7 @@ class Config:
     dispatch: Dispatch = field(default_factory=Dispatch)  # [dispatch]
     limits: Limits = field(default_factory=Limits)  # [limits]
     landing: Landing = field(default_factory=Landing)  # [landing]
+    commits: Commits = field(default_factory=Commits)  # [commits]
     specs: Specs = field(default_factory=Specs)
     sdlc: Sdlc = field(default_factory=Sdlc)
     files: Files = field(default_factory=Files)
@@ -362,6 +372,7 @@ SECTIONS = {
     "dispatch": {f.name for f in fields(Dispatch)},
     "limits": {f.name for f in fields(Limits)},
     "landing": {f.name for f in fields(Landing)},
+    "commits": {f.name for f in fields(Commits)},
     "specs": {f.name for f in fields(Specs)},
     "sdlc": {f.name for f in fields(Sdlc)},
     "files": {f.name for f in fields(Files)},
@@ -388,7 +399,8 @@ def _check(raw: dict, path: Path) -> None:
                 raise ConfigError(f"{path}: unknown key {section}.{key} (known: {', '.join(sorted(SECTIONS[section]))})")
     for section, defaults in (("upgrade", Upgrade()), ("merge", Merge()), ("specs", Specs()), ("sdlc", Sdlc()), ("files", Files()),
                               ("review", Review()), ("efficiency", Efficiency()), ("practices", Practices()),
-                              ("dispatch", Dispatch()), ("limits", Limits()), ("landing", Landing())):
+                              ("dispatch", Dispatch()), ("limits", Limits()), ("landing", Landing()),
+                              ("commits", Commits())):
         for key, value in raw.get(section, {}).items():
             want = type(getattr(defaults, key))
             if not isinstance(value, want) or (want is int and isinstance(value, bool)):
@@ -873,6 +885,10 @@ def parse(root: Path, text: str | None, path: Path, project: str | None = None) 
         raise ConfigError(f"{path}: limits.{bad[0]} is a whole number of at least 1 (a share: at most 100)")
     for key, value in raw.get("landing", {}).items():
         setattr(cfg.landing, key, value)
+    for key, value in raw.get("commits", {}).items():
+        setattr(cfg.commits, key, value)
+    if cfg.commits.style not in COMMIT_STYLES:
+        raise ConfigError(f"{path}: commits.style is {' or '.join(COMMIT_STYLES)}")
     if cfg.landing.candidates < 1:
         raise ConfigError(f"{path}: landing.candidates is at least 1")
     if cfg.landing.ask_after_repair not in ASK_AFTER_REPAIR:
