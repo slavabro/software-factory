@@ -23,12 +23,19 @@ commands = ["make ci"]        # proves the code still works: the full test suite
 # name tiers (`tiers: evals`, the block `factory:tiers`): it runs only those, each when the change touches its own `when`,
 # and not the gate. The delivery flows' `evals` step names `evals`: a tier for tests that run on this machine and never in
 # CI (a real agent's evals, paid calls); its command refuses to spend where CI is set. A project with no such tier, or a
-# change that touches none of its paths, passes that step at once. Such a step keeps `tiers.md`: which tiers ran, each
-# command's end and last lines, or why none ran; the merge report reads it.
+# change that touches none of its paths, passes that step at once. Such a step keeps each command's whole output
+# (`output-<n>.txt`) and `tiers.md`, the view of them the merge report reads: which tiers ran, each command's end and
+# file, a failed one's first failure and last line, or why none ran. A tier may declare `result`: the file its commands
+# write in the step's folder ($FACTORY_OUT), its typed result, kept whole; `tiers.md` shows every case of it (the shape
+# `claude plugin eval --output-dir` writes, `aggregate-result.json`). A tier that ran without writing it fails the step.
+# Each kept file opens from the run's page on the Desk, and reads as text through the API's `kept` read
+# (`factory engine get /runs/<run>/kept/<seq> name=tiers.md`; offset= and limit= read it a page at a time). Its
+# case table lists the cases that missed first, and every case.
 [[verify.tier]]
 name = "temporal"
 when = ["common/**", "workflows/**", "tests/temporal/**"]
 commands = ["make test-temporal"]
+# result = "aggregate-result.json"   # its typed result, written in $FACTORY_OUT
 
 [tasks]
 system = "factory"            # the factory's task system (docs/tasks.md); "commands" = the two commands below
@@ -545,7 +552,7 @@ class in `sfactory/branches/hosts.py` and a name in `settings.HOSTS`.
 A design that changes what a person sees asks to be looked at in a `## Looks` block (`design-task`); the flow's
 `factory:look` step (docs/factory-sdlc.md) serves this checkout's own app, opens each page in a headless Chrome-family
 browser at each width and colour scheme, and keeps the images and the facts about them. Where `serve` is set, the
-design step's check refuses a design whose `## Scope` files are page code and that declares no look: page code is what
+design step's check refuses a design whose Files table lists page code and that declares no look: page code is what
 the designer lens covers (its globs, and the project's `[[lens]] name = "designer"` `when_also`). `[look]` says once how
 the app starts and what a look takes when the design does not say:
 

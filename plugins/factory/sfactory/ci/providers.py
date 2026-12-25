@@ -56,6 +56,11 @@ class Provider(ABC):
         none when it would, or the system cannot tell."""
         return []
 
+    def concurrency_problems(self, files: dict[str, str]) -> list[str]:
+        """Why a pull request's superseded runs would keep going (a new push does not cancel them); none when they
+        would not, or the system cannot tell."""
+        return []
+
     def suite_problems(self, files: dict[str, str]) -> list[str]:
         """Why a declared suite would not run in shards; none when it would, or none are declared."""
         return []

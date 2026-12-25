@@ -17,18 +17,18 @@ for building (its test layout, its conventions). Follow it as you follow the rep
 ## 1. Find the design and the task
 
 - No key: stop. Interactive runs ask for one; list the open tasks with `factory task board`.
-- `factory task show KEY --json` gives the task (fields, parent, the ask: its body and `comments`). `factory task design-path KEY` prints where
-  its design lives: use what it prints, never build the path yourself. A design split into parts (a backend file, a
-  frontend file) sits beside the main file: read them all.
+- The task is the task file your step's context names (a flow run: code wrote it; by hand, `factory task show KEY --json` and `factory task design-path KEY`): its fields, parent, the ask and its comments, and where its design lives. Use that
+  path, never build it yourself. A design split into parts (a backend file, a frontend file) sits beside the main file:
+  read them all.
 - No design: say the task has none yet and stop. It needs the design stage first.
 
 ## When this step runs again
 
 If your prompt has the paragraph "This step runs again. What sent it back: ...", or the checklist is already fully
 ticked, do not report done on paper. Read what failed or what the person asked for: the paragraph, the task's comments
-(`factory task show KEY`), the pull request's comments (`gh pr view --comments`) and the design's `## Open Questions`.
-When the checks on the pull request failed, read what the paragraph quotes (the lines that name a failure first); when it was cut, its
-note names the whole after `whole:` and run each failing test by name.
+(in the task file), the pull request's comments (`gh pr view --comments`) and the design's `## Open Questions`.
+When the checks on the pull request failed, read what the paragraph quotes (the lines that name a failure first); when it
+was cut, its note names the whole after `whole:` (the failed jobs' log is at its end). Run each failing test by name.
 When the review's bar sent it back, the paragraph lists the findings at the bar: fix each, or, when you hold it stands, say so in `build.md` under `## Answers to the review`, one line per finding (its place, then why, with the file and line or the test that shows it). The next review reads your answers; the lens that raised a finding judges it.
 Fix that, tick or add nothing the design does not list, and run the named tests again.
 
@@ -152,7 +152,7 @@ Say: task key and name, the design's path, files created and changed, checklist 
 each acceptance criterion, the named tests' result, and what comes next (docs, then completion).
 
 Boundaries: never edit the project's rules (its skills folders, `.factory.toml`, the SDLC folder `.factory/`) beyond
-the rules files the approved design's `## Scope` lists; the guard holds every other. A build that needs one more adds
-it to the design's `## Scope` `files`, says in its Open Questions what the file must grant and why, does the rest of
+the rules files the approved design's Files table lists; the guard holds every other. A build that needs one more adds
+it to the design's Files table (a row, Action Modify), says in its Open Questions what the file must grant and why, does the rest of
 the work, and returns done without touching that file: the step after it takes the run back to the person, who
 approves the wider scope, and this same session goes on to write it and what depends on it.

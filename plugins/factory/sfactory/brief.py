@@ -166,7 +166,7 @@ def _tests_ci(rec: dict[str, Any], run: runlog.Run, plan: list[dict[str, Any]], 
     rows = {s.seq: s for s in run.steps}
     # a check run again within one attempt (the agent fixed what it named) shows its final state, in its first place
     last: dict[tuple[Any, str, str], dict[str, Any]] = {}
-    for h in runlog.hooks(run.id):
+    for h in runlog.checks(runlog.hooks(run.id)):
         last[(h["seq"], h["phase"], h["name"])] = h
     for h in last.values():
         verdict = "passed" if h["code"] == 0 else f"failed ({causes.said(h['code'])})"
@@ -710,5 +710,6 @@ def _unread(run: runlog.Run, step: str, why: str) -> dict[str, Any]:
 
 
 def waiting_runs(resolve: Callable[[runlog.Run], Any] | None = None) -> set[str]:
-    """The runs known to wait for a person: a run whose wait can't be read is not one (it holds its place)."""
-    return {i["run"] for i in waiting(resolve, handled=True) if not i.get("unread")}
+    """The runs known to wait for a person: a run whose wait can't be read is not one (it holds its place), nor one whose
+    session works on while it asks (`working`: overdue)."""
+    return {i["run"] for i in waiting(resolve, handled=True) if not i.get("unread") and not i.get("working")}
