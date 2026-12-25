@@ -19,6 +19,8 @@ session): the subject exists and the flow takes it.
 
 from __future__ import annotations
 
+import contextlib
+import sqlite3
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from typing import Any
@@ -226,6 +228,21 @@ TARGETS: tuple[Target, ...] = (PROJECT, TASK, ENVIRONMENT)
 BY_KEY = {t.key: t for t in TARGETS}
 KEYS = tuple(BY_KEY)
 DATA_NAMES = frozenset(t.data for t in TARGETS if t.data)  # run data a subject takes: no action input may be named so
+
+
+UNREAD = (TargetError, OSError, ValueError, sqlite3.Error)  # what reading a subject for a commit or a PR may raise
+
+
+def naming(cfg: Config, target: str, subject: str) -> tuple[str, str]:
+    """How a run's commits and its PR name its subject: as shown ("#12") and its reference as a PR names it ("Part of
+    #12", `mention`), each "" when it cannot be read: a commit or a body is never refused for it."""
+    found = BY_KEY.get(target)
+    if found is None or not subject:
+        return "", ""
+    mention = ""
+    with contextlib.suppress(*UNREAD):
+        mention = found.mention(cfg, subject) if found.mention else ""
+    return found.display(subject), mention
 
 
 def port_of(target: Target, needs: str) -> Port | None:

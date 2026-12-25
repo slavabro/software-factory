@@ -106,7 +106,7 @@ class Sandbox(unittest.TestCase):
         write_jsonl(self.projects / "p" / f"{name}.jsonl", rows)
 
 
-def test_org(**maps) -> org.Org:
+def an_org(**maps) -> org.Org:
     o = org.load(None, declarations={})
     for kind, names in maps.items():
         o.maps[kind].update(names)
@@ -159,7 +159,7 @@ class StageTests(Sandbox):
         return [(r.message_id, r.department, r.process) for r in self.recs(org=o)]
 
     def test_the_last_mapped_skill_sets_the_stage_and_clear_resets_it(self):
-        o = test_org(skills={"design-task": "design", "review-code": "quality"})
+        o = an_org(skills={"design-task": "design", "review-code": "quality"})
         self.session([
             turn("a", at(0), self.work),
             turn("b", at(1), self.work, skill="design-task"),  # the turn that calls the skill is still before it
@@ -177,13 +177,13 @@ class StageTests(Sandbox):
 
     def test_a_changed_org_rebuckets_history_without_a_rescan(self):
         self.session([turn("a", at(0), self.work, skill="land"), turn("b", at(1), self.work)])
-        self.assertEqual(self.depts(test_org())[1][1], "direct")
+        self.assertEqual(self.depts(an_org())[1][1], "direct")
         with mock.patch.object(usage, "scan", side_effect=AssertionError("no re-scan")):
-            self.assertEqual(usage.records(org=test_org(skills={"land": "release"}), rescan=False)[1].department,
+            self.assertEqual(usage.records(org=an_org(skills={"land": "release"}), rescan=False)[1].department,
                              "release")
 
     def test_subagents_inherit_the_stage_they_were_spawned_in_unless_their_type_is_declared(self):
-        o = test_org(skills={"design-task": "design"}, agents={"code-reviewer": "quality"})
+        o = an_org(skills={"design-task": "design"}, agents={"code-reviewer": "quality"})
         self.session([turn("a", at(0), self.work, skill="design-task"), turn("b", at(1), self.work),
                       typed(at(5), self.work, "clear"), turn("z", at(6), self.work)])
         subs = self.projects / "p" / "s1" / "subagents"
@@ -198,7 +198,7 @@ class StageTests(Sandbox):
         self.assertEqual(got["z"], ("direct", ""))
 
     def test_factory_runs_take_their_capability_and_repo_mappings_stay_in_their_repo(self):
-        o = test_org(capabilities={"upgrade": "upkeep"})
+        o = an_org(capabilities={"upgrade": "upkeep"})
         o.project_maps["local/shop"] = {"skills": {"design-task": "design"}}  # git_repo's id: its origin is local
         run = usage.RUNS / "local~shop" / "upgrade-20261117-0600"  # a run's folder is its project's slug
         shop = self.git_repo("shop", '')
@@ -358,7 +358,7 @@ class BudgetTests(unittest.TestCase):
         self.assertEqual(found[("department investment (runtime)", "this month", "usd")].used, 3)
 
     def test_a_run_is_stopped_only_by_hard_budgets_over_the_limit_that_cover_it(self):
-        settings = cost.Settings(costconfig.CostConfig(), org=test_org(capabilities={"upgrade": "upkeep"}))
+        settings = cost.Settings(costconfig.CostConfig(), org=an_org(capabilities={"upgrade": "upkeep"}))
         probe = cost.run_probe(settings, "shop", "upgrade")
         self.assertEqual((probe.department, probe.agent), ("upkeep", "run:upgrade"))
         mk = lambda **kw: cost.Meter(**{**dict(label="x", window="this month", unit="usd", used=2, limit=1, pct=200,  # noqa: E731

@@ -47,7 +47,7 @@ from temporalio.client import Client
 from temporalio.common import WorkerDeploymentVersion
 from temporalio.service import RPCError, RPCStatusCode
 
-from engine import discuss, feeds, registry, schedules, sleeps
+from engine import behind, discuss, feeds, registry, schedules, sleeps
 from engine.recorded import recorded
 from engine import settings as settings_mod
 from engine.activities import flows as flow_acts
@@ -749,11 +749,13 @@ async def reconcile(client: Client, settings: EngineSettings, who: Who = "cli") 
 
 
 async def set_current(client: Client, settings: EngineSettings, build: str, who: Who = "cli") -> Change:
-    """Route new runs to `build` (Worker Deployment `factory-engine`); open runs stay on the build they started on."""
+    """Route new runs to `build` (Worker Deployment `factory-engine`); open runs stay on the build they started on,
+    except those that wait for a build that reads their repo: once it is current, each is told (engine/behind.py)."""
     resp = await client.workflow_service.set_worker_deployment_current_version(
         SetWorkerDeploymentCurrentVersionRequest(namespace=NAMESPACE, deployment_name=DEPLOYMENT, build_id=build)
     )
     before = resp.previous_deployment_version.build_id or None
+    await behind.tell(client, settings)
     return log_action(settings, who, "set-current", DEPLOYMENT, before, build)
 
 
