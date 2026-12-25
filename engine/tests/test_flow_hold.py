@@ -17,6 +17,7 @@ from temporalio.exceptions import ApplicationError
 from temporalio.worker import Worker
 
 from factory_runtime.testing import time_skipping_env
+from engine import attributes
 from engine import behind
 from engine.models import (FlowCheck, FlowHold, FlowInput, FlowNext, FlowRef, FlowStart, FlowStepInput, FlowStepResult,
                            RunPaths, StepInput, StepResult)
@@ -146,7 +147,7 @@ class World:
 
 class FlowHoldTest(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
-        self.env = await time_skipping_env()
+        self.env = await time_skipping_env(search_attributes=attributes.KEYS)
         self.addAsyncCleanup(self.env.shutdown)
 
     async def start(self, world: World, **given: str):  # noqa: ANN201

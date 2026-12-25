@@ -154,6 +154,8 @@ class FlowStepResult(BaseModel):
     # flow_exec: the script step waits for an event (flow.execute's `waits`: events, match, says): the step stays open,
     # the run holds nothing, and the workflow waits for the `event` signal, then runs the step again
     waits: dict[str, Any] = Field(default_factory=dict)
+    # flow_end: the links the step's result gave ({label, url}), so the run's history holds what the step made
+    links: list[dict[str, str]] = Field(default_factory=list)
 
 
 class FlowCheck(BaseModel):

@@ -893,10 +893,41 @@ async def resume(client: Client, settings: EngineSettings, schedule_id: str, not
     return log_action(settings, who, "resume", schedule_id, before, {"paused": False, "note": note})
 
 
+async def ensure_namespace(client: Client, settings: EngineSettings) -> list[str]:
+    """The namespace as the engine needs it, the one place that sets it: its retention as `retention_days` says, and
+    the engine's search attributes (attributes.KEYS) registered. Idempotent: what already holds is left alone. Run when
+    the worker starts (before any workflow is started with the attributes), by reconcile, and when a face changes
+    the retention. What it changed, in words."""
+    from google.protobuf.duration_pb2 import Duration
+    from temporalio.api.enums.v1 import IndexedValueType
+    from temporalio.api.namespace.v1 import NamespaceConfig
+    from temporalio.api.operatorservice.v1 import AddSearchAttributesRequest, ListSearchAttributesRequest
+    from temporalio.api.workflowservice.v1 import DescribeNamespaceRequest, UpdateNamespaceRequest
+
+    from engine import attributes
+
+    out = []
+    want = timedelta(days=settings.retention_days)
+    have = (await client.workflow_service.describe_namespace(DescribeNamespaceRequest(namespace=NAMESPACE))
+            ).config.workflow_execution_retention_ttl.ToTimedelta()
+    if have != want:
+        await client.workflow_service.update_namespace(UpdateNamespaceRequest(
+            namespace=NAMESPACE, config=NamespaceConfig(workflow_execution_retention_ttl=Duration(
+                seconds=int(want.total_seconds())))))
+        out.append(f"updated namespace {NAMESPACE}: history kept {settings.retention_days} days (was {have.days})")
+    listed = await client.operator_service.list_search_attributes(ListSearchAttributesRequest(namespace=NAMESPACE))
+    if missing := [k.name for k in attributes.KEYS if k.name not in listed.custom_attributes]:
+        await client.operator_service.add_search_attributes(AddSearchAttributesRequest(
+            namespace=NAMESPACE, search_attributes={n: IndexedValueType.INDEXED_VALUE_TYPE_KEYWORD for n in missing}))
+        out.append(f"created search attributes {', '.join(missing)}")
+    return out
+
+
 async def reconcile(client: Client, settings: EngineSettings, who: Who = "cli") -> list[str]:
     from engine import backlog  # it builds on this module
 
-    report = await schedules.reconcile(client, settings)
+    report = await ensure_namespace(client, settings)
+    report += await schedules.reconcile(client, settings)
     report += await feeds.ensure(client, settings)  # a feed for every subject of every kind (a project's tasks, delivery)
     report += await move_upkeep(client)  # every upkeep run on the current build: none keeps an old one alive
     changed = [line for line in report if line.startswith(("created ", "updated ", "deleted ", "feed ", "moving "))]

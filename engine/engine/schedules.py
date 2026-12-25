@@ -46,6 +46,7 @@ from temporalio.client import (
 from temporalio.api.common.v1 import Payload
 from temporalio.service import RPCError, RPCStatusCode
 
+from engine import attributes
 from engine.factory import config, deploy_records, events, flow, identity, install, starts, targets
 from engine.models import FlowInput, FlowRef, schedule_of
 from engine.settings import TASK_QUEUE, EngineSettings
@@ -224,10 +225,10 @@ def spec_digest(schedule: Schedule) -> str:
 
 
 def build(want: Desired, paused: bool, note: str, time_zone: str = "UTC") -> Schedule:
-    action = ScheduleActionStartWorkflow(
-        "FlowWorkflow", FlowInput(ref=want.flow, trigger="schedule", target=want.target, subject=want.subject,
-                                  who="factory", coalesce=want.coalesce),
-        id=f"{want.flow.workflow_prefix}/schedule-{want.index}", task_queue=TASK_QUEUE)
+    inp = FlowInput(ref=want.flow, trigger="schedule", target=want.target, subject=want.subject, who="factory",
+                    coalesce=want.coalesce)
+    action = ScheduleActionStartWorkflow("FlowWorkflow", inp, id=f"{want.flow.workflow_prefix}/schedule-{want.index}",
+                                         task_queue=TASK_QUEUE, typed_search_attributes=attributes.at_start(inp))
     schedule = Schedule(
         action=action,
         spec=ScheduleSpec(cron_expressions=[want.cron], time_zone_name=time_zone),

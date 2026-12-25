@@ -29,6 +29,7 @@ from temporalio.client import Client
 
 from factory_runtime.temporal import data_converter
 from factory_runtime.testing import local_env
+from engine import attributes
 from engine import actions, api, ops, schedules
 from engine.cli import COMMANDS, cmd_table, parser
 from engine.desk import flows_pages, pages, repos
@@ -1230,7 +1231,8 @@ class EngineFlowsTest(unittest.IsolatedAsyncioTestCase, Isolated, Served):
 
     async def asyncSetUp(self) -> None:
         self.base = self.isolate(self).resolve()
-        self.env = await local_env(namespace=NAMESPACE, data_converter=data_converter())
+        self.env = await local_env(search_attributes=attributes.KEYS,
+                                   namespace=NAMESPACE, data_converter=data_converter())
         self.addAsyncCleanup(self.env.shutdown)
         self.client: Client = self.env.client
         self.web = make_project(self.base, "web", {flow_file("upgrade"): {"extends": "factory:upgrade"},

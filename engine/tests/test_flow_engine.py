@@ -35,6 +35,7 @@ from temporalio.worker import UnsandboxedWorkflowRunner
 from factory_runtime.temporal import data_converter
 from factory_runtime.testing import local_env
 import isolation
+from engine import attributes
 from engine import actions, backlog, behind, handover, ops, process, schedules
 from engine import worker as worker_mod
 from engine.activities import flows as flow_acts
@@ -189,7 +190,7 @@ class EngineCase(unittest.IsolatedAsyncioTestCase):
         return make_flow_repo(self.base)
 
     async def asyncSetUp(self):
-        self.env = await local_env(
+        self.env = await local_env(search_attributes=attributes.KEYS,
             namespace=NAMESPACE, data_converter=data_converter())
         self.addAsyncCleanup(self.env.shutdown)
         self.client: Client = self.env.client
@@ -742,6 +743,39 @@ class FlowEngineTest(EngineCase):
         self.assertEqual(self.session(going_on), ("resume", self.session(built)[1]))  # its own session, by its ID
         self.assertIn("Scope reported widened: the Scope now lists `.factory.toml`", going_on)
         self.assertNotIn("/build-note", going_on)  # what is left, not the whole step again
+
+    async def test_temporal_holds_what_finds_a_run_what_it_is_doing_and_what_its_steps_made(self):
+        """Its search attributes (project, flow, trigger at start; its run once made), a memo of its state and run read
+        with no worker, and each step's links in the step's completed activity: the record is Temporal's to give."""
+        made = "printf '%s' '{\"summary\": \"made\", \"links\": [{\"label\": \"PR\", \"url\": \"https://x.example/1\"}]}' > \"$FACTORY_RESULT\""
+        self.commit({".factory/blocks/make.toml": 'kind = "script"\nname = "Make"\ndoes = "Makes a thing."\n'
+                                                 f'run = [{json.dumps(made)}]\nruns_in = ["engine"]\n',
+                     ".factory/processes/make.json": json.dumps({
+                         "name": "Make", "runs_in": ["engine"], "triggers": [{"manual": True, "on": "task"}],
+                         "steps": [{"id": "make", "block": "repo:make"}]})})
+        async with self.worker:
+            await self.current()
+            wid = await ops.run_flow(self.client, self.settings, str(self.repo), "make", "task", "T-1")
+            done = await self.result(wid)
+            handle = self.client.get_workflow_handle(wid)
+            described = await handle.describe()
+            history = await handle.fetch_history()
+        self.assertEqual(done["state"], "ok")
+        found = described.typed_search_attributes
+        self.assertEqual((found.get(attributes.PROJECT), found.get(attributes.PROCESS), found.get(attributes.TRIGGER),
+                          found.get(attributes.RUN)), ("local/demo", "make", "manual", done["run_id"]))
+        self.assertEqual(await described.memo_value("run"), done["run_id"])
+        self.assertTrue(await described.memo_value("state"))
+        listed = [w.id async for w in self.client.list_workflows(f"FactoryRun = '{done['run_id']}'")]
+        self.assertEqual(listed, [wid])  # found by its run, as visibility indexes it
+        links = []
+        for event in history.events:
+            if event.HasField("activity_task_completed_event_attributes"):
+                payloads = event.activity_task_completed_event_attributes.result.payloads
+                if payloads:
+                    got = (await self.client.data_converter.decode(payloads))[0]
+                    links += list(getattr(got, "links", None) or (got.get("links", []) if isinstance(got, dict) else []))
+        self.assertIn({"label": "PR", "url": "https://x.example/1"}, links)
 
     def step_note(self, run: runlog.Run, step: str) -> str:
         return next(o["note"] for o in runlog.outputs(run.id) if o["step"] == step)

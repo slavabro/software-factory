@@ -30,6 +30,7 @@ from temporalio.client import Client
 
 from factory_runtime.temporal import data_converter
 from factory_runtime.testing import local_env
+from engine import attributes
 from engine import feeds, actions, api, backlog, ops, schedules, tokens
 from engine import reports as engine_reports
 from engine.activities import flows as flow_acts
@@ -134,7 +135,8 @@ department = "product"
 class BacklogEngineTest(unittest.IsolatedAsyncioTestCase, Isolated, Served):
     async def asyncSetUp(self):
         self.base = self.isolate(self).resolve()
-        self.env = await local_env(namespace=NAMESPACE, data_converter=data_converter())
+        self.env = await local_env(search_attributes=attributes.KEYS,
+                                   namespace=NAMESPACE, data_converter=data_converter())
         self.addAsyncCleanup(self.env.shutdown)
         self.client: Client = self.env.client
         self.repo = make_backlog_repo(self.base)

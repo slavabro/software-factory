@@ -69,7 +69,7 @@ services:
       start_period: 60s
     logging: *logging
 
-  # One-shot: namespace `factory` (30 days of closed history) and the search attributes the engine sets.
+  # One-shot: the namespace `factory`; its retention and search attributes are set by the worker (ops.ensure_namespace).
   temporal-setup:
     image: temporalio/admin-tools:1.32.0
     restart: "no"

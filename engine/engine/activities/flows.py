@@ -56,7 +56,7 @@ from temporalio.common import WorkflowIDConflictPolicy, WorkflowIDReusePolicy
 from temporalio.exceptions import ApplicationError, WorkflowAlreadyStartedError
 from temporalio.service import RPCError, RPCStatusCode
 
-from engine import behind, discuss, factory
+from engine import attributes, behind, discuss, factory
 from engine import prlisten, process, sleeps
 from engine.activities.repo import HEARTBEAT_EVERY, gone_on
 from engine import settings as settings_mod
@@ -468,7 +468,8 @@ class FlowActivities:
             report_current(inp.ref, inp.run_id)
             # what was recorded, not this try's reading: a retry of this activity says what the first try ended
             return FlowStepResult(ok=bool(ended["ok"]), message=str(ended["result"]),
-                                  interrupted=ended["result"] == "interrupted")
+                                  interrupted=ended["result"] == "interrupted",
+                                  links=list((ended.get("outputs") or {}).get("links") or []))
 
         return await asyncio.to_thread(go)
 
@@ -714,7 +715,8 @@ class FlowActivities:
             row = next(s for s in reversed(run.steps) if s.step == inp.step)
             await asyncio.to_thread(runlog.output_end, run.id, row.seq, note="; ".join(said))
             message += "; " + "; ".join(said)
-        return FlowStepResult(ok=bool(done["ok"]), message=message)
+        return FlowStepResult(ok=bool(done["ok"]), message=message,
+                              links=list((done.get("outputs") or {}).get("links") or []))
 
     @activity.defn(name="flow_wait")
     async def flow_wait(self, inp: FlowStepInput) -> FlowStepResult:
@@ -1004,11 +1006,13 @@ async def start_flow(client: Client, inp: FlowInput, key: str, once: bool = Fals
         inp = inp.model_copy(update={"coalesce": True, "depth": 0})
         workflow_id = f"{inp.ref.workflow_prefix}/{ONE}"
         await client.start_workflow(FlowWorkflow.run, inp, id=workflow_id, task_queue=TASK_QUEUE, start_signal="again",
+                                    search_attributes=attributes.at_start(inp),
                                     id_reuse_policy=WorkflowIDReusePolicy.ALLOW_DUPLICATE,
                                     id_conflict_policy=WorkflowIDConflictPolicy.USE_EXISTING)
         return workflow_id
     workflow_id = f"{inp.ref.workflow_prefix}/{key}"
     await client.start_workflow(FlowWorkflow.run, inp, id=workflow_id, task_queue=TASK_QUEUE,
+                                search_attributes=attributes.at_start(inp),
                                 id_reuse_policy=WorkflowIDReusePolicy.REJECT_DUPLICATE if once
                                 else WorkflowIDReusePolicy.ALLOW_DUPLICATE)
     return workflow_id

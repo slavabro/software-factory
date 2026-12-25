@@ -36,6 +36,7 @@ from factory_runtime.support.testing.cases import NotifierCases, OperatorCases, 
 from factory_runtime.temporal import build_workflow_runner, data_converter
 from factory_runtime.testing import make_worker as make_test_worker, time_skipping_env
 
+from engine import attributes
 from engine import api, behind, feeds, ops, schedules, steps, watch
 from engine.activities import flows as flow_acts
 from engine.activities.flows import FlowActivities
@@ -1380,7 +1381,7 @@ class Signal(unittest.IsolatedAsyncioTestCase):
                 raise sweep
             return []
         given = SignalInput(repo="/r", project=PROJECT, event="e", id="i", at="2026-03-02T13:31:00+00:00")
-        async with await time_skipping_env() as env:
+        async with await time_skipping_env(search_attributes=attributes.KEYS) as env:
             async with make_test_worker(env.client, task_queue="t", workflows=[SupportSignal],
                                         activities=[support_take, support_sweep]):
                 handle = await env.client.start_workflow(SupportSignal.run, given, id="s", task_queue="t")

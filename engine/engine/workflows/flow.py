@@ -50,6 +50,7 @@ from temporalio.exceptions import ActivityError, ApplicationError, CancelledErro
 
 with workflow.unsafe.imports_passed_through():
     from factory_runtime.process.steps import MAX_DURATION_SECONDS
+    from engine import attributes
     from engine.models import (
         FlowCheck,
         FlowHold,
@@ -119,6 +120,7 @@ def turn_ended(activity: str, result: object) -> bool:
 class FlowWorkflow:
     @workflow.init
     def __init__(self, inp: FlowInput) -> None:
+        self.recording = False  # its memo says its state (once its run is made: `_record`)
         self.state = "starting"
         self.run_id = inp.run_id
         self.spend_on = False  # the `spend_on` signal came while the run was held for the switch
@@ -153,6 +155,24 @@ class FlowWorkflow:
     def an_event_came(self) -> None:
         """An event the run's script step waits for came: it reads the state again now."""
         self.woken = True
+
+    @property
+    def state(self) -> str:
+        return self._said
+
+    @state.setter
+    def state(self, said: str) -> None:
+        """What it is doing, in words; once it records, its memo says it too, read with no worker (describe)."""
+        self._said = said
+        if self.recording:
+            workflow.upsert_memo({"state": said, "run": self.run_id})
+
+    def _record(self) -> None:
+        """From the run's start on, Temporal holds what finds it and what it is doing: the run it drives (a search
+        attribute, attributes.RUN) and a memo of its state and run."""
+        workflow.upsert_search_attributes([attributes.RUN.value_set(self.run_id)])
+        self.recording = True
+        self.state = self.state  # the memo, as it stands now
 
     @workflow.query
     def status(self) -> dict[str, str]:
@@ -236,6 +256,8 @@ class FlowWorkflow:
             if not started.ok or started.paths is None:
                 return FlowResult(state="skipped", summary=started.reason)
             self.run_id = started.run_id
+        if workflow.patched("flow-record"):  # an execution begun before keeps no memo
+            self._record()
         step_in = FlowStepInput(ref=ref, run_id=self.run_id)
         try:
             return await self._drive(inp, step_in)

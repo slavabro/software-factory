@@ -20,6 +20,7 @@ from urllib.parse import parse_qsl, urlencode, urljoin, urlsplit
 
 from factory_runtime.temporal import data_converter
 from factory_runtime.testing import local_env
+from engine import attributes
 from engine import ops
 from engine import settings as settings_mod
 from engine.desk import pages, repos
@@ -204,7 +205,8 @@ class DeskLinksTest(unittest.IsolatedAsyncioTestCase, Isolated, Served):
     GitHub answering, and every page reached from the Overview."""
 
     async def asyncSetUp(self) -> None:
-        self.env = await local_env(namespace=NAMESPACE, data_converter=data_converter())
+        self.env = await local_env(search_attributes=attributes.KEYS,
+                                   namespace=NAMESPACE, data_converter=data_converter())
         self.addAsyncCleanup(self.env.shutdown)
         self.isolate(self)
         self.repo, self.state, tmp = make_repo(self, "true")
