@@ -80,7 +80,6 @@ from engine.models import (
 )
 from engine.settings import TASK_QUEUE, EngineSettings
 
-PAUSE_AFTER_FAILURES = 3  # failed runs in a row that pause a flow's schedules
 
 
 def flow_paths(settings: EngineSettings, ref: FlowRef, run_id: str) -> RunPaths:
@@ -138,13 +137,12 @@ def _cause(run: Any) -> str:
     return str(runlog.BUDGET if run.result == "budget" else flowstats.failure_class(run))
 
 
-def _cause_of_all(run: Any, failures: int) -> str:
-    """Of the flow's last failed runs, `world` when the world failed every one, else `change`."""
+def _cause_of_all(row: list[Any]) -> str:
+    """Of the flow's failed runs in a row that paused it (runlog.failed_row), `world` when the world failed every one,
+    else `change`."""
     from engine.support import catalog
 
-    ended = sorted((r for r in runlog.runs(run.project, run.process) if r.result == "failed" and r.executor == "engine"
-                    and r.ended), key=lambda r: str(r.ended))
-    return str(runlog.WORLD if all(_cause(r) in catalog.WORLD_RUN for r in ended[-failures:]) else runlog.CHANGE)
+    return str(runlog.WORLD if all(_cause(r) in catalog.WORLD_RUN for r in row) else runlog.CHANGE)
 
 
 def started_by(run: Any) -> str:
@@ -439,8 +437,9 @@ class FlowActivities:
 
     @activity.defn(name="flow_close")
     async def flow_close(self, inp: FlowStepInput) -> FlowStepResult:
-        """A run has ended: after PAUSE_AFTER_FAILURES failed engine runs of the process in a row, pause its
-        schedules with a note (a person looks, then resumes them). Then its end is told, as events."""
+        """A run has ended: once it failed the way an earlier failed run of the process in a row did (once for each
+        cause, flow.failed_before), pause its schedules with a note (a person looks, then resumes them). Then its end
+        is told, as events."""
         try:
             closed = await self._close(inp)
             await self._freed(inp.ref, inp.run_id, "run.ended")
@@ -458,17 +457,18 @@ class FlowActivities:
         folder = Path(run.root)
         if folder.is_dir() and not (folder / ".git").exists() and not any(folder.iterdir()):
             folder.rmdir()  # a light run's own folder, left empty: its steps wrote nothing there
-        failures = await asyncio.to_thread(runlog.failed_in_a_row, run.project, run.process)
-        if failures < PAUSE_AFTER_FAILURES:
+        row = await asyncio.to_thread(runlog.failed_row, run.project, run.process)
+        earlier = await asyncio.to_thread(factory_flow.failed_before, row) if row and row[0].id == run.id else None
+        if earlier is None:
             await self.ended(inp)
-            return FlowStepResult(ok=True, message=f"{failures} failed in a row")
+            return FlowStepResult(ok=True, message=f"{len(row)} failed in a row, each a new way")
         with merged(inp.ref, inp.run_id) as project:
             indexes = [i for pid, i, _ in factory_flow.scheduled(project.processes) if pid == inp.ref.process]
         paused = 0
         for i in indexes:
             try:
                 await self.client.get_schedule_handle(inp.ref.schedule_id(i)).pause(
-                    note=f"paused after {failures} failed runs in a row; last: run {run.id}")
+                    note=f"paused: run {run.id} failed the way run {earlier.id} did")
                 paused += 1
             except RPCError as e:
                 if e.status != RPCStatusCode.NOT_FOUND:
@@ -478,8 +478,9 @@ class FlowActivities:
             await self._tell(inp, run, EmitInput(
                 event="schedule.paused", repo=inp.ref.repo, id=f"paused:{run.id}:{run.ended}", at=run.ended or "",
                 depth=run.depth + 1, data={"run": run.id, "flow": run.process, "subject": run.subject,
-                                           "cause": await asyncio.to_thread(_cause_of_all, run, failures)}))
-        return FlowStepResult(ok=True, message=f"{failures} failed in a row: paused {paused} schedule(s)")
+                                           "cause": await asyncio.to_thread(_cause_of_all, row)}))
+        return FlowStepResult(ok=True, message=f"run {run.id} failed the way run {earlier.id} did: paused {paused} "
+                                               "schedule(s)")
 
     async def ended(self, inp: FlowStepInput) -> None:
         """A run's end as events: run.succeeded, or run.failed with whether the world failed it."""

@@ -99,7 +99,7 @@ def main(argv: list[str], repo: Path | None = None) -> int:
         return unasked_command(args, cfg, pol, forge)
     if args.action == "checks":
         out = Path(os.environ["FACTORY_OUT"]) if os.environ.get("FACTORY_OUT") else None
-        code, branch = head_checks.check_once(forge, args.number, pol, print, ci_log(cfg), hold, cfg.landing.reruns,
+        code, branch = head_checks.check_once(forge, args.number, pol, print, ci_log(cfg), hold,
                                               lambda seen: head_checks.keep(out, seen, args.number), out,
                                               ci_configured(cfg))
         if code is not None:

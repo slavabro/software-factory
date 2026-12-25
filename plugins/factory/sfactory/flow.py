@@ -327,6 +327,22 @@ def seen(run_id: str, step: str, cls: str, text: str) -> bool:
     return any(c.get("cause") == key for c in _since_go_on(run_id, step))
 
 
+def run_cause(run: runlog.Run) -> str:
+    """A failed run's cause, as two runs are told apart: its class (flowstats.failure_class) and why it ended
+    (runlog.why), normalised as a step's are (`cause_key`)."""
+    return cause_key(flowstats.failure_class(run), runlog.why(run))
+
+
+def failed_before(row: Sequence[runlog.Run | None]) -> runlog.Run | None:
+    """The rule across runs, once for each cause: of failed runs in a row, newest first (None: one not on record), the
+    earlier one the newest failed the way it did, or None while each new failure is a new cause. What leaves a task
+    alone (dispatch) and pauses a flow's schedules (the engine's flow_close)."""
+    if not row or row[0] is None:
+        return None
+    newest = run_cause(row[0])
+    return next((r for r in row[1:] if r is not None and run_cause(r) == newest), None)
+
+
 AGAIN = "again"  # an ask's kind (agentsession): the step failed the same way it did before in this run: go on or stop
 
 

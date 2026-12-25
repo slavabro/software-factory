@@ -12,8 +12,8 @@ not touched, so the yes still stands for its head. Each fact is about one exact 
 - a conflict is what git says when it merges the base and the change, never the forge's stored flag;
 - the checks are the checks of the candidate; not known yet means wait;
 - a change already current with the base lands on its own head's checks, without a second run;
-- failed checks are run again `[landing] reruns` times before the change is put out, so one flaky test does not
-  eject it;
+- failed checks are run again once before the change is put out, so one flaky test does not eject it, and checks
+  that fail on their own re-run put it out;
 - the base moved by someone outside the lane: the candidate is built again on it.
 
 A change that conflicts, fails, was pushed since its yes, or no longer passes the merge gate's rules (`decide.permits`,
@@ -260,10 +260,9 @@ class Lane:
             queue.put(entry, reason=f"checks {seen.words}: the world ended a job, running it again")
             return Turn.WAIT, f"#{entry.pr}: the world ended a job, running it again"
         if seen.state is State.RED:
-            if entry.reruns < self.landing.reruns and self.forge.rerun_failed(entry.candidate):
+            if not entry.reruns and self.forge.rerun_failed(entry.candidate):  # once: red again on its re-run counts
                 self.rerunning[entry.candidate] = newest_failed(found)
-                queue.put(entry, reruns=entry.reruns + 1, reason=f"checks {seen.words}: running them again "
-                                                                 f"({entry.reruns + 1} of {self.landing.reruns})")
+                queue.put(entry, reruns=entry.reruns + 1, reason=f"checks {seen.words}: running them again, once")
                 return Turn.WAIT, f"#{entry.pr}: checks {seen.words}, running them again"
             try:
                 text = self.log(entry.candidate).strip()
