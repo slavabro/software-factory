@@ -12,6 +12,8 @@ One reader, and what reads it:
   project's rules (`rules`) and those a change in flight also changes (`in_flight`);
 - the guard (agentsandbox, rulesguard) lets the build write exactly the rules files the approved design declares
   (`allowed`), and nothing else of the rules (decision 3 of the delivery plan).
+- the step after the build (`factory task step widened`) names the rules files the design lists beyond the approved
+  ones, and the flow takes the run back to the approval for them.
 """
 
 from __future__ import annotations

@@ -19,7 +19,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "plugins" / "factory"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from sfactory import config, flow, lenses, runlog, runner, sdlc, targets  # noqa: E402
+from sfactory import delivery, config, flow, lenses, runlog, runner, sdlc, targets  # noqa: E402
 from test_reentry import Session  # noqa: E402
 
 SKILLS = ROOT / "plugins" / "factory" / "skills"
@@ -162,6 +162,21 @@ class TheProjectsCommitConvention(unittest.TestCase):
 
     def test_conventional_with_no_task_takes_the_flow_as_its_type(self):
         self.assertEqual(self.message("conventional", target="project").splitlines()[0], "quick-change: Build")
+
+    def title(self, style: str, target: str = "task", kind: str = "bug", readable: bool = True) -> str:
+        cfg = config.parse(ROOT, f'[commits]\nstyle = "{style}"\n', ROOT / ".factory.toml")
+        run = mock.Mock(id="r1", process="feature-delivery", target=target, subject="12" if target == "task" else "")
+        found = targets.Subject(id="12", title="Tidy the scan", value=kind) if readable else None
+        with mock.patch.object(targets, "naming", return_value=("#12", "Part of #12") if target == "task" else ("", "")), \
+                mock.patch.object(targets, "found", return_value=found if target == "task" else None):
+            return delivery.headline(cfg, run)
+
+    def test_the_prs_title_names_the_work_as_its_commits_do(self):
+        # one source for both: the run's subject and its task's title, in the project's style; never the flow's id
+        self.assertEqual(self.title("plain"), "#12 Tidy the scan")
+        self.assertEqual(self.title("conventional", kind="feature"), "feat(#12): Tidy the scan")
+        self.assertEqual(self.title("plain", readable=False), "")  # unread: the PR takes its last commit's subject
+        self.assertEqual(self.title("plain", target="project"), "")
 
     def test_a_style_it_does_not_know_is_refused(self):
         with self.assertRaisesRegex(config.ConfigError, "commits.style is plain or conventional"):

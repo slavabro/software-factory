@@ -257,6 +257,41 @@ def scope(env: Mapping[str, str], cwd: Path) -> str:
     return said
 
 
+def widened(env: Mapping[str, str], cwd: Path) -> str:
+    """After the build: the rules files the design's Files table lists now and the approved design did not (the build
+    found it needs them, and the guard holds them until a person approves). Reports `widened`, naming them: the flow
+    takes the run back to the design approval, and the build goes on once the person approves the wider scope. A
+    file that is no rule needs no approval, so it is not named."""
+    run, root, settings, tracker = context(env, cwd)
+    key = run.on("task")
+    if not key:
+        raise StepError("the run has no task")
+    path = board.find_design(cwd, settings.designs, tracker.get(key))
+    if not path:
+        raise StepError(f"task {key} has no design file ({settings.designs})")
+    found, problems = designscope.read((cwd / path).read_text())
+    if found is None:
+        raise StepError(f"{path}: " + "; ".join(problems))
+    cfg = config_mod.governing(root, run.project, run.id)
+    opened = designscope.allowed(run.id, cwd, cfg.default_branch)
+    new = [f for f in designscope.rules(cfg, found.files) if f not in opened]
+    if not new:
+        said = "the build stayed within the approved scope"
+        _result(env, {"summary": said})
+        return said
+    named = ", ".join(f"`{f}`" for f in new)
+    said = (f"the design's Files table now lists {named}, which the approved design did not: the person approves the wider "
+            "scope, then the build writes " + ("it" if len(new) == 1 else "them") + " and what depends on "
+            + ("it" if len(new) == 1 else "them") + "; the rest of its last attempt stands")
+    _result(env, {"summary": said, "outcome": "widened"})
+    return said
+
+
+def _result(env: Mapping[str, str], result: Mapping[str, str]) -> None:
+    if path := env.get("FACTORY_RESULT"):
+        Path(path).write_text(json.dumps(dict(result)))
+
+
 KEPT_TASKS = "tasks.json"  # what a step leaves for later: {"tasks": [{"title", "body", "priority"?}]}
 
 
@@ -293,6 +328,33 @@ def kept_files(run: runlog.Run) -> list[Path]:
     return list(latest.values())
 
 
+FILED = "filed:"  # a task's marker when a run filed it: FILED<run>:<its title's slug> (`_file`)
+LEFT = "Left by the review of"  # the title of what a run's review left for later
+
+
+def first_subject(cfg: config_mod.Config, run: runlog.Run) -> targets.Subject | None:
+    """The work a run's subject came from: a task a run filed (its marker names that run) came from that run's subject,
+    and so on back to one no run filed. None when the subject cannot be read."""
+    found = targets.found(cfg, run.target, run.subject)
+    seen = {run.id}
+    while found is not None and (marker := found.fields.get("marker", "")).startswith(FILED):
+        origin = runlog.get(marker.removeprefix(FILED).split(":", 1)[0])
+        if origin is None or origin.id in seen:
+            break
+        seen.add(origin.id)
+        found = targets.found(cfg, origin.target, origin.subject) or found
+    return found
+
+
+def left_title(cfg: config_mod.Config, run: runlog.Run) -> str:
+    """The title of what the run's review left for later: the work it came from by its own title (`first_subject`: a
+    leftover of a leftover is never named by prefixing again) and the run's subject as shown, which it was left by."""
+    shown = targets.naming(cfg, run.target, run.subject)[0]
+    first = first_subject(cfg, run)
+    named = " ".join(p for p in (first.title if first else "", f"({shown})" if shown and first else shown) if p)
+    return f"{LEFT} {named or f'run {run.id}'}"
+
+
 def file_tasks(env: Mapping[str, str], cwd: Path) -> str:
     """The file-tasks step: every task the run's steps kept, filed (`file_kept`). Filing that fails fails the step."""
     run = runlog.get(env.get("FACTORY_RUN", ""))
@@ -326,7 +388,7 @@ def _file(run: runlog.Run, env: Mapping[str, str], cwd: Path) -> tuple[str, list
         open_ = {t.title.strip().lower(): t for t in known if not t.is_closed}
         for _, drafts in kept:
             for draft in drafts:
-                marker = f"filed:{run.id}:" + re.sub(r"[^a-z0-9]+", "-", draft.title.lower()).strip("-")
+                marker = f"{FILED}{run.id}:" + re.sub(r"[^a-z0-9]+", "-", draft.title.lower()).strip("-")
                 if (task := mine.get(marker)) is not None:
                     if task.body.strip() != draft.body:  # a later round: the task holds what is left now
                         made.append(tracker.update(task.key, Change({"body": draft.body})))
@@ -512,7 +574,7 @@ def intake_create(env: Mapping[str, str], cwd: Path) -> str:
 
 
 MOVE_PACE = 1.0  # seconds between writes: trackers rate-limit creation (GitHub's secondary limits)
-STEPS = {"apply": apply, "start": start, "scope": scope, "approved": approved, "file-tasks": file_tasks,
+STEPS = {"apply": apply, "start": start, "scope": scope, "widened": widened, "approved": approved, "file-tasks": file_tasks,
          "close": close, "move-check": move_check, "move": move, "intake-context": intake_context,
          "intake-check": intake_check, "intake-create": intake_create}
 

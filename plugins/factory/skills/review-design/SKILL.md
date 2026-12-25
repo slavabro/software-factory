@@ -1,6 +1,6 @@
 ---
 name: review-design
-description: Reviews a design file through every applicable reviewer lens, one fresh-context subagent at a time, applies each lens's findings to the design, then makes it coherent and syncs REVIEW.md and the mockup. Use after design-task when a design needs review, or when a flow's design review step runs.
+description: Reviews a design file through every applicable reviewer lens, fresh-context subagents run at once, applies each lens's findings to the design, then makes it coherent and syncs REVIEW.md and the mockup. Use after design-task when a design needs review, or when a flow's design review step runs.
 argument-hint: <task key or design file path>
 metadata:
   department: design
@@ -9,7 +9,7 @@ metadata:
 
 # Review a design
 
-Run every applicable reviewer on a design file, one after another. Each reviewer is a **lens**: a fresh-context
+Run every applicable reviewer on a design file, all at once. Each reviewer is a **lens**: a fresh-context
 subagent that reads the design and **reports findings; it never edits**. You orchestrate: you apply each lens's
 findings to the design yourself, then make the whole coherent. The task key is the first word of `$ARGUMENTS`; the rest of the prompt is context.
 
@@ -37,7 +37,7 @@ architect lens only; say which sub-task designs remain to be reviewed.
 ## 2. Choose the lenses
 
 Run `factory lenses --design FILE --json`. It lists the lenses that apply to this design, in order, and why each
-applies or is skipped. That order is the order you run them in. Do not choose by your own judgement.
+applies or is skipped. That order is the order you apply their findings in. Do not choose by your own judgement.
 
 - If the output says the answer is incomplete (it could not tell which apply, for example because the design names no
   paths), run **every lens of the design mode** the command lists, as it says.
@@ -109,20 +109,21 @@ carried forward keeps its findings copied under its heading, so the latest file 
 
 Outside a flow there is no next round: write no findings file.
 
-## 3. Run each lens, in order
+## 3. Run the lenses, all at once
 
-One lens at a time: wait for it to finish before the next, because each builds on the design as the earlier ones left
-it.
+Launch every chosen lens in one message and wait for all of them: each judges the design as it stands, and none
+needs another's findings applied first. Where two lenses' findings touch the same part, you reconcile them as you
+apply them and in the coherence pass.
 
-1. Launch one subagent (a fresh general-purpose one; never a fork, which would inherit this conversation, and the
-   lens must judge the file, not your reasoning). Its skill is the lens's: a factory lens is `factory:<name>` (for
+1. Launch one subagent per lens (a fresh general-purpose one; never a fork, which would inherit this conversation, and
+   the lens must judge the file, not your reasoning). Its skill is the lens's: a factory lens is `factory:<name>` (for
    example `factory:lens-architect`); a project lens is the repo skill the command names. The prompt gives the
    mode and the input, and nothing else about why the design is as it is:
 
    > Run the skill `<lens skill>` in mode `design` on the design file `<path>`. You are a fresh reviewer: do not edit
    > any file. Read the repo's CLAUDE.md files for the folders the design touches<, and first the lens's guidance file
-   > `<guidance path>`>. Earlier lenses (`<names>`) already
-   > changed the file: judge what is there now. Return your findings in the skill's output format.
+   > `<guidance path>`>. Return your findings in the skill's output format; give each its place (section and the
+   > words it is about) so it can be applied without looking again.
 
    A lens entry with a `practice` is a practice lens: say "for the practice `<practice>`" after the skill's name.
 
@@ -130,11 +131,13 @@ it.
    the bracketed part in the prompt: a project's own lens skill does not read guidance itself. The stage's own
    guidance (`review-design.md`) is yours to apply, not the lens's.
 
-2. Read the findings. Apply each to the design yourself, in the lens's own domain. Keep the title and `**Design:**`
+2. Read the findings, lens by lens in the listed order. Apply each to the design yourself, in the lens's own domain:
+   the lens read the code it cites, so act on its place and evidence instead of researching it again; open a file
+   only when the finding contradicts what the design says of it. Keep the title and `**Design:**`
    line untouched; keep every row of the Files table and every checklist item unless a finding says to remove it, and
    then say why. If you disagree with a finding, do not apply it: record the disagreement and the reason in your
-   summary. Do not undo a decision an earlier lens settled unless a finding of this lens shows it breaks a rule of
-   this lens's domain; say when you do.
+   summary. Do not undo a decision an earlier lens's finding settled unless a finding of this lens shows it breaks a
+   rule of this lens's domain; say when you do.
 3. A question only the task's owner can answer goes in the design under `## Open Questions` as `- [ ]`.
 4. Announce: "Lens N, name: k findings applied, j not applied", then one line each for the changes.
 
@@ -169,6 +172,8 @@ Re-read the whole design and make it consistent end to end:
 - No two lenses left conflicting instructions; each acceptance criterion is verifiable.
 - The `## Principles` section answers every rule of the `principles` practice, and the answers still hold for the
   design as the lenses left it.
+- What the plan needs that only a rules file grants (a tool an agent tier runs, a setting, a permission) has that
+  file in `## Scope`: the build may write no rules file the approval did not see.
 - It meets the factory's engineering rules (`factory rules engineering`): the generic base and its contract tests
   before the first implementation, each layer to its duty, every change of state a workflow run.
 - The design's own check still holds, the one the design step answered: `factory task step scope` (it is there,
