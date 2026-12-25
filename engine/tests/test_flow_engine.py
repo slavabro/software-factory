@@ -1009,6 +1009,9 @@ class SleptTimeoutTest(EngineCase):
         self.assertEqual((run.failures("look"), run.transients("look")), (0, 0))  # no failure of any class
         slept = ops.run_slept(self.settings, run.id)
         self.assertEqual(slept.step if slept else None, "look")  # the run page says it, from the same record
+        lost, again = self.prompts()
+        self.assertEqual(self.session(again), ("resume", self.session(lost)[1]))  # its own session goes on, by its ID
+        self.assertIn(factory_flow.SLEPT_GO_ON, again)
 
     async def test_a_session_lost_with_no_sleep_in_it_is_the_worlds_failure(self):
         self.nap = None  # a hang: the machine stayed awake
