@@ -405,7 +405,17 @@ class Desk:
         got = self.readings.get("flow.usage", (project_id, days), lambda: ops.flow_usage(settings, project_id, days))
         if got.value is None:
             raise ops.OpError(got.error)
-        return ops.flow_view(settings, project_id, process, usage=got.value, days=days)
+        view = ops.flow_view(settings, project_id, process, usage=got.value, days=days)
+        if not view.trigger_read:
+            return view
+        # what its reads at the trigger found, counted by the engine (`flow.reads`): a look within its freshness asks
+        # nothing again; a read that fails leaves the figure out, and the next look asks again
+        kept = self.readings.of("flow.reads")
+        reads = kept.get((project_id, process, days), lambda: self.on_engine(
+            settings, lambda c: ops.trigger_reads_figure(c, project_id, process, days), READ_TIMEOUT, "read"))
+        if reads.error:
+            kept.forget((project_id, process, days))
+        return replace(view, trigger_reads=reads.value)
 
     def costs(self, settings: EngineSettings, days: int | None) -> ops.CostsView:
         """Agent spend, every day or the person's window (`days`), kept and read again behind the pages."""
@@ -783,7 +793,13 @@ class Desk:
             if run is None:
                 return Response(404, pages.error_page(settings, "Run", "no such run of this flow",
                                                       pages.flow_url(view.project_id, view.process)))
-            return Response(200, pages.run_page(settings, view, run, ops.run_actions(run["id"]),
+            # the events that woke its waits, from its workflows' history (`run.woke`): a failed read leaves them out
+            kept, run_id = self.readings.of("run.woke"), str(run["id"])
+            woke = kept.get(run_id, lambda: self.on_engine(
+                settings, lambda c: ops.run_woke(c, run_id), READ_TIMEOUT, "read"))
+            if woke.error:
+                kept.forget(run_id)
+            return Response(200, pages.run_page(settings, view, run, ops.run_actions(run["id"], woke.value or []),
                                                 ops.run_plan(settings, runlog.get(run["id"])),
                                                 ops.run_slept(settings, run["id"]),
                                                 ops.run_heard(runlog.get(run["id"]))))

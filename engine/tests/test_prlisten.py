@@ -16,6 +16,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
+from engine import attributes
 from engine import prlisten
 from engine.models import PrListenInput, PrListenResult
 
@@ -161,7 +162,7 @@ class Listener(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
         from factory_runtime.testing import time_skipping_env
 
-        self.env = await time_skipping_env()
+        self.env = await time_skipping_env(search_attributes=attributes.KEYS)
         self.addAsyncCleanup(self.env.shutdown)
         self.waiting: list[str] = [A]
         self.served: list[list[str]] = []

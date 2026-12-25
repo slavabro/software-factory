@@ -38,6 +38,7 @@ from engine.factory import runlog as factory_runlog
 from engine.factory import ui_list
 from engine.factory import settingskinds as factory_settingskinds
 from engine.readings import Reading
+from engine import settings as settings_mod
 from engine.settings import MACHINE_ID
 from engine.settings import EngineSettings
 from engine.support import service as support_service
@@ -628,6 +629,19 @@ def _deploy_source() -> dict[str, Any]:
     return {**{s.key: getattr(source, s.field) for s in install.enginesource.SETTINGS}, "says": source.words()}
 
 
+def _engine_set(ctx: Ctx, values: dict[str, str]) -> Any:
+    """Set engine.toml keys; a key the Temporal namespace carries (its retention) is applied to it at once. With the
+    engine's server out of reach, the worker applies it when it next starts (ops.ensure_namespace)."""
+    change = ops.set_engine_settings(ctx.settings, values, ENGINE_SET, who=ctx.who)
+    if "retention_days" in values:
+        fresh = settings_mod.load()
+        try:
+            ctx.on_engine(lambda c: ops.ensure_namespace(c, fresh))
+        except Exception:  # noqa: BLE001 — written; the worker's start applies it
+            pass
+    return change
+
+
 def _engine_values(f: dict[str, str]) -> dict[str, str]:
     """The engine settings the request gives, each one of ENGINE_SET."""
     values = dict(f)
@@ -709,7 +723,7 @@ ACTIONS: dict[str, Action] = {a.name: a for a in (
     Action("engine-set", "/engine/settings",
            "set this machine's engine settings in engine.toml (a key left empty goes back to its default; the "
            "Desk's address and the Temporal server's take hold once the engine restarts)",
-           lambda ctx, f: ops.set_engine_settings(ctx.settings, _engine_values(f), ENGINE_SET, who=ctx.who),
+           lambda ctx, f: _engine_set(ctx, _engine_values(f)),
            tuple(Field(k, f"engine.toml {k}", False) for k in ENGINE_SET),
            preview=lambda ctx, f: {"changes": _rows(ops.engine_settings_preview(ctx.settings, _engine_values(f),
                                                                                 ENGINE_SET))},
@@ -909,7 +923,13 @@ def _index(f: dict[str, str]) -> int:
 
 def _flow(ctx: Ctx, p: dict[str, str]) -> Any:
     project, (process,) = _project(ctx, p), _need(p, "process")
-    return ops.flow_view(ctx.settings, project, process, days=_window(p))
+    view = ops.flow_view(ctx.settings, project, process, days=_window(p))
+    if not view.trigger_read:
+        return view
+    try:  # what its reads at the trigger found, counted by the engine; the engine down leaves it out (null)
+        return ctx.on_engine(lambda c: ops.with_reads(c, view))
+    except Exception:  # noqa: BLE001 — the flow is read all the same
+        return view
 
 
 def _ruler(ctx: Ctx, p: dict[str, str]) -> Any:
@@ -962,7 +982,11 @@ def _run(ctx: Ctx, p: dict[str, str]) -> Any:
     run = factory_runlog.get(_need(p, "id")[0])
     if run is None:
         raise Refused("no such run", 404, "not-found")
-    return {"run": run, "actions": ops.run_actions(run.id), "outputs": ops.run_outputs(run.id),
+    try:  # the events that woke its waits, from its workflows' history; the engine down leaves them out
+        woke = ctx.on_engine(lambda c: ops.run_woke(c, run.id))
+    except Exception:  # noqa: BLE001 — the run is read all the same
+        woke = []
+    return {"run": run, "actions": ops.run_actions(run.id, woke), "outputs": ops.run_outputs(run.id),
             "heard": ops.run_heard(run), "lost": ops.run_lost(ctx.settings, run)}
 
 

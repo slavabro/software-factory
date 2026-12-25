@@ -21,6 +21,7 @@ from temporalio.client import WorkflowExecutionStatus
 from temporalio.service import RPCError, RPCStatusCode
 from temporalio.testing import ActivityEnvironment
 
+from engine import attributes
 from engine import actions, ops, tokens
 from engine.activities import flows as flow_acts
 from engine.factory import config as factory_config, deploy_records, install, runlog, sdlc, stores
@@ -529,7 +530,8 @@ class ASaveIsAFlowRun(unittest.IsolatedAsyncioTestCase):
         from tests.test_desk import Isolated
 
         self.base = Isolated().isolate(self).resolve()
-        self.env = await local_env(namespace=NAMESPACE, data_converter=data_converter())
+        self.env = await local_env(search_attributes=attributes.KEYS,
+                                   namespace=NAMESPACE, data_converter=data_converter())
         self.addAsyncCleanup(self.env.shutdown)
         self.client = self.env.client
         self.repo = make_repo(self.base, "github-deployments")

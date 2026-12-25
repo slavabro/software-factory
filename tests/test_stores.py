@@ -84,6 +84,11 @@ class StoresTest(unittest.TestCase):
         stores.delete(gone)
         self.assertIn(f"runs.v{runs + 1}.db", self.left())  # a newer schema's (a rollback): never deleted
 
+    def test_a_retired_stores_file_goes_once_no_installed_build_uses_it(self):
+        (self.state / "trigger-reads.v1.db").touch()  # its records are Temporal's now (engine/attributes.py READ)
+        self.assertEqual(stores.prune(self.state, set(), {}), [self.state / "trigger-reads.v1.db"])
+        self.assertEqual(stores.prune(self.state, {"trigger-reads.v1.db"}, {}), [])  # an older build still running
+
     def test_files_an_older_build_uses_are_kept(self):
         runs = stores.BY_NAME["runs"].version
         self.touch(f"runs.v{runs - 1}.db", f"runs.v{runs}.db")
@@ -205,31 +210,6 @@ class OtherStoresIndexesTest(unittest.TestCase):
             with self.subTest(sql):
                 self.assertIn("cases_by_key", self.plan(support.SCHEMA, support.INDEXES, sql,
                                                         ("p", "k") if "key" in sql else ("p",)))
-
-
-class TriggerReadCountsTest(unittest.TestCase):
-    """A flow's reads at its trigger over a window, counted by one indexed SQL read: as many as it holds, read in
-    the database, not loaded."""
-
-    def setUp(self):
-        tmp = tempfile.TemporaryDirectory()
-        self.addCleanup(tmp.cleanup)
-        self.enterContext(mock.patch.dict(os.environ, {"FACTORY_ENGINE_STATE": tmp.name}))
-
-    def test_the_window_is_counted_with_its_last_idle_read(self):
-        with mock.patch.object(runlog, "now", side_effect=["2026-01-01T00:00:00+00:00", "2026-01-02T00:00:00+00:00",
-                                                           "2026-01-03T00:00:00+00:00", "2026-01-04T00:00:00+00:00"]):
-            runlog.read_at_trigger("p", "f", "schedule", "", True, "nothing old")
-            runlog.read_at_trigger("p", "f", "schedule", "", True, "nothing here")
-            runlog.read_at_trigger("p", "f", "event", "e.x", False, "work to do", "run-1")
-            runlog.read_at_trigger("p", "g", "schedule", "", True, "another flow")
-        self.assertEqual(runlog.trigger_read_counts("p", "f", "2026-01-02T00:00:00+00:00"),
-                         (2, 1, 1, "2026-01-02T00:00:00+00:00", "nothing here"))
-        self.assertEqual(runlog.trigger_read_counts("p", "none", ""), (0, 0, 0, "", ""))
-        with closing(sqlite3.connect(stores.path(Path(os.environ["FACTORY_ENGINE_STATE"]), "trigger-reads"))) as con:
-            for sql in runlog.TRIGGER_COUNTS:
-                plan = " ".join(r[-1] for r in con.execute("EXPLAIN QUERY PLAN " + sql, ("p", "f", "")))
-                self.assertIn("reads_flow", plan)
 
 
 if __name__ == "__main__":

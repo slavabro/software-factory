@@ -50,7 +50,7 @@ from temporalio.service import RPCError, RPCStatusCode
 
 from factory_runtime import fanout
 
-from engine import behind, discuss, feeds, registry, schedules, sleeps
+from engine import attributes, behind, discuss, feeds, registry, schedules, sleeps
 from engine.recorded import confirmed
 from engine import settings as settings_mod
 from engine.activities import flows as flow_acts
@@ -893,10 +893,41 @@ async def resume(client: Client, settings: EngineSettings, schedule_id: str, not
     return log_action(settings, who, "resume", schedule_id, before, {"paused": False, "note": note})
 
 
+async def ensure_namespace(client: Client, settings: EngineSettings) -> list[str]:
+    """The namespace as the engine needs it, the one place that sets it: its retention as `retention_days` says, and
+    the engine's search attributes (attributes.KEYS) registered. Idempotent: what already holds is left alone. Run when
+    the worker starts (before any workflow is started with the attributes), by reconcile, and when a face changes
+    the retention. What it changed, in words."""
+    from google.protobuf.duration_pb2 import Duration
+    from temporalio.api.enums.v1 import IndexedValueType
+    from temporalio.api.namespace.v1 import NamespaceConfig
+    from temporalio.api.operatorservice.v1 import AddSearchAttributesRequest, ListSearchAttributesRequest
+    from temporalio.api.workflowservice.v1 import DescribeNamespaceRequest, UpdateNamespaceRequest
+
+    from engine import attributes
+
+    out = []
+    want = timedelta(days=settings.retention_days)
+    have = (await client.workflow_service.describe_namespace(DescribeNamespaceRequest(namespace=NAMESPACE))
+            ).config.workflow_execution_retention_ttl.ToTimedelta()
+    if have != want:
+        await client.workflow_service.update_namespace(UpdateNamespaceRequest(
+            namespace=NAMESPACE, config=NamespaceConfig(workflow_execution_retention_ttl=Duration(
+                seconds=int(want.total_seconds())))))
+        out.append(f"updated namespace {NAMESPACE}: history kept {settings.retention_days} days (was {have.days})")
+    listed = await client.operator_service.list_search_attributes(ListSearchAttributesRequest(namespace=NAMESPACE))
+    if missing := [k.name for k in attributes.KEYS if k.name not in listed.custom_attributes]:
+        await client.operator_service.add_search_attributes(AddSearchAttributesRequest(
+            namespace=NAMESPACE, search_attributes={n: IndexedValueType.INDEXED_VALUE_TYPE_KEYWORD for n in missing}))
+        out.append(f"created search attributes {', '.join(missing)}")
+    return out
+
+
 async def reconcile(client: Client, settings: EngineSettings, who: Who = "cli") -> list[str]:
     from engine import backlog  # it builds on this module
 
-    report = await schedules.reconcile(client, settings)
+    report = await ensure_namespace(client, settings)
+    report += await schedules.reconcile(client, settings)
     report += await feeds.ensure(client, settings)  # a feed for every subject of every kind (a project's tasks, delivery)
     report += await move_upkeep(client)  # every upkeep run on the current build: none keeps an old one alive
     changed = [line for line in report if line.startswith(("created ", "updated ", "deleted ", "feed ", "moving "))]
@@ -1081,11 +1112,26 @@ class TriggerReads:
     last_said: str = ""
 
 
-def trigger_reads_figure(project_id: str, process: str, days: int | None = None) -> TriggerReads:
-    """The window's reads at the trigger, counted in the database (runlog.trigger_read_counts): what the flow page
-    shows, at a cost that doesn't grow with how many there were. No window: every read."""
+def _quoted(value: str) -> str:
+    """A visibility query's string literal."""
+    return "'" + value.replace("\\", "\\\\").replace("'", "\\'") + "'"
+
+
+async def trigger_reads_figure(client: Client, project_id: str, process: str, days: int | None = None) -> TriggerReads:
+    """The reads a flow made at its trigger over the last `days`, counted in Temporal's visibility (attributes.READ,
+    one execution each); no window: every read Temporal still holds, its retention (`retention_days`) the bound. A
+    window is never half-counted while it is within retention: an execution that started at t >= now - retention
+    closed at c >= t, so it is kept until c + retention >= now."""
     since = window_since(days)
-    return TriggerReads(*factory_runlog.trigger_read_counts(project_id, process, since.isoformat() if since else ""))
+    where = f"{attributes.PROJECT.name} = {_quoted(project_id)} AND {attributes.PROCESS.name} = {_quoted(process)}" + (
+        f" AND StartTime >= {_quoted(since.isoformat())}" if since else "")
+    ends = await asyncio.gather(*(client.count_workflows(f"{where} AND {attributes.READ.name} = {_quoted(end)}")
+                                  for end in attributes.READ_ENDS))
+    counted = dict(zip(attributes.READ_ENDS, (c.count for c in ends)))
+    last_at, last_said = "", ""
+    async for found in client.list_workflows(f"{where} AND {attributes.READ.name} = 'idle'", limit=1):
+        last_at, last_said = found.start_time.isoformat(), str(await found.memo_value("read", ""))
+    return TriggerReads(sum(counted.values()), counted["started"], counted["idle"], last_at, last_said)
 
 
 @dataclass(frozen=True)
@@ -1123,7 +1169,7 @@ class FlowView:
     default_runs_in: tuple[str, ...] = ()  # the project's [sdlc] runs_in: where a flow that does not say may run
     days: int | None = None  # the window its spend and figures count, as the person picked it; None: every run
     trigger_read: str = ""  # the step a flow that decides at its trigger reads first (sdlc.trigger_read), "" none
-    trigger_reads: TriggerReads | None = None  # what those reads found over the window; None: it reads none
+    trigger_reads: TriggerReads | None = None  # what those reads found over the window (`with_reads`); None: not read
     findings: dict[str, list[str]] = field(default_factory=dict)  # what `factory sdlc check` says of the flow as merged
     # (sdlc.flow_findings): errors, warnings
 
@@ -1296,9 +1342,15 @@ def flow_view(settings: EngineSettings, project_id: str, process: str, with_draf
                     engine_ok, session_ok, limits, tools, settings.time_zone, draft_done, draft_error, marks, templates,
                     tuple((n, src.does) for n, src in factory_sources.SOURCES.items()), views, review_sets, review,
                     calls, department, editable=not base, runs_in_own=runs_in_own, default_runs_in=default_runs_in,
-                    days=days, trigger_read=trigger_read,
-                    trigger_reads=trigger_reads_figure(project_id, process, days) if trigger_read and not base else None,
-                    findings=findings)
+                    days=days, trigger_read=trigger_read, findings=findings)
+
+
+async def with_reads(client: Client, view: FlowView) -> FlowView:
+    """A project's flow that decides at its trigger, with what its reads found over its window
+    (`trigger_reads_figure`); any other as it is."""
+    if not view.trigger_read or not view.project_id:
+        return view
+    return replace(view, trigger_reads=await trigger_reads_figure(client, view.project_id, view.process, view.days))
 
 
 def base_flow_view(settings: EngineSettings, view: FlowsView, entry: factory_flowlib.Entry) -> FlowView:
@@ -2156,10 +2208,45 @@ async def override_template(client: Client, settings: EngineSettings, project_id
     return made
 
 
-def run_actions(run_id: str) -> list[dict[str, Any]]:
-    """The commands and scripts a run ran around its steps (names, exit codes, times; never their output)."""
+def run_actions(run_id: str, woke: Sequence[dict[str, Any]] = ()) -> list[dict[str, Any]]:
+    """The commands and scripts a run ran around its steps (names, exit codes, times; never their output), with the
+    events that woke its waits (`run_woke`), in time order."""
     found: list[dict[str, Any]] = factory_runlog.hooks(run_id)
-    return found
+    return sorted([*found, *woke], key=lambda h: (h["seq"], str(h["ts"]))) if woke else found
+
+
+WOKE = "woke"  # a run's action row: the event a step waited for came (`run_woke`)
+
+
+async def run_woke(client: Client, run_id: str) -> list[dict[str, Any]]:
+    """The events that woke a run's waits, read from its workflows' history (each `event` signal carries the event, its
+    own time and the step that waited; workflows found by attributes.RUN): one row each, as a run's actions are, its
+    `ts` when the event happened and its `seconds` how long after the engine heard it, the wait's dead part. The same
+    event at the same time sent again is one row."""
+    from engine.activities.flows import EVENT_CAME  # ops imports the activities package: imported here
+
+    rows: dict[tuple[str, str], dict[str, Any]] = {}
+    async for found in client.list_workflows(f"{attributes.RUN.name} = {_quoted(run_id)}"):
+        async for event in client.get_workflow_handle(found.id, run_id=found.run_id).fetch_history_events():
+            signal = event.workflow_execution_signaled_event_attributes
+            if not event.HasField("workflow_execution_signaled_event_attributes") or signal.signal_name != EVENT_CAME \
+                    or not signal.input.payloads:
+                continue
+            [came] = await client.data_converter.decode(signal.input.payloads, [dict])
+            heard = event.event_time.ToDatetime(tzinfo=timezone.utc)
+            at = str(came.get("at") or "")
+            try:
+                happened = datetime.fromisoformat(at) if at else heard
+            except ValueError:  # a source's time that can't be read: when it was heard, with no lag
+                happened, at = heard, ""
+            if happened.tzinfo is None:  # the engine's times are UTC
+                happened = happened.replace(tzinfo=timezone.utc)
+            key = (str(came.get("event", "")), at or heard.isoformat())
+            if key not in rows:
+                rows[key] = {"run": run_id, "seq": int(came.get("seq") or 0), "phase": WOKE, "name": key[0],
+                             "kind": "event", "code": 0, "seconds": max((heard - happened).total_seconds(), 0.0),
+                             "ts": key[1]}
+    return sorted(rows.values(), key=lambda r: r["ts"])
 
 
 @dataclass(frozen=True)

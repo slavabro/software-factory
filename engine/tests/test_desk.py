@@ -37,6 +37,7 @@ from factory_runtime.support.core.operations import Operation
 from factory_runtime.support.core.signals import stamp
 from factory_runtime.temporal import data_converter
 from factory_runtime.testing import local_env
+from engine import attributes
 from engine import ops, production, registry, schedules, settings as settings_mod, tokens
 from engine.desk import inbox_pages, overview, pages, repos
 from engine import cli
@@ -1543,7 +1544,7 @@ class DeskServerTest(unittest.IsolatedAsyncioTestCase, Isolated, Served):
     """The pages against a real local Temporal server (the SDK's dev server, as test_ops uses)."""
 
     async def asyncSetUp(self):
-        self.env = await local_env(
+        self.env = await local_env(search_attributes=attributes.KEYS,
             namespace=NAMESPACE, data_converter=data_converter())
         self.addAsyncCleanup(self.env.shutdown)
         self.client: Client = self.env.client
