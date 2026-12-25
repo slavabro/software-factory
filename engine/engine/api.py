@@ -522,7 +522,9 @@ def _settings_form(f: dict[str, str]) -> dict[str, str]:
 
 def _task(ctx: Ctx, p: dict[str, str]) -> Any:
     project, [key] = _project(ctx, p), _need(p, "key")
-    card = backlog.board(ctx.settings, project, factory_board.Filters(days=None)).board.card(key)
+    every = factory_board.Filters(days=None)  # wherever the task sits; the runs read are its own and the open work's
+    card = backlog.board(ctx.settings, project, every,
+                         factory_board.runs_of(project, factory_board.Filters().days, [key])).board.card(key)
     if card is None:
         raise Refused(f"no task {key} in {project}'s board", 404, "not-found")
     return factory_board.card_json(card)
