@@ -434,10 +434,11 @@ def _lines(text: str) -> str:
     return "<br>".join(e(x) for x in text.splitlines()) or "—"
 
 
-def ci_notice(done: str, snap: Snapshot | None) -> str:
-    """What the change did, read back from the CI system after the redirect (never echoed from the form)."""
+def ci_notice(done: str, snap: Snapshot | None, workflow: str = "") -> str:
+    """What the change did, read back from the CI system after the redirect (never echoed from the form); a settings
+    change from its run (`workflow`)."""
     if done == "ci-settings":
-        return change_started()
+        return change_started(workflow=workflow)
     if snap is None or done not in ("ci-use", "ci-tick"):
         return ""
     where = f"CI runs on {snap.current or 'no target yet'}; order {' → '.join(snap.order)}"
