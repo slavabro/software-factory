@@ -1045,6 +1045,8 @@ class FlowView:
     default_runs_in: tuple[str, ...] = ()  # the project's [sdlc] runs_in: where a flow that does not say may run
     trigger_read: str = ""  # the step a flow that decides at its trigger reads first (sdlc.trigger_read), "" none
     trigger_reads: TriggerReads | None = None  # what those reads found over the window; None: it reads none
+    findings: dict[str, list[str]] = field(default_factory=dict)  # what `factory sdlc check` says of the flow as merged
+    # (sdlc.flow_findings): errors, warnings
 
     def title_of(self, flow_id: str) -> str:
         return self.calls.get(flow_id, flow_id)
@@ -1071,17 +1073,15 @@ def repo_root(settings: EngineSettings, project_id: str) -> Path:
     return _sdlc_repo(settings, project_id)[0]
 
 
-def flow_usage(settings: EngineSettings, project_id: str, process: str) -> factory_flow.Usage:
-    """What a flow's spend is worked out from over the last FLOW_WINDOW_DAYS: the slow read (every transcript), which
-    the Desk keeps and refreshes behind its pages; staged by the flow as merged, since that is what ran."""
+def flow_usage(settings: EngineSettings, project_id: str) -> factory_flow.Usage:
+    """What a project's flows' spend is worked out from over the last FLOW_WINDOW_DAYS: the slow read (the usage
+    store), which the Desk keeps and refreshes behind its pages, one per project, shared by all its flows; staged by
+    the flows as merged, since that is what ran."""
     root, cfg = _sdlc_repo(settings, project_id)
     ref = f"origin/{cfg.default_branch}"
     try:
         with factory_flow.at_ref(root, ref) as project:
-            if process not in project.processes:
-                raise OpError(f"{project_id} has no process {process} on {ref}")
-            return factory_flow.usage(project, process,
-                                      datetime.now(timezone.utc) - timedelta(days=FLOW_WINDOW_DAYS))
+            return factory_flow.usage(project, datetime.now(timezone.utc) - timedelta(days=FLOW_WINDOW_DAYS))
     except factory_flow.FlowError as e:
         raise OpError(str(e)) from e
 
@@ -1188,6 +1188,7 @@ def flow_view(settings: EngineSettings, project_id: str, process: str, with_draf
             review_sets = tuple((sid, r["name"], tuple(r["views"]), r["detail"])
                                 for sid, r in project.catalog.review_sets.items())
             review = {k: v for k, v in vars(project.cfg.review).items() if v}
+            findings = factory_sdlc.flow_findings(project.cfg, process) if root else {}  # the library has no checkout
             trigger_read = str((factory_sdlc.trigger_read(project, process) or {}).get("id", ""))
     except factory_flow.FlowError as e:
         raise OpError(str(e)) from e
@@ -1204,7 +1205,8 @@ def flow_view(settings: EngineSettings, project_id: str, process: str, with_draf
                     tuple((n, src.does) for n, src in factory_sources.SOURCES.items()), views, review_sets, review,
                     calls, department, editable=not base, runs_in_own=runs_in_own, default_runs_in=default_runs_in,
                     trigger_read=trigger_read,
-                    trigger_reads=trigger_reads_figure(project_id, process) if trigger_read and not base else None)
+                    trigger_reads=trigger_reads_figure(project_id, process) if trigger_read and not base else None,
+                    findings=findings)
 
 
 def base_flow_view(settings: EngineSettings, view: FlowsView, entry: factory_flowlib.Entry) -> FlowView:
@@ -2002,13 +2004,23 @@ def flow_skills(settings: EngineSettings, project_id: str) -> dict[str, str]:
     return found
 
 
+def flow_scripts(settings: EngineSettings, project_id: str) -> dict[str, str]:
+    """The script blocks a new flow can use on the repo's default branch (ref -> what it does): what code can do is a
+    script step, never an agent's (engineering rules §7)."""
+    root, cfg = _sdlc_repo(settings, project_id)
+    with factory_flow.at_ref(root, f"origin/{cfg.default_branch}") as project:
+        found: dict[str, str] = factory_flow.script_blocks(project)
+    return found
+
+
 def preview_flow(settings: EngineSettings, project_id: str, process: str, name: str,
                  steps: str) -> dict[str, Any]:
     """The process a step list would make, before anything is written."""
     try:
         parsed = factory_flow.parse_steps(steps)
         built: dict[str, Any] = factory_flow.build_process(process, name, parsed, flow_skills(settings, project_id),
-                                                           list(factory_sdlc.load_catalog().models))
+                                                           list(factory_sdlc.load_catalog().models),
+                                                           flow_scripts(settings, project_id))
     except factory_flow.FlowError as e:
         raise OpError(str(e)) from e
     if process in schedules.read_committed(_sdlc_repo(settings, project_id)[0]).processes:
@@ -2062,6 +2074,31 @@ def run_actions(run_id: str) -> list[dict[str, Any]]:
     """The commands and scripts a run ran around its steps (names, exit codes, times; never their output)."""
     found: list[dict[str, Any]] = factory_runlog.hooks(run_id)
     return found
+
+
+@dataclass(frozen=True)
+class Heard:
+    """What an open agent step's session was last heard doing, as its own record says, and how long ago: no bound of
+    ours. `overdue`: the bound that state itself declared (a call's own timeout) has passed with nothing heard since,
+    and the person is asked once whether to stop the run or keep waiting."""
+    step: str
+    what: str
+    at: str
+    seconds: int  # since it was last heard
+    overdue: bool = False
+
+
+def run_heard(run: Any) -> Heard | None:
+    """What the open step's session was last heard doing (agentsession.heard, kept by the agent's watch): the one read
+    the run page, the API's run and `factory engine status` show. None when the run is over or nothing was heard."""
+    if run is None or run.ended or run.open_step is None:
+        return None
+    found = factory_agentsession.heard(run.id, run.open_step.step)
+    at = factory_runlog.parse_ts(str(found.get("at", ""))) if found else None
+    if found is None or at is None:
+        return None
+    return Heard(run.open_step.step, str(found.get("what", "")), at.isoformat(timespec="seconds"),
+                 max(int((datetime.now(timezone.utc) - at).total_seconds()), 0), bool(found.get("overdue")))
 
 
 @dataclass(frozen=True)
@@ -2272,7 +2309,8 @@ class Waits:
 def waits(settings: EngineSettings) -> Waits:
     from engine.support import service as support_service  # it reads ops: imported where it is used
 
-    items = [i for i in factory_brief.waiting(resolve=_resolver(settings), handled=True) if not i.get("unread")]
+    items = [i for i in factory_brief.waiting(resolve=_resolver(settings), handled=True)
+             if not i.get("unread") and not i.get("working")]  # an overdue session works on: the run does not wait
     handled = [str(i["run"]) for i in items if i.get("handled")]
     return Waits(frozenset(str(i["run"]) for i in items),
                  support_service.asking_cases(settings, handled) if handled else {})
@@ -2605,6 +2643,13 @@ async def answer_flow(client: Client, settings: EngineSettings, run_id: str, ste
             raise OpError("tick every box of the form before you approve: " + "; ".join(left))
     if run.executor != "engine":
         raise OpError("this run is in a developer's session: answer it there")
+    if factory_agentsession.waiting_kind(run_id, step) == factory_agentsession.OVERDUE:  # its session works on
+        if outcome == factory_flow.STOP:
+            await stop_run(client, settings, run_id, who)
+        else:  # keep waiting: the question goes; the next bound its session declares may ask again
+            factory_agentsession.answer(run_id, step, outcome, str(who))
+            log_action(settings, who, "flow-answer", f"{run.project}/{run.process}/{run_id}.{step}", None, outcome)
+        return str(run.workflow or "")
     if discussed:
         discuss.answered(run_id)  # before the flow starts: its revise step takes the work as done
     elif discuss.is_open(run_id):
@@ -2788,8 +2833,7 @@ async def project_settings_save(client: Client, settings: EngineSettings, projec
 
     rows = await asyncio.to_thread(project_settings_preview, settings, project_id, fields)
     made = await settings_change.change(client, settings, project_id, "settings", "", fields, who, person)
-    log_action(settings, who, "settings-set", project_id, [list(r) for r in rows],
-               {"pr": made["url"], "workflow": made["workflow"]})
+    log_action(settings, who, "settings-set", project_id, [list(r) for r in rows], {"workflow": made["workflow"]})
     return made
 
 

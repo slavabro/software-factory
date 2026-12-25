@@ -146,7 +146,9 @@ def setup() -> str:
     """Setting up a new flow from the repo's own skills: the form, then what it can use."""
     skills = {"design-task": "Designs a task by key.", "implement-feature": "Builds an approved design.",
               "review-code": "Reviews a branch's diff."}
-    return pages.setup_page(settings(), PROJECT, skills, TOKEN)
+    scripts = {"factory:skillcheck": "Lints the repo's skills, commands, subagents and CLAUDE.md files.",
+               "factory:verify": "Runs the project's [verify] commands."}
+    return pages.setup_page(settings(), PROJECT, skills, scripts, TOKEN)
 
 
 def templates() -> str:
@@ -599,7 +601,7 @@ def project_settings() -> str:
     cfg = config.parse(root, PROJECT_TOML, root / config.CONFIG_NAME, project=PROJECT)
     rows = [r | {"writable": settingskinds.writable(r["name"])} for r in config.settings_shown(cfg, PROJECT_TOML)]
     view = {"project": PROJECT, "ref": "origin/main", "settings": rows}
-    return settings_pages.settings_page(settings(), PROJECT, view, "", TOKEN, "", "")
+    return settings_pages.settings_page(settings(), PROJECT, view, "", TOKEN, "")
 
 
 def decide() -> str:

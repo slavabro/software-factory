@@ -2106,6 +2106,60 @@ def retired_env(text: str) -> list[str]:
     return [name for name in RETIRED_ENV if re.search(rf"\b{name}\b", text)]
 
 
+ORDERED = re.compile(r"(?<![A-Za-z])Run `([^`]+)`")  # an order to the agent: "Run `X`", never "never run `X`"
+_SHELL = (">", "<", "|", "&", ";", "2>")
+
+
+def command_head(command: str) -> str:
+    """What a command runs, without what it runs on: its words up to the first argument (a quoted or `$` value, a
+    placeholder in capitals, a redirection), so `factory look --check DESIGN` and `factory look --check "$(…)"` are one
+    command. Fewer than two words is no command a check can name (a bare program)."""
+    words = []
+    for word in command.split():
+        if word[0] in "\"'$" or "$(" in word or re.fullmatch(r"[A-Z][A-Z0-9_]*", word) or word.startswith(_SHELL):
+            break
+        words.append(word)
+    return " ".join(words) if len(words) > 1 else ""
+
+
+def _agent_text(project: "Project", block: Block) -> str:
+    """The SKILL.md text of the skill an agent block runs, or "" when it has none here."""
+    if block.ref.startswith("skill:"):
+        md = block.path
+    elif block.ref.startswith("factory:"):
+        md = FACTORY_DIR.parent / "skills" / block.skill / "SKILL.md"
+    else:
+        md = next((project.cfg.root / d / block.skill / "SKILL.md" for d in project.cfg.sdlc.skills_dirs
+                   if (project.cfg.root / d / block.skill / "SKILL.md").is_file()), Path())
+    return md.read_text() if block.skill and md.is_file() else ""
+
+
+def agent_runs_its_actions(project: "Project", process: dict[str, Any]) -> list[str]:
+    """Engineering rules §7 where a check can tell it: an agent step told (by its instructions or its skill) to run a
+    command its own before or after action already runs. Code runs it and hands the agent what it found, so the order
+    is work paid for twice."""
+    notes = []
+    for step in _all_steps(process):
+        block = project.blocks.get(step.get("block", ""))
+        if block is None or block.kind != "agent":
+            continue
+        settings = resolve(step, block, project.catalog)
+        skill = _agent_text(project, block)
+        said = [(text, label) for text, label in ((str(settings.get("instructions", ("", ""))[0] or ""),
+                                                   "its instructions"), (skill, f"the skill `{block.skill}`"))
+                if text]
+        for phase in HOOK_PHASES:
+            hooks = settings.get(phase, ([], ""))[0]
+            for hook in hooks if isinstance(hooks, list) else []:
+                head = command_head(hook.get("run", "")) if isinstance(hook, dict) and isinstance(hook.get("run"), str) else ""
+                for text, label in said if head else []:
+                    if any(command_head(ordered) == head for ordered in ORDERED.findall(text)):
+                        notes.append(f"step `{step.get('id')}`: {label} tells the agent to run `{head}`, which the step's "
+                                     f"{phase} action ({hook.get('name', 'unnamed')}) already runs: take the order out, "
+                                     "since code runs it and hands the agent what it finds (engineering rules §7)")
+    return notes
+
+
 def check(cfg: Config) -> Report:
     """Validate the project's blocks and processes. Problems name their file."""
     from . import callflow
@@ -2132,6 +2186,8 @@ def check(cfg: Config) -> Report:
     report.warnings += retired_settings(project)
     report.errors += [f"{project.paths[pid]}: {p}" for pid, proc in project.processes.items() if isinstance(proc, dict)
                       for p in head_problems(project, process_steps(project, pid, proc))]
+    report.warnings += [f"{project.paths[pid]}: {note}" for pid, proc in project.processes.items() if isinstance(proc, dict)
+                        for note in agent_runs_its_actions(project, process_steps(project, pid, proc))]
     report.warnings += [f"{project.paths[pid]}: {note}" for pid, proc in project.processes.items() if isinstance(proc, dict)
                         for note in back_notes(process_steps(project, pid, proc)["steps"], project)]
     own = {k: v for k, v in vars(cfg.review).items() if v}
@@ -2185,12 +2241,6 @@ def check(cfg: Config) -> Report:
         return any((cfg.root / d / skill / "SKILL.md").is_file() for d in cfg.sdlc.skills_dirs)
 
     report.errors += [f"{cfg.root / CONFIG_NAME}: {p}" for p in lenses.problems(cfg, skill_exists)]
-    from . import designscope
-
-    if old := designscope.carrying_files(cfg):
-        report.warnings.append(f"{len(old)} designs list their files in the `## Scope` block, as they were approved: "
-                               "each is read as approved; move the list to its Files table when it is next edited ("
-                               + ", ".join(old) + ")")
     report.warnings += [f"{CONFIG_NAME}: `{old}` is replaced by `{new}`: every step that names it runs the repo's block"
                         for old, new in project.replaced.items()]
     for pid, proc in project.processes.items():  # a copy of a shipped flow is its owner's: say when the factory's moved on
@@ -2218,6 +2268,15 @@ def check(cfg: Config) -> Report:
         report.warnings.append(f"processes start each other in a loop: {' → '.join(cycle)}; the engine stops a "
                                f"chain at depth {project.catalog.chain_depth}")
     return report
+
+
+def flow_findings(cfg: Config, pid: str) -> dict[str, list[str]]:
+    """What `check` says of one flow, without its path: the lines a flow's page and the API show beside it, so a
+    finding is seen where the flow is managed, from the one check."""
+    report, path = check(cfg), load(cfg).paths.get(pid)
+    prefix = f"{path}: " if path else None
+    return {kind: [line.removeprefix(prefix) for line in lines if prefix and line.startswith(prefix)]
+            for kind, lines in (("errors", report.errors), ("warnings", report.warnings))}
 
 
 REVIEW_BLOCK, CI_BLOCK = "factory:review-code", "factory:ci-checks"  # the judgments a head is asked about after
@@ -2421,7 +2480,8 @@ def main(argv: list[str], cfg: Config) -> int:
     dp.add_argument("--require", choices=["settings", "runs"], help="exit 1 when the change does more than this")
     ip = sub.add_parser("init", help="set up a flow from the repo's own skills, in order (--pr: as a PR)")
     ip.add_argument("--steps", default="", help="in order, e.g. design-task,review-design:opus,approve,"
-                    "implement-feature:opus,verify (skill:model = its own context on that model)")
+                    "implement-feature:opus,factory:skillcheck,verify (skill:model = its own context on that model; "
+                    "factory:<id> or repo:<id> = a script block: what code can do is a script, never an agent)")
     ip.add_argument("--process", default="feature-delivery", help="the flow's id (default feature-delivery)")
     ip.add_argument("--name", default="", help="its name (default from the id)")
     ip.add_argument("--pr", action="store_true", help="branch off origin's default branch and open a PR")
@@ -2655,7 +2715,8 @@ def _ruler_main(args: argparse.Namespace, cfg: Config) -> int:
               f"in a queue {fmt.duration(m['queue'])}")
         classes = ", ".join(f"{k} {v}" for k, v in sorted(f["classes"].items(), key=lambda kv: (-kv[1], kv[0])))
         print(f"  runs failed {f['runs_failed']} of {f['runs_ended']} ({share(f['failed_share'])})"
-              + (f" · by class: {classes}" if classes else ""))
+              + (f" · by class: {classes}" if classes else "")
+              + f" · stopped by a person mid-session {f['sessions_stopped']}")
         print(f"  machine time on repeated steps {share(f['repeated_share'])} · landings {f['landings']}, "
               f"rollout failed {f['rollouts_failed']} ({share(f['rollout_failed_share'])})")
         for sid, s in f["steps"].items():
@@ -2794,6 +2855,9 @@ def _flow_main(args: argparse.Namespace, cfg: Config, project: Project) -> int:
                     print(f"  {skill:<24} {does}", file=sys.stderr)
                 for special, does in flow.SPECIAL_STEPS.items():
                     print(f"  {special:<24} {does}", file=sys.stderr)
+                print("Scripts (what code can do is a script step, never an agent's):", file=sys.stderr)
+                for ref, does in flow.script_blocks(load(cfg)).items():
+                    print(f"  {ref:<24} {does}", file=sys.stderr)
                 print("e.g. --steps design-task,review-design:opus,approve,implement-feature:opus,verify", file=sys.stderr)
                 return 1
             steps = flow.parse_steps(args.steps)
