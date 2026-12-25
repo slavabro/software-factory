@@ -23,7 +23,7 @@ from temporalio.testing import ActivityEnvironment
 
 from engine import actions, ops, tokens
 from engine.activities import flows as flow_acts
-from engine.factory import deploy_records, install, runlog, sdlc, stores
+from engine.factory import config as factory_config, deploy_records, install, runlog, sdlc, stores
 from engine.models import EmitInput, FlowInput, FlowRef, FlowStepInput
 from engine.settings import EngineSettings
 from tests.repo_fixture import git, read_only_record
@@ -633,6 +633,30 @@ class TheFacesOwnSavesOpenTheKindsPR(Base):
         with self.assertRaisesRegex(ops.OpError, "nothing to change: the form matches .factory/tasks.toml"):
             asyncio.run(backlog.settings_save(None, self.s, PROJECT, form, who="desk"))  # type: ignore[arg-type]
         self.assertEqual(len(self.logged("tasks-settings")), 1)  # a refusal logs nothing
+
+    def test_a_project_settings_save_opens_its_pr_reads_back_and_its_desk_form_shows_every_setting(self):
+        from engine.desk import settings_pages
+
+        shown = {r["name"]: r for r in ops.project_settings(self.s, PROJECT)["settings"]}
+        self.assertEqual(set(shown), set(factory_config.declared()))
+        self.assertEqual((shown["limits.window"]["written"], shown["limits.window"]["writable"]), (None, True))
+        self.assertFalse(shown["ci.gate"]["writable"])  # CI's own form changes it
+        with self.assertRaisesRegex(ops.OpError, "nothing to change"):
+            ops.project_settings_preview(self.s, PROJECT, {"limits.window": str(shown["limits.window"]["value"])})
+        self.assertEqual(ops.project_settings_preview(self.s, PROJECT, {"limits.window": "31"}),
+                         [("limits.window", "default", "31")])
+        made = asyncio.run(ops.project_settings_save(None, self.s, PROJECT, {"limits.window": "31"}, who="desk"))  # type: ignore[arg-type]
+        self.assertEqual(self.changed("factory/settings-run-1"), [".factory.toml"])
+        self.assertEqual(self.logged("settings-set"), [{"pr": made["url"], "workflow": made["workflow"]}])
+        self.merged("factory/settings-run-1")
+        now = {r["name"]: r for r in ops.project_settings(self.s, PROJECT)["settings"]}
+        self.assertEqual((now["limits.window"]["value"], now["limits.window"]["written"]), (31, 31))
+        html = settings_pages.settings_page(self.s, PROJECT, ops.project_settings(self.s, PROJECT), "", "tok", "", "")
+        self.assertIn('action="/act/settings-set"', html)
+        for name, row in now.items():  # each one-value setting is a field of its section's form; the rest are shown
+            with self.subTest(name):
+                self.assertIn(f'name="{name}"' if row["writable"] else f"<strong>{name.split('.', 1)[-1]}</strong>",
+                              html)
 
 
 if __name__ == "__main__":

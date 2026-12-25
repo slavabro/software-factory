@@ -34,6 +34,7 @@ from engine.factory import install
 from engine.factory import targets as factory_targets
 from engine.factory import terminals as factory_terminals
 from engine.factory import runlog as factory_runlog
+from engine.factory import settingskinds as factory_settingskinds
 from engine.readings import Reading
 from engine.settings import MACHINE_ID
 from engine.settings import EngineSettings
@@ -43,7 +44,6 @@ T = TypeVar("T")
 Scope = Literal["read", "act", "machine"]
 # source: the API's version, in every answer and path (/api/v1): docs/designs/platform.md
 VERSION = 1
-NOTE_CHARS = 300  # a schedule's pause note: enough to say why
 
 
 # ---- the one encoder -----------------------------------------------------------------------------------------------
@@ -192,7 +192,7 @@ def _schedule(pause: bool) -> Callable[[Ctx, dict[str, str]], Any]:
         [sid] = _need(f, "schedule")
         if not any(sid.startswith(f"schedule/{p}/flow-") for _, p in ops.ci_projects(ctx.settings)):
             raise Refused("no such flow schedule in the engine's projects", 404, "not-found")
-        note = f.get("note", "").strip()[:NOTE_CHARS] or None
+        note = f.get("note", "").strip() or None  # the person's words, whole
         act = ops.pause if pause else ops.resume
         return ctx.on_engine(lambda c: act(c, ctx.settings, sid, note, who=ctx.who))
     return run
@@ -566,6 +566,24 @@ def _deploy_source_keys(f: dict[str, str]) -> dict[str, str]:
     return keys
 
 
+def _deploy_source() -> dict[str, Any]:
+    try:
+        source = install.deploy_source_config()
+    except install.enginesource.SourceError as e:
+        raise Refused(str(e), 409, "refused") from None
+    return {**{s.key: getattr(source, s.field) for s in install.enginesource.SETTINGS}, "says": source.words()}
+
+
+def _engine_values(f: dict[str, str]) -> dict[str, str]:
+    """The engine settings the request gives, each one of ENGINE_SET."""
+    values = dict(f)
+    if bad := sorted(set(values) - set(ENGINE_SET)):
+        raise Refused(f"{bad[0]} can't be set here (these can: {', '.join(ENGINE_SET)})")
+    if not values:
+        raise Refused("give at least one of " + ", ".join(ENGINE_SET))
+    return values
+
+
 def _deploy_source_preview(ctx: Ctx, f: dict[str, str]) -> Any:
     keys = _deploy_source_keys(f)
     try:
@@ -590,6 +608,8 @@ SHOWN_ONLY = {
     "engine.toml:control_plane_url": "where a joined machine reaches the control plane: set with the machine's token "
                                      "when it joins (`factory fleet join`), never alone",
 }
+
+ENGINE_SET = ops.engine_changeable({k.split(":", 1)[1] for k in SHOWN_ONLY if k.startswith("engine.toml:")})
 
 P = Field("project", "the project's repository id, e.g. owner/repo")
 FLOW = Field("process", "the flow's id, e.g. feature-delivery")
@@ -617,6 +637,14 @@ ACTIONS: dict[str, Action] = {a.name: a for a in (
            lambda ctx, f: ops.set_deploy_source(ctx.settings, _deploy_source_keys(f), who=ctx.who),
            tuple(Field(k, DEPLOY_SOURCE_KEYS[k], False) for k in DEPLOY_SOURCE_KEYS), preview=_deploy_source_preview,
            settings=("deploy-source.toml:*",)),
+    Action("engine-set", "/engine/settings",
+           "set this machine's engine settings in engine.toml (a key left empty goes back to its default; the "
+           "Desk's address and the Temporal server's take hold once the engine restarts)",
+           lambda ctx, f: ops.set_engine_settings(ctx.settings, _engine_values(f), ENGINE_SET, who=ctx.who),
+           tuple(Field(k, f"engine.toml {k}", False) for k in ENGINE_SET),
+           preview=lambda ctx, f: {"changes": _rows(ops.engine_settings_preview(ctx.settings, _engine_values(f),
+                                                                                ENGINE_SET))},
+           settings=tuple(f"engine.toml:{k}" for k in ENGINE_SET)),
     Action("pause", "/schedules/pause", "pause a flow's schedule", _schedule(True),
            (Field("schedule", "the schedule's id"), Field("note", "why, for whoever resumes it", False))),
     Action("resume", "/schedules/resume", "resume a flow's schedule", _schedule(False),
@@ -776,6 +804,16 @@ ACTIONS: dict[str, Action] = {a.name: a for a in (
            lambda ctx, f: ctx.on_engine(lambda c: backlog.poke(c, ctx.settings, _project(ctx, f), bool(f.get("full")),
                                                                who=ctx.who)),
            (P, Field("full", "read everything, not only what changed", False))),
+    Action("settings-set", "/projects/{project}/settings",
+           "change the project's settings in .factory.toml, each <section>.<key>: opens a PR",
+           _saved(lambda ctx, f, c: ops.project_settings_save(c, ctx.settings, _project(ctx, f), _all_but_project(f),
+                                                              who=ctx.who, person=ctx.person)),
+           (P, Field("<section>.<key>", "a setting and its value, e.g. dispatch.max_parallel=3; a list one item per "
+                                        "line; empty: back to its default. GET settings lists them", False)),
+           preview=lambda ctx, f: {"changes": _rows(ops.project_settings_preview(ctx.settings, _project(ctx, f),
+                                                                                  _all_but_project(f)))},
+           settings=tuple(f".factory.toml:{n}" for n in factory_config.declared()
+                          if factory_settingskinds.writable(n))),
     Action("tasks-settings", "/projects/{project}/settings/tasks",
            "change where the project's tasks live and how they map: opens a PR on .factory/tasks.toml",
            _saved(lambda ctx, f, c: backlog.settings_save(c, ctx.settings, _project(ctx, f), _settings_form(f),
@@ -853,7 +891,8 @@ def _run(ctx: Ctx, p: dict[str, str]) -> Any:
     run = factory_runlog.get(_need(p, "id")[0])
     if run is None:
         raise Refused("no such run", 404, "not-found")
-    return {"run": run, "actions": ops.run_actions(run.id), "outputs": ops.run_outputs(run.id)}
+    return {"run": run, "actions": ops.run_actions(run.id), "outputs": ops.run_outputs(run.id),
+            "heard": ops.run_heard(run)}
 
 
 def _kept(ctx: Ctx, p: dict[str, str]) -> Any:
@@ -888,6 +927,8 @@ def _projects(ctx: Ctx, p: dict[str, str]) -> Any:
 READS: dict[str, Read] = {r.name: r for r in (
     Read("engine", "/engine", "the engine: builds, workers, schedules, settings",
          lambda ctx, p: ctx.on_engine(lambda c: ops.snapshot(c, ctx.settings)), settings=("engine.toml:*",)),
+    Read("deploy-source", "/engine/deploy-source", "where the engine's code comes from (deploy-source.toml): each "
+         "setting's value, and the whole in words", lambda ctx, p: _deploy_source(), settings=("deploy-source.toml:*",)),
     Read("machines", "/machines", "the fleet: every machine and its roles", lambda ctx, p: ops.fleet(ctx.settings)),
     Read("feeds", "/engine/feeds", "every feed: what it keeps current, how it learns of change (push or pull only, and "
          "why), its intervals and what it last read",
@@ -952,6 +993,10 @@ READS: dict[str, Read] = {r.name: r for r in (
                                                                factory_board.Filters.parse(p)).board)),
     Read("task", "/projects/{project}/tasks/{key}", "one task: every field the tracker gave, its links and runs",
          _task),
+    Read("settings", "/projects/{project}/settings", "every setting of the project's .factory.toml as its default "
+         "branch has it: its value in force, what the file says (null: the default holds), its default, whether it is "
+         "a table, and whether the settings form (settings-set) changes it",
+         lambda ctx, p: ops.project_settings(ctx.settings, _project(ctx, p)), settings=(".factory.toml:*",)),
     Read("tasks-settings", "/projects/{project}/settings/tasks",
          "where the project's tasks live, how they map, the check and the feed",
          lambda ctx, p: backlog.settings_view(ctx.settings, _project(ctx, p)), settings=("tasks.toml:*",)),

@@ -136,7 +136,8 @@ class Record(Protocol):
         the record has none such there."""
         ...
 
-    def request(self, root: Path, record_name: str, version: str, rollback: bool, by: str) -> dict[str, str]: ...
+    def request(self, root: Path, record_name: str, version: str, rollback: bool, by: str,
+                wait: bool = False) -> dict[str, str]: ...  # wait: a rollout's, for a deploy already running to end
 
     def paused(self, root: Path, record_name: str) -> str | None: ...
 
@@ -205,7 +206,8 @@ class GitHubDeployments:
         statuses = gh.api(root, f"repos/{{owner}}/{{repo}}/deployments/{rollout_id}/statuses?per_page=100") or []
         return rollout_of(d, statuses, pr_of(str(root), str(d.get("sha", ""))))
 
-    def request(self, root: Path, record_name: str, version: str, rollback: bool, by: str) -> dict[str, str]:
+    def request(self, root: Path, record_name: str, version: str, rollback: bool, by: str,
+                wait: bool = False) -> dict[str, str]:
         """Ask for `version` on the environment: a deployment of that commit or tag, with who asked and whether it
         rolls back. The deployer does the rest and reports in its statuses. Returns the deployment's id (its rollout's
         `id`, which its progress is read by), its commit and its URL."""
@@ -251,9 +253,6 @@ class GitHubDeployments:
         _set_variable(root, entry.record_name, INSTANCE, entry.to_json())
 
 
-REQUEST_WAIT = 90.0  # seconds a request waits for an engine deploy that is already running (inside an activity's two minutes)
-
-
 @dataclass(frozen=True)
 class EngineBuilds:
     """The factory engine's own deploys as rollouts, newest first: the record of the factory's release (D-4, D-35). A
@@ -268,13 +267,15 @@ class EngineBuilds:
     name: str = "factory-engine"
     can: frozenset[str] = frozenset({"request", "address"})
 
-    def request(self, root: Path, record_name: str, version: str, rollback: bool, by: str) -> dict[str, str]:
-        """Start the deploy of `version`, waiting for one that runs now (REQUEST_WAIT); the deploy's id is the
-        rollout's. enginedeploy.DeployError says why it could not."""
+    def request(self, root: Path, record_name: str, version: str, rollback: bool, by: str,
+                wait: bool = False) -> dict[str, str]:
+        """Start the deploy of `version`; the deploy's id is the rollout's. With `wait` (a rollout's request, whose
+        activity beats meanwhile), one that runs now is waited for until it ends; else it is refused at once.
+        enginedeploy.DeployError says why it could not."""
         from .. import engine as install
         from .. import enginedeploy
 
-        run = enginedeploy.start(install.state_dir(), version, wait=REQUEST_WAIT)
+        run = enginedeploy.start(install.state_dir(), version, wait=wait)
         return {"id": run.deploy_id, "commit": run.commit, "url": ""}
 
     def paused(self, root: Path, record_name: str) -> str | None:

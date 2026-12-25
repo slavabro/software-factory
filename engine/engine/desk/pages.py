@@ -22,6 +22,7 @@ from urllib.parse import parse_qsl, quote, urlencode, urlsplit
 from zoneinfo import ZoneInfo
 
 from engine import delivery, health as engine_health, ops, production, registry, schedules
+from engine import settings as settings_mod
 from engine.desk import figures
 from engine.desk.repos import CI, PR, RepoGitHub
 from engine import readings
@@ -45,7 +46,7 @@ NAV = (
                          ui_frame.NavItem("/engine", "System", "system")), "Factory"))
 PROJECT_TABS = (("backlog", "Backlog", "/backlog"), ("runs", "Runs", "/runs"), ("flows", "Flows", "/flows"),
                 ("ci", "CI", "/ci/project"), ("production", "Production", "/production/project"),
-                ("setup", "Setup", "/projects"))  # the first is where the sidebar's project leads
+                ("settings", "Settings", "/settings"), ("setup", "Setup", "/projects"))  # the first is where the sidebar's project leads
 SYSTEM_TABS = (("Engine", "/engine"), ("Machines", "/fleet"))
 DAYS = ("Sundays", "Mondays", "Tuesdays", "Wednesdays", "Thursdays", "Fridays", "Saturdays")
 
@@ -235,10 +236,11 @@ ACTIONS = ("production-deploy", "production-approve", "production-rollback", "pr
            "remove-repo", "deploy", "flow-change",
            "draft-add", "draft-undo", "draft-discard", "draft-publish",
            "sdlc-init", "answer", "discuss", "trust-stop", "flow-run", "flow-stop", "flow-resume", "template-override", "ci-use", "ci-tick", "ci-settings",
-           "act", "flow-projects", "task-sync", "tasks-settings")
+           "act", "flow-projects", "task-sync", "tasks-settings", "settings-set", "engine-set", "feed-set")
 CONFIRM = ("production-deploy", "production-approve", "production-rollback", "production-pause", "production-retire",
            "production-resume", "production-settings", "deploy-source-set", "fleet-remove", "spend-on", "remove-repo", "deploy", "flow-change", "sdlc-init", "flow-run", "flow-stop", "flow-resume",
-           "draft-publish", "template-override", "ci-use", "ci-settings", "act", "flow-projects", "tasks-settings")
+           "draft-publish", "template-override", "ci-use", "ci-settings", "act", "flow-projects", "tasks-settings",
+           "settings-set", "engine-set", "feed-set")
 
 
 def hidden(fields: dict[str, str]) -> str:
@@ -1032,8 +1034,8 @@ def sweeps_html(sweeps: ops.TestServerSweeps, settings: EngineSettings) -> str:
 
 def feeds_html(views: list[Any]) -> str:
     """Every running feed (engine/feeds.py): what it keeps current, how it learns of change (push and pull, or pull only
-    with the reason), its intervals and what it last read. Changed with `factory engine feeds set`, or the API's
-    `feed-set`, from any machine."""
+    with the reason), its intervals and what it last read. Changed with the form below it (feed_form), `factory engine
+    feeds set`, or the API's `feed-set`, from any machine."""
     if not views:
         return '<p class="note">No feed is running yet: `factory engine reconcile` starts them.</p>'
     rows = []
@@ -1051,15 +1053,55 @@ def feeds_html(views: list[Any]) -> str:
     return (table([Col("Feed"), Col("Learns of change"), Col("Pull · full read"), Col("Last read")], rows)
             + '<p class="note">A feed reads when its source says something changed (push, when the control plane has a '
               'public address and a webhook secret: <code>factory engine hooks</code>), on its pull interval, and in full '
-              'on the slower one, which catches what the others miss. Change the intervals: <code>factory engine feeds '
-              'set &lt;subject&gt;/&lt;kind&gt; pull_seconds=N</code>, or the API action <code>feed-set</code>, from any '
-              'machine.</p>')
+              'on the slower one, which catches what the others miss. Change the intervals below, with <code>factory '
+              'engine feeds set &lt;subject&gt;/&lt;kind&gt; pull_seconds=N</code>, or the API action '
+              '<code>feed-set</code>, from any machine.</p>')
+
+
+def engine_settings_form(settings: EngineSettings, changeable: tuple[str, ...], form: str) -> str:
+    """engine.toml's settings that the engine-set action changes, as one form: each as it is now; reviewed before it
+    is written."""
+    if not form or not changeable:
+        return ""
+
+    def control(key: str) -> str:
+        value, fid = getattr(settings, key), f"engine-{key}"
+        if isinstance(value, bool):
+            options = "".join(f'<option value="{w}"{" selected" if (w == "yes") == value else ""}>{w}</option>'
+                              for w in ("yes", "no"))
+            box = f'<select id="{fid}" name="{e(key)}">{options}</select>'
+        else:
+            box = f'<input type="text" id="{fid}" name="{e(key)}" value="{e(str(value))}">'
+        return str(ui_form.field(key, box, help="once the engine restarts" if key in settings_mod.AT_START else "",
+                                 for_id=fid))
+    submit = ui_form.sticky_actions('<button type="submit">Review changes…</button>')
+    return (f'<form method="post" action="/act/engine-set" class="settings-form" data-dirty>'
+            f'<input type="hidden" name="form" value="{e(form)}">'
+            f'{ui_form.form_grid([control(k) for k in changeable])}{submit}</form>')
+
+
+def feed_form(views: list[Any], form: str) -> str:
+    """A feed's intervals, changed by the feed-set action (reviewed before it is written)."""
+    if not form or not views:
+        return ""
+    ids = "".join(f'<option value="{e(f"{v.subject}/{v.kind}")}">{e(f"{v.subject}/{v.kind}")}</option>'
+                  for v in views)
+    fields = [str(ui_form.field("Feed", f'<select id="feed-id" name="feed">{ids}</select>', for_id="feed-id")),
+              str(ui_form.field("Pull every (s)", '<input type="text" id="feed-pull" name="pull_seconds">',
+                                for_id="feed-pull")),
+              str(ui_form.field("Read all every (s)", '<input type="text" id="feed-full" name="reconcile_seconds">',
+                                for_id="feed-full"))]
+    submit = ui_form.sticky_actions('<button type="submit">Review the change…</button>')
+    return (f'<form method="post" action="/act/feed-set" class="settings-form">'
+            f'<input type="hidden" name="form" value="{e(form)}">{ui_form.form_grid(fields)}{submit}</form>')
 
 
 def engine_page(settings: EngineSettings, live: Live, plan: ops.DeployPlan | None, deploys: list[ops.DeployRun],
-                form: str = "", feeds: list[Any] | None = None, feeds_read: Reading[list[Any]] | None = None) -> str:
+                form: str = "", feeds: list[Any] | None = None, feeds_read: Reading[list[Any]] | None = None,
+                changeable: tuple[str, ...] = ()) -> str:
     """`feeds`: every running feed, or None when there is no table; `feeds_read`: the kept read they came from (its age
-    joins the page's "as of"), or the failed one, whose reason the Feeds part says in their place."""
+    joins the page's "as of"), or the failed one, whose reason the Feeds part says in their place. `changeable`: the
+    engine settings the engine-set action changes (api.ENGINE_SET), a form when signed in."""
     reachable = (being_read() if live.reading
                  else mark("running", "Reachable") if live.reachable
                  else mark("stopped", "Not answering") + f' <span class="note">{e(live.error)}</span>')
@@ -1094,14 +1136,15 @@ def engine_page(settings: EngineSettings, live: Live, plan: ops.DeployPlan | Non
     upkeep = facts([("Leftover test servers", sweeps_html(ops.test_server_sweeps(settings), settings))])
     kept = [r for r in (live.read, feeds_read if feeds is not None else None) if r is not None]
     if feeds is not None:
-        feeds_part = part("Feeds", feeds_html(feeds))
+        feeds_part = part("Feeds", feeds_html(feeds) + feed_form(feeds, form))
     elif feeds_read is not None:  # the read failed: why, where the table would be (never an empty list)
         feeds_part = part("Feeds", f"<p>{unread(feeds_read.error or 'the engine did not answer')}</p>")
     else:
         feeds_part = ""
     body = (system_tabs("/engine") + lede(finding) + (as_of(*kept) if kept else "") + part("Builds", build_rows(live)) + part("Deploying new code", source_section(plan, deploys, form))
             + feeds_part
-            + part("Upkeep", upkeep) + part("Settings", settings_facts + plumbing))
+            + part("Upkeep", upkeep) + part("Settings", settings_facts + engine_settings_form(settings, changeable, form)
+                                            + plumbing))
     return layout("System", "/engine", settings, live, body)
 
 
@@ -1948,7 +1991,7 @@ def hook_line(a: dict[str, Any], settings: EngineSettings) -> str:
 
 
 def run_page(settings: EngineSettings, view: ops.FlowView, run: dict[str, Any], actions_done: list[dict[str, Any]],
-             plan: ops.EntryPlan | None = None, slept: ops.Slept | None = None) -> str:
+             plan: ops.EntryPlan | None = None, slept: ops.Slept | None = None, heard: ops.Heard | None = None) -> str:
     by_id = {x["id"]: x for x in view.plan}
     acts: dict[int, list[dict[str, Any]]] = {}
     for a in actions_done:
@@ -1987,6 +2030,10 @@ def run_page(settings: EngineSettings, view: ops.FlowView, run: dict[str, Any], 
         facts_.append(("Machine slept", f'{took(slept.slept)}{f" during {e(during)}" if during else ""} '
                                         f'<span class="note">(its work waited; awake {took(slept.awake)} of that '
                                         f'step{power})</span>'))
+    if heard is not None:  # a session at work: what its own record last said, and when; no bound of ours
+        overdue = (' <span class="note">(past the bound its own call declared: you are asked whether to stop it)'
+                   '</span>' if heard.overdue else "")
+        facts_.append(("Last heard", f'{took(heard.seconds)} ago: {e(heard.what)}{overdue}'))
     why = ui_detail.callout("failed", e(run["why"]), "Why it ended") if run.get("why") else ""
     because = f'<p class="note">Why it started: {e(run["started_because"])}</p>' if run.get("started_because") else ""
     steps = table([Col("#", num=True, phone=False), Col("Step", phone=False), Col("Kind"), Col("Started"),
@@ -2204,6 +2251,18 @@ BASE_HINT = ("Open a step for how it runs and what it asks. What it costs and it
              "see Projects.")
 
 
+def checked(view: ops.FlowView) -> str:
+    """What `factory sdlc check` says of the flow as merged, where the flow is managed: nothing when it says nothing."""
+    lines = [("Problem", x) for x in view.findings.get("errors", [])] + [("Warning", x) for x in
+                                                                          view.findings.get("warnings", [])]
+    if not lines:
+        return ""
+    items = ui_detail.plain_list(f"<strong>{word}:</strong> {e(text)}" for word, text in lines)
+    state = "failed" if view.findings.get("errors") else "degraded"
+    return str(ui_detail.callout(state, f"<code>factory sdlc check</code> says of this flow, as merged:{items}",
+                                 plural(len(lines), "finding")))
+
+
 def flow_page(settings: EngineSettings, view: ops.FlowView, prs: Reading[tuple[PR, ...]] | None, form: str = "",
               notice: str = "", scheduled: list[ops.FlowSchedule] | None = None, just_added: str = "",
               refused: tuple[str, str] | None = None, spend_read: Reading[Any] | None = None,
@@ -2248,7 +2307,7 @@ def flow_page(settings: EngineSettings, view: ops.FlowView, prs: Reading[tuple[P
                                  {x["id"]: x["name"] for x in view.plan}, goals[0], goals[1],
                                  lambda key: figures.behind_url(view.process, key, project=view.project_id),
                                  ops.FLOW_WINDOW_DAYS)
-    body = (notice + lede(f"{finding} {info(explain)}") + (as_of(spend_read) if spend_read else "")
+    body = (notice + lede(f"{finding} {info(explain)}") + checked(view) + (as_of(spend_read) if spend_read else "")
             + trigger_read_html(view) + times
             + flow_body(settings, view, prs, form, scheduled or [], just_added, refused))
     if form:
@@ -2260,9 +2319,10 @@ def flow_page(settings: EngineSettings, view: ops.FlowView, prs: Reading[tuple[P
 STEPS_EXAMPLE = "design-task, review-design:opus, approve, implement-feature:opus, verify"
 
 
-def setup_page(settings: EngineSettings, project_id: str, skills: dict[str, str], form: str,
+def setup_page(settings: EngineSettings, project_id: str, skills: dict[str, str], scripts: dict[str, str], form: str,
                values: dict[str, str] | None = None) -> str:
-    """Set up a flow from the repo's own skills: pick the order; the next page shows what it makes."""
+    """Set up a flow from the repo's own skills and the scripts it can run: pick the order; the next page shows what
+    it makes. What code can do is a script step, never an agent's (engineering rules §7)."""
     v = {"process": "feature-delivery", "name": "Feature delivery", "steps": "", **(values or {})}
     rows = [[f"<code>{e(name)}</code>", e(does)] for name, does in skills.items()]
     rows += [["<code>approve</code>", "You decide: approve, ask for changes (back to the first step) or reject."],
@@ -2270,16 +2330,20 @@ def setup_page(settings: EngineSettings, project_id: str, skills: dict[str, str]
                                       "agent step before it."],
              ["<code>open-pr</code>", "Pushes the run’s branch and opens its PR; added at the end when the list leaves "
                                        "it out."]]
+    rows += [[f"<code>{e(ref)}</code>", e(does)] for ref, does in scripts.items() if ref not in
+             ("factory:verify", "factory:open-pr")]  # those two are named above
     fields = [ui_form.field("Flow id", f'<input type="text" name="process" id="setup-process" value="{e(v["process"])}" '
                             'required pattern="[a-z][a-z0-9-]*">', for_id="setup-process"),
               ui_form.field("Name", f'<input type="text" name="name" id="setup-name" value="{e(v["name"])}" required>',
                             for_id="setup-name"),
               ui_form.field("Steps, in order", f'<input type="text" name="steps" id="setup-steps" value="{e(v["steps"])}" '
                             f'placeholder="{e(STEPS_EXAMPLE)}" required>', for_id="setup-steps", wide=True,
-                            help="A skill, or skill:model to run it on its own context with that model.")]
+                            help="A skill, or skill:model to run it on its own context with that model; a script by "
+                                 "its name (factory:skillcheck). A step code can do is a script: a skill is for "
+                                 "judgment.")]
     flow_form = ui_form.form_grid(fields, "/act/sdlc-init", hidden({"project": project_id, "form": form}),
                                   ui.actions('<button type="submit">Preview…</button>'))
-    body = (lede(f"A flow is the order {e(project_id)}’s work goes through, from its own skills. You choose the steps; "
+    body = (lede(f"A flow is the order {e(project_id)}’s work goes through, from its own skills and scripts. You choose the steps; "
                  "the next page shows what it makes, and confirming opens a PR in the repo.")
             + part("Your flow", flow_form)
             + part("What it can use", table([Col("Step", phone=False), Col("What it does")], rows)))
@@ -2295,8 +2359,10 @@ def confirm_setup(settings: EngineSettings, project_id: str, values: dict[str, s
                    else "Agent, in your conversation")
         elif step["block"] == "factory:approve":
             how = "You decide"
-        else:
+        elif step["block"] == "factory:verify":
             how = "Check: the repo’s [verify] commands"
+        else:
+            how = f"Script: code runs {step['block']}"
         rows.append([str(i), f'<strong>{e(step["id"])}</strong>', how])
     body = (f'<p>Set up <strong>{e(values["name"])}</strong> (<code>{e(values["process"])}</code>) in '
             f'<strong>{e(project_id)}</strong>:</p>'
@@ -3495,8 +3561,12 @@ CONFIRM_TITLES = {  # the question a confirm page asks, from its fields; the act
     "production-settings": "Open a PR for this change?",
     "deploy-source-set": "Change where the engine deploys from?",
     "flow-projects": "Change which projects have {flow_name}?",
+    "settings-set": "Open a PR for this change?",
+    "engine-set": "Change this machine's engine settings?",
+    "feed-set": "Change {feed}'s intervals?",
 }
-CONFIRM_LABELS = {"production-settings": "Open the PR", "deploy-source-set": "Change it",
+CONFIRM_LABELS = {"production-settings": "Open the PR", "settings-set": "Open the PR",
+                  "deploy-source-set": "Change it", "engine-set": "Change it", "feed-set": "Change it",
                   "flow-projects": "Open the PRs"}  # the yes button, when "Yes, do it" says too little
 
 

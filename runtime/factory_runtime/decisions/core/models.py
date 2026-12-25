@@ -282,9 +282,7 @@ class HumanDecision(BaseModel):
     insight: str = Field(..., min_length=1, description="Agent reasoning or summary")
     created_at: Optional[datetime] = Field(None, description="Decision creation timestamp")
     status: str = Field(default="PENDING", description="Current decision status")
-    user_comment: Optional[str] = Field(
-        None, max_length=1000, description="User comment or feedback"
-    )
+    user_comment: Optional[str] = Field(None, description="User comment or feedback, whole")
     decided_at: Optional[datetime] = Field(None, description="Timestamp when decision was made")
     execution_data: Optional[Dict[str, Any]] = Field(None, description="Execution results")
     executed_at: Optional[datetime] = Field(None, description="Timestamp when execution completed")

@@ -19,7 +19,8 @@ Its shape changed with `look` (no poll, no deadline); it is PINNED, so a rollout
 
 One rollout per environment at a time: its workflow id is `rollout/<project>/<environment>`. Where it is is kept in
 its memo (`progress`), which the server answers with no worker (production.rollout_run); the `progress` query says
-the same; its result is the same, ended."""
+the same; its result is the same, ended. `recorded` (an Update, engine/recorded.py) answers once it has acted on what
+it was told: its plan is read, and a yes to the wave it waits at has moved it on."""
 
 from __future__ import annotations
 
@@ -31,6 +32,7 @@ from temporalio.exceptions import ActivityError
 
 with workflow.unsafe.imports_passed_through():
     from engine.models import RolloutCheck, RolloutInput, RolloutProgress
+    from engine.workflows.flow import HEARTBEAT_TIMEOUT, UNTIL_IT_ENDS
 
 YES_WITHIN = timedelta(days=7)  # a wave waiting for a person's yes this long: the rollout stops
 READ_TIME = timedelta(minutes=2)
@@ -89,6 +91,13 @@ class RolloutWorkflow:
         except TimeoutError:
             pass
 
+    @workflow.update(name="recorded")
+    async def recorded(self) -> None:
+        """Answers once the start and every yes are acted on: no longer planning, and not at a wave whose yes it has.
+        Its own state decides it, never a time."""
+        await workflow.wait_condition(lambda: self._p.doing != "planning"
+                                      and not (self._p.doing == "waiting" and self._yes >= self._p.wave))
+
     def _doing(self, what: str, says: str = "") -> None:
         self._p.doing, self._p.since = what, workflow.now().isoformat()
         self._say(says, always=True)
@@ -119,6 +128,7 @@ class RolloutWorkflow:
                 retry_policy=ASK_ONCE, summary="log how it ended")
         except ActivityError:
             pass  # the action log is a record of it, not part of it: the result says the same
+        await workflow.wait_condition(workflow.all_handlers_finished)  # every `recorded` asked is answered
         return self._p
 
     async def _roll(self, inp: RolloutInput) -> None:
@@ -140,7 +150,7 @@ class RolloutWorkflow:
                 try:
                     asked[key] = await workflow.execute_activity(
                         "production_request", args=[inp.project, key, inp.version, inp.by], result_type=str,
-                        start_to_close_timeout=READ_TIME, retry_policy=ASK_ONCE,
+                        start_to_close_timeout=UNTIL_IT_ENDS, heartbeat_timeout=HEARTBEAT_TIMEOUT, retry_policy=ASK_ONCE,
                         summary=f"ask {key} for {inp.version[:7]}")
                 except ActivityError as e:
                     raise Stop("stopped", f"wave {n}: {key} couldn't be asked: {_why(e)}") from None
