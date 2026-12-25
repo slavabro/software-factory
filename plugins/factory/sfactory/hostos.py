@@ -9,7 +9,7 @@ OS, its tools or its paths. `factory os check` fails CI when one does (sfactory/
   record of its last sleep; this machine's system and memory; a desktop notification;
   opening a file or a link; running a command in a new terminal window; finding a tool an app installed where the shell's PATH does not look.
 
-A new OS is one more entry in each table here (`MANAGERS`, `KEEP_AWAKE`, `WAKE_UP`, `SLEEPS_ANYWAY`, `SLEEP_RECORD`, `AWAKE_WRAPPERS`, `NOTIFIERS`, `MEMORY`, `OPENERS`, `TERMINALS`, `TOOL_DIRS`, `BROWSERS`), with its contract
+A new OS is one more entry in each table here (`MANAGERS`, `BOOT_TIMES`, `EXIT_WATCHES`, `KEEP_AWAKE`, `WAKE_UP`, `SLEEPS_ANYWAY`, `SLEEP_RECORD`, `AWAKE_WRAPPERS`, `NOTIFIERS`, `MEMORY`, `OPENERS`, `TERMINALS`, `TOOL_DIRS`, `BROWSERS`), with its contract
 test in tests/test_hostos.py; nothing else changes.
 """
 
@@ -99,6 +99,8 @@ class ServiceManager(Protocol):
     def detached(self, name: str, argv: list[str], cwd: Path, log: Path, env: dict[str, str],
                  run: Runner) -> str | None: ...  # how, in words; None: run it in a session of its own
 
+    def main_pid(self, unit: str, run: Runner) -> int: ...  # the process of a unit `detached` started; 0: none runs
+
 
 def _until(deadline: float, done: Callable[[], bool]) -> bool:
     """Ask `done` until it says yes or `deadline` (time.monotonic) passes: whether it said yes. Looks again every half
@@ -183,6 +185,9 @@ class Launchd:
                  run: Runner) -> str | None:
         return None  # a session of its own is outside the process group launchd stops with a job
 
+    def main_pid(self, unit: str, run: Runner) -> int:
+        return 0  # it starts no unit of its own (`detached`)
+
 
 def _sd_quote(value: str) -> str:
     """A systemd unit value: double-quoted, with backslash, quote and % escaped."""
@@ -258,6 +263,10 @@ class Systemd:
             raise RuntimeError(f"systemd-run failed: {said}")
         return f"systemd unit {name}"
 
+    def main_pid(self, unit: str, run: Runner) -> int:
+        code, said = run(["systemctl", "--user", "show", "-p", "MainPID", "--value", f"{unit}.service"])
+        return int(said.strip()) if code == 0 and said.strip().isdigit() else 0
+
 
 MANAGERS: dict[str, ServiceManager] = {"darwin": Launchd(), "linux": Systemd()}
 _NEEDS = {"launchd": "launchctl", "systemd": "systemctl"}
@@ -332,20 +341,126 @@ def service_env(label: str, home: Path | None = None) -> dict[str, str]:
     return sm.env(label, sm.folder(home or _home())) if sm else {}
 
 
+@dataclass(frozen=True)
+class Spawned:
+    """What `spawn_detached` started, kept so that whether it still runs is asked of it (`spawned_pid`), never timed:
+    a unit of the service manager's, or a process with the boot it started in (a pid a reboot handed on is not it)."""
+    how: str
+    pid: int = 0
+    unit: str = ""
+    boot: float = 0.0
+
+    def to_json(self) -> dict[str, object]:
+        return {"how": self.how, "pid": self.pid, "unit": self.unit, "boot": self.boot}
+
+    @classmethod
+    def from_json(cls, data: object) -> Spawned:
+        d = data if isinstance(data, dict) else {}
+        return cls(str(d.get("how") or ""), int(d.get("pid") or 0), str(d.get("unit") or ""), float(d.get("boot") or 0))
+
+
 def spawn_detached(name: str, argv: list[str], cwd: Path, log: Path, env: dict[str, str],
-                   run: Runner = run_here) -> str:
+                   run: Runner = run_here) -> Spawned:
     """Run `argv` so that it outlives whoever started it, even a service being restarted, with stdin closed and its
-    output appended to `log`. Returns how, in words; RuntimeError with the reason when it could not start."""
+    output appended to `log`. What it started; RuntimeError with the reason when it could not start."""
     sm = manager()
     how = sm.detached(name, argv, cwd, log, env, run) if sm else None
     if how is not None:
-        return how
+        return Spawned(how, unit=name)
     with open(log, "a") as out:
         child = subprocess.Popen(argv, cwd=cwd, stdin=subprocess.DEVNULL, stdout=out, stderr=subprocess.STDOUT,
                                  start_new_session=True, close_fds=True, env={**os.environ, **env})
     # Reaped by a thread while this process lives; once it is gone (a restarted desk), init reaps it.
     threading.Thread(target=child.wait, name=f"reap-{name}", daemon=True).start()
-    return f"its own session (pid {child.pid})"
+    return Spawned(f"its own session (pid {child.pid})", pid=child.pid, boot=boot_time())
+
+
+def spawned_pid(spawned: Spawned, run: Runner = run_here) -> int:
+    """The process of what `spawn_detached` started while it runs; 0 once it has ended (or nothing was recorded)."""
+    if spawned.unit:
+        sm = manager()
+        return sm.main_pid(spawned.unit, run) if sm else 0
+    if not spawned.pid or not spawned.boot or boot_time() != spawned.boot:
+        return 0
+    try:
+        os.kill(spawned.pid, 0)
+    except ProcessLookupError:
+        return 0
+    except PermissionError:
+        pass  # it runs, as someone else
+    return spawned.pid
+
+
+def _darwin_boot() -> float:
+    code, said = run_here(["sysctl", "-n", "kern.boottime"])  # "{ sec = 1735100000, usec = 12 } Wed ..."
+    found = re.search(r"sec = (\d+)", said) if code == 0 else None
+    return float(found.group(1)) if found else 0.0
+
+
+def _linux_boot() -> float:
+    try:
+        line = next(x for x in Path("/proc/stat").read_text().splitlines() if x.startswith("btime "))
+    except (OSError, StopIteration):
+        return 0.0
+    return float(line.split()[1])
+
+
+BOOT_TIMES: dict[str, Callable[[], float]] = {"darwin": _darwin_boot, "linux": _linux_boot}
+
+
+def boot_time() -> float:
+    """When this machine last booted (epoch seconds), fixed until the next boot; 0 where it can't be read."""
+    read = BOOT_TIMES.get(PLATFORM)
+    return read() if read else 0.0
+
+
+class Exit:
+    """A process's exit, watched by the OS: `wait` returns once it has exited, with no look again and no time."""
+
+    def __init__(self, wait: Callable[[], None], close: Callable[[], None]) -> None:
+        self._wait, self.close = wait, close
+
+    def wait(self) -> None:
+        try:
+            self._wait()
+        finally:
+            self.close()
+
+
+def _darwin_exit(pid: int) -> Exit | None:
+    import select
+
+    kq = select.kqueue()
+    event = select.kevent(pid, filter=select.KQ_FILTER_PROC, flags=select.KQ_EV_ADD | select.KQ_EV_ONESHOT,
+                          fflags=select.KQ_NOTE_EXIT)
+    try:
+        kq.control([event], 0, 0)
+    except OSError:  # no such process: it has ended
+        kq.close()
+        return None
+    return Exit(lambda: kq.control(None, 1, None), kq.close)
+
+
+def _linux_exit(pid: int) -> Exit | None:
+    import select
+
+    try:
+        fd = os.pidfd_open(pid)
+    except OSError:  # no such process: it has ended
+        return None
+    return Exit(lambda: select.select([fd], [], []) and None, lambda: os.close(fd))
+
+
+EXIT_WATCHES: dict[str, Callable[[int], Exit | None]] = {"darwin": _darwin_exit, "linux": _linux_exit}
+
+
+def watch_exit(pid: int) -> Exit | None:
+    """The exit of `pid`, watched from now; None when no such process runs. Ask again whether it is still the process
+    you meant after this returns: a pid is only reused once the process that had it is gone."""
+    watch = EXIT_WATCHES.get(PLATFORM)
+    if watch is None:
+        raise RuntimeError(f"no way to watch a process end on {PLATFORM}: add one to hostos.EXIT_WATCHES")
+    return watch(pid)
 
 
 # ---- the machine ----------------------------------------------------------------------------------------------------

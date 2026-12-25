@@ -52,25 +52,36 @@ class Rule(Base):
 
     def test_a_way_round_that_changes_nothing_asks_once_per_return_and_one_that_changes_the_work_does_not(self):
         """No progress, decided exactly: the build starts on the very tree its last attempt started on, with no
-        person's answer since. A new cause each round does not make it progress (the check's words here come from a
-        file git ignores, so the tree never moves)."""
+        person's answer since. The first time a failure sends the work back to it, it is told that failure, which it
+        never read: it runs. After that, a new cause each round does not make it progress (the check's words here
+        come from a file git ignores, so the tree never moves)."""
         exclude = Path(self.run_.root) / ".git" / "info" / "exclude"
         exclude.parent.mkdir(parents=True, exist_ok=True)
         exclude.write_text(exclude.read_text() + "\nwhy.txt\n" if exclude.exists() else "why.txt\n")
         self.assertEqual(self.build_then_verify("test_alpha failed")["step"]["id"], "build")  # the first time round
+        self.assertEqual(self.build_then_verify("test_beta failed")["step"]["id"], "build")  # told it once: it ran
         began = flow.begin(self.p, self.run_.id, "build")  # back with the work as it was: asked, nothing runs
         self.assertFalse(began["ok"])
-        self.assertIn("Came back to `build` with nothing changed since its last attempt (attempt 1)", began["asks"])
+        self.assertIn("Came back to `build` with nothing changed since its last attempt (attempt 2)", began["asks"])
         nxt = flow.advance(self.p, runlog.get(self.run_.id))
         self.assertEqual((nxt["step"]["id"], nxt["how"], nxt["open"], nxt["outcomes"]), ("build", "ask", True,
                                                                                          ["continue", "stop"]))
         self.assertEqual(brief.waiting_runs(), {self.run_.id})
         flow.answer(self.p, self.run_.id, "build", "continue", who="cli", person=True)
         self.assertTrue(flow.begin(self.p, self.run_.id, "build")["ok"])  # the same open attempt runs, asked once
-        (Path(self.run_.root) / "why.txt").write_text("test_beta failed")
+        (Path(self.run_.root) / "why.txt").write_text("test_gamma failed")
         flow.end(self.p, self.run_.id, "build", "ok")
         flow.execute(self.p, self.run_.id, "verify")
         self.assertIn("asks", flow.begin(self.p, self.run_.id, "build"))  # back again, still nothing changed: asked again
+
+    def test_a_step_its_own_check_sends_back_is_told_why_once_and_runs(self):
+        """Its work failed downstream (a malformed answer the next step can't use): the first return gives it that
+        failure to read, so it runs even though its tree and inputs are as they were."""
+        exclude = Path(self.run_.root) / ".git" / "info" / "exclude"
+        exclude.parent.mkdir(parents=True, exist_ok=True)
+        exclude.write_text(exclude.read_text() + "\nwhy.txt\n" if exclude.exists() else "why.txt\n")
+        self.build_then_verify("the answer is malformed")
+        self.assertTrue(flow.begin(self.p, self.run_.id, "build")["ok"])
 
     def test_a_person_s_answer_since_the_last_attempt_is_not_a_return_with_no_progress(self):
         exclude = Path(self.run_.root) / ".git" / "info" / "exclude"
