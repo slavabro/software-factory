@@ -32,9 +32,9 @@ class Reply(NamedTuple):
     url: str  # the address the answer came from, after redirects
 
 
-def request(url: str, timeout: float = 2) -> Reply:
-    """What the app answers `url` with (after redirects); OSError when it does not answer in time. The one place a
-    page is requested: `serving` asks it for the ready path, `unservable` for each declared page."""
+def request(url: str, timeout: float) -> Reply:
+    """What the app answers `url` with (after redirects); OSError when it does not answer within `timeout`. The one
+    place a page is requested: `serving` asks it for the ready path, `unservable` for each declared page."""
     try:
         with urllib.request.urlopen(url, timeout=timeout) as response:
             return Reply(int(response.status), response.url)
@@ -63,38 +63,41 @@ def serving(cfg: config_mod.Config, log: Path, clock: Callable[[], float] = time
         process = subprocess.Popen(cfg.look.serve, shell=True, cwd=cfg.root, env=env, stdout=out, stderr=subprocess.STDOUT,
                                    start_new_session=True)
     base = f"http://127.0.0.1:{port}"
+    deadline = clock() + cfg.look.start_seconds
+
+    def answered() -> bool:
+        """Whether the app answers its ready path; NotLooked once it has exited. No event says an app listens, so it
+        is asked at the pace of such answers (hostos.until), each ask given what is left of `start_seconds`."""
+        if process.poll() is not None:
+            raise NotLooked(f"the app exited ({process.returncode}) before it answered; its output is in {log.name}")
+        left = deadline - clock()
+        try:
+            return left > 0 and request(base + cfg.look.ready, left).status < HTTPStatus.INTERNAL_SERVER_ERROR
+        except OSError:
+            return False
+
     try:
-        deadline = clock() + cfg.look.start_seconds
-        while True:
-            if process.poll() is not None:
-                raise NotLooked(f"the app exited ({process.returncode}) before it answered; its output is in {log.name}")
-            try:
-                if request(base + cfg.look.ready).status < HTTPStatus.INTERNAL_SERVER_ERROR:
-                    break
-            except OSError:
-                pass
-            if clock() > deadline:
-                raise NotLooked(f"the app did not answer {cfg.look.ready} in {cfg.look.start_seconds} s; its output is in {log.name}")
-            sleep(0.3)
+        if not hostos.until(deadline, answered, clock, sleep):
+            raise NotLooked(f"the app did not answer {cfg.look.ready} in {cfg.look.start_seconds} s; its output is in {log.name}")
         yield base
     finally:
         runner.stop_group(process)  # the project's app: the engine's stop_grace, as any work it stops
 
 
-PAGE_SECONDS = 10
-
-
 def unservable(cfg: config_mod.Config, looks: list[Look], log: Path, fetch: Callable[[str, float], Reply] = request) -> list[str]:
     """Serve the app as `take` does and request each look's page; a line for each page that does not answer with a
-    success status (2xx) in time, or ends on another path. No browser is opened and nothing is photographed.
+    success status (2xx), or ends on another path. A page's answer is waited for, the app unheard for the liveness
+    bound (engine.toml `heartbeat_timeout_seconds`) at most. No browser is opened and nothing is photographed.
     NotLooked when the app will not start."""
     found: list[str] = []
+    unheard = runner.liveness_bound()
     with serving(cfg, log) as base:
         for look in looks:
             try:
-                reply = fetch(base + look.page, PAGE_SECONDS)
+                reply = fetch(base + look.page, unheard)
             except OSError:
-                found.append(f"look:{look.id} page {look.page} did not answer in {PAGE_SECONDS} s; {RULE}")
+                found.append(f"look:{look.id} page {look.page} did not answer in {unheard:g} s"
+                             f" (heartbeat_timeout_seconds); {RULE}")
                 continue
             if not HTTPStatus.OK <= reply.status < HTTPStatus.MULTIPLE_CHOICES:
                 found.append(f"look:{look.id} page {look.page} answered {reply.status}; {RULE}")

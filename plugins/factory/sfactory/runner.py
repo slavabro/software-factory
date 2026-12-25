@@ -57,6 +57,14 @@ def stop_grace() -> float:
     return float(install.shared().stop_grace)
 
 
+def liveness_bound() -> float:
+    """How long anything waited on may go unheard before it is taken as gone (a browser, an app's page, a worker):
+    engine.toml's `heartbeat_timeout_seconds`, the one liveness bound, read at each use."""
+    from . import engine as install
+
+    return float(install.shared().heartbeat_timeout_seconds)
+
+
 def stop_group(proc: subprocess.Popen, grace: float | None = None) -> None:
     """TERM the child's process group, wait for the child to exit up to `grace` seconds (stop_grace()), then KILL what
     ignored it, and return once the child has ended (its exit is the event: KILL cannot be refused), reaped, so what

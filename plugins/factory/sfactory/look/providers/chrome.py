@@ -14,27 +14,30 @@ from typing import Any
 from ..port import (MAX_HEIGHT, NO_RESPONSE, UNMEASURED, Shot, answered, kept_errors, landing_fault, never_appeared,
                     not_loaded, shot_for)
 from ..spec import Look
+from ... import runner
 from . import browser as browser_mod
 from . import cdp as cdp_mod
 
-HEIGHT = 900  # the viewport's height while the page loads; the shot is then taken at the page's full height
-LOAD_SECONDS = 30
-WAIT_SECONDS = 10  # how long a look's `wait` selector may take
+# A look's `wait` selector, resolved when it is in the document: at once, or on the change that adds it (no polling)
+APPEARS = ("new Promise(done => {{ const sel = {}; if (document.querySelector(sel)) return done(true); "
+           "new MutationObserver((_, seen) => {{ if (document.querySelector(sel)) {{ seen.disconnect(); done(true); }} }})"
+           ".observe(document, {{subtree: true, childList: true, attributes: true}}); }})")
 MEASURE = ("({w: document.documentElement.scrollWidth, c: document.documentElement.clientWidth, "
            "h: document.documentElement.scrollHeight, dark: matchMedia('(prefers-color-scheme: dark)').matches})")
 
 
 class ChromeDriver:
-    load_seconds = LOAD_SECONDS
-
     def __init__(self, cdp: cdp_mod.Cdp, process: browser_mod.Browser | None = None,
-                 sleep: Callable[[float], None] = time.sleep, clock: Callable[[], float] = time.monotonic):
-        self.cdp, self.process, self.sleep, self.clock = cdp, process, sleep, clock
+                 sleep: Callable[[float], None] = time.sleep):
+        self.cdp, self.process, self.sleep = cdp, process, sleep
+        self.load_seconds = cdp.timeout  # a load waits for its event, the browser unheard for the liveness bound at most
         for domain in ("Page", "Network", "Runtime", "Log"):  # the domains whose events `shoot` reads
             cdp.call(f"{domain}.enable")
 
-    def _value(self, expression: str) -> Any:
-        done = self.cdp.call("Runtime.evaluate", {"expression": expression, "returnByValue": True})
+    def _value(self, expression: str, settles: bool = False) -> Any:
+        """What `expression` gives; `settles`: it gives a promise, waited for to its end."""
+        done = self.cdp.call("Runtime.evaluate", {"expression": expression, "returnByValue": True,
+                                                  **({"awaitPromise": True} if settles else {})})
         return done.get("result", {}).get("value")
 
     def _metrics(self, width: int, height: int) -> None:
@@ -44,11 +47,13 @@ class ChromeDriver:
     def shoot(self, base: str, look: Look, width: int, scheme: str, dest: Path) -> Shot:
         shot = shot_for(look, width, scheme, dest)
         cdp = self.cdp
-        self._metrics(width, HEIGHT)
+        # the page loads in the browser's own window height (an override of height 0 leaves the window's, the protocol's
+        # Emulation.setDeviceMetricsOverride); the shot is then taken at the page's full height
+        self._metrics(width, 0)
         cdp.call("Emulation.setEmulatedMedia", {"features": [{"name": "prefers-color-scheme", "value": scheme}]})
         cdp.forget()
         loader = cdp.call("Page.navigate", {"url": base + look.page}).get("loaderId")
-        if cdp.event("Page.loadEventFired", self.load_seconds) is None:
+        if cdp.event("Page.loadEventFired") is None:
             shot.why = not_loaded(self.load_seconds)
             return shot
         # the page's own response, not a frame's inside it (an iframe's document is a Document too, on its own loader)
@@ -66,12 +71,13 @@ class ChromeDriver:
             shot.why = fault
             return shot
         if look.wait:
-            deadline = self.clock() + WAIT_SECONDS
-            while not self._value(f"!!document.querySelector({json.dumps(look.wait)})"):
-                if self.clock() > deadline:
-                    shot.why = never_appeared(look.wait)
-                    return shot
-                self.sleep(0.2)
+            try:
+                appeared = self._value(APPEARS.format(json.dumps(look.wait)), settles=True)
+            except cdp_mod.Unheard:  # it never came, and the browser said nothing more for the liveness bound
+                appeared = False
+            if appeared is not True:
+                shot.why = never_appeared(look.wait)
+                return shot
         self.sleep(look.settle_ms / 1000)
         measured = self._value(MEASURE)
         if not isinstance(measured, dict) or not {"w", "c", "h", "dark"} <= set(measured):
@@ -106,7 +112,8 @@ def _thrown(event: dict[str, Any]) -> str:
 def open(executable: str) -> ChromeDriver:  # noqa: A001 — the provider's constructor, as `providers.memory` has none
     process = browser_mod.launch(executable)
     try:
-        return ChromeDriver(cdp_mod.Cdp(cdp_mod.WebSocket(process.page)), process)
+        timeout = runner.liveness_bound()
+        return ChromeDriver(cdp_mod.Cdp(cdp_mod.WebSocket(process.page, timeout), timeout), process)
     except BaseException:
         process.stop()
         raise

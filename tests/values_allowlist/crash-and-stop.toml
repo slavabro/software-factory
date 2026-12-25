@@ -7,16 +7,6 @@ name = "Crash and stop bounds"
 mechanism = "The process's end: pipe EOF, the pid's exit, the process group gone, the browser's own lifecycle and load events; Temporal's worker liveness from heartbeats the work itself sends. A stop waits on the exit it asked for, with the kill taking the group; nothing waits a chosen grace."
 entries = [
   "plugins/factory/sfactory/hostos.py | sleep(0.5)",
-  "plugins/factory/sfactory/look/providers/cdp.py | param timeout=30",
-  "plugins/factory/sfactory/look/providers/cdp.py | param timeout=30",
-  "plugins/factory/sfactory/look/providers/cdp.py | param timeout=30",
-  "plugins/factory/sfactory/look/providers/chrome.py | const HEIGHT",
-  "plugins/factory/sfactory/look/providers/chrome.py | const LOAD_SECONDS",
-  "plugins/factory/sfactory/look/providers/chrome.py | const WAIT_SECONDS",
-  "plugins/factory/sfactory/look/providers/chrome.py | sleep(0.2)",
-  "plugins/factory/sfactory/look/run.py | const PAGE_SECONDS",
-  "plugins/factory/sfactory/look/run.py | param timeout=2",
-  "plugins/factory/sfactory/look/run.py | sleep(0.3)",
   "runtime/factory_runtime/decisions/bindings/temporal/workflow.py | start_to_close_timeout=timedelta(seconds=10)",
   "runtime/factory_runtime/decisions/bindings/temporal/workflow.py | start_to_close_timeout=timedelta(seconds=30)",
   "runtime/factory_runtime/decisions/bindings/temporal/workflow.py | start_to_close_timeout=timedelta(seconds=30)",

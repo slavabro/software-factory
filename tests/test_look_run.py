@@ -21,7 +21,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import isolation  # noqa: F401,E402 — the user's state is never touched (tests/isolation.py)
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "plugins" / "factory"))
-from sfactory import causes, config  # noqa: E402
+from sfactory import causes, config, runner  # noqa: E402
 from sfactory.look import run, spec  # noqa: E402
 from sfactory.look.port import MAX_HEIGHT  # noqa: E402
 from sfactory.look.providers import memory  # noqa: E402
@@ -267,11 +267,12 @@ class CliTest(Base):
         looks, _ = spec.read(self.BLOCK.replace('page = "/"', 'page = "/slow"'), cfg.look)
         found = run.unservable(cfg, looks, self.out / "serve.log", fetch=slow)
         self.assertEqual(len(found), 1)
-        self.assertIn("look:home page /slow did not answer in 10 s", found[0])
+        self.assertIn(f"look:home page /slow did not answer in {runner.liveness_bound():g} s (heartbeat_timeout_seconds)",
+                      found[0])
 
     def test_plan_and_take_share_the_request_function(self):
         calls = []
-        with mock.patch.object(run, "request", lambda url, timeout=2: calls.append(url) or run.Reply(200, url)):
+        with mock.patch.object(run, "request", lambda url, timeout: calls.append(url) or run.Reply(200, url)):
             cfg = cfg_for(self.root, f"serve = '{SERVE}'")
             looks, _ = spec.read(self.BLOCK, cfg.look)
             self.assertEqual(run.unservable(cfg, looks, self.out / "serve.log", fetch=run.request), [])
