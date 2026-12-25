@@ -24,6 +24,7 @@ from temporalio.client import Client
 
 from engine import actions, backlog, discuss, feeds, ops, production, registry, tokens
 from engine.factory import board as factory_board
+from engine.factory import ci_write as factory_ci_write
 from engine.factory import config as factory_config
 from engine.factory import deploy_policy
 from engine.factory import flow as factory_flow
@@ -582,8 +583,7 @@ def _deploy_source_preview(ctx: Ctx, f: dict[str, str]) -> Any:
 # (engine/tests/test_every_face.py holds every declared setting to it). A setting is named `<file>:<section>.<key>`,
 # the file by its name (.factory.toml, tasks.toml, engine.toml, deploy-source.toml, the user's factory.toml), and `*`
 # stands for every key of a file or a table.
-CI_FORM = tuple(f".factory.toml:ci.{k}" for k in ("order", "gate", "fail_over_minutes", "stall_minutes", "plumbing",
-                                                  "targets", "stages", "checks"))  # sfactory/ci/write.py's fields
+CI_FORM = tuple(f".factory.toml:ci.{k}" for k in factory_ci_write.FORM_KEYS)  # CI's own form's
 # A setting no face may change, shown all the same, with why it is fixed.
 SHOWN_ONLY = {
     "engine.toml:machine": "the machine's fleet id: the fleet's registry and the machine's token are keyed by it, so "
@@ -918,7 +918,7 @@ READS: dict[str, Read] = {r.name: r for r in (
          "changes in it in their order and the ones that left it last, each with its state and why (landed, put out "
          "with the reason and the failed log, the rollout that carries it)", _landing),
     Read("ci", "/projects/{project}/ci", "a project's CI: where it runs, targets, runs, what is stuck",
-         lambda ctx, p: ops.ci_snapshot(ctx.settings, _project(ctx, p)), settings=(*CI_FORM, ".factory.toml:ci.provider")),
+         lambda ctx, p: ops.ci_snapshot(ctx.settings, _project(ctx, p)), settings=CI_FORM),
     Read("pipeline", "/projects/{project}/ci/pipelines/{id}", "one CI run, as its stages", _pipeline),
     Read("runs", "/runs", "the latest flow runs (limit, up to 200)",
          lambda ctx, p: factory_runlog.recent(_bounded(p, "limit", 20, 200))),

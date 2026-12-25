@@ -20,7 +20,7 @@ from engine.readings import Reading
 from engine.desk.pages import shown as with_age
 from engine.desk.pages import (Col, actions, ago, alert, as_of, change_started, live_region, project_label, project_url, tab_back, confirm_button, confirm_page, details, e, empty, info, layout, lede,
                                link, mark, mechanics, notice, part, plural, post_form, table)
-from engine.factory import ci_model, ci_view, ci_words, flowgraph, ui, ui_detail, ui_fmt, ui_form, ui_frame
+from engine.factory import ci_model, ci_providers, ci_view, ci_words, flowgraph, ui, ui_detail, ui_fmt, ui_form, ui_frame
 from engine.settings import EngineSettings
 
 State = ci_model.State
@@ -262,8 +262,14 @@ def settings_section(snap: Snapshot, name: str, form: str) -> str:
         box = f'<textarea id="ci-{e(key)}" name="{e(key)}" rows="{rows}">{e(f.get(key, ""))}</textarea>'
         return str(ui_form.field(label, box, help=help_, wide=True, for_id=f"ci-{key}"))
 
-    where = (text("order", "Order (from the file)", "targets, first healthy runs CI; the order buttons above override "
-                                                    "it live")
+    options = "".join(f'<option{" selected" if v == f.get("provider") else ""}>{e(v)}</option>'
+                      for v in ci_providers.PROVIDERS)
+    provider = str(ui_form.field("Provider", f'<select id="ci-provider" name="provider">{options}</select>',
+                                 help="where the router workflow runs CI; changing it rewrites that workflow",
+                                 for_id="ci-provider"))
+    where = (provider
+             + text("order", "Order (from the file)", "targets, first healthy runs CI; the order buttons above override "
+                                                      "it live")
              + text("fail_over_minutes", "Fail over after (minutes)", "how long the target in use may be down")
              + text("stall_minutes", "Stuck after (minutes)", "a job queued this long with nothing to take it")
              + text("gate", "Gate", "the job merge and deploy wait for"))

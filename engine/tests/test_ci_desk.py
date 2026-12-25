@@ -85,6 +85,7 @@ class CiRenderTest(unittest.TestCase):
         self.assertIn('id="settings"', html)
         self.assertIn('action="/act/ci-settings"', html)
         self.assertIn('name="target.pool.label" value="demo-ci"', html)
+        self.assertIn('<select id="ci-provider" name="provider"><option selected>github-actions</option>', html)
         self.assertIn("Review changes…", html)
         self.assertNotIn('action="/act/ci-settings"', self.project(snap(), form=""))  # read-only when not signed in
         self.assertNotIn('action="/act/ci-settings"', self.project(snap(steered=False)))  # no [ci]: nothing to edit

@@ -650,10 +650,15 @@ class TheFacesOwnSavesOpenTheKindsPR(Base):
         self.assertEqual((now["limits.window"]["value"], now["limits.window"]["written"]), (31, 31))
         html = settings_pages.settings_page(self.s, PROJECT, ops.project_settings(self.s, PROJECT), "", "tok", "", "")
         self.assertIn('action="/act/settings-set"', html)
-        for name, row in now.items():  # each one-value setting is a field of its section's form; the rest are shown
+        for name, row in now.items():  # each setting is a field of its section's form; CI's own are shown
             with self.subTest(name):
                 self.assertIn(f'name="{name}"' if row["writable"] else f"<strong>{name.split('.', 1)[-1]}</strong>",
                               html)
+        self.assertTrue(now["lens"]["writable"] and now["ci.suites"]["writable"])  # a table, as its TOML
+        lens = '[[lens]]\nname = "data"\nskill = "factory:lens-code"\nmode = "code"\nwhen = ["data/**"]\n'
+        self.assertEqual([r[0] for r in ops.project_settings_preview(self.s, PROJECT, {"lens": lens})], ["lens"])
+        with self.assertRaisesRegex(ops.OpError, "give only lens"):
+            ops.project_settings_preview(self.s, PROJECT, {"lens": "[limits]\nwindow = 3\n"})
 
 
 if __name__ == "__main__":

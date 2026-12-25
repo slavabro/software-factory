@@ -36,6 +36,7 @@ from . import flow as flow_mod
 from . import identity, supportsettings, templates, tomledit
 from . import sdlc as sdlc_mod
 from .ci import control as ci_control
+from .ci import write as ci_write
 from .ci.settings import CiSettingsError
 from .config import CONFIG_NAME, Config
 from .deploy import write as deploy_write
@@ -281,13 +282,13 @@ def _section(section: str, cls: type, what: str, reader: str) -> Callable[[Confi
 
 # Settings another kind writes, for what it changes beyond the one key: [ci] rewrites the router workflow with it, and the
 # delivery policy is said in its own words. The project's settings form leaves them to those kinds' forms.
-ELSEWHERE = ("ci.*", "deploy.release")
+ELSEWHERE = (*(f"ci.{k}" for k in ci_write.FORM_KEYS), "deploy.release")  # CI's own form, the delivery policy
 
 
 def writable(name: str) -> bool:
-    """Whether the `settings` kind writes this setting: one of config.declared(), one value, and no other kind's."""
-    return (name in config_mod.declared() and name not in config_mod.TABLES
-            and not any(fnmatch.fnmatchcase(name, p) for p in ELSEWHERE))
+    """Whether the `settings` kind writes this setting: one of config.declared(), and no other kind's. A table
+    (config.TABLES) is written as its TOML (tomledit.set_table), the rest as one value."""
+    return name in config_mod.declared() and not any(fnmatch.fnmatchcase(name, p) for p in ELSEWHERE)
 
 
 def _typed(name: str, text: str, default: object) -> object:
@@ -326,12 +327,23 @@ def apply(cfg: Config, text: str, fields: dict[str, str]) -> tuple[str, list[tup
         raise KindError("give at least one setting, as <section>.<key>")
     if bad := sorted(n for n in fields if not writable(n)):
         why = ("no such setting (`factory engine get settings`)" if bad[0] not in config_mod.declared()
-               else "a table, which this form does not set" if bad[0] in config_mod.TABLES
                else "its own form sets it (CI's settings, the delivery policy)")
         raise KindError(f"{bad[0]} can't be set here: {why}")
     defaults = Config(root=cfg.root)
     new, rows = text, []
     for name, typed in fields.items():
+        if name in config_mod.TABLES:
+            written = config_mod.as_written(new, name)
+            try:
+                after = tomledit.set_table(new, tuple(name.split(".")), typed)
+            except tomledit.TomlEditError as e:
+                raise KindError(str(e)) from None
+            now = config_mod.as_written(after, name)
+            if now != written:
+                rows.append((name, "default" if written is None else tomledit.inline(written),
+                             "default" if now is None else tomledit.inline(now)))
+                new = after
+            continue
         table, _, key = name.rpartition(".")
         value = _typed(name, typed, config_mod.in_force(defaults, name))
         written = config_mod.as_written(new, name)

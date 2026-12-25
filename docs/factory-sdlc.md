@@ -749,8 +749,10 @@ written by its kind too (`config.WRITABLE_FACTS` names it).
 `settings-set` action, and `factory engine get settings` / `factory engine do settings-set` all show every setting of
 `.factory.toml` as its default branch has it (its value in force, what the file says, its default) and change any
 one-value setting by `<section>.<key>` through the `settings` kind: a list one item per line, an empty value back to
-the default, a value that holds already left out. CI's settings and the delivery policy keep their own forms, which
-also change what follows from them; tables are shown.
+the default, a value that holds already left out. A table or an array of tables (`[[lens]]`, `[worktree.env]`,
+`[ci.suites]`, …) is changed as its TOML, with its own header: it replaces the table wherever the file had it, an
+empty field takes it out, and the reader every run uses checks it before the PR opens. CI's settings (its provider
+too) and the delivery policy keep their own forms, which also change what follows from them.
 
 **Ready-made steps:**
 - `factory:fill-template` (agent, the `fill-template` skill, takes `template`): writes the document from its sources,
