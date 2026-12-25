@@ -366,10 +366,6 @@ class RescueTest(unittest.TestCase):
         self.assertEqual(self.logged, [])  # nothing started, nothing said
 
 
-if __name__ == "__main__":
-    unittest.main()
-
-
 class DeliveryKindTest(unittest.IsolatedAsyncioTestCase):
     """The delivery feed is the machine's, and each read is the turn delivery control used to take every minute."""
 
@@ -395,3 +391,7 @@ class DeliveryKindTest(unittest.IsolatedAsyncioTestCase):
             result, events = await feeds.kinds()["delivery"].read(ctx, FeedRef(kind="delivery"), False)
         self.assertEqual((result.ok, result.changed, events), (True, 2, []))
         self.assertIn("started #323", result.message)
+
+
+if __name__ == "__main__":
+    unittest.main()

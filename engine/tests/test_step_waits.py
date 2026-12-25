@@ -179,10 +179,6 @@ class WakeTest(Base):
         self.assertEqual(client.signals, [])
 
 
-if __name__ == "__main__":
-    unittest.main()
-
-
 class LaneCiIsTheLanes(unittest.TestCase):
     """CI on the lane's candidates is sent so the lane's waiting pass hears it, and it is the lane's own: it puts a
     change out with the log itself, so support opens no case for it."""
@@ -200,3 +196,7 @@ class LaneCiIsTheLanes(unittest.TestCase):
         self.assertIsNone(service.signal_of(on, "ci.branch_failed", data, "ci.branch_failed:9", at))
         self.assertIsNotNone(service.signal_of(on, "ci.branch_failed", {**data, "branch": "factory/run-1"},
                                                "ci.branch_failed:10", at))  # a run's own branch still does
+
+
+if __name__ == "__main__":
+    unittest.main()

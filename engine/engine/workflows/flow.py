@@ -385,7 +385,7 @@ class FlowWorkflow:
             budget = timedelta(minutes=nxt.budget_minutes)
             agents += 1
             timed_out, problem, cause, asks = False, "", "", ""
-            lost = False
+            lost, gave_up = False, ""
             prompt, resume, fallback = nxt.prompt, nxt.resume, nxt.fallback_prompt  # a person's answer continues its session
             done = began.discussed  # a person's own session did this step's work
             began_at, turns, asked_again = workflow.now(), 0, False
@@ -419,9 +419,10 @@ class FlowWorkflow:
                     except ActivityError as e:  # every try failed: past its budget, or the world's (not the change's)
                         result, timed_out = "failed", over_budget(e)
                         lost = is_lost(e)  # a timeout that is not the budget: the machine may have slept through it
+                        gave_up = workflow.now().isoformat()
                         problem, cause = str(e.cause or e)[:500], WORLD
                 if timed_out:  # stopped where it was, its session kept: the person says continue or stop
-                    asked = await self._state("flow_wait", this.model_copy(update={"timed_out": True}),
+                    asked = await self._state("flow_wait", this.model_copy(update={"timed_out": True, "gave_up": gave_up}),
                                               FlowStepResult, WAIT)
                     assert isinstance(asked, FlowStepResult)
                     if asked.ok:
@@ -464,7 +465,7 @@ class FlowWorkflow:
             if timed_out:
                 continue  # it ended interrupted in flow_wait: flow_next runs it again
             ended = await self._state("flow_end", this.model_copy(update={
-                "result": result, "problem": problem, "cause": cause, "lost": lost,
+                "result": result, "problem": problem, "cause": cause, "lost": lost, "gave_up": gave_up,
                 "checked": result == "ok" or bool(problem)}),
                 FlowStepResult)
             assert isinstance(ended, FlowStepResult)
