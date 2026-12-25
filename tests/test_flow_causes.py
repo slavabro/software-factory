@@ -69,7 +69,7 @@ class CauseTests(Cases):
     def test_a_failure_the_world_caused_runs_the_same_step_again_not_the_work_before_it(self):
         p, run, nxt = self.failing(75)
         self.assertEqual(nxt["step"]["id"], "verify")  # not `build`, where its on_fail goes back to
-        self.assertEqual((runlog.get(run.id).failures("verify"), runlog.get(run.id).transients("verify")), (0, 1))
+        self.assertEqual((runlog.get(run.id).failures("verify"), runlog.get(run.id).caused("verify", runlog.WORLD)), (0, 1))
         self.assertTrue(flow.world_retry(runlog.get(run.id), "verify"))  # after a pause, in the engine
 
     def test_every_failure_records_its_class_where_it_happens(self):

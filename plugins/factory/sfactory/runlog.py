@@ -188,10 +188,6 @@ class Run:
         """How many times the step passed reporting this word."""
         return sum(s.step == step and s.result == "ok" and s.cause == word for s in self.steps)
 
-    def transients(self, step: str) -> int:
-        """How many times the step failed because of the world, not its work (a cancelled runner, a network)."""
-        return self.caused(step, WORLD)
-
     def as_dict(self) -> dict:
         return {k: getattr(self, k) for k in RUN_FIELDS if k != "root"} | {"steps": [s.__dict__ for s in self.steps]}
 

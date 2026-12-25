@@ -12,6 +12,7 @@ from temporalio.common import RetryPolicy, VersioningBehavior
 from temporalio.exceptions import ActivityError, CancelledError
 
 with workflow.unsafe.imports_passed_through():
+    from factory_runtime.process import STEP_RETRY
     from engine.models import BEHIND, SignalInput, SweepInput
 
 KEEP_TRYING = timedelta(hours=6)  # the poll and the watch send a signal once: it is not given up on a busy log
@@ -47,7 +48,7 @@ class SupportSignal:
         try:
             await workflow.execute_activity(
                 "support_sweep", SweepInput(repo=inp.repo), result_type=list[str],
-                retry_policy=RetryPolicy(maximum_attempts=1), summary="wake the cases that are due")
+                retry_policy=STEP_RETRY, summary="wake the cases that are due")
         except ActivityError as e:
             if isinstance(e.cause, CancelledError):
                 raise

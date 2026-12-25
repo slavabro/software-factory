@@ -61,7 +61,7 @@ async def run_agent_session(inp: StepInput) -> StepResult:
     kept = bool(inp.run_id and inp.step)  # a flow step: its session is kept by ID (a bare session has none to keep)
     # the rules files the run's approved design declares are its to write (decision 3), and no other rule
     allowed = await asyncio.to_thread(designscope.allowed, inp.run_id, worktree, main.default_branch)
-    attempt = activity.info().attempt  # Temporal's, one try (workflows/flow.py ONCE): named in the log
+    attempt = activity.info().attempt  # Temporal's, one try (STEP_RETRY): named in the log
     own = inp.resume  # sent back, answered, or run again after the world failed it: it goes on in its own session
     wanted = own or bool(inp.resume_from)
 

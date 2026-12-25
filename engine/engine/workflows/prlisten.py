@@ -14,15 +14,15 @@ from __future__ import annotations
 import asyncio
 
 from temporalio import workflow
-from temporalio.common import RetryPolicy, VersioningBehavior
+from temporalio.common import VersioningBehavior
 from temporalio.exceptions import ActivityError
 
 with workflow.unsafe.imports_passed_through():
+    from factory_runtime.process import STEP_RETRY  # a failed pass waits for the next look, never a retry on a clock
     from engine.models import PrListenInput, PrListenResult
 
 LOOK = "look"  # a step of the project began or stopped waiting on a pull request: read the set again
 MOVE = "move"  # the signal that moves it to the current build
-ONCE = RetryPolicy(maximum_attempts=1)  # a failed pass waits for the next look, never a retry on a clock
 
 
 @workflow.defn(name="PrListen", versioning_behavior=VersioningBehavior.PINNED)
@@ -48,13 +48,13 @@ class PrListen:
 
     async def _wanted(self, project: str) -> list[str]:
         got: list[str] = await workflow.execute_activity("pr_wanted", project, result_type=list[str],
-                                                         retry_policy=ONCE,
+                                                         retry_policy=STEP_RETRY,
                                                          summary="what runs wait on")
         return sorted(got)
 
     async def _poke(self, project: str) -> bool:
         poked: bool = await workflow.execute_activity("pr_poke", project, result_type=bool,
-                                                      retry_policy=ONCE,
+                                                      retry_policy=STEP_RETRY,
                                                       summary="the streams read the set again")
         return poked
 
@@ -67,7 +67,7 @@ class PrListen:
             self.serving, looked = wanted, self.looks
             task = workflow.start_activity(
                 "pr_listen", PrListenInput(project=project, urls=wanted), result_type=PrListenResult,
-                retry_policy=ONCE,
+                retry_policy=STEP_RETRY,
                 cancellation_type=workflow.ActivityCancellationType.WAIT_CANCELLATION_COMPLETED,
                 summary="the streams on the pull requests runs wait on")
             restart = False

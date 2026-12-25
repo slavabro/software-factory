@@ -53,9 +53,3 @@ def stages(jobs: tuple[Job, ...] | list[Job], gate: str = "") -> list[Stage]:
         if gated:
             out.append(Stage(tuple(gated), gate=True))
     return out
-
-
-def waited_most(jobs: tuple[Job, ...], now: float) -> Job | None:
-    """The job that waited longest for a runner (None when none waited a minute)."""
-    best = max(jobs, key=lambda j: j.waited(now) or 0.0, default=None)
-    return best if best is not None and (best.waited(now) or 0.0) >= 60 else None

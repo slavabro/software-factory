@@ -761,11 +761,6 @@ def spawn_detached(name: str, argv: list[str], cwd: Path, log: Path) -> hostos.S
     return hostos.spawn_detached(name, argv, cwd, log, {**service_env(), CODE_VAR: ""}, _ran)
 
 
-def _label_present(label: str) -> bool:
-    """Loaded and running in this OS's service manager."""
-    return hostos.running(label, _ran)
-
-
 # ---- commands -----------------------------------------------------------------------------------------------------
 
 def deploy() -> list[str]:
