@@ -694,7 +694,7 @@ class Revisions(Project):
             ("feature-delivery", "approve"): ("design", "report"),
             ("feature-delivery", "approve-merge"): ("build", "gate"),  # reviewed, pushed, and CI runs on it
             ("quick-change", "approve-merge"): ("build", "gate"),
-            ("incident", "approve"): ("write", "approve"),
+            ("incident", "approve"): ("write", "check"),  # a revision is checked against the template like the first
             ("architecture-doc", "approve"): ("write", "check"),
             ("release-notes", "approve"): ("write", "check"),
             ("task-intake", "approve"): ("draft", "check"),

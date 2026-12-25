@@ -582,8 +582,7 @@ resumed step keeps checking clean, without Revise there. The shipped flows' revi
 | feature-delivery, quick-change | approve-merge → `revise-merge` | build | gate (the review, the checks and the looks run again, and the approval binds the new head) |
 | design-to-main | approve-merge → `revise-merge` | design | complete |
 | quality-fix | approve → `revise-design` | design | report |
-| incident | approve → `revise-write` | write | approve |
-| architecture-doc, release-notes | approve → `revise-write` | write | check |
+| incident, architecture-doc, release-notes | approve → `revise-write` | write | check |
 | task-intake | approve → `revise-draft` | draft | check |
 
 A human step's panel on the Flow page has a **Revise** section to turn it on or off and pick who revises and where the
@@ -719,13 +718,23 @@ starts again at the run that refreshes it). Nothing is searched for or worked ou
 there is none yet (the engine's first run on the work makes it; a run in a developer's own session never passes through the engine,
 so it has none). The Backlog's task panel and the Inbox link to a report only where the file is readable.
 
-**The report before an approval** is a page, not a block of that file. Feature delivery's step *Write the report* (block
-`factory:report`, skill `report`; the block carries what it makes and the check) makes `brief.html`, a visual page the
-agent designs for the task from short guidelines and no template, and `finding.txt`, what is asked in one sentence. The approval that follows lists the page in
+**The report before an approval** is a page, not a block of that file: `brief.html`, and `finding.txt`, what is asked in
+one sentence. Feature delivery's design approval gets it from code, *Show the design* (block `factory:design-brief`,
+`factory step design-brief`): the design's REVIEW.md as its author wrote it, what the person decides on first (what it
+does, open questions, key decisions, promises that change), then the looks it will get; the sentence is "Approve the
+design of task KEY" and REVIEW.md's "What This Does" sentence. A flow's own page that needs judgement to compose is the
+step *Write the report* (block `factory:report`, skill `report`; the block carries what it makes and the check), a
+visual page the agent designs from short guidelines and no template. The approval that follows lists the page in
 `review.files`: the Inbox draws it in place under the ask, folds everything else and shows small answer buttons; the terminal brief prints the finding and the page's
 path. The page is shown sandboxed (no script, nothing loaded from elsewhere; pictures kept beside it are inlined), and
 `factory page check`, run after the step, sends back what would not draw (`sfactory/keptpage.py`). Any flow that wants to
-present something to a person adds the same step. A step that leaves either file missing or empty fails. A project's
+present something to a person adds the same step. A step that leaves either file missing or empty fails. The merge
+question's page is code's too: *Show the merge* (block `factory:merge-brief`, `factory step merge-brief`)
+makes both files from what the run recorded (the checks on the commit asked about, the looks and their pictures, the
+evals, the review gate's block), each in its own step's words, and says a record that is missing. No agent step may
+come between the review and CI and a step that asks about the head (`binds: head`): the factory commits what an agent
+step leaves, so the head asked about would be one nothing judged; `factory sdlc check` refuses such a flow
+(`sdlc.unchecked_heads`, engineering rules §7). A project's
 own copy of feature delivery that still asks for `brief.md` keeps working and shows as text; one with the old `after` hook
 (`factory report check --written`) must delete it: the copy's `copied_from` drift mark says it is behind.
 
@@ -878,7 +887,8 @@ can start it, a human step that always asks comes before the production step.
 
 **The incident flow** (`incident`, the factory's, on `on = "environment"`, offered by the action **Write up an
 incident** on the Production page): Gather the production facts → Write the report (Fill a template
-`incident-report`, from the facts and what started the run) → Approve the report → Hold releases
+`incident-report`, from the facts and what started the run) → Check the report (every section of the template
+answered; back to the writer once) → Approve the report → Hold releases
 (`factory:production-pause`, only when the action's **Hold releases** is ticked: `"when": "hold_releases"`) → Add
 the report to the repo (into the action's **Report folder**, `docs/incidents/` when blank) → Open the PR. It is bound
 to no event. A project that wants it on production's events puts its own `incident` (same id: it replaces the
@@ -958,7 +968,8 @@ design review → **you approve the design** → build → docs → complete →
 → name the task → **you approve the merge** → put it in the lane → wait for the landing (the `landing` flow lands it, tested on the default branch as it is, then its rollout); put out of the lane, a conflict takes sync → reviewed, pushed, its checks waited for and named again → **you approve the merge again** (unless the `[landing]` rules say your yes stands: the repair stayed within the conflicting lines), and Build, docs and complete do not run again; red checks on its candidate go back to the build with the log; its stage skills, reviewers and
 hold are the factory's, a project adds guidance and `[[lens]]`), `quality-fix`, `design-to-main`, `quick-change`, `incident`, `task-apply`, `move-tasks`, `settings-change`, and
 `dispatch` (off until turned on from the Backlog: read the approved queue, which ends the run when nothing can start or nothing
-changed → an agent judges the top tasks and chooses each one's flow, `factory:triage-tasks` → check that and start; woken by an
+changed → an agent judges the top tasks (level, red flags, and a simple task's quick flow), `factory:triage-tasks` →
+check that, route the rest by their level (`dispatch.route`) and start; woken by an
 approval, a task done and a run that ended or waits, with a check every 30 minutes behind them; settings:
 [`[dispatch]`](factory-toml.md#dispatch)).
 
