@@ -427,6 +427,21 @@ class Steps(unittest.TestCase):
         self.assertFalse(Path(env["FACTORY_RESULT"]).exists())  # the design step's result is its agent's
         self.assertEqual(steps.scope(env, self.repo), "1 files declared")  # a rerun changes nothing
 
+    def test_review_files_draws_reviews_lists_from_the_files_table(self):
+        key = self.tracker.create(Draft(title="Nine")).key
+        run = runlog.start(self.project, str(self.repo), "feature-delivery", target="task", subject=key)
+        self.design(key, ("app.py", "lib.py"))
+        self.assertEqual(steps.review_files(self.env(run), self.repo), "no REVIEW.md beside the design yet")
+        review = next((self.repo / "docs/designs").glob(f"{key}-*/design.md")).parent / "REVIEW.md"
+        review.write_text("# Review\n\n## What This Does\n\nIt does.\n\n## Modified Files\n\n- `x.py`\n  old\n\n"
+                          "## Approval\n\n- [ ] Approved\n")
+        self.assertEqual(steps.review_files(self.env(run), self.repo), "REVIEW.md lists the Files table's 2 files")
+        self.assertIn("## Modified Files\n\n- `app.py`\n  why\n- `lib.py`\n  why\n\nTotals: 0 new, 2 modified, 0 deleted\n\n"
+                      "## Approval", review.read_text())
+        self.assertNotIn("x.py", review.read_text())
+        bare = runlog.start(self.project, str(self.repo), "feature-delivery")  # on no task
+        self.assertEqual(steps.review_files(self.env(bare), self.repo), steps.NO_TASK_DESIGN)
+
     def test_scope_keeps_what_the_shape_check_found_where_the_runs_page_shows_it(self):
         key = self.tracker.create(Draft(title="Eight")).key
         run = runlog.start(self.project, str(self.repo), "feature-delivery", target="task", subject=key)

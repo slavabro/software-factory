@@ -777,7 +777,9 @@ it leaves a criterion citing `look:ID` unticked for the principal to judge at th
 design, its revision and its review: the `design-task` and `review-design` blocks' default `after`) runs `factory task
 step scope`: the task's design is there, its looks block and citations hold (the rule `factory look --check` applies,
 nothing about the project or the machine), and its `## Scope` holds. It judges from the run: a run on no task, or in
-a project whose tasks live in no tracker, has no task's design and nothing to check, so a flow never turns it off. A citation is a
+a project whose tasks live in no tracker, has no task's design and nothing to check, so a flow never turns it off. Then `factory task step
+review-files` draws REVIEW.md's file lists from the design's Files table, so the person approving reads the files
+the build will change and no agent's copy of them (`factory task review-files DESIGN` prints them). A citation is a
 `look:ID` in an acceptance criterion; written anywhere else it cites nothing. After the design review `look-plan`
 (`factory look --plan`) takes nothing and writes a `looks.md` saying which looks are planned, or that none can be taken
 and what stays unverified; the design report states it and the design approval shows it. `factory machine setup` installs a browser (the
