@@ -16,7 +16,6 @@ from typing import Any
 
 from .model import PRIORITIES, SIZES, Task
 
-TITLE_LIMIT = 120  # characters: a title is a line, the rest is the body
 FIELDS = ("title", "kind", "bucket", "priority", "size", "parent", "body")
 FOUND = ("duplicates", "conflicts")  # lists of {"task": key} or {"pr": number}, each with "why"
 

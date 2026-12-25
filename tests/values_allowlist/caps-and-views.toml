@@ -6,8 +6,6 @@
 name = "Caps, sizes and what a view shows"
 mechanism = "Keep everything and let the view decide what fits (it pages, folds or says how many more), or read the outside API's own limit from the API; a cut in a record or a prompt keeps all of it where it is read in full."
 entries = [
-  "engine/engine/desk/figures.py | compare 0.25",
-  "engine/engine/desk/pages.py | compare 0.05",
   "plugins/factory/sfactory/ci/control.py | const PIPELINES",
   "plugins/factory/sfactory/ci/view.py | const WAIT_FLAGGED",
   "plugins/factory/sfactory/ci/view.py | const WAIT_SAID",
@@ -15,10 +13,7 @@ entries = [
   "plugins/factory/sfactory/deploy/records.py | param limit=8",
   "plugins/factory/sfactory/deploy/records.py | param limit=8",
   "plugins/factory/sfactory/events.py | const SEEN_LIMIT",
-  "plugins/factory/sfactory/flow.py | const TAIL_LINES",
-  "plugins/factory/sfactory/tasks/intake.py | const TITLE_LIMIT",
   "plugins/factory/sfactory/ui/fmt.py | compare 60",
-  "plugins/factory/sfactory/ui/listview.py | const PAGE_SIZES",
   "runtime/factory_runtime/temporal/settings.py | const DEFAULT_COMPRESS_MIN_BYTES",
   "runtime/factory_runtime/temporal/settings.py | const DEFAULT_WARN_BYTES",
 ]

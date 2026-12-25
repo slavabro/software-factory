@@ -3306,10 +3306,11 @@ def spend_cell(project: str, spend: Reading[Any]) -> tuple[str, str]:
         against = "▲ up from none the 7 days before"
     else:
         change = (this - before) / before
-        if abs(change) < 0.05:
+        moved = f"{abs(change):.0%}"  # the change as it is shown: the same when it shows as none
+        if moved == f"{0:.0%}":
             against = f"≈ about the same as the 7 days before ({ui_fmt.usd(before)})"
         else:
-            against = (f"{'▲' if change > 0 else '▼'} {abs(change):.0%} {'more' if change > 0 else 'less'} than the "
+            against = (f"{'▲' if change > 0 else '▼'} {moved} {'more' if change > 0 else 'less'} than the "
                        f"7 days before ({ui_fmt.usd(before)})")
     return f"<span>{e(ui_fmt.usd(this))}</span>", e(against) + " · agents, not hosting"
 

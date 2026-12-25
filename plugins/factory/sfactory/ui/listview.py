@@ -16,7 +16,6 @@ from urllib.parse import parse_qsl, urlencode, urlsplit
 
 T = TypeVar("T")
 RESERVED = ("view", "group", "sort", "q", "per", "page", "hide")
-PAGE_SIZES = (25, 50, 100)
 ALL = "all"  # the window of every record, whenever: what a view shows until the person picks a shorter one
 # source: the calendar, in days: two weeks, a month, a quarter, a year (the windows a person picks a view's from)
 WINDOWS = (14, 30, 91, 365)
@@ -129,8 +128,8 @@ class Spec(Generic[T]):
             raise ValueError("a list has at least one grouping and one sort")
         if unknown := {k for q in self.quick for k in q.filters} - set(keys):
             raise ValueError(f"a quick view filters by the list's own filters, not {sorted(unknown)}")
-        if self.per not in PAGE_SIZES:
-            raise ValueError(f"a page size is one of {PAGE_SIZES}, not {self.per}")
+        if self.per < 1:
+            raise ValueError(f"a page holds at least one item, not {self.per}")
 
     def defaults(self) -> dict[str, str]:
         return {"view": self.views[0].key if self.views else "", "group": self.groupings[0].key,
@@ -156,7 +155,7 @@ class State(Generic[T]):
     sort: str
     chosen: Mapping[str, str]  # facet key → the value in use; a value no item has matches nothing
     q: str = ""
-    per: int = 100
+    per: int = 100  # items a page holds; 0: every one, on one page (`per=all`)
     page: int = 1
     hidden: frozenset[str] = frozenset()  # column keys not shown
 
@@ -166,7 +165,9 @@ class State(Generic[T]):
                    "sort": [s.key for s in spec.sorts]}
         default = spec.defaults()
         use = {k: args.get(k, "") if args.get(k, "") in allowed[k] else default[k] for k in allowed}
-        per = next((n for n in PAGE_SIZES if str(n) == args.get("per")), spec.per)
+        asked = args.get("per", "")
+        per = (0 if asked == ALL else int(asked) if asked.isascii() and asked.isdigit() and int(asked)
+               else spec.per)  # any page size the person asks for, or all of it
         number = args.get("page", "")
         page = int(number) if number.isascii() and number.isdigit() and len(number) < 7 and int(number) else 1
         return cls(spec, use["view"], use["group"], use["sort"],
@@ -180,7 +181,7 @@ class State(Generic[T]):
         keys = [*RESERVED, *(f.key for f in self.spec.facets)]
         if unknown := set(change) - set(keys):
             raise KeyError(f"not a choice of this list: {', '.join(sorted(unknown))}")
-        now = {"view": self.view, "group": self.group, "sort": self.sort, "q": self.q, "per": str(self.per),
+        now = {"view": self.view, "group": self.group, "sort": self.sort, "q": self.q, "per": str(self.per or ALL),
                "page": str(self.page), "hide": ",".join(sorted(self.hidden)), **self.chosen}
         if set(change) - {"page", "hide"}:
             now["page"] = "1"
@@ -216,9 +217,10 @@ class State(Generic[T]):
         """The arranged list's page in use; a page past the end is the last one."""
         bands = self.arranged(items)
         total = sum(len(found) for _, found in bands)
-        pages = max(1, -(-total // self.per))
+        size = self.per or max(total, 1)  # all: one page holds every item
+        pages = max(1, -(-total // size))
         number = min(self.page, pages)
-        start, end = (number - 1) * self.per, number * self.per
+        start, end = (number - 1) * size, number * size
         out: list[tuple[Band | None, list[T]]] = []
         at = 0
         for band, found in bands:

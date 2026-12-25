@@ -1413,7 +1413,10 @@ def table_footer(state: listview.State[T], page: listview.Page[T], noun: str,
         return ""
     last = page.first + sum(len(found) for _, found in page.bands) - 1
     said = f"{page.first:,}–{last:,} of {fmt.plural(page.total, noun)}"
-    sizes = choice("Rows per page", [(str(n), state.url(per=str(n)), n == state.per) for n in listview.PAGE_SIZES])
+    own = state.spec.per  # the list's own page, all of it, and a size the person asked for in the address
+    asked = [(str(state.per), state.url(per=str(state.per)), True)] if state.per not in (own, 0) else []
+    sizes = choice("Rows per page", [(str(own), state.url(per=str(own)), state.per == own), *asked,
+                                     ("All", state.url(per=listview.ALL), state.per == 0)])
     move = ""
     if page.pages > 1:
         before = (f'<a rel="prev" href="{e(state.url(page=str(page.number - 1)))}">‹ Previous</a>'

@@ -266,7 +266,7 @@ class Condition(Suite):
         result = flow.run_action(self.repo, {"run": "factory step changed"}, flow.step_env(
             runlog.get(self.run_id), entry["id"], "run", 1, {"step": "gone"}))
         self.assertEqual(result["code"], 1)
-        self.assertIn("no step `gone` in this flow", "\n".join(result["tail"]))
+        self.assertIn("no step `gone` in this flow", result["excerpt"])
 
     def test_the_pinned_flow_is_read_not_the_one_merged_since(self):
         self.make({"proved": PROVED})
@@ -500,9 +500,9 @@ class Commands(Suite):
         self.agent("build", **{"a.txt": "x\n"})
         given, real = [], flow.run_action
 
-        def spy(root, action, env, log=None, started=None, always=False):
+        def spy(root, action, env, log=None, started=None, always=False, *, lines=None):
             given.append(action)
-            return real(root, action, env, log, started, always)
+            return real(root, action, env, log, started, always, lines=lines)
 
         with mock.patch.object(flow, "run_action", spy):
             self.assertTrue(self.script("verify.run")["ok"])

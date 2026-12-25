@@ -242,7 +242,8 @@ class CauseFromStructure(unittest.TestCase):
 
     def failed(self, text: str) -> dict:
         (self.base / "out.txt").write_text(text)
-        return flow.run_action(self.base, {"run": "cat out.txt; exit 1", "name": "check"}, {"PATH": "/usr/bin:/bin"})
+        return flow.run_action(self.base, {"run": "cat out.txt; exit 1", "name": "check"}, {"PATH": "/usr/bin:/bin"},
+                               lines=20)
 
     def key(self, text: str) -> str:
         return flow.cause_key(runlog.CHANGE, flow.failure_cause([self.failed(text)]))
@@ -266,10 +267,10 @@ class CauseFromStructure(unittest.TestCase):
 
     def test_what_a_person_reads_says_where_it_was_cut(self):
         done = self.failed("".join(f"line {n}\n" for n in range(100)))
-        why = flow._why([done], 20)
+        why = flow._why([done])
         self.assertIn("last 20 of 100 lines", why)
         self.assertTrue(why.endswith("line 99"), why)
-        self.assertNotIn("of 3 lines", flow._why([self.failed("a\nb\nc\n")], 20))  # nothing cut: nothing said
+        self.assertNotIn("of 3 lines", flow._why([self.failed("a\nb\nc\n")]))  # nothing cut: nothing said
 
     def test_a_cause_is_the_same_size_whatever_the_output(self):
         small, large = self.key("FAILED x\n"), self.key("".join(f"line {chr(97 + n % 26)}\n" for n in range(20000)))

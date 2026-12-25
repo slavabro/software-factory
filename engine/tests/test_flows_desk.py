@@ -1455,5 +1455,27 @@ class EngineFlowsTest(unittest.IsolatedAsyncioTestCase, Isolated, Served):
             self.assertEqual(len(runlog.recent(10)), 2)
 
 
+class WordsSayWhatTheNumbersShow(unittest.TestCase):
+    """A sentence about a figure follows the figure as shown, not a share or a change chosen in the code."""
+
+    def test_peoples_waiting_is_said_whenever_there_is_any(self):
+        from engine.desk import figures
+
+        for waiting, said in ((0.1, True), (0.01, True), (0.0, False)):
+            found = flowstats.Finding("build", 0.6, "agent", waiting, 5)
+            with self.subTest(waiting=waiting), mock.patch.object(flowstats, "finding", return_value=found):
+                words = figures.finding_words(flowstats.FlowTimes(finished=5), {}, {}, None)
+                self.assertEqual("People's waiting is" in words, said, words)
+
+    def test_spend_is_about_the_same_only_when_its_change_shows_as_none(self):
+        for this, before, same in ((100.4, 100.0, True), (103.0, 100.0, False), (97.0, 100.0, False)):
+            view = ops.CostsView(None, {}, 0.0, [], [], [], [], [], [], weeks={"p": (this, before)})
+            with self.subTest(this=this):
+                said = html.unescape(pages.spend_cell("p", Reading(view))[1])
+                self.assertEqual("about the same" in said, same, said)
+                if not same:
+                    self.assertIn("3%", said)
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -46,7 +46,6 @@ from . import agentsession, callflow, causes, closed, delivery, excerpt, flowsta
 from .config import Config
 from .merge import queue as lane_queue
 
-TAIL_LINES = 20  # of an action's output: what a cause is told apart by (failure_text); never stored
 
 
 class FlowError(ValueError):
@@ -339,7 +338,8 @@ def failure_text(results: list[dict[str, Any]], problem: str = "", declared: str
         return declared.strip()
     failed = next((r for r in reversed(results) if r["code"] != 0 and r["blocking"]), None)
     if failed is not None:
-        return f"`{failed['name']}` failed ({causes.said(failed['code'])}):\n" + "\n".join(failed["tail"])
+        said = failed["excerpt"]
+        return f"`{failed['name']}` failed ({causes.said(failed['code'])})" + (f":\n{said}" if said else "")
     return problem
 
 
@@ -1526,10 +1526,12 @@ def _close_outputs(project: sdlc.Project, run: runlog.Run, row: runlog.StepRow, 
 
 
 def run_action(root: Path, action: dict[str, Any], env: dict[str, str], log: Path | None = None,
-               started: Callable[[int], None] | None = None, always: bool = False) -> dict[str, Any]:
-    """One `before`/`after` action or command, in the repo's root: its name, kind, exit code, time and the tail of
-    its output (for whoever runs the step; the run log keeps only the code and the time). `log`: where the full output
-    of one that failed is kept. It runs until it ends: the factory gives it no time of its own (a step that waits ends
+               started: Callable[[int], None] | None = None, always: bool = False, *,
+               lines: int | None = None) -> dict[str, Any]:
+    """One `before`/`after` action or command, in the repo's root: its name, kind, exit code, time and an excerpt of
+    its output of `lines` (the project's `logs.excerpt_lines`, excerpt.py: what names a failure first, then the end,
+    and where the whole is; None: the whole of it), for whoever runs the step; the run log keeps only the code and the time. `log`: where
+    the full output of one that failed is kept. It runs until it ends: the factory gives it no time of its own (a step that waits ends
     at its own declared wait), only a `timeout_seconds` its project declared stops it. It runs in its own process
     group, and stopped (at that limit, or the step stopped under it: a cancel, a shutdown) the whole group goes with
     it. `started` is told the group's id once it runs, so whoever runs the step can stop it."""
@@ -1560,20 +1562,22 @@ def run_action(root: Path, action: dict[str, Any], env: dict[str, str], log: Pat
             runner.stop_group(proc)  # the step stopped under it: the command goes, with all it started
             raise
     result = {"name": name, "kind": kind, "code": code, "seconds": round(time.monotonic() - started_at, 3),
-              "blocking": action.get("blocking", True), "tail": output.splitlines()[-TAIL_LINES:],
+              "blocking": action.get("blocking", True),
               "lines": len(output.splitlines()), "said": said_digest(output)}  # the whole of it, as two tries of one failure compare
     if log is not None and (code != 0 or always):  # `always`: a passing command's whole output is kept too
         with contextlib.suppress(OSError):
             log.parent.mkdir(parents=True, exist_ok=True)
             log.write_text(f"$ {name}\n{output}")
             result["log"] = str(log)
+    said = output.strip("\n")
+    result["excerpt"] = said if lines is None else excerpt.excerpt(said, lines, result.get("log", ""))
     return result
 
 
 def _actions(run: runlog.Run, seq: int, attempt: int, step: str, phase: str,
              actions: list[dict[str, Any]], given: dict[str, str] | None = None,
              started: Callable[[int], None] | None = None, waits: bool = False,
-             whole: bool = False) -> tuple[bool, list[dict[str, Any]]]:
+             whole: bool = False, *, lines: int) -> tuple[bool, list[dict[str, Any]]]:
     """Run the actions in order, each recorded; stop at the first blocking failure, and (`waits`: a step whose block
     may wait on an event) at a command that says the step waits (its result's `waits`: what comes after it runs once
     the event came). (all blocking ones passed, results). `started`: told each one's process group as it starts.
@@ -1586,7 +1590,7 @@ def _actions(run: runlog.Run, seq: int, attempt: int, step: str, phase: str,
     for n, action in enumerate(actions, 1):
         log = out / f"output-{n}.txt" if whole and phase == "run" else failed_log
         result = run_action(Path(run.root), action, _env(run, step, phase, attempt, given), log, started,
-                            always=whole and phase == "run")
+                            always=whole and phase == "run", lines=lines)
         runlog.hook(run.id, seq, phase, str(result["name"]), result["kind"], result["code"], result["seconds"])
         results.append(result)
         if result["code"] != 0 and result["blocking"]:
@@ -1596,28 +1600,14 @@ def _actions(run: runlog.Run, seq: int, attempt: int, step: str, phase: str,
     return True, results
 
 
-def _why(results: list[dict[str, Any]], lines: int) -> str:
-    """Why the actions stopped: the blocking one that failed, its exit code and what it printed, as an excerpt of
-    `lines` (excerpt.py: what names the failure first, then the end, and where the whole is), so a person reads the
-    reason without re-running the hook."""
+def _why(results: list[dict[str, Any]]) -> str:
+    """Why the actions stopped: the blocking one that failed, its exit code and what it printed, as its excerpt
+    (run_action), so a person reads the reason without re-running the hook."""
     failed = next((r for r in reversed(results) if r["code"] != 0 and r["blocking"]), None)
     if failed is None:
         return ""
-    said = _said(failed, lines)
+    said = failed["excerpt"]
     return f"`{failed['name']}` failed ({causes.said(failed['code'])})" + (f":\n{said}" if said else "")
-
-
-def _said(failed: dict[str, Any], lines: int) -> str:
-    """What a failed command printed, as its excerpt: read from its whole output, else (none was kept) its tail."""
-    try:
-        whole = Path(failed["log"]).read_text(errors="replace").split("\n", 1)[1] if failed.get("log") else None
-    except (OSError, IndexError):
-        whole = None
-    if whole is None:  # only the tail was kept: say where it was cut, as an excerpt does
-        tail, every = failed["tail"], failed.get("lines", 0)
-        cut = f"(last {len(tail)} of {every} lines)\n" if every > len(tail) else ""
-        return (cut + "\n".join(tail)).strip()
-    return excerpt.excerpt(whole.strip("\n"), lines, failed["log"])
 
 
 CAUSE = re.compile(r"error|cannot|can't|not found|no such|no rule|failed|\bfail\b|refused|denied|missing|not permitted", re.I)
@@ -1691,10 +1681,10 @@ def _begin(project: sdlc.Project, run_id: str, step: str, model: str, own_sessio
                 "out": str(outputs.folder(run.id, step, row.attempt)), "context": context(project, entry, run, row.attempt)}
     problem = behind or problem
     ok, results = (False, []) if problem else _actions(run, row.seq, row.attempt, step, "before", entry["before"],
-                                                       given)
+                                                       given, lines=project.cfg.logs.excerpt_lines)
     found: dict[str, Any] = {}
     if not ok:
-        problem = problem or _why(results, project.cfg.logs.excerpt_lines)
+        problem = problem or _why(results)
         _, found = _close_outputs(project, run, row, entry, False, problem)
         runlog.end(run_id, "failed", cause=runlog.CHANGE)  # what it needs (a merge, an input, a check) is the change's
     return {"step": step, "ok": ok, "model": used, "attempt": row.attempt, "hooks": results,
@@ -1726,9 +1716,10 @@ def _end(project: sdlc.Project, run_id: str, step: str, result: str, problem: st
     results: list[dict[str, Any]] = []
     if result == "ok" and not checked:
         given = input_values(project, run, entry, open_step.attempt)
-        ok, results = _actions(run, open_step.seq, open_step.attempt, step, "after", entry.get("after", []), given)
+        ok, results = _actions(run, open_step.seq, open_step.attempt, step, "after", entry.get("after", []), given,
+                                 lines=project.cfg.logs.excerpt_lines)
         result = "ok" if ok else "failed"
-        problem = problem or _why(results, project.cfg.logs.excerpt_lines)
+        problem = problem or _why(results)
     if asked := _asks_note(run_id, open_step):
         problem = f"{problem}; {asked}" if problem else asked
     if result != "interrupted" and (moved := head_moved(run, open_step)):
@@ -1761,9 +1752,9 @@ def check(project: sdlc.Project, run_id: str, step: str, attempt: int = 0,
             raise FlowError(f"step `{step}` is not the open step of run `{run_id}`")
         entry = {e["id"]: e for e in plan(project, run.process)}[step]
         given = input_values(project, run, entry, open_step.attempt)
-        ok, results = _actions(run, open_step.seq, open_step.attempt, step, "after", entry.get("after", []), given)
-        lines = project.cfg.logs.excerpt_lines
-        why, said = ("", "") if ok else (_why(results, lines), check_feedback(results, lines))
+        ok, results = _actions(run, open_step.seq, open_step.attempt, step, "after", entry.get("after", []), given,
+                                 lines=project.cfg.logs.excerpt_lines)
+        why, said = ("", "") if ok else (_why(results), check_feedback(results))
         if ok and discussed:
             out = outputs.folder(run.id, step, open_step.attempt)
             from_repo = sdlc.made_from_repo(entry.get("makes", []), entry.get("inputs", {}))
@@ -1805,12 +1796,12 @@ def stuck_feedback(fact: str) -> str:
     return f"{fact}. Change something before trying it again, or ask."
 
 
-def check_feedback(results: list[dict[str, Any]], lines: int) -> str:
+def check_feedback(results: list[dict[str, Any]]) -> str:
     """The next prompt to the agent when a check failed: which check, and what it printed (its excerpt)."""
     failed = next((r for r in reversed(results) if r["code"] != 0 and r["blocking"]), None)
     if failed is None:
         return ""
-    shown = _said(failed, lines)
+    shown = failed["excerpt"]
     return (f"The check `{failed['name']}` ran after you said you were done and failed ({causes.said(failed['code'])}). "
             f"Its output:\n\n{shown}\n\nFix what it names, then say you are done; the check runs again.")
 
@@ -1867,7 +1858,8 @@ def _execute(project: sdlc.Project, run_id: str, step: str, act: Act | None,
         outputs.result_path(outputs.folder(run.id, step, row.attempt)).unlink(missing_ok=True)  # each read says anew
         names = named_tiers(entry)
         ok, results = (False, []) if problem else _actions(run, row.seq, row.attempt, step, "run", actions, given,
-                                                                   started, bool(entry.get("waits")), whole=bool(names))
+                                                                   started, bool(entry.get("waits")), whole=bool(names),
+                                                                   lines=project.cfg.logs.excerpt_lines)
         waits = outputs.read_waits(outputs.folder(run.id, step, row.attempt)) if ok and entry.get("waits") else None
         if waits is not None:  # not yet: the step stays open, the run held for the event and holding no place
             said = outputs.read_result(outputs.folder(run.id, step, row.attempt))[0]
@@ -1891,7 +1883,7 @@ def _execute(project: sdlc.Project, run_id: str, step: str, act: Act | None,
     # missing (that is the work's failure, which `on_fail` counts)
     word = "" if problem else outputs.read_outcome(outputs.folder(run.id, step, row.attempt))
     commands_ok = ok
-    ok, found = _close_outputs(project, run, row, entry, ok, problem or ("" if ok else _why(results, project.cfg.logs.excerpt_lines)))
+    ok, found = _close_outputs(project, run, row, entry, ok, problem or ("" if ok else _why(results)))
     if ok:
         why = word if word in entry.get("outcomes", ()) and word in (entry.get("exits") or {}) else ""
     else:
@@ -1945,7 +1937,7 @@ def read_at_trigger(project: sdlc.Project, pid: str, *, executor: str = "engine"
         env = {**_env(probe, entry["id"], "run", 1), "FACTORY_OUT": str(out),
                "FACTORY_RESULT": str(outputs.result_path(out))}
         for command in step_commands(project, probe, entry):
-            got = run_action(Path(tmp), {"run": command, "name": command}, env)
+            got = run_action(Path(tmp), {"run": command, "name": command}, env, lines=project.cfg.logs.excerpt_lines)
             if got["code"] != 0:
                 return TriggerAnswer(False, f"the read failed: `{command}` exited {got['code']}")
         said = outputs.read_result(out)[0] or ""
