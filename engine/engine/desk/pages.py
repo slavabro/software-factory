@@ -300,13 +300,29 @@ def alert(key: str, word: str, html: str) -> str:
     return str(ui_detail.callout(key, html, word))
 
 
-def change_started(subject: str = "") -> str:
-    """A settings change: its settings.change run is started, and opens the PR as it goes (a page never waits on a
-    run), so Runs shows it. The one wording for every page that saves settings through a PR."""
+def change_started(subject: str = "", workflow: str = "") -> str:
+    """A settings change: its settings.change run (`workflow`, the save's) is started, and opens the PR as it goes (a
+    page never waits on a run). Read back from the run's record: the links its steps recorded (the PR) once they
+    have, why it failed if it did, else that it runs; the region asks again until then. The one wording for every
+    page that saves settings through a PR."""
     lead = f"{e(subject)}: " if subject else ""
+    run = runlog.of_workflow(workflow) if workflow else None
+    if run is None:
+        return str(ui_detail.callout("running", f'{lead}the change runs now; its PR is opened in a moment '
+                                     f'(<a href="/runs">Runs</a> shows its run); it applies once you merge it.',
+                                     "Started", live=True))
+    page = run_url_of(run.project, run.process, run.id)
+    links = [link for out in runlog.outputs(run.id) for link in out.get("links") or [] if link.get("url")]
+    if links:
+        opened = ", ".join(f'<a href="{e(link["url"])}">{e(link.get("label") or link["url"])}</a>' for link in links)
+        return str(ui_detail.callout("running", f"{lead}{opened} is open; the change applies once you merge it "
+                                     f'(<a href="{e(page)}">its run</a>).', "PR opened"))
+    if run.ended:
+        return str(ui_detail.callout("failed", f'{lead}the change opened no PR: <a href="{e(page)}">its run</a> '
+                                     "says why.", "Not opened"))
     return str(ui_detail.callout("running", f'{lead}the change runs now; its PR is opened in a moment '
-                                 f'(<a href="/runs">Runs</a> shows its run); it applies once you merge it.',
-                                 "Started", live=True))
+                                 f'(<a href="{e(page)}">its run</a>); it applies once you merge it.', "Started",
+                                 live=True))
 
 
 # ---- page frame ---------------------------------------------------------------------------------------------------
@@ -605,7 +621,7 @@ def confirm_template_override(settings: EngineSettings, project_id: str, name: s
 
 
 def template_notice(args: dict[str, str]) -> str:
-    return change_started(args.get("name", ""))
+    return change_started(args.get("name", ""), args.get("workflow", ""))
 
 
 def project_card(repo: ops.RepoView, gh: RepoGitHub | None, pins: tuple[str, ...] | None, full: bool,

@@ -572,7 +572,7 @@ def done_notice(args: Mapping[str, str], project_id: str) -> str:
             return notice("done", "Read", "the tracker was read just now.")
         return notice("running", "Reading", "the tracker is still being read.")
     if args.get("done") == "tasks-settings":
-        return change_started()
+        return change_started(workflow=args.get("workflow", ""))
     return ""
 
 
