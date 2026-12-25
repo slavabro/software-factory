@@ -18,6 +18,7 @@ from factory_runtime.temporal import get_client
 from engine import actions, api, discuss, ops, registry, settings as settings_mod, tokens
 from engine.desk import server as desk
 from engine.factory import flow as factory_flow, hostos as install_hostos, install, runlog, status, targets
+from engine.factory import ui_fmt as fmt
 from engine.readings import Readings
 from engine.settings import DEPLOYMENT, EngineSettings
 from engine.support import cli as support_cli
@@ -61,7 +62,16 @@ def run_line(run: runlog.Run, waits: ops.Waits | None = None) -> str:
     if run.ended is None and run.held:
         said = runlog.holds_words(run.held, run.data)
         state = status.text("paused", said[:1].upper() + said[1:])
-    return f"{run.project} · {run.process} · {run.subject or run.id}: {state} ({where}, started {run.started[:16]})"
+    line = f"{run.project} · {run.process} · {run.subject or run.id}: {state} ({where}, started {run.started[:16]})"
+    if (heard := ops.run_heard(run)) is not None:  # a session at work: what it was last heard doing, and when
+        line += f" · last heard {heard_words(heard)}"
+    return line
+
+
+def heard_words(heard: ops.Heard) -> str:
+    """"42 min ago: a Bash call in flight", and that it is overdue by the bound its own call declared."""
+    overdue = " (overdue: asked whether to stop it)" if heard.overdue else ""
+    return f"{fmt.duration(heard.seconds)} ago: {heard.what}{overdue}"
 
 
 def schedule_line(s: ops.ScheduleView) -> str:

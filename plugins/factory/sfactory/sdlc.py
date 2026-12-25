@@ -2560,7 +2560,8 @@ def _ruler_main(args: argparse.Namespace, cfg: Config) -> int:
               f"in a queue {fmt.duration(m['queue'])}")
         classes = ", ".join(f"{k} {v}" for k, v in sorted(f["classes"].items(), key=lambda kv: (-kv[1], kv[0])))
         print(f"  runs failed {f['runs_failed']} of {f['runs_ended']} ({share(f['failed_share'])})"
-              + (f" · by class: {classes}" if classes else ""))
+              + (f" · by class: {classes}" if classes else "")
+              + f" · stopped by a person mid-session {f['sessions_stopped']}")
         print(f"  machine time on repeated steps {share(f['repeated_share'])} · landings {f['landings']}, "
               f"rollout failed {f['rollouts_failed']} ({share(f['rollout_failed_share'])})")
         for sid, s in f["steps"].items():

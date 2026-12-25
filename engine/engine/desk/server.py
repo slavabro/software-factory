@@ -764,7 +764,8 @@ class Desk:
                                                       pages.flow_url(view.project_id, view.process)))
             return Response(200, pages.run_page(settings, view, run, ops.run_actions(run["id"]),
                                                 ops.run_plan(settings, runlog.get(run["id"])),
-                                                ops.run_slept(settings, run["id"])))
+                                                ops.run_slept(settings, run["id"]),
+                                                ops.run_heard(runlog.get(run["id"]))))
         if path == "/flow":
             try:
                 view = self.flow(settings, args.get("project", ""), args.get("process", ""))
