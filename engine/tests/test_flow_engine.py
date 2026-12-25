@@ -19,7 +19,9 @@ import sys
 import uuid
 import tempfile
 import time
+import types
 import unittest
+from typing import Any
 from collections.abc import Callable
 from datetime import timedelta
 from pathlib import Path
@@ -41,7 +43,7 @@ from engine.factory import config as factory_config
 from engine.factory import flow as factory_flow
 from engine.factory import sdlc as factory_sdlc
 from engine.factory import starts as factory_starts
-from engine.models import CiControlResult, EmitInput, FlowInput, FlowRef, FlowStepInput, SweepResult
+from engine.models import CiControlResult, EmitInput, EmitResult, FlowInput, FlowRef, FlowStepInput, SweepResult
 from engine.settings import NAMESPACE, TASK_QUEUE, EngineSettings
 from engine.worker import make_worker
 from engine.workflows import flow as flow_wf
@@ -1203,6 +1205,34 @@ class OneRunAtATime(EngineCase):
                     await ops.answer_flow(self.client, self.settings, first["run_id"], "approve", "approved"))
             self.assertEqual((done["state"], runlog.get(first["run_id"]).result), ("ok", "ok"))
             self.assertEqual(self.runs("hears"), [])
+
+    async def test_news_that_could_not_be_sent_is_owed_and_sent_at_the_next_pass_never_lost(self):
+        """A failed emit is owed, kept in the engine's state: the next news told, or the next event poll, sends it
+        first, under its own id (so a send that lands twice starts nothing twice)."""
+        sent: list[str] = []
+        down = [True]
+
+        async def send(client: Any, settings: Any, inp: EmitInput) -> EmitResult:
+            if down:
+                raise RuntimeError("the server is restarting")
+            sent.append(inp.id)
+            return EmitResult()
+
+        run = types.SimpleNamespace(id="r-1")
+        failed = EmitInput(event="run.failed", repo=str(self.repo), id="run:r-1:1", data={"run": "r-1"})
+        with mock.patch.object(flow_acts, "emit", send):
+            await self.acts._tell(None, run, failed)  # never raises: news never fails the run it is about
+            self.assertEqual(sent, [])
+            down.clear()
+            await self.acts._tell(None, run, EmitInput(event="run.succeeded", repo=str(self.repo), id="run:r-2:1"))
+            self.assertEqual(sent, ["run:r-1:1", "run:r-2:1"])  # the owed news first, then the new
+            down.append(True)
+            await self.acts._tell(None, run, failed.model_copy(update={"id": "run:r-3:1"}))
+            down.clear()
+            await self.acts.poll_events()  # the event poll's pass sends what is owed too
+            self.assertEqual(sent[2:], ["run:r-3:1"])
+            await self.acts.poll_events()
+            self.assertEqual(sent[2:], ["run:r-3:1"])  # sent once: nothing is owed any more
 
     async def test_a_plain_flow_following_its_own_end_stops_at_the_chains_depth(self):
         self.commit({".factory/processes/echo.json": json.dumps(ECHO)})
