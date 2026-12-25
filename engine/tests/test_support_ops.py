@@ -203,8 +203,7 @@ class WhatApprovingDoes(unittest.TestCase):
         approve = steps._options(asked, 24)[0]
         self.assertEqual((approve["label"], approve["effect"]), (
             "Approve: run CI again",
-            "Support will run CI again. If that does not hold, it may do it again while the project's tries are left "
-            "(asking you first if this operation is set to ask), then looks for the cause, then asks you."))
+            "Support will run CI again. If that does not hold, it looks for the cause, then asks you."))
 
 
 if __name__ == "__main__":

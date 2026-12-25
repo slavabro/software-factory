@@ -599,33 +599,36 @@ class FlowEngineTest(EngineCase):
         self.assertIn("✕ Could not stop", sweep_lines(failed)[0])  # a shape and a word, never a colour alone
         self.assertIn("Could not stop 1", pages.sweeps_html(failed, self.settings))
 
-    async def test_three_failed_runs_in_a_row_pause_the_flows_schedules(self):
+    async def test_a_run_failing_the_way_an_earlier_one_in_a_row_did_pauses_the_flows_schedules(self):
+        """Once for each cause, across runs: the second run that fails as the first did pauses the schedules."""
         await schedules.reconcile(self.client, self.settings)
         handle = self.client.get_schedule_handle("schedule/local/demo/flow-after-0")
         await handle.unpause(note="resumed")
         async with self.worker:
             await self.current()
-            for n in range(3):  # `after` fails in its own worktree (no `built`): a failed check each time
+            ids = []
+            for n in range(2):  # `after` fails in its own worktree (no `built`): the same failed check each time
                 res = await self.result(await ops.run_flow(self.client, self.settings, str(self.repo), "after"))
                 self.assertEqual(res["state"], "failed")
+                ids.append(res["run_id"])
                 state = (await handle.describe()).schedule.state
-                self.assertEqual(state.paused, n == 2, n)
-        self.assertIn("paused after 3 failed runs in a row", state.note)
-        self.assertEqual(runlog.failed_in_a_row("local/demo", "after"), 3)
+                self.assertEqual(state.paused, n == 1, n)
+        self.assertIn(f"paused: run {ids[1]} failed the way run {ids[0]} did", state.note)
+        self.assertEqual([r.id for r in runlog.failed_row("local/demo", "after")], ids[::-1])
 
-    async def test_three_worktrees_in_a_row_that_cannot_be_made_pause_the_flows_schedules(self):
+    async def test_worktrees_that_cannot_be_made_the_same_way_twice_pause_the_flows_schedules(self):
         self.commit({".factory.toml": (self.repo / ".factory.toml").read_text() + '\n[worktree]\nsetup = ["exit 7"]\n'})
         await schedules.reconcile(self.client, self.settings)
         handle = self.client.get_schedule_handle("schedule/local/demo/flow-after-0")
         await handle.unpause(note="resumed")
         async with self.worker:
             await self.current()
-            for n in range(3):
+            for n in range(2):
                 res = await self.result(await ops.run_flow(self.client, self.settings, str(self.repo), "after"))
                 run = runlog.get(res["run_id"])
                 self.assertEqual((res["state"], run.result, run.steps), ("failed", "failed", []))
                 self.assertFalse(Path(run.root).exists())
-                self.assertEqual((await handle.describe()).schedule.state.paused, n == 2, n)
+                self.assertEqual((await handle.describe()).schedule.state.paused, n == 1, n)
 
     async def checked_run(self, process: str) -> tuple[dict, runlog.Run]:
         """A run of a one-step flow whose `after` check is sent back to the agent: its result and its run."""
@@ -1504,7 +1507,7 @@ class Dispatching(EngineCase):
             self.assertEqual({runlog.get(r).result for r in stopped}, {"stopped"})
             self.assertEqual(self.runs("deliver"), [])
 
-    async def test_a_task_that_always_fails_is_tried_twice_then_left_alone(self):
+    async def test_a_task_that_fails_the_same_way_is_tried_twice_then_left_alone(self):
         (self.base / "broken").touch()
         async with self.worker:
             await self.current()
@@ -1516,7 +1519,8 @@ class Dispatching(EngineCase):
             self.assertEqual([r.result for r in self.runs("deliver")], ["failed", "failed"])
             last = self.runs("dispatch")[-1]
             self.assertEqual([s.step for s in last.steps], ["look"])  # nothing triaged again
-            self.assertEqual(dispatch.kept(last, "queue.json")["held"], [{"key": key, "why": "2 runs in a row failed"}])
+            self.assertEqual(dispatch.kept(last, "queue.json")["held"], [{
+                "key": key, "why": "its last run failed the way an earlier one in a row did: start it by hand"}])
             self.assertEqual(len(self.asked()), 2)
 
 

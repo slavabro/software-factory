@@ -205,7 +205,7 @@ def run_checks(forge, reads=None, log=lambda head: "FAILED tests/test_x.py::test
     reads = reads or len(forge.states)
     while code is None and n < reads:
         code, _ = checks.check_once(forge, 7, kw.get("policy", POLICY), said.append, log, kw.get("hold", lambda h: None),
-                                    kw.get("reruns", 0), out=out, configured=kw.get("configured", lambda: True))
+                                    out=out, configured=kw.get("configured", lambda: True))
         n += 1
     return code, "\n".join(said)
 
@@ -235,18 +235,19 @@ class ChecksTests(unittest.TestCase):
         red = pr(checks=(Check("Tests", True, "failure", "t1"), Check("CI OK", True, "failure", "t1")))
         running = pr(checks=(Check("Tests", False), Check("CI OK", False)))
         forge = FakeForge(red, red, running, pr())  # woken before the re-run shows: still the run before it
-        self.assertEqual(run_checks(forge, reruns=1, out=self.out)[0], 0)
+        self.assertEqual(run_checks(forge, out=self.out)[0], 0)
         self.assertEqual(forge.calls.count("rerun-failed"), 1)
         again = pr(checks=(Check("Tests", True, "failure", "t2"), Check("CI OK", True, "failure", "t2")))
         forge = FakeForge(red, running, again)
-        code, said = run_checks(forge, reruns=1, out=Path(str(self.out) + "2"))
+        code, said = run_checks(forge, out=Path(str(self.out) + "2"))
         self.assertEqual((code, forge.calls.count("rerun-failed")), (1, 1))  # red again: it counts, with the log
-        self.assertIn("running the failed jobs again (1 of 1)", said)
+        self.assertIn("running the failed jobs again, once", said)
 
     def test_red_checks_hand_back_the_failed_jobs_log_and_exit_1(self):
         red = pr(checks=(Check("Tests", True, "failure"), Check("CI OK", True, "failure")))
         asked = []
-        code, said = run_checks(FakeForge(red), log=lambda head: asked.append(head) or "FAILED test_y - assert 1 == 2")
+        code, said = run_checks(FakeForge(red, rerun=False),  # red once its one re-run is had (here refused): it counts
+                                log=lambda head: asked.append(head) or "FAILED test_y - assert 1 == 2")
         self.assertEqual((code, asked), (1, [HEAD]))
         self.assertIn("failed: CI OK, Tests", said)
         self.assertTrue(said.rstrip().endswith("FAILED test_y - assert 1 == 2"), said)  # the log last: a step's tail shows it
@@ -257,14 +258,14 @@ class ChecksTests(unittest.TestCase):
         def broken(head):
             raise RuntimeError("gh: not logged in")
 
-        code, said = run_checks(FakeForge(red), log=broken)
+        code, said = run_checks(FakeForge(red, rerun=False), log=broken)
         self.assertEqual(code, 1)
         self.assertIn("the log could not be read: gh: not logged in", said)
 
     def test_it_judges_only_once_nothing_runs(self):
         mid = pr(checks=(Check("Tests", True, "failure"), Check("Lint", False)))
         red = pr(checks=(Check("Tests", True, "failure"), ok("Lint")))
-        forge = FakeForge(mid, red)
+        forge = FakeForge(mid, red, rerun=False)
         self.assertEqual(run_checks(forge)[0], 1)
         self.assertEqual(forge.states, [red])  # read twice: it waited for Lint
 

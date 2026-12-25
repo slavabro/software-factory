@@ -375,14 +375,14 @@ run = ["refetch", "FEED={feed}"]
             run = await self.support_run()
             [item] = ops.inbox(self.settings)  # the case's question; the run's own is the case's to answer
             self.assertEqual(await self.asks_again(flaky), "check")
-        self.assertEqual(self.levels(), [model.L1, model.L1, model.L2, model.L3])
+        self.assertEqual(self.levels(), [model.L1, model.L2, model.L3])
         self.assertEqual((item["run"], item["title"], item["case"]["question"], item["case"]["why"]),
                          (run.id, "Flaky failed the same way again", "What should support do about it?",
                           "Open the account"))
         self.assertEqual(item["case"]["headline"], "Flaky failed the same way again. the account is closed")
         self.assertEqual(item["case"]["unknown"], ["since when"])
         self.assertRegex(item["case"]["words"],
-                         rf"^Tried: resume the run: run {flaky} goes on past check; resume the run: .*; one diagnosis$")
+                         rf"^Tried: resume the run: run {flaky} goes on past check; one diagnosis$")
         self.assertEqual([o["recommended"] for o in item["case"]["options"]], [True, False, False])
         self.assertEqual(len(self.called(self.notifier)), 1)
 
@@ -780,8 +780,8 @@ class Guards(Department):
         for process, causes, said in (("world", ("world", "engine", "world"), "world"),
                                       ("mixed", ("world", "change", "engine"), "change")):
             with self.subTest(process):
-                last = [failed(process, c) for c in causes][-1]
-                self.assertEqual(flow_acts._cause_of_all(last, 3), said)
+                row = [failed(process, c) for c in causes][::-1]  # newest first, as runlog.failed_row reads them
+                self.assertEqual(flow_acts._cause_of_all(row), said)
 
     async def test_one_repos_failed_send_holds_back_no_other(self) -> None:
         other = self.base / "other"
@@ -954,7 +954,7 @@ class Operations(Department):
             await self.until(lambda: all(r.ended for r in runlog.recent()), "every run to end")
             return got
 
-    async def test_an_operation_set_to_off_is_never_next_and_one_that_cannot_act_spends_a_try(self) -> None:
+    async def test_an_operation_set_to_off_is_never_next_and_one_that_cannot_act_spends_the_round_s_try(self) -> None:
         self.merge({".factory.toml": (self.repo / ".factory.toml").read_text() + """
 [support.operations]
 resume-run = "off"
@@ -980,13 +980,12 @@ run = ["refetch"]
             self.merge({".factory.toml": (self.repo / ".factory.toml").read_text().replace(
                 "enabled = true", "enabled = true\nmax_handling = 3")})
             await self.send("feed.stale")
-            for tries in (1, 2):
-                await self.until(lambda tries=tries: self.log.get(2) and self.case(2).state == model.DUE
-                                 and len(self.levels(2)) == tries and len(self.called("refetch")) == tries, f"try {tries}")
-                await self.until(self.stopped, "its run to end")
-                await self.sweep()
-            await self.until(lambda: model.L2 in self.levels(2), "the diagnosis after two tries")
-        self.assertEqual([a.result for a in self.log.attempts(2)], [model.FAILED, model.FAILED, model.DONE])
+            await self.until(lambda: self.log.get(2) and self.case(2).state == model.DUE
+                             and len(self.levels(2)) == 1 and len(self.called("refetch")) == 1, "its one try")
+            await self.until(self.stopped, "its run to end")
+            await self.sweep()
+            await self.until(lambda: model.L2 in self.levels(2), "the diagnosis after its one try")
+        self.assertEqual([a.result for a in self.log.attempts(2)], [model.FAILED, model.DONE])
 
     async def test_an_operation_set_to_ask_is_offered_and_runs_on_a_yes(self) -> None:
         self.merge({".factory.toml": (self.repo / ".factory.toml").read_text() + """
