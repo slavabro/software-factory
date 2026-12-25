@@ -66,7 +66,7 @@ READERS: dict[str, Reader] = {r.kind: r for r in (
            local=True),  # what waits for you, and every project's support
     Reader("answered", "the action log", fresh=15, stale=120, retry=15, local=True),  # decisions answered, by days back
     Reader("overview.runs", "the run log", fresh=15, stale=120, retry=15, local=True),  # the Overview's run trend
-    Reader("overview.fleet", "the machine registry", fresh=15, stale=120, retry=15, local=True),  # its machines
+    Reader("fleet", "the machine registry", fresh=15, stale=120, retry=15, local=True),  # every machine and its roles
     Reader("overview.plan", "the deploy record", fresh=15, stale=120, retry=15, local=True),  # its deploy plan
     Reader("frame.health", "the engine", fresh=30, stale=120, retry=15),  # its health, on every page: not `local`, since
     # a change would make every next page wait for the engine to answer

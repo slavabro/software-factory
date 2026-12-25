@@ -92,7 +92,7 @@ class Reads:
     # the kept reads some of these came from (None: given as they are, as in tests): with no value yet, what they
     # hold is unknown (being read, or couldn't be read and why), never none
     runs_read: Reading[Any] | None = None  # the run log's runs (overview.runs); its error: the runs are unknown
-    machines_read: Reading[Any] | None = None  # registry.Machine list (overview.fleet)
+    machines_read: Reading[Any] | None = None  # registry.Machine list (the `fleet` reading)
     plan_read: Reading[Any] | None = None  # ops.DeployPlan or None (overview.plan)
     answered: Reading[Any] | None = None  # answered_today (answered)
     inbox: Reading[Any] | None = None  # waiting (inbox)
