@@ -849,7 +849,7 @@ injection**:
   answer a decision and to change production, and a run or an event the CLI starts is no person's.
 - Every agent the factory runs is denied `factory engine flow answer`, `factory sdlc run answer`,
   `factory engine do answer`, `factory engine do production-*`, `factory engine do flow-*`, `env`, `printenv`,
-  `export`, `unset`, any `factory engine` command naming support (`support`, `do support-close`, `act --action
+  a bare `export` and its options (`export -n` un-exports; setting a variable, `export NAME=value`, runs), `unset`, any `factory engine` command naming support (`support`, `do support-close`, `act --action
   support.close`) and anything naming `FACTORY_FLOW_RUN`
   (`runner.FLOW_DENIED`, which also guards held pull requests and git plumbing), whatever a project's `[agent]`
   allows: a deny wins over an allow such as `Bash(factory *)`. The brief writer gets no Bash at all: it only reads
