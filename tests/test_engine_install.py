@@ -23,6 +23,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "plugins" / "factor
 
 from sfactory import engine, hostos, stores  # noqa: E402
 
+SERVER_UP = engine.server_up  # the real one: each test's setUp stands a no-op in for it
+
 ROOT = Path(__file__).resolve().parents[1]
 
 
@@ -178,6 +180,51 @@ class EngineInstallTest(unittest.TestCase):
             engine._compose_call(("ps",), None)
         self.assertIn("Docker is required", str(caught.exception))
 
+    def test_the_server_is_up_once_its_one_shots_have_exited_each_exit_waited_for_not_polled(self):
+        calls = []
+
+        def compose(*args, check=True, file=None):
+            calls.append(args)
+            said = {"temporal-schema": "0", "temporal-setup": self.setup_exit}.get(args[-1], "") if args[0] == "wait" else ""
+            return subprocess.CompletedProcess(args, 0, said + "\n", "")
+
+        self.setup_exit = "0"
+        with mock.patch.object(engine, "compose", compose), \
+                mock.patch.object(engine.time, "sleep", side_effect=AssertionError("a wait is an event, not a look")):
+            SERVER_UP()
+            self.assertEqual([c[0] for c in calls], ["up", "wait", "wait"])
+            self.setup_exit = "1"
+            with self.assertRaises(SystemExit) as caught:
+                SERVER_UP()
+        self.assertIn("temporal-setup failed", str(caught.exception))
+
+    def test_a_deploy_makes_its_build_current_once_temporal_has_it_for_as_long_as_its_worker_runs(self):
+        """No count of tries and no clock: the worker's first poll registers the build, and a worker that stopped
+        never will, which ends the deploy at once."""
+        tries, running = [], [True]
+
+        def cli(python, *args, capture=False):
+            if args[0] == "set-current":
+                tries.append(1)
+                return subprocess.CompletedProcess(args, 0 if len(tries) > 200 else 1, "", "no such version yet")
+            return subprocess.CompletedProcess(args, 0, "", "")
+
+        with mock.patch.object(engine, "snapshot", return_value=("b1", self.tmp / "b1")), \
+             mock.patch.object(engine, "ensure_venv", return_value=self.tmp / "py"), \
+             mock.patch.object(engine, "_service_present", return_value=True), \
+             mock.patch.object(engine, "current_build", return_value="b1"), \
+             mock.patch.object(hostos, "running", lambda label, run=None: running[0]), \
+             mock.patch.object(hostos, "time", types.SimpleNamespace(monotonic=lambda: 0.0, sleep=lambda s: None)), \
+             mock.patch.object(engine, "engine_cli", cli), mock.patch.object(engine, "retire", return_value=[]), \
+             mock.patch.object(engine, "start_desk", return_value=None):
+            engine.deploy()
+            self.assertEqual(len(tries), 201)  # more than any count of tries a deploy once allowed
+            tries.clear()
+            running[0] = False
+            with self.assertRaises(SystemExit) as caught:
+                engine.deploy()
+        self.assertIn("its worker stopped", str(caught.exception))
+
     def test_a_deploy_records_the_source_once_its_build_is_current(self):
         order = []
 
@@ -236,7 +283,8 @@ class EngineInstallTest(unittest.TestCase):
         self.assertIn("KillMode=mixed", unit)
         self.assertIn(f"StandardOutput=append:{self.tmp / 'state' / 'desk.log'}", unit)
 
-    def services(self, platform: str, gone_after: int = 0, bootstrap_fails: int = 0) -> list[list[str]]:
+    def services(self, platform: str, gone_after: int = 0, bootstrap_fails: int = 0,
+                 bootstrap_code: int = 0) -> list[list[str]]:
         """Service-manager calls recorded, not made, against a fake launchd whose bootout takes `gone_after` more
         `print`s to finish (it is asynchronous) and whose first `bootstrap_fails` bootstraps fail; the plist and unit
         files in the temp dir."""
@@ -264,6 +312,8 @@ class EngineInstallTest(unittest.TestCase):
                 if fails[0]:
                     fails[0] -= 1
                     return subprocess.CompletedProcess(cmd, 5, "", "Bootstrap failed: 5: Input/output error")
+                if bootstrap_code:
+                    return subprocess.CompletedProcess(cmd, bootstrap_code, "", f"Bootstrap failed: {bootstrap_code}")
                 loaded[Path(cmd[3]).stem] = -1
             return subprocess.CompletedProcess(cmd, 0, "", "")  # systemd: every step works, every unit active
 
@@ -291,12 +341,17 @@ class EngineInstallTest(unittest.TestCase):
         first = verbs.index("bootstrap")
         self.assertEqual(verbs[:first].count("print"), 4)  # bootout returned at once; it was gone on the 4th look
 
+    def test_a_long_teardown_is_waited_out_with_no_stop_wait_of_ours(self):
+        """launchd's own ExitTimeOut bounds the job's stop; what it says while it tears the job down is waited out."""
+        calls = self.services("darwin", bootstrap_fails=10 ** 3)
+        self.assertEqual(engine.start_desk("b1"), f"launchd {engine.DESK_LABEL} on build b1")
+        self.assertEqual(sum(1 for c in calls if c[1:2] == ["bootstrap"]), 10 ** 3 + 1)
+
     def test_a_desk_that_wont_start_is_said_and_the_deploy_goes_on(self):
-        calls = self.services("darwin", bootstrap_fails=10 ** 6)  # launchd says it is tearing down past the stop wait
+        calls = self.services("darwin", bootstrap_code=78)  # launchd refuses it for another reason
         said = engine.start_desk("b1")
         self.assertIn("did not start on build b1", said)
-        self.assertIn("Input/output error", said)
-        self.assertEqual(sum(1 for c in calls if c[1:2] == ["bootstrap"]), 2 * engine.DESK_STOP_WAIT + 1)  # each look
+        self.assertEqual(sum(1 for c in calls if c[1:2] == ["bootstrap"]), 1)  # no use asking again
         order = []
         with mock.patch.object(engine, "snapshot", return_value=("b1", self.tmp / "b1")), \
              mock.patch.object(engine, "ensure_venv", return_value=self.tmp / "py"), \
@@ -317,7 +372,7 @@ class EngineInstallTest(unittest.TestCase):
         second = second[len(second) - second[::-1].index("bootout") - 1:]  # the restart of a loaded worker
         self.assertEqual(second, ["bootout", "print", "print", "print", "bootstrap"])
         self.assertEqual(sum(1 for c in calls if c[1:2] == ["bootstrap"]), 3)  # 1 failure, then two starts
-        self.services("darwin", bootstrap_fails=10 ** 6)
+        self.services("darwin", bootstrap_code=78)  # launchd refuses it
         with self.assertRaises(SystemExit) as caught:
             engine.start_worker("b2", self.tmp / "b2", self.tmp / "py")
         self.assertIn("did not start", str(caught.exception))
@@ -329,7 +384,7 @@ class EngineInstallTest(unittest.TestCase):
         self.assertFalse([c for c in calls if "restart" in c])
 
     def test_an_agent_that_does_not_start_fails_the_join(self):
-        self.services("darwin", bootstrap_fails=10 ** 6)
+        self.services("darwin", bootstrap_code=78)  # launchd refuses it
         with self.assertRaises(SystemExit) as caught:
             engine.start_agent()
         self.assertIn("the agent did not start", str(caught.exception))
@@ -798,7 +853,9 @@ class EngineInstallTest(unittest.TestCase):
         self.assertEqual(svc.argv, ["/b/abc123/.venv/bin/python", "-m", "engine.worker", "--build-id", "abc123"])
         self.assertEqual(svc.cwd, Path("/b/abc123"))
         self.assertIs(svc.restart, hostos.Restart.ALWAYS)
-        self.assertGreaterEqual(svc.stop_timeout, 10 + 30)
+        # the worker's own graceful shutdown (stop_grace), then a cancelled activity's stop of its children (stop_grace)
+        self.assertEqual(svc.stop_timeout, 2 * engine.shared().stop_grace)
+        self.assertNotIn("ThrottleInterval", plistlib.loads(hostos.Launchd().render(svc)[f"{svc.label}.plist"]))
         self.assertIn("PATH", svc.env)
         plist = plistlib.loads(hostos.Launchd().render(svc)[f"{svc.label}.plist"])
         self.assertTrue(plist["KeepAlive"])
@@ -836,7 +893,8 @@ class EngineInstallTest(unittest.TestCase):
         self.assertIn("KillMode=mixed", unit)
         self.assertIn('ExecStart="/b/my builds/abc/.venv/bin/python" "-m" "engine.worker"', unit)
         self.assertIn('WorkingDirectory="/b/my builds/abc"', unit)
-        self.assertIn(f"TimeoutStopSec={engine.SHUTDOWN_ALLOWANCE}", unit)
+        self.assertIn(f"TimeoutStopSec={svc.stop_timeout}", unit)
+        self.assertNotIn("RestartSec", unit)  # the manager's own crash throttle
 
     def test_start_leaves_running_workers_alone(self):
         engine.BUILDS.mkdir(parents=True)

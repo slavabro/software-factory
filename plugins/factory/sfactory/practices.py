@@ -39,8 +39,6 @@ CHECKS = ("Design checks", "Signs in a diff")  # in references/checks.md
 KEYS = {"markers", "mode", "when", "when_text", "when_added", "version", "reviewed", "fixed"}
 NAME = re.compile(r"[a-z][a-z0-9-]*")
 MAX_LINES, MAX_DIGEST, MAX_DESCRIPTION, MAX_LISTED = 160, 15, 1024, 300  # a practice's lines (SKILL.md + checks), its digest, its description
-MAX_FILE = 1_000_000  # a file a `content:` marker will read
-MAX_CONTENT_FILES = 300  # files matching a `content:` glob that are read
 ADDENDUM_HEADING = "In this project"
 FENCE = "```"
 
@@ -547,7 +545,7 @@ class Repo:
             else:
                 file = self.cfg.root / path
                 try:
-                    text = file.read_text(errors="replace") if file.is_file() and file.stat().st_size <= MAX_FILE else ""
+                    text = file.read_text(errors="replace") if file.is_file() else ""
                 except OSError:
                     text = ""
             self._reads[key] = text
@@ -570,9 +568,9 @@ class Repo:
         return self._deps
 
     def matching(self, glob: str, regex: str) -> bool:
-        """Whether a tracked file matching `glob` holds `regex`, on either side; at most MAX_CONTENT_FILES files are read."""
+        """Whether a tracked file matching `glob` holds `regex`, on either side: every matching file is read."""
         pattern = re.compile(regex)
-        candidates = [p for p in self.paths if glob_match(p, glob)][:MAX_CONTENT_FILES]
+        candidates = [p for p in self.paths if glob_match(p, glob)]
         return any(pattern.search(self.read(p, side)) for p in candidates for side in (True, False))
 
 

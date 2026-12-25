@@ -20,6 +20,7 @@ from __future__ import annotations
 import contextlib
 import copy
 import datetime as dt
+import hashlib
 import io
 import json
 import os
@@ -41,11 +42,11 @@ from . import config as config_mod
 from . import gh as gh_mod
 from . import engine as engine_mod
 from . import lenses
-from . import agentsession, callflow, causes, closed, delivery, flowstats, locks, outputs, runenv, runlog, runner, sdlc, sources, targets, templates
+from . import agentsession, callflow, causes, closed, delivery, excerpt, flowstats, locks, outputs, runenv, runlog, runner, sdlc, sources, targets, templates
 from .config import Config
 from .merge import queue as lane_queue
 
-TAIL_LINES = 20  # of an action's output, shown to whoever runs the step; never stored
+TAIL_LINES = 20  # of an action's output: what a cause is told apart by (failure_text); never stored
 
 
 class FlowError(ValueError):
@@ -298,13 +299,16 @@ SLEPT_GO_ON = ("Your session was cut off while the machine slept, not by your wo
 
 # ---- the one rule for trying again: once per cause -------------------------------------------------------------------
 
-# What differs between two tries of the same failure and is not the failure: a clock time, a temporary path, a number on
-# its own (a count, a duration, a line). An identifier with digits in it (test_3) stays. The state a failure was against
-# (main moved: a new conflict) is no word to guess at, since a commit can read as a number: the step says it as a fact
-# (outputs.read_facts), which `cause_key` keeps as it is.
+# What differs between two tries of the same failure and is not the failure: a clock time, a temporary path, a random id
+# (a UUID), a memory address, a number on its own or with its unit (a count, a pid, a duration: 3.2s, 12ms). An
+# identifier with digits in it (test_3, v1.4) stays. The state a failure was against (main moved: a new conflict) is no
+# word to guess at, since a commit can read as a number: the step says it as a fact (outputs.read_facts), which
+# `cause_key` keeps as it is.
 _VOLATILE = re.compile(r"\d{4}-\d\d-\d\d[T ][\d:.]+(?:Z|[+-]\d\d:?\d\d)?"
                        r"|(?:/private)?/(?:tmp|var/folders)/\S*"
-                       r"|(?<![\w.])\d+(?:\.\d+)?(?![\w])", re.I)
+                       r"|\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b"
+                       r"|\b0x[0-9a-f]+\b"
+                       r"|(?<![\w.])\d+(?:\.\d+)?(?:[a-zµ]{1,2})?(?![\w])", re.I)
 
 
 def normal(text: str) -> str:
@@ -314,10 +318,23 @@ def normal(text: str) -> str:
     return "\n".join(line for line in lines if line)
 
 
+def failure_cause(results: list[dict[str, Any]], problem: str = "", declared: str = "") -> str:
+    """What failed, as two tries are told apart (`cause_key`): the step's own words for it when its command declared
+    them (its result file's `cause`), else the blocking action that failed, its exit and the whole of what it printed
+    (`said`: its normal form's digest, made as it ran), else the problem as the caller gave it."""
+    if declared.strip():
+        return declared.strip()
+    failed = next((r for r in reversed(results) if r["code"] != 0 and r["blocking"]), None)
+    if failed is not None:
+        return f"`{failed['name']}` failed ({causes.said(failed['code'])}):\n{failed.get('said', '')}"
+    return problem
+
+
 def failure_text(results: list[dict[str, Any]], problem: str = "", declared: str = "") -> str:
-    """What failed, as two tries are told apart: the step's own words for it when its command declared them (its result
+    """What failed, as a person reads it: the step's own words for it when its command declared them (its result
     file's `cause`), else the blocking action that failed, its exit code and the end of what it printed, else the
-    problem as the caller gave it (an agent's message, the world's error)."""
+    problem as the caller gave it (an agent's message, the world's error). Two tries are told apart by
+    `failure_cause`."""
     if declared.strip():
         return declared.strip()
     failed = next((r for r in reversed(results) if r["code"] != 0 and r["blocking"]), None)
@@ -367,11 +384,17 @@ def _keep_cause(run_id: str, step: str, item: dict[str, Any]) -> None:
         f.write(json.dumps(item) + "\n")
 
 
+def said_digest(text: str) -> str:
+    """Words as two tries of one failure compare them: their normal form (`normal`), as a digest of fixed size however
+    much was said."""
+    return hashlib.sha256(normal(text).encode()).hexdigest()
+
+
 def cause_key(cls: str, text: str, facts: Mapping[str, str] | None = None) -> str:
-    """A failure's cause, as the rule compares two: its class, its words normalised (`normal`), and the facts the step
-    knows about it (outputs.read_facts: the commit it failed against) as they are: a mask is for free text, and a
+    """A failure's cause, as the rule compares two: its class, its words normalised (`said_digest`), and the facts the
+    step knows about it (outputs.read_facts: the commit it failed against) as they are: a mask is for free text, and a
     fact is the state it failed against, so two commits are two causes whatever their characters."""
-    return f"{cls}\n{normal(text)}" + "".join(f"\n{name}: {value}" for name, value in sorted((facts or {}).items()))
+    return f"{cls}\n{said_digest(text)}" + "".join(f"\n{name}: {value}" for name, value in sorted((facts or {}).items()))
 
 
 def seen(run_id: str, step: str, cls: str, text: str) -> bool:
@@ -1110,8 +1133,6 @@ def task_file(run: runlog.Run, entry: dict[str, Any], attempt: int) -> Path | No
 
 
 REENTRY_FILES = ("feedback.md", "previous.md", "changes.md")  # what an agent step that runs again is given
-REASONS_SHOWN = 5  # what sent a step back since its last attempt, at most this many lines
-FILES_SHOWN = 20  # repo paths previous.md and changes.md list by name
 REENTRY_GIT_TIMEOUT = 30  # seconds for changes.md's git reads: flow_begin has 2 minutes, a hung git must not use them
 
 
@@ -1146,7 +1167,7 @@ def _reasons(project: sdlc.Project, run: runlog.Run, entry: dict[str, Any]) -> l
                 or prev.cause not in ((by.get(prev.step) or {}).get("exits") or {}):
             return []
         said = next((str(o.get("note") or "").strip() for o in runlog.outputs(run.id) if o["seq"] == prev.seq), "")
-        return [f"- {by[prev.step]['name']} failed" + (f": {_clip(said)}" if said else "") + "."]
+        return [f"- {by[prev.step]['name']} failed" + (f": {said}" if said else "") + "."]
     by = {e["id"]: e for e in plan(project, run.process)}
     written = runlog.outputs(run.id)
     notes = {o["seq"]: str(o.get("note") or "").strip() for o in written}
@@ -1163,11 +1184,11 @@ def _reasons(project: sdlc.Project, run: runlog.Run, entry: dict[str, Any]) -> l
                        "request's comments (`factory task show`, `gh pr view --comments`) and in the design's Open "
                        "Questions, then do that.")
         elif r.result in ("failed", "rejected"):
-            why.append(f"- {name} {r.result}" + (f": {_clip(said)}" if said else "") + ".")
+            why.append(f"- {name} {r.result}" + (f": {said}" if said else "") + ".")
         elif _routed(r, by):  # a passing word: what its command said is its summary
             said = summaries.get(r.seq) or said
-            why.append(f"- {name} reported {r.cause}" + (f": {_clip(said)}" if said else "") + ".")
-    return why[:REASONS_SHOWN]
+            why.append(f"- {name} reported {r.cause}" + (f": {said}" if said else "") + ".")
+    return why
 
 
 def _routed(row: runlog.StepRow, by: dict[str, dict[str, Any]]) -> bool:
@@ -1246,7 +1267,7 @@ def _previous_text(run: runlog.Run, last: runlog.StepRow, record: dict[str, Any]
     """previous.md: the step's last attempt as the run log has it."""
     kept = ", ".join(k["name"] for k in record.get("kept") or []) or "none"
     files = [f["path"] for f in record.get("files") or []]
-    changed = ", ".join(files[:FILES_SHOWN]) + (" …" if len(files) > FILES_SHOWN else "") if files else "nothing"
+    changed = ", ".join(files) if files else "nothing"
     commit = f" (commit {record['commit_sha'][:10]})" if record.get("commit_sha") else ""
     return "\n".join([
         "# Your last attempt", "",
@@ -1288,9 +1309,7 @@ def _changes_text(project: sdlc.Project, root: Path, base: str, now: str, now_he
     lines = [f"{len(files)} path(s) changed. The patch of one: `git diff {base} -- <path>` (a path added since and "
              "not committed shows no patch there: read the file itself).", *merged, ""]
     lines += [f"- {f['path']}: {f['change']}" + (f" (+{f['added']} -{f['removed']})" if f["added"] is not None else "")
-              for f in files[:FILES_SHOWN]]
-    if len(files) > FILES_SHOWN:
-        lines.append(f"- … and {len(files) - FILES_SHOWN} more: `git diff --stat {base}` lists them all.")
+              for f in files]
     return title + "\n".join(lines) + "\n"
 
 
@@ -1303,15 +1322,17 @@ def review_plan(project: sdlc.Project, run: runlog.Run, step: str, root: Path,
     latest attempt that ended ok and kept a report (`lenses.REPORT`), the person's words since (FULL_REVIEW asks for a
     full one), the bar the step after it holds the report to (`factory:review-bar`'s `fix`), and the branch's own change
     since that report's head (a path only the default branch's catch-up merge changed is not the branch's:
-    `outputs.branch_paths`). None when the step has not ended before in the run."""
+    `outputs.branch_paths`). With the plan, what a lens that runs again is told: `earlier` (the report's path),
+    `words` and `since` (its head). None when the step has not ended before in the run."""
     rows = [r for r in run.steps if r.step == step and r.ended]
     if not rows:
         return None
     records = {o["seq"]: o for o in runlog.outputs(run.id)}
-    earlier, since = None, rows[-1].seq
+    earlier, since, kept = None, rows[-1].seq, ""
     for r in reversed(rows):
         if r.result == "ok" and any(k.get("name") == lenses.REPORT for k in records.get(r.seq, {}).get("kept") or []):
-            earlier, _ = lenses.read_report(outputs.folder(run.id, step, r.attempt) / lenses.REPORT)
+            kept = str(outputs.folder(run.id, step, r.attempt) / lenses.REPORT)
+            earlier, _ = lenses.read_report(Path(kept))
             since = r.seq
             break
     words = " ".join(str(records.get(r.seq, {}).get("note") or "") for r in run.steps
@@ -1342,8 +1363,10 @@ def review_plan(project: sdlc.Project, run: runlog.Run, step: str, root: Path,
     rules = config_mod.protected_paths(project.cfg)
     rules_moved = bool(moved and lenses.matching([*rules, *(f"{r}/**" for r in rules), "CLAUDE.md", "**/CLAUDE.md"],
                                                  moved))
-    return lenses.plan_review(chosen, earlier=earlier, asked_full=FULL_REVIEW in words.lower(), moved=moved,
-                              moved_calls=calls, rules_moved=rules_moved, bar=bar)
+    decided = lenses.plan_review(chosen, earlier=earlier, asked_full=FULL_REVIEW in words.lower(), moved=moved,
+                                 moved_calls=calls, rules_moved=rules_moved, bar=bar)
+    # what a lens that runs again is told: the earlier report, the person's words, and the head the move is from
+    return {**decided, "earlier": kept if earlier is not None else "", "words": words.strip(), "since": head}
 
 
 def _write_reentry(project: sdlc.Project, run: runlog.Run, entry: dict[str, Any], row: runlog.StepRow) -> None:
@@ -1529,7 +1552,8 @@ def run_action(root: Path, action: dict[str, Any], env: dict[str, str], log: Pat
             runner.stop_group(proc)  # the step stopped under it: the command goes, with all it started
             raise
     result = {"name": name, "kind": kind, "code": code, "seconds": round(time.monotonic() - started_at, 3),
-              "blocking": action.get("blocking", True), "tail": output.splitlines()[-TAIL_LINES:]}
+              "blocking": action.get("blocking", True), "tail": output.splitlines()[-TAIL_LINES:],
+              "lines": len(output.splitlines()), "said": said_digest(output)}  # the whole of it, as two tries of one failure compare
     if log is not None and (code != 0 or always):  # `always`: a passing command's whole output is kept too
         with contextlib.suppress(OSError):
             log.parent.mkdir(parents=True, exist_ok=True)
@@ -1549,9 +1573,12 @@ def _actions(run: runlog.Run, seq: int, attempt: int, step: str, phase: str,
     a failed one's, in `log.txt`."""
     results = []
     out = outputs.folder(run.id, step, attempt)
+    failed_log = out / ("log.txt" if phase == "run" else f"{phase}-log.txt")  # a failed command's whole output
+    failed_log.unlink(missing_ok=True)  # each run of the phase says anew: one that now passes leaves no old failure's
     for n, action in enumerate(actions, 1):
-        log = (out / f"output-{n}.txt" if whole else out / "log.txt") if phase == "run" else None
-        result = run_action(Path(run.root), action, _env(run, step, phase, attempt, given), log, started, always=whole)
+        log = out / f"output-{n}.txt" if whole and phase == "run" else failed_log
+        result = run_action(Path(run.root), action, _env(run, step, phase, attempt, given), log, started,
+                            always=whole and phase == "run")
         runlog.hook(run.id, seq, phase, str(result["name"]), result["kind"], result["code"], result["seconds"])
         results.append(result)
         if result["code"] != 0 and result["blocking"]:
@@ -1561,27 +1588,26 @@ def _actions(run: runlog.Run, seq: int, attempt: int, step: str, phase: str,
     return True, results
 
 
-def _why(results: list[dict[str, Any]]) -> str:
-    """Why the actions stopped: the blocking one that failed, its exit code and the end of what it printed (its kept
-    tail, 1500 characters at most) with where the full output is, so a person reads the reason without re-running
-    the hook."""
+def _why(results: list[dict[str, Any]], lines: int) -> str:
+    """Why the actions stopped: the blocking one that failed, its exit code and what it printed, as an excerpt of
+    `lines` (excerpt.py: what names the failure first, then the end, and where the whole is), so a person reads the
+    reason without re-running the hook."""
     failed = next((r for r in reversed(results) if r["code"] != 0 and r["blocking"]), None)
     if failed is None:
         return ""
-    said = "\n".join(failed["tail"]).strip()
-    head = f"`{failed['name']}` failed ({causes.said(failed['code'])})"
-    if failed.get("log"):
-        head += f"\nFull output: {failed['log']}"
-    return head + (f":\n{said}" if said else "")[:1500]
+    said = _said(failed, lines)
+    return f"`{failed['name']}` failed ({causes.said(failed['code'])})" + (f":\n{said}" if said else "")
 
 
-def _clip(said: str, limit: int = 700) -> str:
-    """A step's note as the next agent is told it: the first two lines (what failed, where its full output is) and
-    the end, where a test run says what broke."""
-    if len(said) <= limit:
-        return said
-    head = "\n".join(said.splitlines()[:2])[:limit // 2]
-    return f"{head}\n…\n{said[-(limit - len(head)):]}"
+def _said(failed: dict[str, Any], lines: int) -> str:
+    """What a failed command printed, as its excerpt: read from its whole output, else (none was kept) its tail."""
+    try:
+        whole = Path(failed["log"]).read_text(errors="replace").split("\n", 1)[1] if failed.get("log") else None
+    except (OSError, IndexError):
+        whole = None
+    if whole is None:
+        return "\n".join(failed["tail"]).strip()
+    return excerpt.excerpt(whole.strip("\n"), lines, failed["log"])
 
 
 CAUSE = re.compile(r"error|cannot|can't|not found|no such|no rule|failed|\bfail\b|refused|denied|missing|not permitted", re.I)
@@ -1658,7 +1684,7 @@ def _begin(project: sdlc.Project, run_id: str, step: str, model: str, own_sessio
                                                        given)
     found: dict[str, Any] = {}
     if not ok:
-        problem = problem or _why(results)
+        problem = problem or _why(results, project.cfg.logs.excerpt_lines)
         _, found = _close_outputs(project, run, row, entry, False, problem)
         runlog.end(run_id, "failed", cause=runlog.CHANGE)  # what it needs (a merge, an input, a check) is the change's
     return {"step": step, "ok": ok, "model": used, "attempt": row.attempt, "hooks": results,
@@ -1692,7 +1718,7 @@ def _end(project: sdlc.Project, run_id: str, step: str, result: str, problem: st
         given = input_values(project, run, entry, open_step.attempt)
         ok, results = _actions(run, open_step.seq, open_step.attempt, step, "after", entry.get("after", []), given)
         result = "ok" if ok else "failed"
-        problem = problem or _why(results)
+        problem = problem or _why(results, project.cfg.logs.excerpt_lines)
     if asked := _asks_note(run_id, open_step):
         problem = f"{problem}; {asked}" if problem else asked
     if result != "interrupted" and (moved := head_moved(run, open_step)):
@@ -1701,7 +1727,7 @@ def _end(project: sdlc.Project, run_id: str, step: str, result: str, problem: st
     if result == "ok" and not ok:
         result = "failed"
     cls = (cause or runlog.CHANGE) if result == "failed" else ""
-    asks = _failed_again(run_id, open_step, cls, failure_text(results, problem), problem, ends="failed") \
+    asks = _failed_again(run_id, open_step, cls, failure_cause(results, problem), problem, ends="failed") \
         if result == "failed" and _runs_again(entry, cls) else ""
     if asks:  # the same failure again: a person says whether it runs again; the step stays open until they do
         agentsession.ask(run_id, step, asks, AGAIN)
@@ -1726,7 +1752,8 @@ def check(project: sdlc.Project, run_id: str, step: str, attempt: int = 0,
         entry = {e["id"]: e for e in plan(project, run.process)}[step]
         given = input_values(project, run, entry, open_step.attempt)
         ok, results = _actions(run, open_step.seq, open_step.attempt, step, "after", entry.get("after", []), given)
-        why, said = ("", "") if ok else (_why(results), check_feedback(results))
+        lines = project.cfg.logs.excerpt_lines
+        why, said = ("", "") if ok else (_why(results, lines), check_feedback(results, lines))
         if ok and discussed:
             out = outputs.folder(run.id, step, open_step.attempt)
             from_repo = sdlc.made_from_repo(entry.get("makes", []), entry.get("inputs", {}))
@@ -1740,7 +1767,7 @@ def check(project: sdlc.Project, run_id: str, step: str, attempt: int = 0,
                     ([f"write {', '.join(repo)} in the repo"] if repo else []) + ["change nothing else."]
                 said = "; ".join(parts)
                 said = said[0].upper() + said[1:]
-        asks = "" if ok else _failed_again(run.id, open_step, runlog.CHANGE, failure_text(results, why), why,
+        asks = "" if ok else _failed_again(run.id, open_step, runlog.CHANGE, failure_cause(results, why), why,
                                            ends="")
         if asks:
             agentsession.ask(run.id, step, asks, AGAIN)
@@ -1768,12 +1795,12 @@ def stuck_feedback(fact: str) -> str:
     return f"{fact}. Change something before trying it again, or ask."
 
 
-def check_feedback(results: list[dict[str, Any]]) -> str:
-    """The next prompt to the agent when a check failed: which check, and what it printed."""
+def check_feedback(results: list[dict[str, Any]], lines: int) -> str:
+    """The next prompt to the agent when a check failed: which check, and what it printed (its excerpt)."""
     failed = next((r for r in reversed(results) if r["code"] != 0 and r["blocking"]), None)
     if failed is None:
         return ""
-    shown = "\n".join(failed["tail"])
+    shown = _said(failed, lines)
     return (f"The check `{failed['name']}` ran after you said you were done and failed ({causes.said(failed['code'])}). "
             f"Its output:\n\n{shown}\n\nFix what it names, then say you are done; the check runs again.")
 
@@ -1854,7 +1881,7 @@ def _execute(project: sdlc.Project, run_id: str, step: str, act: Act | None,
     # missing (that is the work's failure, which `on_fail` counts)
     word = "" if problem else outputs.read_outcome(outputs.folder(run.id, step, row.attempt))
     commands_ok = ok
-    ok, found = _close_outputs(project, run, row, entry, ok, problem or ("" if ok else _why(results)))
+    ok, found = _close_outputs(project, run, row, entry, ok, problem or ("" if ok else _why(results, project.cfg.logs.excerpt_lines)))
     if ok:
         why = word if word in entry.get("outcomes", ()) and word in (entry.get("exits") or {}) else ""
     else:
@@ -1863,8 +1890,9 @@ def _execute(project: sdlc.Project, run_id: str, step: str, act: Act | None,
     out = outputs.folder(run.id, step, row.attempt)
     asks = ""
     if result in ("failed", "ok") and _runs_again(entry, why):  # ok: a word routed back, which runs work again too
-        text = failure_text(results, problem or found.get("note", ""), outputs.read_cause(out)) or why
-        asks = _failed_again(run.id, row, why, text, found.get("note", "") or text, ends=result,
+        text = failure_cause(results, problem or found.get("note", ""), outputs.read_cause(out)) or why
+        shown = failure_text(results, problem or found.get("note", ""), outputs.read_cause(out)) or why
+        asks = _failed_again(run.id, row, why, text, found.get("note", "") or shown, ends=result,
                              unbounded=_scripts_round(plan(project, run.process), entry, why),
                              facts=outputs.read_facts(out))
     if asks:  # the same failure again: a person says whether it runs again; the step stays open until they do
@@ -2305,10 +2333,10 @@ def estimate(spend: dict[str, Any], models: Iterable[str]) -> dict[str, Any]:
 
 @dataclass(frozen=True)
 class Usage:
-    """The project's turns since `since`, priced and staged as the costs page does: the slow part of a process's
-    spend (every transcript the usage store has). Its runs are read each time (the run log is quick), and spend is
-    worked out from both for any shape of the flow, a draft's included."""
-    since: dt.datetime
+    """The project's turns since `since` (None: every one), priced and staged as the costs page does: the slow part of
+    a process's spend (every transcript the usage store has). Its runs are read each time (the run log is quick), and
+    spend is worked out from both for any shape of the flow, a draft's included."""
+    since: dt.datetime | None
     records: tuple[Any, ...]
     # spend already worked out from these turns, by everything it depends on besides them (the flow's steps as
     # spend sees them, the models, the runs): a page shown again, or a draft that changes no step's skill, reuses it
@@ -2349,7 +2377,7 @@ class Figures:
                        self.times + other.times)
 
 
-def usage_of(projects: Mapping[str, sdlc.Project], since: dt.datetime, current: Path | None = None,
+def usage_of(projects: Mapping[str, sdlc.Project], since: dt.datetime | None, current: Path | None = None,
              skills: Mapping[str, set[str]] | None = None) -> dict[str, Usage]:
     """Each project's `Usage` from ONE read of the usage store: the costs page's settings (its prices and org) and one
     `session_records` call that stages every project's turns by its own skills. `current` is a repo whose config must
@@ -2368,12 +2396,13 @@ def usage_of(projects: Mapping[str, sdlc.Project], since: dt.datetime, current: 
     return {n: Usage(since, tuple(rs)) for n, rs in by_project.items()}
 
 
-def usage(project: sdlc.Project, since: dt.datetime) -> Usage:
-    """One project's `Usage` since `since`, for every flow of it (`project_spend` takes each flow's part)."""
+def usage(project: sdlc.Project, since: dt.datetime | None) -> Usage:
+    """One project's `Usage` since `since` (None: every turn), for every flow of it (`project_spend` takes each flow's
+    part)."""
     return usage_of({project.cfg.project: project}, since, project.cfg.root)[project.cfg.project]
 
 
-def project_spend(project: sdlc.Project, pid: str, since: dt.datetime, read: Usage | None = None,
+def project_spend(project: sdlc.Project, pid: str, since: dt.datetime | None, read: Usage | None = None,
                   runs: list[runlog.Run] | None = None,
                   reasons: Mapping[tuple[str, int], str] | None = None) -> dict[str, Any]:
     """`spend` over the usage store and the run log, with `times` (flowstats.measure) for the flow and each step
@@ -2396,7 +2425,7 @@ def project_spend(project: sdlc.Project, pid: str, since: dt.datetime, read: Usa
         return kept
     records = list(read.records)
     out = spend(project, pid, records, runs)
-    out["since"] = read.since.isoformat(timespec="seconds")
+    out["since"] = read.since.isoformat(timespec="seconds") if read.since else ""  # "": every run, no window
     out["runs"] = run_timelines(runs, records)
     out["lost"] = runs_lost(project, runs, {e["id"]: e["kind"] for e in entries}, read.since, reasons, out["runs"])
     times = flowstats.measure(runs, {e["id"]: e["kind"] for e in entries}, reasons)
@@ -2410,7 +2439,8 @@ def project_spend(project: sdlc.Project, pid: str, since: dt.datetime, read: Usa
     return out
 
 
-def runs_lost(project: sdlc.Project, runs: Sequence[runlog.Run], kinds: Mapping[str, str], since: dt.datetime,
+def runs_lost(project: sdlc.Project, runs: Sequence[runlog.Run], kinds: Mapping[str, str],
+              since: dt.datetime | None,
               reasons: Mapping[tuple[str, int], str], timelines: list[dict[str, Any]]) -> dict[str, Any]:
     """Where the machine time of a flow's runs was lost (flowstats.lost): each run's `account` set on its timeline
     (`timelines`, run_timelines' entries, as `lost`), and the window's, returned: its machine time, each class's seconds
@@ -2468,16 +2498,16 @@ def flow_figures(project: sdlc.Project, read: Usage) -> dict[str, Figures]:
     return out
 
 
-def settings_changes(project: sdlc.Project, repo: Path, since: dt.datetime,
+def settings_changes(project: sdlc.Project, repo: Path, since: dt.datetime | None,
                      until: dt.datetime) -> list[dict[str, str]]:
     """The settings changes that landed on the default branch in the window, oldest first: each commit of
     `origin/<default>`'s own line (a merge is one) that changed the project's config or its SDLC folder (its flows,
     tasks and actions), with when it landed and its title. Every way a setting changes ends there: a face's
     `settings.change` run, a flow edited on the Flows page, a change by hand. Read from `repo`'s git, so it works
-    with the engine down; [] when the branch can't be read."""
+    with the engine down; [] when the branch can't be read. `since` None: from the first commit."""
     branch = f"origin/{project.cfg.default_branch}"
     found = subprocess.run(["git", "log", "--first-parent", "--format=%H%x1f%cI%x1f%P%x1f%s%x1f%b%x1e",
-                            f"--since={since.isoformat()}", f"--until={until.isoformat()}", branch, "--",
+                            *([f"--since={since.isoformat()}"] if since else []), f"--until={until.isoformat()}", branch, "--",
                             config_mod.CONFIG_NAME, project.cfg.sdlc.dir], cwd=repo, capture_output=True, text=True)
     if found.returncode:
         return []
@@ -2507,10 +2537,10 @@ def person_waits(project_id: str, runs: Iterable[runlog.Run], since: dt.datetime
     return found
 
 
-def ruler(project: sdlc.Project, repo: Path, since: dt.datetime, until: dt.datetime | None = None,
+def ruler(project: sdlc.Project, repo: Path, since: dt.datetime | None, until: dt.datetime | None = None,
           process: str = "") -> dict[str, Any]:
     """The ruler: per flow of the project (or the one `process`), over the window [since, until), how long each task
-    took and where that time went (the machine, a person, a queue), the share of runs that failed and by which class,
+    took and where that time went (`since` None: from the first run) (the machine, a person, a queue), the share of runs that failed and by which class,
     the share of machine time on repeated steps, the share of landings that needed a revert or whose rollout failed (the
     lane's record), and each step's time and
     failures (flowstats.rule; a step's figures are flowstats.measure's, as the flow figures show them). With the
@@ -2522,7 +2552,8 @@ def ruler(project: sdlc.Project, repo: Path, since: dt.datetime, until: dt.datet
             if (runlog.parse_ts(r.started) or until) < until]
     waits = person_waits(project.cfg.project, runs, since, until)
     lane = lane_queue.entries(project.cfg.project, (lane_queue.LANDED,),  # the window's landings, and their reverts
-                              landed_since=since.astimezone(dt.timezone.utc).isoformat(timespec="microseconds"))
+                              landed_since=since.astimezone(dt.timezone.utc).isoformat(timespec="microseconds")
+                              if since else "")
     found = {"outputs": runlog.outputs_of(r.id for r in runs), "keys": cause_keys(runs),
              "reasons": runlog.reasons_of(r.id for r in runs)}  # where time was lost (flowstats.lost): the window's
     flows: dict[str, Any] = {}
@@ -2537,7 +2568,7 @@ def ruler(project: sdlc.Project, repo: Path, since: dt.datetime, until: dt.datet
             continue
         flows[pid] = {"name": str(project.processes[pid].get("name", pid)), "runs": len(mine),
                       **flowstats.rule(mine, entries, until, waits, lane, **found).as_dict()}
-    return {"project": project.cfg.project, "since": since.isoformat(timespec="seconds"),
+    return {"project": project.cfg.project, "since": since.isoformat(timespec="seconds") if since else "",
             "until": until.isoformat(timespec="seconds"), "flows": flows,
             "settings_changes": settings_changes(project, repo, since, until)}
 
@@ -2549,10 +2580,13 @@ def usd(amount: float) -> str:
     return ui_fmt.usd_exact(amount)
 
 
-def since_window(value: str) -> dt.datetime:
-    """`30d`, `24h`, `2w` or a date, as the efficiency scout reads it."""
+def since_window(value: str) -> dt.datetime | None:
+    """`30d`, `24h`, `2w` or a date, as the efficiency scout reads it; `all` or nothing: no window (every record)."""
     from .efficiency import parse_since
+    from .ui.listview import ALL
 
+    if value.strip() in ("", ALL):
+        return None
     return dt.datetime.fromtimestamp(parse_since(value), dt.timezone.utc)
 
 
