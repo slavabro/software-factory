@@ -442,7 +442,8 @@ class DesignReview(Shipped):
         self.agent(run_id, "design")  # the design step left the design as the review did
         again = self.review(run_id)
         self.assertEqual((again["review"], again["why"]), ("incremental", "nothing moved since the last review"))
-        self.assertFalse(any(e["rerun"] for e in again["lenses"]))  # its own applied findings are not a move
+        # its own applied findings are not a move: only the lens that owns the bar habit runs, for the person's words
+        self.assertEqual([e["name"] for e in again["lenses"] if e["rerun"]], [again["habit"]] if again["habit"] else [])
         flow.answer(self.p, run_id, "approve", "changes", who="p", person=True,
                     note="Name the table; please do a full review")
         self.agent(run_id, "design", **{"design.md": "the design\nthe table is orders\n"})
@@ -489,8 +490,7 @@ class GateReview(Shipped):
         self.assertIn("in these words: Name the constant", files["feedback.md"])
         self.assertIn("- code.py: changed", files["changes.md"])
         skill = REVIEW_CODE.read_text()  # the plan reads the run; the skill launches what it says
-        for name in ("lens-plan.json", "review.json", "full review", "This step runs again", "carried forward",
-                     "changes nothing"):
+        for name in ("lens-plan.json", "review.json", "full review", "carried forward", "changes nothing"):
             self.assertIn(name, skill)
 
 

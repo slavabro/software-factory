@@ -455,7 +455,8 @@ def _prompt(entry: dict[str, Any], plan: dict[str, Any], rules: list[str], guida
                  "formatters, type checks, tests, invariant checks). Report only problems this diff introduces or makes "
                  "worse, each with a place, and leave out what you are not sure of.")
     told = [read,
-            "Read these project rules: " + ", ".join(f"`{r}`" for r in rules) + "."
+            ("Read these project rules: " + ", ".join(f"`{r}`" for r in rules) + "." if rules else
+             "The project has no CLAUDE.md rules for these paths.")
             + (f" Read the project's review guidance: `{guidance}`." if guidance else "")
             + (f" First read your lens's own guidance: `{entry['guidance']}`." if entry.get("guidance") else ""),
             "Read only: edit no file and run nothing that changes state; the one file you write is your answer.",
@@ -487,9 +488,37 @@ def _again(name: str, rereview: dict[str, Any], earlier: dict[str, Any] | None) 
             "move breaks.")
 
 
+def _with_habit(cfg: config_mod.Config, called: dict[str, Any], decided: dict[str, Any]) -> str:
+    """The bar habit's rule: when the person gave reasons since the last review (`decided["words"]`), the lens of the
+    practice that owns the habit (`practices.bar_habit_owner`) runs, in either mode, to judge them; added to the lenses
+    when the change did not call for it, unless the project switched it off. Its name, or "" when there is none to run."""
+    owner = practices_mod.bar_habit_owner(cfg) if decided.get("words") else None
+    if owner is None or owner.name in {s["name"] for s in called["skipped"]}:
+        return ""
+    why = "the person gave reasons since the last review, and its practice owns the bar habit"
+    if owner.name not in {c["name"] for c in called["lenses"]}:
+        called["lenses"].append({"name": owner.name, "skill": "factory:lens-practice", "mode": owner.mode, "why": why,
+                                 "guidance": guidance_for(cfg)("lens-practice"), "practice": owner.name})
+    decided["lenses"] = [e for e in decided["lenses"] if e["name"] != owner.name] + [
+        {"name": owner.name, "rerun": True, "why": why}]
+    return owner.name
+
+
+def _lessons(plan: dict[str, Any]) -> str:
+    """What the habit's lens is asked besides its review: each reason the person gave, judged for the bar."""
+    open_ = "\n".join(f"- {key}: {title}" for key, title in plan["bar_tasks"]) or "none"
+    return ("The person sent the work back since the last review, saying: " + plan["words"] + "\n\nEach reason they "
+            'gave is a lesson for the bar. Add to your answer "lessons": a list with one entry per reason, '
+            '{"reason": "<the reason in a few words>", "words": "<their words it comes from>", "rule": "<the id of '
+            'the rule of your practice that covers it, or empty>", "same_as": "<the id of the open bar task below '
+            'that holds the same reason, or empty>"}. A reason a rule covers is a miss of that rule: report the '
+            "work's miss as a finding too. The open bar tasks:\n" + open_)
+
+
 def write_plan(cfg: config_mod.Config, root: Path, out: Path, *,
                rereview: Callable[[list[dict[str, Any]]], dict[str, Any] | None] = lambda chosen: None,
-               before: list[Path] | tuple[Path, ...] = (), design: Path | None = None) -> dict[str, Any]:
+               before: list[Path] | tuple[Path, ...] = (), design: Path | None = None,
+               bar_tasks: Callable[[], list[tuple[str, str]]] = lambda: []) -> dict[str, Any]:
     """A review's run, written before its agent starts: the inputs every lens reads, the lenses called for, which of
     them run (`rerun`; the rest are carried from the earlier report, as `rereview` decides for the chosen lenses:
     `flow.review_plan`'s answer, or None for a first, full review), in batches of `at_once`, and each running lens's
@@ -501,8 +530,10 @@ def write_plan(cfg: config_mod.Config, root: Path, out: Path, *,
 
     `before`: the step's earlier attempts' folders, newest first. A lens that already answered the same prompt at the
     same head in one of them keeps that answer (`answered_before`) and is not launched again: a step run again after
-    a lens died, or the world failed it, asks only what is missing. Raises ValueError when the branch's base cannot be
-    found (code), or the design file cannot be read (design)."""
+    a lens died, or the world failed it, asks only what is missing. When the person gave reasons since the last review,
+    the lens whose practice owns the bar habit runs (`_with_habit`) and is handed them with the open bar tasks
+    (`bar_tasks`: (id, title) of each, asked only then). Raises ValueError when the branch's base cannot be found
+    (code), or the design file cannot be read (design)."""
     branch = cfg.default_branch
     base = _base(root, branch)
     git_dir = _git(root, "rev-parse", "--absolute-git-dir")
@@ -540,6 +571,7 @@ def write_plan(cfg: config_mod.Config, root: Path, out: Path, *,
         why_none = f"the branch changes nothing against {branch}"
     decided = rereview(called["lenses"]) or plan_review(called["lenses"], earlier=None, asked_full=False, moved=None,
                                                         moved_calls=set(), rules_moved=False, bar=())
+    habit = _with_habit(cfg, called, decided)
     rerun = {e["name"]: e for e in decided["lenses"]}
     earlier = read_report(Path(decided["earlier"]))[0] if decided.get("earlier") else None
     plan: dict[str, Any] = {
@@ -547,7 +579,9 @@ def write_plan(cfg: config_mod.Config, root: Path, out: Path, *,
         "inputs": str(inputs), "head": (_git(root, "rev-parse", "--short=12", "HEAD") or "").strip(),
         "base": (base or "")[:12], "review": decided["review"], "why": decided["why"] if files else why_none,
         "complete": called["complete"], "skipped": called["skipped"], "earlier": decided.get("earlier", ""),
-        "files": files, "lenses": []}
+        "files": files, "lenses": [], "habit": habit, "words": str(decided.get("words") or ""),
+        "run": str(decided.get("run") or ""), "subject": str(decided.get("subject") or ""),
+        "bar_tasks": [list(t) for t in bar_tasks()] if habit else []}
     if design is not None:
         plan["design"] = files[0]
     rules, guidance = rules_files(root, files), guidance_for(cfg)(f"review-{plan['mode']}")
@@ -557,8 +591,9 @@ def write_plan(cfg: config_mod.Config, root: Path, out: Path, *,
         if entry["rerun"]:
             entry["answer"] = str(answer_path(out, lens["name"]))
             entry["prompt"] = str(inputs / f"lens-{lens['name']}.prompt.md")
-            text = _prompt(entry, plan, rules, guidance, _again(lens["name"], {**decided, "mode": plan["mode"]},
-                                                                 earlier))
+            told = "\n\n".join(t for t in (_again(lens["name"], {**decided, "mode": plan["mode"]}, earlier),
+                                           _lessons(plan) if lens["name"] == habit else "") if t)
+            text = _prompt(entry, plan, rules, guidance, told)
             Path(entry["prompt"]).write_text(text)
             # what was asked, apart from where the answer goes: the same question at the same head has the same answer
             entry["asked"] = hashlib.sha256(text.replace(entry["answer"], "").encode()).hexdigest()
@@ -613,6 +648,14 @@ def answer_problems(answer: object) -> list[str]:
             found.append(f"finding {n}: `fix` is text")
     if not (isinstance(answer.get("looked_at"), str) and answer["looked_at"].strip()):
         found.append("`looked_at` says what the lens read")
+    lessons = answer.get("lessons", [])
+    if not isinstance(lessons, list) or not all(isinstance(x, dict) for x in lessons):
+        return [*found, "`lessons` is a list of objects"]
+    for n, lesson in enumerate(lessons, 1):
+        if not (isinstance(lesson.get("reason"), str) and lesson["reason"].strip()):
+            found.append(f"lesson {n}: `reason` says it in a few words")
+        found += [f"lesson {n}: `{key}` is text" for key in ("words", "rule", "same_as")
+                  if not isinstance(lesson.get(key, ""), str)]
     return found
 
 
@@ -671,6 +714,33 @@ def merged(findings: list[dict[str, Any]], order: list[str]) -> list[dict[str, A
     return sorted(by.values(), key=lambda f: SEVERITIES.index(f["severity"]))
 
 
+def _keep_lessons(plan: dict[str, Any], out: Path, lessons: list[dict[str, Any]]) -> None:
+    """The bar habit's tasks, kept for the flow to file (tasks.steps.KEPT_TASKS): what an earlier round kept, then a
+    task per lesson no rule covers: the open bar task it is the same as, raised (`BAR_TWICE`; filing raises one open
+    under its title), or a new one. A lesson a rule covers is that rule's miss, a finding of the lens, and no task."""
+    from .tasks import steps as task_steps
+
+    kept: list[dict[str, Any]] = []
+    if plan.get("earlier"):
+        try:
+            kept = json.loads((Path(plan["earlier"]).parent / task_steps.KEPT_TASKS).read_text()).get("tasks", [])
+        except (OSError, ValueError, AttributeError):
+            kept = []
+    titles = dict(tuple(t) for t in plan.get("bar_tasks", []))
+    said = f"Given when the work on {plan.get('subject') or 'this run'} was sent back (run {plan.get('run') or '?'})."
+    for lesson in lessons:
+        if lesson.get("rule"):
+            continue
+        body = f"{lesson.get('words') or lesson['reason']}\n\n{said}"
+        same = titles.get(lesson.get("same_as", ""))
+        kept.append({"title": same, "body": body, "priority": task_steps.BAR_TWICE} if same else
+                    {"title": f"{task_steps.BAR}{lesson['reason']}", "body": body})
+    if kept:
+        seen: set[str] = set()
+        unique = [t for t in kept if not (t["title"].lower() in seen or seen.add(t["title"].lower()))]
+        (out / task_steps.KEPT_TASKS).write_text(json.dumps({"tasks": unique}, indent=2) + "\n")
+
+
 def build_report(cfg: config_mod.Config, out: Path, save: bool = True) -> dict[str, Any]:
     """`factory lenses --report`: the review's report (REPORT) from the plan and the answers, saved in `out` (unless
     not `save`: what a check compares the kept report with). A lens
@@ -684,10 +754,11 @@ def build_report(cfg: config_mod.Config, out: Path, save: bool = True) -> dict[s
     plan = read_plan(out)[0]
     assert plan is not None
     earlier = read_report(Path(plan["earlier"]))[0] if plan.get("earlier") else None
-    entries, findings, summary = [], [], ""
+    entries, findings, summary, lessons = [], [], "", []
     for e in plan["lenses"]:
         if e["rerun"]:
             answer = json.loads(Path(e["answer"]).read_text())
+            lessons += answer.get("lessons", [])
             entries.append({"name": e["name"], "reported": True, "why": e["rerun_why"], "looked_at": answer["looked_at"]})
             findings += [{**f, "lenses": [e["name"]]} for f in answer["findings"]]
             summary = summary or str(answer.get("summary") or "")
@@ -708,6 +779,8 @@ def build_report(cfg: config_mod.Config, out: Path, save: bool = True) -> dict[s
                       "fix": "say in the requirement what the test now proves, or why it still proves it as written"}
                      for spec, slug, test in specs.citing(root, cfg.specs.dir, cfg.tasks_id_pattern, plan["files"])
                      if spec not in plan["files"]]
+    if save:  # a check that compares builds it in memory and keeps nothing
+        _keep_lessons(plan, out, lessons)
     order = [e["name"] for e in entries]
     # the marks stand by id: the earlier report's (a carried finding was judged there), then this one's
     marks = {**(_marks(Path(plan["earlier"])) if plan.get("earlier") else {}), **_marks(out / REPORT)}
@@ -809,7 +882,20 @@ def _rereview(cfg: config_mod.Config, chosen: list[dict[str, Any]], mode: str = 
     with flow.at_ref(cfg.root, config_mod.governing_ref(cfg.root, cfg.default_branch, run.id)) as project:
         plan = flow.review_plan(project, run, step, cfg.root, chosen, mode)
     # the author's account of the findings (the step's input `author`), handed to a lens only beside its own
-    return plan and {**plan, "author": os.environ.get("FACTORY_IN_AUTHOR", "")}
+    return plan and {**plan, "author": os.environ.get("FACTORY_IN_AUTHOR", ""), "run": run.id, "subject": run.subject}
+
+
+def _open_bar_tasks(cfg: config_mod.Config) -> list[tuple[str, str]]:
+    """(id, title) of each open bar task on the project's board (tasks.steps.BAR), for the habit's lens; none when the
+    project has no tracker."""
+    from .tasks import steps as task_steps
+
+    try:
+        _, _, _, tracker = task_steps.context(os.environ, cfg.root)
+        return [(t.key, t.title) for t in tracker.tasks()
+                if not t.is_closed and t.title.lower().startswith(task_steps.BAR.lower())]
+    except task_steps.StepError:
+        return []
 
 
 def _attempts_before() -> list[Path]:
@@ -831,7 +917,7 @@ def _plan(cfg: config_mod.Config, folder: str, out: Callable[[str], None], desig
     try:
         mode = "code" if design is None else "design"
         plan = write_plan(cfg, root, where, rereview=lambda chosen: _rereview(cfg, chosen, mode),
-                          before=_attempts_before(), design=design)
+                          before=_attempts_before(), design=design, bar_tasks=lambda: _open_bar_tasks(cfg))
     except ValueError as e:
         out(f"factory lenses: {e}")
         return 1

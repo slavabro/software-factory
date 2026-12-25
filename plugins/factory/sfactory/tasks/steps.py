@@ -429,6 +429,8 @@ def kept_files(run: runlog.Run) -> list[Path]:
 
 FILED = "filed:"  # a task's marker when a run filed it: FILED<run>:<its title's slug> (`_file`)
 LEFT = "Left by the review of"  # the title of what a run's review left for later
+BAR = "The bar: "  # the title of a reason the person gave for sending work back (practice-principles, "The habit")
+BAR_TWICE = "P1"  # the priority of a bar reason given again: twice is the bar ("The habit")
 
 
 def first_subject(cfg: config_mod.Config, run: runlog.Run) -> targets.Subject | None:

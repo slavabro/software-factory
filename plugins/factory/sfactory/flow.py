@@ -1607,8 +1607,10 @@ def _said(failed: dict[str, Any], lines: int) -> str:
         whole = Path(failed["log"]).read_text(errors="replace").split("\n", 1)[1] if failed.get("log") else None
     except (OSError, IndexError):
         whole = None
-    if whole is None:
-        return "\n".join(failed["tail"]).strip()
+    if whole is None:  # only the tail was kept: say where it was cut, as an excerpt does
+        tail, every = failed["tail"], failed.get("lines", 0)
+        cut = f"(last {len(tail)} of {every} lines)\n" if every > len(tail) else ""
+        return (cut + "\n".join(tail)).strip()
     return excerpt.excerpt(whole.strip("\n"), lines, failed["log"])
 
 

@@ -18,7 +18,7 @@ of the prompt is context.
 
 **Review only.** Write no implementation code and create no source file. You write the design file, `REVIEW.md` and
 `mockup.html` in the design folder and, in a flow, the marks in `review.json` and `flags.json` in the folder your
-prompt names for kept files, with `tasks.json` there for a `The bar:` task, nothing else.
+prompt names for kept files, nothing else.
 
 Follow the repo's rules (root `CLAUDE.md` and those of the folders the design touches) and the project's guidance for
 this stage if it is given below or in `<sdlc dir>/guidance/review-design.md`.
@@ -48,9 +48,8 @@ as the gate's: full when no earlier review ended ok, when the person's words ask
 moved cannot be told; otherwise incremental, and a re-run lens's prompt already holds its earlier findings and what
 moved. Never re-decide any of it, and do not choose lenses yourself.
 
-When the step runs again, your prompt has the paragraph "This step runs again". The person's reasons in it are a
-lesson for the bar: record each as the `principles` practice's habit says (`factory practices show principles`, "The
-habit"), so a reason given twice is filed or raised as a `The bar:` task.
+When the step runs again with the person's reasons, the plan runs the lens that owns the bar habit and hands it their
+words: the factory files what it judges. Nothing of the habit is yours.
 
 ## 3. Launch the lenses
 
