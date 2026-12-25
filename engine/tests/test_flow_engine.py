@@ -35,7 +35,7 @@ from temporalio.worker import UnsandboxedWorkflowRunner
 from factory_runtime.temporal import data_converter
 from factory_runtime.testing import local_env
 import isolation
-from engine import actions, behind, handover, ops, process, schedules
+from engine import actions, backlog, behind, handover, ops, process, schedules
 from engine import worker as worker_mod
 from engine.activities import flows as flow_acts
 from engine.activities import repo as repo_acts
@@ -1647,10 +1647,11 @@ class Dispatching(EngineCase):
             await self.act("task.approve", key)
             await self.quiet()
             self.assertEqual([r.result for r in self.runs("deliver")], ["failed", "failed"])
-            last = self.runs("dispatch")[-1]
-            self.assertEqual([s.step for s in last.steps], ["look"])  # nothing triaged again
-            self.assertEqual(dispatch.kept(last, "queue.json")["held"], [{
-                "key": key, "why": "its last run failed the way an earlier one in a row did: start it by hand"}])
+            # nothing triaged again: a look that found nothing to start recorded no run (sdlc.trigger_read)
+            self.assertTrue(all("triage" in [s.step for s in r.steps] for r in self.runs("dispatch")))
+            held = backlog.dispatch_queue(self.settings, "local/demo").held  # what the Backlog shows, read now
+            self.assertEqual([(h.key, h.why) for h in held], [
+                (key, "its last run failed the way an earlier one in a row did: start it by hand")])
             self.assertEqual(len(self.asked()), 2)
 
 
