@@ -64,7 +64,7 @@ TASK_QUEUE = "factory"
 DEPLOYMENT = "factory-engine"
 KEYS = {
     "repos", "server_host", "server_port", "ui_port", "unattended", "time_zone", "machine", "listen", "public_url",
-    "network_encrypts", "feeds", "control_plane_url", "max_parallel", "discuss_in", "world_pause_seconds",
+    "network_encrypts", "feeds", "control_plane_url", "max_parallel", "discuss_in", "world_pause_seconds", "readings",
 }
 FEED_KEYS = {"pull_seconds", "reconcile_seconds"}
 MACHINE_ID = re.compile(r"[a-z0-9](?:[a-z0-9-]{0,38}[a-z0-9])?")
@@ -108,6 +108,7 @@ class EngineSettings:
     public_url: str = ""
     network_encrypts: bool = False
     feeds: dict[str, dict[str, int]] = field(default_factory=dict)  # project id -> its feed's intervals
+    readings: dict[str, dict[str, int]] = field(default_factory=dict)  # a reader's kind -> how fresh it is kept
     control_plane_url: str = ""  # a joined machine: where the control plane's API is (fleet.md §4); "" on it
     discuss_in: str = "terminal"  # where a discussion opens on this machine: a key of terminals.OPENERS
     state: Path = field(default_factory=default_state)
@@ -177,6 +178,25 @@ def public_url(raw: str, path: Path | str = "engine.toml") -> str:
     return f"{parts.scheme}://{host}{port}"
 
 
+READING_KEYS = frozenset({"fresh_seconds"})
+
+
+def reading_problem(kind: str, values: Any) -> str:
+    """Why `[readings."<kind>"]` can't be taken, or "": a reader's kind (engine/readings.py READERS), and
+    `fresh_seconds` a whole number of seconds from 1 to below that reader's `stale` (a value is read again before a
+    page must call it stale)."""
+    from engine.readings import READERS
+    reader = READERS.get(kind)
+    if reader is None:
+        return f"no such reading (one of {', '.join(sorted(READERS))})"
+    if not isinstance(values, dict) or not values or set(values) - READING_KEYS:
+        return "give fresh_seconds"
+    fresh = values["fresh_seconds"]
+    if type(fresh) is not int or not 1 <= fresh < reader.stale:
+        return f"fresh_seconds is whole seconds, at least 1 and below its stale age ({int(reader.stale)} s)"
+    return ""
+
+
 def load(path: Path | None = None) -> EngineSettings:
     path = path or config_path()
     if not path.is_file():
@@ -192,6 +212,9 @@ def load(path: Path | None = None) -> EngineSettings:
                 isinstance(v, int) and not isinstance(v, bool) and v >= 1 for v in feed.values()):
             raise ValueError(f"{path}: [feeds.\"{project}\"]: pull_seconds and reconcile_seconds, whole seconds of at "
                              "least 1")
+    for kind, reading in raw.get("readings", {}).items():
+        if problem := reading_problem(kind, reading):
+            raise ValueError(f"{path}: [readings.\"{kind}\"]: {problem}")
     if "machine" in raw and not MACHINE_ID.fullmatch(str(raw["machine"])):
         raise ValueError(f"{path}: machine = {raw['machine']!r}: a fleet id is lowercase letters, digits and hyphens")
     if "listen" in raw:

@@ -1,15 +1,17 @@
 """Readings: every live read the Desk (and, next, the API) shows, the one way (docs/designs/platform.md §5).
 
 A reading is a value plus where it came from, when it was read, and why the last try failed (if it did). Each kind of
-reading is declared once in READERS: its source in the reader's words, how long it stays fresh, how soon a failed
-read is tried again, and past what age a page must call it stale. No page decides any of these.
+reading is declared once in READERS: its source in the reader's words, how long it stays fresh, and past what age a
+page must call it stale. No page decides any of these.
 
 No page waits a set time for a read. A key a person's change expired (`Readings.changed`) is read before the next
 page, to the read's end: they see what they did. Any other key with no value, or an old one, is read behind the
 page, which shows what is kept (none: being read) and asks again when a read ends (`Readings.settle`, the Desk's
-/settled), never on a timer.
-After that a face gets the last answer at once; one older than `fresh` starts a single refresh in the background, and the next look shows it. A failed read
-keeps the last good value with the reason it failed, and is tried again after `retry` seconds (`fresh` when 0).
+/settled), never on a timer. After that a face gets the last answer at once; one older than `fresh` starts a single
+refresh in the background, and the page shows its answer when it ends. A failed read
+keeps the last good value with the reason it failed, and is tried again after `fresh`, as any read is, or at once
+when a person asks (`Readings.again`, the reading-again action). How fresh is engine.toml's
+`[readings."<kind>"] fresh_seconds` when set (`Readings.tune`), else the reader's own.
 """
 
 from __future__ import annotations
@@ -17,7 +19,7 @@ from __future__ import annotations
 import copy
 import threading
 import time
-from collections.abc import Callable, Hashable
+from collections.abc import Callable, Hashable, Mapping
 from contextlib import AbstractContextManager, nullcontext
 from dataclasses import dataclass, replace
 from typing import Any, Generic, TypeVar
@@ -35,54 +37,53 @@ class Reader:
     source: str  # where it comes from, as a page says it: "GitHub", "the session transcripts"
     fresh: float  # seconds: read again behind the page after this long
     stale: float  # seconds: past this age a page calls the value stale (a refresh is failing or slow)
-    retry: float = 0.0  # seconds before a failed read is tried again (0: `fresh`)
     local: bool = False  # read from the factory's own record: a change makes the next look read it again
     heavy: bool = False  # parses every transcript: shares HEAVY_WORKERS slots so a start's refreshes don't pile up
 
 
 READERS: dict[str, Reader] = {r.kind: r for r in (
-    Reader("github.ci", "GitHub", fresh=600, stale=1800, retry=60),  # main's latest CI run, per project
-    Reader("github.prs", "GitHub", fresh=600, stale=1800, retry=60),  # the factory's open PRs, per project
-    Reader("ci.snapshot", "GitHub Actions", fresh=30, stale=300, retry=30),  # a project's CI: targets, runs, runners
+    Reader("github.ci", "GitHub", fresh=600, stale=1800),  # main's latest CI run, per project
+    Reader("github.prs", "GitHub", fresh=600, stale=1800),  # the factory's open PRs, per project
+    Reader("ci.snapshot", "GitHub Actions", fresh=30, stale=300),  # a project's CI: targets, runs, runners
     Reader("flow.usage", "the session transcripts", fresh=120, stale=900, heavy=True),  # a flow's spend and runs
     Reader("costs", "the session transcripts", fresh=120, stale=900, heavy=True),  # the costs page
     Reader("flows.figures", "the session transcripts and the run log", fresh=120, stale=900, heavy=True),  # every flow's runs and spend
-    Reader("flows.catalogue", "the repos' flows", fresh=30, stale=300, retry=30, local=True),  # every flow, at its merge
-    Reader("engine.state", "the engine", fresh=60, stale=300, retry=15, local=True),  # its builds, schedules and what waits for you
+    Reader("flows.catalogue", "the repos' flows", fresh=30, stale=300, local=True),  # every flow, at its merge
+    Reader("engine.state", "the engine", fresh=60, stale=300, local=True),  # its builds, schedules and what waits for you
     Reader("engine.feeds", "the engine", fresh=60, stale=300, local=True),  # every running feed and what it last read
-    Reader("deploy.record", "the deploy record", fresh=120, stale=900, retry=60, local=True),  # an instance's rollouts
-    Reader("rollout.run", "the engine", fresh=15, stale=120, retry=15, local=True),  # an environment's rollout, as it goes
-    Reader("deploy.releases", "GitHub", fresh=60, stale=600, retry=60),  # what can ship, with CI's verdict on each
-    Reader("deploy.paused", "the deploy record", fresh=60, stale=900, retry=60, local=True),  # an instance paused, and why
-    Reader("deploy.inventory", "the deploy record", fresh=60, stale=900, retry=60),  # the instances that joined
-    Reader("instance.health", "its health check", fresh=30, stale=180, retry=30),  # an instance's health, from outside
-    Reader("flow.runs", "the run log", fresh=15, stale=120, retry=15, local=True),  # a project's open flow runs, named
-    Reader("flow.steps", "the project's flows", fresh=300, stale=1800, retry=60),  # each flow's step names, by id
-    Reader("environment.flows", "the project's flows and the run log", fresh=30, stale=300, retry=30, local=True),  # Start… on one
+    Reader("deploy.record", "the deploy record", fresh=120, stale=900, local=True),  # an instance's rollouts
+    Reader("rollout.run", "the engine", fresh=15, stale=120, local=True),  # an environment's rollout, as it goes
+    Reader("deploy.releases", "GitHub", fresh=60, stale=600),  # what can ship, with CI's verdict on each
+    Reader("deploy.paused", "the deploy record", fresh=60, stale=900, local=True),  # an instance paused, and why
+    Reader("deploy.inventory", "the deploy record", fresh=60, stale=900),  # the instances that joined
+    Reader("instance.health", "its health check", fresh=30, stale=180),  # an instance's health, from outside
+    Reader("flow.runs", "the run log", fresh=15, stale=120, local=True),  # a project's open flow runs, named
+    Reader("flow.steps", "the project's flows", fresh=300, stale=1800),  # each flow's step names, by id
+    Reader("environment.flows", "the project's flows and the run log", fresh=30, stale=300, local=True),  # Start… on one
     Reader("machine.report", "each machine's own report", fresh=30, stale=300),  # silent past `stale`: said so
     Reader("backlog.counts", "the tracker", fresh=60, stale=600, local=True),  # a project's tasks: open, waiting, blocked
     Reader("production", "each product's record and health check", fresh=30, stale=300),  # every product, at once
-    Reader("frame", "the repos and the run log", fresh=15, stale=120, retry=15, local=True),  # the sidebar and top bar
-    Reader("inbox", "the run log, the repos and the case logs", fresh=15, stale=120, retry=15,
+    Reader("frame", "the repos and the run log", fresh=15, stale=120, local=True),  # the sidebar and top bar
+    Reader("inbox", "the run log, the repos and the case logs", fresh=15, stale=120,
            local=True),  # what waits for you, and every project's support
-    Reader("answered", "the action log", fresh=15, stale=120, retry=15, local=True),  # decisions answered, by days back
-    Reader("overview.runs", "the run log", fresh=15, stale=120, retry=15, local=True),  # the Overview's run trend
-    Reader("overview.fleet", "the machine registry", fresh=15, stale=120, retry=15, local=True),  # its machines
-    Reader("overview.plan", "the deploy record", fresh=15, stale=120, retry=15, local=True),  # its deploy plan
-    Reader("frame.health", "the engine", fresh=30, stale=120, retry=15),  # its health, on every page: not `local`, since
+    Reader("answered", "the action log", fresh=15, stale=120, local=True),  # decisions answered, by days back
+    Reader("overview.runs", "the run log", fresh=15, stale=120, local=True),  # the Overview's run trend
+    Reader("overview.fleet", "the machine registry", fresh=15, stale=120, local=True),  # its machines
+    Reader("overview.plan", "the deploy record", fresh=15, stale=120, local=True),  # its deploy plan
+    Reader("frame.health", "the engine", fresh=30, stale=120),  # its health, on every page: not `local`, since
     # a change would make every next page wait for the engine to answer
 )}
 
 
 def every(*reads: "Reading[Any]") -> float:
     """How often a page showing these readings asks again while it is open: as often as its freshest reader, sooner
-    when one's last try failed (its `retry`, `fresh` when 0); 0 while one is being read for the first time: the page
+    failed or not; 0 while one is being read for the first time: the page
     asks again when a read ends (`Readings.settle`), not on a timer. The engine's own state when it shows none."""
     def wait(r: "Reading[Any]") -> float:
         assert r.reader is not None
         if r.under_way or r.rereading:
             return 0.0
-        return (r.reader.retry or r.reader.fresh) if r.error else r.reader.fresh
+        return r.reader.fresh
     return min((wait(r) for r in reads if r.reader), default=READERS["engine.state"].fresh)
 
 
@@ -142,7 +143,7 @@ class Kept(Generic[T]):
     def __init__(self, reader: Reader, background: bool = True, heavy: threading.Semaphore | None = None,
                  ended: Callable[[], None] = lambda: None) -> None:
         self.reader, self.background, self._ended = reader, background, ended
-        self.fresh, self.retry = reader.fresh, reader.retry
+        self.declared, self.fresh = reader, reader.fresh
         self._heavy = heavy if reader.heavy else None  # slots shared by every heavy reader (Readings makes them)
         self._lock = threading.Lock()  # guards the dicts
         self._settled = threading.Condition(self._lock)  # a refresh ended: pages waiting on it look again
@@ -211,20 +212,20 @@ class Kept(Generic[T]):
         kept: the read is started behind the page, which gets what is kept (none: being read) and asks again when a
         read ends. Changed by a person since (`expire`): the page waits for the read to end, so they see what they
         did. `until_read`: a cold key is waited for too, to its read's end (a part of every page that no live region
-        keeps current: the frame). A key whose last try failed is not tried again before its retry window ends."""
+        keeps current: the frame). A key whose last try failed is not tried again before `fresh` is over, unless a person asked (`again`)."""
         with self._lock:
             have = self._reads.get(key, Reading(reader=self.reader))
             expired = key in self._expired
             self._expired.discard(key)
         now = time.time()
         if have.read_at is not None and not expired:
-            if now - have.tried_at >= (self.retry if have.error and self.retry else self.fresh):
+            if now - have.tried_at >= self.fresh:
                 self.refresh(key, fetch)
                 if not self.background:
                     return self.peek(key)
                 return replace(have, rereading=True)
             return have
-        if not expired and have.error and now - have.tried_at < (self.retry or self.fresh):
+        if not expired and have.error and now - have.tried_at < self.fresh:
             return have
         self.refresh(key, fetch)
         if not self.background:
@@ -244,7 +245,7 @@ class Kept(Generic[T]):
             changed = key in self._expired  # only a key tried before is ever expired
         if have.read_at is not None or changed:
             return self.get(key, fetch)
-        if not have.error or time.time() - have.tried_at >= (self.retry or self.fresh):
+        if not have.error or time.time() - have.tried_at >= self.fresh:
             self.refresh(key, fetch)
         return self.peek(key)
 
@@ -282,6 +283,17 @@ class Kept(Generic[T]):
                 self._expired.update(self._reads)
             else:
                 self._reads = {k: replace(r, tried_at=0.0) for k, r in self._reads.items()}
+
+    def again(self) -> int:
+        """A person asked to try again: each key whose last try failed is read before it is next shown. How many."""
+        with self._lock:
+            failed = {k for k, r in self._reads.items() if r.error}
+            self._expired.update(failed)
+            return len(failed)
+
+    def tune(self, fresh: float) -> None:
+        """Read again behind the pages after `fresh` seconds: the engine's setting for this reader, or its own."""
+        self.reader, self.fresh = replace(self.declared, fresh=fresh), fresh
 
     def forget(self, key: Hashable) -> None:
         with self._lock:
@@ -324,6 +336,30 @@ class Readings:
         for kept in self._kept.values():
             if kept.reader.local:
                 kept.expire(wait)
+
+    def again(self, kind: str = "") -> int:
+        """A person asked to try again (the reading-again action): every failed read of `kind`, or of every kind, is
+        read before it is next shown. How many."""
+        return sum(kept.again() for k, kept in self._kept.items() if not kind or k == kind)
+
+    def tune(self, table: Mapping[str, Mapping[str, int]]) -> None:
+        """How fresh each reading is kept: engine.toml's `[readings."<kind>"] fresh_seconds`, else the reader's own."""
+        for kind, kept in self._kept.items():
+            fresh = (table.get(kind) or {}).get("fresh_seconds", kept.declared.fresh)
+            if fresh != kept.fresh:
+                kept.tune(fresh)
+
+    def overview(self) -> list[dict[str, Any]]:
+        """Each reader as it is in force: where it reads, how fresh it is kept (and its own), past what age it is
+        stale, and its keys kept now and how many of them failed (what the System page and the readings read show)."""
+        out = []
+        for kind, kept in self._kept.items():
+            reads = [kept.peek(k) for k in kept.keys()]
+            r = kept.reader
+            out.append({"kind": kind, "source": r.source, "fresh_seconds": kept.fresh,
+                        "declared_fresh_seconds": kept.declared.fresh, "stale_seconds": r.stale, "local": r.local,
+                        "kept": len(reads), "failed": sum(1 for x in reads if x.error)})
+        return out
 
     def of(self, kind: str) -> Kept[Any]:
         return self._kept[kind]
