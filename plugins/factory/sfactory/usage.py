@@ -44,7 +44,7 @@ from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Callable, Iterable
 
-from . import identity, stores
+from . import identity, locks, stores
 from . import org as org_mod
 from .runner import HOME
 
@@ -392,11 +392,13 @@ ON CONFLICT(message_id) DO UPDATE SET input=max(input, excluded.input), output=m
 WHERE turns.file = excluded.file"""
 
 
-def scan_file(con: sqlite3.Connection, path: Path) -> bool:
-    """Bring one transcript's turns and events up to date; True when anything was read."""
+def scan_file(con: sqlite3.Connection, path: Path, known: tuple | None = None) -> bool:
+    """Bring one transcript's turns and events up to date; True when anything was read. `known`: its row in the
+    store (size, mtime, offset, head), when the caller read it already (`scan`); otherwise it is looked up."""
     st = path.stat()
     key = str(path)
-    row = con.execute("SELECT size, mtime, offset, head FROM files WHERE path=?", (key,)).fetchone()
+    row = known if known is not None else con.execute(
+        "SELECT size, mtime, offset, head FROM files WHERE path=?", (key,)).fetchone()
     if row and row[0] == st.st_size and row[1] == st.st_mtime:
         return False
     with open(path, "rb") as f:
@@ -445,23 +447,30 @@ def scan_file(con: sqlite3.Connection, path: Path) -> bool:
 
 
 def scan(projects: Path | None = None, db: Path | None = None, con: sqlite3.Connection | None = None) -> int:
-    """Read what is new in every transcript; returns how many files were read."""
+    """Read what is new in every transcript; returns how many files were read. The store's row of every file it knows
+    is read once, and a file whose size and modification time are those is not opened: the work is a stat per
+    transcript plus the bytes appended since the last scan. Scans of one store take turns on its file lock, across
+    threads and processes (the Desk, the engine, a CLI), so readers that refresh together share the parsing: the
+    next finds the last one's rows."""
     projects = PROJECTS if projects is None else projects
     own = con is None
-    con = connect(db) if con is None else con
-    read = 0
-    try:
-        for path in transcripts(projects):
-            try:
-                read += scan_file(con, path)
-            except OSError:
-                continue  # vanished or unreadable between listing and reading
-            if read and read % 50 == 0:
-                con.commit()
-        con.commit()
-    finally:
-        if own:
-            con.close()
+    store = DB if db is None else db
+    with locks.held(store.with_name(store.name + ".scan")):
+        con = connect(db) if con is None else con
+        read = 0
+        try:
+            known = {r[0]: r[1:] for r in con.execute("SELECT path, size, mtime, offset, head FROM files")}
+            for path in transcripts(projects):
+                try:
+                    read += scan_file(con, path, known.get(str(path), ()))
+                except OSError:
+                    continue  # vanished or unreadable between listing and reading
+                if read and read % 50 == 0:
+                    con.commit()
+            con.commit()
+        finally:
+            if own:
+                con.close()
     return read
 
 

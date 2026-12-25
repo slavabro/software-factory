@@ -272,18 +272,19 @@ class Evidence(unittest.TestCase):
         self.assertNotIn("- 7: Lamp a", page)
         self.assertEqual(page.count("\n````\n"), 2)  # longer than any fence in the log
 
-    def test_the_page_is_bounded_and_says_when_there_is_nothing(self):
-        page = evidence.page(case(), [], [], [], "x" * 100_000 + "END")
-        self.assertLess(len(page), 30_000)
-        for words in ("END", "Nothing yet.", "None applies to this case.", "Seen: 1 time,"):
+    def test_the_page_holds_all_it_is_given_and_says_when_there_is_nothing(self):
+        """The log comes already bounded by the project's `[support] log_lines`; the page cuts nothing more, and the
+        person's note is whole."""
+        page = evidence.page(case(note="n" * 9_000), [], [], [], "START" + "x" * 100_000 + "END")
+        for words in ("START", "END", "n" * 9_000, "Nothing yet.", "None applies to this case.", "Seen: 1 time,"):
             self.assertIn(words, page)
 
-    def test_the_page_lists_twenty_other_cases_and_counts_the_rest(self):
+    def test_the_page_lists_every_other_open_case(self):
         others = [case(id=100 + n, summary=f"Lamp {n} is out") for n in range(23)]
         page = evidence.page(case(), [], [case(), *others], [], "")
         listed = [line for line in page.splitlines() if line.startswith("- 1")]
-        self.assertEqual(listed, [f"- {100 + n}: Lamp {n} is out" for n in range(20)])
-        self.assertIn("- and 3 more", page)
+        self.assertEqual(listed, [f"- {100 + n}: Lamp {n} is out" for n in range(23)])
+        self.assertNotIn("more", page)
 
 
 class MemoryLog(CaseLogCases, unittest.TestCase):

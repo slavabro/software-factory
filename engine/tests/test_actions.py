@@ -23,7 +23,7 @@ from temporalio.testing import ActivityEnvironment
 
 from engine import actions, ops, tokens
 from engine.activities import flows as flow_acts
-from engine.factory import deploy_records, install, runlog, sdlc, stores
+from engine.factory import config as factory_config, deploy_records, install, runlog, sdlc, stores
 from engine.models import EmitInput, FlowInput, FlowRef, FlowStepInput
 from engine.settings import EngineSettings
 from tests.repo_fixture import git, read_only_record
@@ -187,6 +187,14 @@ class Base(unittest.TestCase):
     def settings(self, record: str = "github-deployments", unattended: bool = True) -> EngineSettings:
         repo = make_repo(self.base, record)
         return EngineSettings(repos=(str(repo),), time_zone="UTC", unattended=unattended)
+
+    def desk(self, settings: EngineSettings) -> Any:
+        from engine.desk import repos
+        from engine.desk.server import Desk
+
+        desk = Desk(load_settings=lambda: settings, github=repos.GitHub(background=False), background=False)
+        self.addCleanup(desk.close)
+        return desk
 
 
 class WaitersAreTold(Base):
@@ -440,14 +448,6 @@ class StartTest(Base):
 class ConfirmTest(Base):
     """The Desk's confirm page and its way back, for any target: the page its target names, never one target's."""
 
-    def desk(self, settings: EngineSettings) -> Any:
-        from engine.desk import repos
-        from engine.desk.server import Desk
-
-        desk = Desk(load_settings=lambda: settings, github=repos.GitHub(background=False), background=False)
-        self.addCleanup(desk.close)
-        return desk
-
     def test_an_environments_and_the_projects_act_go_back_to_their_targets_pages(self):
         from engine.desk import act_pages
 
@@ -633,6 +633,58 @@ class TheFacesOwnSavesOpenTheKindsPR(Base):
         with self.assertRaisesRegex(ops.OpError, "nothing to change: the form matches .factory/tasks.toml"):
             asyncio.run(backlog.settings_save(None, self.s, PROJECT, form, who="desk"))  # type: ignore[arg-type]
         self.assertEqual(len(self.logged("tasks-settings")), 1)  # a refusal logs nothing
+
+    def test_a_save_comes_back_to_its_run_and_shows_the_pr_once_the_run_records_it(self):
+        """#587: no face waits on the settings.change run. Every face whose save is one redirects with the run's
+        workflow, and its notice reads the run's record: started, then the PR its step recorded, or that it opened
+        none."""
+        from engine.desk import pages
+
+        desk = self.desk(self.s)
+        for action in ("settings-set", "ci-settings", "tasks-settings", "template-override", "production-settings"):
+            with self.subTest(action):
+                back = desk.after(action, {"project": PROJECT, "name": "design"}, {"workflow": "flow/w 1"}, self.s)
+                self.assertIn("workflow=flow%2Fw+1", back)
+        workflow = "flow/local/demo/settings-change/run-9"
+        self.assertIn("Started", pages.change_started(workflow=workflow))  # its run not recorded yet
+        run = runlog.start(PROJECT, str(self.repo), "settings-change", executor="engine", workflow=workflow)
+        self.assertIn(f'href="{pages.run_url_of(PROJECT, "settings-change", run.id)}"'.replace("&", "&amp;"),
+                      pages.change_started(workflow=workflow))
+        step = runlog.begin(run.id, "change")
+        runlog.output_begin(run.id, step.seq, "change", 1, "")
+        runlog.output_end(run.id, step.seq, links=[{"label": "PR #7", "url": "https://github.com/o/demo/pull/7"}])
+        opened = pages.change_started("CI", workflow)
+        self.assertIn('<a href="https://github.com/o/demo/pull/7">PR #7</a> is open', opened)
+        self.assertIn("CI: ", opened)
+        failed = runlog.start(PROJECT, str(self.repo), "settings-change", executor="engine", workflow="flow/w 2",
+                              parallel=True)
+        runlog.finish(failed.id, "failed", says="the form no longer matches")
+        self.assertIn("opened no PR", pages.change_started(workflow="flow/w 2"))
+
+    def test_a_project_settings_save_opens_its_pr_reads_back_and_its_desk_form_shows_every_setting(self):
+        from engine.desk import settings_pages
+
+        shown = {r["name"]: r for r in ops.project_settings(self.s, PROJECT)["settings"]}
+        self.assertEqual(set(shown), set(factory_config.declared()))
+        self.assertEqual((shown["limits.window"]["written"], shown["limits.window"]["writable"]), (None, True))
+        self.assertFalse(shown["ci.gate"]["writable"])  # CI's own form changes it
+        with self.assertRaisesRegex(ops.OpError, "nothing to change"):
+            ops.project_settings_preview(self.s, PROJECT, {"limits.window": str(shown["limits.window"]["value"])})
+        self.assertEqual(ops.project_settings_preview(self.s, PROJECT, {"limits.window": "31"}),
+                         [("limits.window", "default", "31")])
+        made = asyncio.run(ops.project_settings_save(None, self.s, PROJECT, {"limits.window": "31"}, who="desk"))  # type: ignore[arg-type]
+        self.assertTrue(self.opened)  # the run opened the PR; the save logged its run, as every face's save does
+        self.assertEqual(self.changed("factory/settings-run-1"), [".factory.toml"])
+        self.assertEqual(self.logged("settings-set"), [made])
+        self.merged("factory/settings-run-1")
+        now = {r["name"]: r for r in ops.project_settings(self.s, PROJECT)["settings"]}
+        self.assertEqual((now["limits.window"]["value"], now["limits.window"]["written"]), (31, 31))
+        html = settings_pages.settings_page(self.s, PROJECT, ops.project_settings(self.s, PROJECT), "", "tok", "")
+        self.assertIn('action="/act/settings-set"', html)
+        for name, row in now.items():  # each one-value setting is a field of its section's form; the rest are shown
+            with self.subTest(name):
+                self.assertIn(f'name="{name}"' if row["writable"] else f"<strong>{name.split('.', 1)[-1]}</strong>",
+                              html)
 
 
 if __name__ == "__main__":
