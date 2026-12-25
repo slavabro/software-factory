@@ -1139,13 +1139,28 @@ class KeptReadsTest(unittest.TestCase, Isolated, Served):
         self.assertEqual(calls, {"runs": 1, "fleet": 1, "plan": 1})
         self.assertEqual(sorted(answered), [1, ops.ANSWERED_DAYS])  # one read for each look-back, shared
 
+    def test_a_page_being_read_hears_from_the_desk_when_a_read_ends(self):
+        self.engine(pages.Live(snapshot(settings=self.settings)))
+        self.desk.readings = Readings()
+        go = threading.Event()
+        self.addCleanup(go.set)
+        self.assertEqual(self.get("/settled")[0], 204)  # nothing being read: at once
+        self.desk.readings.of("costs").refresh("k", lambda: (go.wait(5), 1)[1])
+        answered: list[int] = []
+        asking = threading.Thread(target=lambda: answered.append(self.get("/settled")[0]))
+        asking.start()
+        go.set()
+        asking.join(10)
+        self.assertEqual((answered, self.desk.readings.of("costs").peek("k").value), ([204], 1))
+        self.assertEqual(self.get("/settled", cookie="")[0], 204)  # says nothing but that a read ended: no sign-in
+
     def test_an_api_change_does_not_make_a_page_wait(self):
         self.engine(pages.Live(snapshot(settings=self.settings)))
         os.environ["FACTORY_ENGINE_STATE"] = str(self.base / "state")
         self.addCleanup(os.environ.__setitem__, "FACTORY_ENGINE_STATE", STATE)
         act = tokens.make(settings_mod.load(), "script", "act", "script")  # in the state the Desk now reads
-        # behind the pages, as the running Desk reads; the inbox would wait long for a read, so a wait shows
-        self.desk.readings = Readings(readers={**READERS, "inbox": replace(READERS["inbox"], first=5)})
+        # behind the pages, as the running Desk reads; the inbox's read is held, so a wait would show
+        self.desk.readings = Readings()
         slow, said = threading.Event(), ["first"]
         self.addCleanup(slow.set)
 

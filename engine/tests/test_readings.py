@@ -9,8 +9,8 @@ import unittest
 from typing import Any
 
 from engine.desk import pages
-from engine.readings import (FIRST_READ_SECONDS, HEAVY_WORKERS, READERS, Kept, Reader, Reading, Readings, Stamped,
-                             Unanswered, every)
+from engine import readings as readings_mod
+from engine.readings import HEAVY_WORKERS, READERS, Kept, Reader, Reading, Readings, Stamped, Unanswered, every
 from engine.factory import ui
 
 
@@ -99,17 +99,51 @@ class ReadingsTest(unittest.TestCase):
         """Wait for the read of `key` under way behind the page."""
         kept._wait(key, 5)
 
-    def test_a_cold_key_waits_at_most_first_and_is_read_behind(self):
+    def test_nothing_waits_a_set_time_for_a_read(self):
+        """A page waits for a read's end or not at all: no reader says how long, and no page asks again on a timer
+        while a read is under way (the read's end tells it: Readings.settle)."""
+        self.assertNotIn("first", Reader.__dataclass_fields__)
+        self.assertFalse(hasattr(readings_mod, "FIRST_READ_SECONDS"))
+
+    def test_a_cold_key_of_an_outside_source_is_read_behind_the_page(self):
         go = threading.Event()
         self.addCleanup(go.set)
-        kept: Kept[str] = Kept(Reader("slow", "a slow source", fresh=60, stale=600, first=0.05))
-        started = time.monotonic()
-        got = kept.get("k", lambda: (go.wait(5), "value")[1])
-        self.assertLess(time.monotonic() - started, 0.5)
+        kept: Kept[str] = Kept(Reader("slow", "a slow source", fresh=60, stale=600))
+        got = kept.get("k", lambda: (go.wait(5), "value")[1])  # returns while the read is held
         self.assertEqual((got.value, got.read_at, got.error), (None, None, ""))  # being read
         go.set()
         self.settle(kept, "k")
         self.assertEqual(kept.get("k", lambda: "again").value, "value")
+
+    def test_a_cold_key_of_the_factorys_own_record_is_waited_for_to_its_end(self):
+        started, go = threading.Event(), threading.Event()
+        self.addCleanup(go.set)
+        kept: Kept[str] = Kept(Reader("t", "the run log", fresh=60, stale=600, local=True))
+
+        def read() -> str:
+            started.set()
+            go.wait(5)
+            return "value"
+        got: list[Reading[str]] = []
+        page = threading.Thread(target=lambda: got.append(kept.get("k", read)))
+        page.start()
+        self.assertTrue(started.wait(5))
+        go.set()  # however long the read took: the page has its value
+        page.join(5)
+        self.assertEqual(got[0].value, "value")
+
+    def test_settle_returns_when_a_read_ends_and_at_once_when_none_is_under_way(self):
+        readings = Readings(readers={"t": Reader("t", "a source", fresh=60, stale=600)})
+        readings.settle()  # nothing under way: at once
+        go = threading.Event()
+        self.addCleanup(go.set)
+        readings.of("t").refresh("k", lambda: (go.wait(5), "value")[1])
+        seen: list[Any] = []
+        waiter = threading.Thread(target=lambda: (readings.settle(), seen.append(readings.of("t").peek("k").value)))
+        waiter.start()
+        go.set()
+        waiter.join(5)
+        self.assertEqual(seen, ["value"])  # it returned once the read was kept
 
     def test_a_failed_cold_read_is_not_tried_again_inside_its_window(self):
         reads: list[int] = []
@@ -123,23 +157,24 @@ class ReadingsTest(unittest.TestCase):
             got = kept.get("k", broken)
         self.assertEqual((got.value, got.error, len(reads)), (None, "the store is locked", 1))
 
-    def test_an_expired_key_shows_the_new_value_when_the_read_is_quick_the_old_when_slow(self):
-        quick: Kept[str] = Kept(Reader("t", "a source", fresh=60, stale=600, first=5.0))  # quick, however slow the box
-        self.assertEqual(quick.get("k", lambda: "old").value, "old")
-        quick.expire()
-        self.assertEqual(quick.get("k", lambda: "new").value, "new")  # a person sees what they did
-        kept: Kept[str] = Kept(Reader("t", "a source", fresh=60, stale=600, first=0.2))
-        self.assertEqual(kept.reread("k", lambda: "new").value, "new")  # seeded at once: only the slow read races `first`
-        go = threading.Event()
-        self.addCleanup(go.set)
+    def test_a_key_a_person_changed_is_read_before_it_is_shown(self):
+        kept: Kept[str] = Kept(Reader("t", "a source", fresh=60, stale=600, local=True))
+        self.assertEqual(kept.get("k", lambda: "old").value, "old")
         kept.expire()
-        started = time.monotonic()
-        got = kept.get("k", lambda: (go.wait(5), "newer")[1])
-        self.assertLess(time.monotonic() - started, 1.0)
-        self.assertEqual(got.value, "new")  # the slow read goes on behind the page
+        started, go = threading.Event(), threading.Event()
+        self.addCleanup(go.set)
+
+        def read() -> str:
+            started.set()
+            go.wait(5)
+            return "new"
+        got: list[Reading[str]] = []
+        page = threading.Thread(target=lambda: got.append(kept.get("k", read)))
+        page.start()
+        self.assertTrue(started.wait(5))
         go.set()
-        self.settle(kept, "k")
-        self.assertEqual(kept.peek("k").value, "newer")
+        page.join(5)
+        self.assertEqual(got[0].value, "new")  # a person sees what they did, however long the read took
 
     def test_a_change_without_waiting_refreshes_behind_the_next_look(self):
         readings = Readings(readers={"t": Reader("t", "a source", fresh=60, stale=600, local=True)})
@@ -194,7 +229,7 @@ class ReadingsTest(unittest.TestCase):
     def test_a_change_during_a_read_is_read_again_not_lost(self):
         for wait in (True, False):
             with self.subTest(wait=wait):
-                kept: Kept[str] = Kept(Reader("t", "a source", fresh=60, stale=600, first=0.05))
+                kept: Kept[str] = Kept(Reader("t", "a source", fresh=60, stale=600))
                 self.assertEqual(kept.get("k", lambda: "before").value, "before")
                 kept.expire(wait=False)  # old: the next look refreshes behind the page
                 begun, go, said = threading.Event(), threading.Event(), ["read before the change"]
@@ -250,7 +285,8 @@ class ShownTest(unittest.TestCase):
     def test_a_first_read_is_asked_for_again_soon_and_said_in_a_line(self):
         reader = Reader("t", "GitHub", fresh=60, stale=600)
         never, read = Reading(reader=reader), self.reading(150)
-        self.assertEqual([every(never), every(read), every(self.reading(None, "offline")), every(read, never)], [5, 60, 60, 5])
+        # 0: the page asks again when a read ends (the Desk's /settled), not on a timer
+        self.assertEqual([every(never), every(read), every(self.reading(None, "offline")), every(read, never)], [0, 60, 60, 0])
         said = pages.read_note(read, "Spend")
         self.assertIn("Spend, read 2 min ago", said)
         self.assertIn('title="From GitHub"', said)
@@ -272,13 +308,14 @@ class ShownTest(unittest.TestCase):
         self.assertEqual(every(failed), 15)  # its retry, never `fresh`
         self.assertEqual(every(failed_since), 15)  # a later refresh that failed too
         self.assertEqual(every(Reading(error="offline", reader=never_retry)), 60)  # no retry: `fresh`
-        self.assertEqual(every(under_way), FIRST_READ_SECONDS)
+        self.assertEqual(every(under_way), 0)
         self.assertEqual(every(good), 60)
 
     def test_a_live_region_says_how_often_it_is_read_again(self):
         html = str(ui.live("ci", 30, "<p>x</p>"))
         self.assertIn('id="live-ci" data-live data-every="30"', html)
         self.assertIn("[data-live]", pages.SCRIPT)  # one script keeps every region current, no page writes its own
+        self.assertIn('fetch("/settled"', pages.SCRIPT)  # a region being read asks again when a read ends
 
 
 if __name__ == "__main__":
