@@ -56,6 +56,13 @@ def criteria(text: str) -> list[str]:
     return items
 
 
+def cited(text: str) -> set[str]:
+    """The look ids the design cites: a `look:ID` in an acceptance criterion, the one place a citation means "this
+    criterion holds when that look is taken". Written anywhere else (a test's expected text, the checklist) it cites
+    nothing."""
+    return {ident for item in criteria(text) for ident in CITE.findall(item)}
+
+
 def cited_by(text: str, looks: list[Look]) -> list[tuple[Look, list[str]]]:
     """Each declared look with the acceptance criteria that cite it."""
     items = criteria(text)
@@ -68,7 +75,7 @@ def read(text: str, defaults: LookSettings) -> tuple[list[Look], list[str]]:
     problems: list[str] = []
     looks: list[Look] = []
     if not HEADING.search(text):
-        return looks, [f"`look:{c}` is cited but the design has no `## Looks` section" for c in sorted(set(CITE.findall(text)))]
+        return looks, [f"`look:{c}` is cited but the design has no `## Looks` section" for c in sorted(cited(text))]
     body = section(text)
     blocks = BLOCK.findall(body)
     if len(blocks) != 1:
@@ -106,6 +113,6 @@ def read(text: str, defaults: LookSettings) -> tuple[list[Look], list[str]]:
             continue
         looks.append(Look(ident, page, tuple(widths), tuple(schemes), str(item.get("wait", "")), settle))
     known = {look.id for look in looks}
-    for cited in sorted(set(CITE.findall(text)) - known):
-        problems.append(f"`look:{cited}` is cited but no [[look]] has that id")
+    for ident in sorted(cited(text) - known):
+        problems.append(f"`look:{ident}` is cited but no [[look]] has that id")
     return looks, problems

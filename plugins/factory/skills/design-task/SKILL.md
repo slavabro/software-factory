@@ -149,7 +149,8 @@ Mandatory sections, in this order:
 hand. Add a `## Looks` section after Testing Approach holding one fenced `toml` block of `[[look]]` tables (`id`, `page`
 as a path on the served app, optional `widths`, `schemes`, `wait` (a selector), `settle_ms`; the defaults are the
 project's `[look]`, docs/factory-toml.md#look), and cite the id in the criterion: `- [ ] The backlog page has no
-sideways scroll at phone width and reads in both themes (look:backlog)`. Never write "checked by hand" or "a manual
+sideways scroll at phone width and reads in both themes (look:backlog)`. Only a criterion cites a look: `look:ID` written
+anywhere else cites nothing. Never write "checked by hand" or "a manual
 step of the build": no step can do it.
 Run `factory look --check DESIGN` before you finish: it validates the block and its message is the contract. A look's page must be one the look server serves (docs/factory-toml.md#look); the plan step checks it before the build. A design
 with no page to look at has no `## Looks` section. The design step's check refuses one whose `## Scope` files are page
