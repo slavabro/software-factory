@@ -480,7 +480,10 @@ An agent or script step's `inputs` names what it is given, `{name: input}` (a na
 A script sees each as `$FACTORY_IN_<NAME>` (a file's absolute path, or the text). An agent gets the same list in
 its prompt, in a session and in the engine alike. Templates and sources go in `<step>-<attempt>.in/`, beside the
 output folder, never in it. An input that can't be made (a kept file missing, `gh` absent) fails the step at its
-start with the reason. A block's `takes` lists inputs every step of it must give.
+start with the reason. A block's `takes` lists inputs every step of it must give. Every agent step of a run on a task
+is also given the source `task` as `task.md` there, written by code when it starts and named first in its prompt: the
+task's fields, its design file (`board.design_file`, the owner `factory task design-path` prints) and the ask with its
+comments, so no skill looks them up (engineering rules §7). A tracker that cannot be read is said in that file.
 
 **Where a block's configuration comes from, in one place each.** A block's own settings (a script's `inputs` and
 `on_fail`, an agent's model and skill, a human step's `asks`) are on the block and the step, step first, then the
@@ -688,7 +691,8 @@ queue and by leaving a task alone once a run of it fails the way an earlier one 
 News about a run is never lost: news the engine can't send now is owed, kept in its state, and sent first by the
 next news it tells or the next event poll, under its own id, so a send that lands twice starts nothing twice.
 
-**Sources:** `task` (what the run acts on and the event that started it), `diff` (what the run changed so far),
+**Sources:** `task` (what the run acts on and the event that started it; for a task, its fields, design file, ask and
+comments), `diff` (what the run changed so far),
 `commits-since-release`, `merged-prs-since-release` (needs `gh`), `repo-map` (folders, file counts by kind).
 
 **Report templates** draw the page of the engine's facts about one piece of work (design: `docs/designs/308-reporting-to-the-principal`,

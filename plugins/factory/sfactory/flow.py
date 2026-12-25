@@ -997,6 +997,9 @@ def context(project: sdlc.Project, entry: dict[str, Any], run: runlog.Run, attem
     it must make."""
     out = outputs.folder(run.id, entry["id"], attempt)
     lines = []
+    if task := task_file(run, entry, attempt):
+        lines.append(f"The task this run works on: {task} (its fields, its design file, the ask and its comments; "
+                     "read it there, not from the tracker).")
     if entry.get("inputs"):
         values = input_values(project, run, entry, attempt)
         lines.append("Your inputs:")
@@ -1021,6 +1024,14 @@ def context(project: sdlc.Project, entry: dict[str, Any], run: runlog.Run, attem
         lines.append("This step must write in the repo: " + ", ".join(from_repo.values()) + "; the factory keeps "
                      "it as committed after this step.")
     return "\n".join(lines)
+
+
+def task_file(run: runlog.Run, entry: dict[str, Any], attempt: int) -> Path | None:
+    """Where an agent step of a run on a task finds the task (the source `task`, in its inputs folder: the same file a
+    step that names the source as an input gets); None for a run on no task. Pure: `_begin` writes it."""
+    if entry.get("kind") != "agent" or not run.on("task"):
+        return None
+    return inputs_folder(run.id, entry["id"], attempt) / "task.md"
 
 
 REENTRY_FILES = ("feedback.md", "previous.md", "changes.md")  # what an agent step that runs again is given
@@ -1551,6 +1562,11 @@ def _begin(project: sdlc.Project, run_id: str, step: str, model: str, own_sessio
     _open_outputs(run, row, base)  # after the merge: what it brought in is not this step's change
     _write_reentry(project, run, entry, row)  # from the tree _open_outputs recorded, after the merge
     given, problem = prepare_inputs(project, run, entry, row.attempt)
+    if (task := task_file(run, entry, row.attempt)) and not problem:
+        try:  # written by code, once per attempt: no skill looks the task or its design file up (engineering rules §7)
+            sources.make("task", Path(run.root), run, task)
+        except sources.SourceError as e:
+            problem = f"the task: {e}"
     problem = behind or problem
     ok, results = (False, []) if problem else _actions(run, row.seq, row.attempt, step, "before", entry["before"],
                                                        given)
