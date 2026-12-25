@@ -19,7 +19,7 @@ from engine import actions, api, backlog, cli, ops, tokens
 from engine import settings as settings_mod
 from engine.desk import pages
 from engine.factory import install
-from engine.readings import Reader, Reading, Readings
+from engine.readings import READERS, Reader, Reading, Readings
 from tests import STATE
 from tests.test_desk import Isolated, Served
 from tests.test_flows_desk import Fixture
@@ -258,6 +258,27 @@ class ServedApiTest(unittest.TestCase, Isolated, Served):
         self.assertEqual(settings_mod.load().feeds, {"machine/delivery": {"pull_seconds": 20}})  # refused: nothing written
         self.assertEqual(self.call("GET", "/api/v1/engine/feeds", self.read)[0], 503)  # no engine answering here: said
 
+    def test_how_fresh_each_reading_is_kept_is_read_and_set_through_the_one_table(self):
+        status, _, out = self.call("GET", "/api/v1/engine/readings", self.read, None)
+        self.assertEqual(status, 200)
+        rows = {r["kind"]: r for r in out["data"]}
+        self.assertEqual(set(rows), set(READERS))
+        self.assertEqual(rows["github.ci"]["fresh_seconds"], READERS["github.ci"].fresh)
+        path = "/api/v1/engine/readings/set"
+        body = {"kind": "github.ci", "fresh_seconds": "120"}
+        status, _, out = self.call("POST", path + "/preview", self.read, body)
+        self.assertEqual((status, settings_mod.load().readings), (200, {}))  # a preview writes nothing
+        status, _, out = self.call("POST", path, self.act, body)
+        self.assertEqual((status, out["data"]["action"]), (200, "reading-setting"))
+        self.assertEqual(settings_mod.load().readings, {"github.ci": {"fresh_seconds": 120}})
+        stale = str(int(READERS["github.ci"].stale))
+        for bad in ({"kind": "github.ci", "fresh_seconds": "0"}, {"kind": "nothing", "fresh_seconds": "30"},
+                    {"kind": "github.ci", "fresh_seconds": stale}, {"kind": "github.ci"}):
+            self.assertEqual(self.call("POST", path, self.act, bad)[0], 400, bad)
+        status, _, out = self.call("GET", "/api/v1/engine/readings", self.read, None)
+        self.assertEqual({r["kind"]: r["fresh_seconds"] for r in out["data"]}["github.ci"], 120)  # in force at once
+        status, _, out = self.call("POST", "/api/v1/engine/readings/again", self.act, {})
+        self.assertEqual((status, out["data"]["tried_again"]), (200, 0))  # nothing failed: nothing to try again
     def test_the_engines_settings_are_set_through_the_one_action_checked_and_previewed(self):
         """engine.toml's own keys (api.ENGINE_SET: not those with an action of their own, nor the fleet's identity):
         each typed by its default, an empty one back to its default, a field that holds left out, the Desk's address
@@ -399,12 +420,12 @@ class FlowsReadTest(Fixture, unittest.TestCase):
                           readings=self.desk.readings)
             shown = api.encode(api.run(entry, ctx, values))
         self.assertEqual(read.call_count, 1)
-        kept = self.desk.readings.of("flows.figures").peek("all")
+        kept = self.desk.readings.of("flows.figures").peek(None)  # every run: no window asked for
         upgrade = next(x for x in shown["entries"] if x["id"] == "upgrade" and not x["home"])
         self.assertEqual(upgrade["figures"], api.encode(kept.value.by_flow[("", "upgrade")]))
         self.assertEqual(upgrade["figures"]["missing"], [])
         self.assertEqual(shown["figures_as_of"], kept.read_at)
-        self.assertEqual(shown["figures_since"], kept.value.since.isoformat())
+        self.assertIsNone(shown["figures_since"])  # no window: from the first run
         self.assertEqual((shown["figures_error"], shown["figures_unread"]), ("", []))
         unread = Readings()
         with mock.patch.object(unread, "ask", return_value=Reading()):
@@ -507,7 +528,7 @@ class FlowsReadTest(Fixture, unittest.TestCase):
         self.assertEqual((read["held"], [e["pr"] for e in read["queue"]], [e["pr"] for e in read["recent"]]),
                          ("main's checks are red", [4], [5]))
         self.assertEqual((read["queue"][0]["reason"], read["recent"][0]["reason"]), ("waiting its turn", "checks failed"))
-        self.assertEqual(len(read["recent"][0]["log"].splitlines()), 40)
+        self.assertEqual(read["recent"][0]["log"], "x\n" * 100)  # kept as the excerpt it was made: told as kept
 
     def test_every_deploy_is_read_a_page_at_a_time(self):
         deploys = [ops.DeployRun(f"202611{n:02}T090000Z", "", "done", 0, {}) for n in range(28, 1, -1)]

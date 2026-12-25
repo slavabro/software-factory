@@ -12,7 +12,7 @@ from collections import Counter
 from collections.abc import Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from typing import Any, Generic, NamedTuple, TypeVar
-from urllib.parse import urlencode
+from urllib.parse import parse_qsl, urlencode, urlsplit
 
 T = TypeVar("T")
 RESERVED = ("view", "group", "sort", "q", "per", "page", "hide")
@@ -189,6 +189,11 @@ class State(Generic[T]):
         kept = [(k, now[k]) for k in keys if now.get(k) and now[k] != default.get(k)]
         joint = "&" if "?" in self.spec.path else "?"  # a list scoped by its path (one project's) keeps that scope
         return self.spec.path + (f"{joint}{urlencode(kept)}" if kept else "")
+
+    def query(self) -> dict[str, str]:
+        """The list's own choices as its address keeps them (`url`), with its scope: what a control beside the list
+        keeps when it changes something else (a time window)."""
+        return dict(parse_qsl(urlsplit(self.url()).query))
 
     def cleared_url(self) -> str:
         return self.url(q="", **{f.key: "" for f in self.spec.facets})

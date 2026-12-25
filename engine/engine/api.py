@@ -89,7 +89,8 @@ class Ctx:
     who: str
     on_engine: Callable[[Callable[[Client], Coroutine[Any, Any, Any]]], Any]
     sent: dict[str, Any] | None = None  # the request's JSON as sent (a machine's report keeps its numbers)
-    readings: Readings = field(default_factory=Readings)  # kept reads: the Desk's own (shared with its pages)
+    # kept reads: the Desk's own, answering (each key read to its end); none given, read inline (this call's own)
+    readings: Readings = field(default_factory=lambda: Readings(background=False))
     person: bool = True  # a person asks (the Desk, the CLI, a person's token), not a script's or a machine's token
     local: bool = False  # the person is at this machine (`factory engine do`, the Desk on loopback): a window may open here
 
@@ -551,6 +552,26 @@ def _feed_set_preview(ctx: Ctx, f: dict[str, str]) -> Any:
             "reconcile seconds": {"now": reconcile, "after": after["reconcile_seconds"]}}
 
 
+def _fresh_seconds(f: dict[str, str]) -> int:
+    try:
+        return int(_need(f, "fresh_seconds")[0])
+    except ValueError:
+        raise Refused("fresh_seconds: whole seconds, e.g. 60") from None
+
+
+def _reading_set_preview(ctx: Ctx, f: dict[str, str]) -> Any:
+    kind = _need(f, "kind")[0]
+    now = next((r["fresh_seconds"] for r in ctx.readings.overview() if r["kind"] == kind), None)
+    if now is None:
+        raise Refused(f"no such reading: {kind}")
+    return {"reading": kind, "fresh seconds": {"now": now, "after": _fresh_seconds(f)}}
+
+
+def _reading_again(ctx: Ctx, f: dict[str, str]) -> Any:
+    """A person asks to try the failed reads again now: each is read before it is next shown (one kind, or all)."""
+    return {"tried_again": ctx.readings.again(f.get("kind", "").strip())}
+
+
 def _feed_read(ctx: Ctx, f: dict[str, str]) -> Any:
     subject, kind = ops.feed_id(_need(f, "feed")[0])
     told = ctx.on_engine(lambda c: feeds.poke(c, ctx.settings, kind, subject, bool(f.get("full"))))
@@ -662,6 +683,15 @@ ACTIONS: dict[str, Action] = {a.name: a for a in (
             Field("pull_seconds", "seconds between reads (at least 1)", False),
             Field("reconcile_seconds", "seconds between full reads (at least 1)", False)), preview=_feed_set_preview,
            settings=("engine.toml:feeds",)),
+    Action("reading-set", "/engine/readings/set",
+           "set how fresh a reading is kept: read again behind the pages after this many seconds (below its stale age)",
+           lambda ctx, f: ops.set_reading(ctx.settings, _need(f, "kind")[0], _fresh_seconds(f), who=ctx.who),
+           (Field("kind", "the reading, e.g. github.ci (the readings read lists them)"),
+            Field("fresh_seconds", "seconds it is kept before it is read again")), preview=_reading_set_preview,
+           settings=("engine.toml:readings",)),
+    Action("reading-again", "/engine/readings/again",
+           "try the readings whose last read failed again now: each is read before it is next shown", _reading_again,
+           (Field("kind", "only this reading, e.g. engine.state (all when empty)", False),)),
     Action("feed-read", "/engine/feeds/read", "read a feed now (everything with full)", _feed_read,
            (Field("feed", "its name: <subject>/<kind>"), Field("full", "read everything, not only what changed", False))),
     Action("deploy-source-set", "/engine/deploy-source",
@@ -879,13 +909,13 @@ def _index(f: dict[str, str]) -> int:
 
 def _flow(ctx: Ctx, p: dict[str, str]) -> Any:
     project, (process,) = _project(ctx, p), _need(p, "process")
-    return ops.flow_view(ctx.settings, project, process)
+    return ops.flow_view(ctx.settings, project, process, days=_window(p))
 
 
 def _ruler(ctx: Ctx, p: dict[str, str]) -> Any:
     project = _project(ctx, p)
     try:
-        since = factory_flow.since_window(p.get("since") or "7d")
+        since = factory_flow.since_window(p.get("since") or "")  # none asked for: every run
         until = factory_flow.since_window(p["until"]) if p.get("until") else None
         return ops.ruler(ctx.settings, project, since, until, p.get("process", ""))
     except (ops.OpError, ValueError) as e:
@@ -910,10 +940,12 @@ def _landing(ctx: Ctx, p: dict[str, str]) -> Any:
 
 
 def _flows(ctx: Ctx, p: dict[str, str]) -> Any:
-    """The catalogue, each flow with its runs and spend over the window from the kept reading (the Desk's own, never
-    waited for; the CLI's waits, readings.background False): None while it has never been read, never zeros."""
+    """The catalogue, each flow with its runs and spend, every run's or over the `days` asked for, from the kept reading
+    (the Desk's own, never waited for; the CLI's waits, readings.background False): None while it has never been read,
+    never zeros."""
     view = ops.flows_view(ctx.settings)
-    figures = ctx.readings.ask("flows.figures", "all", partial(ops.flows_figures, ctx.settings, view))
+    days = _window(p)
+    figures = ctx.readings.ask("flows.figures", days, partial(ops.flows_figures, ctx.settings, view, days=days))
     read = figures.value
     out = encode(view)
     for entry, x in zip(out["entries"], view.entries):
@@ -997,10 +1029,13 @@ READS: dict[str, Read] = {r.name: r for r in (
     Read("feeds", "/engine/feeds", "every feed: what it keeps current, how it learns of change (push or pull only, and "
          "why), its intervals and what it last read",
          lambda ctx, p: ctx.on_engine(lambda c: ops.feed_views(c, ctx.settings)), settings=("engine.toml:feeds",)),
+    Read("readings", "/engine/readings", "every reading the Desk keeps: its source, how fresh it is kept (and its own), "
+         "past what age it is stale, and its keys kept and failed",
+         lambda ctx, p: ctx.readings.overview(), settings=("engine.toml:readings",)),
     Read("projects", "/projects", "every project, its flows and schedules", _projects),
     Read("flows", "/flows", "every flow, by department, with the projects that have it; each entry's figures (runs, "
-         "tokens, plan and billed cost over 30 days, and times: each timing figure's value and backing; null until "
-         "read), and figures_as_of, figures_since, figures_error and figures_unread", _flows),
+         "tokens, plan and billed cost, every run's or over `days`, and times: each timing figure's value and backing; "
+         "null until read), and figures_as_of, figures_since, figures_error and figures_unread", _flows),
     Read("flow-base", "/flows/{id}", "one flow as every project starts from it (a project's own: home=): its steps "
          "and the projects that have it", _base_flow),
     Read("report", "/projects/{project}/reports/{subject}", "the engine's facts about one piece of work: its state, stage, step times against their usual and proof counts",

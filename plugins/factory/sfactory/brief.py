@@ -31,10 +31,9 @@ from pathlib import Path
 from typing import Any, Callable
 
 from . import agentresult, causes, designscope, keptpage, lenses, outputs, runlog, sdlc, templates
+from .ui import fmt as ui_fmt
 
 DIFF_LIMIT = {"short": 0, "everything": 150_000}  # a code diff's bytes in the brief (short: the stat only)
-FILE_LIMIT = 200_000  # a kept text file shown in full up to this
-PROMPT_DIFF = 60_000  # what the written pass reads of the diff
 WRITTEN_TIMEOUT = 300
 TEXT = {".md", ".txt", ".json", ".toml", ".yaml", ".yml", ".csv", ".log", ".patch", ".diff", ".py", ".sql"}
 PAGES = keptpage.PAGES
@@ -323,26 +322,54 @@ def _written_path(run_id: str, head: str, form: str) -> Path:
 
 def _prompt(project: sdlc.Project, run: runlog.Run, rec: dict[str, Any], kept: list[dict[str, Any]],
             form: templates.Template | None) -> str:
+    """What the written pass is told: the run, the change and the files its steps kept, whole when they fit the
+    writer's window (the catalog's [windows]), so it spends no turn reading them. What does not fit is given as its
+    path and size, the smallest kept files inline first; the change's stat, what it most needs, is always there."""
     written = {vid: v for vid, v in project.catalog.views.items() if v["made"] == "written"}
     steps = "\n".join(f"- {o['step']}: {o['summary'] or 'no summary'}" for o in rec["outputs"])
-    texts = ""
-    for k in kept:
-        if k["kind"] == "text" and k["bytes"] <= 20_000 and Path(k["path"]).is_file():
-            texts += f"\n\n--- {k['name']} (kept by {k['from']}) ---\n{Path(k['path']).read_text(errors='replace')}"
-    diff = _diff(Path(run.root), rec, [f["path"] for f in rec["files"]], PROMPT_DIFF)
     keys = {vid: f"{v['name']}: {v['does']}" for vid, v in written.items()}
     if form:
         keys["form"] = ("an object answering each of these questions from what the run did, by its title: "
                         + "; ".join(f"{s.title}: {s.guidance}" for s in form.sections))
-    return (
-        "You write the brief a person reads before deciding on a software change. Use only what is below; say "
-        "\"Not applicable\" for anything the change doesn't touch. Plain words, short lines, no colour words. Start "
-        "the summary with one sentence that says what is being decided about: no heading, no preamble, no task "
-        "number.\n\n"
-        f"Acts on: {run.about or 'the project'} (flow {run.process})\nSteps so far:\n{steps or '- none'}\n"
-        f"Files: {outputs.tally_words(rec['files']) or 'none'}\n{diff}{texts}\n\n"
-        "Reply with one JSON object and nothing else, with these keys (each value Markdown text):\n"
-        + "\n".join(f"- {k}: {v}" for k, v in keys.items()))
+    root, paths = Path(run.root), [f["path"] for f in rec["files"]]
+    stat = _diff(root, rec, paths, 0)
+    texts = [(f"--- {k['name']} (kept by {k['from']})", Path(k["path"])) for k in kept
+             if k["kind"] == "text" and Path(k["path"]).is_file()]
+    patch = _patch(root, rec, paths)
+
+    def told(parts: list[str]) -> str:
+        return ("You write the brief a person reads before deciding on a software change. Use only what is below and "
+                "the files it names; say \"Not applicable\" for anything the change doesn't touch. Plain words, short "
+                "lines, no colour words. Start the summary with one sentence that says what is being decided about: "
+                "no heading, no preamble, no task number.\n\n"
+                f"Acts on: {run.about or 'the project'} (flow {run.process})\nSteps so far:\n{steps or '- none'}\n"
+                f"Files: {outputs.tally_words(rec['files']) or 'none'}\n{stat}" + "".join(f"\n\n{p}" for p in parts)
+                + "\n\nReply with one JSON object and nothing else, with these keys (each value Markdown text):\n"
+                + "\n".join(f"- {k}: {v}" for k, v in keys.items()))
+
+    whole = [f"{head} ---\n{path.read_text(errors='replace')}" for head, path in texts]
+    whole += [f"```diff\n{patch}\n```"] if patch else []
+    model = project.catalog.cheap_model
+    if project.catalog.fits(model, prompt := told(whole)):
+        return prompt
+    parts: list[str] = []
+    for head, path in sorted(texts, key=lambda t: t[1].stat().st_size):
+        inline = f"{head} ---\n{path.read_text(errors='replace')}"
+        parts.append(inline if project.catalog.fits(model, told([*parts, inline])) else
+                     f"{head}: in {path} ({ui_fmt.size(path.stat().st_size)}). Read what you need of it.")
+    if patch:
+        kept_patch = outputs.root() / run.id / "brief-change.diff"
+        kept_patch.parent.mkdir(parents=True, exist_ok=True)
+        kept_patch.write_text(patch)
+        parts.append(f"The whole patch is in {kept_patch} ({ui_fmt.size(len(patch.encode()))}), too long to give here. "
+                     "Read what you need of it: the stat above says which files changed and how much.")
+    return told(parts)
+
+
+def _patch(root: Path, rec: dict[str, Any], paths: list[str]) -> str:
+    """The change's patch, whole; "" when there is none to tell."""
+    left, right = rec["base"], rec["after"] or rec["head"]
+    return _git(root, "diff", "--no-color", left, right, "--", *paths) if paths and left and right else ""
 
 
 WRITER_TOOLS = ("Read", "Glob", "Grep")  # the brief writer's only tools: it reads, and replies on stdout
@@ -367,8 +394,8 @@ def _parse(reply: str) -> dict[str, Any]:
 
 def written(project: sdlc.Project, run: runlog.Run, rec: dict[str, Any], kept: list[dict[str, Any]],
             form: templates.Template | None) -> tuple[dict[str, Any], str]:
-    """The written views and the form's answers for the run's head commit: kept, else one agent pass on the cheapest
-    model the catalog knows. (texts by view id, plus "form"; "" or why there are none)"""
+    """The written views and the form's answers for the run's head commit: kept, else one agent pass on the catalog's
+    cheap model (its `cheap_model`). (texts by view id, plus "form"; "" or why there are none)"""
     from . import runner
 
     head = rec["head"] or _git(Path(run.root), "rev-parse", "HEAD").strip()
@@ -378,7 +405,7 @@ def written(project: sdlc.Project, run: runlog.Run, rec: dict[str, Any], kept: l
     prompt = _prompt(project, run, rec, kept, form)
     # it reads what the run left and replies with the brief: no Bash, and it runs as a step of the run, so the CLI
     # refuses it an answer even if what it reads tells it to give one
-    argv = runner.agent_argv(project.cfg, prompt, project.catalog.models[-1], tools=list(WRITER_TOOLS),
+    argv = runner.agent_argv(project.cfg, prompt, project.catalog.cheap_model, tools=list(WRITER_TOOLS),
                               deny=("Bash",))
     try:
         done = subprocess.run(argv, cwd=run.root if Path(run.root).is_dir() else None, capture_output=True,
@@ -453,7 +480,7 @@ def build(project: sdlc.Project, run: runlog.Run, step: str, *, write: bool = Tr
                 "seq": found["seq"] if found else 0,
                 "kind": _kind(want["file"]), "bytes": found["bytes"] if found else 0, "text": None,
                 "missing": found is None}
-        if found and item["kind"] == "text" and found["bytes"] <= FILE_LIMIT and Path(found["path"]).is_file():
+        if found and item["kind"] == "text" and Path(found["path"]).is_file():  # what is decided about: whole
             item["text"] = Path(found["path"]).read_text(errors="replace")
         files.append(item)
     form_part = None
@@ -592,7 +619,7 @@ def _report_files(run: runlog.Run) -> dict[str, str]:
             continue
         for k in o["kept"]:
             path = outputs.folder(run.id, o["step"], o["attempt"]) / k["name"]
-            if k["name"] in CASE_FILES and path.is_file() and path.stat().st_size <= FILE_LIMIT:
+            if k["name"] in CASE_FILES and path.is_file():
                 found[CASE_FILES[k["name"]]] = path.read_text(errors="replace")
     return found
 

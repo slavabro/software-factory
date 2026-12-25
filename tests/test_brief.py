@@ -220,6 +220,37 @@ class Brief(unittest.TestCase):
             facts = brief.build(p, run, "approve", write=False, records=None)
             self.assertIn("written when the brief is built", {v["id"]: v for v in facts["views"]}["summary"]["pending"])
 
+    def test_the_writer_reads_the_whole_change_inline_when_it_fits_its_models_window(self):
+        run = self.waiting_run()
+        long = "".join(f"+# line {n}\n" for n in range(5000))  # past the 60 KB the patch was once cut at
+        with flow.at_ref(self.repo, "origin/main") as p, mock.patch.object(brief, "_patch", return_value=long):
+            rec, kept = brief.record(run), brief._kept(p, run)
+            prompt = brief._prompt(p, run, rec, kept, None)
+        self.assertEqual(p.catalog.windows["haiku"], (1_000_000, 128_000))  # the catalog's one owner of the fact
+        self.assertIn("# line 4999", prompt)  # the patch whole: no cut at 60 KB
+        self.assertIn("Export to CSV.", prompt)  # notes.md, kept by build
+        self.assertNotIn("cut at", prompt)
+
+    def test_what_does_not_fit_is_given_as_a_path_and_size_the_stat_first(self):
+        run = self.waiting_run()
+        with flow.at_ref(self.repo, "origin/main") as p:
+            rec, kept = brief.record(run), brief._kept(p, run)
+            p.catalog.windows["haiku"] = (len(brief._prompt(p, run, rec, kept, None).encode()) - 1, 0)
+            prompt = brief._prompt(p, run, rec, kept, None)
+        self.assertIn("src/export.py", prompt)  # the stat: what changed, always inline
+        patch = outputs.root() / run.id / "brief-change.diff"
+        self.assertIn(f"The whole patch is in {patch} (", prompt)
+        self.assertIn("import csv", patch.read_text())
+        self.assertNotIn("```diff", prompt)
+        self.assertIn("Read what you need of it", prompt)
+
+    def test_the_writer_runs_on_the_catalogs_cheap_model_whatever_a_project_adds(self):
+        run = self.waiting_run()
+        with flow.at_ref(self.repo, "origin/main") as p:
+            p.catalog.models = [*p.catalog.models, "projects-own"]
+            brief.build(p, run, "approve", records=None)
+        self.assertIn(f"--model {p.catalog.cheap_model}", self.log.read_text())
+
     def test_a_file_the_decision_lists_but_the_run_did_not_keep_is_said_missing_not_blank(self):
         run = self.waiting_run()
         with flow.at_ref(self.repo, "origin/main") as p, mock.patch.object(brief, "_kept", return_value=[]):

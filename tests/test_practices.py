@@ -328,6 +328,13 @@ class HostileManifests(unittest.TestCase):
         cfg = repo_with(self, files=files, shipped=False)
         self.assertTrue(practices.marker_hit(practices.Repo(cfg), "content:**/*.conf:use widget"))
 
+    def test_a_content_marker_reads_every_matching_file_whatever_its_size(self):
+        """A marker answers for the repo: no count of files and no size of a file leaves one unread."""
+        files = {f"c/{i:04d}.conf": "x" for i in range(400)}
+        files["c/zz-last.conf"] = "x" * 1_200_000 + "\nuse widget\n"
+        cfg = repo_with(self, files=files, shipped=False)
+        self.assertTrue(practices.marker_hit(practices.Repo(cfg), "content:**/*.conf:use widget"))
+
 
 class TheWorkInHand(unittest.TestCase):
     def test_changed_sees_what_is_not_committed_yet(self):
@@ -342,6 +349,8 @@ class TheWorkInHand(unittest.TestCase):
         paths, added = lenses.diff(cfg.root, "main", work_tree=True)
         self.assertIn("src/widgets/new.py", paths)
         self.assertIn("create(id=1)", added)
+        (cfg.root / "src/widgets/long.py").write_text("pass\n" * 6000 + "create(id=2)\n")  # however long a new file
+        self.assertIn("create(id=2)", lenses.diff(cfg.root, "main", work_tree=True)[1])
         out = io.StringIO()
         with redirect_stdout(out):
             practices.main(["--applicable", "--changed", "--base", "main", "--digest"], cfg)
