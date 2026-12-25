@@ -247,7 +247,7 @@ class CliTest(Base):
         code, _, err = self.main(["--plan", self.design(block)])
         self.assertEqual(code, 1)
         self.assertIn("look:home page /no-such-page answered 404", err)
-        self.assertIn("docs/factory-toml.md#look", err)
+        self.assertIn("`factory doc show factory-toml`, its [look] section", err)
         self.assertFalse((self.out / "looks.md").exists())
 
     def test_plan_fails_when_the_page_redirects(self):
@@ -255,7 +255,7 @@ class CliTest(Base):
         code, _, err = self.main(["--plan", self.design(self.BLOCK.replace('page = "/"', 'page = "/sub"'))])
         self.assertEqual(code, 1)
         self.assertIn("look:home page /sub: the page ended on '/sub/'", err)
-        self.assertIn("docs/factory-toml.md#look", err)
+        self.assertIn("`factory doc show factory-toml`, its [look] section", err)
         self.assertFalse((self.out / "looks.md").exists())
 
     def test_plan_fails_when_the_page_times_out(self):
