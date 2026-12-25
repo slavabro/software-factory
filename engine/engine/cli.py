@@ -17,8 +17,7 @@ from temporalio.client import Client
 from factory_runtime.temporal import get_client
 from engine import actions, api, discuss, ops, registry, settings as settings_mod, tokens
 from engine.desk import server as desk
-from engine.factory import flow as factory_flow, hostos as install_hostos, install, runlog, status, targets
-from engine.factory import ui_fmt as fmt
+from engine.factory import flow as factory_flow, hostos as install_hostos, install, runlog, status, targets, ui_fmt
 from engine.readings import Readings
 from engine.settings import DEPLOYMENT, EngineSettings
 from engine.support import cli as support_cli
@@ -71,7 +70,7 @@ def run_line(run: runlog.Run, waits: ops.Waits | None = None) -> str:
 def heard_words(heard: ops.Heard) -> str:
     """"42 min ago: a Bash call in flight", and that it is overdue by the bound its own call declared."""
     overdue = " (overdue: asked whether to stop it)" if heard.overdue else ""
-    return f"{fmt.duration(heard.seconds)} ago: {heard.what}{overdue}"
+    return f"{ui_fmt.duration(heard.seconds)} ago: {heard.what}{overdue}"
 
 
 def schedule_line(s: ops.ScheduleView) -> str:
@@ -226,8 +225,7 @@ def cmd_deploy_source(settings: EngineSettings, a: argparse.Namespace) -> int:
 def _ago(read_at: float | None) -> str:
     if read_at is None:
         return "not read yet"
-    seconds = max(0, int(time.time() - read_at))
-    return f"read {seconds}s ago" if seconds < 120 else f"read {seconds // 60} min ago"
+    return f"read {ui_fmt.age(time.time() - read_at)} ago"
 
 
 async def cmd_feeds(client: Client, settings: EngineSettings, a: argparse.Namespace) -> int:
