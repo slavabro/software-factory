@@ -143,7 +143,7 @@ class FlowStepInput(BaseModel):
     problem: str = ""  # why an agent step failed, in words: kept with the step's outputs, where a person reads it
     cause: str = ""  # the failure's class where it happened (causes.py: world, contract); none is the change's
     checked: bool = False  # the step's `after` checks already ran (`flow_check`): end it on their result
-    permanent: bool = False  # with flow_fail: trying again cannot help (`StepResult.permanent`, a non-retryable error)
+    permanent: bool = False  # with flow_close's problem: trying again cannot help (`StepResult.permanent`, a non-retryable error)
     discussed: bool = False  # a person's own session did the step's work (engine/discuss.py): `flow_check` asks for its files
 
 

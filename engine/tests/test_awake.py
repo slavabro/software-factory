@@ -111,7 +111,7 @@ class TestAwake(unittest.IsolatedAsyncioTestCase):
             ("b", "flow_hold", FlowHold(go=False, held="spend"), flow.FlowWorkflow),  # the spend switch
             ("c", "flow_place", FlowHold(go=False, held="place"), flow.FlowWorkflow),  # a run place: another run holds
             ("d", "flow_start", FlowStart(ok=False, behind=True), flow.FlowWorkflow),  # the engine's build
-            ("e", "flow_fail", FlowStepResult(ok=True), flow.FlowWorkflow),
+            ("e", "flow_close", FlowStepResult(ok=True), flow.FlowWorkflow),  # the engine failed it
             ("f", "production_waits", None, rollout.RolloutWorkflow),  # a wave's yes
             ("g", "production_done", None, rollout.RolloutWorkflow),
             ("h", "support_take", BEHIND, support.SupportSignal),  # the engine's build
