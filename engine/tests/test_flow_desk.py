@@ -1581,6 +1581,23 @@ class FlowDeskTest(unittest.TestCase, Isolated, Served):
         self.assertIn("2 changes not published", page)
         self.assertNotIn('id="step-pair.one"', page)
 
+    def test_the_flow_page_shows_what_sdlc_check_says_of_it(self):
+        """A finding is seen where the flow is managed: the page and the API read it from the one check."""
+        (self.repo / ".claude/skills/tidy").mkdir(parents=True)
+        (self.repo / ".claude/skills/tidy/SKILL.md").write_text(
+            "---\nname: tidy\ndescription: Tidies. Use when asked.\n---\n\nRun `make lint` before you finish.\n")
+        (self.repo / ".factory/processes/tidy.json").write_text(json.dumps({
+            "name": "Tidy", "runs_in": ["session"], "triggers": [{"manual": True}],
+            "steps": [{"id": "tidy", "block": "skill:tidy", "after": [{"name": "lint", "run": "make lint"}]}]}))
+        git("add", "-A", cwd=self.repo)
+        git("commit", "-q", "-m", "tidy", cwd=self.repo)
+        git("push", "-q", "origin", "main", cwd=self.repo)
+        status, _, body = self.get("/flow?project=local/demo&process=tidy")
+        self.assertEqual(status, 200, body)
+        self.assertIn("says of this flow, as merged", body)
+        self.assertIn("which the step&#x27;s after action (lint) already runs", body)
+        self.assertEqual(len(ops.flow_view(settings_mod.load(), "local/demo", "tidy").findings["warnings"]), 1)
+
     def test_add_a_flow_from_the_repos_skills_through_a_preview_and_a_pr(self):
         for skill in ("write-plan", "ship-it"):
             (self.repo / ".claude/skills" / skill).mkdir(parents=True)

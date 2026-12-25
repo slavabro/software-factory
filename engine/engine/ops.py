@@ -942,6 +942,8 @@ class FlowView:
     editable: bool = True  # the service's answer: may this scope be changed here (false for the base, for now)
     runs_in_own: bool = True  # the flow names its own runs_in; False: it runs where [sdlc] runs_in says
     default_runs_in: tuple[str, ...] = ()  # the project's [sdlc] runs_in: where a flow that does not say may run
+    findings: dict[str, list[str]] = field(default_factory=dict)  # what `factory sdlc check` says of the flow as merged
+    # (sdlc.flow_findings): errors, warnings
 
     def title_of(self, flow_id: str) -> str:
         return self.calls.get(flow_id, flow_id)
@@ -1085,6 +1087,7 @@ def flow_view(settings: EngineSettings, project_id: str, process: str, with_draf
             review_sets = tuple((sid, r["name"], tuple(r["views"]), r["detail"])
                                 for sid, r in project.catalog.review_sets.items())
             review = {k: v for k, v in vars(project.cfg.review).items() if v}
+            findings = factory_sdlc.flow_findings(project.cfg, process) if root else {}  # the library has no checkout
     except factory_flow.FlowError as e:
         raise OpError(str(e)) from e
     marks: dict[str, str] = {}
@@ -1098,7 +1101,8 @@ def flow_view(settings: EngineSettings, project_id: str, process: str, with_draf
     return FlowView("" if base else project_id, str(root), process, name, ref, plan, spend, models, stages, triggers,
                     engine_ok, session_ok, limits, tools, settings.time_zone, draft_done, draft_error, marks, templates,
                     tuple((n, src.does) for n, src in factory_sources.SOURCES.items()), views, review_sets, review,
-                    calls, department, editable=not base, runs_in_own=runs_in_own, default_runs_in=default_runs_in)
+                    calls, department, editable=not base, runs_in_own=runs_in_own, default_runs_in=default_runs_in,
+                    findings=findings)
 
 
 def base_flow_view(settings: EngineSettings, view: FlowsView, entry: factory_flowlib.Entry) -> FlowView:

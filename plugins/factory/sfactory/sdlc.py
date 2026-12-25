@@ -2247,6 +2247,15 @@ def check(cfg: Config) -> Report:
     return report
 
 
+def flow_findings(cfg: Config, pid: str) -> dict[str, list[str]]:
+    """What `check` says of one flow, without its path: the lines a flow's page and the API show beside it, so a
+    finding is seen where the flow is managed, from the one check."""
+    report, path = check(cfg), load(cfg).paths.get(pid)
+    prefix = f"{path}: " if path else None
+    return {kind: [line.removeprefix(prefix) for line in lines if prefix and line.startswith(prefix)]
+            for kind, lines in (("errors", report.errors), ("warnings", report.warnings))}
+
+
 # ----------------------------------------------------------------------------------------------------------- output
 
 

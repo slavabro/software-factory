@@ -975,6 +975,17 @@ class CodeOverAgent(Project):
                                                                  "instructions": "Run `make lint` at the end."}]))
         self.assertEqual(len([w for w in self.warnings() if "already runs" in w]), 1)
 
+    def test_what_check_says_of_one_flow_is_what_its_page_shows(self):
+        self.write(".claude/skills/tidy/SKILL.md", "---\nname: tidy\ndescription: Tidies.\n---\n\nRun `make lint`.\n")
+        after = [{"name": "lint", "run": "make lint"}]
+        self.proc("sample", process(runs_in=["session"], steps=[{"id": "tidy", "block": "skill:tidy", "after": after}]))
+        self.proc("other", process(runs_in=["session"]))
+        found = sdlc.flow_findings(config.load(self.root), "sample")
+        self.assertEqual(found["errors"], [])
+        self.assertEqual(len(found["warnings"]), 1)
+        self.assertTrue(found["warnings"][0].startswith("step `tidy`"), found)  # in the flow's own words, no path
+        self.assertEqual(sdlc.flow_findings(config.load(self.root), "other"), {"errors": [], "warnings": []})
+
     def test_no_shipped_flow_asks_an_agent_to_run_its_own_actions(self):
         project = sdlc.load(config.load(self.root))
         for name in sdlc.starters():

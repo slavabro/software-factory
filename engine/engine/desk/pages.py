@@ -2183,6 +2183,18 @@ BASE_HINT = ("Open a step for how it runs and what it asks. What it costs and it
              "see Projects.")
 
 
+def checked(view: ops.FlowView) -> str:
+    """What `factory sdlc check` says of the flow as merged, where the flow is managed: nothing when it says nothing."""
+    lines = [("Problem", x) for x in view.findings.get("errors", [])] + [("Warning", x) for x in
+                                                                          view.findings.get("warnings", [])]
+    if not lines:
+        return ""
+    items = ui_detail.plain_list(f"<strong>{word}:</strong> {e(text)}" for word, text in lines)
+    state = "failed" if view.findings.get("errors") else "degraded"
+    return str(ui_detail.callout(state, f"<code>factory sdlc check</code> says of this flow, as merged:{items}",
+                                 plural(len(lines), "finding")))
+
+
 def flow_page(settings: EngineSettings, view: ops.FlowView, prs: Reading[tuple[PR, ...]] | None, form: str = "",
               notice: str = "", scheduled: list[ops.FlowSchedule] | None = None, just_added: str = "",
               refused: tuple[str, str] | None = None, spend_read: Reading[Any] | None = None,
@@ -2227,8 +2239,8 @@ def flow_page(settings: EngineSettings, view: ops.FlowView, prs: Reading[tuple[P
                                  {x["id"]: x["name"] for x in view.plan}, goals[0], goals[1],
                                  lambda key: figures.behind_url(view.process, key, project=view.project_id),
                                  ops.FLOW_WINDOW_DAYS)
-    body = (notice + lede(f"{finding} {info(explain)}") + (as_of(spend_read) if spend_read else "") + times
-            + flow_body(settings, view, prs, form, scheduled or [], just_added, refused))
+    body = (notice + lede(f"{finding} {info(explain)}") + checked(view) + (as_of(spend_read) if spend_read else "")
+            + times + flow_body(settings, view, prs, form, scheduled or [], just_added, refused))
     if form:
         body = draft_bar(view, form) + body
     return layout(view.name, "/flows", settings, None, body, head=partial(ui_frame.page_head, meta=meta),
