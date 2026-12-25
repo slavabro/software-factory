@@ -33,7 +33,7 @@ commands = ["test -n \"$CI\" || claude plugin eval plugins/factory --trust-plugi
 setup = ["python3 -m venv .venv && .venv/bin/python -m pip install -q -r engine/requirements.lock -e runtime -e engine mypy==2.4.1 && .venv/bin/python -m factory_runtime.testing.binaries provision"]
 path = [".venv/bin"]
 
-[look]                     # the Desk's design page, with sample data and no engine (engine/desk/preview.py)
+[look]                     # the Desk's pages at their own paths, with sample data and no engine (engine/desk/preview.py)
 serve = "cd engine && ../.venv/bin/python -m engine.desk.preview --port $PORT"
 
 [[lens]]                   # the Desk's pages are Python that writes HTML: the designer reviews them, and a design that

@@ -13,11 +13,11 @@ import urllib.error
 import urllib.request
 from collections.abc import Callable, Iterator
 from pathlib import Path
-from typing import Any
+from typing import Any, NamedTuple
 
 from .. import config as config_mod
 from .. import hostos, outputs, runenv, runner
-from .port import Driver
+from .port import Driver, landing_fault
 from .providers import chrome
 from .spec import Look
 
@@ -26,15 +26,20 @@ class NotLooked(RuntimeError):
     """A setup problem (no browser, the app never ready): not the change's fault, and no verdict on any look."""
 
 
-def request(url: str, timeout: float = 2) -> int:
-    """The status the app answers `url` with (after redirects); OSError when it does not answer in time. The one
-    place a page is requested: `serving` asks it for the ready path, `unservable` for each declared page."""
+class Reply(NamedTuple):
+    status: int
+    url: str  # the address the answer came from, after redirects
+
+
+def request(url: str, timeout: float = 2) -> Reply:
+    """What the app answers `url` with (after redirects); OSError when it does not answer in time. The one place a
+    page is requested: `serving` asks it for the ready path, `unservable` for each declared page."""
     try:
         with urllib.request.urlopen(url, timeout=timeout) as response:
-            return int(response.status)
+            return Reply(int(response.status), response.url)
     except urllib.error.HTTPError as e:
         e.close()
-        return e.code
+        return Reply(e.code, e.url or url)
 
 
 def free_port() -> int:
@@ -63,7 +68,7 @@ def serving(cfg: config_mod.Config, log: Path, clock: Callable[[], float] = time
             if process.poll() is not None:
                 raise NotLooked(f"the app exited ({process.returncode}) before it answered; its output is in {log.name}")
             try:
-                if request(base + cfg.look.ready) < 500:
+                if request(base + cfg.look.ready).status < 500:
                     break
             except OSError:
                 pass
@@ -78,19 +83,22 @@ def serving(cfg: config_mod.Config, log: Path, clock: Callable[[], float] = time
 PAGE_SECONDS = 10
 
 
-def unservable(cfg: config_mod.Config, looks: list[Look], log: Path, fetch: Callable[[str, float], int] = request) -> list[str]:
+def unservable(cfg: config_mod.Config, looks: list[Look], log: Path, fetch: Callable[[str, float], Reply] = request) -> list[str]:
     """Serve the app as `take` does and request each look's page; a line for each page that does not answer with a
-    success status (2xx) in time. No browser is opened and nothing is photographed. NotLooked when the app will not start."""
+    success status (2xx) in time, or ends on another path. No browser is opened and nothing is photographed.
+    NotLooked when the app will not start."""
     found: list[str] = []
     with serving(cfg, log) as base:
         for look in looks:
             try:
-                status = fetch(base + look.page, PAGE_SECONDS)
+                reply = fetch(base + look.page, PAGE_SECONDS)
             except OSError:
                 found.append(f"look:{look.id} page {look.page} did not answer in {PAGE_SECONDS} s; {RULE}")
                 continue
-            if not 200 <= status < 300:
-                found.append(f"look:{look.id} page {look.page} answered {status}; {RULE}")
+            if not 200 <= reply.status < 300:
+                found.append(f"look:{look.id} page {look.page} answered {reply.status}; {RULE}")
+            elif fault := landing_fault(reply.url, look):
+                found.append(f"look:{look.id} page {look.page}: {fault}; {RULE}")
     return found
 
 

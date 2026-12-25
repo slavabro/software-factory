@@ -25,8 +25,9 @@ from sfactory.look.spec import Look  # noqa: E402
 
 BASE = "http://127.0.0.1:8000"
 LOOK = Look("home", "/", (390,), ("dark",), ".panel", 0)
+MEMORY_LOAD_SECONDS = 7  # the memory driver's bound: not Chrome's, so a sentence that borrows Chrome's fails
 SCENARIOS = ("ok", "status_404", "no_response", "no_load", "selector_missing", "scheme_not_applied", "unmeasurable",
-             "overflow_and_errors", "tall", "browser_closes", "elsewhere", "query_kept")
+             "overflow_and_errors", "tall", "browser_closes", "elsewhere", "query_kept", "no_address")
 
 
 class Conformance:
@@ -41,7 +42,7 @@ class Conformance:
         self.addCleanup(shutil.rmtree, self.tmp, True)
 
     def shoot(self, scenario: str) -> tuple[port.Shot, Path]:
-        driver = self.make(scenario)
+        self.driver = driver = self.make(scenario)
         if driver is None:
             self.skipTest(f"{type(self).__name__} cannot express {scenario}")
         dest = self.tmp / "home-390-dark.png"
@@ -51,9 +52,10 @@ class Conformance:
             driver.close()
 
     def assert_failed(self, scenario: str, said: str):
+        """`said` is the port's sentence: a driver that words the failure itself fails here."""
         shot, dest = self.shoot(scenario)
         self.assertFalse(shot.ok)
-        self.assertIn(said, shot.why)
+        self.assertEqual(shot.why, said)
         self.assertNotIn("None", shot.why)
         self.assertFalse(dest.exists())
         self.assertEqual(shot.file, dest.name)
@@ -72,18 +74,26 @@ class Conformance:
         self.assertGreater(shot.height, 0)
 
     def test_a_status_of_400_or_above_fails(self):
-        self.assertEqual(self.assert_failed("status_404", "404").status, 404)
+        self.assertEqual(self.assert_failed("status_404", port.answered(404)).status, 404)
 
     def test_no_response_fails(self):
-        self.assertIsNone(self.assert_failed("no_response", "no response").status)
+        self.assertIsNone(self.assert_failed("no_response", port.NO_RESPONSE).status)
 
-    def test_a_load_that_never_finishes_fails(self):
-        self.assert_failed("no_load", "did not finish loading")
+    def test_a_load_that_never_finishes_fails_within_the_drivers_own_bound(self):
+        shot, dest = self.shoot("no_load")
+        self.assertFalse(shot.ok)
+        self.assertEqual(shot.why, port.not_loaded(self.driver.load_seconds))
+        self.assertFalse(dest.exists())
 
     def test_a_page_that_lands_on_another_path_fails(self):
-        shot = self.assert_failed("elsewhere", "ended on /login")  # a redirect: what drew is not the page the look names
-        self.assertIn("not the / the look names", shot.why)
+        shot = self.assert_failed("elsewhere", port.landing_fault("/login", LOOK))  # a redirect: not the look's page
+        self.assertIn("ended on '/login'", shot.why)
+        self.assertIn("not on '/', the page the look names", shot.why)
         self.assertEqual(shot.status, 200)
+
+    def test_a_page_with_no_address_fails_and_leaves_no_file(self):
+        shot = self.assert_failed("no_address", port.landing_fault(None, LOOK))
+        self.assertIn("ended on no address, not on '/'", shot.why)
 
     def test_a_landing_that_differs_only_in_query_or_fragment_is_the_same_page(self):
         shot, dest = self.shoot("query_kept")
@@ -91,7 +101,7 @@ class Conformance:
         self.assertTrue(dest.is_file())
 
     def test_a_wait_selector_that_never_appears_fails(self):
-        self.assert_failed("selector_missing", "`.panel` never appeared")
+        self.assert_failed("selector_missing", port.never_appeared(".panel"))
 
     def test_a_scheme_the_browser_did_not_apply_is_a_fact_not_a_failure(self):
         shot, dest = self.shoot("scheme_not_applied")  # the page drew: how it looks is the principal's to judge
@@ -100,7 +110,7 @@ class Conformance:
         self.assertTrue(dest.is_file())
 
     def test_a_page_that_cannot_be_measured_fails_with_no_made_up_facts(self):
-        shot = self.assert_failed("unmeasurable", "could not be measured")
+        shot = self.assert_failed("unmeasurable", port.UNMEASURED)
         self.assertIsNone(shot.overflow_x)
         self.assertIsNone(shot.height)
 
@@ -141,6 +151,7 @@ MEMORY_PAGES = {
     "tall": memory.Page(selectors=PANEL, height=7200),
     "elsewhere": memory.Page(selectors=PANEL, lands="/login"),
     "query_kept": memory.Page(selectors=PANEL, lands="/?tab=all#top"),
+    "no_address": memory.Page(selectors=PANEL, lands=""),
 }
 
 
@@ -158,16 +169,18 @@ class MemoryDriverTest(Conformance, unittest.TestCase):
     def make(self, scenario):
         if scenario == "no_response":
             return None
-        return memory.MemoryDriver({"/": MEMORY_PAGES.get(scenario, memory.Page())}, broken=scenario == "browser_closes")
+        return memory.MemoryDriver({"/": MEMORY_PAGES.get(scenario, memory.Page())}, load_seconds=MEMORY_LOAD_SECONDS,
+                                   broken=scenario == "browser_closes")
 
     def test_a_page_it_does_not_know_answers_404(self):
-        shot = memory.MemoryDriver({}).shoot(BASE, LOOK, 390, "dark", self.tmp / "x.png")
+        driver = memory.MemoryDriver({}, load_seconds=MEMORY_LOAD_SECONDS)
+        shot = driver.shoot(BASE, LOOK, 390, "dark", self.tmp / "x.png")
         self.assertEqual((shot.ok, shot.status), (False, 404))
 
     def test_a_look_with_the_default_widths_is_shot_at_desk_and_phone_width(self):
         looks, problems = spec.read('## Looks\n\n```toml\n[[look]]\nid = "home"\npage = "/"\n```\n', LookSettings())
         self.assertEqual(problems, [])
-        driver = memory.MemoryDriver({"/": memory.Page()})
+        driver = memory.MemoryDriver({"/": memory.Page()}, load_seconds=MEMORY_LOAD_SECONDS)
         shots = [driver.shoot(BASE, look, width, scheme, self.tmp / f"{look.id}-{width}-{scheme}.png")
                  for look in looks for width in look.widths for scheme in look.schemes]
         self.assertTrue(all(s.ok for s in shots), [s.why for s in shots])
@@ -250,6 +263,8 @@ def edit(scenario: str, session: list[dict]) -> None:
         entry(session, "Runtime.evaluate", 0)["result"]["result"]["value"] = BASE + "/login"
     elif scenario == "query_kept":
         entry(session, "Runtime.evaluate", 0)["result"]["result"]["value"] = BASE + "/?tab=all#top"
+    elif scenario == "no_address":  # location.href read as undefined: the protocol sends no value
+        entry(session, "Runtime.evaluate", 0)["result"] = {"result": {"type": "undefined"}}
     elif scenario == "tall":
         measured(session)["h"] = 7200
         entry(session, "Emulation.setDeviceMetricsOverride", 1)["params"]["height"] = port.MAX_HEIGHT

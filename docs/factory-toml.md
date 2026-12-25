@@ -534,9 +534,12 @@ scheme and settle-time rules are the same for this section and a design's block 
 
 A look names a page the look server serves; the plan tells you before the build. `factory look --plan` (the flow step
 "Say what will be looked at, and what cannot be") starts `serve` as the look step does, requests each declared page and
-fails with exit 1, naming the look, its page and the status, when one does not answer with a success status in time. It
-opens no browser and takes no image; `--check` stays a test of the declaration's shape only.
-A look fails when the page ends on another path than the one it names.
+fails with exit 1, naming the look and its page, and the status it answered or the path it ended on, when one does not
+answer with a success status in time or its request ends on another path (a redirect). It opens no browser and takes no
+image; `--check` stays a test of the declaration's shape only.
+
+The look step's browser holds the same rule for the page it draws: a look fails when the page ends on another path than
+the one it names (a script's navigation, which a request does not see, is caught there only).
 
 A project with a UI sets `serve`: with it empty no page can be looked at, so the look steps record "not taken: no [look]
 serve" and list the criteria left unverified, which the approvals show. `factory look --ready` (a step of the Health

@@ -9,4 +9,5 @@
 **Decisions for you.** Whether pages should mark which page they are (recommended: not now); pages that need a query stay under `/sample/`.
 
 **Kept in step.** A test now reads the Desk's own routing and checks that each preview path is a path the Desk answers, drawn with the same page function, and that every Desk page is either in the preview's route list or named with the reason it cannot be (needs a query). A new or renamed page fails that test. It already finds one fault in the first plan: `/production` is the list of products, not the one-product page.
+
 **Looked at.** The Overview at desk and phone width in both themes is drawn by this run's own look (`look:overview`).
