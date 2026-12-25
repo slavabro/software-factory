@@ -866,7 +866,20 @@ class ConsumerPatches(Base):
                       "set": {"report-merge": {"inputs": {"looks": {"from": "look", "file": "looks.md"}}}}})
         self.clean()
         self.assertIn("sync", self.order())  # its way back is the review, which this patch keeps
+        plan = {e["id"]: e for e in flow.plan(self.p, "feature-delivery")}
+        self.assertEqual(plan["queue"]["requires"], {"approve-merge": ["approved"]})  # the way through checks is left out
         self.starts()
+
+    def test_a_patch_that_skips_every_way_to_the_lane_is_refused_and_the_lane_stays_guarded(self):
+        self.project({"skip": ["approve-merge", "checks"]})
+        for sid in ("queue", "landed"):
+            self.assertTrue([e for e in self.report.errors if f"`{sid}`" in e and "requires" in e
+                             and "`approve-merge` is not an earlier step" in e], (sid, self.report.errors))
+        plan = {e["id"]: e for e in flow.plan(self.p, "feature-delivery")}
+        self.assertEqual(plan["queue"]["requires"], {"any": [{"approve-merge": ["approved"]}, {"checks": ["merged"]}]})
+        nothing = runlog.Run(id="r", project="x", root=str(self.repo), process="feature-delivery", target="project",
+                             subject="", who="", session="", executor="engine", billing="plan", started="t")
+        self.assertNotEqual(flow.unmet(self.p, nothing, plan["queue"]), "")  # it never runs unasked
 
     def test_a_patch_without_the_naming_step_goes_on_past_the_side_path(self):  # (c)
         self.project({"skip": ["name-in-pr"]})

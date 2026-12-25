@@ -103,6 +103,11 @@ the lane with each reason.
   on green checks, a clean review and no protected file. The approval then passes as automatic; otherwise you are asked.
 - **A conflict the forge reports is confirmed by git** before a repair starts: `pr.conflicted` fires only when git
   conflicts merging the head into the base (`events.py`).
+- **A merged pull request is the goal.** One the person merged by hand has landed: the lane records it so, at the
+  forge's merge commit, whether it waited in the lane (`prepare`) or the run's `queue` step finds it merged (`enter`),
+  so the lane stays its record's one writer and `landed` reads only the record. The checks step on a merged pull
+  request ends `merged`, which the flows route to `queue` (whose `requires` takes the merge for the person's yes);
+  nothing goes back to a build. Only one closed without merging is gone.
 - **The default branch moved outside the lane:** the candidate is built again on it. A run of the lane that stopped
   goes on from its record, with the candidate it had.
 - `[landing] candidates` tests more than one at once: the second on the default branch plus the first.

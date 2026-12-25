@@ -90,8 +90,13 @@ class Flows(unittest.TestCase):
             with self.subTest(pid):
                 steps = {s["id"]: s for s in process["steps"]}
                 merge = next(s for s in process["steps"] if s["block"] == "factory:queue")
-                approvals = [steps[i] for i, out in merge["requires"].items() if out == "approved"]
-                self.assertTrue(any(s["block"] == "factory:approve" and s["binds"] == "head" for s in approvals))
+                catalog = sdlc.load_catalog()
+                ways = sdlc.requirement_ways(merge["requires"])
+                for way in ways:  # each is a yes on the head, or a merge the person made themselves
+                    approvals = [steps[i] for i, out in way.items() if out == "approved"]
+                    yes = any(s["block"] == "factory:approve" and s["binds"] == "head" for s in approvals)
+                    self.assertTrue(yes or set(way.values()) <= set(catalog.person_acts), way)
+                self.assertTrue(any("approved" in way.values() for way in ways))
                 # and the merge can close the task only if the pull request names it
                 blocks = [s["block"] for s in process["steps"]]
                 self.assertLess(blocks.index("factory:open-pr"), blocks.index("factory:task-name-in-pr"))
