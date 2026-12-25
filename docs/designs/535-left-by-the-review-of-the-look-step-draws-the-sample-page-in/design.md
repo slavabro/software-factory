@@ -1,6 +1,6 @@
 # #535: Left by the review of "The look step draws the sample page instead of the page the change touched" (#528)
 
-**Design:** reviewed
+**Design:** awaiting review
 
 ## Description
 
@@ -221,7 +221,7 @@ REVIEW.md of 528: put a blank line between the "Kept in step." paragraph and "Lo
 (`LOOK` stands for the look the suite shoots, page `/`; use the suite's own.)
 (`assert_failed` already checks no "None", no file.) `assert_failed(scenario, why)` now compares the shot's whole `why` with the port's sentence (`assertEqual`), so a driver that keeps its own copy fails the suite: `status_404` → `port.answered(404)`, `no_response` → `port.NO_RESPONSE`, `no_load` → `port.NOT_LOADED`, `selector_missing` → `port.never_appeared(".panel")`, `unmeasurable` → `port.UNMEASURED`, `elsewhere` → `port.landing_fault("/login", look)` and `no_address` → `port.landing_fault(None, look)` (the suite's look, page `/`). The words themselves are pinned once, by literals: `test_a_page_that_lands_on_another_path_fails` also asserts `"ended on '/login'"` and `"not on '/', the page the look names"` are in the `why`, and the `no_address` test asserts `"ended on no address, not on '/'"`.
 
-`tests/test_look_run.py`: `slow` returns `run.Reply(200, url)`; the mock in `test_plan_and_take_share_the_request_function` returns `run.Reply(200, url)` (the address asked is where it ended). The new test uses the real `request`, so it proves `request` reads the final address: `CliTest`'s `SERVE` is `python -m http.server`, which answers a folder's path without its trailing slash with a 301 to the slashed path. The test makes a folder `sub` under the test root, declares `page = "/sub"`, runs `--plan`, and asserts exit 1 and that stderr holds "look:home page /sub", "ended on '/sub/'" and `RULE`'s `docs/factory-toml.md#look`.
+`tests/test_look_run.py`: `slow` returns `run.Reply(200, url)`; the mock in `test_plan_and_take_share_the_request_function` returns `run.Reply(200, url)` (the address asked is where it ended). The new test uses the real `request`, so it proves `request` reads the final address: `CliTest`'s `SERVE` is `python -m http.server`, which answers a folder's path without its trailing slash with a 301 to the slashed path. The test makes a folder `sub` under the test root, declares `page = "/sub"`, runs `--plan`, and asserts exit 1 and that stderr holds "home page /sub", "ended on '/sub/'" and `RULE`'s `docs/factory-toml.md#look`.
 
 ## Principles
 
