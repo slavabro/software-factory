@@ -29,7 +29,9 @@ class ProcessSettings:
     workflow_schedule_glob: str = "workflows/*.schedule.yaml"  # schedules of Python workflows, relative to it
     default_interpreter: str = "LinearProcessWorkflow"  # workflow type for a process that names no `interpreter`
     default_timezone: str = "UTC"  # for a schedule that names no `timezone`
-    cron_jitter: timedelta = timedelta(minutes=5)  # cron schedules start up to this late, spreading load
+    # How late a cron schedule may start, at random: none unless the product spreads its own load (its schedules'
+    # sync updates one made with another jitter).
+    cron_jitter: timedelta = timedelta(0)
     default_overlap_policy: str = "skip"  # skip | buffer_one | buffer_all | cancel_other | terminate_other | allow_all
     catchup_window: timedelta = timedelta(hours=1)  # how far back a run missed during downtime is still started
     runs_limit: int = 10  # recent runs listed per schedule
