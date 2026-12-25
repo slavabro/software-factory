@@ -148,6 +148,90 @@ class ClaudeStreamTest(unittest.TestCase):
 SESSIONS = FIXTURES / "agent-sessions"
 
 
+def use(id_: str, tool: str, **given: str) -> str:
+    return json.dumps({"type": "assistant", "message": {"content": [
+        {"type": "tool_use", "id": id_, "name": tool, "input": given}]}})
+
+
+def failed(id_: str, text: str) -> str:
+    return json.dumps({"type": "user", "message": {"content": [
+        {"type": "tool_result", "tool_use_id": id_, "is_error": True, "content": text}]}})
+
+
+class RepeatsTest(unittest.TestCase):
+    """A failing call made again, failing the same way, with nothing that could change the work between: a cause the
+    session's own record tells without guessing (agentresult.Repeats). Only a format that declares its read-only tools
+    tells it at all."""
+
+    def seen(self, *lines: str, fmt: str = "claude-stream", chunks: int = 1) -> str:
+        text = "".join(line + "\n" for line in lines)
+        repeats = agentresult.Repeats(fmt)
+        size = max(1, len(text) // chunks + 1)
+        found = ""
+        for start in range(0, len(text), size):  # fed as the heartbeat reads it: lines cut anywhere
+            found = repeats.feed(text[start:start + size]) or found
+        return found
+
+    def test_the_same_failure_with_only_reads_between_is_seen(self):
+        fact = self.seen(use("1", "Bash", command="pytest -x"), failed("1", "1 failed: test_a"),
+                         use("2", "Read", file_path="a.py"),
+                         use("3", "Bash", command="pytest -x"), failed("3", "1 failed: test_a"), chunks=7)
+        self.assertIn("pytest -x", fact)
+        self.assertIn("failed the same way twice with nothing changed between", fact)
+        self.assertIn("1 failed: test_a", fact)
+
+    def test_a_change_between_or_another_failure_is_not(self):
+        for between, second in (([use("2", "Edit", file_path="a.py")], "1 failed: test_a"),
+                                ([use("2", "Bash", command="sed -i s/a/b/ a.py")], "1 failed: test_a"),
+                                ([], "2 failed: test_a, test_b")):
+            with self.subTest(between=between, second=second):
+                self.assertEqual(self.seen(use("1", "Bash", command="pytest -x"), failed("1", "1 failed: test_a"),
+                                           *between, use("3", "Bash", command="pytest -x"), failed("3", second)), "")
+
+    def test_a_format_that_declares_no_read_only_tools_tells_nothing(self):
+        self.assertEqual(self.seen(use("1", "Bash", command="x"), failed("1", "e"), use("2", "Bash", command="x"),
+                                   failed("2", "e"), fmt="codex-json"), "")
+
+
+def retry(delay: int) -> str:
+    return json.dumps({"type": "system", "subtype": "api_retry", "attempt": 1, "retry_delay_ms": delay,
+                       "error": "overloaded", "uuid": "r1"})
+
+
+def done(id_: str) -> str:
+    return json.dumps({"type": "user", "message": {"content": [
+        {"type": "tool_result", "tool_use_id": id_, "content": "ok"}]}})
+
+
+class HeardTest(unittest.TestCase):
+    """What a session is doing, as its own record says (agentresult.Heard), and the bound that state itself declares:
+    a tool call that names its own timeout, or the client's cited default for one. Nothing else has a bound."""
+
+    def doing(self, *lines: str, env: dict[str, str] | None = None, fmt: str = "claude-stream") -> agentresult.Doing:
+        heard = agentresult.Heard(fmt, env or {})
+        heard.feed("".join(line + "\n" for line in lines))
+        return heard.doing
+
+    def test_a_shell_call_in_flight_declares_its_own_timeout_or_the_clients_default(self):
+        own = self.doing(use("1", "Bash", command="pytest -x", timeout=300000))
+        self.assertEqual((own.bound_ms, own.key), (300000, "1"))
+        self.assertIn("a Bash call in flight: pytest -x", own.what)
+        self.assertEqual(self.doing(use("1", "Bash", command="make")).bound_ms, 120000)  # the client's cited default
+        self.assertEqual(self.doing(use("1", "Bash", command="make"), env={"BASH_DEFAULT_TIMEOUT_MS": "5000"}).bound_ms,
+                         5000)
+
+    def test_a_call_answered_a_tool_with_no_bound_a_retry_or_a_stream_declare_none(self):
+        for lines in ((use("1", "Bash", command="make"), done("1")), (use("1", "WebFetch", url="https://x"),),
+                      (retry(30000),), ()):
+            with self.subTest(lines=lines):
+                self.assertIsNone(self.doing(*lines).bound_ms)
+        self.assertIn("waiting on the model", self.doing(use("1", "Bash", command="make"), done("1")).what)
+        self.assertIn("retries the model request", self.doing(retry(30000)).what)
+
+    def test_a_format_that_reads_no_events_hears_nothing(self):
+        self.assertEqual(self.doing(use("1", "Bash", command="x"), fmt="codex-json").what, "")
+
+
 class SessionTest(unittest.TestCase):
     """T3: the session a client's output names, from the kept samples (`claude -p --session-id`, then `--resume`;
     `codex exec --json`)."""
@@ -274,7 +358,7 @@ class SettleTest(unittest.TestCase):
 
     def test_every_stop_has_its_words_and_an_agent_that_said_nothing_is_still_a_digest(self):
         from sfactory import runner
-        self.assertEqual(sorted(runner.STOPS), ["budget", "cancelled", "signal"])
+        self.assertEqual(sorted(runner.STOPS), ["budget", "cancelled", "signal", "stuck"])
         self.settle(stop="cancelled", attempt=1)
         self.assertIn("Stopped: the step was cancelled", self.digest.read_text())
 

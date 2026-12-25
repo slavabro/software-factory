@@ -23,7 +23,7 @@ from __future__ import annotations
 import fnmatch
 import json
 import re
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 
 
@@ -248,6 +248,169 @@ def _claude_stream(raw: str) -> AgentResult:
     return AgentResult(message=last_text if found else str(final.get("result") or last_text), denials=tuple(denials),
                        failed=bool(final.get("is_error")), boxed=tuple(boxed), trail=tuple(trail), session=session,
                        answer=found)
+
+
+# The tools of a format's record that read and never write: a call of any other may have changed the work. Keyed by
+# format, as BOX_SIGNATURES is: a format with no row tells no repeated call (`Repeats`), and only its own test adds one.
+# source: Claude Code 2.1.352's tools reference (code.claude.com/docs/en/tools-reference): each of these reads files
+# or the web and modifies nothing.
+READ_ONLY_TOOLS: dict[str, frozenset[str]] = {
+    "claude-stream": frozenset({"Read", "Glob", "Grep", "WebFetch", "WebSearch"}),
+}
+
+
+class Repeats:
+    """A session's record, read as it grows: a failing call made again, failing the same way (the same tool, the same
+    input, the same error), with no call between that could have changed the work. The fact, in words, the first
+    time it holds; else "". Nothing is guessed: a format that declares no read-only tools tells nothing."""
+
+    def __init__(self, fmt: str) -> None:
+        self.read_only = READ_ONLY_TOOLS.get(fmt)
+        self.calls: dict[str, tuple[str, str]] = {}  # tool_use id -> (tool, its input)
+        self.writes = 0  # calls so far that may have changed the work
+        self.failed: dict[tuple[str, str, str], int] = {}  # (tool, input, error) -> `writes` just after that call
+        self.rest = ""
+
+    def feed(self, text: str) -> str:
+        if self.read_only is None:
+            return ""
+        lines = (self.rest + text).split("\n")
+        self.rest = lines.pop()
+        for line in lines:
+            if found := self._line(line.strip()):
+                return found
+        return ""
+
+    def _line(self, line: str) -> str:
+        if not line.startswith("{"):
+            return ""
+        try:
+            event = json.loads(line)
+        except ValueError:
+            return ""
+        body = event.get("message") if isinstance(event, dict) else None
+        items = body.get("content") if isinstance(body, dict) else None
+        if not isinstance(items, list):
+            return ""
+        for item in (i for i in items if isinstance(i, dict)):
+            if item.get("type") == "tool_use":
+                tool = str(item.get("name", ""))
+                self.calls[str(item.get("id", ""))] = (tool, json.dumps(item.get("input"), sort_keys=True))
+                assert self.read_only is not None
+                self.writes += tool not in self.read_only
+            elif item.get("type") == "tool_result" and item.get("is_error"):
+                call = self.calls.get(str(item.get("tool_use_id", "")))
+                if call is None:
+                    continue
+                key = (*call, _result_text(item.get("content")).strip())
+                own = int(call[0] not in self.read_only)  # the call itself, made again
+                if key in self.failed and self.writes - self.failed[key] - own == 0:
+                    return _repeated(*key)
+                self.failed[key] = self.writes
+        return ""
+
+
+# What bounds a tool call of a format's record by the call's own declaration: the input field that names its timeout,
+# else the client's default for it, read from the session's environment where the client reads it.
+# source: Claude Code 2.1.352, code.claude.com/docs/en/env-vars: BASH_DEFAULT_TIMEOUT_MS, "Default timeout for a
+# foreground Bash or PowerShell tool command, in milliseconds (default: 120000, or 2 minutes)"; the tool's own
+# `timeout` input sets one call's, up to BASH_MAX_TIMEOUT_MS.
+DECLARED_TIMEOUTS: dict[str, dict[str, tuple[str, str, int]]] = {
+    "claude-stream": {"Bash": ("timeout", "BASH_DEFAULT_TIMEOUT_MS", 120000)},
+}
+
+
+@dataclass(frozen=True)
+class Doing:
+    """What a session is doing as its record says: in words, the state's identity (`key`: the call or event it waits
+    on), and the bound that state itself declares in milliseconds (None: it declares none, so it is never overdue)."""
+
+    what: str = ""
+    key: str = ""
+    bound_ms: int | None = None
+
+
+class Heard:
+    """A session's record, read as it grows: what it is doing now (`doing`). A tool call in flight is bounded by what
+    it declares (DECLARED_TIMEOUTS); a model response streaming, a retry's wait, or a call that declares nothing has
+    no bound here: the client bounds those itself. A format with no events read hears nothing.
+
+    Not a bound: an `api_retry`'s `retry_delay_ms`. It bounds only the wait before the next request; that request is
+    then a model response streaming, which prints nothing until the whole message is done, so a retry that succeeds
+    with a long answer would be taken for overdue. The client's own stream watchdogs and API_TIMEOUT_MS bound it."""
+
+    def __init__(self, fmt: str, env: Mapping[str, str]) -> None:
+        self.reads = fmt == "claude-stream"
+        self.declared = DECLARED_TIMEOUTS.get(fmt, {})
+        self.env = env
+        self.flight: dict[str, tuple[str, int | None]] = {}  # tool_use id -> (in words, its declared bound)
+        self.doing = Doing()
+        self.rest = ""
+
+    def feed(self, text: str) -> bool:
+        """Read what grew; whether it held an event (the session was heard)."""
+        if not self.reads:
+            return False
+        lines = (self.rest + text).split("\n")
+        self.rest = lines.pop()
+        heard = False
+        for line in lines:
+            heard = self._line(line.strip()) or heard
+        return heard
+
+    def _bound(self, tool: str, given: object) -> int | None:
+        if tool not in self.declared:
+            return None
+        field_, variable, default = self.declared[tool]
+        own = given.get(field_) if isinstance(given, dict) else None
+        if isinstance(own, int) and not isinstance(own, bool) and own > 0:
+            return own
+        set_ = str(self.env.get(variable, "")).strip()
+        return int(set_) if set_.isdigit() and int(set_) > 0 else default
+
+    def _line(self, line: str) -> bool:
+        if not line.startswith("{"):
+            return False
+        try:
+            event = json.loads(line)
+        except ValueError:
+            return False
+        if not isinstance(event, dict):
+            return False
+        if event.get("type") == "system" and event.get("subtype") == "api_retry":
+            delay = event.get("retry_delay_ms")
+            seconds = f", next try in {int(delay) // 1000} s" if isinstance(delay, int) else ""
+            self.doing = Doing(f"retries the model request ({event.get('error') or 'an error'}){seconds}",
+                               str(event.get("uuid") or ""))
+            return True
+        body = event.get("message")
+        items = body.get("content") if isinstance(body, dict) else None
+        for item in (i for i in items if isinstance(i, dict)) if isinstance(items, list) else ():
+            if item.get("type") == "tool_use":
+                tool, given = str(item.get("name", "")), item.get("input")
+                what = given.get("command") if isinstance(given, dict) and isinstance(given.get("command"), str) \
+                    else ""
+                said = f"a {tool} call in flight" + (f": {what.splitlines()[0][:120]}" if what else "")
+                self.flight[str(item.get("id", ""))] = (said, self._bound(tool, given))
+            elif item.get("type") == "tool_result":
+                self.flight.pop(str(item.get("tool_use_id", "")), None)
+        if self.flight:
+            key = next(reversed(self.flight))
+            bounds = [b for _, b in self.flight.values()]
+            self.doing = Doing(self.flight[key][0], key, None if None in bounds else max(b for b in bounds if b))
+        else:
+            self.doing = Doing("waiting on the model", str(event.get("uuid") or ""))
+        return True
+
+
+def _repeated(tool: str, given: str, error: str) -> str:
+    try:
+        shown = json.loads(given)
+    except ValueError:
+        shown = given
+    what = shown.get("command") if isinstance(shown, dict) and isinstance(shown.get("command"), str) else given
+    first = next((ln.strip() for ln in error.splitlines() if ln.strip()), "")
+    return f"`{tool} {str(what)[:200]}` failed the same way twice with nothing changed between: {first[:300]}"
 
 
 def _codex_json(raw: str) -> AgentResult:

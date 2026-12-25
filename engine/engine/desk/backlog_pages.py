@@ -565,8 +565,6 @@ def done_notice(args: Mapping[str, str], project_id: str) -> str:
         return notice(*said)
     if args.get("done") == "act":
         flow, what = args.get("flow_name", ""), args.get("what", "")
-        if args.get("finished"):
-            return notice("active", "Done", f"{what}: {flow} finished.")
         if args.get("asks"):
             return notice("running", "Started", f"{what}: {flow} runs now. It asks you in the Inbox when it needs you.")
         return notice("running", "Started", f"{what}: {flow} runs now. The board shows it as it moves.")
@@ -575,9 +573,7 @@ def done_notice(args: Mapping[str, str], project_id: str) -> str:
             return notice("done", "Read", "the tracker was read just now.")
         return notice("running", "Reading", "the tracker is still being read.")
     if args.get("done") == "tasks-settings":
-        if not args.get("pr"):  # the settings.change run still going when the page came back
-            return change_started()
-        return notice("active", "PR opened", "the settings change once it merges: " + args.get("pr", ""))
+        return change_started()
     return ""
 
 

@@ -17,7 +17,7 @@ from temporalio.client import Client
 from factory_runtime.temporal import get_client
 from engine import actions, api, discuss, ops, registry, settings as settings_mod, tokens
 from engine.desk import server as desk
-from engine.factory import flow as factory_flow, hostos as install_hostos, install, runlog, status, targets
+from engine.factory import flow as factory_flow, hostos as install_hostos, install, runlog, status, targets, ui_fmt
 from engine.readings import Readings
 from engine.settings import DEPLOYMENT, EngineSettings
 from engine.support import cli as support_cli
@@ -61,7 +61,16 @@ def run_line(run: runlog.Run, waits: ops.Waits | None = None) -> str:
     if run.ended is None and run.held:
         said = runlog.holds_words(run.held, run.data)
         state = status.text("paused", said[:1].upper() + said[1:])
-    return f"{run.project} · {run.process} · {run.subject or run.id}: {state} ({where}, started {run.started[:16]})"
+    line = f"{run.project} · {run.process} · {run.subject or run.id}: {state} ({where}, started {run.started[:16]})"
+    if (heard := ops.run_heard(run)) is not None:  # a session at work: what it was last heard doing, and when
+        line += f" · last heard {heard_words(heard)}"
+    return line
+
+
+def heard_words(heard: ops.Heard) -> str:
+    """"42 min ago: a Bash call in flight", and that it is overdue by the bound its own call declared."""
+    overdue = " (overdue: asked whether to stop it)" if heard.overdue else ""
+    return f"{ui_fmt.duration(heard.seconds)} ago: {heard.what}{overdue}"
 
 
 def schedule_line(s: ops.ScheduleView) -> str:
@@ -84,6 +93,8 @@ async def cmd_status(client: Client, settings: EngineSettings, a: argparse.Names
     waits = ops.waits(settings) if any(r.ended is None for r in recent) else ops.Waits()
     for run in recent:
         print(run_line(run, waits))
+    if kept := ops.kept_words(snap.builds):
+        print(kept)
     if not snap.settings.unattended:
         print(f"spend switch: {status.text('paused', 'Off')} — no flow starts an agent session (factory engine spend on)")
     print("what ships, and when: the factory's release gate on the Production page (auto or ask), like every product")
@@ -143,20 +154,16 @@ def _drained_words(s: ops.BuildStatus) -> str:
     if s.pinned:
         return f"{s.pinned} open run(s) pinned to it, {s.upkeep} of them the engine's upkeep"
     if not s.settled:
-        return "replaced moments ago: the server's count may not show every run on it yet"
+        return "replaced, and the server does not call it drained yet; an upgrade after it does retires it"
     return "drained (nothing open pinned to it)"
 
 
 async def cmd_drained(client: Client, settings: EngineSettings, a: argparse.Namespace) -> int:
-    """Exit 0 when every build's worker may stop: unknown to the server, or not current, replaced long enough ago
-    that the count is trusted, with no open run pinned to it. `--wait`: all at once, against one deadline
-    (ops.upkeep_patience()), wait while only the engine's upkeep holds one or it was replaced moments ago. `--json`:
-    {build: {"may_stop", "said"}}, for the upgrade."""
+    """Exit 0 when every build's worker may stop: unknown to the server, or not current, drained by the server's word,
+    with no open run pinned to it. Each is read once: one not drained yet is kept, idle, until an upgrade that finds
+    it drained. `--json`: {build: {"may_stop", "said"}}, for the upgrade."""
     builds = list(dict.fromkeys(a.build_id))
-    if a.wait:
-        got = await ops.wait_drained(client, builds)
-    else:
-        got = dict(zip(builds, await asyncio.gather(*(ops.build_status(client, b) for b in builds))))
+    got = dict(zip(builds, await asyncio.gather(*(ops.build_status(client, b) for b in builds))))
     if a.json:
         print(json.dumps({b: {"may_stop": s.may_stop, "said": _drained_words(s)} for b, s in got.items()}))
     else:
@@ -216,8 +223,7 @@ def cmd_deploy_source(settings: EngineSettings, a: argparse.Namespace) -> int:
 def _ago(read_at: float | None) -> str:
     if read_at is None:
         return "not read yet"
-    seconds = max(0, int(time.time() - read_at))
-    return f"read {seconds}s ago" if seconds < 120 else f"read {seconds // 60} min ago"
+    return f"read {ui_fmt.age(time.time() - read_at)} ago"
 
 
 async def cmd_feeds(client: Client, settings: EngineSettings, a: argparse.Namespace) -> int:
@@ -597,10 +603,8 @@ def parser() -> argparse.ArgumentParser:
     c = sub.add_parser("set-current", help="route new runs to a Build ID")
     c.add_argument("--build-id")
     sub.add_parser("forget-versions", help="delete the server's records of drained builds no longer installed")
-    d = sub.add_parser("drained", help="exit 0 once nothing open is pinned to the Build IDs")
+    d = sub.add_parser("drained", help="exit 0 when the server calls the Build IDs drained and nothing open is pinned to them")
     d.add_argument("--build-id", required=True, action="append", help="a build to ask about (repeatable)")
-    d.add_argument("--wait", action="store_true",
-                   help="while only the engine's upkeep holds one, or it was replaced moments ago, wait (one deadline)")
     d.add_argument("--json", action="store_true", help="each build's verdict as JSON")
     return p
 

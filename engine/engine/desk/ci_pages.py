@@ -232,6 +232,11 @@ def targets_section(snap: Snapshot, name: str, form: str, every: float) -> str:
         choose = (f'<h3>The order {why}</h3>{actions("", *buttons)}'
                   '<p class="note">Also <code>factory ci use pool,hosted</code> in the project\'s checkout.</p>')
     tbl = table([Col("Target", phone=False), Col("Order"), Col("Health")], rows)
+    if snap.superseded:  # factory ci check names the same: a new push would leave a pull request's older runs going
+        choose += (alert("stuck", "Old runs keep going", "A new push to a pull request doesn&#39;t cancel its older "
+                         "runs here, so CI queues work nobody reads. Add the factory&#39;s concurrency "
+                         "(<code>factory ci check</code> prints it):")
+                   + ui_detail.plain_list(e(p.splitlines()[0]) for p in snap.superseded))
     return part("Where CI runs", live_region("ci-targets", every, tbl) + choose)
 
 
@@ -430,12 +435,10 @@ def _lines(text: str) -> str:
     return "<br>".join(e(x) for x in text.splitlines()) or "—"
 
 
-def ci_notice(done: str, snap: Snapshot | None, pr: str = "") -> str:
+def ci_notice(done: str, snap: Snapshot | None) -> str:
     """What the change did, read back from the CI system after the redirect (never echoed from the form)."""
     if done == "ci-settings":
-        if not pr:  # the settings.change run still going when the page came back
-            return change_started()
-        return notice("running", "PR opened", f"the change to [ci] is {pr}; it applies once you merge it")
+        return change_started()
     if snap is None or done not in ("ci-use", "ci-tick"):
         return ""
     where = f"CI runs on {snap.current or 'no target yet'}; order {' → '.join(snap.order)}"

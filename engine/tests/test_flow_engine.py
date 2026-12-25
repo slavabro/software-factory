@@ -35,7 +35,7 @@ from temporalio.worker import UnsandboxedWorkflowRunner
 from factory_runtime.temporal import data_converter
 from factory_runtime.testing import local_env
 import isolation
-from engine import actions, behind, handover, ops, process, schedules
+from engine import actions, backlog, behind, handover, ops, process, schedules
 from engine import worker as worker_mod
 from engine.activities import flows as flow_acts
 from engine.activities import repo as repo_acts
@@ -51,6 +51,7 @@ from engine.settings import NAMESPACE, TASK_QUEUE, EngineSettings
 from engine.worker import make_worker
 from engine.workflows import flow as flow_wf
 from tests.repo_fixture import git
+from tests import worker_fixture
 
 AGENT = ("printf '%s\\036' \"$*\" >> \"$REPO/../agent-calls.log\"; "
          "case \"$*\" in *fail-resume*--resume*) exit 4 ;; esac; "  # a resume the client could not make
@@ -216,15 +217,7 @@ class EngineCase(unittest.IsolatedAsyncioTestCase):
         self.worker = make_worker(self.client, self.settings, build=self.build)  # Pinned workflows need versioning
 
     async def current(self) -> None:
-        """Route new runs to this worker's build (the version exists once the worker has polled)."""
-        args = parser().parse_args(["set-current", "--build-id", self.build])
-        for _ in range(50):
-            try:
-                await COMMANDS["set-current"](self.client, self.settings, args)
-                return
-            except Exception:  # noqa: BLE001
-                await asyncio.sleep(0.2)
-        self.fail("the worker's build never became current")
+        await worker_fixture.current(self, self.client, self.settings, self.build)
 
     async def result(self, workflow_id: str) -> dict:
         handle = self.client.get_workflow_handle(workflow_id)
@@ -1030,6 +1023,9 @@ class SleptTimeoutTest(EngineCase):
         self.assertEqual((run.failures("look"), run.transients("look")), (0, 0))  # no failure of any class
         slept = ops.run_slept(self.settings, run.id)
         self.assertEqual(slept.step if slept else None, "look")  # the run page says it, from the same record
+        lost, again = self.prompts()
+        self.assertEqual(self.session(again), ("resume", self.session(lost)[1]))  # its own session goes on, by its ID
+        self.assertIn(factory_flow.SLEPT_GO_ON, again)
 
     async def test_a_session_lost_with_no_sleep_in_it_is_the_worlds_failure(self):
         self.nap = None  # a hang: the machine stayed awake
@@ -1104,6 +1100,10 @@ class OverBudgetTest(EngineCase):
 WATCHER = {"name": "Watcher", "runs_in": ["engine"], "coalesce": True,
            "triggers": [{"manual": True}, {"event": "demo.tick"}, {"schedule": "0 3 1 1 *"}],
            "steps": [{"id": "look", "block": "repo:look"}]}
+IDLER = {"name": "Idler", "runs_in": ["engine"], "coalesce": True,  # decides at its trigger (sdlc.trigger_read)
+         "triggers": [{"manual": True}, {"event": "demo.tick"}, {"schedule": "0 3 1 1 *"}],
+         "steps": [{"id": "look", "block": "repo:idle", "exits": {"idle": "end"}},
+                   {"id": "note", "block": "repo:note"}]}
 WATCHER_SCHEDULE = "schedule/local/demo/flow-watcher-0"
 WATCHER_ID = "flow/local/demo/watcher/one"
 ASK = {"name": "Ask", "runs_in": ["engine"], "triggers": [{"manual": True, "on": "task"}],
@@ -1128,9 +1128,14 @@ class OneRunAtATime(EngineCase):
         self.go, self.looks = self.base / "go", self.base / "looks.log"
         self.go.touch()
         look = f"echo look >> {self.looks}; n=0; until [ -e {self.go} ] || [ $n -ge 600 ]; do sleep 0.1; n=$((n+1)); done"
+        self.idle = self.base / "idle"  # while it is there, the idler's look reports `idle`
+        said = (f'echo look >> {self.looks}; [ -e {self.idle} ] && printf \'{{"summary": "nothing here", '
+                f'"outcome": "idle"}}\' > "$FACTORY_RESULT"; '
+                f'n=0; until [ -e {self.go} ] || [ $n -ge 600 ]; do sleep 0.1; n=$((n+1)); done')
         self.commit({".factory/blocks/look.toml": light(look), ".factory/blocks/note.toml": light("true"),
+                     ".factory/blocks/idle.toml": light(said) + 'outcomes = ["idle"]\n',
                      **{f".factory/processes/{k}.json": json.dumps(v) for k, v in (
-                         ("watcher", WATCHER), ("ask", ASK), ("hears", HEARS))}})
+                         ("watcher", WATCHER), ("ask", ASK), ("hears", HEARS), ("idler", IDLER))}})
         await schedules.reconcile(self.client, self.settings)
         self.schedule = self.client.get_schedule_handle(WATCHER_SCHEDULE)
         self.acts = flow_acts.FlowActivities(self.client, self.settings)
@@ -1171,6 +1176,47 @@ class OneRunAtATime(EngineCase):
             await self.until(lambda: len(self.runs()) == 4 and self.runs()[-1].ended, "the tick's run")
             last = self.runs()[-1]
             self.assertEqual((last.workflow, last.trigger, last.who), (WATCHER_ID, "schedule", "factory"))
+
+    async def test_an_event_that_finds_nothing_to_do_starts_no_run_and_one_that_finds_work_does(self):
+        idler = "flow/local/demo/idler/one"
+        async with self.worker:
+            await self.current()
+            await self.client.get_schedule_handle("schedule/local/demo/flow-idler-0").unpause(note="on")
+            self.idle.touch()
+            self.assertEqual(await self.tick(), [idler])  # the watcher is off
+            got = await self.result(idler)
+            self.assertEqual((got["state"], got["summary"]), ("skipped", "nothing to do: nothing here"))
+            self.assertEqual(self.runs("idler"), [])  # read at the trigger: no run, no worktree
+            self.assertEqual(self.looked(), 1)  # its step's own command read it
+            self.idle.unlink()
+            await self.tick()
+            self.assertEqual((await self.result(idler))["state"], "ok")
+            [run] = self.runs("idler")  # work: recorded as any start, and its step reads again in it
+            self.assertEqual([(s.step, s.result) for s in run.steps], [("look", "ok"), ("note", "ok")])
+            self.idle.touch()
+            await ops.run_flow(self.client, self.settings, str(self.repo), "idler")
+            self.assertEqual((await self.result(idler))["state"], "ok")
+            self.assertEqual(len(self.runs("idler")), 2)  # a person's start is always recorded
+        reads = runlog.trigger_reads("local/demo", "idler")  # every read at the trigger is kept, and what it started
+        self.assertEqual([(r.said, r.run) for r in reads], [("nothing here", ""), ("work to do", run.id)])
+        self.assertEqual(ops.trigger_reads_figure("local/demo", "idler"),
+                         ops.TriggerReads(looked=2, started=1, idle=1, last_at=reads[0].at, last_said="nothing here"))
+
+    async def test_an_event_that_comes_while_the_trigger_reads_idle_is_read_again(self):
+        idler = "flow/local/demo/idler/one"
+        async with self.worker:
+            await self.current()
+            await self.client.get_schedule_handle("schedule/local/demo/flow-idler-0").unpause(note="on")
+            self.idle.touch()
+            self.go.unlink()  # the read holds after it looked, until `go`
+            await self.tick()
+            await self.until(lambda: self.looked() == 1, "the trigger's read looked")
+            self.idle.unlink()  # work came after the read looked, and its event with it
+            self.assertEqual(await self.tick(), [idler])
+            self.go.touch()
+            await self.until(lambda: self.runs("idler") and self.runs("idler")[-1].ended, "the run the event asked for")
+            [run] = self.runs("idler")  # the first read's `idle` is not the last word: the event's own read finds work
+            self.assertEqual(([(s.step, s.result) for s in run.steps], self.looked()), ([("look", "ok"), ("note", "ok")], 3))
 
     async def test_off_it_starts_for_nobody_but_a_person(self):
         async with self.worker:
@@ -1648,10 +1694,11 @@ class Dispatching(EngineCase):
             await self.act("task.approve", key)
             await self.quiet()
             self.assertEqual([r.result for r in self.runs("deliver")], ["failed", "failed"])
-            last = self.runs("dispatch")[-1]
-            self.assertEqual([s.step for s in last.steps], ["look"])  # nothing triaged again
-            self.assertEqual(dispatch.kept(last, "queue.json")["held"], [{
-                "key": key, "why": "its last run failed the way an earlier one in a row did: start it by hand"}])
+            # nothing triaged again: a look that found nothing to start recorded no run (sdlc.trigger_read)
+            self.assertTrue(all("triage" in [s.step for s in r.steps] for r in self.runs("dispatch")))
+            held = backlog.dispatch_queue(self.settings, "local/demo").held  # what the Backlog shows, read now
+            self.assertEqual([(h.key, h.why) for h in held], [
+                (key, "its last run failed the way an earlier one in a row did: start it by hand")])
             self.assertEqual(len(self.asked()), 2)
 
 
@@ -1908,6 +1955,31 @@ class StartsAndWaits(unittest.TestCase):
         self.assertEqual(items[engine_run.id]["boxes"], ["Tests cover the change", "No rule of the repository is broken"])
         self.assertEqual(runlog.get(session_id).project, "local/solo")
         self.assertIn(f"--repo {solo}", items[session_id]["answer"])
+
+    def test_an_overdue_session_asks_the_person_without_waiting_on_them_and_keep_waiting_starts_nothing(self):
+        """Its session works on while the person is asked: the inbox lists the question (stop, or keep waiting), no
+        reader takes the run for one that waits on them, every face says what it was last heard doing; keep waiting
+        takes the question away and starts no workflow."""
+        with flow_acts.merged(self.ref()) as project:
+            run = factory_starts.begin(project, "demo", "engine", target="task", subject="T-1", root=str(self.repo),
+                                       who="cli", workflow="first")
+        runlog.begin(run.id, "plan")
+        agentsession.hear(run.id, "plan", "a Bash call in flight: make all", runlog.now(), overdue=True)
+        agentsession.ask(run.id, "plan", "Nothing heard from its session. Stop the run, or keep waiting?",
+                         agentsession.OVERDUE)
+        item = next(i for i in ops.inbox(self.settings) if i["run"] == run.id)
+        self.assertEqual((item["working"], item["outcomes"]), (True, ["continue", "stop"]))
+        self.assertNotIn(run.id, ops.waiting_ids(self.settings))
+        line = run_line(runlog.get(run.id), ops.waits(self.settings))
+        self.assertIn("Running", line)
+        self.assertIn("ago: a Bash call in flight: make all (overdue: asked whether to stop it)", line)
+        heard = ops.run_heard(runlog.get(run.id))
+        self.assertEqual((heard.step, heard.overdue), ("plan", True))
+        no_engine: Any = None  # keep waiting starts no workflow: the engine is never called
+        asyncio.run(ops.answer_flow(no_engine, self.settings, run.id, "plan", "continue"))
+        self.assertEqual(agentsession.asked(run.id, "plan"), "")
+        now = runlog.get(run.id)
+        self.assertEqual((bool(now.ended), now.open_step.step), (False, "plan"))  # its session goes on
 
     def test_every_reader_agrees_in_every_state_of_either_executor(self):
         runs = {"engine": self.started("engine", "T-1"), "session": self.started("session", "T-2")}

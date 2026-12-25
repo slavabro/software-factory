@@ -19,7 +19,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "plugins" / "factory"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))  # test_flow's fixtures
 
-from sfactory import callflow, cli, config, flow, outputs, runlog, sdlc, upgrade  # noqa: E402
+from sfactory import callflow, causes, cli, config, flow, outputs, runlog, sdlc, upgrade  # noqa: E402
 from sfactory.ui import flowgraph  # noqa: E402
 from test_flow import SHOP, Base, git, make_project  # noqa: E402
 
@@ -466,7 +466,7 @@ class FailedLog(Suite):
     def test_a_command_cut_off_by_its_limit_leaves_what_it_had_written(self):
         log = self.base / "out" / "log.txt"
         done = flow.run_action(self.base, {"run": "echo begun; exec sleep 30", "timeout_seconds": 1}, dict(os.environ), log)
-        self.assertEqual(done["code"], 124)
+        self.assertEqual(done["code"], causes.TIMED_OUT)
         self.assertEqual(log.read_text().splitlines()[1:], ["begun", "timed out after 1 s"])
 
     def test_a_passing_command_leaves_no_log(self):
@@ -504,9 +504,9 @@ class Commands(Suite):
         self.agent("build", **{"a.txt": "x\n"})
         given, real = [], flow.run_action
 
-        def spy(root, action, env, log=None, started=None):
+        def spy(root, action, env, log=None, started=None, always=False):
             given.append(action)
-            return real(root, action, env, log, started)
+            return real(root, action, env, log, started, always)
 
         with mock.patch.object(flow, "run_action", spy):
             self.assertTrue(self.script("verify.run")["ok"])
@@ -517,7 +517,7 @@ class Commands(Suite):
         child = self.base / "child"
         done = flow.run_action(self.base, {"run": f"sleep 30 & echo $! > {child}; wait", "timeout_seconds": 1},
                                dict(os.environ))
-        self.assertEqual(done["code"], 124)
+        self.assertEqual(done["code"], causes.TIMED_OUT)
         until(lambda: not alive(int(child.read_text())), "gone: the command's own child")
 
     def test_a_command_whose_step_is_stopped_under_it_takes_every_process_it_started(self):

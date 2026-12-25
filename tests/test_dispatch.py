@@ -160,6 +160,19 @@ class TheGuard(unittest.TestCase):
         nobody = queue(card("1"), asks=())
         self.assertIn("use Start, by hand", dispatch.check({"starts": [pick("1", MAIN, "complex")]}, nobody)[1]["1"])
 
+    def test_code_routes_a_task_the_triage_names_no_flow_for(self):
+        """Engineering rules §7: the route follows from the level; only a simple task's choice of a `simple_only` flow
+        is the agent's judgement."""
+        def unnamed(key, level, *flags):
+            return {k: v for k, v in pick(key, MAIN, level, *flags).items() if k != "flow"}
+        now = queue(card("1"), card("2"), card("3", kind="chore"), bound={"chore": "quick-change"})
+        starts, refused = dispatch.check({"starts": [unnamed("1", "standard"), unnamed("2", "simple"),
+                                                     unnamed("3", "complex")]}, now)
+        self.assertEqual(([(s["subject"], s["flow"]) for s in starts], refused),
+                         ([("1", MAIN), ("2", MAIN), ("3", MAIN)], {}))  # the task's own; complex: one that asks
+        _, refused = dispatch.check({"starts": [unnamed("1", "complex")]}, queue(card("1"), asks=()))
+        self.assertIn("use Start, by hand", refused["1"])
+
     def test_what_the_queue_does_not_offer_is_refused_by_name_and_the_rest_start(self):
         now = queue(card("1"), card("2"), card("3"), card("4"), free=2)
         starts, refused = dispatch.check({"starts": [
@@ -282,6 +295,24 @@ class TheSteps(Base):
         self.assertEqual(self.look()["outcome"], "idle")  # however long since: the same queue asks no question
         self.prs.write_text("[4]")
         self.assertEqual(self.look()["outcome"], "")  # a pull request closed: it may start now
+
+    def test_at_the_trigger_before_a_run_is_recorded_it_reads_the_same(self):
+        """flow.read_at_trigger runs `look` with no run yet: the step's environment names the project and the flow, and an
+        event's or a schedule's read answers as the step would in its run."""
+        def ahead() -> dict[str, Any]:
+            out = self.base / "trigger" / "look-1"
+            out.mkdir(parents=True, exist_ok=True)
+            env = {"FACTORY_RUN": "", "FACTORY_PROJECT": SHOP, "FACTORY_PROCESS": dispatch.FLOW, "FACTORY_OUT": str(out),
+                   "FACTORY_RESULT": str(outputs.result_path(out))}
+            dispatch_steps.look(env, self.base)
+            return json.loads(Path(env["FACTORY_RESULT"]).read_text())
+
+        self.assertEqual(ahead()["outcome"], "")  # work: the run is recorded
+        self.look(triage={"starts": [], "skipped": [{"task": "1", "why": "its files are in PR 4"}]})
+        read, ran = ahead(), self.look("event")
+        self.assertEqual((read["outcome"], read["summary"]), (ran["outcome"], ran["summary"]))
+        self.assertEqual(read["outcome"], "idle")  # unchanged since the last triage: no run
+        self.assertEqual(len(runlog.runs(SHOP, dispatch.FLOW)), 2)  # the reads recorded none
 
     def test_a_failed_triage_is_asked_again(self):
         self.look(triage={"starts": []}, result="failed")

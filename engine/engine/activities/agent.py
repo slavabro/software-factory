@@ -12,6 +12,9 @@
   is stopped by a signal (`AgentInterrupted`) is the world's failure, not the change's: Temporal tries a session once
   (workflows/flow.py `agent_options`), and the flow runs the step again in its own session, once for each cause. Whatever the way out (done, budget, cancel,
   signal) what the agent printed is settled into the run's digest first, so a stopped step keeps what it was doing.
+- A failing call the session makes again, failing the same way, with nothing changed between (agentresult.Repeats,
+  read from its own record as the heartbeat loop runs) is a cause under the one rule: the first time it is stopped and
+  resumed in its own session, told so; the same again in the step asks the person (flow.stuck). No time decides it.
 - A flow step's session is kept by its ID (sfactory/agentsession.py) before the process starts when the factory names
   it, else as soon as the client's output reports it, so a worker that dies loses nothing. A check sent back resumes
   the step's own session by that ID; a revision the newest of its own and the step it revises. A resume that exits
@@ -24,6 +27,7 @@
 from __future__ import annotations
 
 import asyncio
+import codecs
 import subprocess
 import time
 from collections.abc import Callable
@@ -36,6 +40,7 @@ from temporalio.exceptions import ApplicationError
 from engine import process
 from engine.activities.repo import _repo_config, run_env
 from engine.factory import agentresult, agentsession, config, designscope, outputs, rulesguard, runlog, runner
+from engine.factory import flow as factory_flow
 from engine.models import StepInput, StepResult
 
 HEARTBEAT_EVERY = 30.0
@@ -66,9 +71,10 @@ async def run_agent_session(inp: StepInput) -> StepResult:
         return agentsession.choose(inp.run_id, inp.step, inp.resume_from, own, wcfg.agent_client,
                                    bool(wcfg.agent_resume_args), bool(wcfg.agent_session_args), fresh)
 
-    def resolve(chosen: agentsession.Choice) -> tuple[list[str], dict[str, str]] | None:
-        # resumed: the prompt continues it; wanted and not resumed: the fresh one carries what it needs
-        prompt = inp.prompt if chosen.resume or not wanted else inp.fallback_prompt or inp.prompt
+    def resolve(chosen: agentsession.Choice, told: str = "") -> tuple[list[str], dict[str, str]] | None:
+        # resumed: the prompt continues it; wanted and not resumed: the fresh one carries what it needs; `told`: what
+        # its own session is told as it goes on
+        prompt = told or (inp.prompt if chosen.resume or not wanted else inp.fallback_prompt or inp.prompt)
         result: tuple[list[str], dict[str, str]] | None = runner.agent_invocation(
             wcfg, prompt, worktree, run_env(main, inp.paths, worktree.name), inp.model,
             dirs=(str(outputs.root() / Path(inp.paths.log).stem),),  # where the step is told to save its files (the report's brief is one)
@@ -97,7 +103,11 @@ async def run_agent_session(inp: StepInput) -> StepResult:
     before = await asyncio.to_thread(outputs.snapshot, worktree)  # what "the step produced something" is judged against
     # the rules as they stand as the step begins: what it changes is measured from here, never from how far the branch lags main
     rules_before = await asyncio.to_thread(rulesguard.snapshot, worktree, wcfg, inp.edits_rules)
-    stop: str | None = None  # why the engine stopped the agent: budget, cancelled or signal; None when it ended on its own
+    stop: str | None = None  # why the engine stopped the agent: budget, cancelled, signal or stuck; None when it ended on its own
+    # a failing call made again with nothing changed (agentresult.Repeats) is a cause: read from the session's own
+    # record, for a flow step whose session can be told and go on
+    watch = kept and bool(wcfg.agent_resume_args)
+    fact = ""
     code: int | None = None
     result = agentresult.AgentResult(message="")
 
@@ -119,6 +129,10 @@ async def run_agent_session(inp: StepInput) -> StepResult:
             await asyncio.to_thread(keep, chosen.session)  # named before it starts: a dead worker loses nothing
             await asyncio.to_thread(tell, chosen.said)
             reported = bool(chosen.session)
+            repeats, read_to = agentresult.Repeats(wcfg.agent_result), began_at
+            heard, heard_at, heard_ts = agentresult.Heard(wcfg.agent_result, env), time.monotonic(), runlog.now()
+            asked_for: set[str] = set()  # the overdue states asked about, once each in this session
+            decode = codecs.getincrementaldecoder("utf-8")(errors="replace").decode  # a character cut between reads
 
             def settle() -> agentresult.AgentResult:
                 """A small file write, called straight (never awaited): a second cancel cannot skip it."""
@@ -145,6 +159,19 @@ async def run_agent_session(inp: StepInput) -> StepResult:
                             break
                         if kept and not reported:  # the client names its own session: kept once its output says it
                             reported = await asyncio.to_thread(_keep_reported, wcfg.agent_result, out_path, began_at, keep)
+                        if heard.reads:
+                            grown, read_to = await asyncio.to_thread(_grown, out_path, read_to)
+                            text = decode(grown)
+                            if heard.feed(text):
+                                heard_at, heard_ts = time.monotonic(), runlog.now()
+                                await asyncio.to_thread(_heard, inp.run_id, inp.step, heard.doing, heard_ts, False)
+                            elif heard.doing.bound_ms is not None and heard.doing.key not in asked_for \
+                                    and (time.monotonic() - heard_at) * 1000 > heard.doing.bound_ms:
+                                asked_for.add(heard.doing.key)  # once per session per overdue state
+                                await asyncio.to_thread(_heard, inp.run_id, inp.step, heard.doing, heard_ts, True)
+                            if watch and (fact := repeats.feed(text)):
+                                stop = "stuck"
+                                break
                         size = out_path.stat().st_size if out_path.exists() else 0
                         activity.heartbeat({"pid": proc.pid, "output_bytes": size, "seconds": int(time.time() - started)})
             except asyncio.CancelledError:
@@ -154,10 +181,23 @@ async def run_agent_session(inp: StepInput) -> StepResult:
                 raise
             finally:
                 result = settle()  # first: nothing awaited before it can be cancelled away
+                agentsession.withdraw(inp.run_id, inp.step, agentsession.OVERDUE)  # the session is over: none stands
                 keep(result.session or chosen.session)
                 # Background processes the agent left behind (a dev server, a watcher) go with the session.
                 await asyncio.to_thread(process.kill_group, proc.pid, 10.0 if stop is None else 0.0)
                 await asyncio.to_thread(process.clear_pidfile, worktree, proc.pid)
+            if stop == "stuck":
+                with open(inp.paths.log, "a") as log:
+                    log.write(f"\nfactory engine: {fact}\n")
+                asks = await asyncio.to_thread(factory_flow.stuck, inp.run_id, inp.step, fact)
+                if asks:  # the same again in this step: the person says go on or stop
+                    return StepResult(ok=True, message=fact, status="blocked", question=asks)
+                chosen = agentsession.Choice(result.session or chosen.session, True, "")  # its own session, told
+                again = await asyncio.to_thread(resolve, chosen, factory_flow.stuck_feedback(fact))
+                if again is None:
+                    raise ApplicationError("the agent command is not on PATH", type="AgentMissing", non_retryable=True)
+                invocation, stop = again, None
+                continue
             if not (chosen.resume and stop is None and code != 0) or \
                     await asyncio.to_thread(runner.did_work, worktree, before, [folder], started):
                 break
@@ -210,6 +250,35 @@ async def run_agent_session(inp: StepInput) -> StepResult:
         with open(inp.paths.log, "a") as log:
             log.write(f"\nfactory engine: the agent is blocked and asks: {result.answer.question}\n")
     return StepResult(ok=True, message=took, status=result.answer.status, question=result.answer.question)
+
+
+def _heard(run_id: str, step: str, doing: agentresult.Doing, at: str, overdue: bool) -> None:
+    """What the session was last heard doing, kept for the faces. Heard again, an overdue question goes (the state it
+    asked about has moved on); overdue, the bound its own call declared has passed with nothing since: the person is
+    asked to stop the run or keep waiting (its session works on meanwhile)."""
+    agentsession.hear(run_id, step, doing.what, at, overdue)
+    if not overdue:
+        agentsession.withdraw(run_id, step, agentsession.OVERDUE)
+        return
+    if not agentsession.asked(run_id, step):  # a question already waiting is the one the person answers
+        agentsession.ask(run_id, step, overdue_question(doing, at), agentsession.OVERDUE)
+
+
+def overdue_question(doing: agentresult.Doing, at: str) -> str:
+    bound = f"{(doing.bound_ms or 0) / 1000:g} s"
+    return (f"Nothing heard from its session since {at}: {doing.what}, which declared it would end within {bound}. "
+            "Stop the run, or keep waiting?")
+
+
+def _grown(path: Path, since: int) -> tuple[bytes, int]:
+    """What the client printed past `since`, and where it now ends."""
+    try:
+        with open(path, "rb") as f:
+            f.seek(since)
+            data = f.read()
+    except OSError:
+        return b"", since
+    return data, since + len(data)
 
 
 def _keep_reported(fmt: str, out_path: Path, since: int, keep: Callable[[str], None]) -> bool:
