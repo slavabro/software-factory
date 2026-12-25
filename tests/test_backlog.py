@@ -472,6 +472,39 @@ class Steps(unittest.TestCase):
                         + '\n## Looks\n\n```toml\n[[look]]\nid = "home"\npage = "/"\n```\n')
         self.assertEqual(steps.scope(self.env(run), self.repo), "1 files declared")
 
+    def at(self, run: runlog.Run, step: str, result: str, cause: str = "") -> None:
+        """A step of the run ends `result`, with the work committed as it stands (the head a later approval reads)."""
+        git("add", "-A", cwd=self.repo)
+        git("commit", "-qm", step, "--allow-empty", cwd=self.repo)
+        row = runlog.begin(run.id, step)
+        runlog.output_begin(run.id, row.seq, step, row.attempt, "")
+        runlog.output_end(run.id, row.seq, head=git("rev-parse", "HEAD", cwd=self.repo))
+        runlog.end(run.id, result, cause=cause)
+
+    def test_widened_names_the_rules_files_the_build_added_to_the_approved_scope(self):
+        key = self.tracker.create(Draft(title="Cases")).key
+        run = runlog.start(self.project, str(self.repo), "feature-delivery", target="task", subject=key)
+        self.design(key, 'files = ["app.py", ".factory/tasks.toml"]')
+        self.at(run, "design", "ok")
+        self.at(run, "approve", "approved")
+        env = self.env(run) | {"FACTORY_OUT": str(self.base / "out")}
+        said = steps.widened(env, self.repo)
+        self.assertNotIn("outcome", json.loads(Path(env["FACTORY_RESULT"]).read_text()))  # nothing new: it goes on
+        self.assertIn("within the approved scope", said)
+        # the build found it needs the project's settings, and a plain file: only the rule needs a person's yes
+        self.design(key, 'files = ["app.py", ".factory/tasks.toml", ".factory.toml", "lib.py"]')
+        self.at(run, "build", "ok")
+        said = steps.widened(env, self.repo)
+        self.assertEqual(json.loads(Path(env["FACTORY_RESULT"]).read_text()),
+                         {"summary": said, "outcome": "widened"})
+        self.assertIn("`.factory.toml`", said)
+        self.assertNotIn("lib.py", said)
+        self.assertNotIn("tasks.toml", said)  # approved already
+        self.at(run, "scope", "ok", cause="widened")
+        self.at(run, "approve", "approved")  # the person approved the wider scope
+        self.assertIn("within the approved scope", steps.widened(env, self.repo))
+        self.assertNotIn("outcome", json.loads(Path(env["FACTORY_RESULT"]).read_text()))
+
     def test_approved_puts_the_persons_answer_on_the_designs_status_line(self):
         key = self.tracker.create(Draft(title="Seven")).key
         run = runlog.start(self.project, str(self.repo), "feature-delivery", target="task", subject=key)
@@ -616,6 +649,22 @@ class Steps(unittest.TestCase):
         ended = runlog.get(run.id)
         self.assertEqual(ended.result, "stopped")
         self.assertRegex(ended.says, "could not be filed .*the tracker is down.*kept in .*tasks.json")
+
+    def test_a_leftover_of_a_leftover_is_named_after_the_work_it_came_from(self):
+        # #579 was titled "Left by the review of Left by the review of ...": the title comes from the first subject,
+        # found through the run that filed each leftover (its marker), and names the task it was left by
+        made = self.tracker.create(Draft(title="Export to CSV", kind="feature"))
+        TaskStore().apply(self.project, self.tracker.where(), [made])
+        key = made.key
+        first = runlog.start(self.project, str(self.repo), "upgrade", target="task", subject=key)
+        cfg = config.load(self.repo)
+        title = steps.left_title(cfg, first)
+        self.assertEqual(title, f"Left by the review of Export to CSV (#{key})")
+        steps.file_tasks(self.kept(first, "upgrade", [{"title": title, "body": "- one"}]), self.repo)
+        left = next(t for t in self.tracker.tasks() if t.title == title)
+        TaskStore().apply(self.project, self.tracker.where(), [left])
+        second = runlog.start(self.project, str(self.repo), "upgrade", target="task", subject=left.key)
+        self.assertEqual(steps.left_title(cfg, second), f"Left by the review of Export to CSV (#{left.key})")
 
     def test_nothing_kept_files_nothing(self):
         run = runlog.start(self.project, str(self.repo), "efficiency")

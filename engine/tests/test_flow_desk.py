@@ -211,6 +211,20 @@ class OnePageTest(unittest.TestCase):
             self.assertIsNone(importlib.util.find_spec(gone), gone)
 
 
+class TriggerReadTest(unittest.TestCase):
+    """A flow that decides at its trigger says so on its page, with what its reads found; any other flow says nothing."""
+
+    def test_the_page_says_it_decides_at_its_trigger_and_what_its_reads_found(self):
+        settings = settings_mod.EngineSettings(time_zone="UTC")
+        self.assertNotIn("Decides at its trigger", pages.flow_page(settings, view(), None))
+        reads = ops.TriggerReads(looked=5, started=1, idle=4, last_at="2026-01-01T00:00:00+00:00",
+                                 last_said="nothing is approved")
+        html = pages.flow_page(settings, replace(view(), trigger_read="look", trigger_reads=reads), None)
+        self.assertIn("<strong>Decides at its trigger.</strong> Its step <code>look</code> reads first", html)
+        self.assertIn("looked 5 times: 1 started a run, 4 found nothing to do (last ", html)
+        self.assertIn(": nothing is approved).", html)
+
+
 class ScriptFieldsTest(unittest.TestCase):
     """A script step's settings on the Desk (D-31): if it fails (stop, go on, or back to an earlier step) and what it
     announces, as fields and back as changes."""
@@ -292,10 +306,13 @@ class FlowRenderTest(unittest.TestCase):
         self.assertIn("One session on each model", html)
         run_html = pages.run_page(settings, v, v.spend["runs"][0], [
             {"seq": 2, "phase": "after", "name": "skills check", "kind": "command", "code": 0, "seconds": 1.5,
-             "ts": "x"}])
+             "ts": "x"}, {"seq": 2, "phase": "woke", "name": "lane.landed", "kind": "event", "code": 0, "seconds": 90.0,
+                          "ts": "2026-12-24T21:00:00+00:00"}])
         self.assertIn("<dt>Flow</dt><dd>Feature delivery</dd><dt>On</dt><dd><strong>task T-7</strong></dd>", run_html)
         self.assertIn("<dt>Took</dt><dd>4 min</dd>", run_html)
         self.assertIn("after: skills check · exit 0 · 2 s", run_html)
+        self.assertIn("woke: <code>lane.landed</code> came ", run_html)  # its own time, and the lag to hear it
+        self.assertIn(" · heard 1 min 30 s later</li>", run_html)
         self.assertIn('<a class="back" href="/runs?project=demo">', run_html.split("<main")[1].split("<h1>")[0])
         shown = ops.ChangePreview((("Model · Build", "Sonnet", "Haiku"),), True,
                                   (factory_flow.Change("build", "model", "haiku"),))
@@ -1698,7 +1715,7 @@ class FlowDeskTest(unittest.TestCase, Isolated, Served):
         self.assertEqual(status, 303)
         self.assertIn("Override release-notes for demo?", self.get(headers["location"])[2])
         body = self.follow("template-override", confirmed="yes", project="local/demo", name="release-notes")
-        self.assertIn("the override is opened as https://github.com/o/demo/pull/7", body)
+        self.assertIn("release-notes: the change runs now; its PR is opened in a moment", body)  # never waits on its run
         branch = next(json.loads(line)[5] for line in self.gh_log.read_text().splitlines()
                       if line.startswith('["pr", "create"'))
         changed = set(subprocess.run(["git", "diff", "--name-only", "origin/main", f"origin/{branch}"], cwd=self.repo,

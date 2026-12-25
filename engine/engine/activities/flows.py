@@ -60,7 +60,7 @@ from engine import behind, discuss, factory
 from engine import prlisten, process, sleeps
 from engine.activities.repo import HEARTBEAT_EVERY, gone_on
 from engine import settings as settings_mod
-from engine.recorded import recorded
+from engine.recorded import confirmed
 from engine.factory import agentsession, config, identity, install
 from engine.factory import brief as factory_brief
 from engine.factory import flow as factory_flow
@@ -211,6 +211,14 @@ class FlowActivities:
                 # need: a schedule's or an event's start too, before any spend
                 if said := factory_starts.check(project, ref.process, "engine", inp.target, inp.subject, kinds):
                     return FlowStart(ok=False, reason=said)
+                # a flow that decides at its trigger (sdlc.trigger_read): an event's or a schedule's start that its first
+                # step's own read finds idle records no run; any other answer, or a failed read, records it as before
+                if inp.trigger in ("event", "schedule") and (answer := factory_flow.read_at_trigger(
+                        project, ref.process, target=inp.target, subject=inp.subject, data=inp.data, who=inp.who,
+                        trigger=inp.trigger, event=inp.event)) is not None:
+                    read.append(answer)
+                    if answer.idle:
+                        return FlowStart(ok=False, idle=True, reason=f"nothing to do: {answer.said}")
                 light = not factory_flow.needs_checkout(project, ref.process)
                 if factory_flow.start_ref(project, ref.process, inp.data) is None:
                     named = project.processes[ref.process]["starts_at"]
@@ -249,7 +257,18 @@ class FlowActivities:
             report_current(ref, run.id)
             return FlowStart(ok=True, run_id=run.id, paths=paths)
 
-        return await asyncio.to_thread(go)
+        read: list[factory_flow.TriggerAnswer] = []  # the read at the trigger, when the flow decides there
+
+        def recorded() -> FlowStart:
+            """The start, and the trigger's read with how it ended: every read is recorded (runlog.read_at_trigger)."""
+            started = go()
+            if read:
+                said = read[0].said if started.ok or read[0].idle else f"{read[0].said}; not started: {started.reason}"
+                runlog.read_at_trigger(inp.ref.project_id, inp.ref.process, inp.trigger, inp.event, read[0].idle, said,
+                                       started.run_id)
+            return started
+
+        return await asyncio.to_thread(recorded)
 
     @activity.defn(name="flow_next")
     async def flow_next(self, inp: FlowStepInput) -> FlowNext:
@@ -297,6 +316,9 @@ class FlowActivities:
                     prompt, fallback = answered, f"{prompt}\n\n{answered}"
                 elif after_world:  # the world failed its last try, not the work: its own session goes on from there
                     prompt, fallback = factory_flow.WORLD_GO_ON, prompt
+                elif not nxt["open"] and (going_on := factory_flow.goes_on(project, run, entry)):
+                    # back with nothing sent back (a wider scope a person approved): its session does what is left
+                    prompt, fallback = going_on, prompt
             return FlowNext(state="step", step=entry["id"], kind=entry["kind"], how=nxt["how"], prompt=prompt,
                             resume=bool(fallback), fallback_prompt=fallback,
                             world_pause=world_pause(self.settings, factory_flow.world_retry_after(run, entry["id"]),
@@ -1025,7 +1047,8 @@ async def wake(client: Client, settings: EngineSettings, inp: EmitInput) -> list
     """Tell every open run whose script step waits for this event (runlog.waiting: its name, and data that holds the
     wait's match) that it came: its workflow reads the state again (the `event` signal). Of the projects `inp.repo`
     names, or of every repo. A signal that can't be sent raises, so whoever sent the event sends it again: a wait has
-    no time to make up for a lost one. Sent twice, it only makes the step read once more. Returns the runs told."""
+    no time to make up for a lost one. Sent twice, it only makes the step read once more. Each told run's waiting step
+    keeps the event's own time (a `runlog.WOKE` hook), so the wait's dead part is measured. Returns the runs told."""
     def waiting() -> list[Any]:
         projects = {name for _, name in repo_refs(settings, inp.repo)}
         return [r for r in runlog.open_runs() if r.workflow and r.project in projects
@@ -1039,6 +1062,8 @@ async def wake(client: Client, settings: EngineSettings, inp: EmitInput) -> list
             if e.status != RPCStatusCode.NOT_FOUND:  # its workflow is gone: a person stopped it, nothing waits
                 raise
             continue
+        if run.open_step is not None:  # the event's own time on the step that waited (runlog.WOKE)
+            await asyncio.to_thread(runlog.woke, run.id, run.open_step.seq, inp.event, inp.at)
         told.append(run.id)
     return told
 
@@ -1052,8 +1077,7 @@ async def started(client: Client, workflow_id: str) -> str:
     from engine.workflows.flow import FlowWorkflow
 
     handle = client.get_workflow_handle_for(FlowWorkflow.run, workflow_id)
-    execution = (await handle.describe()).run_id
-    if await recorded(lambda: runlog.started_by(execution) is not None, client, workflow_id):
+    if not await confirmed(client, workflow_id):  # no worker yet, or an older build: on its way
         return ""
     described = await handle.describe()
     if described.status != WorkflowExecutionStatus.COMPLETED:

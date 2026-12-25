@@ -246,6 +246,26 @@ def step(cfg: config_mod.Config, args: argparse.Namespace) -> int:
             outcome, links = "changed" if moved else "unchanged", []
         elif args.action == "bar":
             summary, links = review_bar(cfg, run, given), []
+        elif args.action in ("merge-brief", "design-brief"):
+            from . import approvalpage
+
+            out = Path(os.environ.get("FACTORY_OUT") or Path.cwd())
+            try:
+                if args.action == "merge-brief":
+                    summary = approvalpage.merge(given, out)
+                else:
+                    key = run.on("task") if run else ""
+                    if not key:
+                        raise approvalpage.PageError("the design's page is asked on a task: run it on one")
+                    from .tasks import cli as tasks_cli
+
+                    found: list[str] = []
+                    if tasks_cli.design_path(cfg, key, found.append, must_exist=True):
+                        raise approvalpage.PageError(f"task {key} has no design to approve")
+                    summary = approvalpage.design(given, cfg.root / found[0], key, out)
+            except approvalpage.PageError as e:
+                raise delivery.DeliveryError(str(e)) from None
+            links = []
         elif args.action == "deprecations":
             from . import upgrade
 
@@ -273,6 +293,21 @@ def step(cfg: config_mod.Config, args: argparse.Namespace) -> int:
     return 0
 
 
+def _gate_reports(run: Any, report: Path) -> list[tuple[int, dict[str, Any]]]:
+    """Every report the step that kept `report` kept in the run, with its attempt: the run's record of the gate."""
+    from . import lenses, outputs, runlog
+
+    kept = [(o["step"], int(o["attempt"])) for o in runlog.outputs(run.id)
+            if any(k.get("name") == lenses.REPORT for k in o.get("kept") or [])]
+    step = next((s for s, a in kept if outputs.folder(run.id, s, a) / lenses.REPORT == report), None)
+    found = []
+    for s, a in sorted({(s, a) for s, a in kept if s == step}):
+        read, _ = lenses.read_report(outputs.folder(run.id, s, a) / lenses.REPORT)
+        if read is not None:
+            found.append((a, read))
+    return found
+
+
 def review_bar(cfg: config_mod.Config, run: Any, given: Callable[[str], str]) -> str:
     """The `bar` step: the review gate's report (input `review`) held to the bar (input `fix`). It renders the
     `## Review gate` block (review-gate.md) and what is left as one task for later (tasks.json, filed by the step
@@ -296,13 +331,12 @@ def review_bar(cfg: config_mod.Config, run: Any, given: Callable[[str], str]) ->
     cause = "\n".join(sorted(lenses.lines(at)))  # the findings at the bar: what two tries of this step are told by
     open_at_bar = bool(at) and flow.seen(run.id, os.environ.get("FACTORY_STEP", ""), runlog.CHANGE, cause)
     out = Path(os.environ.get("FACTORY_OUT") or Path.cwd())
-    (out / "review-gate.md").write_text(lenses.render(report, bar, open_at_bar))
+    (out / "review-gate.md").write_text(lenses.render(report, bar, open_at_bar, lenses.ran_at(
+        _gate_reports(run, Path(given("review"))))))
     left = lenses.lines(lenses.below_bar(report, bar) + (at if open_at_bar else []))
-    shown, title = targets.naming(cfg, run.target, run.subject)[0], targets.title(cfg, run.target, run.subject)
-    named = " ".join(p for p in (title, f"({shown})" if shown and title else shown) if p) or f"run {run.id}"
     (out / task_steps.KEPT_TASKS).write_text(json.dumps({"tasks": [{
-        "title": f"Left by the review of {named}",
-        "body": "\n".join(left) + f"\n\nLeft by the review of run `{run.id}`.\n"}] if left else []}))
+        "title": task_steps.left_title(cfg, run),
+        "body": "\n".join(left) + f"\n\n{task_steps.LEFT} run `{run.id}`.\n"}] if left else []}))
     if at and not open_at_bar:
         raise delivery.DeliveryError(
             f"{len(at)} finding{'s' if len(at) != 1 else ''} at the review's bar ({', '.join(bar)}). Fix each, or say in "
@@ -538,6 +572,10 @@ def main(argv: list[str] | None = None) -> int:
     st.add_parser("settings-change", help="the run's settings change as one PR (inputs kind, name, values)")
     st.add_parser("changed", help="did a step (input step), or the run's branch, change files: reports `changed` or `unchanged`")
     st.add_parser("bar", help="hold the change to the review's bar (inputs review, fix): findings at it go back to the build")
+    st.add_parser("merge-brief", help="the merge question's page and sentence from the run's records (inputs checks, "
+                  "looks, evals, review)")
+    st.add_parser("design-brief", help="the design approval's page and sentence from the design's REVIEW.md and the "
+                  "looks plan (input looks)")
     st.add_parser("deprecations", help="run [upgrade] deprecation_check; fails on a deprecation from our code")
     ef = sub.add_parser("efficiency").add_subparsers(dest="action", required=True)
     es = ef.add_parser("scan")

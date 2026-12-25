@@ -156,6 +156,9 @@ class KindBehaviour(unittest.TestCase):
             KINDS["compose"].parse({**SAMPLES["compose"], "wait_seconds": 0}, "here", {})
         got = KINDS["compose"].parse({**SAMPLES["compose"], "wait_seconds": 120}, "here", {})
         self.assertEqual(got["wait_seconds"], 120)
+        for chosen in (5, 7200):  # how long is the person's: any whole number of seconds
+            self.assertEqual(KINDS["compose"].parse({**SAMPLES["compose"], "wait_seconds": chosen}, "here", {})
+                             ["wait_seconds"], chosen)
 
     def test_postgres_must_live_in_a_compose_piece_listed_before_it(self):
         with self.assertRaises(MachineError):

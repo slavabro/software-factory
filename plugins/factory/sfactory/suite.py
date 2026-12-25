@@ -45,8 +45,9 @@ def _plain(words: list[str]) -> list[str]:
     return out
 
 
-def _commands(text: str, depth: int = 0) -> Iterator[list[str]]:
-    """Each simple command of a shell text, unwrapped to the program it runs: [name, *arguments]."""
+def _commands(text: str) -> Iterator[list[str]]:
+    """Each simple command of a shell text, unwrapped to the program it runs: [name, *arguments]. A shell's `-c` text
+    is unwrapped too: it is shorter than the text that holds it, so the unwrapping ends."""
     for words, _cwd in runenv.simple_commands(text):
         argv = _plain(words)
         while argv:
@@ -69,8 +70,8 @@ def _commands(text: str, depth: int = 0) -> Iterator[list[str]]:
             elif name in SHELLS:
                 flag = next((i for i, w in enumerate(argv[1:], 1) if re.match(r"-[a-z]*c\Z", w)), 0)
                 if flag:
-                    if flag + 1 < len(argv) and depth < 3:
-                        yield from _commands(argv[flag + 1], depth + 1)
+                    if flag + 1 < len(argv):
+                        yield from _commands(argv[flag + 1])
                     argv = []
                 else:
                     argv = argv[1:]
