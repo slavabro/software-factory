@@ -137,7 +137,7 @@ delivers its report once at the end (`[report] with`). Once an engine run of a f
 run in a row did (its class and its words, as a step's causes are compared: once for each cause), its schedules pause
 with a note; a person looks, then resumes them (the Desk's Needs you, or `factory engine resume
 --repo R --flow P`; `pause` likewise). A schedule starts paused until the flow has run once by hand (**Run once
-now…** on the Desk). The factory's templates `efficiency` and `skills-review` are such one-step flows, and `upgrade` adds the steps that prove and open its change
+now…** on the Desk). The factory's templates `upgrade`, `skills-review` and `efficiency` add to their agent the steps code does (a plan, an inventory, the patterns) and those that prove and open their change
 (`factory sdlc new P --from upgrade`): standing teams became such flows (D-10).
 
 **Events from GitHub.** While some flow listens for `pr.opened`, `pr.merged`, `pr.closed`, `ci.failed`,
@@ -975,7 +975,8 @@ then changes like any flow of its own:
 | `release-notes` | Write the notes (Fill a template `release-notes`, from merged PRs and commits since the last tag) → Check the notes (back once) → Approve the notes (Document review, notes.md in full) → Add to the changelog (`CHANGELOG.md`, at the top) → Open the PR → Publish the release (once merged; the tag is the run's data `tag`) |
 | `architecture-doc` | Write the architecture doc (Fill a template `architecture`, from the repo map, into `docs/architecture.md` and kept) → Check the doc (back once) → Approve the doc → Open the PR |
 | `upgrade` | Upgrade agent (one change on the run's branch, `pr.md`) → Is there an upgrade to land? (no: the run ends) → No deprecations in our code (back once) → Open the upgrade PR → Wait for the checks (red: back to the upgrade with the log, twice) |
-| `efficiency` · `skills-review` | the factory's own capabilities, as flows |
+| `skills-review` | Take the inventory (code: what loads, its tokens, what names each skill, skillcheck's findings) → Review the skills (the report; no file changed) → Approve the fixes (your notes leave groups out) → Apply the approved fixes → Is there a fix to land? (no: the run ends) → Open the PR → Wait for the checks (red: back to the fixes with the log) |
+| `efficiency` | Find the patterns (code, `factory step efficiency-patterns`: the scan's findings grouped by owning department and detector, ranked by machine time at stake (its class of time lost beside it) then recurrence, $ shown but not ranked by, at most `[efficiency] max_tasks`, each with its typical fix and its worst session's timeline; none: the run ends without an agent) → Efficiency agent (confirms each cause, states the exact fix, files PRs and `tasks.json`) → File the tasks the review kept |
 
 Flows the factory ships to every project (no copy needed; patch them as above): `doctor`, `test-suite` and `deprecation-check` (Quality's, called by the others, below), `feature-delivery` (start → design →
 design review → **you approve the design** → build → docs → complete → review gate → its bar (findings at it: back to build, once for each cause; the same findings again go on, open, to your merge approval) → PR opened held → wait for the checks (red: back to build with the log, once for each cause; the same cause again asks you) → the looks → the project's `evals` tier when the change touches its paths (tests that never run in CI; red: back to build with the log, once)
