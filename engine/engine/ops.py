@@ -761,14 +761,15 @@ async def set_current(client: Client, settings: EngineSettings, build: str, who:
 
 def set_unattended(settings: EngineSettings, on: bool, who: Who = "cli") -> Change:
     """The spend switch. Off holds every run at its next agent step (a session already running finishes); on, a
-    held run goes on (`release_held` tells them at once; each reads it again on its own within 30 minutes)."""
+    held run goes on (`release_held` tells them at once; one the engine could not tell then, the upkeep pass tells:
+    `tell_waiters`)."""
     before, after = install.set_setting("unattended", on)
     return log_action(settings, who, "spend", "unattended", before.get("unattended", EngineSettings.unattended),
                       after["unattended"])
 
 
-async def release_held(client: Client) -> list[str]:
-    """Tell every run held for the spend switch that it is on: each reads it again and goes on. Says which."""
+async def _tell_held(client: Client) -> list[str]:
+    """Tell every run held for the spend switch that it is on: each reads it again and goes on. Which were told."""
     told = []
     for run in factory_runlog.open_runs():
         if run.held != "spend" or not run.workflow:
@@ -779,7 +780,27 @@ async def release_held(client: Client) -> list[str]:
         except RPCError as e:
             if e.status != RPCStatusCode.NOT_FOUND:
                 raise
+    return told
+
+
+async def release_held(client: Client) -> list[str]:
+    """The switch was turned on: tell every run held for it, and see each go on. Says which."""
+    told = await _tell_held(client)
     await recorded(lambda: not any(r.held == "spend" and r.id in told for r in factory_runlog.open_runs()))
+    return told
+
+
+async def tell_waiters(client: Client, settings: EngineSettings) -> list[str]:
+    """The net for a signal a waiting run missed (the engine not answering when the switch turned on, a signal that
+    failed, a limit raised): from the state alone, tell each run that would go on now. Runs held for the spend switch,
+    while it is on; the runs waiting for a place in a project with one free, while the machine has one. With nothing
+    missed, it tells nobody. The upkeep pass runs it (workflows/upkeep.py). Which were told."""
+    told = await _tell_held(client) if settings_mod.load().unattended else []
+    now = await asyncio.to_thread(places, settings)
+    if now.used < now.machine:
+        free = {w.run for p in now.projects if p.waiting and len(p.holders) < p.limit for w in p.waiting}
+        if free:
+            told += await flow_acts.place_free(client, free)
     return told
 
 
@@ -2407,6 +2428,8 @@ async def stop_run(client: Client, settings: EngineSettings, run_id: str, who: W
         factory_runlog.end(run.id, "stopped")
     factory_runlog.hold(run.id, "")
     factory_runlog.finish(run.id, "stopped")
+    if run.data.get(factory_runlog.SLOT):  # it held a place, or waited for one: the runs waiting for one are told
+        await flow_acts.place_free(client)
     if (wait := factory_runlog.waiting(run)) and wait.about:  # it waited on a pull request: its stream may go
         from engine import prlisten
 

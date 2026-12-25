@@ -178,7 +178,7 @@ def _spend(on: bool) -> Callable[[Ctx, dict[str, str]], Any]:
         if on:  # a run held at an agent step for the switch goes on now
             try:
                 ctx.on_engine(lambda c: ops.release_held(c))
-            except Exception:  # noqa: BLE001 — the engine not answering: each held run reads the switch within 30 min
+            except Exception:  # noqa: BLE001 — the engine not answering: the upkeep pass tells each held run
                 pass
         return change
     return run
