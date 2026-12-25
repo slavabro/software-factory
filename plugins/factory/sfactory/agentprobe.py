@@ -34,7 +34,8 @@ import time
 from dataclasses import dataclass
 from pathlib import Path
 
-from . import agentresult, agentsandbox, guard, stores
+from . import agentresult, agentsandbox, guard, locks, stores
+from .engine import write_atomic
 from . import config as config_mod
 from . import runner
 
@@ -236,14 +237,17 @@ def proven(project: str) -> dict[str, str]:
 
 
 def record(project: str, fp: str) -> None:
+    """Keep what the probe proved for the project. One file holds every project's: two probes at once each read,
+    change and write it in turn (its lock), and each write replaces it whole, so a reader meanwhile reads the one
+    before it, never a half-written one."""
     path = proof_path()
-    try:
-        data = json.loads(path.read_text())
-    except (OSError, ValueError):
-        data = {}
-    data[project] = {"fingerprint": fp, "at": time.strftime("%Y-%m-%d")}
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(data, indent=2) + "\n")
+    with locks.held(path.with_name(path.name + ".lock")):
+        try:
+            data = json.loads(path.read_text())
+        except (OSError, ValueError):
+            data = {}
+        data[project] = {"fingerprint": fp, "at": time.strftime("%Y-%m-%d")}
+        write_atomic(path, json.dumps(data, indent=2) + "\n")
 
 
 def default_model() -> str:

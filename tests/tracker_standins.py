@@ -253,15 +253,22 @@ def serve_jira(fake: FakeJira) -> ThreadingHTTPServer:
 # ---- a project's tracker commands ------------------------------------------------------------------------------
 
 COMMANDS_SCRIPT = r'''
-import datetime, json, sys
+import datetime, fcntl, json, os, sys, tempfile
 op, path = sys.argv[1], sys.argv[2]
+# one command at a time reads, changes and writes the file, as a tracker's server serializes its writes; each write
+# replaces the file whole, so a reader meanwhile reads the one before it
+lock = open(path + ".lock", "a")
+fcntl.flock(lock, fcntl.LOCK_EX)
 try:
     db = json.load(open(path))
 except FileNotFoundError:
     db = {"tasks": {}, "log": [], "n": 0}
 req = json.load(sys.stdin)
 def save():
-    json.dump(db, open(path, "w"))
+    fd, tmp = tempfile.mkstemp(dir=os.path.dirname(os.path.abspath(path)))
+    with os.fdopen(fd, "w") as f:
+        json.dump(db, f)
+    os.replace(tmp, path)
 def stamp():
     db["n"] += 1
     return (datetime.datetime(2026, 1, 1) + datetime.timedelta(minutes=db["n"])).strftime("%Y-%m-%dT%H:%M:%SZ")
