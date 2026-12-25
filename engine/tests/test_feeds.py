@@ -398,10 +398,6 @@ class DeliveryKindTest(unittest.IsolatedAsyncioTestCase):
         self.assertIn("started #323", result.message)
 
 
-if __name__ == "__main__":
-    unittest.main()
-
-
 class TasksReadTest(unittest.TestCase):
     def test_every_change_a_read_finds_is_told_however_many(self):
         import contextlib
@@ -436,3 +432,7 @@ class TasksReadTest(unittest.TestCase):
                                                               False))
         self.assertEqual([e.data["task"] for e in emits], [f"T-{n}" for n in range(120)])
         self.assertEqual(len(result.events), 120)
+
+
+if __name__ == "__main__":
+    unittest.main()
