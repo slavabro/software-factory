@@ -213,7 +213,7 @@ class BuildScheduleTest(FakeProcess):
         self.assertEqual(schedule.policy.overlap, ScheduleOverlapPolicy.SKIP)
         self.assertEqual(schedule.policy.catchup_window, SETTINGS.catchup_window)
         self.assertEqual(schedule.spec.cron_expressions, ["0 18 * * 1-5"])
-        self.assertEqual(schedule.spec.jitter, SETTINGS.cron_jitter)
+        self.assertEqual(schedule.spec.jitter, timedelta(0))  # it starts when its cron says: spreading is the product's
         self.assertEqual(memo["cron_expression"], "0 18 * * 1-5")
         self.assertEqual(memo["mode"], "yaml_process")
         self.assertEqual(memo["process_name"], "Test Process")
@@ -401,15 +401,27 @@ class SyncConvergenceTest(FakeProcess, unittest.IsolatedAsyncioTestCase):
     def discover(self, *configs):
         self.configs = list(configs)
 
-    def manager(self, client=None):
+    def manager(self, client=None, settings=SETTINGS):
         return ScheduleManager(
             client or self.client,
-            SETTINGS,
+            settings,
             TEMPORAL,
             discover=lambda: list(self.configs),
             load_process=self.load,
             schedule_memo=fo_style_memo,
         )
+
+    async def test_a_schedule_made_with_another_jitter_is_updated_to_the_current_one(self):
+        """A schedule made under an earlier default (cron jitter of five minutes) converges on the next sync."""
+        self.discover(_process_config(sd(id="s1", cron="0 18 * * 1-5")))
+        await self.manager(settings=settings_for(project_root=Path("/nonexistent"),
+                                                 cron_jitter=timedelta(minutes=5))).sync_all_from_files()
+        self.assertEqual(self.client.store["s1"][0].spec.jitter, timedelta(minutes=5))
+
+        result = await self.manager().sync_all_from_files()
+
+        self.assertEqual(result.updated, ["s1"])
+        self.assertEqual(self.client.store["s1"][0].spec.jitter, SETTINGS.cron_jitter)
 
     async def test_creates_missing_schedule_with_policy(self):
         self.discover(_process_config(sd(id="s1", cron="0 18 * * 1-5")))
