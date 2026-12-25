@@ -27,6 +27,7 @@ from engine.factory import deploy_records, install, runlog, sdlc, stores
 from engine.models import EmitInput, FlowInput, FlowRef, FlowStepInput
 from engine.settings import EngineSettings
 from tests.repo_fixture import git, read_only_record
+from tests import worker_fixture
 
 PROJECT = "local/demo"
 DEPLOY = """
@@ -518,16 +519,7 @@ class ASaveIsAFlowRun(unittest.IsolatedAsyncioTestCase):
         self.worker = make_worker(self.client, self.settings, build=self.build)
 
     async def current(self) -> None:
-        from engine.cli import COMMANDS, parser
-
-        args = parser().parse_args(["set-current", "--build-id", self.build])
-        for _ in range(50):
-            try:
-                await COMMANDS["set-current"](self.client, self.settings, args)
-                return
-            except Exception:  # noqa: BLE001
-                await asyncio.sleep(0.2)
-        self.fail("the worker's build never became current")
+        await worker_fixture.current(self, self.client, self.settings, self.build)
 
     async def test_a_tasks_save_runs_settings_change_and_a_bad_kind_fails_its_run(self):
         from engine import settings_change
