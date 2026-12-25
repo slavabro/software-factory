@@ -482,16 +482,17 @@ class FlowEngineTest(EngineCase):
         gh_dir.mkdir()
         (gh_dir / "gh").write_text(FAKE_GH)
         (gh_dir / "gh").chmod(0o755)
-        merged = {"number": 7, "state": "MERGED", "headRefName": "f/x", "title": "x", "url": "u", "mergedAt": "now"}
+        merged = {"number": 7, "state": "closed", "head": {"ref": "f/x"}, "title": "x", "html_url": "u",
+                  "merged_at": "now"}  # as the REST list of pull requests gives it
         with mock.patch.dict(os.environ, {"PATH": f"{gh_dir}:{os.environ['PATH']}", "FAKE_GH_STATE": str(state)}):
             from engine.activities.flows import FlowActivities
 
             acts = FlowActivities(self.client, self.settings)
             async with self.worker:
                 await self.current()
-                state.write_text(json.dumps({"pr list": [merged]}))
+                state.write_text(json.dumps({"api -X": [merged]}))
                 self.assertEqual((await acts.poll_events()).started, [])  # the first read takes stock
-                state.write_text(json.dumps({"pr list": [merged, dict(merged, number=8)]}))
+                state.write_text(json.dumps({"api -X": [merged, dict(merged, number=8)]}))
                 second = await acts.poll_events()
                 self.assertEqual(len(second.started), 1)
                 self.assertTrue(second.started[0].startswith("flow/local/demo/on-merge/pr.merged-"))

@@ -9,7 +9,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-NUMBERS = ("max_handling", "verify_minutes", "reopen_hours", "stuck_minutes", "log_lines")
+NUMBERS = ("max_handling", "verify_minutes", "reopen_hours", "stuck_minutes")
 MODES = ("auto", "ask", "off")
 KEYS = ("enabled", "operations", "flows", "signal", "operation", *NUMBERS)  # [support]: every key it takes
 LIGHT_FLOW, AGENT_FLOW = "support", "support-diagnose"  # an operation or a question; a triage and a diagnosis
@@ -56,7 +56,6 @@ class SupportSettings:
     verify_minutes: int = 30
     reopen_hours: int = 24
     stuck_minutes: int = 240
-    log_lines: int = 150
     modes: Mapping[str, str] = field(default_factory=dict)
     flows: Mapping[str, str] = field(default_factory=dict)
     signals: tuple[Extra, ...] = ()

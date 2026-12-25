@@ -873,13 +873,15 @@ class FlowActivities:
                     continue
                 branch = config.default_branch(root)
                 seen_path = self.settings.state / "events" / f"{identity.slug(name)}.json"
+                seen = factory_events.load_seen(seen_path)
+                since = factory_events.since_of(seen)  # each list from where its last read reached
                 waited = factory_events.pr_numbers(runlog.listened(name))  # heard however far back they are
                 try:
-                    events = factory_events.read(root, branch, wanted, waited=waited)
+                    events = factory_events.read(root, branch, wanted, since=since, waited=waited)
                 except factory_events.EventReadError as e:
                     activity.logger.warning(f"{name}: {e}")
                     continue
-                fresh, seen = factory_events.new(events, factory_events.load_seen(seen_path), wanted)
+                fresh, seen = factory_events.new(events, seen, wanted, since)
                 found.append((str(root), fresh, seen_path, seen))
             return found
 

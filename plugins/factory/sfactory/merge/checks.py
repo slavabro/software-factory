@@ -26,7 +26,6 @@ from .model import FAILED_CONCLUSIONS, MERGED, Check, PullRequest
 
 Say = Callable[[str], None]
 
-LOG_LINES = 200  # of each failed run's log: the end of a test run is where it says what broke
 
 MERGED_WORD = "merged"  # the step's outcome for a pull request the person merged (blocks/ci-checks.toml `outcomes`)
 KEPT = "checks.md"  # what a step that waited keeps: CI passed on the pull request, and the commit it passed on

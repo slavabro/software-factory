@@ -5,5 +5,8 @@ runs_in = ["engine", "session"]
 
 [defaults]
 makes = ["review.json"]  # the report: each lens's verdict and its findings; the bar step renders the block from it
-# every lens the branch calls for reported (a failing check goes back to the same session)
-after = [{ name = "every lens reported", run = "factory lenses --check-report \"$FACTORY_OUT/review.json\"" }]
+# code plans the review (the lenses that run, in batches, with their whole prompts); the agent only launches them
+before = [{ name = "plan the review", run = "factory lenses --plan \"$FACTORY_OUT\"" }]
+# every planned lens answered (a failing check goes back to the same session), then code builds the report
+after = [{ name = "every lens answered", run = "factory lenses --check-lens \"$FACTORY_OUT\"" },
+         { name = "the report", run = "factory lenses --report \"$FACTORY_OUT\"" }]

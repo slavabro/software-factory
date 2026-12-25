@@ -53,7 +53,8 @@ ALLOWLIST = Path(__file__).with_name("values_allowlist")  # one file per area
 # Where a person's settings are declared: a field there may be a chosen value, with its reason.
 SETTINGS = [FACTORY / "sfactory" / p for p in (
     "config.py", "costconfig.py", "supportsettings.py", "branches/settings.py", "ci/settings.py",
-    "deploy/settings.py", "look/settings.py", "machine/settings.py", "merge/settings.py", "tasks/settings.py")] + [
+    "deploy/settings.py", "look/settings.py", "machine/settings.py", "merge/settings.py", "tasks/settings.py",
+    "engine.py")] + [  # engine.py: engine.toml's keys its own processes read (Shared)
     ROOT / "engine" / "engine" / "settings.py"]
 
 # The words of a name that say its value is a time, a wait, a try count, an interval, a cap or a threshold.
