@@ -5,7 +5,7 @@ outcomes = ["merged"]
 run = ["factory pr checks \"$(gh pr view --json number -q .number)\""]
 waits = ["ci.branch_passed", "ci.branch_failed"]
 runs_in = ["session", "engine"]
-reads = ["ci.gate", "merge.docs_only", "ci.plumbing", "landing.reruns"]
+reads = ["ci.gate", "merge.docs_only", "ci.plumbing"]
 
 [defaults]
 makes = ["checks.md"]

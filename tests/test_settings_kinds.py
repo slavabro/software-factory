@@ -48,12 +48,12 @@ CASES = {
     "template": ("release-notes", {}, {"body": "anything"}),
     "verify": ("", {"commands": "make test\nmake lint"}, {"command": "make test"}),
     "executors": ("", {"runs_in": "engine session"}, {"runs_in": "engine ci"}),
-    "support": ("", {"enabled": "yes", "attempts": "3", "operations": "resume-run=ask rerun-ci=off"},
+    "support": ("", {"enabled": "yes", "max_handling": "3", "operations": "resume-run=ask rerun-ci=off"},
                 {"max_sessions": "2"}),
     "dispatch": ("", {"max_parallel": "2", "ask_kinds": "product money"}, {"max_parallel": "many"}),
     "limits": ("", {"window": "30", "open_hours": "8"}, {"open_hours": "soon"}),
-    "landing": ("", {"candidates": "2", "reruns": "1", "ask_after_repair": "always", "unasked": "quick-change"},
-                {"reruns": "once"}),
+    "landing": ("", {"candidates": "2", "ask_after_repair": "always", "unasked": "quick-change"},
+                {"candidates": "many"}),
 }
 # a stand-in `gh`: `pr list` shows the PR it opened (none at first); `pr create` fails once when told to
 FAKE_GH = """
@@ -198,8 +198,8 @@ class EveryKindKeepsOneContract(Fixture):
         self.assertEqual((now.enabled, dict(now.modes)), (True, {"resume-run": "ask"}))
         self.assertEqual(change(self.cfg, "", {"enabled": "no"})(tree)[1], "support: support.enabled = false")
         self.assertFalse(config.load(tree).support.enabled)
-        for fields, said in (({"enabled": "true"}, "yes or no"), ({"attempts": "two"}, "whole number above 0"),
-                             ({"attempts": "0"}, "whole number above 0"), ({"attempts": ""}, "whole number above 0"),
+        for fields, said in (({"enabled": "true"}, "yes or no"), ({"max_handling": "two"}, "whole number above 0"),
+                             ({"max_handling": "0"}, "whole number above 0"), ({"max_handling": ""}, "whole number above 0"),
                              ({"operations": "resume-run=maybe"}, "id=mode"), ({"operations": "ask"}, "id=mode"),
                              ({"operations": "rerunci=off"}, "there is no operation rerunci"),
                              ({"flows": "x"}, "takes only"), ({}, "nothing to change")):
@@ -212,8 +212,8 @@ class EveryKindKeepsOneContract(Fixture):
         kind = settingskinds.KINDS["dispatch"]
         kind.change(self.cfg, "", {"max_parallel": "3", "auto_approve": "simple", "flows": ""})(tree)
         got = config.load(tree).dispatch
-        self.assertEqual((got.max_parallel, got.auto_approve, got.flows, got.max_failures), (3, "simple", [], 2))
-        for fields, said in (({"max_parallel": "0"}, "at least 1"), ({"max_failures": "-1"}, "whole number"),
+        self.assertEqual((got.max_parallel, got.auto_approve, got.flows), (3, "simple", []))
+        for fields, said in (({"max_parallel": "0"}, "at least 1"), ({"max_parallel": "many"}, "whole number"),
                              ({"auto_approve": "complex"}, "auto_approve is simple, standard"),
                              ({"max_open": "2"}, "takes max_parallel"), ({}, "takes max_parallel")):
             with self.subTest(fields), self.assertRaisesRegex(settingskinds.REFUSALS, said):

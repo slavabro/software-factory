@@ -17,7 +17,7 @@
         "initial_interval": 1.0,
         "backoff_coefficient": 2.0,
         "maximum_interval": 100.0,
-        "maximum_attempts": 3,
+        "maximum_attempts": 1,
         "non_retryable_error_types": []
       },
       "summary": null
@@ -89,7 +89,7 @@
         "initial_interval": 1.0,
         "backoff_coefficient": 2.0,
         "maximum_interval": 100.0,
-        "maximum_attempts": 3,
+        "maximum_attempts": 1,
         "non_retryable_error_types": []
       },
       "summary": null
@@ -110,7 +110,7 @@
         "initial_interval": 1.0,
         "backoff_coefficient": 2.0,
         "maximum_interval": 100.0,
-        "maximum_attempts": 3,
+        "maximum_attempts": 1,
         "non_retryable_error_types": []
       },
       "summary": "Echo alpha"
@@ -134,7 +134,7 @@
         "initial_interval": 1.0,
         "backoff_coefficient": 2.0,
         "maximum_interval": 100.0,
-        "maximum_attempts": 3,
+        "maximum_attempts": 1,
         "non_retryable_error_types": []
       },
       "summary": null
@@ -159,7 +159,7 @@
         "initial_interval": 1.0,
         "backoff_coefficient": 2.0,
         "maximum_interval": 100.0,
-        "maximum_attempts": 3,
+        "maximum_attempts": 1,
         "non_retryable_error_types": []
       },
       "summary": null
@@ -178,7 +178,7 @@
         "initial_interval": 1.0,
         "backoff_coefficient": 2.0,
         "maximum_interval": 100.0,
-        "maximum_attempts": 3,
+        "maximum_attempts": 1,
         "non_retryable_error_types": []
       },
       "summary": null
@@ -239,7 +239,7 @@
         "initial_interval": 1.0,
         "backoff_coefficient": 2.0,
         "maximum_interval": 100.0,
-        "maximum_attempts": 3,
+        "maximum_attempts": 1,
         "non_retryable_error_types": []
       },
       "summary": null

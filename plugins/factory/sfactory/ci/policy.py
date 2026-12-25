@@ -17,9 +17,6 @@ from dataclasses import dataclass
 
 from .model import Health, Job, Pipeline, State, Stuck, Target
 
-MAX_ATTEMPTS = 3  # a run re-run twice and still stuck is left for a person: CI control never loops on it
-
-
 REFUSAL_HOLD = 3 * 3600.0  # a target that refused jobs on billing stays down this long after the last refusal (a person must fix it)
 
 
@@ -125,8 +122,8 @@ def _queued(p: Pipeline, job: Job, targets: dict[str, Target], health: dict[str,
 
 def rescues(found: list[Stuck], pipelines: list[Pipeline]) -> list[Pipeline]:
     """The pipelines to re-run: those with a stuck job a re-run would place again, each once, only the newest of its
-    workflow on its branch (re-running an older one could cancel the newer one, and its result is stale), and only
-    below MAX_ATTEMPTS."""
+    workflow on its branch (re-running an older one could cancel the newer one, and its result is stale), and only on
+    its first attempt (the CI system's own count): a re-run stuck again is a person's, so CI control never loops."""
     newest: dict[tuple[str, str], Pipeline] = {}
     for p in pipelines:
         key = (p.workflow, p.branch)
@@ -136,6 +133,6 @@ def rescues(found: list[Stuck], pipelines: list[Pipeline]) -> list[Pipeline]:
     for s in found:
         p = s.pipeline
         last = newest.get((p.workflow, p.branch))
-        if s.rescue and p.id not in seen and last is not None and last.id == p.id and p.attempt < MAX_ATTEMPTS:
+        if s.rescue and p.id not in seen and last is not None and last.id == p.id and p.attempt <= 1:
             seen[p.id] = p
     return list(seen.values())

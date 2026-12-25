@@ -125,8 +125,9 @@ made `--kind person`). An agent session that times out, or a script step that fa
 slept has no verdict (it neither fails nor counts): the step runs again, after every such sleep, and no person is
 asked: each is a new sleep, one the machine's own record shows inside the attempt. A run an earlier version ended
 `interrupted` is resumed by a person (`factory engine flow resume`: that step runs again). A `failed` run resumes the same way once its cause is fixed: the step that failed runs again and the steps done before it do not (never a step that changes production). A resumed run follows the flow as merged now: if an edit removed the step it stopped at, it goes on after the last step done that the flow still has. A step that is sent back (a person asked for changes, a check failed) works on the branch as the default branch is now: the factory merges it in first and leaves only real conflicts for the agent, which may not rewrite the rule files a merge brings. A run that had an agent step
-delivers its report once at the end (`[report] with`). After three failed engine runs of a flow in a row, its
-schedules pause with a note; a person looks, then resumes them (the Desk's Needs you, or `factory engine resume
+delivers its report once at the end (`[report] with`). Once an engine run of a flow fails the way an earlier failed
+run in a row did (its class and its words, as a step's causes are compared: once for each cause), its schedules pause
+with a note; a person looks, then resumes them (the Desk's Needs you, or `factory engine resume
 --repo R --flow P`; `pause` likewise). A schedule starts paused until the flow has run once by hand (**Run once
 now…** on the Desk). The factory's templates `efficiency` and `skills-review` are such one-step flows, and `upgrade` adds the steps that prove and open its change
 (`factory sdlc new P --from upgrade`): standing teams became such flows (D-10).
@@ -583,10 +584,12 @@ the only thing between a retry and the step.
 read from a failure's words). `world`: the sandbox, a network, an agent that crashed, a test server: not the change.
 `budget`: the step ran past its time budget. `contract`: the agent returned no result, or it was refused commands it needed (`[agent] on_denied = "fail"`, naming them: running it again changes nothing, so a person is asked at once). `change`: the change itself (a
 check, a test, a file it had to make). A world failure is tried again after a pause and never goes back to earlier
-work: an agent session that crashed or was stopped by a signal is tried again by the engine (Temporal's
-retry, up to three tries, a minute apart and doubling) in the step's own session. Once those are spent (a heartbeat
-or the retry window), the agent step itself fails `world`, waits a minute and runs again,
-going on in its own session; when the machine slept through the lost session (the machine's own record of its sleep shows a sleep during the attempt, with it awake for less than its budget across its attempts), the step ends interrupted instead, with no class; a script step the world failed waits a minute and runs again. Either runs again once for each cause (below). The ruler counts failed runs by class (`factory sdlc ruler`); a run
+work. The engine (Temporal) tries each activity once: an agent session that crashed, was stopped by a signal, hung or
+lost its worker fails the step `world`, which waits the world's pause and runs again, going on in its own session; when
+the machine slept through the lost session (the machine's own record of its sleep shows a sleep during the attempt, with it awake for less than its budget across its attempts), the step ends interrupted instead, with no class; a script step the world failed waits the same pause and runs again. Either runs again once for each cause (below). The pause is the failure's own
+`retry_after` (an ISO time a step's result file may give, a service's Retry-After) when that is later, else engine.toml
+`world_pause_seconds` (60): how soon something outside the factory comes back can't be seen from here. It is the only
+wait before a rerun; a person's or an event's wait is their own. The ruler counts failed runs by class (`factory sdlc ruler`); a run
 that failed outside any step is the world's, and a step a person resumed keeps its class beside the mark
 (`resumed:change`). The line's limits on the ruler's numbers, and the stop rule, are `[limits]` (docs/factory-toml.md). A script step that fails ends with an exit code. The codes in
 its `transient_exits` (the catalog's default: `[75]`, sysexits' "temporary failure") mean the world failed, not the work
@@ -603,7 +606,10 @@ runs the same step; one `on_fail` sends back; a word `exits` routes to a step, f
 check, which goes back to the agent) is kept with its cause: its class and its words (the command's result file's
 `cause` when it gives one, else the failed command's exit code and the end of what it printed, else the reason it
 failed), with what differs between two tries of one failure masked (a clock time, a temporary path, a number on its
-own: `flow.normal`; a commit stays, so a conflict with a main that moved is another cause). A cause the step did not
+own: `flow.normal`), and the facts the step knows about it as they are, never masked (the result file's `facts`:
+`{"against": "<commit>"}`). The state a step failed against is a fact, not words: `factory:landed` names the base the
+lane put the change out against, and `factory:ci-checks` the head CI was red on, so a conflict with a main that moved
+is another cause whatever its commit's characters. A cause the step did not
 have before in the run runs the work again. A cause it already had asks you on the step itself (the Inbox, the Desk,
 `factory sdlc run answer RUN STEP continue|stop`), naming both tries, their attempts and why: continue forgives that
 cause and the run goes on as the failure routes; stop stops the run there. A step the machine slept through never
@@ -651,10 +657,12 @@ project: any number of starts while it is open (events, its schedule, a person's
 `schedule:` trigger, which is its switch: while every schedule of it is paused, as a new one is, no event starts it, and turning it on
 runs it at once. It acts on the project (no `on`), has no human step, and a failed run of it is started again, not resumed. Its runs
 start at depth 0, so **`chain_depth` does not bound a loop through it: it must bound itself by what it reads**, as `dispatch` does by its
-queue and `max_failures`.
+queue and by leaving a task alone once a run of it fails the way an earlier one in a row did.
 
 **A run on a task that gives its place back says so.** The engine sends `run.waiting` when such a run begins to wait for a person and
 `run.ended` when it ends, with `run`, `task`, `flow` and `result`; a run on the project or an environment sends neither.
+News about a run is never lost: news the engine can't send now is owed, kept in its state, and sent first by the
+next news it tells or the next event poll, under its own id, so a send that lands twice starts nothing twice.
 
 **Sources:** `task` (what the run acts on and the event that started it), `diff` (what the run changed so far),
 `commits-since-release`, `merged-prs-since-release` (needs `gh`), `repo-map` (folders, file counts by kind).
@@ -956,7 +964,8 @@ and `factory sdlc check` and a settings change check a project's `[support]` aga
   failed run raises: "resume the run" answers its step `continue`, and your "leave it" (or the case closing any other
   way) answers `stop`. While support takes the run, the Inbox lists the case's question, not the step's; with support
   off, or for support's own flows, the step's question is yours.
-- **How far it goes** (D-61): at most `attempts` operations, one diagnosis, then you. A clear signal closes a case; an
+- **How far it goes** (D-61): the known operation once a round (the case is the cause: its coming back is the next
+  rung), one diagnosis, then you. A clear signal closes a case; an
   operation that ran never does by itself. The same cause within `reopen_hours` is the same case, with what was tried.
 - **Where you see it:** the Inbox's "Open support cases" and "What support may do", `GET
   /api/v1/projects/{project}/support`, and `factory engine support list | show CASE | operations | close CASE --reason R
@@ -1033,7 +1042,7 @@ step (on the Desk, or with `patch.skip`).
   (`factory:ci-checks`, `factory pr checks`). Red checks go back to the build with the failed jobs' log at the end of
   the step's output, twice at most (`on_fail`); then the run fails, and a failed run is a support case that asks you. A
   job the world ended is re-run once, then the step exits 75 and runs again, never the work before it; red checks run
-  again `[landing] reruns` times first. Until CI has a verdict the step waits for the next CI run on the branch to
+  again once first, and count when they fail on their own re-run. Until CI has a verdict the step waits for the next CI run on the branch to
   finish (the event reader's `ci.branch_*`), holding no run place and no machine. The build's flows wait for the checks again (`checks-again`) once the review
   gate's fixes or a resolved conflict are pushed, so you are asked to merge only a head whose checks passed; its
   `checks.md` names that commit for the report. The lane later tests the change on the default branch as it is, on

@@ -71,7 +71,8 @@ workers in tests connect with `definition.connect(env.client.service_client.conf
 [--tls | --no-tls] [--json]`** (ATTR: the definition or a function returning it; flags override
 `definition.settings`; an API key comes from the settings or a non-empty `$TEMPORAL_API_KEY` and turns TLS on unless
 `--no-tls`). It builds the definition's replayer first, then lists every open run in the namespace with no type
-filter (until two listings agree) and, for the definition's queues, fails a run whose type isn't registered, replays
+filter (the runs one listing and the schedules name, each described and kept while it runs) and, for the
+definition's queues, fails a run whose type isn't registered, replays
 each history through the definition's `Replayer` (nondeterminism reported apart from other replay failures), and
 checks what runs call next: each pending activity's type, each local activity the code starts while replaying (one
 in flight at the end of the history included), each received signal's and update's handler, and each schedule's
@@ -80,7 +81,7 @@ definition registers fails. Runs are matched by workflow id and reported under t
 run's history names the run it was reset from). The report gives counts per type and each failure's kind, workflow
 id, type, run id and error message, never payloads. Exit **0** pass, **1** runs would break, or the definition
 didn't load or no replayer can be built from it: reject the release, **2** couldn't check (Temporal or visibility
-unreachable, or visibility kept changing): retry, **64** bad command line. In code: `await check_open_runs(client,
+unreachable): retry, **64** bad command line. In code: `await check_open_runs(client,
 definition)` returns the `ReplayReport`.
 
 Replay proves only that recorded commands come out the same: not options, payloads, nor code past the end of a
@@ -136,7 +137,7 @@ honours it), `on_error: continue` (a failure stores None and the run goes on) an
   other value is passed whole, absent or `[]` passes none; more than one element is an error), `timeout:`
   (start_to_close seconds, default 60),
   `heartbeat_timeout_seconds:`, `retry: {max_attempts, initial_interval_seconds, non_retryable_error_types}`
-  (default 3 attempts), `options:` (execute_activity options: `summary`, `activity_id`, `task_queue`,
+  (default: Temporal tries it once, `STEP_RETRY`, and the workflow runs it again once for each cause, `once_per_cause`: the same cause twice takes the step's failed path; a step that wants other retries says so), `options:` (execute_activity options: `summary`, `activity_id`, `task_queue`,
   `schedule_to_close_timeout` and `schedule_to_start_timeout` in seconds);
 - `workflow`: `workflow_name:` (required), `args:` (its one argument, by the activity's rule; absent or `[]` passes
   `{}`), `workflow_id:` (placeholders filled in; default `{workflow_name}_{uuid4}`, also when it resolves to

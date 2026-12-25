@@ -296,6 +296,29 @@ def read_cause(out: Path) -> str:
     return said if isinstance(said, str) else ""
 
 
+def read_facts(out: Path) -> dict[str, str]:
+    """What a script step's command knows about how it failed and left in its result file (`facts`: {name: text},
+    e.g. the commit it failed against), each kept as it is: part of the failure's cause, never masked like its words
+    (flow.cause_key). {} when none; what isn't {name: text} is left out."""
+    try:
+        data = json.loads(result_path(out).read_text())
+    except (OSError, ValueError):
+        return {}
+    said = data.get("facts", {}) if isinstance(data, dict) else {}
+    return {k: v for k, v in said.items() if isinstance(k, str) and isinstance(v, str)} if isinstance(said, dict) else {}
+
+
+def read_retry_after(out: Path) -> str:
+    """When the failure a step's command left in its result file says it may be tried again (`retry_after`, an ISO
+    time: a service's own Retry-After), else "". The world's rerun waits for it in place of the engine's pause."""
+    try:
+        data = json.loads(result_path(out).read_text())
+    except (OSError, ValueError):
+        return ""
+    said = data.get("retry_after", "") if isinstance(data, dict) else ""
+    return said if isinstance(said, str) else ""
+
+
 def causes_path(run_id: str, step: str) -> Path:
     """What a step's failures were in a run, and each time a person said it goes on after one came again (flow.py,
     `_failed_again`): one JSON line each, in the run's own folder beside its attempts' folders."""

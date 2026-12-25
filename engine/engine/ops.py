@@ -24,7 +24,7 @@ import threading
 import time
 import uuid
 from collections import Counter
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from dataclasses import asdict, dataclass, field, replace
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -2097,6 +2097,33 @@ def inbox(settings: EngineSettings, handled: bool = False) -> list[dict[str, Any
     return found
 
 
+@dataclass(frozen=True)
+class Waits:
+    """The runs that wait, read once: `ids` every one (for a person, or on support's case), what run places and
+    stalls go by; `support` those whose wait support's case asks the person about instead (brief.waiting's
+    `handled`), with that case's id (0 while it is being opened). What every mark of a run says it waits on."""
+    ids: frozenset[str] = frozenset()
+    support: Mapping[str, int] = field(default_factory=dict)
+
+    def for_you(self, run_id: str) -> bool:
+        return run_id in self.ids and run_id not in self.support
+
+    def mark(self, run_id: str) -> str:
+        """What the run waits on, in a mark's words; "" when it does not wait."""
+        if run_id in self.support:
+            return f"Support case {self.support[run_id]}" if self.support[run_id] else "With support"
+        return "Waits for you" if run_id in self.ids else ""
+
+
+def waits(settings: EngineSettings) -> Waits:
+    from engine.support import service as support_service  # it reads ops: imported where it is used
+
+    items = [i for i in factory_brief.waiting(resolve=_resolver(settings), handled=True) if not i.get("unread")]
+    handled = [str(i["run"]) for i in items if i.get("handled")]
+    return Waits(frozenset(str(i["run"]) for i in items),
+                 support_service.asking_cases(settings, handled) if handled else {})
+
+
 def waiting_ids(settings: EngineSettings) -> frozenset[str]:
     """The runs that wait for a person, by the same reader as the inbox, without what a face shows: a kept brief
     answers without opening a checkout. What `run_line` and `open_flow_runs` mark "Waits for you" from."""
@@ -2180,11 +2207,12 @@ class FlowRunNow:
     target: str  # what it acts on (sfactory/targets.py): project, task, environment
     subject: str  # which one: a task's id, an environment's name; "" for the project
     step: str  # the open step's name; "" between steps
-    waits_for_you: bool
+    waits_for_you: bool  # a person is waited on; not when support's case asks them instead (`support_case`)
     since: str  # ISO time the open step began, else the run's start
     who: str = ""  # who started it: desk, cli, token:<name>, factory (a schedule, an event no person sent)
     held: str = ""  # what holds it besides a step (runlog.HOLDS): "spend" while it waits for the spend switch
     step_id: str = ""  # the open step's id, which its usual time is kept by; "" between steps
+    support_case: int | None = None  # its wait is this support case's (Waits.support; 0 while it opens), else None
 
 
 def open_flow_runs(settings: EngineSettings, project: str) -> list[FlowRunNow]:
@@ -2192,7 +2220,7 @@ def open_flow_runs(settings: EngineSettings, project: str) -> list[FlowRunNow]:
     that can't be read leaves its ids as the names; the run is never hidden."""
     runs = [r for r in factory_runlog.open_runs() if r.project == project]
     root = next((root for root, name in flow_acts.repo_refs(settings) if name == project), None) if runs else None
-    waits = waiting_ids(settings) if runs else frozenset()  # the inbox's reader: the marks and the inbox agree
+    waited = waits(settings) if runs else Waits()  # the inbox's reader: the marks and the inbox agree
     out = []
     for run in runs:
         step = run.open_step
@@ -2207,8 +2235,9 @@ def open_flow_runs(settings: EngineSettings, project: str) -> list[FlowRunNow]:
                         step_name = entry["name"]
             except Exception:  # noqa: BLE001 — its ids stand in for its names
                 pass
-        out.append(FlowRunNow(run.id, run.process, flow, run.target, run.subject, step_name, run.id in waits,
-                              step.begun if step else run.started, run.who, run.held, step.step if step else ""))
+        out.append(FlowRunNow(run.id, run.process, flow, run.target, run.subject, step_name, waited.for_you(run.id),
+                              step.begun if step else run.started, run.who, run.held, step.step if step else "",
+                              waited.support.get(run.id)))
     return out
 
 

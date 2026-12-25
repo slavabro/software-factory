@@ -99,13 +99,18 @@ def main(argv: list[str], repo: Path | None = None) -> int:
         return unasked_command(args, cfg, pol, forge)
     if args.action == "checks":
         out = Path(os.environ["FACTORY_OUT"]) if os.environ.get("FACTORY_OUT") else None
+        def failed_on(head: str) -> None:  # the commit it failed on: the step's cause names it
+            if result := os.environ.get("FACTORY_RESULT"):
+                Path(result).write_text(json.dumps({"summary": f"#{args.number} is red at {head[:7]}",
+                                                    "facts": {"head": head}}))
+
         def merged(word: str) -> None:  # a flow step routes on the word (its `exits`): to the landing
             if result := os.environ.get("FACTORY_RESULT"):
                 Path(result).write_text(json.dumps({"summary": f"#{args.number} is merged", "outcome": word}))
 
-        code, branch = head_checks.check_once(forge, args.number, pol, print, ci_log(cfg), hold, cfg.landing.reruns,
+        code, branch = head_checks.check_once(forge, args.number, pol, print, ci_log(cfg), hold,
                                               lambda seen: head_checks.keep(out, seen, args.number), out,
-                                              ci_configured(cfg), merged)
+                                              ci_configured(cfg), failed_on, merged)
         if code is not None:
             return code
         return waits(f"#{args.number} waits for CI to finish on {branch}", {"branch": branch})
@@ -148,9 +153,10 @@ def lane_command(args: argparse.Namespace, cfg: config_mod.Config, pol, forge: G
             Path(result).write_text(json.dumps({"summary": work or "nothing to do", "outcome": "" if work else IDLE}))
         return 0
     if args.action == "landed":
-        def outcome(word: str, summary: str) -> None:  # a flow step routes on the word (its `exits`)
+        # a flow step routes on the word (its `exits`), and its cause names the facts
+        def outcome(word: str, summary: str, facts: dict[str, str]) -> None:
             if result := os.environ.get("FACTORY_RESULT"):
-                Path(result).write_text(json.dumps({"summary": summary, "outcome": word}))
+                Path(result).write_text(json.dumps({"summary": summary, "outcome": word, "facts": facts}))
         code = lane_mod.landing(cfg.project, args.number, print, outcome)
         if code is not None:
             return code

@@ -113,20 +113,23 @@ def newest_failed(checks: tuple[Check, ...]) -> str:
 
 
 def check_once(forge: Forge, number: int, policy: Policy, say: Say, log: Callable[[str], str],
-               hold: Callable[[str], tuple[bool, str] | None] = lambda head: None, reruns: int = 0,
+               hold: Callable[[str], tuple[bool, str] | None] = lambda head: None,
                passed: Callable[[Reading], None] = lambda seen: None, out: Path | None = None,
                configured: Callable[[], bool] = lambda: True,
+               failed_on: Callable[[str], None] = lambda head: None,
                outcome: Callable[[str], None] = lambda word: None) -> tuple[int | None, str]:
     """One read of the checks on the pull request's head: (exit, its branch). 0 passed, or merged by the person (the
     goal: `outcome(MERGED_WORD)`, which the step's flow routes to the landing, never back to the build); 1 red, with
-    `log(head)` said last (where a step's tail shows it), closed without merging, or no CI that could ever judge it; 75 the forge could not be read, or
-    the world ended a job again after one re-run (the step runs again: never the work before it); None not known yet,
+    `log(head)` said last (where a step's tail shows it), closed without merging, or no CI that could ever judge it; 75
+    the forge could not be read, or the world ended a job again after one re-run (the step runs again: never the work
+    before it); None not known yet,
     a re-run asked for, or the CI system re-running it itself (`hold(head)`, as the merge gate reads it): the step
     waits for the next CI run to finish on the branch. A head with no checks is read once more for whether CI could
     run at all: docs-only (`[merge] docs_only`, the paths CI skips) passes, and a repo with no CI configured
-    (`configured`, the CI system's own answer) passes unless a gate check is named that can never be green. `reruns` (`[landing] reruns`):
-    times red checks run again before they count, so one flaky test does not send the work back; the re-runs asked for
-    on each head are kept in `out` between reads, and one counts once a failure newer than it shows."""
+    (`configured`, the CI system's own answer) passes unless a gate check is named that can never be green. Red
+    checks run again once before they count, so one flaky test does not send the work back, and checks red on their
+    own re-run count; the re-run asked for on each head is kept in `out` between reads, and counts once a failure
+    newer than it shows. Red, `failed_on(head)` is told the commit it failed on: the step's cause names it."""
     try:
         pr = forge.pull_request(number)
         seen = read(pr, None if pr.cross_repo else forge.pushed(pr.branch),
@@ -182,13 +185,13 @@ def check_once(forge: Forge, number: int, policy: Policy, say: Say, log: Callabl
         return None, pr.branch
     answer = hold(seen.head)
     red = int(str(mine.get("red", 0)))
-    if answer is None and red < reruns:
+    if answer is None and not red:  # once: red checks that fail on their own re-run count
         try:
             taken = forge.rerun_failed(seen.head)
         except ForgeError:
             taken = False
         if taken:
-            say(f"CI: {seen.words}: running the failed jobs again ({red + 1} of {reruns}) before it counts")
+            say(f"CI: {seen.words}: running the failed jobs again, once, before it counts")
             _ask(out, asked, seen.head, red=red + 1, since=newest_failed(pr.checks))
             return None, pr.branch
     if answer:
@@ -199,6 +202,7 @@ def check_once(forge: Forge, number: int, policy: Policy, say: Say, log: Callabl
         text = log(seen.head).strip()
     except Exception as e:  # noqa: BLE001 — whatever the CI system's command does: said, never raised
         text = f"(the log could not be read: {str(e)[:200]})"
+    failed_on(seen.head)
     say(f"RED #{number} at {short(seen.head)}: fix it on this branch. The failed jobs' log:")
     say(text or "(the CI system kept no log of the failed jobs)")
     return 1, pr.branch

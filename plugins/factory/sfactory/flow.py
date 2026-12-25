@@ -256,7 +256,6 @@ def _runs_again(entry: dict[str, Any], cls: str) -> bool:
                                    and isinstance(entry.get("on_fail"), dict)) or target not in (None, "end")
 
 
-WORLD_PAUSE = 60  # seconds a failure of the world waits before its step runs again (the engine's; a session goes on)
 # What an agent step's own session is told when it goes on after the world failed it (flow_next, `after_world`)
 WORLD_GO_ON = ("Your session was stopped by a failure outside the change (the machine slept, a network, the engine), "
                "not by your work. Go on with the step from where you stopped.")
@@ -265,8 +264,9 @@ WORLD_GO_ON = ("Your session was stopped by a failure outside the change (the ma
 # ---- the one rule for trying again: once per cause -------------------------------------------------------------------
 
 # What differs between two tries of the same failure and is not the failure: a clock time, a temporary path, a number on
-# its own (a count, a duration, a line). An identifier with digits in it (test_3) stays, and so does a commit: a failure
-# against another commit (main moved: a new conflict) failed against other state, so it is another cause.
+# its own (a count, a duration, a line). An identifier with digits in it (test_3) stays. The state a failure was against
+# (main moved: a new conflict) is no word to guess at, since a commit can read as a number: the step says it as a fact
+# (outputs.read_facts), which `cause_key` keeps as it is.
 _VOLATILE = re.compile(r"\d{4}-\d\d-\d\d[T ][\d:.]+(?:Z|[+-]\d\d:?\d\d)?"
                        r"|(?:/private)?/(?:tmp|var/folders)/\S*"
                        r"|(?<![\w.])\d+(?:\.\d+)?(?![\w])", re.I)
@@ -319,15 +319,33 @@ def _keep_cause(run_id: str, step: str, item: dict[str, Any]) -> None:
         f.write(json.dumps(item) + "\n")
 
 
-def cause_key(cls: str, text: str) -> str:
-    """A failure's cause, as the rule compares two: its class and its words, normalised (`normal`)."""
-    return f"{cls}\n{normal(text)}"
+def cause_key(cls: str, text: str, facts: Mapping[str, str] | None = None) -> str:
+    """A failure's cause, as the rule compares two: its class, its words normalised (`normal`), and the facts the step
+    knows about it (outputs.read_facts: the commit it failed against) as they are: a mask is for free text, and a
+    fact is the state it failed against, so two commits are two causes whatever their characters."""
+    return f"{cls}\n{normal(text)}" + "".join(f"\n{name}: {value}" for name, value in sorted((facts or {}).items()))
 
 
 def seen(run_id: str, step: str, cls: str, text: str) -> bool:
     """Whether `step` already failed with this cause in this run, since a person last said it goes on."""
     key = cause_key(cls, text)
     return any(c.get("cause") == key for c in _since_go_on(run_id, step))
+
+
+def run_cause(run: runlog.Run) -> str:
+    """A failed run's cause, as two runs are told apart: its class (flowstats.failure_class) and why it ended
+    (runlog.why), normalised as a step's are (`cause_key`)."""
+    return cause_key(flowstats.failure_class(run), runlog.why(run))
+
+
+def failed_before(row: Sequence[runlog.Run | None]) -> runlog.Run | None:
+    """The rule across runs, once for each cause: of failed runs in a row, newest first (None: one not on record), the
+    earlier one the newest failed the way it did, or None while each new failure is a new cause. What leaves a task
+    alone (dispatch) and pauses a flow's schedules (the engine's flow_close)."""
+    if not row or row[0] is None:
+        return None
+    newest = run_cause(row[0])
+    return next((r for r in row[1:] if r is not None and run_cause(r) == newest), None)
 
 
 AGAIN = "again"  # an ask's kind (agentsession): the step failed the same way it did before in this run: go on or stop
@@ -341,14 +359,14 @@ def _gist(why: str) -> str:
 
 
 def _failed_again(run_id: str, row: runlog.StepRow, cls: str, text: str, why: str, ends: str,
-                  unbounded: str = "") -> str:
+                  unbounded: str = "", facts: Mapping[str, str] | None = None) -> str:
     """Keep that `row` ended with this cause, one that runs work again (`_runs_again`). When the step already had it
     in this run, the question a person is asked instead of running the work again, naming both tries, their attempts
     and why; else "". `ends`: the result the row ends with once the person says go on (`failed`, or `ok` for a word a
     passing script routes back), or "" for an agent's check, whose session goes on. `unbounded`: the step the work
     goes back to, when no budget is on the way round (`_unbudgeted`): then any time round after the first asks,
-    whatever its cause, since nothing else would end it."""
-    key = cause_key(cls, text)
+    whatever its cause, since nothing else would end it. `facts`: what the step knows about it (`cause_key`)."""
+    key = cause_key(cls, text, facts)
     earlier = next((c for c in _since_go_on(run_id, row.step) if c.get("cause") == key
                     or unbounded and c.get("unbounded") == unbounded), None)
     tries = sum(1 for c in _cause_lines(run_id, row.step) if not c.get("go_on")) + 1
@@ -397,8 +415,15 @@ def _went_on(run_id: str, step: str) -> dict[str, Any] | None:
     return last
 
 
+def world_retry_after(run: runlog.Run, step: str) -> str:
+    """When the world's failure of `step`'s last try said it may be tried again (outputs.read_retry_after), or ""."""
+    last = run.steps[-1] if run.steps else None
+    return outputs.read_retry_after(outputs.folder(run.id, step, last.attempt)) if last and last.step == step else ""
+
+
 def world_retry(run: runlog.Run, step: str) -> bool:
-    """`step` runs again because the world failed its last try (not the change): what waits `WORLD_PAUSE` first."""
+    """`step` runs again because the world failed its last try (not the change): what waits the engine's world pause
+    first (engine.toml `world_pause_seconds`, or the failure's own `world_retry_after`)."""
     last = run.steps[-1] if run.steps else None
     return last is not None and last.step == step and last.result == "failed" and last.cause == runlog.WORLD
 
@@ -1507,7 +1532,8 @@ def _execute(project: sdlc.Project, run_id: str, step: str, act: Act | None,
     if result in ("failed", "ok") and _runs_again(entry, why):  # ok: a word routed back, which runs work again too
         text = failure_text(results, problem or found.get("note", ""), outputs.read_cause(out)) or why
         asks = _failed_again(run.id, row, why, text, found.get("note", "") or text, ends=result,
-                             unbounded=_unbudgeted(plan(project, run.process), entry, why))
+                             unbounded=_unbudgeted(plan(project, run.process), entry, why),
+                             facts=outputs.read_facts(out))
     if asks:  # the same failure again: a person says whether it runs again; the step stays open until they do
         agentsession.ask(run.id, step, asks, AGAIN)
         result = "asks"
