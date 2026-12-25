@@ -43,9 +43,8 @@ The plan is full when no earlier review ended ok, when the person's words asked 
 moved cannot be told; otherwise it is incremental, and a re-run lens's prompt already holds its earlier findings and
 where the author answered them. Never re-decide any of it.
 
-When the step runs again, your prompt has the paragraph "This step runs again". The person's reasons in it are a
-lesson for the bar: record each as the `principles` practice's habit says (`factory practices show principles`, "The
-habit"), so a reason given twice is filed or raised as a `The bar:` task.
+When the step runs again with the person's reasons, the plan runs the lens that owns the bar habit and hands it their
+words: the factory files what it judges. Nothing of the habit is yours.
 
 ## 3. Launch the lenses
 

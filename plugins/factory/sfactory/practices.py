@@ -35,7 +35,7 @@ SKILLS_DIR = Path(__file__).resolve().parents[1] / "skills"
 PREFIX = "practice-"  # a shipped practice's skill folder: practice-<name>
 SECTIONS = ("Digest", "Why and how")  # in SKILL.md
 CHECKS = ("Design checks", "Signs in a diff")  # in references/checks.md
-KEYS = {"markers", "mode", "when", "when_text", "when_added", "version", "reviewed", "fixed"}
+KEYS = {"markers", "mode", "when", "when_text", "when_added", "version", "reviewed", "fixed", "bar_habit"}
 NAME = re.compile(r"[a-z][a-z0-9-]*")
 MAX_LINES, MAX_DIGEST, MAX_DESCRIPTION, MAX_LISTED = 160, 15, 1024, 300  # a practice's lines (SKILL.md + checks), its digest, its description
 ADDENDUM_HEADING = "In this project"
@@ -66,6 +66,7 @@ class Practice:
     path: str
     addendum: str = ""  # the project's, under "In this project"
     waivers: list[Waiver] = field(default_factory=list)
+    bar_habit: bool = False  # its lens judges the person's reasons for sending work back (`bar_habit_owner`)
 
     @property
     def digest(self) -> list[tuple[str, str]]:
@@ -133,6 +134,8 @@ def load_dir(read: Callable[[str], str | None], dirname: str, source: str, where
             problems.append(f"{where}/practice.toml: `{key}` is text")
     if meta.get("mode", "both") not in config_mod.LENS_MODES:
         problems.append(f"{where}/practice.toml: `mode` is one of {', '.join(config_mod.LENS_MODES)}")
+    if not isinstance(meta.get("bar_habit", False), bool):
+        problems.append(f"{where}/practice.toml: `bar_habit` is true or false")
     for key in ("markers", "when", "when_text", "when_added", "fixed"):
         value = meta.get(key, [])
         if not isinstance(value, list) or not all(isinstance(v, str) and v.strip() for v in value):
@@ -161,7 +164,8 @@ def load_dir(read: Callable[[str], str | None], dirname: str, source: str, where
     problems += [f"{where}/practice.toml: `fixed` names `{r}`, which the digest does not have" for r in meta.get("fixed", []) if r not in ids]
     practice = Practice(name, description, list(meta.get("markers", [])), str(meta.get("mode", "both")), list(meta.get("when", [])),
                         list(meta.get("when_text", [])), list(meta.get("when_added", [])), str(meta.get("version", "")),
-                        str(meta.get("reviewed", "")), list(meta.get("fixed", [])), sections, lines, source, where)
+                        str(meta.get("reviewed", "")), list(meta.get("fixed", [])), sections, lines, source, where,
+                        bar_habit=meta.get("bar_habit") is True)
     return practice, problems
 
 
@@ -547,10 +551,20 @@ def applicability(cfg: config_mod.Config, practices: dict[str, Practice] | None 
     return out
 
 
+def bar_habit_owner(cfg: config_mod.Config) -> Practice | None:
+    """The practice whose lens judges the person's reasons for sending work back (its practice.toml says
+    `bar_habit = true`): one, or None when none does or more than one does (`problems` says so)."""
+    owners = [p for p in all_practices(cfg)[0].values() if p.bar_habit]
+    return owners[0] if len(owners) == 1 else None
+
+
 def problems(cfg: config_mod.Config) -> list[str]:
     """What `factory sdlc check` says about a project's practices: a file that is not one, an addendum that breaks its limits or
     waives what is not there. The factory's own practices are checked by its tests."""
-    return all_practices(cfg)[1]
+    found, said = all_practices(cfg)
+    if len(owners := sorted(p.name for p in found.values() if p.bar_habit)) > 1:
+        said = [*said, f"the bar habit has one owner, and {', '.join(owners)} each say `bar_habit = true`: keep one"]
+    return said
 
 
 def lens_tables(cfg: config_mod.Config) -> tuple[set[str], list[dict[str, Any]]]:
