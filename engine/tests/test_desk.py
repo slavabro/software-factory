@@ -247,11 +247,14 @@ class GitHubReadTest(unittest.TestCase):
         self.assertEqual(repos.ci_from_runs([]).state, "none")
 
     def test_a_failed_read_keeps_the_last_value_and_is_cached(self):
-        quick = {k: Reader(k, "GitHub", fresh=0, stale=60, retry=3600) for k in ("github.ci", "github.prs")}
-        gh = repos.GitHub(Readings(background=False, readers=quick))
+        readers = {k: Reader(k, "GitHub", fresh=60, stale=600) for k in ("github.ci", "github.prs")}
+        readings = Readings(background=False, readers=readers)
+        gh = repos.GitHub(readings)
         with mock.patch.object(repos, "run_gh", return_value=[]), \
              mock.patch.object(repos, "default_branch", return_value="main"):
             first = gh.repo(self.root)
+        for kind in readers:
+            readings.of(kind).expire(wait=False)  # old: the next look reads again
         self.assertEqual((first.ci.value, first.prs.value, first.ci.error), (repos.CI("none"), (), ""))
         with mock.patch.object(repos, "run_gh", side_effect=repos.GhError("gh failed: offline")) as gh_call, \
              mock.patch.object(repos, "default_branch", return_value="main"):
@@ -964,9 +967,9 @@ class KeptReadsTest(unittest.TestCase, Isolated, Served):
         self.engine(pages.Live(None, "the engine is down", reachable=False), pages.Live(snapshot(settings=self.settings)))
         for body in self.look("/", "/engine", "/projects", times=5):
             self.assertIn("the engine is down", body)  # shown as down, with why
-        self.assertEqual(self.reads, ["engine"])  # kept for its retry window: no look waits for a connect again
+        self.assertEqual(self.reads, ["engine"])  # kept for its `fresh`: no look waits for a connect again
         kept = self.desk.readings.of("engine.state")
-        kept.retry = kept.fresh = 0  # the window is over
+        kept.fresh = 0  # `fresh` is over
         self.assertIsNotNone(self.desk.live(self.settings).snap)  # the recovered engine shows
         self.assertEqual(self.reads, ["engine", "engine"])
 
@@ -978,7 +981,7 @@ class KeptReadsTest(unittest.TestCase, Isolated, Served):
         kept = self.desk.readings.of("engine.state")
         kept.fresh = 0  # its time is up: the next look reads it again
         self.desk.live(self.settings)
-        kept.fresh = kept.retry = 60  # the down answer is kept now
+        kept.fresh = 60  # the down answer is kept now
         for body in self.look("/", "/engine", times=2):
             self.assertIn("Engine stopped", body)
             self.assertIn("the engine is down", body)  # with why
@@ -1327,13 +1330,18 @@ class KeptReadsTest(unittest.TestCase, Isolated, Served):
             self.assertEqual(self.desk.waiting(lambda i: i["run"] == "r1"), [item])  # opened from a fresh link
         self.assertEqual(self.reads, ["inbox", "inbox"])
 
-    def test_a_down_engine_is_asked_again_at_its_retry(self):
-        self.engine(pages.Live(None, "the engine is down", reachable=False))
+    def test_a_down_engine_says_why_and_offers_to_try_again_now(self):
+        self.engine(pages.Live(None, "the engine is down", reachable=False), pages.Live(snapshot(settings=self.settings)))
         live = self.desk.live(self.settings)
-        self.assertIsNotNone(live.read)  # a down answer carries its reading too
         assert live.read is not None
-        self.assertEqual(every(live.read), READERS["engine.state"].retry)  # 15, not its `fresh` (60)
-        self.assertLess(every(live.read), READERS["engine.state"].fresh)
+        self.assertEqual(every(live.read), READERS["engine.state"].fresh)  # its `fresh`, like any reading
+        body = self.look("/engine", times=1)[0]
+        self.assertIn('form="read-again"', body)  # the as-of line's Try again, posting to the one action
+        self.assertIn('<form id="read-again" method="post" action="/act/reading-again"', body)
+        status, headers, _ = self.post("reading-again", kind="engine.state")
+        self.assertEqual((status, headers["location"]), (303, "/"))  # back where the person was (no Referer here: home)
+        self.assertIn("<code>b1</code>", self.look("/engine", times=1)[0])  # read again before it is shown
+        self.assertEqual(self.reads, ["engine", "engine"])
 
     @staticmethod
     def lede(body: str) -> str:
@@ -1422,7 +1430,7 @@ class KeptReadsTest(unittest.TestCase, Isolated, Served):
         kept = self.desk.readings.of("frame.health")
         answer = kept.peek("engine")
         self.assertIsNotNone(answer.value)  # a real answer, kept
-        kept.fresh = kept.retry = 0  # old: the next look reads again
+        kept.fresh = 0  # old: the next look reads again
         with mock.patch.object(Desk, "live", lambda desk, settings: pages.Live(None, reading=True)):
             shell = self.desk.framed(self.settings).shell
         self.assertEqual(kept.peek("engine"), answer)  # "being read" is not an answer: nothing dropped or stored
@@ -1445,7 +1453,7 @@ class KeptReadsTest(unittest.TestCase, Isolated, Served):
         self.desk.live(self.settings)
         self.settled("engine.state", self.settings.repos)  # the down answer is kept
         kept = self.desk.readings.of("engine.state")
-        kept.fresh = kept.retry = 0  # every look now starts a read that hangs
+        kept.fresh = 0  # every look now starts a read that hangs
         for target in ("/", "/engine", "/projects", "/inbox"):
             started = time.monotonic()
             body = self.look(target, times=1)[0]

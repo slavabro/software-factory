@@ -473,6 +473,27 @@ class SettingsKeysTest(unittest.TestCase):
         self.assertEqual(self.load('machine = "home-mbp"\n').machine, "home-mbp")
         self.assertRegex(EngineSettings().machine, r"^[a-z0-9-]+$")  # the default: from the host name
 
+    def test_a_draining_builds_reader_skips_a_key_it_does_not_know_and_the_current_one_refuses_it(self):
+        """The one writer and the current build validate; an older build, draining, never acts on a newer setting, so
+        its reader leaves a key it doesn't know aside and says so in its log, instead of refusing the whole file."""
+        from engine import settings as settings_mod
+        from engine.factory import install
+        with tempfile.TemporaryDirectory() as folder:
+            builds = Path(folder) / "builds"
+            mine = builds / "old1" / "engine" / "engine" / "settings.py"
+            with mock.patch.object(install, "BUILDS", builds), \
+                 mock.patch.object(install, "current_build", return_value="new2"):
+                self.assertFalse(settings_mod.current_reader(mine))
+                self.assertTrue(settings_mod.current_reader(builds / "new2" / "engine" / "engine" / "settings.py"))
+                self.assertTrue(settings_mod.current_reader(Path(folder) / "checkout" / "engine" / "settings.py"))
+            text = 'machine = "home-mbp"\nnewer_key = 1\n'
+            with mock.patch.object(settings_mod, "current_reader", return_value=False), \
+                 self.assertLogs("engine.settings", "WARNING") as said:
+                self.assertEqual(self.load(text).machine, "home-mbp")
+            self.assertIn("newer_key", said.output[0])
+            with mock.patch.object(settings_mod, "current_reader", return_value=True), self.assertRaises(ValueError):
+                self.load(text)
+
     def test_the_machines_limit_on_runs_is_a_whole_number_of_at_least_one(self):
         with tempfile.TemporaryDirectory() as folder:
             path = Path(folder) / "engine.toml"

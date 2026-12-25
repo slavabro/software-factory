@@ -19,7 +19,7 @@ from engine import actions, api, backlog, cli, ops, tokens
 from engine import settings as settings_mod
 from engine.desk import pages
 from engine.factory import install
-from engine.readings import Reader, Reading, Readings
+from engine.readings import READERS, Reader, Reading, Readings
 from tests import STATE
 from tests.test_desk import Isolated, Served
 from tests.test_flows_desk import Fixture
@@ -166,6 +166,28 @@ class ServedApiTest(unittest.TestCase, Isolated, Served):
             self.assertEqual(self.call("POST", path, self.act, bad)[0], 400, bad)
         self.assertEqual(settings_mod.load().feeds, {"machine/delivery": {"pull_seconds": 20}})  # refused: nothing written
         self.assertEqual(self.call("GET", "/api/v1/engine/feeds", self.read)[0], 503)  # no engine answering here: said
+
+    def test_how_fresh_each_reading_is_kept_is_read_and_set_through_the_one_table(self):
+        status, _, out = self.call("GET", "/api/v1/engine/readings", self.read, None)
+        self.assertEqual(status, 200)
+        rows = {r["kind"]: r for r in out["data"]}
+        self.assertEqual(set(rows), set(READERS))
+        self.assertEqual(rows["github.ci"]["fresh_seconds"], READERS["github.ci"].fresh)
+        path = "/api/v1/engine/readings/set"
+        body = {"kind": "github.ci", "fresh_seconds": "120"}
+        status, _, out = self.call("POST", path + "/preview", self.read, body)
+        self.assertEqual((status, settings_mod.load().readings), (200, {}))  # a preview writes nothing
+        status, _, out = self.call("POST", path, self.act, body)
+        self.assertEqual((status, out["data"]["action"]), (200, "reading-setting"))
+        self.assertEqual(settings_mod.load().readings, {"github.ci": {"fresh_seconds": 120}})
+        stale = str(int(READERS["github.ci"].stale))
+        for bad in ({"kind": "github.ci", "fresh_seconds": "0"}, {"kind": "nothing", "fresh_seconds": "30"},
+                    {"kind": "github.ci", "fresh_seconds": stale}, {"kind": "github.ci"}):
+            self.assertEqual(self.call("POST", path, self.act, bad)[0], 400, bad)
+        status, _, out = self.call("GET", "/api/v1/engine/readings", self.read, None)
+        self.assertEqual({r["kind"]: r["fresh_seconds"] for r in out["data"]}["github.ci"], 120)  # in force at once
+        status, _, out = self.call("POST", "/api/v1/engine/readings/again", self.act, {})
+        self.assertEqual((status, out["data"]["tried_again"]), (200, 0))  # nothing failed: nothing to try again
 
     def test_another_machine_manages_the_engines_deploy_source_through_the_api_alone(self):
         # The engine runs on one machine; a person on another uses `factory fleet do …`, which is only the API with their
