@@ -56,6 +56,17 @@ class EveryTest(unittest.TestCase):
         self.assertEqual(asked, [gh.PER_PAGE, 2 * gh.PER_PAGE, 4 * gh.PER_PAGE])
         self.assertEqual(gh.every(lambda limit: [1, 2]), [1, 2])  # one short read: all there is
 
+    def test_a_list_newest_first_is_read_back_to_what_is_wanted_and_no_further(self):
+        rows, asked = list(range(4 * gh.PER_PAGE, 0, -1)), []  # newest first
+        wanted = rows[gh.PER_PAGE + gh.PER_PAGE // 2]  # in the second page
+
+        def read(limit):
+            asked.append(limit)
+            return rows[:limit]
+        got = gh.every(read, until=lambda got: got[-1] < wanted)
+        self.assertEqual(got, rows[:2 * gh.PER_PAGE])  # the read that reached past it, whole
+        self.assertEqual(asked, [gh.PER_PAGE, 2 * gh.PER_PAGE])
+
 
 class OpenPullRequestsTest(unittest.TestCase):
     def test_every_open_pull_request_is_read_however_many(self):
