@@ -168,8 +168,8 @@ def pr_for(root: Path, branch: str, gh: str, state: str = "open") -> dict[str, A
 
 def open_heads(root: Path, gh: str) -> tuple[tuple[str, int], ...]:
     """(head branch, number) of every open PR of the repo."""
-    found = json.loads(_gh_must(gh, root, "pr", "list", "--state", "open", "--limit", "200",
-                              "--json", "headRefName,number") or "[]")
+    found = gh_mod.every(lambda limit: json.loads(_gh_must(gh, root, "pr", "list", "--state", "open", "--limit",
+                                                         str(limit), "--json", "headRefName,number") or "[]"))
     return tuple((str(p["headRefName"]), int(p["number"])) for p in found)
 
 

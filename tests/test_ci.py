@@ -4,6 +4,7 @@ provider against a fake `gh`, the router workflow, and CI control's ticks. Stand
 from __future__ import annotations
 
 import json
+from datetime import datetime, timezone
 import os
 import subprocess
 import sys
@@ -298,9 +299,9 @@ class FakeGh:
         fields = dict(cmd[i + 1].split("=", 1) for i, a in enumerate(cmd) if a == "-f")
         self.calls.append((method, path, fields))
         name = path.rsplit("/", 1)[-1]
-        if method in ("PATCH", "DELETE") and name in self.missing:
+        if method in ("PATCH", "DELETE", "GET") and name in self.missing:
             return subprocess.CompletedProcess(cmd, 1, "", "gh: Not Found (HTTP 404)")
-        for (m, prefix), answer in self.routes.items():
+        for (m, prefix), answer in sorted(self.routes.items(), key=lambda r: -len(r[0][1])):  # the closest route
             if m == method and path.startswith(prefix):
                 out = answer(path) if callable(answer) else answer
                 return subprocess.CompletedProcess(cmd, 0, json.dumps(out) if out is not None else "", "")
@@ -364,6 +365,33 @@ class GitHubTest(unittest.TestCase):
         self.assertEqual(jobs[0].waited(0), 2.0)
         self.assertEqual([(r.name, r.online, r.busy) for r in p.runners()], [("minipc-1", True, True),
                                                                              ("minipc-2", False, False)])
+
+    def test_one_run_is_read_by_its_id_and_a_gone_one_is_none(self):
+        p, fake = self.provider(gh_routes({("GET", "repos/{owner}/{repo}/actions/runs/7"): RUNS["workflow_runs"][0]}),
+                                missing={"404"})
+        self.assertEqual((p.pipeline("7").id, p.pipeline("7").state), ("7", State.FAILED))
+        self.assertEqual(fake.calls[0][1], "repos/{owner}/{repo}/actions/runs/7")
+        self.assertIsNone(p.pipeline("404"))  # GitHub says it is not there
+
+    def test_the_runs_asked_for_are_read_page_by_page_to_the_last(self):
+        one = dict(RUNS["workflow_runs"][0])
+        pages = {1: [{**one, "id": n} for n in range(100)], 2: [{**one, "id": n} for n in range(100, 130)]}
+
+        def page(path):
+            return {"workflow_runs": pages[int(path.rsplit("page=", 1)[1])]}
+        p, fake = self.provider(gh_routes({("GET", "repos/{owner}/{repo}/actions/runs?head_sha=abc123&"): page}))
+        got = p.pipelines_where(commit="abc123")
+        self.assertEqual(len(got), 130)
+        self.assertEqual([c[1] for c in fake.calls], [
+            "repos/{owner}/{repo}/actions/runs?head_sha=abc123&per_page=100&page=1",
+            "repos/{owner}/{repo}/actions/runs?head_sha=abc123&per_page=100&page=2"])
+
+    def test_runs_of_a_branch_since_a_time_ask_github_for_just_those(self):
+        p, fake = self.provider(gh_routes({("GET", "repos/{owner}/{repo}/actions/runs?branch="): RUNS}))
+        p.pipelines_where(branch="main", since=NOW)
+        stamp = datetime.fromtimestamp(NOW, timezone.utc).strftime("%Y-%m-%dT%H%%3A%M%%3A%SZ")
+        self.assertEqual(fake.calls[0][1], f"repos/{{owner}}/{{repo}}/actions/runs?branch=main&created=%3E%3D{stamp}"
+                                           "&per_page=100&page=1")
 
     def test_a_finished_runs_jobs_are_read_once(self):
         p, fake = self.provider()
@@ -506,6 +534,14 @@ class FakeProvider(Provider):
 
     def pipelines(self, limit):
         return [replace(p, jobs=None) for p in self._pipelines][:limit]
+
+    def pipeline(self, pipeline_id):
+        return next((replace(p, jobs=None) for p in self._pipelines if p.id == pipeline_id), None)
+
+    def pipelines_where(self, commit="", branch="", since=None, failed=False, enough=None):
+        return [replace(p, jobs=None) for p in self._pipelines
+                if (not commit or p.commit == commit) and (not branch or p.branch == branch)
+                and (since is None or (p.created or 0) >= since) and (not failed or p.state is State.FAILED)]
 
     def jobs(self, p):
         return next(x.jobs for x in self._pipelines if x.id == p.id)

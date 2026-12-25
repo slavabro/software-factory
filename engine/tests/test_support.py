@@ -133,8 +133,8 @@ state = json.loads((base / "gh.json").read_text()) if (base / "gh.json").exists(
 words = [a for a in sys.argv[1:] if not a.startswith("-")]
 path = next((w for w in words if w.startswith("repos/")), "")
 found = state.get(path.split("?")[0].removeprefix("repos/{{owner}}/{{repo}}/") if path else " ".join(words[:2]))
-if found is None:
-    print("no such thing", file=sys.stderr); sys.exit(1)
+if found is None:  # GitHub's words for a path it has nothing at; gh's own for any other call
+    print("gh: Not Found (HTTP 404)" if path else "no such thing", file=sys.stderr); sys.exit(1)
 print(found if isinstance(found, str) else json.dumps(found))
 """
 BROKEN = {**WORKS, "name": "Broken", "steps": [{"id": "check", "block": "repo:check"}]}
@@ -925,7 +925,7 @@ class Operations(Department):
                 self.assertEqual(done, Outcome(True, says, "pipeline/5", "the CI run to end"))
                 self.assertEqual(reruns(), times)
         gone = await self.operate("rerun-ci", "ci", "ci.failed", run="6")
-        self.assertEqual((gone.done, gone.says), (False, "CI run 6 is no longer among the newest 50"))
+        self.assertEqual((gone.done, gone.says), (False, "CI run 6 is not there any more"))
 
     async def test_paused_schedules_are_resumed_and_the_next_run_is_watched(self) -> None:
         self.merge({".factory/processes/broken.json": json.dumps({**BROKEN, "triggers": [{"schedule": "0 6 * * 1"}]})})

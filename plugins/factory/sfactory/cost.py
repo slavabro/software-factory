@@ -507,16 +507,16 @@ def merged_branches(root: str, refresh_hours: float = LANDED_REFRESH_HOURS, now:
 
 
 def _gh_merged(root: str) -> list[dict] | None:
+    def read(limit: int) -> list[Any]:
+        out = gh_mod.call(Path(root), "pr", "list", "--state", "merged", "--limit", str(limit), "--json",
+                          "number,headRefName,mergedAt", timeout=60)
+        if out.returncode != 0:
+            raise OSError(out.returncode)
+        return list(json.loads(out.stdout))
+
     try:
-        out = gh_mod.call(Path(root), "pr", "list", "--state", "merged", "--limit", "1000", "--json",
-                      "number,headRefName,mergedAt", timeout=60)
-    except (OSError, subprocess.TimeoutExpired):
-        return None
-    if out.returncode != 0:
-        return None
-    try:
-        return json.loads(out.stdout)
-    except ValueError:
+        return gh_mod.every(read)  # every merged one: a branch's pull request may be old
+    except (OSError, ValueError, subprocess.TimeoutExpired):
         return None
 
 

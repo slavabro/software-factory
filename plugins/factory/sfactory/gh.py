@@ -22,6 +22,8 @@ Run = Callable[..., subprocess.CompletedProcess[str]]
 HINT = re.compile(r"^hint: [^\n]*(?:\n[ \t]+[^\n]*)+\n?", re.M)
 # The most characters an issue's or a pull request's body may have.
 BODY_CHARS = 65_536  # source: GitHub, which refuses a longer one: "body is too long (maximum is 65536 characters)"
+PER_PAGE = 100  # source: GitHub's REST API, the most a list endpoint gives in one page (`per_page` "max 100")
+SEARCH_RESULTS = 1000  # source: GitHub's search API, "up to 1,000 results for each search"
 ENV = {"GH_PROMPT_DISABLED": "1", "NO_COLOR": "1"}  # never a prompt, never a colour code in captured text
 
 
@@ -77,6 +79,15 @@ def api(root: Path, *args: str, method: str = "GET", fields: dict[str, str] | No
         extra += ["--input", "-"]
     return run(root, "api", "-X", method, *args, *extra, runner=run_, timeout=timeout,
                stdin=json.dumps(body) if body is not None else None)
+
+
+def every(read: Callable[[int], list[Any]]) -> list[Any]:
+    """All of a list a `gh … list --limit N` reads (`read(N)`): asked again for twice as many while it comes back full,
+    so nothing is left out however long the list is."""
+    limit = PER_PAGE
+    while len(got := read(limit)) >= limit:
+        limit *= 2
+    return got
 
 
 def missing(e: GhError) -> bool:

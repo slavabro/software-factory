@@ -1,9 +1,11 @@
 """sfactory/gh.py: the one wrapper of the gh command line drops gh's hints for people from what it captures."""
 
+import json
 import subprocess
 import sys
 import unittest
 from pathlib import Path
+from unittest import mock
 
 import isolation  # noqa: F401 — the user's state is never touched (tests/isolation.py)
 
@@ -45,3 +47,29 @@ class WithoutHintsTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class EveryTest(unittest.TestCase):
+    def test_a_list_is_asked_again_for_more_while_it_comes_back_full(self):
+        rows, asked = list(range(250)), []
+
+        def read(limit):
+            asked.append(limit)
+            return rows[:limit]
+        self.assertEqual(gh.every(read), rows)
+        self.assertEqual(asked, [gh.PER_PAGE, 2 * gh.PER_PAGE, 4 * gh.PER_PAGE])
+        self.assertEqual(gh.every(lambda limit: [1, 2]), [1, 2])  # one short read: all there is
+
+
+class OpenPullRequestsTest(unittest.TestCase):
+    def test_every_open_pull_request_is_read_however_many(self):
+        from sfactory import designscope
+
+        prs = [{"number": n, "title": "t", "headRefName": f"b{n}", "files": []} for n in range(150)]
+
+        def answer(cmd, **kw):
+            limit = int(cmd[cmd.index("--limit") + 1])
+            return subprocess.CompletedProcess(cmd, 0, json.dumps(prs[:limit]), "")
+        with mock.patch.object(subprocess, "run", side_effect=answer):
+            got, why = designscope.open_prs(Path("."))
+        self.assertEqual((len(got), why), (150, ""))

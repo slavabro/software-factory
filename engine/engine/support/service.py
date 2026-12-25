@@ -265,21 +265,21 @@ def _after(value: str | None, since: str) -> bool:
     return bool(value) and dt.datetime.fromisoformat(str(value)) > dt.datetime.fromisoformat(since)
 
 
-def _watched_ended(case: model.Case, project: str, pipelines: Callable[[], list[Any]]) -> bool:
+def _watched_ended(case: model.Case, project: str, provider: Any) -> bool:
     """Whether what a verify wait watches has ended."""
     if case.watch.startswith(RUN):
         run = runlog.get(case.watch.removeprefix(RUN))
         return run is None or bool(run.ended)
     if case.watch.startswith(PIPELINE):
         id = case.watch.removeprefix(PIPELINE)
-        return all(p.state.finished for p in pipelines() if p.id == id)  # none: no longer listed
+        return (found := provider.pipeline(id)) is None or found.state.finished  # none: gone
     if case.watch == model.NEXT and case.kind == "run":
         return any(r.ended and r.subject == case.data.get("subject", "") and _after(r.started, case.since)
                    for r in runlog.runs(project, case.data.get("flow", "")))
     if case.watch == model.NEXT and case.kind == "ci":
         since = dt.datetime.fromisoformat(case.since).timestamp()
-        return any(p.state.finished and p.workflow == case.data.get("workflow") and p.branch == case.data.get("branch")
-                   and (p.created or 0) > since for p in pipelines())
+        return any(p.state.finished and p.workflow == case.data.get("workflow") and (p.created or 0) > since
+                   for p in provider.pipelines_where(branch=case.data.get("branch", ""), since=since))
     return False
 
 
@@ -300,7 +300,7 @@ async def facts(client: Client, settings: EngineSettings, support: Support, repo
         for case in cases:
             if case.state == model.WAITING and case.watch:
                 try:
-                    if _watched_ended(case, cfg.project, lambda: provider.pipelines(100)):
+                    if _watched_ended(case, cfg.project, provider):
                         ended.add((case.id, case.watch))
                 except ci_providers.ProviderError:
                     pass  # not known: it goes on waiting

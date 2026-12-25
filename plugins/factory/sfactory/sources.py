@@ -14,11 +14,10 @@ import subprocess
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Any
 
 from . import gh, runlog
 
-MAX_COMMITS = 500
-MAX_PRS = 200
 
 
 class SourceError(RuntimeError):
@@ -68,7 +67,7 @@ def _diff(root: Path, run: runlog.Run) -> str:
 def _commits(root: Path, run: runlog.Run) -> str:
     tag = last_release(root)
     span = [f"{tag}..HEAD"] if tag else ["HEAD"]
-    log = _git(root, "log", "--no-merges", f"--max-count={MAX_COMMITS}", "--format=- %h %s (%an, %as)", *span)
+    log = _git(root, "log", "--no-merges", "--format=- %h %s (%an, %as)", *span)
     since = f"since {tag}" if tag else "in the whole history (no release tag yet)"
     return f"# Commits {since}\n\n{log or 'None.'}\n"
 
@@ -81,21 +80,26 @@ def _merged_prs(root: Path, run: runlog.Run) -> str:
     if tag:
         date = _git(root, "log", "-1", "--format=%cs", tag).strip()
         search += f" merged:>={date}"
-    done = gh.call(root, "pr", "list", "--state", "merged", "--search", search, "--limit", str(MAX_PRS),
-                   "--json", "number,title,url,author,mergedAt,labels,body", timeout=120)
-    if done.returncode:
-        raise SourceError(f"gh pr list: {done.stderr.strip() or done.returncode}")
-    try:
-        prs = json.loads(done.stdout or "[]")
-    except ValueError:
-        raise SourceError("gh pr list: not JSON") from None
+
+    def read(limit: int) -> list[Any]:
+        done = gh.call(root, "pr", "list", "--state", "merged", "--search", search, "--limit", str(limit),
+                       "--json", "number,title,url,author,mergedAt,labels,body", timeout=120)
+        if done.returncode:
+            raise SourceError(f"gh pr list: {done.stderr.strip() or done.returncode}")
+        try:
+            return list(json.loads(done.stdout or "[]"))
+        except ValueError:
+            raise SourceError("gh pr list: not JSON") from None
+    prs = gh.every(read)
     since = f"since {tag}" if tag else "(no release tag yet)"
     lines = [f"# Pull requests merged {since}\n"]
+    if len(prs) >= gh.SEARCH_RESULTS:
+        lines.append(f"GitHub's search gives at most {gh.SEARCH_RESULTS} pull requests: these are the newest.\n")
     for pr in sorted(prs, key=lambda p: p.get("mergedAt", "")):
         labels = ", ".join(x.get("name", "") for x in pr.get("labels", []))
         lines.append(f"## #{pr['number']} {pr['title']}\n\n{pr.get('url', '')} · {pr.get('author', {}).get('login', '')}"
                      f" · merged {str(pr.get('mergedAt', ''))[:10]}" + (f" · {labels}" if labels else "") + "\n\n"
-                     + (pr.get("body") or "").strip()[:4000] + "\n")
+                     + (pr.get("body") or "").strip() + "\n")
     return "\n".join(lines) if prs else lines[0] + "\nNone.\n"
 
 

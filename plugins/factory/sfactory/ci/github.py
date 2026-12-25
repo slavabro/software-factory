@@ -19,6 +19,7 @@ billing in the last hour; a pool is down while none of its runners is online.
 from __future__ import annotations
 
 import json
+import itertools
 import os
 import re
 import subprocess
@@ -26,9 +27,10 @@ import threading
 import time
 from collections import OrderedDict
 from collections.abc import Callable
-from datetime import datetime
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
+from urllib.parse import quote
 
 from .. import gh as gh_mod
 from .model import Health, Job, Kind, Pipeline, Runner, State, Target
@@ -106,6 +108,16 @@ def _fetch(url: str) -> bytes:
     return out.stdout
 
 
+def _pipeline(r: dict[str, Any]) -> Pipeline:
+    """A workflow run as GitHub's REST API gives it, as the model's pipeline."""
+    return Pipeline(
+        id=str(r["id"]), workflow=str(r.get("name") or ""), state=state_of(r.get("status"), r.get("conclusion")),
+        branch=str(r.get("head_branch") or ""), commit=str(r.get("head_sha") or ""),
+        event=str(r.get("event") or ""), title=str(r.get("display_title") or ""),
+        created=iso(r.get("run_started_at") or r.get("created_at")), updated=iso(r.get("updated_at")),
+        url=str(r.get("html_url") or ""), attempt=int(r.get("run_attempt") or 1))
+
+
 class GitHubActions(Provider):
     name = "github-actions"
 
@@ -130,17 +142,33 @@ class GitHubActions(Provider):
     def pipelines(self, limit: int) -> list[Pipeline]:
         if self._pipelines is not None and len(self._pipelines) >= limit:
             return self._pipelines[:limit]
-        data = self.gh(f"repos/{{owner}}/{{repo}}/actions/runs?per_page={min(100, max(1, limit))}") or {}
-        out = []
-        for r in data.get("workflow_runs", []):
-            out.append(Pipeline(
-                id=str(r["id"]), workflow=str(r.get("name") or ""), state=state_of(r.get("status"), r.get("conclusion")),
-                branch=str(r.get("head_branch") or ""), commit=str(r.get("head_sha") or ""),
-                event=str(r.get("event") or ""), title=str(r.get("display_title") or ""),
-                created=iso(r.get("run_started_at") or r.get("created_at")), updated=iso(r.get("updated_at")),
-                url=str(r.get("html_url") or ""), attempt=int(r.get("run_attempt") or 1)))
+        data = self.gh(f"repos/{{owner}}/{{repo}}/actions/runs?per_page={min(gh_mod.PER_PAGE, max(1, limit))}") or {}
+        out = [_pipeline(r) for r in data.get("workflow_runs", [])]
         self._pipelines = out
         return out[:limit]
+
+    def pipeline(self, pipeline_id: str) -> Pipeline | None:
+        try:
+            return _pipeline(self.gh(f"repos/{{owner}}/{{repo}}/actions/runs/{quote(pipeline_id, safe='')}") or {})
+        except ProviderError as e:
+            if gh_mod.missing(gh_mod.GhError(str(e))):
+                return None
+            raise
+
+    def pipelines_where(self, commit: str = "", branch: str = "", since: float | None = None, failed: bool = False,
+                        enough: Callable[[list[Pipeline]], bool] | None = None) -> list[Pipeline]:
+        query = [("head_sha", commit), ("branch", branch), ("status", "failure" if failed else "")]
+        if since is not None:
+            query.append(("created", ">=" + datetime.fromtimestamp(since, timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")))
+        asked = "&".join(f"{k}={quote(v, safe='')}" for k, v in query if v)
+        out: list[Pipeline] = []
+        for page in itertools.count(1):  # to the last page: one shorter than a full one
+            got = (self.gh(f"repos/{{owner}}/{{repo}}/actions/runs?{asked}&per_page={gh_mod.PER_PAGE}&page={page}") or {}
+                   ).get("workflow_runs", [])
+            out += [_pipeline(r) for r in got]
+            if len(got) < gh_mod.PER_PAGE or (enough is not None and enough(out)):
+                return out
+        return out
 
     def jobs(self, pipeline: Pipeline) -> tuple[Job, ...]:
         key = (pipeline.id, pipeline.attempt, pipeline.updated)
@@ -210,7 +238,8 @@ class GitHubActions(Provider):
         word = self._status()
         if word in DOWN:
             return Health(target.name, False, f"GitHub reports Actions: {word.replace('_', ' ')}")
-        recent = [p for p in self.pipelines(30) if p.state is State.FAILED and p.created and now - p.created < REFUSED_WITHIN]
+        recent = [p for p in self.pipelines_where(since=now - REFUSED_WITHIN, failed=True)
+                  if p.state is State.FAILED and p.created and now - p.created < REFUSED_WITHIN]
         refused = self._refused_on(recent, target)
         if refused:
             return Health(target.name, False, f"GitHub refused {len(refused)} run{'s' if len(refused) > 1 else ''} on "

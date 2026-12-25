@@ -128,7 +128,8 @@ class GitHubForge:
         return "branch deleted" if ok else "remote branch deleted; local branch kept (held by a worktree or unmerged)"
 
     def _rerun(self, head: str, conclusions: frozenset[str]) -> bool:
-        runs = self._run("run", "list", "--commit", head, "--limit", "20", "--json", "databaseId,conclusion,status")
+        runs = gh.every(lambda limit: self._run("run", "list", "--commit", head, "--limit", str(limit), "--json",
+                                                    "databaseId,conclusion,status") or [])
         asked = False
         for r in runs or []:
             if r.get("status") == "completed" and r.get("conclusion") in conclusions:
@@ -151,5 +152,6 @@ class GitHubForge:
         return tuple(_check(r) for r in found.get("check_runs", []) if r.get("name"))
 
     def labelled(self, label: str) -> tuple[int, ...]:
-        raw = self._run("pr", "list", "--label", label, "--state", "open", "--json", "number", "--limit", "100")
+        raw = gh.every(lambda limit: self._run("pr", "list", "--label", label, "--state", "open", "--json", "number",
+                                                   "--limit", str(limit)) or [])
         return tuple(sorted(int(r["number"]) for r in raw or []))
