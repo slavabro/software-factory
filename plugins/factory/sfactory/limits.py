@@ -167,6 +167,7 @@ def read(project: sdlc.Project, until: dt.datetime | None = None) -> Reading:
     chosen = set(window_tasks(runs, project.cfg.limits, until))
     mine = [r for r in every if r.on("task") and r.subject in chosen]  # only the window's runs are read further:
     ids = [r.id for r in mine]  # the work grows with the window, not with the run log's history
-    return judge(runs, plans, project.cfg.limits, until, flow.person_waits(pid, every, None, until),
+    since = min((t for r in mine if (t := runlog.parse_ts(r.started))), default=None)  # the window's first start
+    return judge(runs, plans, project.cfg.limits, until, flow.person_waits(pid, mine, since, until),
                  lane_queue.entries(pid), outputs=runlog.outputs_of(ids), keys=flow.cause_keys(mine),
                  reasons=runlog.reasons_of(ids))
