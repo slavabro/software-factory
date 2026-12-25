@@ -39,7 +39,8 @@ runs may ask.
 
 ## Output
 
-Exactly a markdown list, one finding per item:
+When your prompt names a file for your answer, write the JSON it shows there and nothing else; otherwise exactly a
+markdown list, one finding per item:
 
 `- [blocking|major|minor] <path or section>: <finding>. Fix: <what to do>.`
 

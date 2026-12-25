@@ -39,10 +39,11 @@ def ci_configured(cfg: config_mod.Config) -> Callable[[], bool]:
 
 
 def ci_log(cfg: config_mod.Config) -> Callable[[str], str]:
-    """The failed jobs' log of a commit, read from the project's CI system (`[ci]`)."""
+    """The failed jobs' log of a commit, read from the project's CI system (`[ci]`), as each one's excerpt
+    (`[logs] excerpt_lines`)."""
     from ..ci import providers
 
-    return lambda head: providers.for_project(cfg.root, cfg.ci).failed_logs(head, head_checks.LOG_LINES)
+    return lambda head: providers.for_project(cfg.root, cfg.ci).failed_logs(head, cfg.logs.excerpt_lines)
 
 
 def parser(repo: Path | None = None) -> argparse.ArgumentParser:

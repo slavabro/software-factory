@@ -466,7 +466,7 @@ class FlowsFiguresPageTest(Fixture, unittest.TestCase):
         for dept in {x.department for x in self.view.entries}:
             self.assertIn(f'id="department-{dept or "none"}"', body)
         self.assertIn("2 runs · $0.20 · $0.10 a run · $0.04 billed", text(body))
-        self.assertIn("Spend at list rates over 30 days, read just now", text(body))
+        self.assertIn("Spend at list rates so far, read just now", text(body))
 
     def test_the_toggle_draws_a_table_or_the_cards(self):
         """Test 6."""
@@ -527,11 +527,11 @@ class FlowsFiguresPageTest(Fixture, unittest.TestCase):
     def test_a_flow_with_no_runs_says_so_never_a_zero(self):
         """Test 10."""
         none = factory_flow.Figures(counted=1)
-        self.assertEqual(flows_pages.figures_words(none, 30), "No runs in 30 days")
+        self.assertEqual(flows_pages.figures_words(none, 30), "No runs in the last 30 days")
         table = self.page_of({"view": "table"}, figures_of({(WEB, "mine"): none}))
         shown = cells(table, "Mine")
         self.assertEqual([shown[k] for k in FIGURES], ["0", "—", "—", "—", "—"])
-        self.assertIn('<span title="No run in the last 30 days">0</span>', items(table)["Mine"][1])
+        self.assertIn('<span title="No run so far">0</span>', items(table)["Mine"][1])
         self.assertNotIn("$0", table)
         self.assertNotIn("$0", self.page_of({}, figures_of({(WEB, "mine"): none})))
 
@@ -600,7 +600,7 @@ class FlowsFiguresPageTest(Fixture, unittest.TestCase):
         for figures in (None, Reading()):
             cards = self.page_of({}, figures)
             self.assertEqual(len(card_names(cards)), every)
-            self.assertIn("Spend at list rates over 30 days is being read", text(cards))
+            self.assertIn("Spend at list rates so far is being read", text(cards))
             self.assertEqual(text(cards).count("Spend is being read"), every)  # once a card
             table = self.page_of({"view": "table"}, figures)
             self.assertEqual(len(row_names(table)), every)
@@ -613,7 +613,7 @@ class FlowsFiguresPageTest(Fixture, unittest.TestCase):
         failed = Reading(error="the usage store is <locked>", tried_at=time.time())
         cards, table = self.page_of({}, failed), self.page_of({"view": "table"}, failed)
         for page in (cards, table):
-            self.assertIn("Spend at list rates over 30 days could not be read : the usage store is <locked>", text(page))
+            self.assertIn("Spend at list rates so far could not be read : the usage store is <locked>", text(page))
             self.assertNotIn("being read", text(page))
             self.assertEqual(len(items(page)), len(self.view.entries))
         for name, (_, body) in items(cards).items():
@@ -648,9 +648,9 @@ class FlowsFiguresPageTest(Fixture, unittest.TestCase):
             self.assertNotIn(gone, empty)
 
     def test_the_list_and_its_age_are_live(self):
-        """#398 test 16: both regions asked for again soon during a first read; the toolbar in neither."""
+        """#398 test 16: both regions asked for again when a first read ends; the toolbar in neither."""
         reader = READERS["flows.figures"]
-        for figures, every in ((Reading(reader=reader), 5), (replace(figures_of({}), reader=reader), int(reader.fresh))):
+        for figures, every in ((Reading(reader=reader), 0), (replace(figures_of({}), reader=reader), int(reader.fresh))):
             for view in ("cards", "table"):
                 page = self.page_of({"view": view}, figures)
                 age, bar, flows = (page.index(x) for x in ('<div class="live" id="live-flows-as-of"', '<div class="toolbar">',
@@ -708,7 +708,7 @@ class FlowsFiguresPageTest(Fixture, unittest.TestCase):
             here = sum(any(u.project == project for u in x.uses) for x in self.view.entries)
             name = project.rsplit("/", 1)[-1]
             self.assertIn(f"<p>{here} flow{'s' if here != 1 else ''} on {name}</p>", page)
-            self.assertIn(f"Spend on {name} at list rates over 30 days", text(page))
+            self.assertIn(f"Spend on {name} at list rates so far", text(page))
             form = flows_pages.flows_page(self.settings, self.view, {}, {"project": project}, "tok", read)
             self.assertEqual(re.findall(r'<option value="([^"]*)" selected>', form), [project])
         whole = flows_pages.flows_page(self.settings, self.view, {}, {}, "tok", read)
@@ -833,7 +833,7 @@ class FlowsFiguresPageTest(Fixture, unittest.TestCase):
         body = text(self.page_of({}, Reading(got, time.time())))
         self.assertIn(f"Spend not counted for {got.unread[0]}", body)
         self.assertIn("Not counted", body)
-        self.assertIn("No runs in 30 days (gone not counted)", body)
+        self.assertIn("No runs so far (gone not counted)", body)
         table = self.page_of({"view": "table"}, Reading(got, time.time()))
         self.assertEqual([cells(table, lonely.name)[k] for k in FIGURES], ["—"] * 5)
         self.assertEqual([cells(table, shared.name)[k] for k in FIGURES], ["0", "—", "—", "—", "—"])
@@ -886,7 +886,7 @@ class FlowsFiguresServedTest(Fixture, unittest.TestCase):
         runlog.finish(run.id, "ok")
         self.desk()
         body = self.page("/flows")
-        got = self.desk.readings.of("flows.figures").peek("all").value  # type: ignore[attr-defined]
+        got = self.desk.readings.of("flows.figures").peek(None).value  # type: ignore[attr-defined]
         since = got.since
         totals = []
         for root in (self.web, self.api):
@@ -959,7 +959,7 @@ class FlowsFiguresServedTest(Fixture, unittest.TestCase):
         self.addCleanup(desk.close)
         with mock.patch.object(ops, "ci_snapshot", side_effect=repos.GhError("gh: offline in tests")):
             desk.warm()
-        kept = desk.readings.of("flows.figures").peek("all")
+        kept = desk.readings.of("flows.figures").peek(None)
         self.assertEqual(kept.error, "")
         assert kept.value is not None, "the figures were not read as the desk started"
         upgrade = kept.value.by_flow[("", "upgrade")]

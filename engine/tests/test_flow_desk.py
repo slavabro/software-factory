@@ -136,14 +136,14 @@ def pinned_view() -> ops.FlowView:
 # sha256 of the project page's HTML for pinned_view(), captured before #367 moved a line of it: a change that alters
 # a project's panel or body re-pins here, in the same change, on purpose
 PINNED = {
-    "build/": "5dec8116e6fcad52cb82821ef6eb270255f8bb6f04bf28da6704db971d7116d3",  # #434: on the design system's components; #450: Time and rework; code hands an agent step on a task its task file
-    "build/tok": "02da7fe0852ec29d69f1e10dff4f373e47706e7481f97f3e3cddb97f42edb0ec",  # #434: on the design system's components; #450: Time and rework; code hands an agent step on a task its task file
-    "approve/": "fea571eda04f5ec90274bb3c42290956b5532a6de71c648e3dda338bf60a7d21",  # #434: on the design system's components; #456: the Revise section; #450: Time and rework
-    "approve/tok": "711c24874aeece83c2645b64247faa02feb6ee3858be3d13592bf1336e1a230b",  # #434: on the design system's components; #456; #450: Time and rework
-    "check/": "75532f7c7ca41a71778a20d0efa909ed5c97e5121d3f5ae8fae0c4b1c6d97cde",  # #434: on the design system's components
-    "check/tok": "b69e8769870a7c091f2614ac83c2786ab9c35777805c4fa080cb9101db1dce89",  # #434: on the design system's components
-    "body/": "5633654be88212a0448ec44793c5f82845eedcc4dfa6318e1031daae1599e743",  # #434: on the design system's components; #456; #450: Time and rework; code hands an agent step on a task its task file
-    "body/tok": "7dc2cf49fa83085ec4b7bde7ef31709b0d5124f15562cdda70ed81b279496c48",  # #434: on the design system's components; #456; #450: Time and rework; code hands an agent step on a task its task file
+    "build/": "e41d1eb9aff1b32ddc4a960f3fb191cc7a352871efde2dc7aaf5df4b2dfc0842",  # #434: on the design system's components; #450: Time and rework; values F: the window is the person's; code hands an agent step on a task its task file
+    "build/tok": "cecb7f8639843e10228ad95830566cf1af4329ef3e2de8b15c3443b5917551d5",  # #434: on the design system's components; #450: Time and rework; values F: the window is the person's; code hands an agent step on a task its task file
+    "approve/": "9d56d1606147f35d0a8ad907e7e36e9331531e4ab0f06758dba977e86ba95890",  # #434: on the design system's components; #456: the Revise section; #450: Time and rework; values F: the window is the person's
+    "approve/tok": "2e2cac615193ea224e9ae04028ad0cc83108a2d29c7e2b9f0651c544a3ff1774",  # #434: on the design system's components; #456; #450: Time and rework; values F: the window is the person's
+    "check/": "d5c6043d8fbdb8be887714620894cee5896681e05e334c0282ed31be4f1efd29",  # #434: on the design system's components; values F: the window is the person's
+    "check/tok": "5be4d1cd0e325db27cf4d29320d7d57f5890bd5378da89c642daba12fd018973",  # #434: on the design system's components; values F: the window is the person's
+    "body/": "447ba85d49ff39d2acf94d1f9798d6a35c49a758cb931774b774e983c1872338",  # #434: on the design system's components; #456; #450: Time and rework; values F: the window is the person's; code hands an agent step on a task its task file
+    "body/tok": "cb259b46b6afa469e4b54f50352f29374f541e72f4fb6a890732448241b81143",  # #434: on the design system's components; #456; #450: Time and rework; values F: the window is the person's; code hands an agent step on a task its task file
 }
 
 
@@ -265,7 +265,7 @@ class FlowRenderTest(unittest.TestCase):
         settings = settings_mod.EngineSettings(time_zone="UTC")
         html = pages.flow_page(settings, view(), None, form="tok")
         self.assertIn("3 steps, from Design to Build", html)  # the finding first
-        self.assertIn("<strong>Build</strong> takes the most, 100% of $1.75 in 30 days", html)
+        self.assertIn("<strong>Build</strong> takes the most, 100% of $1.75 so far", html)
         above = html.split("<main")[1].split("<h1>")[0]  # the way back, above the title
         self.assertIn('<a class="back" href="/flows?project=demo">', above)
         blocks = html.split('<div class="flowchart">')[1].split("</div>")[0]  # the steps, in order
@@ -286,8 +286,8 @@ class FlowRenderTest(unittest.TestCase):
         self.assertIn("script · blocks the step when it fails", html)
         self.assertIn("command · doesn&#x27;t block", html)
         self.assertIn('<span class="sub-title">Recent runs</span><span class="sub-fact">1 run · last done</span>', html)
-        self.assertIn('$1.75 in 30 days <span class="meter"', html)  # plan and billed together, per step, in its panel
-        self.assertIn("$1.75 in 30 days", html)  # the spend part's fact
+        self.assertIn('$1.75 so far <span class="meter"', html)  # plan and billed together, per step, in its panel
+        self.assertIn("$1.75 so far", html)  # the spend part's fact
         self.assertIn("2 sessions · 1 run</dd>", html)
         self.assertIn('<span class="fill" data-pct="100">', html)  # the share bar: a class, no inline style (CSP)
         self.assertNotIn("style=", html)
@@ -340,6 +340,8 @@ class FlowRenderTest(unittest.TestCase):
         self.assertNotIn("lost", pages.run_page(settings, v, v.spend["runs"][0], []).split("<main")[1].lower()
                          .split("<table")[0])  # a run with no account says nothing of it
         flow_html = pages.flow_page(settings, replace(v, spend={**v.spend, "lost": run["lost"]}), None)
+        self.assertIn("Over every run: 2 min of 4 min lost: 2 min to a round sent back by bar", flow_html)  # no window
+        flow_html = pages.flow_page(settings, replace(v, spend={**v.spend, "lost": run["lost"]}, days=30), None)
         self.assertIn("In the last 30 days: 2 min of 4 min lost: 2 min to a round sent back by bar", flow_html)
 
     def test_a_session_at_work_says_what_it_was_last_heard_doing_and_whether_it_is_overdue(self):
@@ -1174,14 +1176,14 @@ class TimingRenderTest(unittest.TestCase):
         part = page.split("<h2>Time and rework")[1].split("</section>")[0]
         self.assertLess(page.index('class="head-meta"'), page.index("<h2>Time and rework"))
         self.assertLess(page.index("<h2>Time and rework"), page.index('<div class="flowchart">'))
-        self.assertIn("Build, an agent step, takes 60% of the time spent in steps over 4 runs in the last 30 days. "
+        self.assertIn("Build, an agent step, takes 60% of the time spent in steps over 4 runs so far. "
                       "People&#x27;s waiting is 40% of all step time.", part)
         for key, shown in (("wall", "33 min"), ("finish", "75%"), ("sent-back", "0%")):
             self.assertIn(f'<a href="/runs?project=demo&amp;process=feature&amp;figure={key}">{shown}</a>', part)
         few = pages.flow_page(settings, self.timed(self.enough()[:2]), None)
-        self.assertIn("Only 2 runs finished in the last 30 days; 3 are needed to say where the time goes.", few)
+        self.assertIn("Only 2 runs finished so far; 3 are needed to say where the time goes.", few)
         bare = [replace(r, steps=[]) for r in self.enough()]
-        self.assertIn("No step time was recorded in the last 30 days.", pages.flow_page(settings, self.timed(bare), None))
+        self.assertIn("No step time was recorded so far.", pages.flow_page(settings, self.timed(bare), None))
         flow = "feature"
         tracked = (
             ops.GoalView("1", "Faster build", "/backlog?project=demo&task=1",
@@ -1252,7 +1254,7 @@ class TimingRenderTest(unittest.TestCase):
                       "Changes asked 1</a> · Rejected 0</dd>", mine)
         self.assertIn("Settings that move these, just below: asks you.", mine)
         design = page.split('id="step-design"')[1].split('<aside class="drawer"')[0]
-        self.assertIn("This step has not run in the last 30 days.", design)
+        self.assertIn("This step has not run so far.", design)
         base = replace(v, project_id="")
         self.assertNotIn("Time and rework", pages.flow_body(settings, base, None, "", []))
 
@@ -1569,7 +1571,7 @@ class FlowDeskTest(unittest.TestCase, Isolated, Served):
         with mock.patch.object(ops, "flow_usage", wraps=ops.flow_usage) as read:
             for process in ("feature", "caller", "feature"):
                 self.assertEqual(self.get(f"/flow?project=local/demo&process={process}")[0], 200)
-        self.assertEqual([c.args[1:] for c in read.call_args_list], [("local/demo",)])  # one read, by the project
+        self.assertEqual([c.args[1:] for c in read.call_args_list], [("local/demo", None)])  # one read, by the project and window
 
     def test_a_draft_change_never_reads_the_transcripts_again(self):
         self.assertEqual(self.get("/flow?project=local/demo&process=feature")[0], 200)  # the one slow read

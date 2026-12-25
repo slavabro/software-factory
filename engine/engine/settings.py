@@ -10,6 +10,7 @@ max_parallel = 10         # run places: task runs working at once on this machin
                           # cores. Each holds a worktree, an agent session and the project's environment ([dispatch]
                           # max_parallel: a project's own)
 world_pause_seconds = 60  # how long a step the outside world failed waits before its one rerun (its own Retry-After wins)
+stop_grace = 30           # seconds stopped work (an agent session, a setup command) gets to save before it is killed
 heartbeat_timeout_seconds = 180  # how long a running step's worker may go unheard before Temporal takes it as lost
                           # (engine/liveness.py): the one bound on any activity. A step itself takes what it takes.
 time_zone = "Asia/Jerusalem"  # the company's zone: flows' cron schedules, "today" on the Desk; default: the system's
@@ -31,15 +32,17 @@ reconcile_seconds = 3600  # read everything this often (at least 1)
 ```
 
 The file is machine-written (`sfactory/engine.py`'s settings writer: install, the CLI and the desk), so it keeps no
-comments: this docstring is its reference. Every build reads it and refuses keys it doesn't know, and old builds keep
-running while their runs drain, so nothing the factory writes by itself adds a new key: a new key (like `listen`)
-is set by hand, and only once every build still installed knows it. Machine state that isn't a setting (the current
-build, the checkout it came from) lives next to the builds in the share dir instead.
+comments: this docstring is its reference. What is written is checked by the writer (each setting's own action) and by
+the current build's reader, which refuses a key it doesn't know. Old builds keep running while their runs drain and
+read the same file; one of them leaves a key it doesn't know aside and says so in its log (`current_reader`): a newer
+setting is the current build's to act on. Machine state that isn't a setting (the current build, the checkout it came
+from) lives next to the builds in the share dir instead.
 """
 
 from __future__ import annotations
 
 import ipaddress
+import logging
 import os
 import re
 import tomllib
@@ -73,11 +76,13 @@ DEPLOYMENT = "factory-engine"
 KEYS = {
     "repos", "server_host", "server_port", "ui_port", "unattended", "time_zone", "machine", "listen", "public_url",
     "network_encrypts", "feeds", "control_plane_url", "max_parallel", "discuss_in", "world_pause_seconds", "at_once",
+    "readings",
+    "stop_grace",
     "heartbeat_timeout_seconds",
 }
 FEED_KEYS = {"pull_seconds", "reconcile_seconds"}
 OWN_ACTIONS = {"repos": "add-repo and remove-repo", "unattended": "spend-on and spend-off", "feeds": "feed-set",
-               "max_parallel": "at-once-set", "at_once": "at-once-set"}
+               "max_parallel": "at-once-set", "at_once": "at-once-set", "readings": "reading-set"}
 # read once, when the engine's processes start
 AT_START = frozenset({"listen", "server_host", "server_port", "ui_port", "heartbeat_timeout_seconds"})
 MACHINE_ID = re.compile(r"[a-z0-9](?:[a-z0-9-]{0,38}[a-z0-9])?")
@@ -116,6 +121,7 @@ class EngineSettings:
     # how long a step the outside world failed waits before its one rerun, when its failure gives no later Retry-After
     # chosen: how soon a service, a network or a tool outside the factory comes back can't be seen from here
     world_pause_seconds: int = 60
+    stop_grace: int = install.Shared.stop_grace  # seconds stopped work gets to save before it is killed (runner)
     # how long a running activity's worker may go unheard before Temporal takes it as lost and its run goes on without
     # it (engine/liveness.py: the one bound on any activity; what a step takes is its own). A person weighs a lost
     # worker noticed sooner against a busy machine's pause taken for one.
@@ -127,6 +133,7 @@ class EngineSettings:
     public_url: str = ""
     network_encrypts: bool = False
     feeds: dict[str, dict[str, int]] = field(default_factory=dict)  # project id -> its feed's intervals
+    readings: dict[str, dict[str, int]] = field(default_factory=dict)  # a reader's kind -> how fresh it is kept
     control_plane_url: str = ""  # a joined machine: where the control plane's API is (fleet.md §4); "" on it
     discuss_in: str = "terminal"  # where a discussion opens on this machine: a key of terminals.OPENERS
     state: Path = field(default_factory=default_state)
@@ -196,6 +203,38 @@ def public_url(raw: str, path: Path | str = "engine.toml") -> str:
     return f"{parts.scheme}://{host}{port}"
 
 
+READING_KEYS = frozenset({"fresh_seconds"})
+
+
+def reading_problem(kind: str, values: Any) -> str:
+    """Why `[readings."<kind>"]` can't be taken, or "": a reader's kind (engine/readings.py READERS), and
+    `fresh_seconds` a whole number of seconds from 1 to below that reader's `stale` (a value is read again before a
+    page must call it stale)."""
+    from engine.readings import READERS
+    reader = READERS.get(kind)
+    if reader is None:
+        return f"no such reading (one of {', '.join(sorted(READERS))})"
+    if not isinstance(values, dict) or not values or set(values) - READING_KEYS:
+        return "give fresh_seconds"
+    fresh = values["fresh_seconds"]
+    if type(fresh) is not int or not 1 <= fresh < reader.stale:
+        return f"fresh_seconds is whole seconds, at least 1 and below its stale age ({int(reader.stale)} s)"
+    return ""
+
+
+log = logging.getLogger(__name__)
+
+
+def current_reader(here: Path | None = None) -> bool:
+    """This reader is the current build's, or no installed build's (a checkout: the CLI, tests): it refuses a key it
+    doesn't know. False for an older build's, kept while its runs drain."""
+    here = (here or Path(__file__)).resolve()
+    builds = install.BUILDS.resolve()
+    if builds not in here.parents:
+        return True
+    return bool(here.relative_to(builds).parts[0] == install.current_build())
+
+
 def load(path: Path | None = None) -> EngineSettings:
     path = path or config_path()
     if not path.is_file():
@@ -207,8 +246,11 @@ def parse(raw: dict[str, Any], path: Path | str = "engine.toml") -> EngineSettin
     """engine.toml's values, checked: what `load` reads, and what a change is checked by before it is written."""
     raw = dict(raw)
     unknown = set(raw) - KEYS
-    if unknown:
+    if unknown and current_reader():
         raise ValueError(f"{path}: unknown key(s) {', '.join(sorted(unknown))} (known: {', '.join(sorted(KEYS))})")
+    if unknown:  # a newer build's setting: this build is draining and doesn't act on it
+        log.warning("%s: left aside, newer than this build: %s", path, ", ".join(sorted(unknown)))
+        raw = {k: v for k, v in raw.items() if k in KEYS}
     if "repos" in raw:
         raw["repos"] = tuple(str(r) for r in raw["repos"])
     for project, feed in raw.get("feeds", {}).items():
@@ -216,6 +258,9 @@ def parse(raw: dict[str, Any], path: Path | str = "engine.toml") -> EngineSettin
                 isinstance(v, int) and not isinstance(v, bool) and v >= 1 for v in feed.values()):
             raise ValueError(f"{path}: [feeds.\"{project}\"]: pull_seconds and reconcile_seconds, whole seconds of at "
                              "least 1")
+    for kind, reading in raw.get("readings", {}).items():
+        if problem := reading_problem(kind, reading):
+            raise ValueError(f"{path}: [readings.\"{kind}\"]: {problem}")
     if "machine" in raw and not MACHINE_ID.fullmatch(str(raw["machine"])):
         raise ValueError(f"{path}: machine = {raw['machine']!r}: a fleet id is lowercase letters, digits and hyphens")
     if "listen" in raw:
@@ -232,6 +277,8 @@ def parse(raw: dict[str, Any], path: Path | str = "engine.toml") -> EngineSettin
     raw["at_once"] = atonce.parse(raw.get("at_once"), str(path))
     if "world_pause_seconds" in raw and (type(raw["world_pause_seconds"]) is not int or raw["world_pause_seconds"] < 0):
         raise ValueError(f"{path}: world_pause_seconds is a whole number of seconds, 0 or more")
+    if "stop_grace" in raw and (type(raw["stop_grace"]) is not int or raw["stop_grace"] < 0):
+        raise ValueError(f"{path}: stop_grace is a whole number of seconds, 0 or more")
     if "heartbeat_timeout_seconds" in raw and (type(raw["heartbeat_timeout_seconds"]) is not int
                                                or raw["heartbeat_timeout_seconds"] < 1):
         raise ValueError(f"{path}: heartbeat_timeout_seconds is a whole number of seconds, at least 1")

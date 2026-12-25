@@ -5,10 +5,17 @@ person's yes (`approve`); the first wave's yes is the person's who started the r
 control starts the ones no one asked for).
 
 It stops where it is, saying why, when an instance fails to deploy, is paused, no longer runs the release (rolled back
-by hand) or doesn't stay healthy: the product's own deployer rolls back what it must (it works while the factory is
-down). The factory never deploys: it asks, then reads. Reads are retried until a deadline, so a GitHub blip or the
-control plane going down stalls the rollout in a safe state (nothing new is asked) rather than ending it. A request
-is asked once: a retried POST could ask twice.
+by hand), or falls (degraded or down, as the feed's debounced health holds it) in its soak, which fails it to the
+person: the product's own deployer rolls back what it must (it works while the factory is down). The factory never
+deploys: it asks, then follows. It reads nothing from the record itself: what the delivery feed holds of each instance
+(engine/watch.py `held`), at the start of each wait and at each `look` the feed sends when that changes. No clock of its
+own decides anything but the soak's minutes (the environment's policy): a deploy ends when its record reports it, and
+until then the rollout says who hasn't reported, since when, and a person stops it. A read that fails is the feed's,
+said in its status and tried at its next turn. Its plan (waves, gates, soak) comes in its input, read with the request
+(production.rollout_plan), so a started rollout never fails on a read and a plan edited meanwhile doesn't change it. A
+request is asked once: a retried POST could ask twice.
+
+Its shape changed with `look` (no poll, no deadline); it is PINNED, so a rollout started on an older build ends there.
 
 One rollout per environment at a time: its workflow id is `rollout/<project>/<environment>`. Where it is is kept in
 its memo (`progress`), which the server answers with no worker (production.rollout_run); the `progress` query says
@@ -17,20 +24,18 @@ it was told: its plan is read, and a yes to the wave it waits at has moved it on
 
 from __future__ import annotations
 
-from datetime import datetime, timedelta
+from datetime import timedelta
 
 from temporalio import workflow
 from temporalio.common import RetryPolicy, VersioningBehavior
 from temporalio.exceptions import ActivityError
 
 with workflow.unsafe.imports_passed_through():
-    from engine.models import RolloutCheck, RolloutInput, RolloutPlan, RolloutProgress
+    from engine.models import RolloutCheck, RolloutInput, RolloutProgress
 
-POLL = timedelta(seconds=30)
-DEPLOY_WITHIN = timedelta(hours=2)  # an instance that hasn't run the release by then: the rollout stops
 YES_WITHIN = timedelta(days=7)  # a wave waiting for a person's yes this long: the rollout stops
-READ_RETRY = RetryPolicy()  # Temporal's own backoff, until the read's own deadline (DEPLOY_WITHIN)
 ASK_ONCE = RetryPolicy(maximum_attempts=1)
+FALLEN = ("degraded", "down")  # a debounced health that fails a soak (watch.py WORSE)
 
 
 def turn_ended(activity: str, result: object) -> bool:
@@ -60,6 +65,7 @@ class RolloutWorkflow:
     def __init__(self) -> None:
         self._p = RolloutProgress(version="", by="")
         self._yes = 1  # the highest wave a person said yes to (run sets it from who started it)
+        self._looks = 0  # how many times the delivery feed said what this rollout reads changed
 
     @workflow.query(name="progress")
     def progress(self) -> RolloutProgress:
@@ -71,6 +77,18 @@ class RolloutWorkflow:
         if wave == self._p.wave and self._p.doing == "waiting":
             self._yes = max(self._yes, wave)
 
+    @workflow.signal(name="look")
+    def look(self) -> None:
+        """The delivery feed: what this rollout reads of its instances changed (watch.py)."""
+        self._looks += 1
+
+    async def _looked(self, seen: int, within: timedelta | None = None) -> None:
+        """Until a look after `seen` (or `within` has passed)."""
+        try:
+            await workflow.wait_condition(lambda: self._looks > seen, timeout=within)
+        except TimeoutError:
+            pass
+
     @workflow.update(name="recorded")
     async def recorded(self) -> None:
         """Answers once the start and every yes are acted on: no longer planning, and not at a wave whose yes it has.
@@ -79,8 +97,15 @@ class RolloutWorkflow:
                                       and not (self._p.doing == "waiting" and self._yes >= self._p.wave))
 
     def _doing(self, what: str, says: str = "") -> None:
-        self._p.doing, self._p.since, self._p.says = what, workflow.now().isoformat(), says
-        if workflow.patched("rollout-progress-memo"):  # kept by the server: a page reads it with no worker
+        self._p.doing, self._p.since = what, workflow.now().isoformat()
+        self._say(says, always=True)
+
+    def _say(self, says: str, always: bool = False) -> None:
+        """What it waits for, kept by the server when it changed: a page reads it with no worker."""
+        if says == self._p.says and not always:
+            return
+        self._p.says = says
+        if workflow.patched("rollout-progress-memo"):
             workflow.upsert_memo({"progress": self._p})
 
     @workflow.run
@@ -105,13 +130,7 @@ class RolloutWorkflow:
         return self._p
 
     async def _roll(self, inp: RolloutInput) -> None:
-        try:
-            plan: RolloutPlan = await workflow.execute_activity(
-                "production_plan", args=[inp.project, inp.environment], result_type=RolloutPlan,
-                schedule_to_close_timeout=DEPLOY_WITHIN, retry_policy=READ_RETRY,
-                summary=f"plan {inp.environment}'s waves")
-        except ActivityError as e:
-            raise Stop("stopped", f"its plan can't be read: {_why(e)}") from None
+        plan = inp.plan  # read with the request: fixed for this rollout's life
         self._p.waves, self._p.soak_minutes = len(plan.waves), plan.soak_minutes
         for n, wave in enumerate(plan.waves, 1):
             self._p.wave = n
@@ -133,11 +152,13 @@ class RolloutWorkflow:
                         summary=f"ask {key} for {inp.version[:7]}")
                 except ActivityError as e:
                     raise Stop("stopped", f"wave {n}: {key} couldn't be asked: {_why(e)}") from None
+            self._p.asked = dict(asked)  # the feed reads these by id when its listing no longer holds them
             self._doing("deploying")
             await self._until_deployed(inp, n, asked)
             self._doing("soaking")
             await self._soak(inp, n, asked, plan.soak_minutes)
             self._p.reached += wave.instances
+            self._p.asked = {}
 
     async def _waited(self, cond: object, within: timedelta) -> bool:
         try:
@@ -146,22 +167,23 @@ class RolloutWorkflow:
         except TimeoutError:
             return False
 
-    async def _check(self, inp: RolloutInput, n: int, key: str, rollout: str) -> RolloutCheck:
-        try:
+    async def _held(self, inp: RolloutInput, n: int, asked: dict[str, str]) -> dict[str, RolloutCheck]:
+        """What the feed holds of each asked instance (a local read: the engine's own state)."""
+        checks: dict[str, RolloutCheck] = {}
+        for key, rollout in asked.items():
             got: RolloutCheck = await workflow.execute_activity(
-                "production_check", args=[inp.project, key, rollout], result_type=RolloutCheck,
-                schedule_to_close_timeout=DEPLOY_WITHIN, retry_policy=READ_RETRY,
-                summary=f"read {key}")
-        except ActivityError as e:
-            raise Stop("stopped", f"wave {n}: {key} can't be read: {_why(e)}") from None
-        if got.paused:
-            raise Stop("stopped", f"wave {n}: {key} was paused ({got.paused})")
-        return got
+                "production_held", args=[inp.project, key, rollout], result_type=RolloutCheck,
+                summary=f"read what is held of {key}")
+            if got.paused:
+                raise Stop("stopped", f"wave {n}: {key} was paused ({got.paused})")
+            checks[key] = got
+        return checks
 
     async def _until_deployed(self, inp: RolloutInput, n: int, asked: dict[str, str]) -> None:
-        deadline = workflow.now() + DEPLOY_WITHIN
+        since = workflow.now()
         while True:
-            checks = {k: await self._check(inp, n, k, rid) for k, rid in asked.items()}
+            seen = self._looks
+            checks = await self._held(inp, n, asked)
             failed = [k for k, c in checks.items() if c.outcome == "failed"]
             if failed:
                 raise Stop("failed", f"wave {n}: {', '.join(failed)} failed to deploy {inp.version[:12]}")
@@ -170,36 +192,26 @@ class RolloutWorkflow:
                 raise Stop("stopped", f"wave {n}: {', '.join(replaced)} got another release before this one ran")
             if all(c.outcome == "deployed" for c in checks.values()):
                 return
-            if workflow.now() >= deadline:
-                waiting = [k for k, c in checks.items() if c.outcome != "deployed"]
-                raise Stop("stopped", f"wave {n}: {', '.join(waiting)} did not run {inp.version[:12]} within "
-                                      f"{DEPLOY_WITHIN}")
-            await workflow.sleep(POLL)
+            waiting = [k for k, c in checks.items() if c.outcome != "deployed"]
+            self._say(f"{', '.join(waiting)} {'hasn' if len(waiting) == 1 else 'haven'}'t reported "
+                      f"{inp.version[:12]} yet (asked {since:%Y-%m-%d %H:%M} UTC)")
+            await self._looked(seen)
 
     async def _soak(self, inp: RolloutInput, n: int, asked: dict[str, str], minutes: int) -> None:
-        """Every instance healthy (or without a health check) for `minutes` in a row, counted from a healthy read,
-        and still running the release."""
+        """`minutes` (the environment's policy) with every instance still running the release and none fallen
+        (degraded or down, as the feed's debounced health holds it): a fall fails the rollout to the person, at once."""
         if minutes <= 0:
             return
-        soak = timedelta(minutes=minutes)
-        deadline = workflow.now() + soak + DEPLOY_WITHIN
-        healthy_since: datetime | None = None
+        end = workflow.now() + timedelta(minutes=minutes)
         while True:
-            checks = {k: await self._check(inp, n, k, rid) for k, rid in asked.items()}
+            seen = self._looks
+            checks = await self._held(inp, n, asked)
             gone = [k for k, c in checks.items() if c.outcome != "deployed"]
             if gone:
                 raise Stop("stopped", f"wave {n}: {', '.join(gone)} no longer runs {inp.version[:12]} (rolled back?)")
-            unwell = {k: c.health for k, c in checks.items() if c.health not in ("healthy", "unchecked")}
-            if unwell:
-                healthy_since = None  # the soak starts again from the next healthy read
-            elif healthy_since is None:
-                healthy_since = workflow.now()
-            if healthy_since is not None and workflow.now() - healthy_since >= soak:
+            fallen = [f"{k} is {c.health}" for k, c in checks.items() if c.health in FALLEN]
+            if fallen:
+                raise Stop("failed", f"wave {n}: {', '.join(fallen)} in its soak")
+            if workflow.now() >= end:
                 return
-            if workflow.now() >= deadline:
-                which = ", ".join(f"{k} {h}" for k, h in unwell.items())
-                if unwell and all(h == "unknown" for h in unwell.values()):
-                    raise Stop("stopped", f"wave {n}: its health can't be read ({which})")
-                raise Stop("stopped", f"wave {n}: did not stay healthy for {minutes} min in a row"
-                                      + (f" ({which})" if which else ""))
-            await workflow.sleep(POLL)
+            await self._looked(seen, end - workflow.now())

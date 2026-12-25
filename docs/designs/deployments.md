@@ -149,12 +149,19 @@ and the environment's deployer, watching for them, does the work and posts **sta
 - **Deploy or promote:** the factory creates a deployment of a release (a tag or a commit) for an instance's
   `record_name`, and follows it by the deployment's own id. Waves run as a durable engine workflow
   (`RolloutWorkflow`, one per environment at a time: `rollout/<project>/<environment>`): it creates one wave's
-  deployments, waits for them to succeed and stay healthy for `soak_minutes`, then moves on. It stops where it is,
-  saying why, when an instance fails, is paused, no longer runs the release (rolled back by hand) or doesn't stay
-  healthy. Reads are retried until a deadline, so if GitHub or the control plane goes down the rollout stalls in a
-  safe state and goes on when they are back; a request is made once. The Production page shows where a running
-  rollout is (its wave, what it waits for) and how the last one ended; the action log keeps both its start and its
-  end.
+  deployments, waits for each to report its end, then for `soak_minutes` with none falling, then moves on. Its plan
+  (waves, each instance's gate, the soak) is read with the request and goes in it, fixed for its life: a plan that
+  can't be read makes no request, and delivery's next turn or the person asks again. It stops where it is, saying
+  why, when an instance fails, is paused or no longer runs the release (rolled back by hand); one that falls
+  (degraded or down, debounced) in its soak fails it to the person. It reads nothing from the record itself: delivery
+  control's feed holds each instance's rollouts, health and pause (`engine/watch.py`) and tells the rollout to look
+  when that changes (pushed by the provider's `deployment_status` hook, which names the record's rollouts as changed so
+  the read takes them fresh, and reads a rollout it asked for by its id once the record's listing no longer
+  holds it; pulled at the feed's own setting; an engine deploy asks the feed for a full read at its
+  end). So a GitHub or control-plane outage is the feed's, said in its status, and the rollout waits in a safe state.
+  No deadline of the factory's own: until a deployer reports, the rollout says who hasn't since when, and a person
+  stops it. A request is made once. The Production page shows where a running rollout is (its wave, what it waits
+  for) and how the last one ended; the action log keeps both its start and its end.
 - **Roll back:** a deployment of the release the instance ran before its current one came (`payload.rollback =
   true`); a second rollback goes further back, never forward. Rolling back on its own when health falls is the
   deployer's job, because it must work while the factory is down.

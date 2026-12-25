@@ -27,7 +27,7 @@ from engine.activities.flows import flow_paths
 from engine.models import FlowRef, RunPaths, StepInput
 from engine.settings import EngineSettings
 from engine.worker import build_id
-from engine.factory import agentresult, agentsession, runlog
+from engine.factory import agentresult, agentsession, install, runlog, runner
 from tests.repo_fixture import make_repo
 
 DONE = '{"status": "done"}'  # a flow step's result, as a text client gives it on its last line
@@ -113,8 +113,6 @@ class RepoActivitiesTest(unittest.IsolatedAsyncioTestCase):
 
 class PrepareTest(unittest.IsolatedAsyncioTestCase):
     async def test_cancel_kills_the_setup_even_if_it_ignores_term(self):
-        os.environ["FACTORY_STOP_GRACE"] = "1"
-        self.addCleanup(os.environ.pop, "FACTORY_STOP_GRACE", None)
         marker = Path(tempfile.mkdtemp()) / "setup-pid"
         self.addCleanup(lambda: marker.parent.exists() and __import__("shutil").rmtree(marker.parent))
         repo, _, tmp = make_repo(self, "true", extra_toml=f'\n[worktree]\nsetup = ["trap \\"\\" TERM; echo $$ > {marker}; sleep 60"]\n')
@@ -123,7 +121,10 @@ class PrepareTest(unittest.IsolatedAsyncioTestCase):
         says: list[Callable[[], dict]] = []  # what it says it does, each beat's word (engine/liveness.py)
         plan = Plan(repo, "cafe1234")
         step = StepInput(repo=str(repo), paths=plan.paths, prompt=plan.prompt)
-        with mock.patch.object(process, "KILL_GRACE", 2.0), mock.patch.object(liveness, "says", says.append):
+        toml = marker.parent / "engine.toml"  # the stop grace the prepare process reads, as every stop does
+        toml.write_text("stop_grace = 1\n")
+        with mock.patch.dict(os.environ, {"FACTORY_ENGINE_CONFIG": str(toml)}), \
+                mock.patch.object(runner, "stop_grace", lambda: 2.0), mock.patch.object(liveness, "says", says.append):
             task = asyncio.create_task(env.run(repo_acts.prepare_worktree, step))
             for _ in range(100):
                 await asyncio.sleep(0.1)
@@ -234,7 +235,7 @@ result = "claude-stream"
 
     async def test_a_cancelled_step_keeps_what_it_did_and_says_it_was_cancelled(self):
         digest = await self.streaming("sleep 60")
-        with mock.patch.object(process, "KILL_GRACE", 2.0):
+        with mock.patch.object(runner, "stop_grace", lambda: 2.0):
             task = asyncio.create_task(self.env.run(agent.run_agent_session, self.step))
             for _ in range(100):
                 await asyncio.sleep(0.1)
@@ -308,7 +309,7 @@ result = "claude-stream"
     async def test_says_what_it_does_while_running_and_cancel_kills_the_whole_group(self):
         worktree = await self.setup_repo("sleep 60 & sleep 60; wait")
         beats: list[Callable[[], dict]] = []  # its word, which its worker's beats carry (engine/liveness.py)
-        with mock.patch.object(process, "KILL_GRACE", 2.0), mock.patch.object(liveness, "says", beats.append):
+        with mock.patch.object(runner, "stop_grace", lambda: 2.0), mock.patch.object(liveness, "says", beats.append):
             task = asyncio.create_task(self.env.run(agent.run_agent_session, self.step))
             for _ in range(50):
                 await asyncio.sleep(0.1)
@@ -475,7 +476,7 @@ result = "claude-stream"
         stale = subprocess.Popen(["sleep", "60"], start_new_session=True)
         self.addCleanup(lambda: stale.poll() is None and stale.kill())
         process.write_pidfile(worktree, stale.pid)
-        with mock.patch.object(process, "KILL_GRACE", 2.0):
+        with mock.patch.object(runner, "stop_grace", lambda: 2.0):
             await self.env.run(agent.run_agent_session, self.step)
         stale.wait(timeout=5)
         self.assertIn("stopped a stale agent", Path(self.step.paths.log).read_text())
@@ -637,6 +638,40 @@ class ProcessTest(unittest.TestCase):
 
         with tempfile.TemporaryDirectory() as tmp:
             asyncio.run(go(tmp))
+
+    def test_a_stop_gives_the_engines_stop_grace_and_no_more(self):
+        """engine.toml's stop_grace is the one chosen time stopped work gets to save; a group that ignores TERM is
+        killed once it has passed."""
+        with tempfile.TemporaryDirectory() as tmp:
+            toml = Path(tmp) / "engine.toml"
+            toml.write_text("stop_grace = 1\n")
+            leader = subprocess.Popen(["sh", "-c", "trap '' TERM; sleep 60 & wait"], start_new_session=True)
+            self.addCleanup(lambda: process.group_alive(leader.pid) and os.killpg(leader.pid, signal.SIGKILL))
+            threading.Thread(target=leader.wait, daemon=True).start()
+            time.sleep(0.3)
+            began = time.monotonic()
+            with mock.patch.object(install, "SETTINGS", toml):
+                process.kill_group(leader.pid)
+            self.assertLess(time.monotonic() - began, 10)
+            self.assertFalse(process.group_alive(leader.pid))
+
+    def test_a_group_that_ends_on_term_is_not_waited_for_past_its_end(self):
+        leader = subprocess.Popen(["sh", "-c", "sleep 60 & wait"], start_new_session=True)
+        self.addCleanup(lambda: process.group_alive(leader.pid) and os.killpg(leader.pid, signal.SIGKILL))
+        threading.Thread(target=leader.wait, daemon=True).start()
+        time.sleep(0.3)
+        began = time.monotonic()
+        process.kill_group(leader.pid, grace=60)
+        self.assertLess(time.monotonic() - began, 10)
+        self.assertFalse(process.group_alive(leader.pid))
+
+    def test_a_killed_member_not_yet_reaped_is_not_alive(self):
+        """An exited process its parent has not reaped yet runs nothing: the group is gone, on every OS."""
+        leader = subprocess.Popen(["sh", "-c", "exec sleep 60"], start_new_session=True)
+        self.addCleanup(leader.wait)
+        os.killpg(leader.pid, signal.SIGKILL)
+        time.sleep(0.5)  # dead, and not reaped: nothing here waits on it
+        self.assertFalse(process.group_alive(leader.pid))
 
 class BuildIdTest(unittest.TestCase):
     def test_stable_and_blind_to_tests_and_caches(self):
