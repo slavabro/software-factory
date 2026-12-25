@@ -653,6 +653,8 @@ queue and by leaving a task alone once a run of it fails the way an earlier one 
 
 **A run on a task that gives its place back says so.** The engine sends `run.waiting` when such a run begins to wait for a person and
 `run.ended` when it ends, with `run`, `task`, `flow` and `result`; a run on the project or an environment sends neither.
+News about a run is never lost: news the engine can't send now is owed, kept in its state, and sent first by the
+next news it tells or the next event poll, under its own id, so a send that lands twice starts nothing twice.
 
 **Sources:** `task` (what the run acts on and the event that started it), `diff` (what the run changed so far),
 `commits-since-release`, `merged-prs-since-release` (needs `gh`), `repo-map` (folders, file counts by kind).

@@ -495,13 +495,16 @@ class FlowActivities:
             event="run.succeeded" if run.result == "ok" else "run.failed", repo=inp.ref.repo, data=data,
             depth=run.depth + 1, id=f"run:{run.id}:{run.ended}", at=run.ended or ""))
 
-    async def _tell(self, inp: FlowStepInput, run: Any, event: EmitInput) -> None:
+    async def _tell(self, inp: FlowStepInput | None, run: Any, event: EmitInput) -> None:
+        """News about a run: never lost, and never failing the run it is about. What is owed goes first; news that
+        can't be sent now (the server, or a repo ahead of this build) is owed, and the next pass sends it."""
+        event = event if event.id else event.model_copy(update={"id": uuid.uuid4().hex})  # owed: sent again as itself
+        await send_owed(self.client, self.settings)
         try:
             await emit(self.client, self.settings, event)
-        except config.ConfigError as e:  # the repo is ahead of this build: support has the signal, no flow can be read
-            activity.logger.warning("run %s: no flow was told of %s: %s", run.id, event.event, e)
-        except Exception as e:  # noqa: BLE001 — news never fails the run it is about
-            activity.logger.warning("run %s: %s was not sent: %s", run.id, event.event, str(e)[:200])
+        except Exception as e:  # noqa: BLE001 — a cancellation is no Exception and still ends the activity
+            activity.logger.warning("run %s: %s is owed, sent at the next pass: %s", run.id, event.event, str(e)[:200])
+            await asyncio.to_thread(owe, self.settings, event)
 
     @activity.defn(name="flow_wake")
     async def flow_wake(self, inp: FlowInput) -> None:
@@ -511,18 +514,14 @@ class FlowActivities:
     async def _freed(self, ref: FlowRef, run_id: str, event: str) -> None:
         """Tell the runs waiting for a run place, and the listening flows, that a run on a task ended or began to wait.
         The id makes a retry start nothing twice; a run that is resumed and ends again has more steps, so another id.
-        Best effort: news that can't be sent never fails the run it is about (a waiting run reads its place again on
-        its own; a schedule behind the listener covers it)."""
+        News that can't be sent now never fails the run it is about: it is owed (`_tell`)."""
         run = runlog.get(run_id)
         if run is None or run.target != targets.TASK.key:
             return
         await place_free(self.client)
-        try:
-            await emit(self.client, self.settings, EmitInput(
-                event=event, repo=ref.repo, id=f"{run.id}/{event}/{len(run.steps)}", depth=run.depth + 1,
-                data={"run": run.id, "task": run.subject, "flow": run.process, "result": run.result or ""}))
-        except Exception as e:  # noqa: BLE001 — a cancellation is no Exception and still ends the activity
-            activity.logger.warning("%s of run %s was not sent: %s", event, run_id, str(e)[:200])
+        await self._tell(None, run, EmitInput(
+            event=event, repo=ref.repo, id=f"{run.id}/{event}/{len(run.steps)}", depth=run.depth + 1,
+            data={"run": run.id, "task": run.subject, "flow": run.process, "result": run.result or ""}))
 
     async def _held_back(self, ref: FlowRef, run: Any) -> str:
         """Why the run may hand nothing over now, "" when it may: the chain of flows starting each other is at its
@@ -769,6 +768,7 @@ class FlowActivities:
                 found.append((str(root), fresh, seen_path, seen))
             return found
 
+        await send_owed(self.client, self.settings)  # the news a run could not send yet: this pass sends it
         repos = await asyncio.to_thread(read_all)
         started: list[str] = []
         failed: list[str] = []
@@ -785,6 +785,49 @@ class FlowActivities:
         if failed:
             raise ApplicationError("events not sent, read again next time: " + "; ".join(failed), non_retryable=True)
         return EmitResult(started=started)
+
+
+def owed_folder(settings: EngineSettings) -> Path:
+    """News that could not be sent yet, one file per event id, until a pass sends it (`send_owed`)."""
+    return settings.state / "events" / "owed"
+
+
+def owe(settings: EngineSettings, event: EmitInput) -> None:
+    """Keep `event` (it has an id) until a pass sends it: owed twice, it is kept once."""
+    folder = owed_folder(settings)
+    folder.mkdir(parents=True, exist_ok=True)
+    (folder / f"{hashlib.sha256(event.id.encode()).hexdigest()[:32]}.json").write_text(event.model_dump_json())
+
+
+async def send_owed(client: Client, settings: EngineSettings) -> list[str]:
+    """Send the news owed, oldest first, each under its own id (sent twice, it starts nothing twice): the ids sent.
+    What still can't be sent stays owed; news for a repo the engine no longer serves, or a file that can't be read,
+    has no one to go to and goes, said in the log."""
+    folder = owed_folder(settings)
+    if not folder.is_dir():
+        return []
+    served = set(settings.repo_paths())
+    sent = []
+    for path in sorted(folder.glob("*.json"), key=lambda f: f.stat().st_mtime_ns):
+        try:
+            event = EmitInput.model_validate_json(path.read_text())
+        except (OSError, ValueError) as e:
+            activity.logger.warning("owed news %s can't be read, dropped: %s", path.name, e)
+            path.unlink(missing_ok=True)
+            continue
+        if event.repo and Path(event.repo).resolve() not in served:
+            activity.logger.warning("owed news %s is for %s, which the engine no longer serves: dropped", event.event,
+                                    event.repo)
+            path.unlink(missing_ok=True)
+            continue
+        try:
+            await emit(client, settings, event)
+        except Exception as e:  # noqa: BLE001 — still owed: the next pass sends it
+            activity.logger.warning("owed news %s still not sent: %s", event.event, str(e)[:200])
+            continue
+        path.unlink(missing_ok=True)
+        sent.append(event.id)
+    return sent
 
 
 def repo_refs(settings: EngineSettings, repo: str = "") -> list[tuple[Path, str]]:
