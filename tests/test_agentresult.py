@@ -148,6 +148,51 @@ class ClaudeStreamTest(unittest.TestCase):
 SESSIONS = FIXTURES / "agent-sessions"
 
 
+def use(id_: str, tool: str, **given: str) -> str:
+    return json.dumps({"type": "assistant", "message": {"content": [
+        {"type": "tool_use", "id": id_, "name": tool, "input": given}]}})
+
+
+def failed(id_: str, text: str) -> str:
+    return json.dumps({"type": "user", "message": {"content": [
+        {"type": "tool_result", "tool_use_id": id_, "is_error": True, "content": text}]}})
+
+
+class RepeatsTest(unittest.TestCase):
+    """A failing call made again, failing the same way, with nothing that could change the work between: a cause the
+    session's own record tells without guessing (agentresult.Repeats). Only a format that declares its read-only tools
+    tells it at all."""
+
+    def seen(self, *lines: str, fmt: str = "claude-stream", chunks: int = 1) -> str:
+        text = "".join(line + "\n" for line in lines)
+        repeats = agentresult.Repeats(fmt)
+        size = max(1, len(text) // chunks + 1)
+        found = ""
+        for start in range(0, len(text), size):  # fed as the heartbeat reads it: lines cut anywhere
+            found = repeats.feed(text[start:start + size]) or found
+        return found
+
+    def test_the_same_failure_with_only_reads_between_is_seen(self):
+        fact = self.seen(use("1", "Bash", command="pytest -x"), failed("1", "1 failed: test_a"),
+                         use("2", "Read", file_path="a.py"),
+                         use("3", "Bash", command="pytest -x"), failed("3", "1 failed: test_a"), chunks=7)
+        self.assertIn("pytest -x", fact)
+        self.assertIn("failed the same way twice with nothing changed between", fact)
+        self.assertIn("1 failed: test_a", fact)
+
+    def test_a_change_between_or_another_failure_is_not(self):
+        for between, second in (([use("2", "Edit", file_path="a.py")], "1 failed: test_a"),
+                                ([use("2", "Bash", command="sed -i s/a/b/ a.py")], "1 failed: test_a"),
+                                ([], "2 failed: test_a, test_b")):
+            with self.subTest(between=between, second=second):
+                self.assertEqual(self.seen(use("1", "Bash", command="pytest -x"), failed("1", "1 failed: test_a"),
+                                           *between, use("3", "Bash", command="pytest -x"), failed("3", second)), "")
+
+    def test_a_format_that_declares_no_read_only_tools_tells_nothing(self):
+        self.assertEqual(self.seen(use("1", "Bash", command="x"), failed("1", "e"), use("2", "Bash", command="x"),
+                                   failed("2", "e"), fmt="codex-json"), "")
+
+
 class SessionTest(unittest.TestCase):
     """T3: the session a client's output names, from the kept samples (`claude -p --session-id`, then `--resume`;
     `codex exec --json`)."""
