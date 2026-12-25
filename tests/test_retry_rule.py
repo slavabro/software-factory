@@ -100,6 +100,51 @@ class Rule(Base):
             self.assertIn("failed the same way again", nxt["question"])
 
 
+# verify prints the commit it failed against, in words a number mask would take, and says it as a fact too
+AGAINST = ('printf "conflict with main at %s\\n" "$(cat against.txt)"; '
+           'printf \'{"facts": {"against": "%s"}}\' "$(cat against.txt)" > "$FACTORY_RESULT"; exit 1')
+
+
+class Facts(Base):
+    """What a step knows about its failure (its result file's `facts`: the commit it failed against) is part of the
+    cause as it is, never masked: two failures against two commits are two causes, whatever their characters."""
+
+    def setUp(self):
+        super().setUp()
+        self.repo = make_project(self.base, {"feature": LOOP}, "[verify]\ncommands = [" + json.dumps(AGAINST) + "]\n")
+        self.run_ = runlog.start(SHOP, str(self.repo), "feature")
+        self.p = flow.at_ref(self.repo, "origin/main").__enter__()
+        flow.begin(self.p, self.run_.id, "design")
+        flow.end(self.p, self.run_.id, "design", "ok")
+        flow.answer(self.p, self.run_.id, "approve", "approved")
+
+    def against(self, commit: str) -> dict:
+        flow.begin(self.p, self.run_.id, "build")
+        (Path(self.run_.root) / "against.txt").write_text(commit)
+        flow.end(self.p, self.run_.id, "build", "ok")
+        flow.execute(self.p, self.run_.id, "verify")
+        return flow.advance(self.p, runlog.get(self.run_.id))
+
+    def test_two_failures_against_two_commits_are_two_causes_whatever_their_characters(self):
+        for commit in ("1234567", "7654321"):  # all digits: the free text's mask reads both as a number
+            nxt = self.against(commit)
+            self.assertEqual((nxt["step"]["id"], nxt["how"]), ("build", "subagent"), commit)
+        self.assertEqual(brief.waiting_runs(), set())
+
+    def test_the_same_failure_against_the_same_commit_twice_is_one_cause(self):
+        self.against("1234567")
+        nxt = self.against("1234567")
+        self.assertEqual((nxt["step"]["id"], nxt["how"]), ("verify", "ask"))
+        self.assertEqual(brief.waiting_runs(), {self.run_.id})
+
+    def test_a_fact_is_kept_as_it_is_and_only_the_words_are_masked(self):
+        self.assertNotEqual(flow.cause_key("change", "red", {"against": "1234567"}),
+                            flow.cause_key("change", "red", {"against": "7654321"}))
+        self.assertEqual(flow.cause_key("change", "red in 0.3 s", {"against": "1234567"}),
+                         flow.cause_key("change", "red in 0.9 s", {"against": "1234567"}))
+        self.assertEqual(flow.cause_key("change", "red", {}), flow.cause_key("change", "red"))
+
+
 class SupportOn(Base):
     """With support on, the engine's run that fails the same way again is support's case (engine/engine/support):
     the person is asked once, by the case, so the inbox does not list the step's question beside it."""

@@ -230,7 +230,8 @@ class Lane:
                 if not first:
                     return Turn.WAIT
                 return self.put_out(entry, "conflict", f"conflicts with {self.base} at {short(tip)} in "
-                                    + ", ".join(built.conflicts[:8]) + (" …" if len(built.conflicts) > 8 else ""))
+                                    + ", ".join(built.conflicts[:8]) + (" …" if len(built.conflicts) > 8 else ""),
+                                    against=tip)
             candidate = built.sha
             refused = self.git.push(candidate, f"{BRANCH}{entry.pr}", force=True)
             if refused:
@@ -321,9 +322,12 @@ class Lane:
             self.forge.delete_branch(branch)
         return Turn.AGAIN
 
-    def put_out(self, entry: queue.Entry, outcome: str, reason: str, log: str = "") -> Turn:
-        """Out of the lane, with the reason (and the log) on the pull request and in the record; its run takes it back."""
-        queue.put(entry, state=queue.OUT, outcome=outcome, reason=reason, log=log, candidate="", base="")
+    def put_out(self, entry: queue.Entry, outcome: str, reason: str, log: str = "", against: str | None = None) -> Turn:
+        """Out of the lane, with the reason (and the log) on the pull request and in the record; its run takes it back.
+        The record keeps the base it failed against (`against`: the tip it conflicts with; else the base its candidate
+        was built on), which its run's cause names (`landing`)."""
+        queue.put(entry, state=queue.OUT, outcome=outcome, reason=reason, log=log, candidate="",
+                  base=entry.base if against is None else against)
         self.say(f"PUT OUT #{entry.pr}: {reason}")
         body = f"{OUT_MARKER}\n**Put out of the lane:** {reason}."
         if log:
@@ -370,11 +374,11 @@ def pending(project: str, base: str, forge: Forge) -> str:
 
 
 def landing(project: str, number: int, say: Say,
-            outcome: Callable[[str, str], None] = lambda word, summary: None) -> int | None:
+            outcome: Callable[[str, str, dict[str, str]], None] = lambda word, summary, facts: None) -> int | None:
     """One read of the lane's record for the pull request: the delivery run's "wait for the landing". The landing flow
     writes the record; this only reads it. 0 landed and its rollout healthy (or the project ships nothing); 1 put out
-    (`outcome(word, why)`: conflict, checks or rules, the failed jobs' log said last, so the step it goes back to reads
-    it), its rollout failed (`rollout`), closed outside the lane, or not in the lane; None while it is not settled: the
+    (`outcome(word, why, facts)`: conflict, checks or rules, the failed jobs' log said last, so the step it goes back
+    to reads it; `facts`, the base it failed against, which the step's cause names), its rollout failed (`rollout`), closed outside the lane, or not in the lane; None while it is not settled: the
     step waits for the lane's word on it (TOLD), which the landing flow sends once it is."""
     entry = queue.get(project, number)
     if entry is None:
@@ -387,7 +391,7 @@ def landing(project: str, number: int, say: Say,
         words = f"landed as {short(entry.landed)}; its rollout: {entry.rollout_state or rollouts_mod.WAITING}"
     say(f"LANDING #{number}: {words}")
     if entry.state == queue.OUT:
-        outcome(entry.outcome, entry.reason)
+        outcome(entry.outcome, entry.reason, {"against": entry.base} if entry.base else {})
         if entry.log:
             say("The failed jobs' log:")
             say(entry.log)
@@ -396,7 +400,8 @@ def landing(project: str, number: int, say: Say,
         return 1
     if entry.state == queue.LANDED and entry.rollout_state in rollouts_mod.FINAL:
         if entry.rollout_state == rollouts_mod.FAILED:
-            outcome("rollout", f"the rollout that carries it failed ({entry.rollout}): revert it, or fix forward")
+            outcome("rollout", f"the rollout that carries it failed ({entry.rollout}): revert it, or fix forward",
+                    {"landed": entry.landed})
             return 1
         return 0
     return None

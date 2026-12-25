@@ -262,8 +262,9 @@ WORLD_GO_ON = ("Your session was stopped by a failure outside the change (the ma
 # ---- the one rule for trying again: once per cause -------------------------------------------------------------------
 
 # What differs between two tries of the same failure and is not the failure: a clock time, a temporary path, a number on
-# its own (a count, a duration, a line). An identifier with digits in it (test_3) stays, and so does a commit: a failure
-# against another commit (main moved: a new conflict) failed against other state, so it is another cause.
+# its own (a count, a duration, a line). An identifier with digits in it (test_3) stays. The state a failure was against
+# (main moved: a new conflict) is no word to guess at, since a commit can read as a number: the step says it as a fact
+# (outputs.read_facts), which `cause_key` keeps as it is.
 _VOLATILE = re.compile(r"\d{4}-\d\d-\d\d[T ][\d:.]+(?:Z|[+-]\d\d:?\d\d)?"
                        r"|(?:/private)?/(?:tmp|var/folders)/\S*"
                        r"|(?<![\w.])\d+(?:\.\d+)?(?![\w])", re.I)
@@ -316,9 +317,11 @@ def _keep_cause(run_id: str, step: str, item: dict[str, Any]) -> None:
         f.write(json.dumps(item) + "\n")
 
 
-def cause_key(cls: str, text: str) -> str:
-    """A failure's cause, as the rule compares two: its class and its words, normalised (`normal`)."""
-    return f"{cls}\n{normal(text)}"
+def cause_key(cls: str, text: str, facts: Mapping[str, str] | None = None) -> str:
+    """A failure's cause, as the rule compares two: its class, its words normalised (`normal`), and the facts the step
+    knows about it (outputs.read_facts: the commit it failed against) as they are: a mask is for free text, and a
+    fact is the state it failed against, so two commits are two causes whatever their characters."""
+    return f"{cls}\n{normal(text)}" + "".join(f"\n{name}: {value}" for name, value in sorted((facts or {}).items()))
 
 
 def seen(run_id: str, step: str, cls: str, text: str) -> bool:
@@ -354,14 +357,14 @@ def _gist(why: str) -> str:
 
 
 def _failed_again(run_id: str, row: runlog.StepRow, cls: str, text: str, why: str, ends: str,
-                  unbounded: str = "") -> str:
+                  unbounded: str = "", facts: Mapping[str, str] | None = None) -> str:
     """Keep that `row` ended with this cause, one that runs work again (`_runs_again`). When the step already had it
     in this run, the question a person is asked instead of running the work again, naming both tries, their attempts
     and why; else "". `ends`: the result the row ends with once the person says go on (`failed`, or `ok` for a word a
     passing script routes back), or "" for an agent's check, whose session goes on. `unbounded`: the step the work
     goes back to, when no budget is on the way round (`_unbudgeted`): then any time round after the first asks,
-    whatever its cause, since nothing else would end it."""
-    key = cause_key(cls, text)
+    whatever its cause, since nothing else would end it. `facts`: what the step knows about it (`cause_key`)."""
+    key = cause_key(cls, text, facts)
     earlier = next((c for c in _since_go_on(run_id, row.step) if c.get("cause") == key
                     or unbounded and c.get("unbounded") == unbounded), None)
     tries = sum(1 for c in _cause_lines(run_id, row.step) if not c.get("go_on")) + 1
@@ -1515,7 +1518,8 @@ def _execute(project: sdlc.Project, run_id: str, step: str, act: Act | None,
     if result in ("failed", "ok") and _runs_again(entry, why):  # ok: a word routed back, which runs work again too
         text = failure_text(results, problem or found.get("note", ""), outputs.read_cause(out)) or why
         asks = _failed_again(run.id, row, why, text, found.get("note", "") or text, ends=result,
-                             unbounded=_unbudgeted(plan(project, run.process), entry, why))
+                             unbounded=_unbudgeted(plan(project, run.process), entry, why),
+                             facts=outputs.read_facts(out))
     if asks:  # the same failure again: a person says whether it runs again; the step stays open until they do
         agentsession.ask(run.id, step, asks, AGAIN)
         result = "asks"

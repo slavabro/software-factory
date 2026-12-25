@@ -111,7 +111,8 @@ def newest_failed(checks: tuple[Check, ...]) -> str:
 def check_once(forge: Forge, number: int, policy: Policy, say: Say, log: Callable[[str], str],
                hold: Callable[[str], tuple[bool, str] | None] = lambda head: None,
                passed: Callable[[Reading], None] = lambda seen: None, out: Path | None = None,
-               configured: Callable[[], bool] = lambda: True) -> tuple[int | None, str]:
+               configured: Callable[[], bool] = lambda: True,
+               failed_on: Callable[[str], None] = lambda head: None) -> tuple[int | None, str]:
     """One read of the checks on the pull request's head: (exit, its branch). 0 passed; 1 red, with `log(head)` said
     last (where a step's tail shows it), not open, or no CI that could ever judge it; 75 the forge could not be read, or
     the world ended a job again after one re-run (the step runs again: never the work before it); None not known yet,
@@ -121,7 +122,7 @@ def check_once(forge: Forge, number: int, policy: Policy, say: Say, log: Callabl
     (`configured`, the CI system's own answer) passes unless a gate check is named that can never be green. Red
     checks run again once before they count, so one flaky test does not send the work back, and checks red on their
     own re-run count; the re-run asked for on each head is kept in `out` between reads, and counts once a failure
-    newer than it shows."""
+    newer than it shows. Red, `failed_on(head)` is told the commit it failed on: the step's cause names it."""
     try:
         pr = forge.pull_request(number)
         seen = read(pr, None if pr.cross_repo else forge.pushed(pr.branch),
@@ -191,6 +192,7 @@ def check_once(forge: Forge, number: int, policy: Policy, say: Say, log: Callabl
         text = log(seen.head).strip()
     except Exception as e:  # noqa: BLE001 — whatever the CI system's command does: said, never raised
         text = f"(the log could not be read: {str(e)[:200]})"
+    failed_on(seen.head)
     say(f"RED #{number} at {short(seen.head)}: fix it on this branch. The failed jobs' log:")
     say(text or "(the CI system kept no log of the failed jobs)")
     return 1, pr.branch

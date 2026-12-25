@@ -179,6 +179,7 @@ class LaneTests(LaneCase):
         out = self.entry(2)
         self.assertEqual(out.outcome, "conflict")
         self.assertIn("a.txt", out.reason)
+        self.assertEqual(out.base, self.entry(1).landed)  # the commit it conflicts with: its run's cause names it
         self.assertIn("Put out of the lane", self.forge.comments[2][0])
         self.assertNotIn(lane.LABEL, self.forge.labels[2])
 
@@ -186,9 +187,11 @@ class LaneTests(LaneCase):
         self.queued(1, "one", "b.txt", "b\n")
         self.queued(2, "two", "c.txt", "c\n")
         self.forge.scripts[1] = [RED, RUNNING, RED]
+        before = self.main()
         self.assertEqual(self.landing(self.lane()), 0)
         self.assertEqual((self.entry(1).state, self.entry(1).outcome, self.entry(2).state),
                          (queue.OUT, "checks", queue.LANDED))
+        self.assertEqual(self.entry(1).base, before)  # the base its red candidate was built on
         self.assertEqual(self.forge.calls.count(("rerun", 1)), 1)
         self.assertIn("FAILED tests/test_x.py::test_y", self.entry(1).log)
         self.assertIn("FAILED tests/test_x.py::test_y", self.forge.comments[1][0])
@@ -409,8 +412,9 @@ class WaitForTheLanding(LaneCase):
     not settled yet, the step waits for the lane's word on it, which a landing pass owes every run that waits."""
 
     def read(self, number):
-        words, said = [], []
-        code = lane.landing(self.project, number, said.append, lambda word, why: words.append(word))
+        words, said, self.facts = [], [], []
+        code = lane.landing(self.project, number, said.append,
+                            lambda word, why, facts: (words.append(word), self.facts.append(facts)))
         return code, words, said
 
     def waiting_run(self, number):
@@ -435,6 +439,7 @@ class WaitForTheLanding(LaneCase):
         self.forge.scripts[3] = [RED]
         self.landing(self.lane())
         self.assertEqual(self.read(2)[:2], (1, ["conflict"]))
+        self.assertEqual(self.facts, [{"against": self.entry(1).landed}])  # the step's cause names the commit
         code, words, said = self.read(3)
         self.assertEqual((code, words), (1, ["checks"]))
         self.assertIn("FAILED tests/test_x.py::test_y", said[-1])  # the build it goes back to reads what broke
