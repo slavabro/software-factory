@@ -15,7 +15,7 @@ from unittest import mock
 
 import isolation
 from engine import awake, sleeps
-from engine.models import BEHIND, FlowHold, FlowStart, FlowStepResult
+from engine.models import BEHIND, FlowHold, FlowNext, FlowStart, FlowStepResult
 from engine.workflows import UPKEEP, WORKFLOWS, feed, flow, rollout, support
 
 
@@ -124,6 +124,10 @@ class TestAwake(unittest.IsolatedAsyncioTestCase):
             await self.act(run, name, result, workflow)
         self.assertEqual(self.awake.in_flight(), set())
         self.assertFalse(self.held())
+
+    async def test_a_run_another_workflow_took_over_ends_its_turn_in_this_one(self) -> None:
+        await self.act("a", "flow_next", FlowNext(state="moved", workflow="b"))  # a person's answer goes on in b
+        self.assertEqual(self.awake.in_flight(), set())
 
     async def test_an_agent_step_that_slept_through_its_budget_goes_on_held(self) -> None:
         await self.act("a", "flow_wait", FlowStepResult(ok=False, message="interrupted"))  # nothing waits: it runs again

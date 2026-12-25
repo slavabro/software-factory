@@ -42,6 +42,8 @@ class World:
         self.problem = ""  # why the run failed, as flow_fail was told
         self.free = True  # a run place is free
         self.places: list[str] = []  # the step before which each read of the run places came
+        self.waits: list[FlowStepResult] = []  # what flow_wait answers, in order (then ok)
+        self.waited: list[str] = []  # the step of each flow_wait
 
     def activities(self) -> list:
         @activity.defn(name="flow_start")
@@ -127,13 +129,18 @@ class World:
         async def away(inp: FlowStepInput) -> None:
             self.calls.append(f"away before {inp.step}")
 
+        @activity.defn(name="flow_wait")
+        async def wait(inp: FlowStepInput) -> FlowStepResult:
+            self.waited.append(inp.step)
+            return self.waits.pop(0) if self.waits else FlowStepResult(ok=True)
+
         @activity.defn(name="flow_exec")
         async def execute(inp: FlowStepInput) -> FlowStepResult:
             self.calls.append(inp.step)
             return FlowStepResult(ok=True)
 
         return [start, nxt, hold, place, agent, ok("flow_begin"), check, end, close, prepare, fail,
-                ok("flow_wait"), ok("flow_answer"), step_ok("deliver_report"), step_ok("remove_worktree"), away, execute]
+                wait, ok("flow_answer"), step_ok("deliver_report"), step_ok("remove_worktree"), away, execute]
 
 
 class FlowHoldTest(unittest.IsolatedAsyncioTestCase):
@@ -205,6 +212,26 @@ class FlowHoldTest(unittest.IsolatedAsyncioTestCase):
                 return
             await self.env.sleep(1)
         self.fail("the run never waited for a run place")
+
+    async def test_a_run_another_workflow_took_over_ends_here_and_moves_nothing(self):
+        """A person's answer takes the run over in a workflow of its own (flow.answer): the next read of the one that
+        drove it says so, and that one ends there, leaving the worktree and the run to the other."""
+        world = World(on=True)
+        world.plan = [FlowNext(state="step", step="verify", kind="script", how="ask", question="go on?", paths=PATHS),
+                      FlowNext(state="moved", workflow="flow/acme/app/demo/run-1/verify-2")]
+        world.waits = [FlowStepResult(ok=False, message="the run went on in another workflow")]
+        got = await (await self.start(world)).result()
+        self.assertEqual((got.state, world.nexts, world.waited, world.calls), ("moved", 2, ["verify"], []))
+        self.assertIn("flow/acme/app/demo/run-1/verify-2", got.summary)
+
+    async def test_an_agent_s_question_answered_before_its_wait_ends_this_workflow_there_too(self):
+        world = World(on=True)
+        world.plan = [FlowNext(state="step", step="plan", kind="agent", how="subagent", prompt="/write-plan T-1",
+                               paths=PATHS, code=True), FlowNext(state="moved", workflow="flow/acme/app/demo/other")]
+        world.session = StepResult(ok=True, status="blocked", question="which table?")
+        world.waits = [FlowStepResult(ok=False, message="the run went on in another workflow")]
+        got = await (await self.start(world)).result()
+        self.assertEqual((got.state, world.nexts, world.waited, world.ends), ("moved", 2, ["plan"], []))
 
     async def test_a_start_with_no_free_place_waits_saying_who_holds_them_and_the_signal_lets_it_go_on(self):
         world = World(on=True)
