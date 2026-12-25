@@ -97,6 +97,22 @@ class EngineRecordTest(unittest.TestCase):
         [entry] = RECORD.entries(ROOT, "production")
         self.assertEqual(entry.instance, "engine")
 
+    def test_a_deploy_ends_by_telling_the_delivery_feed_so_its_rollout_hears_at_once(self):
+        """Its rollout reads what the delivery feed holds and looks when the feed tells it: the deploy's end, done or
+        failed, asks the feed to read now; the log still ends with the exit status."""
+        for code in (0, 3):
+            calls, log = self.tmp / f"calls-{code}", self.tmp / f"deploy-{code}.log"
+            factory = self.tmp / f"factory-{code}"
+            factory.write_text(f'#!/bin/sh\necho "$*" >> {calls}\n[ "$2" = upgrade ] && exit {code}\nexit 0\n')
+            factory.chmod(0o755)
+            with open(log, "w") as out:
+                ran = subprocess.run(["sh", "-c", enginedeploy.DEPLOY_SCRIPT, "factory-deploy", str(factory)],
+                                     stdout=out, stderr=subprocess.STDOUT)
+            self.assertEqual(ran.returncode, code)
+            self.assertEqual(calls.read_text().splitlines(),
+                             ["engine upgrade", f"engine do {enginedeploy.TELL_DELIVERY}"])
+            self.assertEqual(log.read_text().splitlines()[-1], f"{enginedeploy.EXIT_MARK}{code}")
+
     def test_a_deploy_is_deployed_only_while_its_commit_is_what_runs(self):
         self.build("b2", "bbb", current=True)
         self.deploy("aaa", "0")
