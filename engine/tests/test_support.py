@@ -1386,7 +1386,8 @@ class Signal(unittest.IsolatedAsyncioTestCase):
         given = SignalInput(repo="/r", project=PROJECT, event="e", id="i", at="2026-03-02T13:31:00+00:00")
         async with await time_skipping_env(search_attributes=attributes.KEYS) as env:
             async with make_test_worker(env.client, task_queue="t", workflows=[SupportSignal],
-                                        activities=[support_take, support_sweep]):
+                                        activities=[support_take, support_sweep],
+                                        interceptors=[Liveness.of(EngineSettings())]):
                 handle = await env.client.start_workflow(SupportSignal.run, given, id="s", task_queue="t")
                 if build_after:
                     for _ in range(said.count(BEHIND)):
@@ -1611,7 +1612,7 @@ class OpenRuns(unittest.IsolatedAsyncioTestCase):
         replayer = Replayer(workflows=[FlowWorkflow], data_converter=data_converter(),
                             workflow_runner=build_workflow_runner(PASSTHROUGH),
                             # as the worker runs it: its activities' times are the one rule's now, not the history's
-                            interceptors=[Liveness(dt.timedelta(seconds=EngineSettings().heartbeat_timeout_seconds))])
+                            interceptors=[Liveness.of(EngineSettings())])
         got = await replayer.replay_workflow(history, raise_on_replay_failure=False)
         self.assertIsNone(got.replay_failure)
 

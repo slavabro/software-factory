@@ -29,6 +29,11 @@ def settings_url(project: str, done: dict[str, str] | None = None) -> str:
     return "/settings?" + urlencode({"project": project, **(done or {})})
 
 
+def section_anchor(title: str) -> str:
+    """Where a factory.toml table's part sits on the settings page: what another page links to."""
+    return "s-" + title.replace(".", "-")
+
+
 def shown(value: Any) -> str:
     """A value as a form shows it: yes or no, a list one item per line, a table as JSON."""
     if isinstance(value, bool):
@@ -96,7 +101,7 @@ def section(project: str, title: str, rows: list[dict[str, Any]], form: str) -> 
                  f'{ui_form.form_grid([_field(r) for r in changeable])}{submit}</form>')
     elif changeable:
         body += empty("Sign in with the link <code>factory engine desk</code> prints to change them.")
-    return part(f"[{title}]", body + fixed, anchor=f"s-{title.replace('.', '-')}")
+    return part(f"[{title}]", body + fixed, anchor=section_anchor(title))
 
 
 def settings_page(settings: EngineSettings, project: str, view: dict[str, Any] | None, error: str, form: str,

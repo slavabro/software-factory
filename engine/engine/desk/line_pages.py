@@ -15,7 +15,7 @@ from urllib.parse import urlencode
 from engine import ops
 from engine.desk.pages import (Col, alert, e, facts, info, layout, lede, link, mark, part, plural, project_label,
                                run_url_of, table)
-from engine.desk.settings_pages import settings_url
+from engine.desk.settings_pages import section_anchor, settings_url
 from engine.factory import ui_fmt
 from engine.settings import EngineSettings
 
@@ -53,7 +53,7 @@ def limits_part(project: str, reading: dict[str, Any] | None, error: str) -> str
     body = (table([Col("Number"), Col("Now", num=True), Col("Limit", num=True), Col("Rests on", num=True),
                    Col("State")], rows)
             + f'<p class="note">Over the last {e(plural(len(reading["tasks"]), "task"))} of the delivery flows (at most '
-              f'{reading["window"]}). {link(settings_url(project) + "#limits", "Change the limits")}.</p>')
+              f'{reading["window"]}). {link(settings_url(project) + "#" + section_anchor("limits"), "Change the limits")}.</p>')
     return part("Limits", body, info(LIMITS_INFO), anchor="limits")
 
 
@@ -85,7 +85,7 @@ def places_part(project: str, places: ops.RunPlaces | None, error: str) -> str:
                  + (" · goes on" if r.resume else "")] for r in runs]
     cols = [Col("Run"), Col("Flow"), Col("About"), Col("Since")]
     limit = mine.problem or f"{len(mine.holders)} of {mine.limit} held"
-    body = (facts([("This project", e(limit) + " · " + link(settings_url(project) + "#dispatch", "change")),
+    body = (facts([("This project", e(limit) + " · " + link(settings_url(project) + "#" + section_anchor("dispatch"), "change")),
                    ("This machine", f"{places.used} of {places.machine} held · " + link("/engine", "change"))])
             + table(cols, rows(mine.holders), empty_text="No run holds a place.")
             + (part("Waiting for a place, in their turn", table(cols, rows(mine.waiting))) if mine.waiting else ""))

@@ -7,6 +7,7 @@ import unittest
 
 from engine import ops
 from engine.desk import line_pages
+from engine.desk.settings_pages import section_anchor
 from engine.settings import EngineSettings
 from tests.repo_fixture import make_repo
 from tests.test_desk import Isolated, Served
@@ -39,7 +40,8 @@ class LineServedTest(unittest.TestCase, Isolated, Served):
         self.assertIn("Nothing waits in the lane.", page)
         self.assertIn("No run holds a place.", page)
         self.assertIn("No run in this window.", page)
-        self.assertIn(f'href="/settings?project={PROJECT.replace("/", "%2F")}#limits"', page)  # where they change
+        self.assertIn(f'href="/settings?project={PROJECT.replace("/", "%2F")}#{section_anchor("limits")}"',
+                      page)  # where they change
         self.assertEqual(self.get("/line?project=elsewhere")[0], 404)
         self.assertEqual(self.get(f"/line?project={PROJECT}&since=never")[0], 200)  # a bad window: said in its part
 
