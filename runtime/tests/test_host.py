@@ -31,8 +31,10 @@ class RealReader(unittest.TestCase):
         assert info is not None
         self.assertEqual((info.pid, info.ppid, info.uid, info.zombie), (child.pid, os.getpid(), os.getuid(), False))
         self.assertTrue(info.command, "a command")
-        self.assertGreaterEqual(info.epoch, before - 1.0)  # an independent bound: the clock around the spawn
-        self.assertLessEqual(info.epoch, after + 1.0)
+        # an independent bound: the clock around the spawn, widened by no more than what the reader can tell apart
+        margin = host.reader().resolution
+        self.assertGreaterEqual(info.epoch, before - margin)
+        self.assertLessEqual(info.epoch, after + margin)
 
     def test_the_start_is_the_same_whichever_way_it_is_read(self):
         child, _, _ = self.spawn()
@@ -79,6 +81,28 @@ class ProcFsReader(unittest.TestCase):
         assert info is not None
         self.assertEqual((info.start, info.ppid, info.uid, info.command, info.zombie, info.epoch),
                          ("tick 22", 7, 1000, "/usr/bin/odd", False, 1000.22))
+
+    def test_the_start_is_within_the_resolution_the_reader_states(self):
+        """btime is whole seconds and the start a whole tick: a boot at x.999 and a start just short of a tick later
+        read more than a second early, which a guessed one-second margin does not hold; the stated resolution does."""
+        boot, hz, ticks = 1000.999, 100, 1.99  # the true boot, and the true start in ticks after it
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "stat").write_text(f"cpu 1 2 3\nbtime {int(boot)}\n")  # the kernel writes whole seconds
+            self.tree(root, 7, "p", "S", 1, int(ticks))  # and whole ticks
+            reader = host.ProcFs(root, ticks=hz)
+            info = reader.one(7)
+        assert info is not None
+        true_start = boot + ticks / hz
+        self.assertGreater(true_start - info.epoch, 1.0)
+        self.assertLessEqual(abs(true_start - info.epoch), reader.resolution)
+        self.assertAlmostEqual(reader.resolution, 1 + 1 / hz)
+
+    def test_a_boot_time_written_with_a_fraction_is_read_to_that_fraction(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "stat").write_text("btime 1000.25\n")
+            self.assertAlmostEqual(host.ProcFs(root, ticks=100).resolution, 0.01 + 0.01)
 
     def test_a_zombie_a_missing_process_and_a_vanishing_one(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -134,6 +158,7 @@ class LibprocReader(unittest.TestCase):
         self.assertEqual((info.pid, info.ppid, info.uid, info.start, info.command, info.zombie),
                          (10, 1, 501, "1700000000.000123", "/sbin/launchd", False))
         self.assertAlmostEqual(info.epoch, 1_700_000_000.000123, places=3)
+        self.assertEqual(host.Libproc(self.Lib(self.PROCS)).resolution, 1e-6)  # its start is in microseconds
 
     def test_a_zombie_is_flagged_and_a_name_stands_in_when_the_path_is_withheld(self):
         reader = host.Libproc(self.Lib(self.PROCS))

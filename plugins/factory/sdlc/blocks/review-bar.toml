@@ -1,4 +1,5 @@
 kind = "script"
+role = "bar"
 name = "Hold the change to the review's bar"
 does = "Reads the review gate's report (input `review`, its review.json) and holds it to the bar (input `fix`: the severities at it; blocking always). It changes nothing in the work. It keeps the `## Review gate` block for the PR's body (review-gate.md) and what is left below the bar as one task for later (tasks.json, which the filing step after it files). Findings at the bar fail it and print, so its `on_fail` sends them back to the build, which fixes each or says in build.md why it stands; the next review reads it. Once that way back has no tries left it passes with them open at the head of the block, and the person decides at the merge question."
 run = ["factory step bar"]

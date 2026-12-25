@@ -18,6 +18,7 @@ from typing import Any
 from .config import Config
 from .sdlc import _all_steps
 
+# budget_minutes: no longer read (sdlc.RETIRED_SETTINGS), so deleting it changes nothing that runs
 SETTINGS_STEP_KEYS = frozenset({"model", "budget_minutes", "description", "stage"})
 SETTINGS_PROCESS_KEYS = frozenset({"name", "description"})
 SETTINGS_BLOCK_KEYS = frozenset({"name", "does"})
