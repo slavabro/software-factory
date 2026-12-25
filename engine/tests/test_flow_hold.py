@@ -276,8 +276,8 @@ class FlowHoldTest(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("prepare_worktree", world.calls)
 
     async def test_a_worktree_that_cannot_be_made_ends_the_run_failed_and_goes(self):
-        for prepared, tries, why in ((StepResult(ok=False, message="origin/main is gone"), 1, "origin/main is gone"),
-                                     (None, 3, "the setup exited 1")):
+        for prepared, why in ((StepResult(ok=False, message="origin/main is gone"), "origin/main is gone"),
+                              (None, "the setup exited 1")):  # refused, or raised: tried once either way
             with self.subTest(why=why):
                 world = World(on=True)
                 world.prepare = prepared
@@ -286,7 +286,7 @@ class FlowHoldTest(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual((got.state, got.run_id, world.agents), ("failed", "run-1", []))
                 self.assertIn(why, got.summary)
                 self.assertIn(why, world.problem)
-                self.assertEqual(world.calls, ["prepare_worktree"] * tries + ["flow_fail", "remove_worktree", "flow_close"])
+                self.assertEqual(world.calls, ["prepare_worktree", "flow_fail", "remove_worktree", "flow_close"])
 
 
 if __name__ == "__main__":
