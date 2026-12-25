@@ -11,6 +11,7 @@ import tempfile
 import textwrap
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 from unittest import mock
 
 import isolation  # noqa: F401,E402 — the user's state is never touched (tests/isolation.py)
@@ -85,6 +86,79 @@ class OutsideTests(unittest.TestCase):
         done = runner.outside(["git", "-C", str(clone), "fetch", "-q", "origin", "nope"])
         self.assertNotEqual(done.returncode, 0)
         self.assertTrue(done.stderr.startswith("fatal: "), done.stderr)
+
+
+class OutsideBoundTests(unittest.TestCase):
+    """Every HTTP request and OS query waits for the one liveness bound (heartbeat_timeout_seconds): unanswered that
+    long, the other side is taken as gone. None names a time of its own."""
+
+    BOUND = 9.0
+
+    def setUp(self):
+        self.enterContext(mock.patch.object(runner, "liveness_bound", lambda: self.BOUND))
+        self.timeouts: list[float] = []
+
+    def ran(self, argv, **kw):  # noqa: ANN001
+        self.timeouts.append(kw.get("timeout"))
+        return subprocess.CompletedProcess(argv, 0, b"" if not kw.get("text") else "1", b"" if not kw.get("text") else "")
+
+    def opened(self, *a, **kw):  # noqa: ANN001
+        self.timeouts.append(kw.get("timeout"))
+        raise OSError("not reached")
+
+    def test_os_queries_wait_for_the_bound(self):
+        from sfactory import engine, hostos
+        with mock.patch.object(hostos.subprocess, "run", self.ran):
+            hostos.run_here(["launchctl", "list"])
+            hostos._sysctl()
+        with mock.patch.object(engine.subprocess, "run", self.ran):
+            engine.default_machine.cache_clear()
+            engine.default_machine()
+            engine.default_machine.cache_clear()
+        with mock.patch.object(engine, "_run", self.ran):
+            engine._ran(["launchctl", "list"])
+        self.assertEqual(self.timeouts, [self.BOUND] * 4)
+
+    def test_http_requests_wait_for_the_bound(self):
+        from types import SimpleNamespace
+
+        from sfactory import registries, usage
+        from sfactory.ci import github as ci_github
+        from sfactory.deploy import health
+        from sfactory.deploy.settings import HealthRule
+        from sfactory.tasks.providers import jira
+        with mock.patch.object(ci_github.subprocess, "run", self.ran):
+            ci_github._fetch("https://example.invalid/")
+        with mock.patch("urllib.request.urlopen", self.opened):
+            with contextlib.suppress(OSError):
+                registries.fetch_json("https://example.invalid/")
+            tracker = object.__new__(jira.JiraTracker)
+            tracker.settings, tracker.url = SimpleNamespace(tracker={"user_env": "U", "token_env": "T"}), "https://x"
+            with mock.patch.dict(os.environ, {"U": "u", "T": "t"}), contextlib.suppress(Exception):
+                tracker._call("GET", "/rest")
+            health.probe(HealthRule("/health").at("https://example.invalid"))
+        with mock.patch.object(usage.subprocess, "run", self.ran):
+            with contextlib.suppress(Exception):
+                usage.runtime_records("true", "o/r", __import__("datetime").datetime.now())
+        self.assertEqual(self.timeouts, [self.BOUND] * 5)
+
+    def test_a_projects_config_is_read_from_github_within_the_bound(self):
+        from sfactory import gh
+        from sfactory.machine import plan
+        with mock.patch.object(gh.subprocess, "run", self.ran):
+            plan.remote_config("o/r")
+        self.assertEqual(self.timeouts, [self.BOUND])
+
+    def test_a_cancelled_ci_run_that_never_stops_is_given_up_at_the_bound(self):
+        from sfactory.ci import github as ci_github
+        actions = object.__new__(ci_github.GitHubActions)
+        actions._sleep = lambda _: None
+        actions.gh = lambda path, method="GET": {"status": "in_progress"}
+        clock = iter(range(1000))
+        with mock.patch.object(ci_github.time, "monotonic", lambda: float(next(clock))), \
+                self.assertRaises(ci_github.ProviderError) as said:
+            actions.rerun(SimpleNamespace(id=7))
+        self.assertIn(f"{self.BOUND:g} s", str(said.exception))
 
 
 class StopGraceTests(unittest.TestCase):

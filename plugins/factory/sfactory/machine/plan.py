@@ -318,7 +318,7 @@ def _usual_checkout(project: str, role: str) -> str:
 def remote_config(project: str) -> str:
     """The project's .factory.toml on its default branch: what is merged, before any checkout is here."""
     got = gh.call(None, "api", f"repos/{project}/contents/{config_mod.CONFIG_NAME}",
-                  "-H", "Accept: application/vnd.github.raw", timeout=60)
+                  "-H", "Accept: application/vnd.github.raw")
     if got.returncode:
         raise MachineError(f"can't read {project}'s {config_mod.CONFIG_NAME} from GitHub: {got.stderr.strip()[-300:]}")
     return got.stdout

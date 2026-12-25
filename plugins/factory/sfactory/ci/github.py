@@ -30,7 +30,7 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import quote
 
-from .. import atonce
+from .. import atonce, runner
 from .. import gh as gh_mod
 from .model import Health, Job, Kind, Pipeline, Runner, State, Target
 from .providers import Provider, ProviderError
@@ -45,7 +45,6 @@ STATUS_URL = "https://www.githubstatus.com/api/v2/components.json"
 STATUS_FRESH = 60.0  # seconds GitHub's status is kept
 DOWN = {"partial_outage", "major_outage"}
 REFUSED_WITHIN = 3600.0  # a billing refusal this recent marks hosted down
-CANCEL_WAIT = 120.0
 # GitHub's annotation on a job it would not start: "…recent account payments have failed or your spending limit
 # needs to be increased…" — money, not code.
 BILLING = re.compile(r"spending limit|billing|payments? (have )?failed", re.IGNORECASE)
@@ -104,8 +103,8 @@ def actions_status(fetch: Callable[[str], bytes] | None = None, now: float | Non
 
 def _fetch(url: str) -> bytes:
     """With curl, which uses the system's certificates (a python.org Python on macOS ships none of its own)."""
-    out = subprocess.run(["curl", "-fsS", "--max-time", "10", "--max-filesize", "1000000", url], capture_output=True,
-                         timeout=15, stdin=subprocess.DEVNULL)
+    out = subprocess.run(["curl", "-fsS", "--max-filesize", "1000000", url], capture_output=True,
+                         timeout=runner.liveness_bound(), stdin=subprocess.DEVNULL)  # unanswered that long: gone
     if out.returncode:
         raise OSError(out.stderr.decode(errors="replace").strip()[:200] or f"curl exit {out.returncode}")
     return out.stdout
@@ -319,10 +318,13 @@ class GitHubActions(Provider):
         status = (self.gh(base) or {}).get("status")
         if status != "completed":
             self.gh(f"{base}/cancel", method="POST")
-            deadline = time.monotonic() + CANCEL_WAIT
+            # a run GitHub keeps saying is stopping, past the liveness bound, is taken as stuck
+            bound = runner.liveness_bound()
+            deadline = time.monotonic() + bound
             while (self.gh(base) or {}).get("status") != "completed":
                 if time.monotonic() > deadline:
-                    raise ProviderError(f"run {pipeline.id} did not stop within {CANCEL_WAIT:.0f} s of its cancel")
+                    raise ProviderError(f"run {pipeline.id} did not stop within {bound:g} s of its cancel "
+                                        "(heartbeat_timeout_seconds, the liveness bound)")
                 self._sleep(3)
         self.gh(f"{base}/rerun", method="POST")
 

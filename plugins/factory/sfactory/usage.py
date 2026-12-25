@@ -44,7 +44,7 @@ from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Callable, Iterable
 
-from . import identity, locks, stores
+from . import identity, locks, runner, stores
 from . import org as org_mod
 from .runner import HOME
 
@@ -671,16 +671,17 @@ def model_sdk(root: Path) -> str:
 
 
 def runtime_records(command: str, project: str, since: dt.datetime, *, cwd: Path | None = None,
-                    prices: Prices | None = None, timeout: float = 120) -> list[UsageRecord]:
+                    prices: Prices | None = None) -> list[UsageRecord]:
     """Run the product's usage command (`{since}` = the window start, ISO 8601, shell-quoted) and read its JSONL
     rows (USAGE_FIELDS). A row without `cost_usd` is priced from its tokens. A failure is reported by exit code
     only: its output may hold private data."""
     prices = prices or DEFAULT_PRICES
     cmd = command.replace("{since}", shlex.quote(since.isoformat()))
     try:
-        proc = subprocess.run(cmd, shell=True, cwd=cwd, capture_output=True, text=True, timeout=timeout)
-    except subprocess.TimeoutExpired:
-        raise RuntimeUsageError(f"{project}: the runtime usage command timed out after {timeout:.0f}s") from None
+        proc = subprocess.run(cmd, shell=True, cwd=cwd, capture_output=True, text=True, timeout=runner.liveness_bound())
+    except subprocess.TimeoutExpired as e:
+        raise RuntimeUsageError(f"{project}: the runtime usage command went unanswered for {e.timeout:g} s "
+                                "(heartbeat_timeout_seconds)") from None
     if proc.returncode != 0:
         raise RuntimeUsageError(f"{project}: the runtime usage command exited {proc.returncode}")
     out = []
