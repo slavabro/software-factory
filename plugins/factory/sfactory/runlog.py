@@ -690,17 +690,13 @@ def output_end(run_id: str, seq: int, **found: Any) -> None:
         con.close()
 
 
-def outputs_of(project: str, since: dt.datetime | None = None) -> dict[tuple[str, int], dict[str, Any]]:
-    """Every step attempt's outputs in a project's runs of a window: (run id, step seq) → its row, as `outputs` gives
-    it. One query, as `reasons`."""
+def outputs_of(run_ids: Iterable[str]) -> dict[tuple[str, int], dict[str, Any]]:
+    """Every step attempt's outputs in these runs: (run id, step seq) → its row, as `outputs` gives it. One query
+    for the lot, whatever their number (the ids go in as one JSON value)."""
     con = connect()
     try:
-        sql, args = (f"SELECT o.run, {', '.join('o.' + c for c in OUTPUT_COLUMNS)} FROM outputs o JOIN runs r "
-                     "ON r.id = o.run WHERE r.project=?"), [project]
-        if since:
-            sql += " AND r.started >= ?"
-            args.append(since.astimezone(dt.timezone.utc).isoformat(timespec="microseconds"))
-        rows = con.execute(sql, args).fetchall()
+        rows = con.execute(f"SELECT run, {', '.join(OUTPUT_COLUMNS)} FROM outputs WHERE run IN "
+                           "(SELECT value FROM json_each(?))", (json.dumps(list(run_ids)),)).fetchall()
     finally:
         con.close()
     return {(row[0], row[1]): {k: json.loads(v or "[]") if k in _JSON_COLUMNS else v
@@ -936,6 +932,17 @@ def runs(project: str, process: str | None = None, since: dt.datetime | None = N
             sql += " AND started >= ?"
             args.append(since.astimezone(dt.timezone.utc).isoformat(timespec="microseconds"))
         return [_load(con, row) for row in con.execute(sql + " ORDER BY started", args).fetchall()]
+    finally:
+        con.close()
+
+
+def reasons_of(run_ids: Iterable[str]) -> dict[tuple[str, int], str]:
+    """The words kept with each step attempt of these runs, as `reasons` gives them; one query for the lot."""
+    con = connect()
+    try:
+        return {(run, seq): note for run, seq, note in con.execute(
+            "SELECT run, seq, note FROM outputs WHERE note != '' AND run IN (SELECT value FROM json_each(?))",
+            (json.dumps(list(run_ids)),)).fetchall()}
     finally:
         con.close()
 
