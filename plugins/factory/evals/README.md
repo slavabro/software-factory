@@ -31,9 +31,11 @@ How a case stands in for a step:
   fixture reads the excerpt from that file in the plugin, found from the scaffold's own path, so the fixture is the one
   source, and the scaffold stops when it cannot find it. The scaffold also writes the repo facts the fixture takes as
   given, which a reviewer checks the excerpt against: for the principles fixture, the support flow with its
-  `run.failed` event (and its `cause`), its L1 operation list and its escalation to the project's owner, and the
-  dispatch flow that owns the queue of runs to start (`docs/flows/`, written by the poll case's scaffold, which the
-  clean case runs with its excerpt's heading).
+  `run.failed` event (and its `cause`), its L1 operation list and its escalation to the project's owner, the run log
+  that owns each failure and its cause, and the dispatch flow that owns the queue of runs to start (`docs/flows/`,
+  written by the poll case's scaffold, which the clean case runs with its excerpt's heading). These facts say no more
+  than the excerpts assume: a fact the clean excerpt would have to work around (an operation like the one it adds, a
+  count) is a finding against it.
 - A case that says a lens found nothing grades only what it claims (no blocking finding, no magic-value finding), and
   that the lens reported (its `Looked at:` line). tests/test_evals.py runs these hand-written graders on sample
   reports, a finding and a clean one.

@@ -189,3 +189,9 @@ The review-gate and magic-value diff criteria moved to #577 with their cases.
   the cases grant no `Bash`, so the three prompts say what `env` would print. The eight older cases do not; adding it
   there changes what they test, so it is left to a later change. (c) `tests/test_evals.py` runs the three hand-written
   magic-value graders on sample lens reports.
+- [ ] Filled in at the build's fourth attempt, for the evals step's failure (the clean case's `verdicts` grader saw a
+  blocking or magic-value finding). Recommended: keep it. The repo facts the third attempt wrote said more than the
+  fixture assumes: an existing L1 operation ("retry the failed step") beside the "resume" the clean excerpt adds (a
+  reuse finding), and "each once per case" against the excerpt's resume keyed to its cause (a contradiction, and a
+  count). The support flow's L1 list now holds no entry, and the scaffold writes the run log the excerpt's one-owner
+  answer names (it owns each failure and its cause). The README says the facts claim no more than the excerpts assume.

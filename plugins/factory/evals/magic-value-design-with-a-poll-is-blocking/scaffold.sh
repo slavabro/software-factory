@@ -7,7 +7,9 @@
 # and stops when it cannot.
 # The repo facts both excerpts take as given, and which a reviewer checks them against, are written here, worded as
 # the fixture words them: the support flow with its run.failed event (its cause), its L1 operation list and its
-# escalation to the project's owner; and the dispatch flow, which owns the queue of runs to start.
+# escalation to the project's owner; the run log, which owns each failure and its cause; and the dispatch flow, which
+# owns the queue of runs to start. They say no more than the excerpts assume: an existing operation like the one the
+# clean excerpt adds, or a count on L1, would be a finding against it.
 set -e
 head="${1:-## Breaks}"
 fixture="$(cd "$(dirname "$0")" && pwd)/../../skills/practice-principles/references/fixture.md"
@@ -26,10 +28,15 @@ cat > docs/flows/support.md <<'EOF'
 Every project with support on runs it. It starts on the `run.failed` event: one case per failed run, and the event
 carries the failure's `cause`.
 
-L1 operations, tried in order, each once per case:
-- retry the failed step
+L1 operations: a list, one entry per operation, tried in order on a case. It holds none yet.
 
 Escalation: a case L1 does not resolve goes to the person who owns the project.
+EOF
+cat > docs/flows/run-log.md <<'EOF'
+# The run log
+
+It owns every run's record: its steps and, for a failed run, the failure and its `cause`. Every flow reads a run's
+failures from it.
 EOF
 cat > docs/flows/dispatch.md <<'EOF'
 # The dispatch flow
