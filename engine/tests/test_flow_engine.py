@@ -1548,7 +1548,7 @@ class Dispatching(EngineCase):
             places = ops.places(self.settings)
             [demo] = [x for x in places.projects if x.project == "local/demo"]
             self.assertEqual((demo.limit, [h.run for h in demo.holders], [w.run for w in demo.waiting], places.used),
-                             (2, [one.id, two.id], [three.id], 2))
+                             (None, [one.id, two.id], [three.id], 2))  # no count of its own: the machine's
             self.go.touch()
             await self.until(lambda: all(r.ended for r in self.runs("deliver")), "all three end")
             one, two, three = self.runs("deliver")
