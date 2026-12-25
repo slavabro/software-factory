@@ -856,6 +856,15 @@ def _run(ctx: Ctx, p: dict[str, str]) -> Any:
     return {"run": run, "actions": ops.run_actions(run.id), "outputs": ops.run_outputs(run.id)}
 
 
+def _kept(ctx: Ctx, p: dict[str, str]) -> Any:
+    run_id, seq, (name,) = _need(p, "id")[0], p.get("seq", ""), _need(p, "name")
+    paging = {k: int(p[k]) for k in ("offset", "limit") if p.get(k, "").isdigit()}
+    got = ops.kept_text(run_id, int(seq), name, **paging) if seq.isdigit() else None
+    if got is None:
+        raise Refused("no such kept file", 404, "not-found")
+    return got
+
+
 def _bounded(p: dict[str, str], key: str, default: int, most: int) -> int:
     try:
         return max(1, min(int(p.get(key) or default), most))
@@ -912,7 +921,11 @@ READS: dict[str, Read] = {r.name: r for r in (
     Read("runs", "/runs", "the latest flow runs (limit, up to 200)",
          lambda ctx, p: factory_runlog.recent(_bounded(p, "limit", 20, 200))),
     Read("run", "/runs/{id}", "one run: its steps and what each did (actions: each command and its exit; a `woke` "
-         "row is the event a waiting step's wait was for, ts when it happened and seconds the lag to hear it)", _run),
+         "row is the event a waiting step's wait was for, ts when it happened and seconds the lag to hear it), with "
+         "the files each step attempt kept (by name and size)", _run),
+    Read("kept", "/runs/{id}/kept/{seq}", "a file a step attempt kept, as text (name=: one its outputs list), e.g. "
+         "a verify step's tiers.md with its per-case table; offset= and limit= read it a page of lines at a time "
+         "(next_offset: where the next starts, 0 at the end; no limit: to the end)", _kept),
     Read("deploy", "/engine/deploys/{id}", "an engine deploy: its log and whether it has ended", _deploy),
     Read("templates", "/projects/{project}/templates", "every document template the project's flows can use",
          lambda ctx, p: ops.templates_view(ctx.settings, _project(ctx, p))),

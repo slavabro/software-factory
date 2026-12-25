@@ -300,8 +300,8 @@ def alert(key: str, word: str, html: str) -> str:
 
 
 def change_started(subject: str = "") -> str:
-    """A settings change whose settings.change run was still going when the page came back: it is started, not done,
-    and Runs shows its run. The one wording for every page that saves settings through a PR."""
+    """A settings change: its settings.change run is started, and opens the PR as it goes (a page never waits on a
+    run), so Runs shows it. The one wording for every page that saves settings through a PR."""
     lead = f"{e(subject)}: " if subject else ""
     return str(ui_detail.callout("running", f'{lead}the change runs now; its PR is opened in a moment '
                                  f'(<a href="/runs">Runs</a> shows its run); it applies once you merge it.',
@@ -604,10 +604,7 @@ def confirm_template_override(settings: EngineSettings, project_id: str, name: s
 
 
 def template_notice(args: dict[str, str]) -> str:
-    if not args.get("pr"):  # the settings.change run still going when the page came back
-        return change_started(args.get("name", ""))
-    return notice("running", "PR opened", f"{args.get('name', '')}: the override is opened as {args.get('pr', '')}; "
-                  "it applies once merged.")
+    return change_started(args.get("name", ""))
 
 
 def project_card(repo: ops.RepoView, gh: RepoGitHub | None, pins: tuple[str, ...] | None, full: bool,
@@ -963,7 +960,8 @@ def build_rows(live: Live) -> str:
         elif server.may_stop:
             state = mark("drained") + ' <span class="note">nothing open on it; retired at the next upgrade</span>'
         elif server.settling:
-            state = mark("draining") + ' <span class="note">replaced moments ago; retired at the next upgrade</span>'
+            state = mark("draining") + (' <span class="note">replaced; retired at an upgrade once the server calls it '
+                                        'drained</span>')
         elif server.held_by_upkeep:
             state = mark("draining") + (' <span class="note">only the engine\'s upkeep is on it; it moves off at the '
                                         'next upgrade</span>')
@@ -977,7 +975,8 @@ def build_rows(live: Live) -> str:
             worker = e(f"worker polling (last {ago(time.time() - polled.timestamp())})" if polled else "no worker polling")
         items.append(f"<code>{e(b.build_id)}</code> {state}<div class=\"note\">from commit "
                      f"<code>{e(short(b.commit))}</code> · {worker}</div>")
-    return str(ui_detail.plain_list(items))
+    kept = ops.kept_words(snap.builds)
+    return (f"<p>{e(kept)}</p>" if kept else "") + str(ui_detail.plain_list(items))
 
 
 DEPLOY_WORDS = {"running": ("running", "Deploying"), "done": ("done", "Deployed"), "failed": ("failed", "Failed"),
@@ -1418,6 +1417,8 @@ def prompt_html(view: ops.FlowView, entry: dict[str, Any]) -> str:
         asked += "\n\n" + str(entry["instructions"])
     where = ("In the engine it is the session's whole prompt, with what started the run (an event's PR, branch …) "
              "added." if view.engine else "")
+    where += (" On a task, code hands it the task first, as a file: its fields, its design file, the ask and its "
+              "comments (the source <code>task</code>).")
     session = ("In your session, <code>/factory:run</code> runs it " +
                ("as a fresh subagent." if entry.get("runs") == "subagent" else "in your conversation.")
                if view.session else "")

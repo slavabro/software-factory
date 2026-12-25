@@ -17,8 +17,9 @@ request is asked once: a retried POST could ask twice.
 
 Its shape changed with `look` (no poll, no deadline); it is PINNED, so a rollout started on an older build ends there.
 
-One rollout per environment at a time: its workflow id is `rollout/<project>/<environment>`. `progress` (a query)
-says where it is; its result is the same, ended."""
+One rollout per environment at a time: its workflow id is `rollout/<project>/<environment>`. Where it is is kept in
+its memo (`progress`), which the server answers with no worker (production.rollout_run); the `progress` query says
+the same; its result is the same, ended."""
 
 from __future__ import annotations
 
@@ -89,7 +90,16 @@ class RolloutWorkflow:
             pass
 
     def _doing(self, what: str, says: str = "") -> None:
-        self._p.doing, self._p.since, self._p.says = what, workflow.now().isoformat(), says
+        self._p.doing, self._p.since = what, workflow.now().isoformat()
+        self._say(says, always=True)
+
+    def _say(self, says: str, always: bool = False) -> None:
+        """What it waits for, kept by the server when it changed: a page reads it with no worker."""
+        if says == self._p.says and not always:
+            return
+        self._p.says = says
+        if workflow.patched("rollout-progress-memo"):
+            workflow.upsert_memo({"progress": self._p})
 
     @workflow.run
     async def run(self, inp: RolloutInput) -> RolloutProgress:
@@ -173,8 +183,8 @@ class RolloutWorkflow:
             if all(c.outcome == "deployed" for c in checks.values()):
                 return
             waiting = [k for k, c in checks.items() if c.outcome != "deployed"]
-            self._p.says = (f"{', '.join(waiting)} {'hasn' if len(waiting) == 1 else 'haven'}'t reported "
-                            f"{inp.version[:12]} yet (asked {since:%Y-%m-%d %H:%M} UTC)")
+            self._say(f"{', '.join(waiting)} {'hasn' if len(waiting) == 1 else 'haven'}'t reported "
+                      f"{inp.version[:12]} yet (asked {since:%Y-%m-%d %H:%M} UTC)")
             await self._looked(seen)
 
     async def _soak(self, inp: RolloutInput, n: int, asked: dict[str, str], minutes: int) -> None:

@@ -173,6 +173,8 @@ class RolloutTest(unittest.IsolatedAsyncioTestCase):
         got = await handle.query(RolloutWorkflow.progress)
         self.assertEqual(got.doing, "deploying")
         self.assertIn("production/internal hasn't reported v1.4 yet", got.says)
+        kept = await (await handle.describe()).memo_value("progress", type_hint=RolloutProgress)
+        self.assertEqual(kept.says, got.says)  # kept by the server: a page reads who hasn't reported with no worker
         self.assertEqual(world.reads["production/internal"], 301)  # once at the start, then once per look
         await handle.terminate("a person stops it")
 
@@ -189,6 +191,16 @@ class RolloutTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(world.reads["production/internal"], reads + 1)  # read once more, when the soak ended
         self.assertEqual((await self.feed(handle, world)).outcome, "done")
 
+
+    async def test_where_it_is_is_kept_by_the_server_so_a_page_reads_it_with_no_worker(self):
+        world = World(asks=True)
+        handle = await self.start(world)
+        while (await handle.query(RolloutWorkflow.progress)).doing != "waiting":  # the feed's turns, each a look
+            await self.env.sleep(60)
+            world.turn()
+            await handle.signal(RolloutWorkflow.look)
+        kept = await (await handle.describe()).memo_value("progress", type_hint=RolloutProgress)
+        self.assertEqual(kept, await handle.query(RolloutWorkflow.progress))
 
     async def test_a_failed_instance_stops_the_rollout_where_it_is(self):
         got = await self.roll(World(bad="production/eu"))

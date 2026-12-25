@@ -24,7 +24,7 @@ import threading
 import time
 import uuid
 from collections import Counter
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import asdict, dataclass, field, replace
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -48,11 +48,12 @@ from temporalio.common import WorkerDeploymentVersion
 from temporalio.service import RPCError, RPCStatusCode
 
 from engine import behind, discuss, feeds, registry, schedules, sleeps
-from engine.recorded import recorded
+from engine.recorded import confirmed
 from engine import settings as settings_mod
 from engine.activities import flows as flow_acts
 from engine.activities import upkeep as upkeep_acts
 from engine.factory import agentsession as factory_agentsession
+from engine.factory import outputs as factory_outputs
 from engine.factory import callflow as factory_callflow
 from engine.factory import ci as factory_ci
 from engine.factory import ci_model as factory_ci_model
@@ -157,7 +158,8 @@ class BuildStatus:
     current: bool
     pinned: int = 0  # open runs pinned to it, counted now (the server's own drainage status lags by minutes)
     upkeep: int = 0  # how many of those are the engine's own upkeep (workflows.UPKEEP), which a deploy moves off it
-    settled: bool = True  # not replaced so lately that the count may miss a run (VISIBILITY_GRACE)
+    settled: bool = True  # the server calls it drained (its own visibility grace passed), or it was never current
+    since: str = ""  # when it stopped being current (ISO), as the server has it; "" for the current one
 
     @property
     def may_stop(self) -> bool:
@@ -166,7 +168,8 @@ class BuildStatus:
 
     @property
     def settling(self) -> bool:
-        """Nothing counted on it, but replaced too lately to trust that yet: free within VISIBILITY_GRACE."""
+        """Nothing counted on it, but the server does not call it drained yet (its own grace): free at an upgrade
+        after it does."""
         return self.known and not self.current and not self.pinned and not self.settled
 
     @property
@@ -517,19 +520,9 @@ def pinned_query(build: str) -> str:
             f" AND {still_open}")
 
 
-VISIBILITY_GRACE = 180.0  # seconds after a build stops being current before a count of runs pinned to it is trusted:
-# the server's visibility can lag what was just started on it (the server's own drainage check waits as long)
-
-
-def upkeep_patience() -> float:
-    """Seconds a deploy waits for the engine's upkeep to leave old builds: its longest run (workflows.UPKEEP_LONGEST,
-    from each upkeep workflow's own activity timeouts) and a minute."""
-    from engine.workflows import UPKEEP_LONGEST
-
-    return UPKEEP_LONGEST.total_seconds() + 60
-
-
-async def build_status(client: Client, build: str, grace: float = VISIBILITY_GRACE) -> BuildStatus:
+async def build_status(client: Client, build: str) -> BuildStatus:
+    """The build as the server has it: current or not, when it stopped being, whether the server calls it drained (its
+    own drainage, which waits out its visibility's lag), and the open runs pinned to it counted now."""
     version = WorkerDeploymentVersion(deployment_name=DEPLOYMENT, build_id=build)
     try:
         resp = await client.workflow_service.describe_worker_deployment_version(
@@ -541,34 +534,33 @@ async def build_status(client: Client, build: str, grace: float = VISIBILITY_GRA
         raise
     info = resp.worker_deployment_version_info
     current = info.status == WorkerDeploymentVersionStatus.WORKER_DEPLOYMENT_VERSION_STATUS_CURRENT
-    settled = True
-    changed = [getattr(info, f) for f in ("routing_changed_time", "last_deactivation_time") if info.HasField(f)]
-    if not current and changed:  # its routing last changed then: when it stopped being current
-        latest = max(t.ToDatetime(tzinfo=timezone.utc) for t in changed)
-        settled = (datetime.now(timezone.utc) - latest).total_seconds() >= grace
+    changed = [getattr(info, f).ToDatetime(tzinfo=timezone.utc) for f in ("routing_changed_time", "last_deactivation_time")
+               if info.HasField(f)]
+    since = max(changed).isoformat() if changed and not current else ""
+    drained = info.drainage_info.status == VersionDrainageStatus.VERSION_DRAINAGE_STATUS_DRAINED
+    # the server drains a build once it stops being current: one it never began draining was never current
+    never_current = info.drainage_info.status == VersionDrainageStatus.VERSION_DRAINAGE_STATUS_UNSPECIFIED
     query = pinned_query(build)
     pinned = (await client.count_workflows(query)).count
     upkeep = (await client.count_workflows(f"{query} AND WorkflowType IN ({_upkeep_types()})")).count if pinned else 0
-    return BuildStatus(build, known=True, current=current, pinned=pinned, upkeep=upkeep, settled=settled)
+    return BuildStatus(build, known=True, current=current, pinned=pinned, upkeep=upkeep,
+                       settled=current or drained or never_current, since=since)
 
 
-async def wait_drained(client: Client, builds: list[str], patience: float | None = None, every: float = 2.0,
-                       grace: float = VISIBILITY_GRACE) -> dict[str, BuildStatus]:
-    """Each build's status, all asked at once against one deadline (`patience` seconds; by default
-    upkeep_patience()): a build is waited for while only the engine's upkeep holds it or it was replaced too lately for
-    its count to be trusted, and answered at once when it may stop or a person's or a flow's run holds it (which ends
-    when it ends)."""
-    deadline = time.monotonic() + (upkeep_patience() if patience is None else patience)
-
-    async def one(build: str) -> BuildStatus:
-        while True:
-            status = await build_status(client, build, grace)
-            if not (status.held_by_upkeep or status.settling) or time.monotonic() >= deadline:
-                return status
-            await asyncio.sleep(every)
-
-    got = await asyncio.gather(*(one(b) for b in builds))
-    return dict(zip(builds, got))
+def kept_words(builds: Sequence[BuildView]) -> str:
+    """The builds kept besides the current one, each with its worker up: "kept: N builds draining (oldest since T
+    ago)", and those drained, which the next upgrade retires; "" when none is kept."""
+    old = [b for b in builds if not b.current and b.server is not None and b.server.known]
+    draining = [b for b in old if not b.server.may_stop]  # type: ignore[union-attr]
+    drained = len(old) - len(draining)
+    said = []
+    if draining:
+        times = [datetime.fromisoformat(b.server.since) for b in draining if b.server and b.server.since]
+        oldest = f" (oldest since {ui_fmt.ago((datetime.now(timezone.utc) - min(times)).total_seconds())})" if times else ""
+        said.append(f"kept: {ui_fmt.plural(len(draining), 'build')} draining{oldest}")
+    if drained:
+        said.append(("kept: " if not draining else "") + f"{drained} drained, retired at the next upgrade")
+    return "; ".join(said)
 
 
 async def current_version(client: Client) -> str | None:
@@ -768,15 +760,16 @@ def set_unattended(settings: EngineSettings, on: bool, who: Who = "cli") -> Chan
                       after["unattended"])
 
 
-async def _tell_held(client: Client) -> list[str]:
-    """Tell every run held for the spend switch that it is on: each reads it again and goes on. Which were told."""
-    told = []
+async def _tell_held(client: Client) -> dict[str, str]:
+    """Tell every run held for the spend switch that it is on: each reads it again and goes on. Which were told: their
+    workflows, by run."""
+    told = {}
     for run in factory_runlog.open_runs():
         if run.held != "spend" or not run.workflow:
             continue
         try:
             await client.get_workflow_handle(run.workflow).signal("spend_on")
-            told.append(run.id)
+            told[run.id] = run.workflow
         except RPCError as e:
             if e.status != RPCStatusCode.NOT_FOUND:
                 raise
@@ -784,10 +777,11 @@ async def _tell_held(client: Client) -> list[str]:
 
 
 async def release_held(client: Client) -> list[str]:
-    """The switch was turned on: tell every run held for it, and see each go on. Says which."""
+    """The switch was turned on: tell every run held for it, and see each read it (its workflow's `recorded`). Says
+    which."""
     told = await _tell_held(client)
-    await recorded(lambda: not any(r.held == "spend" and r.id in told for r in factory_runlog.open_runs()))
-    return told
+    await asyncio.gather(*(confirmed(client, workflow) for workflow in told.values()))
+    return list(told)
 
 
 async def tell_waiters(client: Client, settings: EngineSettings) -> list[str]:
@@ -795,7 +789,7 @@ async def tell_waiters(client: Client, settings: EngineSettings) -> list[str]:
     failed, a limit raised): from the state alone, tell each run that would go on now. Runs held for the spend switch,
     while it is on; the runs waiting for a place in a project with one free, while the machine has one. With nothing
     missed, it tells nobody. The upkeep pass runs it (workflows/upkeep.py). Which were told."""
-    told = await _tell_held(client) if settings_mod.load().unattended else []
+    told = list(await _tell_held(client)) if settings_mod.load().unattended else []
     now = await asyncio.to_thread(places, settings)
     if now.used < now.machine:
         free = {w.run for p in now.projects if p.waiting and len(p.holders) < p.limit for w in p.waiting}
@@ -1973,7 +1967,7 @@ async def override_template(client: Client, settings: EngineSettings, project_id
         raise OpError(f"{project_id} has its own {name} already: change it in the repo")
     made = await settings_change.change(client, settings, project_id, "template", name, {}, who, person)
     log_action(settings, who, "template-override", f"{project_id}/{name}", None,
-               {"pr": made["url"], "workflow": made["workflow"]})
+               {"workflow": made["workflow"]})
     return made
 
 
@@ -2035,9 +2029,34 @@ def _ts(iso: str | None) -> float | None:
 
 def run_outputs(run_id: str) -> list[dict[str, Any]]:
     """What each step attempt left that a person reads: its summary and note (why it failed, in words), with the
-    step's name; the files and hashes stay with `factory brief`."""
-    return [{"seq": o["seq"], "step": o["step"], "attempt": o["attempt"], "summary": o["summary"], "note": o["note"]}
+    step's name, and the files it kept by name and size (each read with `kept_text`); the changed files' hashes stay
+    with `factory brief`."""
+    return [{"seq": o["seq"], "step": o["step"], "attempt": o["attempt"], "summary": o["summary"], "note": o["note"],
+             "kept": [{"name": k["name"], "bytes": k["bytes"]} for k in o["kept"]]}
             for o in factory_runlog.outputs(run_id)]
+
+
+def kept_text(run_id: str, seq: int, name: str, offset: int = 1, limit: int = 0) -> dict[str, Any] | None:
+    """A file a step attempt kept, as text: found by a name its record lists (outputs.kept_file), never a path. A page
+    of it from line `offset` (1 the first), `limit` lines (0 every line to its end); `next_offset` is where the next
+    page starts, 0 at the end, so a file of any size is read whole a page at a time. The Desk's /kept shows the same
+    file; a file that isn't text is opened there. None: no such kept file."""
+    path = factory_outputs.kept_file(run_id, seq, name)
+    if path is None:
+        return None
+    first = max(offset, 1)
+    page: list[str] = []
+    total = 0
+    try:
+        with path.open(encoding="utf-8") as f:
+            for total, line in enumerate(f, 1):
+                if total >= first and (not limit or len(page) < limit):
+                    page.append(line)
+    except UnicodeDecodeError:
+        raise OpError(f"{name} is not text: open it on the Desk") from None
+    after = first + len(page)
+    return {"name": name, "bytes": path.stat().st_size, "lines": total, "offset": first, "text": "".join(page),
+            "next_offset": after if after <= total else 0}
 
 
 # ---- flows run by the engine: by hand, the inbox's answers, events ------------------------------------------------
@@ -2423,12 +2442,7 @@ async def resume_run(client: Client, settings: EngineSettings, run_id: str, who:
         client, FlowInput(ref=ref, run_id=run_id, target=run.target, subject=run.subject, who=who, person=True,
                           trigger="resume"), f"{run_id}/resume-{len(run.steps)}")
     log_action(settings, who, "flow-resume", f"{run.project}/{run.process}/{run_id}", "failed", "resumed")
-
-    def reopened() -> bool:
-        now = factory_runlog.get(run_id)
-        return now is not None and now.workflow == workflow_id
-
-    await recorded(reopened, client, workflow_id)
+    await confirmed(client, workflow_id)  # the run reopened in its workflow, so the next read shows it
     return said
 
 
@@ -2521,7 +2535,7 @@ async def answer_flow(client: Client, settings: EngineSettings, run_id: str, ste
                           trigger="answer", answer_step=step, answer=outcome, answer_note=note),
         f"{run_id}/{step}-{attempt}")
     log_action(settings, who, "flow-answer", f"{run.project}/{run.process}/{run_id}.{step}", None, outcome)
-    await recorded(lambda: _answered(run_id, step, attempt, asked), client, workflow_id)
+    await confirmed(client, workflow_id)  # the answer is in the run log, so the next read shows it
     return workflow_id
 
 
@@ -2666,5 +2680,5 @@ async def ci_settings_save(client: Client, settings: EngineSettings, project_id:
         raise OpError("nothing to change: the form matches the project's [ci]")
     made = await settings_change.change(client, settings, project_id, "ci", "", fields, who, person)
     log_action(settings, who, "ci-settings", project_id, [list(r) for r in rows],
-               {"pr": made["url"], "workflow": made["workflow"]})
+               {"workflow": made["workflow"]})
     return made
