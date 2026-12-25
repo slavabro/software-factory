@@ -680,6 +680,17 @@ class ApprovedOnTheDesk(unittest.TestCase):
     def card(self, page: str, key: str) -> str:
         return re.search(rf'<article [^>]*data-key="{key}"[^>]*>', page).group()
 
+    def test_the_board_lays_out_however_many_columns_it_has(self):
+        """The columns are the board's own: the grid places one per cell, so no count of columns is written down."""
+        from engine.desk import backlog_pages as bp
+        v = self.view(("1", "open", "feature"), ("2", "approved", "feature"))
+        page = bp.board_html(v, v.board, "o/r")
+        self.assertIn('<div class="colheads">', page)
+        self.assertIn('<div class="lane-cols">', page)
+        self.assertNotRegex(bp.STYLE, r"\.cols-\d")
+        self.assertRegex(bp.STYLE, r"\.colheads,\.lane-cols\{[^}]*grid-auto-flow:column;"
+                                   r"grid-auto-columns:minmax\(var\(--colw\),1fr\)")
+
     def test_a_card_is_dragged_into_the_stage_and_back(self):
         from engine.desk import backlog_pages as bp
         v = self.view(("1", "open", "feature"), ("2", "approved", "feature"), ("3", "open", "epic"))

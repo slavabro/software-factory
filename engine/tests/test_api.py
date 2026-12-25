@@ -407,6 +407,30 @@ class FlowsReadTest(Fixture, unittest.TestCase):
         self.assertEqual((read["queue"][0]["reason"], read["recent"][0]["reason"]), ("waiting its turn", "checks failed"))
         self.assertEqual(len(read["recent"][0]["log"].splitlines()), 40)
 
+    def test_every_deploy_is_read_a_page_at_a_time(self):
+        deploys = [ops.DeployRun(f"202611{n:02}T090000Z", "", "done", 0, {}) for n in range(28, 1, -1)]
+        ctx = api.Ctx(self.settings, "cli", lambda op: self.fail("a read needs no engine"), readings=Readings())
+        entry, values, _ = api.match("GET", "/engine/deploys")
+        with mock.patch.object(ops, "recent_deploys", return_value=deploys):
+            self.assertEqual(len(api.encode(api.run(entry, ctx, values))), 27)
+            page = api.encode(api.run(entry, ctx, {"per": "10", "page": "3"}))
+        self.assertEqual([d["deploy_id"][:8] for d in page], [f"202611{n:02}" for n in range(8, 1, -1)])
+        self.assertEqual(api.match("GET", "/engine/deploys/20261128T090000Z")[0].name, "deploy")
+
+    def test_every_change_that_left_the_lane_is_read_a_page_at_a_time(self):
+        """No count cuts what left the lane: support reads every change put out (a case each), and the API pages them."""
+        from sfactory.merge import queue as lane_queue
+
+        for n in range(1, 26):
+            lane_queue.put(lane_queue.queue("local/web", n, f"{n:040}", f"pr {n}"), state=lane_queue.OUT,
+                           outcome="checks", reason="checks failed")
+        self.assertEqual(len(ops.landing(self.settings, "local/web")["recent"]), 25)
+        ctx = api.Ctx(self.settings, "cli", lambda op: self.fail("a read needs no engine"), readings=Readings())
+        entry, values, _ = api.match("GET", "/projects/local/web/landing")
+        self.assertEqual(len(api.encode(api.run(entry, ctx, values))["recent"]), 25)
+        page = api.encode(api.run(entry, ctx, {**values, "per": "10", "page": "3"}))["recent"]
+        self.assertEqual(len(page), 5)
+
 
 if __name__ == "__main__":
     unittest.main()

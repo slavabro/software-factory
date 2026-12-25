@@ -139,8 +139,7 @@ def timing() -> str:
                      None))
     unusable = ("#46 Speed up review: figure.metric is one of " + ", ".join(flowstats.BY_KEY),)
     opened = figures.step_section(build, BUILD, ops.step_fields(view, build), href, run_href, 30)
-    opened = opened.replace('<details class="sub">', '<details class="sub" open>', 1).replace(
-        "<details><summary", "<details open><summary", 1)  # the long reason's words, wrapping
+    opened = opened.replace('<details class="sub">', '<details class="sub" open>', 1)  # a long reason: clamped
     finish = flowstats.BY_KEY["finish"]
     return str(ui.section("Flow figures, cards", "".join(
                    f"<p>{line}</p>" for line in (figures.card_line(FULL, href), figures.card_line(UNANSWERED, href))))

@@ -19,7 +19,6 @@ KIND_WORDS = {"agent": "an agent step", "script": "a script step", "human": "a p
 ANSWER_WORDS = {"approved": "Approved", "changes": "Changes asked", "rejected": "Rejected"}
 PROGRESS_WORDS = {"unknown": "No figure yet", "reached": "Target reached", "unchanged": "Not moved",
                   "worse": "Moved the other way"}
-REASON_CHARS = 160
 RunHref = Callable[[flowstats.Why], str]  # a reason's run, at its step (pages.run_url_of + "#step-N")
 Href = Callable[[str], str]  # a metric key → the page of its runs; every figure link comes from the caller, so a
 # sample on /design links to /design and no function here builds a live URL itself (the crawl opens every link)
@@ -74,10 +73,8 @@ def reason_html(why: flowstats.Why, run_href: RunHref) -> str:
     """One attempt that went badly, with its words, or the plain fact that none were recorded."""
     word = {"failed": ("failed", "Failed"), "changes": ("degraded", "Changes asked"),
             "rejected": ("stopped", "Rejected")}[why.result]
-    text = (ui.e(ui_fmt.clip(why.text, REASON_CHARS)) if why.text else '<span class="note">no reason recorded</span>')
-    full = (f'<details><summary class="note">all of it</summary><pre class="text">{ui.e(why.text)}</pre></details>'
-            if len(why.text) > REASON_CHARS else "")
-    return f'<li>{ui.mark(*word)} {_a(run_href(why), f"<code>{ui.e(why.run)}</code>")}: {text}{full}</li>'
+    text = ui.clamp(why.text) if why.text else '<span class="note">no reason recorded</span>'
+    return f'<li>{ui.mark(*word)} {_a(run_href(why), f"<code>{ui.e(why.run)}</code>")}: {text}</li>'
 
 
 def step_section(entry: dict[str, Any], times: flowstats.StepTimes, fields: Sequence[ops.Field],

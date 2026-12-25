@@ -897,8 +897,7 @@ def runs_columns(settings: EngineSettings, step: str = "",
                        + (f" · {e(r.event)}" if r.event else "")),
             ui.ListCol("Took", took_cell, num=True, sort="took")]
     if reasons is not None:
-        cols.append(ui.ListCol("Reason", lambda r: e(ui_fmt.clip(reasons[r.id], figures.REASON_CHARS))
-                               if reasons.get(r.id) else "—"))
+        cols.append(ui.ListCol("Reason", lambda r: ui.clamp(reasons[r.id]) if reasons.get(r.id) else "—"))
     return cols
 
 
@@ -993,7 +992,8 @@ def deploy_url(deploy_id: str) -> str:
     return "/deploy?" + urlencode({"id": deploy_id})
 
 
-def source_section(plan: ops.DeployPlan | None, deploys: list[ops.DeployRun], form: str) -> str:
+def source_section(plan: ops.DeployPlan | None, deploys: list[ops.DeployRun], form: str,
+                   glance: int | None = None) -> str:
     if plan is None:
         return ('<p class="note">No deploy source to read yet: for a checkout, the next <code>factory engine upgrade</code> '
                 'records it; otherwise see <code>factory engine deploy-source</code>.</p>')
@@ -1011,9 +1011,15 @@ def source_section(plan: ops.DeployPlan | None, deploys: list[ops.DeployRun], fo
                 '<code>factory engine upgrade</code> on it, exactly as the CLI would (a deploy-only clone is fetched '
                 'first; a checkout of yours is never pulled or switched).</p>'
                 + actions(confirm_button("deploy", {}, "Deploy the newest commit…")))
-    if deploys:
-        out += "<h3>Deploys from the desk</h3>" + ui_detail.plain_list(
-            f"{deploy_mark(d)} {link(deploy_url(d.deploy_id), d.deploy_id)}" for d in deploys)
+    if deploys:  # newest first: one still running, or the newest when it failed, needs you; then a glance of the rest
+        shown, rest = ui_list.fold(deploys, lambda d: d.state == "running" or (d is deploys[0] and d.state == "failed"),
+                                   display_mod.glance() if glance is None else glance)
+
+        def lines(of: list[ops.DeployRun]) -> str:
+            return str(ui_detail.plain_list(f"{deploy_mark(d)} {link(deploy_url(d.deploy_id), d.deploy_id)}" for d in of))
+
+        out += "<h3>Deploys from the desk</h3>" + lines(shown) + (
+            ui.details(f"{plural(len(rest), 'more deploy', 'more deploys')}", lines(rest)) if rest else "")
     return out
 
 
@@ -1100,7 +1106,7 @@ def engine_page(settings: EngineSettings, live: Live, plan: ops.DeployPlan | Non
         feeds_part = part("Feeds", f"<p>{unread(feeds_read.error or 'the engine did not answer')}</p>")
     else:
         feeds_part = ""
-    body = (system_tabs("/engine") + lede(finding) + (as_of(*kept) if kept else "") + part("Builds", build_rows(live)) + part("Deploying new code", source_section(plan, deploys, form))
+    body = (system_tabs("/engine") + lede(finding) + (as_of(*kept) if kept else "") + part("Builds", build_rows(live)) + part("Deploying new code", source_section(plan, deploys, form, settings.glance))
             + feeds_part
             + part("Upkeep", upkeep) + part("How lists show", display_html(ops.display(settings), form), anchor="display")
             + part("Settings", settings_facts + plumbing))
@@ -1530,8 +1536,12 @@ def output_html(run_id: str, step: dict[str, Any]) -> str:
     parts = []
     if o["summary"]:
         parts.append(f'<p>{e(o["summary"])}</p>')
-    if o["links"]:
-        parts.append("<p>" + " · ".join(link(x["url"], x["label"], external=True) for x in o["links"]) + "</p>")
+    if o["links"]:  # a glance of them in the line, the rest one click away
+        glance = display_mod.glance()
+        shown, rest = o["links"][:glance], o["links"][glance:]
+        parts.append("<p>" + " · ".join(link(x["url"], x["label"], external=True) for x in shown) + "</p>"
+                     + (ui.details(plural(len(rest), "more link"), "<p>" + " · ".join(
+                         link(x["url"], x["label"], external=True) for x in rest) + "</p>") if rest else ""))
     if o["files"]:
         groups: dict[str, list[dict[str, Any]]] = {}
         for f in o["files"]:

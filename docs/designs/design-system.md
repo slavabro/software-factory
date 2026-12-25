@@ -182,6 +182,14 @@ count per list: engine.toml `glance`. Its default is 4, which is how many items 
 API (`/engine/display`, the `glance-set` action), all through `ops.set_display`. A long list is paged, never cut: the Runs page
 reads every run, and the API's `/runs` and `/actions` take `per` and `page`.
 
+What the layout fixes, the layout decides:
+- Words that may run long (a step's name in its box, the reason a step went badly) are whole in the page. The
+  screen clamps them to two lines (`ui.clamp`, `.fc-title`); a hover (the title) or a tap shows all of it. Nothing
+  is cut at a count of characters.
+- The board places one column per cell (`grid-auto-flow: column`), so no count of columns is written down.
+- The exported costs page folds each cut, the department × project grid and its sessions past a glance, in plain
+  `<details>`. Nothing is merged into an "Other" row.
+
 ## A list page
 
 A page declares a `listview.Spec` (path, `Facet`s, `Grouping`s, `Sort`s, views, `Quick` views, the words a row is

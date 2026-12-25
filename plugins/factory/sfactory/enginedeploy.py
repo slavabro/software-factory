@@ -126,8 +126,8 @@ def read(state: Path, deploy_id: str) -> Run | None:
     return Run(deploy_id, text, "running" if running else "unknown", None, meta)
 
 
-def recent(state: Path, limit: int = 5) -> list[Run]:
-    """The latest deploys, newest first."""
+def recent(state: Path, limit: int | None = None) -> list[Run]:
+    """The deploys, newest first: the latest `limit` of them, every one when None."""
     return [d for d in (read(state, i) for i in ids(state)[:limit]) if d is not None]
 
 

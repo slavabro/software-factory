@@ -35,6 +35,12 @@ def e(value: object) -> str:
     return _html.escape(str(value), quote=True)
 
 
+def clamp(text: str) -> str:
+    """Words that may run long, whole: the screen clamps them to a couple of lines, and a hover (its title) or a tap
+    (it takes focus) shows all of it. Never cut at a count of characters."""
+    return f'<span class="clamp" title="{e(text)}" tabindex="0">{e(text)}</span>'
+
+
 def mark(key: str, word: str | None = None) -> str:
     """A state as its icon and word (sfactory/status.py owns the shapes)."""
     return str(status.mark(key, word))
@@ -690,8 +696,9 @@ def flowchart(level: Sequence[flowgraph.Node], face_of: Callable[[flowgraph.Node
         inside = (f'<span class="fc-face"><span class="fc-title">{number}{e(node.title)}</span>'
                   f'<span class="fc-kind">{e(NODE_WORDS.get(node.kind, node.kind))}{sub}</span></span>')
         attrs = f'class="fc-node kind-{e(node.kind)}" data-state="{e(face.state)}"'
-        attrs += f' title="{e(node.full)}"' if node.full else ""
-        box = f'<a {attrs} href="{e(face.href)}">{inside}</a>' if face.href else f'<div {attrs}>{inside}</div>'
+        said = f' title="{e(node.title)}"'  # the box's width clamps the name (.fc-title); all of it is here
+        box = (f'<a {attrs} href="{e(face.href)}"{said}>{inside}</a>' if face.href
+               else f'<div {attrs}{said}>{inside}</div>')
         return box + state + exits(node, at or node.number) + notes
 
     def item(node: flowgraph.Node) -> str:
@@ -842,6 +849,8 @@ code{font:var(--size-note) var(--mono);overflow-wrap:anywhere}
 
 CSS: str = tokens.css_vars() + BASE_CSS + """
 html{scrollbar-gutter:stable}
+.clamp{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;line-clamp:2;overflow:hidden}
+.clamp:focus{display:inline;-webkit-line-clamp:unset;line-clamp:none;overflow:visible}
 .wrap{padding:var(--space-m) var(--space-l)}
 h1{font-size:var(--size-title);font-weight:600;margin:12px 0 8px;text-wrap:balance}
 h2{font-size:var(--size-body);margin:0 0 8px;display:flex;flex-wrap:wrap;align-items:center;gap:8px}
@@ -1142,7 +1151,8 @@ ol.fc>li.fc-end{min-height:58px;justify-content:center;font-size:var(--size-labe
 --fill:var(--tint,var(--card))}
 .fc-face{flex:1;display:flex;flex-direction:column;justify-content:center;min-width:0;padding:6px 14px;
 border:1px solid var(--edge);border-radius:var(--radius);background:var(--fill);overflow-wrap:anywhere}
-.fc-title{font-size:var(--size-note);font-weight:600;line-height:1.3}
+.fc-title{font-size:var(--size-note);font-weight:600;line-height:1.3;display:-webkit-box;-webkit-box-orient:vertical;
+-webkit-line-clamp:2;line-clamp:2;overflow:hidden}
 .fc-n,.fc-kind,.fc-exit{color:var(--muted);font-weight:400}
 .fc-kind,.fc-exit,.fc-state{font-size:var(--size-label);line-height:1.4}
 .fc-exit,.fc-state{max-width:148px}

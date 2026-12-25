@@ -412,7 +412,7 @@ class DesignPageTest(DeskOf):
                       "4 h 10 min median time · 43% finished · 37% sent back", "Settings that move these"):
             self.assertIn(words, " ".join(html.unescape(re.sub(r"<[^>]+>", " ", body)).split()))
         self.assertRegex(body, r'data-label="Median time">—</td>')  # a flow with no figure: a dash, no link
-        self.assertIn("<details open><summary", body)  # the long reason, opened, wraps
+        self.assertIn('<span class="clamp" title="The tests did not pass', body)  # the long reason: whole, clamped
         timing = body.split("<h2>Flow figures, cards")[1]
         links = re.findall(r'href="([^"]*)"', timing)
         self.assertTrue(links)

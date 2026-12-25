@@ -339,8 +339,7 @@ def stage_graph(view: View) -> str:
     def check(c: Any) -> flowgraph.Node:
         nonlocal number
         number += 1
-        short = c.name if len(c.name) <= flowgraph.TITLE else c.name[:flowgraph.TITLE - 1] + "…"
-        return flowgraph.Node(f"check-{number}", "script", short, number, full="" if short == c.name else c.name)
+        return flowgraph.Node(f"check-{number}", "script", c.name, number)  # whole: the box's width clamps it
 
     level = [flowgraph.Node(f"stage-{i}", "stage", ("◆ " if st.gate else "") + st.name,
                             inside=tuple(check(c) for c in st.checks)) for i, st in enumerate(view.stages)]

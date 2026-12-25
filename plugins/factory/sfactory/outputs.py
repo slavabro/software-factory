@@ -40,8 +40,6 @@ DEFAULT_GLOBS: dict[str, tuple[str, ...]] = {
                "**/package-lock.json", "**/requirements*.txt"),
 }
 RESULT_NAME = "result.json"  # beside the folder, not in it: kept files are only what the step chose to keep
-MAX_LINKS = 10
-MAX_STARTS = 20
 
 
 def root() -> Path:
@@ -295,7 +293,7 @@ def read_result(out: Path) -> tuple[str, list[dict[str, str]], str]:
             for x in links):
         links, problem = [], "links must be a list of {label, url} with an http(s) url"
     return summary.strip()[:2000], [{"label": str(x.get("label") or x["url"]), "url": x["url"]}
-                                    for x in links][:MAX_LINKS], problem
+                                    for x in links], problem
 
 
 def read_cause(out: Path) -> str:
@@ -391,7 +389,8 @@ def read_about(out: Path) -> str:
 def read_starts(out: Path) -> list[dict[str, Any]]:
     """What a script step hands over once it is ok: `starts`, each {"action"} and, when the action takes them,
     "subject", "flow" (else the bound one), "given" (its inputs), "data" (the new run's own) and "note" (why, in words
-    the new run's page shows). What isn't that shape is left out. Whether the step's block may start the action is the engine's check."""
+    the new run's page shows). What isn't that shape is left out; every one that is, is read. Whether the step's
+    block may start the action, the spend switch and the run places are the engine's checks (engine/handover.py)."""
     path = result_path(out)
     try:
         data = json.loads(path.read_text()) if path.is_file() else {}
@@ -402,7 +401,7 @@ def read_starts(out: Path) -> list[dict[str, Any]]:
              "note": s.get("note", ""), **{part: {str(k): str(v) for k, v in s.get(part, {}).items()} for part in ("given", "data")}}
             for s in (found if isinstance(found, list) else []) if isinstance(s, dict) and s.get("action")
             and all(isinstance(s.get(k, ""), str) for k in ("action", "subject", "flow", "note"))
-            and all(isinstance(s.get(k, {}), dict) for k in ("given", "data"))][:MAX_STARTS]
+            and all(isinstance(s.get(k, {}), dict) for k in ("given", "data"))]
 
 
 def kept_file(run_id: str, seq: int, name: str) -> Path | None:

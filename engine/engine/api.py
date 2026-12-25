@@ -849,9 +849,10 @@ def _limits(ctx: Ctx, p: dict[str, str]) -> Any:
 def _landing(ctx: Ctx, p: dict[str, str]) -> Any:
     project = _project(ctx, p)
     try:
-        return ops.landing(ctx.settings, project)
+        read = ops.landing(ctx.settings, project)
     except ops.OpError as e:
         raise Refused(str(e)) from None
+    return {**read, "recent": _paged(read["recent"], p)}  # every change that left, a page at a time
 
 
 def _flows(ctx: Ctx, p: dict[str, str]) -> Any:
@@ -943,14 +944,16 @@ READS: dict[str, Read] = {r.name: r for r in (
          "crossed ones (dispatch then starts only a fix to the line)",
          _limits, settings=(".factory.toml:limits.*",)),
     Read("landing", "/projects/{project}/landing", "the lane onto the default branch: whether it holds and why, the "
-         "changes in it in their order and the ones that left it last, each with its state and why (landed, put out "
-         "with the reason and the failed log, the rollout that carries it)", _landing),
+         "changes in it in their order and every one that left it, newest first and paged (per, page), each with its "
+         "state and why (landed, put out with the reason and the failed log, the rollout that carries it)", _landing),
     Read("ci", "/projects/{project}/ci", "a project's CI: where it runs, targets, runs, what is stuck",
          lambda ctx, p: ops.ci_snapshot(ctx.settings, _project(ctx, p)), settings=(*CI_FORM, ".factory.toml:ci.provider")),
     Read("pipeline", "/projects/{project}/ci/pipelines/{id}", "one CI run, as its stages", _pipeline),
     Read("runs", "/runs", "every flow run, newest first, a page at a time (per, page)",
          lambda ctx, p: _paged(factory_runlog.recent(), p)),
     Read("run", "/runs/{id}", "one run: its steps and what each did", _run),
+    Read("deploys", "/engine/deploys", "every engine deploy, newest first, a page at a time (per, page): each with its log "
+         "and whether it has ended", lambda ctx, p: _paged(ops.recent_deploys(ctx.settings), p)),
     Read("deploy", "/engine/deploys/{id}", "an engine deploy: its log and whether it has ended", _deploy),
     Read("templates", "/projects/{project}/templates", "every document template the project's flows can use",
          lambda ctx, p: ops.templates_view(ctx.settings, _project(ctx, p))),

@@ -245,7 +245,6 @@ def board_html(view: BoardView, b: Board, project_id: str) -> str:
     if not b.lanes:
         return empty("No task matches these filters.", link(backlog_url(project_id, {"view": b.filters.view}),
                                                             "Clear the filters"))
-    n = len(b.columns)
     heads = [column_head(col) for col in b.columns]
     lanes = []
     for lane in b.lanes:
@@ -267,9 +266,9 @@ def board_html(view: BoardView, b: Board, project_id: str) -> str:
             f'<span class="lcount">{e(lane.count)}</span>'
             f'{f"<span class=lnote>{e(lane.note)}</span>" if lane.note else ""}'
             f'<span class="ldist">{e(lane_summary(lane, b))}</span></summary>'
-            f'<div class="lane-cols cols-{n}">{"".join(cells)}</div></details>')
+            f'<div class="lane-cols">{"".join(cells)}</div></details>')
     return (f'<div class="kanban" role="region" aria-label="Board" tabindex="0">'
-            f'<div class="colheads cols-{n}">{"".join(heads)}</div>{"".join(lanes)}</div>'
+            f'<div class="colheads">{"".join(heads)}</div>{"".join(lanes)}</div>'
             '<p class="note drag-note" hidden data-drag-note>Drag a card to Approved · To do to approve it (back to '
             'Open to un-approve), to its flow&rsquo;s first stage to start it, or to Dropped to drop it. Only a run moves a card '
             'between stages.</p>')
@@ -1063,10 +1062,10 @@ def confirm_settings(settings: EngineSettings, project_id: str, before: str, aft
 
 
 # ---- the board's own styles and script (served after the design system's sheets and pages.SCRIPT) ------------
-# Tokens only (sfactory/ui/tokens.py); a state's tone only adds to its mark's shape and word. The column count is a
-# class, not an inline style (the desk's CSP allows none).
+# Tokens only (sfactory/ui/tokens.py); a state's tone only adds to its mark's shape and word. The grid places one
+# column per cell (grid-auto-flow), so the board's own columns decide how many: no inline style (the desk's CSP allows
+# none) and no count written down.
 
-MAX_COLUMNS = 24
 STYLE = """
 .pgrid{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(100%,300px),1fr));gap:12px;margin-top:8px;
 align-items:start}
@@ -1109,7 +1108,7 @@ nav.views a[aria-current=page]{background:var(--fg);color:var(--bg);font-weight:
 .kanban{--colw:236px;overflow:auto;max-height:calc(100vh - 150px);border:1px solid var(--border);border-radius:var(--radius);
 background:var(--card);margin:0 0 8px;overscroll-behavior:contain}
 .kanban:focus-visible{outline:2px solid var(--ink);outline-offset:2px}
-.colheads,.lane-cols{display:grid;gap:0;min-width:min-content}
+.colheads,.lane-cols{display:grid;grid-auto-flow:column;grid-auto-columns:minmax(var(--colw),1fr);gap:0;min-width:min-content}
 .colheads{position:sticky;top:0;z-index:3;background:var(--card);border-bottom:1px solid var(--border)}
 .colhead{display:grid;grid-template-columns:1fr auto;align-items:end;gap:0 8px;padding:8px 12px 8px;
 border-right:1px solid var(--border);border-top:3px solid transparent}
@@ -1208,7 +1207,7 @@ label.rm{display:inline-flex;gap:5px;align-items:center;font-size:var(--size-not
 .btools{margin-left:0}
 }
 @media (prefers-reduced-motion:reduce){.col,details.lane>summary::before{transition:none}}
-""" + "".join(f".cols-{n}{{grid-template-columns:repeat({n},minmax(var(--colw),1fr))}}" for n in range(1, MAX_COLUMNS + 1))
+"""
 
 SCRIPT = r"""(() => {
 document.documentElement.classList.add("js");
