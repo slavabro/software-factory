@@ -280,12 +280,12 @@ def feed_id(raw: str) -> tuple[str, str]:
 
 
 def set_feed(settings: EngineSettings, feed: str, values: dict[str, int], who: Who = "cli") -> Change:
-    """Set a feed's intervals (engine.toml `[feeds."<subject>/<kind>"]`), whole seconds, at least 10; a running feed is told
-    on the next reconcile (every deploy), or at once by `factory engine reconcile`."""
+    """Set a feed's intervals (engine.toml `[feeds."<subject>/<kind>"]`), whole seconds, at least 1; a running feed is
+    told on the next reconcile (every deploy), or at once by `factory engine reconcile`."""
     feed_id(feed)
     bad = set(values) - settings_mod.FEED_KEYS
-    if bad or not values or not all(isinstance(v, int) and not isinstance(v, bool) and v >= 10 for v in values.values()):
-        raise OpError("give pull_seconds and/or reconcile_seconds, whole seconds of at least 10")
+    if bad or not values or not all(isinstance(v, int) and not isinstance(v, bool) and v >= 1 for v in values.values()):
+        raise OpError("give pull_seconds and/or reconcile_seconds, whole seconds of at least 1")
 
     def change(data: dict[str, Any]) -> None:
         data.setdefault("feeds", {}).setdefault(feed, {}).update(values)

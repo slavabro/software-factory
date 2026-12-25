@@ -39,6 +39,7 @@ from enum import StrEnum
 from pathlib import Path
 from typing import Any
 
+from ..causes import TEMPFAIL
 from .. import config as config_mod
 from .. import runlog
 from ..events import LANE_HEADS, commit_of
@@ -48,7 +49,7 @@ from .checks import Say, State, judge, newest_failed
 from .decide import Policy, permits, short
 from .forge import Forge, ForgeError
 from .gitrepo import Git, GitError
-from .model import MERGED, TEMPFAIL, PullRequest
+from .model import MERGED, PullRequest
 
 QUEUED = "lane.queued"  # the event a change entering the lane leaves: the landing flow starts on it
 LANDED_EVENT = "lane.landed"  # the lane's word that a change landed and its rollout is final: a run waiting on it goes on

@@ -76,10 +76,10 @@ budget_minutes = 30
 [defaults.script]
 on_fail = "stop"
 # A failure the world caused, not the work (a cancelled runner, a network, a busy service), is told apart by the exit
-# code the step ends with (75 is sysexits' "temporary failure"): the step runs again once for each cause (the same
-# cause again asks a person), and never goes back to earlier work, which is for a failure of the work. A step or block
-# may name other codes, or none.
-transient_exits = [75]
+# code the step ends with, its `transient_exits`: the step runs again once for each cause (the same cause again asks a
+# person), and never goes back to earlier work, which is for a failure of the work. Unless a step or block names other
+# codes, or none, it is sysexits' "temporary failure", which this file does not write: its one owner is
+# `causes.TEMPFAIL`, and the catalog's reader gives it here.
 
 [defaults.human]
 asks = "always"

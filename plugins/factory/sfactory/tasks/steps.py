@@ -36,7 +36,7 @@ from ..engine import checkout_of
 from ..look import spec as look_spec
 from ..merge import queue as lane_queue
 from ..merge import rollouts
-from ..merge.model import TEMPFAIL
+from ..causes import TEMPFAIL
 from . import intake
 from .model import CHANGEABLE, MOVES, PRIORITIES, STATUS_WORDS, Change, Draft, Task, draft_problems, move_problems
 from .port import NotFound, Tracker, TrackerError, open_tracker

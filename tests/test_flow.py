@@ -1021,7 +1021,7 @@ class TimelineTests(Base):
                              "sessions": 2}, ["opus", "haiku"])
         self.assertEqual(est["tokens"], 1_000_000)
         self.assertGreater(est["per_model"]["opus"], est["per_model"]["haiku"])
-        self.assertEqual(flow.model_id("opus"), "claude-opus-5-5")
+        self.assertEqual(usage.newest("opus"), "claude-opus-5-5")
 
 
 class DiffTests(Base):

@@ -32,6 +32,7 @@ from typing import Any
 
 from .. import identity, outputs, status
 
+# source: the report file's format, defined here and in its design (docs/designs/368-*/design.md)
 SCHEMA = 2
 SUBJECT_KIND = re.compile(r"[a-z][a-z0-9]*")
 SUBJECT_KEY = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")

@@ -12,6 +12,7 @@ from collections.abc import Callable
 from dataclasses import asdict
 from pathlib import Path
 
+from ..causes import TEMPFAIL
 from .. import config as config_mod
 from .. import engine as install
 from . import checks as head_checks
@@ -22,7 +23,6 @@ from . import unasked as unasked_mod
 from .forge import ForgeError
 from .github import GitHubForge
 from .gitrepo import PlainGit
-from .model import TEMPFAIL
 from .settings import command_hold, policy
 
 trusted_config = config_mod.trusted  # the one reader: a pull request cannot change the rules it is judged by

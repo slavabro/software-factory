@@ -507,7 +507,7 @@ class Steps(unittest.TestCase):
         # the change is on the default branch: whatever the tracker says, the step runs again (exit 75) and never
         # sends the run back to its build
         from sfactory.merge import queue, rollouts
-        from sfactory.merge.model import TEMPFAIL
+        from sfactory.causes import TEMPFAIL
 
         key = self.tracker.create(Draft(title="Ship me", kind="bug")).key
         run = runlog.start(self.project, str(self.repo), "feature-delivery", target="task", subject=key)

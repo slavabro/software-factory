@@ -87,8 +87,8 @@ def _p(i: float, o: float, w5: float, w1: float, r: float, **kw) -> Price:
     return Price(i, o, w5, w1, r, **kw)
 
 
-# From Anthropic's pricing page (platform.claude.com/docs/en/about-claude/pricing), checked 2026-11-17.
 # Override any of them in [cost.prices] (docs/factory-toml.md).
+# source: Anthropic's pricing page (platform.claude.com/docs/en/about-claude/pricing), checked 2026-11-17
 DEFAULT_MODEL_PRICES: dict[str, Price] = {
     "claude-fable-5-2": _p(8, 40, 10, 16, 0.20, fast_multiplier=2.0),
     "claude-mythos-5-2": _p(8, 40, 10, 16, 0.20, fast_multiplier=2.0),
@@ -112,8 +112,8 @@ DEFAULT_MODEL_PRICES: dict[str, Price] = {
     "claude-haiku-5-5": _p(0.10, 0.50, 0.125, 0.20, 0.01, long_above=100_000, long=_p(0.50, 2.50, 0.625, 1.0, 0.05)),
     "claude-haiku-4-5": _p(1, 5, 1.25, 2, 0.10),
 }
-WEB_SEARCH_USD = 0.01  # $10 per 1,000 searches
-US_ONLY_MULTIPLIER = 1.1  # usage.inference_geo == "us"
+WEB_SEARCH_USD = 0.01  # source: the pricing page above: $10 per 1,000 searches
+US_ONLY_MULTIPLIER = 1.1  # source: the pricing page above: US-only inference (usage.inference_geo == "us")
 PRICE_KEYS = ("input", "output", "cache_write_5m", "cache_write_1h", "cache_read", "fast_multiplier")
 
 
@@ -158,6 +158,18 @@ class Prices:
 
 
 DEFAULT_PRICES = Prices()
+
+
+def newest(alias: str) -> str:
+    """A catalog alias (opus, sonnet, haiku) as the newest model id the price table knows, e.g. claude-opus-5-5."""
+
+    def version(name: str) -> tuple[int, ...]:
+        return tuple(int(x) for x in name.split("-")[2:] if x.isdigit())
+
+    known = [m for m in DEFAULT_PRICES.models if m.startswith(f"claude-{alias}-")]
+    return max(known, key=version) if known else alias
+
+
 _DATE_SUFFIX = re.compile(r"(-\d{8}|@\d{8}|-v\d+(:\d+)?)$")
 
 
@@ -570,14 +582,14 @@ def records(
         sql = ("SELECT t.message_id, t.ts, t.session_id, t.agent_id, t.cwd, t.branch, t.model, t.input, t.output, t.cw5,"
                " t.cw1h, t.cr, t.speed, t.geo, t.web_searches, t.tools, t.sidechain, f.subagent, f.agent_type"
                " FROM turns t JOIN files f ON f.path = t.file WHERE 1=1")
-        # A coarse filter on the stored text (whole seconds, so a second either side); the exact one is below.
+        # A coarse filter on the stored text, a second either side; the exact one is below.
         args: list = []
         if since:
             sql += " AND t.ts >= ?"
-            args.append(_iso(since - dt.timedelta(seconds=1)))
+            args.append(_iso(since - dt.timedelta(seconds=1)))  # source: _iso writes whole seconds
         if until:
             sql += " AND t.ts < ?"
-            args.append(_iso(until + dt.timedelta(seconds=1)))
+            args.append(_iso(until + dt.timedelta(seconds=1)))  # source: _iso writes whole seconds
         rows = con.execute(sql + " ORDER BY t.ts", args).fetchall()
         where = _where(con, (r[4] for r in rows))
         stages = _Stages(con, org, stage_skills)

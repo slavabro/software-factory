@@ -4,6 +4,7 @@ runs against it, and a test of anything above the port (run.py, cli.py) uses it.
 from __future__ import annotations
 
 from dataclasses import dataclass
+from http import HTTPStatus
 from pathlib import Path
 
 from ..port import (MAX_HEIGHT, UNMEASURED, DriverError, Shot, answered, kept_errors, landing_fault, never_appeared,
@@ -41,7 +42,7 @@ class MemoryDriver:
             shot.why = not_loaded(self.load_seconds)
             return shot
         shot.status = page.status
-        if page.status >= 400:  # (the memory driver always has a response)
+        if page.status >= HTTPStatus.BAD_REQUEST:  # (the memory driver always has a response)
             shot.why = answered(page.status)
             return shot
         if fault := landing_fault(look.page if page.lands is None else page.lands, look):

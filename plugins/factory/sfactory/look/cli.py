@@ -15,12 +15,13 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
+from .. import causes
 from .. import config as config_mod
 from .. import hostos
 from . import ready, run, spec
 from .port import Driver, DriverError
 
-NOT_LOOKED = 75  # the catalog's default `transient_exits`: the world failed, not the change (docs/factory-sdlc.md)
+NOT_LOOKED = causes.TEMPFAIL  # the catalog's default `transient_exits`: the world failed, not the change
 
 
 def main(argv: list[str], cfg: config_mod.Config,

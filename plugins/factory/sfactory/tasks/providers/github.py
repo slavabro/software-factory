@@ -35,7 +35,7 @@ MAP_KEYS = {"in_progress": ("label:",), "approved": ("label:",), "kind": ("label
 DEFAULT_MAP = {"in_progress": "label:status:in-progress", "approved": "label:status:approved", "kind": "label:kind:",
                "priority": "label:priority:", "size": "label:size:", "bucket": "milestone"}
 MARKER = re.compile(r"\n*<!-- factory:moved-from (?P<old>[^ ]+) -->\s*$")
-PAGE = 100
+PAGE = 100  # source: GitHub GraphQL API, node limit: `first` takes 1 to 100
 FIELDS = """number databaseId title body state stateReason url createdAt updatedAt closedAt
 labels(first: 50) { nodes { name } } milestone { title dueOn state } parent { number }
 blockedBy(first: 50) { nodes { number } } assignees(first: 10) { nodes { login } } author { login }
