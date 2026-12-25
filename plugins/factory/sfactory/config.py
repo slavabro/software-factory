@@ -21,6 +21,7 @@ from .ci import settings as ci_settings
 from .deploy import settings as deploy_settings
 from .look import settings as look_settings
 from .machine import settings as machine_settings
+from .machine.core import ROLES as MACHINE_ROLES
 from .machine.core import MachineError
 
 CONFIG_NAME = ".factory.toml"
@@ -381,16 +382,30 @@ SECTIONS = {
     "practices": {f.name for f in fields(Practices)},
 }
 COST_SECTIONS = costconfig.SECTIONS  # [cost], [departments.*], [[budgets]]: sfactory/costconfig.py checks them
+# Sections with a reader of their own, which refuses a key it doesn't know: each one's keys, from that reader.
+APART = {"ci": ci_settings.KEYS, "deploy": deploy_settings.KEYS, "machine": (*MACHINE_ROLES, *machine_settings.SHARED),
+         "os": oscheck.KEYS, "branches": branches_settings.KEYS, "look": look_settings.KEYS,
+         "support": supportsettings.KEYS}
+
+
+def declared() -> tuple[str, ...]:
+    """Every setting `.factory.toml` takes, as `section.key`: each key a reader accepts, `[agent.sandbox]`'s by their
+    own names, and an array of tables (`[[lens]]`, `[[budgets]]`) as one. What the faces show and change (CLAUDE.md
+    rule 12; engine/tests/test_every_face.py holds every one to its read and its action)."""
+    tables = {**SECTIONS, **APART, "cost": costconfig.COST_KEYS, "org": costconfig.REPO_ORG_KEYS}
+    out = [f"{section}.{key}" for section, keys in tables.items() for key in sorted(keys)
+           if (section, key) != ("agent", "sandbox")]
+    return (*out, *(f"agent.sandbox.{k}" for k in sorted(SANDBOX_KEYS)), "budgets", "lens")
 
 
 def _check(raw: dict, path: Path) -> None:
     for section, body in raw.items():
         if section == "lens":
             continue  # parse() checks it: an array of tables
-        if section in COST_SECTIONS or section in ("ci", "deploy", "machine", "os", "branches", "look", "support"):
-            continue  # parse() checks them through costconfig, ci.settings, deploy.settings, machine.settings, oscheck, branches.settings, look.settings, supportsettings
+        if section in COST_SECTIONS or section in APART:
+            continue  # parse() checks them through costconfig and each one's reader (APART)
         if section not in SECTIONS:
-            known = sorted(set(SECTIONS) | set(COST_SECTIONS) | {"ci", "deploy", "machine", "os", "branches", "look", "support", "lens"})
+            known = sorted(set(SECTIONS) | set(COST_SECTIONS) | set(APART) | {"lens"})
             raise ConfigError(f"{path}: unknown section [{section}] (known: {', '.join(known)})")
         if not isinstance(body, dict):
             raise ConfigError(f"{path}: [{section}] must be a table")

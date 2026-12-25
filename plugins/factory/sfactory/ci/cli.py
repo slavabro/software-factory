@@ -71,6 +71,8 @@ def status_text(snap: Snapshot, now: float) -> str:
     if not snap.routable:
         lines.append("router       ✕ its jobs don't take their runner from the router, so CI can't be moved:")
         lines += [f"             {p}" for p in snap.problems]
+    for p in snap.superseded:
+        lines.append(f"superseded   ✕ {p.splitlines()[0]}")
     for name, t in snap.targets.items():
         h = snap.health.get(name)
         state = "—" if h is None else (f"✓ healthy: {h.why}" if h.ok else f"✕ down: {h.why}")
@@ -195,12 +197,13 @@ def main(argv: list[str], repo: Path | None = None) -> int:
                 target.write_text(text)
                 print(f"{'wrote' if changed else 'unchanged'} {path}")
             print("every other job: runs-on: ${{ fromJSON(needs.<router job>.outputs.light) }} (or .heavy); "
-                  "`factory ci check` lists any that isn't")
+                  "`factory ci check` lists any that isn't, and any workflow a pull request starts without the "
+                  "factory's concurrency (a new push cancels the pull request's older runs)")
             return 0
         if args.cmd == "check":
             files = provider.ci_files(None)
             problems = (provider.router_problems(files) + provider.suite_problems(files)
-                        + provider.branch_problems(files, f"{lane.BRANCH}1"))
+                        + provider.branch_problems(files, f"{lane.BRANCH}1") + provider.concurrency_problems(files))
             for p in problems:
                 print(p)
             if problems:

@@ -409,6 +409,37 @@ class Steps(unittest.TestCase):
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(f"# #{key}: x\n\n## Scope\n\n```toml\n{scope}\n```\n\n## Technical Design\n")
 
+    def judged(self, findings: list[dict], flags: list[dict]) -> tuple[str, Path, dict[str, str]]:
+        """`design-unasked` on a review that kept these findings and flags: what it said, its folder, its env."""
+        kept, out = (Path(tempfile.mkdtemp(dir=self.base)) for _ in range(2))  # the rule reads files, not the run
+        (kept / "review.json").write_text(json.dumps({"lenses": [{"name": "architect", "reported": True}],
+                                                      "findings": findings}))
+        (kept / "flags.json").write_text(json.dumps({"flags": flags}))
+        env = {"FACTORY_RESULT": str(out / "result.json"), "FACTORY_OUT": str(out), "FACTORY_IN_REVIEW": str(kept / "review.json"),
+               "FACTORY_IN_FLAGS": str(kept / "flags.json")}
+        return steps.design_unasked(env, self.repo), out, env
+
+    def test_design_unasked_keeps_auto_ok_only_with_no_blocking_finding_left_and_no_red_flag(self):
+        """Whether the person sees the design is the rule's, from the review's typed findings and the flags it named:
+        the agent only says which flags apply."""
+        blocking = {"lenses": ["architect"], "severity": "blocking", "place": "Technical Design",
+                    "finding": "two owners of the table", "applied": False}
+        said, out, _ = self.judged([blocking], [])
+        self.assertFalse((out / "auto-ok.md").exists())
+        self.assertIn("a blocking finding is left: Technical Design: two owners of the table", said)
+        said, out, _ = self.judged([], [{"flag": "interface", "why": "the CLI's output changes"}])
+        self.assertFalse((out / "auto-ok.md").exists())
+        self.assertIn("red flag interface: the CLI's output changes", said)
+        said, out, _ = self.judged([{**blocking, "applied": True}, {**blocking, "severity": "major"}], [])
+        self.assertEqual((out / "auto-ok.md").read_text().strip(), said)
+        self.assertIn("no blocking finding is left and no red flag applies", said)
+
+    def test_design_unasked_refuses_flags_out_of_the_triage_list_and_findings_without_applied(self):
+        with self.assertRaisesRegex(steps.StepError, "`risky` is not a red flag \\(data, interface"):
+            self.judged([], [{"flag": "risky", "why": "x"}])
+        with self.assertRaisesRegex(steps.StepError, "finding 1: `applied` is true or false"):
+            self.judged([{"lenses": ["architect"], "severity": "minor", "place": "p", "finding": "f"}], [])
+
     def test_scope_adds_the_designs_blockers_to_the_task_and_writes_no_result(self):
         first, second = (self.tracker.create(Draft(title=t)).key for t in ("One", "Two"))
         key = self.tracker.create(Draft(title="Three", blocked_by=(first,))).key
@@ -471,6 +502,39 @@ class Steps(unittest.TestCase):
         path.write_text(path.read_text().replace('"app.py"', '"desk/pages.py"')
                         + '\n## Looks\n\n```toml\n[[look]]\nid = "home"\npage = "/"\n```\n')
         self.assertEqual(steps.scope(self.env(run), self.repo), "1 files declared")
+
+    def at(self, run: runlog.Run, step: str, result: str, cause: str = "") -> None:
+        """A step of the run ends `result`, with the work committed as it stands (the head a later approval reads)."""
+        git("add", "-A", cwd=self.repo)
+        git("commit", "-qm", step, "--allow-empty", cwd=self.repo)
+        row = runlog.begin(run.id, step)
+        runlog.output_begin(run.id, row.seq, step, row.attempt, "")
+        runlog.output_end(run.id, row.seq, head=git("rev-parse", "HEAD", cwd=self.repo))
+        runlog.end(run.id, result, cause=cause)
+
+    def test_widened_names_the_rules_files_the_build_added_to_the_approved_scope(self):
+        key = self.tracker.create(Draft(title="Cases")).key
+        run = runlog.start(self.project, str(self.repo), "feature-delivery", target="task", subject=key)
+        self.design(key, 'files = ["app.py", ".factory/tasks.toml"]')
+        self.at(run, "design", "ok")
+        self.at(run, "approve", "approved")
+        env = self.env(run) | {"FACTORY_OUT": str(self.base / "out")}
+        said = steps.widened(env, self.repo)
+        self.assertNotIn("outcome", json.loads(Path(env["FACTORY_RESULT"]).read_text()))  # nothing new: it goes on
+        self.assertIn("within the approved scope", said)
+        # the build found it needs the project's settings, and a plain file: only the rule needs a person's yes
+        self.design(key, 'files = ["app.py", ".factory/tasks.toml", ".factory.toml", "lib.py"]')
+        self.at(run, "build", "ok")
+        said = steps.widened(env, self.repo)
+        self.assertEqual(json.loads(Path(env["FACTORY_RESULT"]).read_text()),
+                         {"summary": said, "outcome": "widened"})
+        self.assertIn("`.factory.toml`", said)
+        self.assertNotIn("lib.py", said)
+        self.assertNotIn("tasks.toml", said)  # approved already
+        self.at(run, "scope", "ok", cause="widened")
+        self.at(run, "approve", "approved")  # the person approved the wider scope
+        self.assertIn("within the approved scope", steps.widened(env, self.repo))
+        self.assertNotIn("outcome", json.loads(Path(env["FACTORY_RESULT"]).read_text()))
 
     def test_approved_puts_the_persons_answer_on_the_designs_status_line(self):
         key = self.tracker.create(Draft(title="Seven")).key

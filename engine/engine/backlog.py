@@ -244,7 +244,7 @@ async def settings_save(client: Client, settings: EngineSettings, project_id: st
     view = await asyncio.to_thread(settings_view, settings, project_id)
     _asked(view, form)
     made = await settings_change.change(client, settings, project_id, "tasks", "", form, who, person)
-    ops.log_action(settings, who, "tasks-settings", project_id, None, {"pr": made["url"], "workflow": made["workflow"]})
+    ops.log_action(settings, who, "tasks-settings", project_id, None, {"workflow": made["workflow"]})
     return made
 
 

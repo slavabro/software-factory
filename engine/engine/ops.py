@@ -48,7 +48,7 @@ from temporalio.common import WorkerDeploymentVersion
 from temporalio.service import RPCError, RPCStatusCode
 
 from engine import behind, discuss, feeds, registry, schedules, sleeps
-from engine.recorded import recorded
+from engine.recorded import confirmed
 from engine import settings as settings_mod
 from engine.activities import flows as flow_acts
 from engine.activities import upkeep as upkeep_acts
@@ -83,7 +83,7 @@ from engine.factory import tasks_store as factory_tasks_store
 from engine.factory import sources as factory_sources
 from engine.factory import starts as factory_starts
 from engine.factory import templates as factory_templates
-from engine.factory import install
+from engine.factory import install, ui_fmt
 from engine.models import MACHINE, EmitInput, EmitResult, FlowInput, FlowRef, schedule_of
 from engine.settings import DEPLOYMENT, NAMESPACE, TASK_QUEUE, EngineSettings
 
@@ -768,15 +768,16 @@ def set_unattended(settings: EngineSettings, on: bool, who: Who = "cli") -> Chan
                       after["unattended"])
 
 
-async def _tell_held(client: Client) -> list[str]:
-    """Tell every run held for the spend switch that it is on: each reads it again and goes on. Which were told."""
-    told = []
+async def _tell_held(client: Client) -> dict[str, str]:
+    """Tell every run held for the spend switch that it is on: each reads it again and goes on. Which were told: their
+    workflows, by run."""
+    told = {}
     for run in factory_runlog.open_runs():
         if run.held != "spend" or not run.workflow:
             continue
         try:
             await client.get_workflow_handle(run.workflow).signal("spend_on")
-            told.append(run.id)
+            told[run.id] = run.workflow
         except RPCError as e:
             if e.status != RPCStatusCode.NOT_FOUND:
                 raise
@@ -784,10 +785,11 @@ async def _tell_held(client: Client) -> list[str]:
 
 
 async def release_held(client: Client) -> list[str]:
-    """The switch was turned on: tell every run held for it, and see each go on. Says which."""
+    """The switch was turned on: tell every run held for it, and see each read it (its workflow's `recorded`). Says
+    which."""
     told = await _tell_held(client)
-    await recorded(lambda: not any(r.held == "spend" and r.id in told for r in factory_runlog.open_runs()))
-    return told
+    await asyncio.gather(*(confirmed(client, workflow) for workflow in told.values()))
+    return list(told)
 
 
 async def tell_waiters(client: Client, settings: EngineSettings) -> list[str]:
@@ -795,7 +797,7 @@ async def tell_waiters(client: Client, settings: EngineSettings) -> list[str]:
     failed, a limit raised): from the state alone, tell each run that would go on now. Runs held for the spend switch,
     while it is on; the runs waiting for a place in a project with one free, while the machine has one. With nothing
     missed, it tells nobody. The upkeep pass runs it (workflows/upkeep.py). Which were told."""
-    told = await _tell_held(client) if settings_mod.load().unattended else []
+    told = list(await _tell_held(client)) if settings_mod.load().unattended else []
     now = await asyncio.to_thread(places, settings)
     if now.used < now.machine:
         free = {w.run for p in now.projects if p.waiting and len(p.holders) < p.limit for w in p.waiting}
@@ -910,6 +912,26 @@ FIGURES_DAYS = FLOW_WINDOW_DAYS  # the Flows page's figures: the same window as 
 
 
 @dataclass(frozen=True)
+class TriggerReads:
+    """A flow that decides at its trigger, over a window: how often it read, how many reads started a run, how many
+    found nothing to do (the rest were refused at the start), and the last that found nothing."""
+    looked: int = 0
+    started: int = 0
+    idle: int = 0
+    last_at: str = ""
+    last_said: str = ""
+
+
+def trigger_reads_figure(project_id: str, process: str, days: int = FLOW_WINDOW_DAYS) -> TriggerReads:
+    """The window's reads at the trigger (runlog.trigger_reads), counted: what the flow page shows."""
+    since = (datetime.now(timezone.utc) - timedelta(days=days)).isoformat()
+    reads = factory_runlog.trigger_reads(project_id, process, since)
+    idle = [r for r in reads if r.idle]
+    return TriggerReads(len(reads), sum(1 for r in reads if r.run), len(idle),
+                        idle[-1].at if idle else "", idle[-1].said if idle else "")
+
+
+@dataclass(frozen=True)
 class FlowView:
     project_id: str
     root: str
@@ -942,6 +964,8 @@ class FlowView:
     editable: bool = True  # the service's answer: may this scope be changed here (false for the base, for now)
     runs_in_own: bool = True  # the flow names its own runs_in; False: it runs where [sdlc] runs_in says
     default_runs_in: tuple[str, ...] = ()  # the project's [sdlc] runs_in: where a flow that does not say may run
+    trigger_read: str = ""  # the step a flow that decides at its trigger reads first (sdlc.trigger_read), "" none
+    trigger_reads: TriggerReads | None = None  # what those reads found over the window; None: it reads none
 
     def title_of(self, flow_id: str) -> str:
         return self.calls.get(flow_id, flow_id)
@@ -1085,6 +1109,7 @@ def flow_view(settings: EngineSettings, project_id: str, process: str, with_draf
             review_sets = tuple((sid, r["name"], tuple(r["views"]), r["detail"])
                                 for sid, r in project.catalog.review_sets.items())
             review = {k: v for k, v in vars(project.cfg.review).items() if v}
+            trigger_read = str((factory_sdlc.trigger_read(project, process) or {}).get("id", ""))
     except factory_flow.FlowError as e:
         raise OpError(str(e)) from e
     marks: dict[str, str] = {}
@@ -1098,7 +1123,9 @@ def flow_view(settings: EngineSettings, project_id: str, process: str, with_draf
     return FlowView("" if base else project_id, str(root), process, name, ref, plan, spend, models, stages, triggers,
                     engine_ok, session_ok, limits, tools, settings.time_zone, draft_done, draft_error, marks, templates,
                     tuple((n, src.does) for n, src in factory_sources.SOURCES.items()), views, review_sets, review,
-                    calls, department, editable=not base, runs_in_own=runs_in_own, default_runs_in=default_runs_in)
+                    calls, department, editable=not base, runs_in_own=runs_in_own, default_runs_in=default_runs_in,
+                    trigger_read=trigger_read,
+                    trigger_reads=trigger_reads_figure(project_id, process) if trigger_read and not base else None)
 
 
 def base_flow_view(settings: EngineSettings, view: FlowsView, entry: factory_flowlib.Entry) -> FlowView:
@@ -1948,7 +1975,7 @@ async def override_template(client: Client, settings: EngineSettings, project_id
         raise OpError(f"{project_id} has its own {name} already: change it in the repo")
     made = await settings_change.change(client, settings, project_id, "template", name, {}, who, person)
     log_action(settings, who, "template-override", f"{project_id}/{name}", None,
-               {"pr": made["url"], "workflow": made["workflow"]})
+               {"workflow": made["workflow"]})
     return made
 
 
@@ -2398,12 +2425,7 @@ async def resume_run(client: Client, settings: EngineSettings, run_id: str, who:
         client, FlowInput(ref=ref, run_id=run_id, target=run.target, subject=run.subject, who=who, person=True,
                           trigger="resume"), f"{run_id}/resume-{len(run.steps)}")
     log_action(settings, who, "flow-resume", f"{run.project}/{run.process}/{run_id}", "failed", "resumed")
-
-    def reopened() -> bool:
-        now = factory_runlog.get(run_id)
-        return now is not None and now.workflow == workflow_id
-
-    await recorded(reopened, client, workflow_id)
+    await confirmed(client, workflow_id)  # the run reopened in its workflow, so the next read shows it
     return said
 
 
@@ -2496,7 +2518,7 @@ async def answer_flow(client: Client, settings: EngineSettings, run_id: str, ste
                           trigger="answer", answer_step=step, answer=outcome, answer_note=note),
         f"{run_id}/{step}-{attempt}")
     log_action(settings, who, "flow-answer", f"{run.project}/{run.process}/{run_id}.{step}", None, outcome)
-    await recorded(lambda: _answered(run_id, step, attempt, asked), client, workflow_id)
+    await confirmed(client, workflow_id)  # the answer is in the run log, so the next read shows it
     return workflow_id
 
 
@@ -2535,7 +2557,7 @@ def costs_view(settings: EngineSettings, days: int = 30) -> CostsView:
     now = datetime.now(settings.zone)  # a day is the engine's day, as everywhere on its pages
     since = (now - timedelta(days=days - 1)).replace(hour=0, minute=0, second=0, microsecond=0)
     cs = cost.load()
-    week = timedelta(days=7)
+    week = timedelta(seconds=ui_fmt.WEEK)
     read = [r for r in cost.session_records(cs, since=min(since, now - 2 * week)) if r.source == "session"]
     records = [r for r in read if r.ts >= since]
     _, found = cost.evaluate(cs, now)
@@ -2641,5 +2663,5 @@ async def ci_settings_save(client: Client, settings: EngineSettings, project_id:
         raise OpError("nothing to change: the form matches the project's [ci]")
     made = await settings_change.change(client, settings, project_id, "ci", "", fields, who, person)
     log_action(settings, who, "ci-settings", project_id, [list(r) for r in rows],
-               {"pr": made["url"], "workflow": made["workflow"]})
+               {"workflow": made["workflow"]})
     return made
