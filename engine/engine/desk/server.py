@@ -337,9 +337,8 @@ class Desk:
     def live(self, settings: EngineSettings) -> pages.Live:
         """What the engine is now, kept behind the pages (`engine.state`): a look takes the last answer at once and a
         refresh runs behind it. A down engine is kept too, with why, and asked again at its `fresh` (or Try again): a look
-        never waits for a connect that is known to fail. One not read yet is read before the page (the reader is `local`),
-        to the read's end; while another face's read of it runs it is being read: neither up nor down, and the page asks
-        again when a read ends (readings.every, Readings.settle).
+        never waits for a connect that is known to fail. One not read yet is being read behind the page: neither up nor
+        down, and the page asks again when a read ends (readings.every, Readings.settle).
         Every answer carries the reading it came from: its age, and why it failed."""
         kept: Kept[pages.Live] = self.readings.of("engine.state")
         got = kept.get(settings.repos, partial(self._live_read, settings))
