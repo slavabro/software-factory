@@ -100,6 +100,40 @@ class Rule(Base):
             self.assertIn("failed the same way again", nxt["question"])
 
 
+class SupportOn(Base):
+    """With support on, the engine's run that fails the same way again is support's case (engine/engine/support):
+    the person is asked once, by the case, so the inbox does not list the step's question beside it."""
+
+    def setUp(self):
+        super().setUp()
+        self.repo = make_project(self.base, {"feature": LOOP},
+                                 f'[verify]\ncommands = ["{CHECK}"]\n\n[support]\nenabled = true\n')
+        self.p = flow.at_ref(self.repo, "origin/main").__enter__()
+
+    def asking(self, executor: str) -> str:
+        run = runlog.start(SHOP, str(self.repo), "feature", executor=executor, subject=executor)
+        flow.begin(self.p, run.id, "design")
+        flow.end(self.p, run.id, "design", "ok")
+        flow.answer(self.p, run.id, "approve", "approved")
+        for _ in (1, 2):
+            flow.begin(self.p, run.id, "build")
+            flow.end(self.p, run.id, "build", "ok")
+            flow.execute(self.p, run.id, "verify")
+        self.assertEqual(flow.asks_again(runlog.get(run.id)), "verify")
+        return run.id
+
+    def test_the_engine_s_run_waits_on_its_case_and_its_question_is_not_listed_beside_it(self):
+        engine = self.asking("engine")
+        self.assertEqual((brief.waiting(), brief.waiting_runs()), ([], {engine}))  # it waits: its place is free
+        [item] = brief.waiting(handled=True)
+        self.assertEqual((item["run"], item["handled"]), (engine, "support"))
+
+    def test_a_session_s_run_asks_the_person_itself(self):
+        session = self.asking("session")  # support takes the engine's runs only: their signals are the engine's
+        [item] = brief.waiting()
+        self.assertEqual((item["run"], item["handled"]), (session, ""))
+
+
 class NoBudget(Base):
     """A way back with no budget on it (scripts alone) is still bounded, with no number: each time round after the
     first asks the person, however new the cause."""
