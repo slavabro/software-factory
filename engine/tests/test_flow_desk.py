@@ -136,14 +136,14 @@ def pinned_view() -> ops.FlowView:
 # sha256 of the project page's HTML for pinned_view(), captured before #367 moved a line of it: a change that alters
 # a project's panel or body re-pins here, in the same change, on purpose
 PINNED = {
-    "build/": "9f7d7490c797bdf8063c063b557c8804ade250eebf9bc86f69d1da25d40c9509",  # #434: on the design system's components; #450: Time and rework; values F: the window is the person's
-    "build/tok": "90d2ec220bb9d9b28811a85cd6deb2e4f65bc729e636ae126f2067a7c3b9f0f0",  # #434: on the design system's components; #450: Time and rework; values F: the window is the person's
+    "build/": "e41d1eb9aff1b32ddc4a960f3fb191cc7a352871efde2dc7aaf5df4b2dfc0842",  # #434: on the design system's components; #450: Time and rework; values F: the window is the person's; code hands an agent step on a task its task file
+    "build/tok": "cecb7f8639843e10228ad95830566cf1af4329ef3e2de8b15c3443b5917551d5",  # #434: on the design system's components; #450: Time and rework; values F: the window is the person's; code hands an agent step on a task its task file
     "approve/": "9d56d1606147f35d0a8ad907e7e36e9331531e4ab0f06758dba977e86ba95890",  # #434: on the design system's components; #456: the Revise section; #450: Time and rework; values F: the window is the person's
     "approve/tok": "2e2cac615193ea224e9ae04028ad0cc83108a2d29c7e2b9f0651c544a3ff1774",  # #434: on the design system's components; #456; #450: Time and rework; values F: the window is the person's
     "check/": "d5c6043d8fbdb8be887714620894cee5896681e05e334c0282ed31be4f1efd29",  # #434: on the design system's components; values F: the window is the person's
     "check/tok": "5be4d1cd0e325db27cf4d29320d7d57f5890bd5378da89c642daba12fd018973",  # #434: on the design system's components; values F: the window is the person's
-    "body/": "759aca9d3bf00a9ed600240a61981f4362e8ae554f37170009176d2507802d1d",  # #434: on the design system's components; #456; #450: Time and rework; values F: the window is the person's
-    "body/tok": "6ec349997295efa9eb186d39c8aefb47e35befd9acb0839dd6ca5156086fb292",  # #434: on the design system's components; #456; #450: Time and rework; values F: the window is the person's
+    "body/": "447ba85d49ff39d2acf94d1f9798d6a35c49a758cb931774b774e983c1872338",  # #434: on the design system's components; #456; #450: Time and rework; values F: the window is the person's; code hands an agent step on a task its task file
+    "body/tok": "cb259b46b6afa469e4b54f50352f29374f541e72f4fb6a890732448241b81143",  # #434: on the design system's components; #456; #450: Time and rework; values F: the window is the person's; code hands an agent step on a task its task file
 }
 
 
