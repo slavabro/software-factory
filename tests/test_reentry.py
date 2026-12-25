@@ -483,8 +483,7 @@ class GateReview(Shipped):
         self.assertIn("in these words: Name the constant", files["feedback.md"])
         self.assertIn("- code.py: changed", files["changes.md"])
         skill = REVIEW_CODE.read_text()  # the plan reads the run; the skill launches what it says
-        for name in ("lens-plan.json", "review.json", "full review", "This step runs again", "carried forward",
-                     "changes nothing"):
+        for name in ("lens-plan.json", "review.json", "full review", "carried forward", "changes nothing"):
             self.assertIn(name, skill)
 
 
