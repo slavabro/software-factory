@@ -11,6 +11,8 @@ scheme, and keep the image and the facts. The rules every adapter keeps are prov
   console errors are facts on the Shot: `errors` counts them, and `messages` keeps what the first ERRORS_KEPT said,
   each on one line and cut at ERROR_CHARS (`kept_errors`), so the person can judge them.
 - An image is at most MAX_HEIGHT tall: a taller page is cut there, and `height` and `cut_at` say so.
+- `load_seconds` is the driver's own bound on a page's load: a load that takes longer fails with
+  `not_loaded(driver.load_seconds)`.
 - `DriverError` is raised only when the browser itself fails, so the look could not be taken at all (the step's
   "not looked")."""
 
@@ -21,6 +23,7 @@ from collections.abc import Iterable
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any, Protocol
+from urllib.parse import urlsplit
 
 from .spec import Look
 
@@ -67,6 +70,37 @@ def shot_for(look: Look, width: int, scheme: str, dest: Path) -> Shot:
     return Shot(look.id, look.page, width, scheme, dest.name)
 
 
+# Why a shot failed, one wording for every driver (the cases the contract above lists)
+NO_RESPONSE = "the page sent no response"
+UNMEASURED = "the page could not be measured (its width, height and colour-scheme setting)"
+
+
+def not_loaded(seconds: float) -> str:
+    """The page's load event did not fire within `seconds`, the driver's own bound."""
+    return f"the page did not finish loading in {seconds} s"
+
+
+def answered(status: int) -> str:
+    return f"the page answered {status}"
+
+
+def never_appeared(selector: str) -> str:
+    return f"`{selector}` never appeared"
+
+
+def landing_fault(landed: str | None, look: Look) -> str:
+    """Why the page did not end on the page the look names, or '' when it did: the paths are compared, never the
+    query or fragment. `landed` is the address it ended on (a full URL or a path); None or '' is no address. The one
+    rule and wording for the two drivers and for `factory look --plan`."""
+    path = urlsplit(landed).path if landed else ""
+    if path == urlsplit(look.page).path:
+        return ""
+    where = repr(path) if path else "no address"  # a path is quoted; the plain words are not one
+    return f"the page ended on {where}, not on {look.page!r}, the page the look names"
+
+
 class Driver(Protocol):
+    load_seconds: float  # how long a page may take to fire its load event, the driver's own bound
+
     def shoot(self, base: str, look: Look, width: int, scheme: str, dest: Path) -> Shot: ...
     def close(self) -> None: ...
