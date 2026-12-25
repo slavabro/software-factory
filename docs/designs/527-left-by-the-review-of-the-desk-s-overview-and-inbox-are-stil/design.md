@@ -28,25 +28,6 @@ tree, see the table in Technical Design) so the Overview and Inbox never state a
 | 11 | `tests/test_status.py` | Modify | The `reading` state exists and differs from `queued` and `unknown` by word |
 | 12 | `engine/tests/test_overview.py` | Modify | A failed first read of the run log is never "nothing broken"; one sentence helper for the queue; the two `runs_error=` cases build a failed `runs_read` instead |
 
-## Scope
-
-```toml
-files = [
-  "engine/engine/readings.py",
-  "engine/engine/health.py",
-  "plugins/factory/sfactory/status.py",
-  "engine/engine/desk/overview.py",
-  "engine/engine/desk/pages.py",
-  "engine/engine/desk/server.py",
-  "engine/engine/desk/inbox_pages.py",
-  "engine/tests/test_readings.py",
-  "engine/tests/test_desk.py",
-  "engine/tests/test_health.py",
-  "tests/test_status.py",
-  "engine/tests/test_overview.py",
-]
-```
-
 ## Technical Design
 
 No rules file, skill or flow changes. All state is in-memory readings: no stored data, no migration, no new action (the

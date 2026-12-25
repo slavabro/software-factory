@@ -36,7 +36,7 @@
       "block": "factory:review-design",
       "description": "Design review",
       "model": "opus",
-      "instructions": "Say whether the person needs to see this design. Save auto-ok.md in your output folder (one line: why it is safe to build unseen) only when no blocking finding is left and the design, as it now reads, has none of the red flags the factory:triage-tasks skill lists (read its table). Otherwise make no such file: the person is then asked."
+      "instructions": "Say which red flags of the factory:triage-tasks skill's table the design, as it now reads, has: keep flags.json in your output folder, {\"flags\": [{\"flag\": \"interface\", \"why\": \"...\"}]}, [] when none. The rule after you decides from it and your findings whether the person sees the design."
     },
     {
       "id": "look-plan",
@@ -47,6 +47,21 @@
       ],
       "on_fail": {
         "back_to": "design"
+      }
+    },
+    {
+      "id": "design-unasked",
+      "block": "factory:design-unasked",
+      "description": "Build it unseen? Only with no blocking finding left and no red flag",
+      "inputs": {
+        "review": {
+          "from": "review",
+          "file": "review.json"
+        },
+        "flags": {
+          "from": "review",
+          "file": "flags.json"
+        }
       }
     },
     {
@@ -87,7 +102,7 @@
       "preapproved": {
         "data": "design_preapproved",
         "if_kept": {
-          "from": "review",
+          "from": "design-unasked",
           "file": "auto-ok.md"
         }
       }
