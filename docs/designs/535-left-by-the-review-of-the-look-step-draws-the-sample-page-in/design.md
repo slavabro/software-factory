@@ -1,25 +1,26 @@
 # #535: Left by the review of "The look step draws the sample page instead of the page the change touched" (#528)
 
-**Design:** awaiting review
+**Design:** reviewed
 
 ## Description
 
-The review of #528 left eight small faults in what it shipped: a stale comment, a missing value read as the path "None", a hard-to-read landing message, a doc sentence that misleads, a plan check that does not see a redirect, a missing blank line, and two gaps in the Desk-routing test's walk. Two of them are one class: the look's landing rule has three places that judge it (two drivers, and `factory look --plan`) and each words it alone. This change gives the rule one owner (`port.landing_fault`) that all three use, and fixes the rest where they stand.
+The review of #528 left eight small faults in what it shipped: a stale comment, a missing value read as the path "None", a hard-to-read landing message, a doc sentence that misleads, a plan check that does not see a redirect, a missing blank line, and two gaps in the Desk-routing test's walk. Two of them are one class: the look's landing rule has three places that judge it (two drivers, and `factory look --plan`) and each words it alone. The class is wider than the landing: each driver words every failed shot alone, and the memory driver types the load timeout by hand. This change gives the port every failed shot's wording (`port.landing_fault` for the landing rule, which `--plan` uses too) and the load timeout, and fixes the rest where they stand.
 
 ## Files to Create/Modify
 
 | # | File | Action | Description |
 |---|------|--------|-------------|
 | 1 | `.factory.toml` | Modify | Reword the `[look]` comment |
-| 2 | `plugins/factory/sfactory/look/port.py` | Modify | Add `landing_fault`, the one owner of the landing rule and its wording |
-| 3 | `plugins/factory/sfactory/look/providers/chrome.py` | Modify | A non-string `location.href` is no address; use `landing_fault` |
-| 4 | `plugins/factory/sfactory/look/providers/memory.py` | Modify | `Page.lands` can be "no address" (`None`); use `landing_fault` |
-| 5 | `plugins/factory/sfactory/look/run.py` | Modify | `request` returns status and final path (`Reply`); `unservable` reports a landing on another path |
-| 6 | `docs/factory-toml.md` | Modify | Landing rule in its own paragraph; say `--plan` and `--ready` see a redirect, the look step's browser sees the rest |
-| 7 | `docs/designs/528-the-look-step-draws-the-sample-page-instead-of-the-page-the/REVIEW.md` | Modify | Blank line before "Looked at." |
-| 8 | `engine/tests/test_desk_samples.py` | Modify | The walk reads a branch's `body` only and skips nested ifs for other paths; mutation test gains `/flows/one` |
-| 9 | `tests/test_look_port.py` | Modify | `no_address` scenario for both drivers; quoted wording |
-| 10 | `tests/test_look_run.py` | Modify | `fetch` returns `Reply`; a redirected page fails `unservable` |
+| 2 | `plugins/factory/sfactory/look/port.py` | Modify | Add `landing_fault`, the one owner of the landing rule; own every failed shot's wording and `LOAD_SECONDS` |
+| 3 | `plugins/factory/sfactory/look/providers/chrome.py` | Modify | A non-string `location.href` is no address; use the port's wording and `LOAD_SECONDS` |
+| 4 | `plugins/factory/sfactory/look/providers/memory.py` | Modify | `Page.lands`: `None` is the look's own page, `""` no address; use the port's wording and `LOAD_SECONDS` |
+| 5 | `plugins/factory/sfactory/look/run.py` | Modify | `request` returns status and final URL (`Reply`); `unservable` reports a landing on another path |
+| 6 | `plugins/factory/sfactory/look/cli.py` | Modify | Module docstring: `--plan` also fails a page that ends on another path |
+| 7 | `docs/factory-toml.md` | Modify | Landing rule in its own paragraph; say `--plan` sees a redirect, the look step's browser sees the rest |
+| 8 | `docs/designs/528-the-look-step-draws-the-sample-page-instead-of-the-page-the/REVIEW.md` | Modify | Blank line before "Looked at." |
+| 9 | `engine/tests/test_desk_samples.py` | Modify | The walk reads a branch's `body` only and skips nested ifs for other paths; mutation test gains `/flows/one` |
+| 10 | `tests/test_look_port.py` | Modify | `no_address` scenario for both drivers; each failed shot's whole `why` equals the port's sentence; quoted wording |
+| 11 | `tests/test_look_run.py` | Modify | `fetch` stubs return `Reply`; `--plan` on a page the server redirects fails |
 
 ## Scope
 
@@ -30,6 +31,7 @@ files = [
   "plugins/factory/sfactory/look/providers/chrome.py",
   "plugins/factory/sfactory/look/providers/memory.py",
   "plugins/factory/sfactory/look/run.py",
+  "plugins/factory/sfactory/look/cli.py",
   "docs/factory-toml.md",
   "docs/designs/528-the-look-step-draws-the-sample-page-instead-of-the-page-the/REVIEW.md",
   "engine/tests/test_desk_samples.py",
@@ -44,15 +46,16 @@ files = [
 
 ### Before and after
 
-- Before: `chrome.py` and `memory.py` each build the "ended on" sentence; `unservable` checks status only, so a redirecting page passes `--plan` and `--ready` and fails the look later.
-- After: `port.landing_fault(landed, look)` returns "" or the sentence; both drivers and `unservable` call it. `run.py` already imports from the look package; it adds `from . import port`.
+- Before: `chrome.py` and `memory.py` each build the "ended on" sentence, and every other failed shot's sentence (memory with "30 s" typed by hand); `unservable` checks status only, so a redirecting page passes `--plan` and fails the look later.
+- After: `port.landing_fault(landed, look)` returns "" or the sentence; both drivers and `unservable` call it with the address they ended on, as they hold it (a full URL, a path or none), and it compares the paths of both sides itself. `run.py` adds `landing_fault` to its existing `from .port import Driver`. The drivers take every other failed shot's sentence from the port too, and the load timeout from `port.LOAD_SECONDS`.
 
 | Decision | Choice | Rationale |
 |---|---|---|
-| Where the landing rule lives | `port.landing_fault`, beside `shot_for` | The port is the contract every driver keeps; `run.py` imports it too: one owner of the wording (`principles.one-owner`), fixing the class, not the three instances |
+| Where the landing rule lives | `port.landing_fault`, beside `shot_for` | The port is the contract every driver keeps; `run.py` imports it too: one owner of the rule (path against path, never query or fragment) and of its wording (`principles.one-owner`), fixing the class, not the three instances |
 | Missing `location.href` | Absent when not a `str`; reads as "no address" | Chrome returns no `value` for `undefined`; `str(None)` made the path "None" |
-| Memory "no address" | `Page.lands: str | None`, `None` = no address, `""` = the look's own page | Lets the reference adapter express the scenario the conformance suite needs |
-| Final URL from `request` | `Reply(status, path)` NamedTuple read from `response.url` | `urlopen` already follows redirects and knows the final URL: a fact held, no new probe |
+| Memory "no address" | `Page.lands: str | None = None`; `None` = the look's own page, `""` = no address | Lets the reference adapter express the scenario the conformance suite needs; `""` means no address on both sides of the port, as `landing_fault` reads it |
+| The other failed-shot sentences | Constants and one-line functions in `port.py`, beside `landing_fault`; `LOAD_SECONDS` moves there from `chrome.py`, value unchanged | Same class as the landing: two drivers, two copies of each sentence the conformance suite asserts; the memory driver's "30 s" was a second copy of Chrome's value |
+| Final URL from `request` | `Reply(status, url)` NamedTuple read from `response.url` | `urlopen` already follows redirects and knows the final URL: a fact held, no new probe |
 | `--plan` wording | The drivers' sentence, prefixed by `look:ID page PAGE` and ending in `RULE` | One wording for what a person fixes |
 | Walk in the Desk test | Collect from `node.body`, skip nested `if` that test only other paths | `ast.walk(node)` took `orelse` and sibling branches' pages |
 | Remaining items | Edited in place | Text or one-line fixes with no class behind them |
@@ -61,41 +64,61 @@ files = [
 
 ```python
 # plugins/factory/sfactory/look/port.py  (add after shot_for; add `from urllib.parse import urlsplit` to the imports)
+LOAD_SECONDS = 30  # how long a page may take to fire its load event (moved from providers/chrome.py, value unchanged)
+
+# Why a shot failed, one wording for every driver (the cases the contract above lists)
+NOT_LOADED = f"the page did not finish loading in {LOAD_SECONDS} s"
+NO_RESPONSE = "the page sent no response"
+UNMEASURED = "the page could not be measured (its width, height and colour-scheme setting)"
+
+
+def answered(status: int) -> str:
+    return f"the page answered {status}"
+
+
+def never_appeared(selector: str) -> str:
+    return f"`{selector}` never appeared"
+
+
 def landing_fault(landed: str | None, look: Look) -> str:
-    """Why the browser's landing is not the page the look names, or '' when it is: the path is compared, never the
-    query or fragment. `landed` is the path the browser ended on; None or '' is no address. The one wording for the
-    two drivers and for `factory look --plan`."""
-    if (landed or "") == urlsplit(look.page).path:
+    """Why the page did not end on the page the look names, or '' when it did: the paths are compared, never the
+    query or fragment. `landed` is the address it ended on (a full URL or a path); None or '' is no address. The one
+    rule and wording for the two drivers and for `factory look --plan`."""
+    path = urlsplit(landed).path if landed else ""
+    if path == urlsplit(look.page).path:
         return ""
-    return f"the browser ended on {landed or 'no address'!r}, not on {look.page!r}, the page the look names"
+    where = repr(path) if path else "no address"  # a path is quoted; the plain words are not one
+    return f"the page ended on {where}, not on {look.page!r}, the page the look names"
 ```
 
 ```python
 # plugins/factory/sfactory/look/providers/chrome.py  (inside ChromeDriver.shoot, replacing the `landed` block)
         href = self._value("location.href")
-        landed = urllib.parse.urlsplit(href).path if isinstance(href, str) else None
-        if fault := landing_fault(landed, look):
+        if fault := landing_fault(href if isinstance(href, str) else None, look):
             shot.why = fault
             return shot
 ```
-Add `landing_fault` to the file's existing import from `..port`.
+Add `landing_fault` to the file's existing import from `..port`; drop `import urllib.parse`, which nothing else in the file uses.
+The other failed shots take the port's wording: `shot.why = NOT_LOADED` (and `cdp.event("Page.loadEventFired",
+LOAD_SECONDS)`), `NO_RESPONSE`, `answered(shot.status)`, `never_appeared(look.wait)`, `UNMEASURED`; the file's own
+`LOAD_SECONDS` goes (import the names from `..port` as the file already does).
 
 ```python
 # plugins/factory/sfactory/look/providers/memory.py  (Page field, and inside MemoryDriver.shoot)
-    lands: str | None = ""  # the path the browser ends on (a redirect); "" for the look's own, None for no address
+    lands: str | None = None  # where the browser ends (a redirect); None for the look's own page, "" for no address
 ...
-        landed = urlsplit(look.page).path if page.lands == "" else (None if page.lands is None else urlsplit(page.lands).path)
-        if fault := landing_fault(landed, look):
+        if fault := landing_fault(look.page if page.lands is None else page.lands, look):
             shot.why = fault
             return shot
 ```
-Add `landing_fault` to the file's import from `..port`.
+Add `landing_fault` to the file's import from `..port`; drop `from urllib.parse import urlsplit`, which nothing else uses.
+The other failed shots take the port's wording as in `chrome.py` (`NOT_LOADED` replaces the hand-typed "30 s").
 
 ```python
 # plugins/factory/sfactory/look/run.py  (request, Reply, serving's ready test, unservable)
 class Reply(NamedTuple):
     status: int
-    path: str  # the path the answer came from, after redirects
+    url: str  # the address the answer came from, after redirects
 
 
 def request(url: str, timeout: float = 2) -> Reply:
@@ -103,10 +126,10 @@ def request(url: str, timeout: float = 2) -> Reply:
     page is requested: `serving` asks it for the ready path, `unservable` for each declared page."""
     try:
         with urllib.request.urlopen(url, timeout=timeout) as response:
-            return Reply(int(response.status), urllib.parse.urlsplit(response.url).path)
+            return Reply(int(response.status), response.url)
     except urllib.error.HTTPError as e:
         e.close()
-        return Reply(e.code, urllib.parse.urlsplit(e.url or url).path)
+        return Reply(e.code, e.url or url)
 
 # in serving:      if request(base + cfg.look.ready).status < 500:
 
@@ -124,11 +147,15 @@ def unservable(cfg: config_mod.Config, looks: list[Look], log: Path, fetch: Call
                 continue
             if not 200 <= reply.status < 300:
                 found.append(f"look:{look.id} page {look.page} answered {reply.status}; {RULE}")
-            elif fault := port.landing_fault(reply.path, look):
+            elif fault := landing_fault(reply.url, look):
                 found.append(f"look:{look.id} page {look.page}: {fault}; {RULE}")
     return found
 ```
-`NamedTuple` joins the `typing` import and `urllib.parse` the urllib imports; build adds `from . import port` and whatever else is missing.
+`NamedTuple` joins the `typing` import; `from .port import Driver` becomes `from .port import Driver, landing_fault`.
+
+`plugins/factory/sfactory/look/cli.py` module docstring: "`--plan` serves the app, requests each page and fails (1) when
+one does not answer with a success status" becomes "... when one does not answer with a success status or ends on another
+path".
 
 ```toml
 # .factory.toml  ([look] comment, line 36)
@@ -143,9 +170,9 @@ A look fails when the page ends on another path than the one it names.
 ```
 with:
 ```
-fails with exit 1, naming the look, its page and the status, when one does not answer with a success status in time, or
-when its request ends on another path (a redirect; `factory look --ready` reports the same). It opens no browser and
-takes no image; `--check` stays a test of the declaration's shape only.
+fails with exit 1, naming the look and its page, and the status it answered or the path it ended on, when one does not
+answer with a success status in time or its request ends on another path (a redirect). It opens no browser and takes no
+image; `--check` stays a test of the declaration's shape only.
 
 The look step's browser holds the same rule for the page it draws: a look fails when the page ends on another path than
 the one it names (a script's navigation, which a request does not see, is caught there only).
@@ -179,76 +206,82 @@ Mutation test addition, in `test_a_route_to_another_page_fails`:
 ```python
         self.assertIn("draws none of them", route_mismatch("/flows/one", "flows", branches))
 ```
-If `/flows/one` turns out to be drawn by the same function as `/flows` (a legitimate shared page), the build picks the real pair for the Desk (a path inside a shared branch) and names it in the test; the assertion must fail before the walk fix.
+`/flows` and `/flows/one` share one branch of `Desk.page` (`engine/engine/desk/server.py`, `if path in ("/flows", "/flows/one")`): a nested `if path == "/flows"` draws `flows_pages.flows_page`, the rest draws `flows_pages.flow_entry_page`, and the `flows` sample draws `flows_page` only. Today's walk counts `flows_page` for `/flows/one`, so the assertion passes wrongly before the walk fix and fails after it.
 
 REVIEW.md of 528: put a blank line between the "Kept in step." paragraph and "Looked at."
 
 ### Tests
 
-`tests/test_look_port.py`: `SCENARIOS` gains `"no_address"`; `MEMORY_PAGES["no_address"] = memory.Page(selectors=PANEL, lands=None)`; `edit()` gains `elif scenario == "no_address": entry(session, "Runtime.evaluate", 0)["result"] = {"result": {"type": "undefined"}}`; the new conformance test:
+`tests/test_look_port.py`: `SCENARIOS` gains `"no_address"`; `MEMORY_PAGES["no_address"] = memory.Page(selectors=PANEL, lands="")`; `edit()` gains `elif scenario == "no_address": entry(session, "Runtime.evaluate", 0)["result"] = {"result": {"type": "undefined"}}`; the new conformance test:
 ```python
     def test_a_page_with_no_address_fails_and_leaves_no_file(self):
-        self.assert_failed("no_address", "ended on 'no address'")
+        shot = self.assert_failed("no_address", port.landing_fault(None, LOOK))
+        self.assertIn("ended on no address, not on '/'", shot.why)
 ```
-(`assert_failed` already checks no "None", no file.) `test_a_page_that_lands_on_another_path_fails` expects `"ended on '/login'"` and `"not on '/', the page the look names"`.
+(`LOOK` stands for the look the suite shoots, page `/`; use the suite's own.)
+(`assert_failed` already checks no "None", no file.) `assert_failed(scenario, why)` now compares the shot's whole `why` with the port's sentence (`assertEqual`), so a driver that keeps its own copy fails the suite: `status_404` → `port.answered(404)`, `no_response` → `port.NO_RESPONSE`, `no_load` → `port.NOT_LOADED`, `selector_missing` → `port.never_appeared(".panel")`, `unmeasurable` → `port.UNMEASURED`, `elsewhere` → `port.landing_fault("/login", look)` and `no_address` → `port.landing_fault(None, look)` (the suite's look, page `/`). The words themselves are pinned once, by literals: `test_a_page_that_lands_on_another_path_fails` also asserts `"ended on '/login'"` and `"not on '/', the page the look names"` are in the `why`, and the `no_address` test asserts `"ended on no address, not on '/'"`.
 
-`tests/test_look_run.py`: `slow` returns `run.Reply(200, url_path)`; the mock in `test_plan_and_take_share_the_request_function` returns `run.Reply(200, urlsplit(url).path)`; new test: a `fetch` returning `Reply(200, "/login")` for `/` gives one line containing "page /", "ended on '/login'" and `RULE`.
+`tests/test_look_run.py`: `slow` returns `run.Reply(200, url)`; the mock in `test_plan_and_take_share_the_request_function` returns `run.Reply(200, url)` (the address asked is where it ended). The new test uses the real `request`, so it proves `request` reads the final address: `CliTest`'s `SERVE` is `python -m http.server`, which answers a folder's path without its trailing slash with a 301 to the slashed path. The test makes a folder `sub` under the test root, declares `page = "/sub"`, runs `--plan`, and asserts exit 1 and that stderr holds "look:home page /sub", "ended on '/sub/'" and `RULE`'s `docs/factory-toml.md#look`.
 
 ## Principles
 
-- principles.reuse: reuses `Page.lands`/`shot_for` seam and the existing `request`; adds only `landing_fault` and `Reply`, because three places need one wording and none held it.
+- principles.reuse: reuses `Page.lands`/`shot_for` seam and the existing `request`; adds only `landing_fault`, the port's failed-shot sentences and `Reply`, because three places need one wording and none held it.
 - principles.a-flow: no behaviour of a process; the look step and `--plan` are the existing flow steps.
 - principles.generic: names no project; the landing rule holds for any served app.
-- principles.root-cause: the missing-href and wording faults are fixed in one owner for both drivers and the plan check, and a conformance scenario covers it.
-- principles.simple: one function, one tuple, edits in place; no new setting.
+- principles.root-cause: the root is that each driver words a failed shot alone; the port now owns every failed shot's sentence and the load timeout, so the missing-href and wording faults are fixed once for both drivers and the plan check, and a conformance scenario covers it.
+- principles.simple: one rule function, a few sentence constants moved to their owner, one tuple, edits in place; no new setting.
 - principles.prior-art: browsers' own navigation model (final URL after redirects, as HTTP clients such as `curl -L -w %{url_effective}` report it) is the fact used.
 - principles.scales: any number of looks and pages; a new driver calls `landing_fault`.
 - principles.a-setting: no new value.
-- principles.one-owner: `port.landing_fault` owns the rule and the sentence; docs point at it.
+- principles.one-owner: `port.landing_fault` owns the rule and its sentence, the port every other failed-shot sentence and `LOAD_SECONDS`; docs point at it.
 - principles.one-pattern: no page drawn.
 - principles.decision-first: the failure sentence names where it ended and what the look names, first.
-- principles.no-magic-values: none added; the landing is read from the response's final URL.
+- principles.no-magic-values: none added; the landing is read from the response's final URL; the memory driver's hand-typed "30 s" becomes `LOAD_SECONDS`.
 
 ## Constraints & Verification
 
 - Compare paths only; query and fragment never fail a look (existing `query_kept` scenario stays).
 - `request` keeps raising `OSError` on no answer; `HTTPError` still returns a `Reply` with its code.
-- `landing_fault` is the only place the sentence is written; no driver or run code repeats it.
+- `landing_fault` is the only place the landing sentence is written, and `port.py` the only place every other failed-shot sentence is; no driver or run code repeats one. The existing sentences keep their words (the conformance suite's assertions stay).
 - No compatibility alias for the int-returning `request`: every caller moves to `Reply`.
-- Do not add a setting or a sleep; tests drive the recorded session and `fetch` stubs.
+- Do not add a setting or a sleep; tests drive the recorded session, `fetch` stubs and the test's own `http.server`.
 
 ## Testing Approach
 
 | # | Test | File | Kind or tier | Description |
 |---|------|------|--------------|-------------|
-| 1 | `test_a_page_with_no_address_fails_and_leaves_no_file` | `tests/test_look_port.py` | conformance (memory and Chrome replay) | `undefined` href fails with "no address", no file |
-| 2 | `test_a_page_that_lands_on_another_path_fails` | `tests/test_look_port.py` | conformance | Quoted wording |
-| 3 | `test_plan_fails_when_the_page_redirects` | `tests/test_look_run.py` | unit | `unservable` reports a redirect with the drivers' wording |
+| 1 | `test_a_page_with_no_address_fails_and_leaves_no_file` | `tests/test_look_port.py` | conformance (memory and Chrome replay) | `undefined` href fails with "ended on no address" (unquoted), no file |
+| 2 | `test_a_page_that_lands_on_another_path_fails` | `tests/test_look_port.py` | conformance | Quoted wording, pinned by literals |
+| 2b | every failed-shot test (`assert_failed`) | `tests/test_look_port.py` | conformance (memory and Chrome replay) | The whole `why` equals the port's sentence: proves no driver keeps its own copy (acceptance criterion 1) |
+| 3 | `test_plan_fails_when_the_page_redirects` | `tests/test_look_run.py` | integration (real `http.server`, real `request`) | `--plan` on a folder path the server redirects (301 to `/sub/`) exits 1 with the drivers' wording |
 | 4 | `test_a_route_to_another_page_fails` | `engine/tests/test_desk_samples.py` | unit | `/flows/one` mutation fails |
-| 5 | `test_the_walk_reads_only_a_branchs_own_body` | `engine/tests/test_desk_samples.py` | unit | A parsed source with an `elif` shows the second branch's page is not counted for the first |
+| 5 | `test_the_walk_reads_only_a_branchs_own_body` | `engine/tests/test_desk_samples.py` | unit | Parses `if path == "/a": return Response(200, a_page())` / `elif path == "/b": return Response(200, b_page())` (with `a_page`, `b_page` in scope) and asserts `_drawn(node, "/a", scope) == {a_page}` |
+
+Red first: write test 5 against the new `_drawn(node, path, scope)` signature with today's body (the `ast.walk(node)` collection) and see it fail because `b_page` is counted for `/a`, not on a `TypeError`; then fix the walk. Test 4's new assertion likewise fails before the walk fix.
 
 Reuse `SESSION`, `MEMORY_PAGES`, `Replay`, `cfg_for`, `SERVE` and `BLOCK`. Run: `python3 -m unittest tests.test_look_port tests.test_look_run`, and `(cd engine && python -m unittest tests.test_desk_samples)`.
 
 ## Implementation Checklist
 
-1. Add `landing_fault` to `plugins/factory/sfactory/look/port.py`.
-2. Modify `plugins/factory/sfactory/look/providers/memory.py`: `lands` may be `None`; use `landing_fault`.
-3. Modify `plugins/factory/sfactory/look/providers/chrome.py`: non-string href is no address; use `landing_fault`.
+1. Add `LOAD_SECONDS`, the failed-shot sentences and `landing_fault` to `plugins/factory/sfactory/look/port.py`.
+2. Modify `plugins/factory/sfactory/look/providers/memory.py`: `lands` defaults to `None`, `""` is no address; use `landing_fault` and the port's sentences.
+3. Modify `plugins/factory/sfactory/look/providers/chrome.py`: non-string href is no address; use `landing_fault`, the port's sentences and `LOAD_SECONDS`.
 4. Modify `plugins/factory/sfactory/look/run.py`: add `Reply`, return it from `request`, update `serving`, extend `unservable`.
-5. Modify `.factory.toml`: reword the `[look]` comment.
-6. Modify `docs/factory-toml.md`: the landing rule in its own paragraph and `--plan` wording.
-7. Modify `docs/designs/528-the-look-step-draws-the-sample-page-instead-of-the-page-the/REVIEW.md`: blank line before "Looked at."
-8. Modify `engine/tests/test_desk_samples.py`: the body-only, path-aware `_drawn`, and the new tests.
-9. Modify `tests/test_look_port.py`: the `no_address` scenario and quoted wording.
-10. Modify `tests/test_look_run.py`: `Reply` stubs and the redirect test.
-11. Run the tests named in Testing Approach and fix what they report.
+5. Modify `plugins/factory/sfactory/look/cli.py`: the `--plan` sentence of the docstring names the redirect.
+6. Modify `.factory.toml`: reword the `[look]` comment.
+7. Modify `docs/factory-toml.md`: the landing rule in its own paragraph and `--plan` wording.
+8. Modify `docs/designs/528-the-look-step-draws-the-sample-page-instead-of-the-page-the/REVIEW.md`: blank line before "Looked at."
+9. Modify `engine/tests/test_desk_samples.py`: write test 5 and the `/flows/one` assertion and see them fail for the walk (Red first, under Testing Approach), then the body-only, path-aware `_drawn`.
+10. Modify `tests/test_look_port.py`: the `no_address` scenario, `assert_failed` comparing the whole `why` with the port's sentence, and the quoted wording.
+11. Modify `tests/test_look_run.py`: `Reply` stubs and the redirect test.
+12. Run the tests named in Testing Approach and fix what they report.
 
 ## Acceptance Criteria
 
-- [ ] `port.landing_fault` is the only place the "ended on" sentence is written (grep finds one).
-- [ ] A missing `location.href` fails the shot with "no address" and leaves no file, for `ChromeDriver` and `MemoryDriver` (`tests/test_look_port.py`).
-- [ ] The landing sentence quotes both paths; the two assertions in `tests/test_look_port.py` match it.
-- [ ] `run.unservable` reports a page whose request ends on another path; `request` returns `Reply`.
+- [ ] `port.landing_fault` is the only place the "ended on" sentence is written, and `port.py` the only file with "did not finish loading", "sent no response", "the page answered", "never appeared" and "could not be measured" among the drivers (grep of `look/providers/` finds none); `LOAD_SECONDS` is defined once, in `port.py`. The conformance suite compares each failed shot's whole `why` with the port's sentence.
+- [ ] A missing `location.href` fails the shot with "ended on no address" (the words unquoted, never "None") and leaves no file, for `ChromeDriver` and `MemoryDriver` (`tests/test_look_port.py`).
+- [ ] The landing sentence quotes both paths when there are two; the two assertions in `tests/test_look_port.py` match it.
+- [ ] `run.unservable` reports a page whose request ends on another path, proved with the real `request` against a server's redirect; `request` returns `Reply`.
 - [ ] `docs/factory-toml.md` states that `--plan` sees a redirect and the browser check sees the rest, in its own paragraph.
 - [ ] `.factory.toml`'s `[look]` comment says "the Desk's pages at their own paths, with sample data and no engine (engine/desk/preview.py)".
 - [ ] The 528 REVIEW.md has a blank line before "Looked at."
@@ -256,4 +289,4 @@ Reuse `SESSION`, `MEMORY_PAGES`, `Replay`, `cfg_for`, `SERVE` and `BLOCK`. Run: 
 
 ## Open Questions
 
-- [ ] The walk fix's mutation case `/flows/one` assumes the Desk draws it with another page than `/flows`. Recommended: the build checks `desk_branches()` and picks a real shared-branch path if not, because the finding names the path from memory.
+- [x] Is `/flows/one` drawn by another page than `/flows`? Yes: `server.py` draws it with `flow_entry_page` inside the shared branch (see the Desk-test paragraph), so the mutation case is real.
