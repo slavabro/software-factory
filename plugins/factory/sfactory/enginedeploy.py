@@ -29,7 +29,11 @@ DEPLOY_ID = re.compile(r"\d{8}T\d{6}Z")  # its UTC start time; the desk serves a
 EXIT_MARK = "factory desk: the upgrade exited with "  # the log's last line once the upgrade has ended
 # The upgrade runs under sh so its log ends with its exit status although nothing waits for it (the desk restarts).
 SPAWN_GRACE = 60  # seconds a just-started deploy counts as running before its upgrade holds the deploy lock
-DEPLOY_SCRIPT = f'"$1" engine upgrade; code=$?; printf "\\n{EXIT_MARK}%s\\n" "$code"; exit "$code"'
+# Its end, done or failed, asks the delivery feed (engine/feedkinds.py, `machine/delivery`) to read now: the rollout
+# that asked for it reads what that feed holds, and looks when it changes (engine/watch.py).
+TELL_DELIVERY = "feed-read feed=machine/delivery"
+DEPLOY_SCRIPT = (f'"$1" engine upgrade; code=$?; printf "\\n{EXIT_MARK}%s\\n" "$code"; '
+                 f'"$1" engine do {TELL_DELIVERY} >/dev/null 2>&1; exit "$code"')
 BUSY_POLL = 2.0  # seconds between looks while a request waits for a running deploy
 _starting = threading.Lock()  # one start at a time in this process (the desk's request threads, the worker's activities)
 

@@ -50,7 +50,7 @@ def all_activities(client: Client, settings: EngineSettings) -> list[Callable[..
         CiActivities().ci_control,
         prod.plan,
         prod.request,
-        prod.check,
+        prod.held,
         prod.waits,
         prod.done,
         sweep_test_servers,

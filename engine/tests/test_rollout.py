@@ -113,8 +113,12 @@ class RolloutTest(unittest.IsolatedAsyncioTestCase):
         handle = await self.start(world, version)
         return await self.feed(handle, world)
 
-    async def feed(self, handle, world: World, turns: int = 10_000) -> RolloutProgress:
+    async def feed(self, handle, world: World) -> RolloutProgress:
         """The delivery feed's turns, a minute apart, each telling the rollout to look, until it ends."""
+        await self.turns(handle, world, 10_000)
+        return await handle.result()
+
+    async def turns(self, handle, world: World, turns: int) -> None:
         for _ in range(turns):
             if (await handle.describe()).status != WorkflowExecutionStatus.RUNNING:
                 break
@@ -124,7 +128,6 @@ class RolloutTest(unittest.IsolatedAsyncioTestCase):
                 await handle.signal(RolloutWorkflow.look)
             except RPCError:
                 break  # it ended meanwhile: nothing waits for a look
-        return await handle.result()
 
     async def test_waves_go_one_after_another_each_healthy_for_its_soak_and_a_tag_is_followed_by_its_request(self):
         world = World()
@@ -170,7 +173,7 @@ class RolloutTest(unittest.IsolatedAsyncioTestCase):
             await self.env.sleep(1)
         await self.env.sleep(3 * 3600)  # no look: the feed's turns stopped
         self.assertEqual(world.reads["production/internal"], 1)  # read once, when it began to wait: never on a clock
-        await self.feed(handle, world, turns=300)  # five hours of turns, each a look, and still nothing reported
+        await self.turns(handle, world, 300)  # five hours of turns, each a look, and still nothing reported
         got = await handle.query(RolloutWorkflow.progress)
         self.assertEqual(got.doing, "deploying")
         self.assertIn("production/internal hasn't reported v1.4 yet", got.says)
