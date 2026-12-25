@@ -500,7 +500,7 @@ class ThePrinciples(unittest.TestCase):
     def test_the_habit_is_written_where_a_send_back_is_handled(self):
         said = " ".join((practices.SKILLS_DIR / "practice-principles" / "SKILL.md").read_text().split())
         self.assertIn("gives twice", said)
-        for skill in ("review-design", "review-code"):
+        for skill in ("review-design",):  # review-code's is code's (tests/test_bar_habit.py)
             with self.subTest(skill=skill):
                 text = (practices.SKILLS_DIR / skill / "SKILL.md").read_text()
                 self.assertIn("principles", text)
