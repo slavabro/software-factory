@@ -1,7 +1,7 @@
 """The task model: one shape for every tracker (docs/designs/backlog.md, section 2). Types and rules only, no I/O.
 
 A task's record is its tracker; the factory reads it through the tracker port (port.py) and keeps a projection of
-it (store.py). `extra` carries every field the tracker returned that the model has no name for, by the tracker's own
+it (store.py). Its comments are part of the ask, so every adapter reads their words. `extra` carries every field the tracker returned that the model has no name for, by the tracker's own
 name, so a page can show it without the model knowing it exists.
 """
 
@@ -51,6 +51,7 @@ class Task:
     closed: str = ""
     marker: str = ""  # what a move job left on it (the old record it came from), so a rerun skips it
     prs: tuple[Mapping[str, Any], ...] = ()  # the PRs that name it, when the tracker knows: {number, url, state, title}
+    comments: tuple[Mapping[str, Any], ...] = ()  # what people added to the ask, oldest first: {author, at, body}
     extra: Mapping[str, Any] = field(default_factory=dict)
 
     @property
@@ -61,7 +62,7 @@ class Task:
         out: dict[str, Any] = {}
         for f in fields(self):
             value = getattr(self, f.name)
-            if f.name == "prs":
+            if f.name in ("prs", "comments"):
                 value = [dict(p) for p in value]
             out[f.name] = list(value) if isinstance(value, tuple) else dict(value) if f.name == "extra" else value
         return out
@@ -73,6 +74,9 @@ class Task:
         values["blocked_by"] = tuple(str(b) for b in values.get("blocked_by") or ())
         values["extra"] = MappingProxyType(dict(values.get("extra") or {}))
         values["prs"] = tuple(MappingProxyType(dict(p)) for p in values.get("prs") or ())
+        values["comments"] = tuple(MappingProxyType({"author": str(c.get("author") or ""), "at": str(c.get("at") or ""),
+                                                     "body": str(c.get("body") or "")})
+                                   for c in values.get("comments") or ())
         return cls(**values)
 
 

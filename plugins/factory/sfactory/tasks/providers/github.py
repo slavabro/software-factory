@@ -7,10 +7,11 @@
     kind, priority, size       labels with the prefix the map names (`kind = "label:kind:"` → kind:feature)
     bucket                     the milestone (`bucket = "milestone"`); none is the inbox
     parent, blocked_by         sub-issues; blocked-by dependencies
+    comments                   the issue's comments: author, time and text, every one
     changes                    issues updated since the cursor, one GraphQL query per 100
     closes on merge            "Closes #12" in a PR's body
 
-Every other field GitHub returns that the model has no name for (assignees, author, comments, other labels, the
+Every other field GitHub returns that the model has no name for (assignees, author, other labels, the
 milestone's due date) is kept in `extra`. Reads are GraphQL, writes REST, both through `gh` (its login is the
 factory's), behind a transport a test replaces with a stand-in GitHub.
 """
@@ -35,13 +36,15 @@ MAP_KEYS = {"in_progress": ("label:",), "approved": ("label:",), "kind": ("label
 DEFAULT_MAP = {"in_progress": "label:status:in-progress", "approved": "label:status:approved", "kind": "label:kind:",
                "priority": "label:priority:", "size": "label:size:", "bucket": "milestone"}
 MARKER = re.compile(r"\n*<!-- factory:moved-from (?P<old>[^ ]+) -->\s*$")
-PAGE = 100
+PAGE = 100  # source: GitHub's GraphQL gives at most 100 nodes of a connection a page
+COMMENT_PAGE = """comments(first: %d, after: $comments) { pageInfo { hasNextPage endCursor }
+  nodes { author { login } createdAt body } }""" % PAGE
 FIELDS = """number databaseId title body state stateReason url createdAt updatedAt closedAt
 labels(first: 50) { nodes { name } } milestone { title dueOn state } parent { number }
 blockedBy(first: 50) { nodes { number } } assignees(first: 10) { nodes { login } } author { login }
-comments { totalCount } closedByPullRequestsReferences(first: 10, includeClosedPrs: true) {
-  nodes { number url state title } }"""
-LIST = """query($owner: String!, $name: String!, $after: String, $since: DateTime) {
+%s closedByPullRequestsReferences(first: 10, includeClosedPrs: true) {
+  nodes { number url state title } }""" % COMMENT_PAGE
+LIST = """query($owner: String!, $name: String!, $after: String, $since: DateTime, $comments: String) {
   repository(owner: $owner, name: $name) {
     issues(first: %d, after: $after, states: [OPEN, CLOSED], filterBy: {since: $since},
            orderBy: {field: UPDATED_AT, direction: ASC}) {
@@ -50,9 +53,12 @@ LIST = """query($owner: String!, $name: String!, $after: String, $since: DateTim
     }
   }
 }""" % (PAGE, FIELDS)
-ONE = """query($owner: String!, $name: String!, $number: Int!) {
+ONE = """query($owner: String!, $name: String!, $number: Int!, $comments: String) {
   repository(owner: $owner, name: $name) { issue(number: $number) { %s } }
 }""" % FIELDS
+MORE_COMMENTS = """query($owner: String!, $name: String!, $number: Int!, $comments: String) {
+  repository(owner: $owner, name: $name) { issue(number: $number) { %s } }
+}""" % COMMENT_PAGE
 LABEL_COLOURS = {"kind": "1d76db", "priority": "b60205", "size": "c5def5", "in_progress": "fbca04",
                  "approved": "5319e7"}
 STAGE_LABELS = ("in_progress", "approved")  # the statuses a label keeps, the one that wins first
@@ -166,8 +172,6 @@ class GitHubTracker:
             extra["assignees"] = people
         if author := (node.get("author") or {}).get("login"):
             extra["author"] = author
-        if comments := (node.get("comments") or {}).get("totalCount"):
-            extra["comments"] = comments
         if other := [name for name in labels if name not in used]:
             extra["labels"] = other
         if milestone.get("dueOn"):
@@ -180,9 +184,22 @@ class GitHubTracker:
             parent=str((node.get("parent") or {}).get("number") or ""),
             blocked_by=tuple(str(n["number"]) for n in (node.get("blockedBy") or {}).get("nodes", [])),
             url=node["url"], created=node["createdAt"], updated=node["updatedAt"], closed=node.get("closedAt") or "",
-            marker=marker, extra=extra,
+            marker=marker, extra=extra, comments=self._comments(node),
             prs=tuple({"number": p["number"], "url": p["url"], "state": p["state"].lower(), "title": p["title"]}
                       for p in (node.get("closedByPullRequestsReferences") or {}).get("nodes", [])))
+
+    def _comments(self, node: Mapping[str, Any]) -> tuple[dict[str, str], ...]:
+        """Every comment on the issue: the page the issue came with, then the rest, a page at a time."""
+        page = node.get("comments") or {}
+        found = list(page.get("nodes") or [])
+        while (page.get("pageInfo") or {}).get("hasNextPage"):
+            owner, name = self._owner_name()
+            issue = self.graphql(MORE_COMMENTS, {"owner": owner, "name": name, "number": node["number"],
+                                                 "comments": page["pageInfo"]["endCursor"]})
+            page = ((issue.get("repository") or {}).get("issue") or {}).get("comments") or {}
+            found += page.get("nodes") or []
+        return tuple({"author": (c.get("author") or {}).get("login") or "ghost", "at": c.get("createdAt") or "",
+                      "body": (c.get("body") or "").strip()} for c in found)
 
     def _list(self, since: str = "") -> list[Task]:
         owner, name = self._owner_name()

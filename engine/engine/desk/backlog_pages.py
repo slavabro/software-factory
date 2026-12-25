@@ -540,7 +540,10 @@ def drawer_html(view: BoardView, b: Board, c: Card, project_id: str, expanded: b
                    else '<p class="note">Its report starts with the first run the engine makes on it.</p>')
     head = (f'<p class="where">On the board: <strong>{e(where)}</strong></p>{run_note}{report_note}'
             f'{actions(start, others, *quiet)}')
-    main = f'<h3>What it asks</h3>{text_html(t.body)}<h3>Fields</h3>{facts(rows)}'
+    said = "".join(f'<p class="note">{e(c["author"] or "Someone")} · {_when(c["at"])}</p>{text_html(c["body"])}'
+                   for c in t.comments)  # part of the ask, as the steps read it
+    main = (f'<h3>What it asks</h3>{text_html(t.body)}' + (f'<h3>Comments</h3>{said}' if said else "")
+            + f'<h3>Fields</h3>{facts(rows)}')
     side = ((f"<h3>Links</h3>{facts(links)}" if links else "") + f"<h3>Runs</h3>{runs}"
             + mechanics([("Key", f"<code>{e(t.key)}</code>"), ("Board column", f"<code>{e(c.column)}</code>"),
                          *([("Moved from", f"<code>{e(t.marker)}</code>")] if t.marker else []),

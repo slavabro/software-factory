@@ -27,8 +27,9 @@ change the task's status, labels or milestone: a flow moves a task, and the flow
 ## 1. Find the task and its design
 
 1. With no key, run `factory task board`, show it and stop.
-2. `factory task show KEY --json` is the task: the body is the ask (description, technical detail, acceptance
-   criteria); kind, parent, size and links are fields of the task. An unknown key: say so and stop.
+2. `factory task show KEY --json` is the task: the body and its `comments` are the ask (description, technical detail,
+   acceptance criteria; a comment adds to or corrects the body, the later one wins); kind, parent, size and links are
+   fields of the task. An unknown key: say so and stop.
 3. `factory task design-path KEY` prints where this task's design file lives. Print it, never build the path yourself.
    The other files (`REVIEW.md`, `mockup.html`, sibling designs) go in the same folder.
 4. If the design file exists, read it. If it is a draft someone is working on, continue it; reset it only when asked.

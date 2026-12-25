@@ -56,7 +56,6 @@ entries = [
   "plugins/factory/sfactory/sdlc.py | compare 255",
   "plugins/factory/sfactory/sdlc.py | const CRON_RANGES",
   "plugins/factory/sfactory/tasks/providers/commands.py | const NOT_FOUND",
-  "plugins/factory/sfactory/tasks/providers/github.py | const PAGE",
   "plugins/factory/sfactory/tasks/providers/jira.py | compare 404",
   "plugins/factory/sfactory/tasks/providers/jira.py | const PAGE",
   "plugins/factory/sfactory/tasks/store.py | const SCHEMA_VERSION",
