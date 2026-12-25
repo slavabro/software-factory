@@ -60,16 +60,6 @@ The queue reproduces (eight looks of `/` take 2.4 s), so the stand-in is faithfu
 | 2 | `engine/engine/desk/server.py` | Modify | `live()` reads through `engine.state`; `/production` reads through `production`; `waiting()` and the inbox page read through `inbox`; `warm()` primes the three |
 | 3 | `engine/tests/test_desk.py` | Modify | Call-count tests: many requests, one read, per page; a change reads again; a failure is not kept |
 
-## Scope
-
-```toml
-files = [
-  "engine/engine/readings.py",
-  "engine/engine/desk/server.py",
-  "engine/tests/test_desk.py",
-]
-```
-
 ## Technical Design
 
 One layer, three reads put behind it; no new cache, setting or per-page case. A page takes the kept value at once; a value older than its reader's `fresh` starts one refresh behind the page; a reader declared `local` is expired by `Readings.changed()` (called after every action), so the next look after a change reads again and a person sees what they did.

@@ -539,5 +539,5 @@ async def policy_save(client: Any, settings: EngineSettings, project: str, field
         raise ProductionError(str(e)) from None
     ops.log_action(settings, who, "production-settings", project,
                    [[c["where"], c["setting"], c["before"], c["after"]] for c in shown["changes"]],
-                   {"pr": made["url"], "workflow": made["workflow"]})
+                   {"workflow": made["workflow"]})
     return made

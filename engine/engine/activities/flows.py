@@ -60,7 +60,7 @@ from engine import behind, discuss, factory
 from engine import prlisten, process, sleeps
 from engine.activities.repo import HEARTBEAT_EVERY, gone_on
 from engine import settings as settings_mod
-from engine.recorded import recorded
+from engine.recorded import confirmed
 from engine.factory import agentsession, config, identity, install
 from engine.factory import brief as factory_brief
 from engine.factory import flow as factory_flow
@@ -1057,8 +1057,7 @@ async def started(client: Client, workflow_id: str) -> str:
     from engine.workflows.flow import FlowWorkflow
 
     handle = client.get_workflow_handle_for(FlowWorkflow.run, workflow_id)
-    execution = (await handle.describe()).run_id
-    if await recorded(lambda: runlog.started_by(execution) is not None, client, workflow_id):
+    if not await confirmed(client, workflow_id):  # no worker yet, or an older build: on its way
         return ""
     described = await handle.describe()
     if described.status != WorkflowExecutionStatus.COMPLETED:
