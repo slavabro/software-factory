@@ -18,6 +18,9 @@ from pathlib import Path
 from . import runlog
 
 OVER_BUDGET = "budget"  # an ask's kind: the step ran past its time budget, and the person says continue or stop
+# an ask's kind: a call the session made declared a bound and it passed with nothing heard; the session works on, and
+# the person says stop it or keep waiting (it is not a wait for the person: the run holds its place)
+OVERDUE = "overdue"
 
 
 def folder(run_id: str) -> Path:
@@ -99,6 +102,39 @@ def answer(run_id: str, step: str, words: str, who: str) -> dict[str, str] | Non
     return found[-1]
 
 
+def withdraw(run_id: str, step: str, kind: str) -> bool:
+    """The question of `kind` the step waits on no longer stands (the session was heard again, or ended): it goes,
+    unanswered, and was no one's wait. Whether one went."""
+    found = asks(run_id, step)
+    if not found or found[-1]["answer"] or found[-1]["kind"] != kind:
+        return False
+    _write_asks(run_id, step, found[:-1])
+    return True
+
+
+def _heard_path(run_id: str, step: str) -> Path:
+    return folder(run_id) / f"{step}.heard.json"
+
+
+def hear(run_id: str, step: str, what: str, at: str, overdue: bool = False) -> None:
+    """What the step's session was last heard doing, and when (as the run log writes a time): what a face shows of a
+    session at work. `overdue`: the bound that state declared has passed with nothing heard since."""
+    path = _heard_path(run_id, step)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_suffix(".heard.tmp")
+    tmp.write_text(json.dumps({"what": what, "at": at, "overdue": overdue}))
+    tmp.replace(path)
+
+
+def heard(run_id: str, step: str) -> dict[str, object] | None:
+    """What the step's session was last heard doing ({"what", "at", "overdue"}); None when nothing was heard."""
+    try:
+        data = json.loads(_heard_path(run_id, step).read_text())
+    except (OSError, ValueError):
+        return None
+    return data if isinstance(data, dict) else None
+
+
 def waiting_since(run_id: str, step: str) -> str:
     """When the question the open step waits on was asked (as the run log writes a time); "" when none waits."""
     found = asks(run_id, step)
@@ -109,7 +145,9 @@ def settle(run_id: str, step: str, seq: int) -> list[dict[str, str]]:
     """The step (attempt `seq`) has ended: what it asked and was answered, for its record; the asks go. A question
     still waiting was the person's wait until now: kept as a `runlog.WAITED` hook, as an answered one is."""
     found = asks(run_id, step)
-    if since := waiting_since(run_id, step):
+    if waiting_kind(run_id, step) == OVERDUE:  # asked while the session worked on: no one's wait
+        withdraw(run_id, step, OVERDUE)
+    elif since := waiting_since(run_id, step):
         start, end = runlog.parse_ts(since), runlog.parse_ts(runlog.now())
         if start and end and end > start:
             runlog.hook(run_id, seq, runlog.WAITED, "a person's answer to its question, never given", "person", 0,

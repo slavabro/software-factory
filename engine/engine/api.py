@@ -45,7 +45,6 @@ T = TypeVar("T")
 Scope = Literal["read", "act", "machine"]
 # source: the API's version, in every answer and path (/api/v1): docs/designs/platform.md
 VERSION = 1
-NOTE_CHARS = 300  # a schedule's pause note: enough to say why
 
 
 # ---- the one encoder -----------------------------------------------------------------------------------------------
@@ -194,7 +193,7 @@ def _schedule(pause: bool) -> Callable[[Ctx, dict[str, str]], Any]:
         [sid] = _need(f, "schedule")
         if not any(sid.startswith(f"schedule/{p}/flow-") for _, p in ops.ci_projects(ctx.settings)):
             raise Refused("no such flow schedule in the engine's projects", 404, "not-found")
-        note = f.get("note", "").strip()[:NOTE_CHARS] or None
+        note = f.get("note", "").strip() or None  # the person's words, whole
         act = ops.pause if pause else ops.resume
         return ctx.on_engine(lambda c: act(c, ctx.settings, sid, note, who=ctx.who))
     return run
@@ -930,7 +929,8 @@ def _run(ctx: Ctx, p: dict[str, str]) -> Any:
     run = factory_runlog.get(_need(p, "id")[0])
     if run is None:
         raise Refused("no such run", 404, "not-found")
-    return {"run": run, "actions": ops.run_actions(run.id), "outputs": ops.run_outputs(run.id)}
+    return {"run": run, "actions": ops.run_actions(run.id), "outputs": ops.run_outputs(run.id),
+            "heard": ops.run_heard(run)}
 
 
 def _kept(ctx: Ctx, p: dict[str, str]) -> Any:

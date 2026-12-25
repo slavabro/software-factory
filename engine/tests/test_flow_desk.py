@@ -324,6 +324,17 @@ class FlowRenderTest(unittest.TestCase):
         self.assertIn("Runs <code>make deploy</code>; a failure stops the flow. It touches production.",
                       pages.step_sentence(v, prod, {}))
 
+    def test_a_session_at_work_says_what_it_was_last_heard_doing_and_whether_it_is_overdue(self):
+        settings = settings_mod.EngineSettings(time_zone="UTC")
+        v = view()
+        run = v.spend["runs"][0]
+        self.assertNotIn("Last heard", pages.run_page(settings, v, run, []))
+        heard = ops.Heard("build", "a Bash call in flight: make all", "2026-12-01T00:00:00+00:00", 2520)
+        self.assertIn("<dt>Last heard</dt><dd>42 min ago: a Bash call in flight: make all</dd>",
+                      pages.run_page(settings, v, run, [], heard=heard))
+        overdue = ops.Heard("build", "a Bash call in flight: make all", "2026-12-01T00:00:00+00:00", 2520, True)
+        self.assertIn("past the bound its own call declared", pages.run_page(settings, v, run, [], heard=overdue))
+
     def test_a_run_sleep_held_up_says_so_beside_how_long_it_took(self):
         settings = settings_mod.EngineSettings(time_zone="UTC")
         v = view()
@@ -1500,6 +1511,18 @@ class FlowDeskTest(unittest.TestCase, Isolated, Served):
                     {"run": "nope", "seq": 1, "name": "plan.md"}):
             self.assertEqual(self.get("/kept?" + urlencode(bad))[0], 404, bad)
 
+    def test_the_flows_of_one_project_share_one_read_of_its_transcripts(self):
+        (self.repo / ".factory/processes/caller.json").write_text(json.dumps(
+            {"name": "Caller", "runs_in": ["session"], "triggers": [{"manual": True}],
+             "steps": [{"id": "last", "block": "factory:verify"}]}))
+        git("add", "-A", cwd=self.repo)
+        git("commit", "-q", "-m", "a second flow", cwd=self.repo)
+        git("push", "-q", "origin", "main", cwd=self.repo)
+        with mock.patch.object(ops, "flow_usage", wraps=ops.flow_usage) as read:
+            for process in ("feature", "caller", "feature"):
+                self.assertEqual(self.get(f"/flow?project=local/demo&process={process}")[0], 200)
+        self.assertEqual([c.args[1:] for c in read.call_args_list], [("local/demo",)])  # one read, by the project
+
     def test_a_draft_change_never_reads_the_transcripts_again(self):
         self.assertEqual(self.get("/flow?project=local/demo&process=feature")[0], 200)  # the one slow read
         with mock.patch.object(ops, "flow_usage", side_effect=AssertionError("read again")) as read:
@@ -1598,6 +1621,23 @@ class FlowDeskTest(unittest.TestCase, Isolated, Served):
         self.assertIn("2 changes not published", page)
         self.assertNotIn('id="step-pair.one"', page)
 
+    def test_the_flow_page_shows_what_sdlc_check_says_of_it(self):
+        """A finding is seen where the flow is managed: the page and the API read it from the one check."""
+        (self.repo / ".claude/skills/tidy").mkdir(parents=True)
+        (self.repo / ".claude/skills/tidy/SKILL.md").write_text(
+            "---\nname: tidy\ndescription: Tidies. Use when asked.\n---\n\nRun `make lint` before you finish.\n")
+        (self.repo / ".factory/processes/tidy.json").write_text(json.dumps({
+            "name": "Tidy", "runs_in": ["session"], "triggers": [{"manual": True}],
+            "steps": [{"id": "tidy", "block": "skill:tidy", "after": [{"name": "lint", "run": "make lint"}]}]}))
+        git("add", "-A", cwd=self.repo)
+        git("commit", "-q", "-m", "tidy", cwd=self.repo)
+        git("push", "-q", "origin", "main", cwd=self.repo)
+        status, _, body = self.get("/flow?project=local/demo&process=tidy")
+        self.assertEqual(status, 200, body)
+        self.assertIn("says of this flow, as merged", body)
+        self.assertIn("which the step&#x27;s after action (lint) already runs", body)
+        self.assertEqual(len(ops.flow_view(settings_mod.load(), "local/demo", "tidy").findings["warnings"]), 1)
+
     def test_add_a_flow_from_the_repos_skills_through_a_preview_and_a_pr(self):
         for skill in ("write-plan", "ship-it"):
             (self.repo / ".claude/skills" / skill).mkdir(parents=True)
@@ -1610,6 +1650,12 @@ class FlowDeskTest(unittest.TestCase, Isolated, Served):
         self.assertEqual(status, 200, body)
         self.assertIn('<code>write-plan</code></td><td data-label="What it does">Does write-plan.</td>', body)
         self.assertIn("<code>approve</code>", body)
+        self.assertIn("<code>factory:skillcheck</code>", body)  # what code can do is a script step (rules §7)
+        status, _, body = self.get("/confirm?" + urlencode({"action": "sdlc-init", "project": "local/demo",
+                                                           "process": "tidy", "name": "T",
+                                                           "steps": "write-plan, factory:skillcheck"}))
+        self.assertEqual(status, 200, body)
+        self.assertIn("Script: code runs factory:skillcheck", body)
         # a step that is no skill of the repo, and a flow that exists, are refused on the preview
         for steps, process in (("write-plan,nope", "quick"), ("write-plan", "feature")):
             status, _, _ = self.get("/confirm?" + urlencode({"action": "sdlc-init", "project": "local/demo", "process": process,

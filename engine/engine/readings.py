@@ -42,7 +42,7 @@ READERS: dict[str, Reader] = {r.kind: r for r in (
     Reader("github.ci", "GitHub", fresh=600, stale=1800, retry=60),  # main's latest CI run, per project
     Reader("github.prs", "GitHub", fresh=600, stale=1800, retry=60),  # the factory's open PRs, per project
     Reader("ci.snapshot", "GitHub Actions", fresh=30, stale=300, retry=30),  # a project's CI: targets, runs, runners
-    Reader("flow.usage", "the session transcripts", fresh=120, stale=900, heavy=True),  # a flow's spend and runs
+    Reader("flow.usage", "the session transcripts", fresh=120, stale=900, heavy=True),  # a project's spend, every flow's part
     Reader("costs", "the session transcripts", fresh=120, stale=900, heavy=True),  # the costs page
     Reader("flows.figures", "the session transcripts and the run log", fresh=120, stale=900, heavy=True),  # every flow's runs and spend
     Reader("flows.catalogue", "the repos' flows", fresh=30, stale=300, retry=30, local=True),  # every flow, at its merge

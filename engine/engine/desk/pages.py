@@ -2020,7 +2020,7 @@ def hook_line(a: dict[str, Any], settings: EngineSettings) -> str:
 
 
 def run_page(settings: EngineSettings, view: ops.FlowView, run: dict[str, Any], actions_done: list[dict[str, Any]],
-             plan: ops.EntryPlan | None = None, slept: ops.Slept | None = None) -> str:
+             plan: ops.EntryPlan | None = None, slept: ops.Slept | None = None, heard: ops.Heard | None = None) -> str:
     by_id = {x["id"]: x for x in view.plan}
     acts: dict[int, list[dict[str, Any]]] = {}
     for a in actions_done:
@@ -2059,6 +2059,10 @@ def run_page(settings: EngineSettings, view: ops.FlowView, run: dict[str, Any], 
         facts_.append(("Machine slept", f'{took(slept.slept)}{f" during {e(during)}" if during else ""} '
                                         f'<span class="note">(its work waited; awake {took(slept.awake)} of that '
                                         f'step{power})</span>'))
+    if heard is not None:  # a session at work: what its own record last said, and when; no bound of ours
+        overdue = (' <span class="note">(past the bound its own call declared: you are asked whether to stop it)'
+                   '</span>' if heard.overdue else "")
+        facts_.append(("Last heard", f'{took(heard.seconds)} ago: {e(heard.what)}{overdue}'))
     why = ui_detail.callout("failed", e(run["why"]), "Why it ended") if run.get("why") else ""
     because = f'<p class="note">Why it started: {e(run["started_because"])}</p>' if run.get("started_because") else ""
     steps = table([Col("#", num=True, phone=False), Col("Step", phone=False), Col("Kind"), Col("Started"),
@@ -2276,6 +2280,18 @@ BASE_HINT = ("Open a step for how it runs and what it asks. What it costs and it
              "see Projects.")
 
 
+def checked(view: ops.FlowView) -> str:
+    """What `factory sdlc check` says of the flow as merged, where the flow is managed: nothing when it says nothing."""
+    lines = [("Problem", x) for x in view.findings.get("errors", [])] + [("Warning", x) for x in
+                                                                          view.findings.get("warnings", [])]
+    if not lines:
+        return ""
+    items = ui_detail.plain_list(f"<strong>{word}:</strong> {e(text)}" for word, text in lines)
+    state = "failed" if view.findings.get("errors") else "degraded"
+    return str(ui_detail.callout(state, f"<code>factory sdlc check</code> says of this flow, as merged:{items}",
+                                 plural(len(lines), "finding")))
+
+
 def flow_page(settings: EngineSettings, view: ops.FlowView, prs: Reading[tuple[PR, ...]] | None, form: str = "",
               notice: str = "", scheduled: list[ops.FlowSchedule] | None = None, just_added: str = "",
               refused: tuple[str, str] | None = None, spend_read: Reading[Any] | None = None,
@@ -2320,7 +2336,7 @@ def flow_page(settings: EngineSettings, view: ops.FlowView, prs: Reading[tuple[P
                                  {x["id"]: x["name"] for x in view.plan}, goals[0], goals[1],
                                  lambda key: figures.behind_url(view.process, key, project=view.project_id),
                                  ops.FLOW_WINDOW_DAYS)
-    body = (notice + lede(f"{finding} {info(explain)}") + (as_of(spend_read) if spend_read else "")
+    body = (notice + lede(f"{finding} {info(explain)}") + checked(view) + (as_of(spend_read) if spend_read else "")
             + trigger_read_html(view) + times
             + flow_body(settings, view, prs, form, scheduled or [], just_added, refused))
     if form:
@@ -2332,9 +2348,10 @@ def flow_page(settings: EngineSettings, view: ops.FlowView, prs: Reading[tuple[P
 STEPS_EXAMPLE = "design-task, review-design:opus, approve, implement-feature:opus, verify"
 
 
-def setup_page(settings: EngineSettings, project_id: str, skills: dict[str, str], form: str,
+def setup_page(settings: EngineSettings, project_id: str, skills: dict[str, str], scripts: dict[str, str], form: str,
                values: dict[str, str] | None = None) -> str:
-    """Set up a flow from the repo's own skills: pick the order; the next page shows what it makes."""
+    """Set up a flow from the repo's own skills and the scripts it can run: pick the order; the next page shows what
+    it makes. What code can do is a script step, never an agent's (engineering rules §7)."""
     v = {"process": "feature-delivery", "name": "Feature delivery", "steps": "", **(values or {})}
     rows = [[f"<code>{e(name)}</code>", e(does)] for name, does in skills.items()]
     rows += [["<code>approve</code>", "You decide: approve, ask for changes (back to the first step) or reject."],
@@ -2342,16 +2359,20 @@ def setup_page(settings: EngineSettings, project_id: str, skills: dict[str, str]
                                       "agent step before it."],
              ["<code>open-pr</code>", "Pushes the run’s branch and opens its PR; added at the end when the list leaves "
                                        "it out."]]
+    rows += [[f"<code>{e(ref)}</code>", e(does)] for ref, does in scripts.items() if ref not in
+             ("factory:verify", "factory:open-pr")]  # those two are named above
     fields = [ui_form.field("Flow id", f'<input type="text" name="process" id="setup-process" value="{e(v["process"])}" '
                             'required pattern="[a-z][a-z0-9-]*">', for_id="setup-process"),
               ui_form.field("Name", f'<input type="text" name="name" id="setup-name" value="{e(v["name"])}" required>',
                             for_id="setup-name"),
               ui_form.field("Steps, in order", f'<input type="text" name="steps" id="setup-steps" value="{e(v["steps"])}" '
                             f'placeholder="{e(STEPS_EXAMPLE)}" required>', for_id="setup-steps", wide=True,
-                            help="A skill, or skill:model to run it on its own context with that model.")]
+                            help="A skill, or skill:model to run it on its own context with that model; a script by "
+                                 "its name (factory:skillcheck). A step code can do is a script: a skill is for "
+                                 "judgment.")]
     flow_form = ui_form.form_grid(fields, "/act/sdlc-init", hidden({"project": project_id, "form": form}),
                                   ui.actions('<button type="submit">Preview…</button>'))
-    body = (lede(f"A flow is the order {e(project_id)}’s work goes through, from its own skills. You choose the steps; "
+    body = (lede(f"A flow is the order {e(project_id)}’s work goes through, from its own skills and scripts. You choose the steps; "
                  "the next page shows what it makes, and confirming opens a PR in the repo.")
             + part("Your flow", flow_form)
             + part("What it can use", table([Col("Step", phone=False), Col("What it does")], rows)))
@@ -2367,8 +2388,10 @@ def confirm_setup(settings: EngineSettings, project_id: str, values: dict[str, s
                    else "Agent, in your conversation")
         elif step["block"] == "factory:approve":
             how = "You decide"
-        else:
+        elif step["block"] == "factory:verify":
             how = "Check: the repo’s [verify] commands"
+        else:
+            how = f"Script: code runs {step['block']}"
         rows.append([str(i), f'<strong>{e(step["id"])}</strong>', how])
     body = (f'<p>Set up <strong>{e(values["name"])}</strong> (<code>{e(values["process"])}</code>) in '
             f'<strong>{e(project_id)}</strong>:</p>'
