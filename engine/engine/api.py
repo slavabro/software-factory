@@ -934,7 +934,9 @@ READS: dict[str, Read] = {r.name: r for r in (
     Read("report", "/projects/{project}/reports/{subject}", "the engine's facts about one piece of work: its state, stage, step times against their usual and proof counts",
          lambda ctx, p: _work_report(ctx, p)),
     Read("flow", "/projects/{project}/flows/{process}", "one flow: its steps, spend and runs; spend.times and each step's times "
-         "hold each timing figure's value and backing, and a step's latest reasons", _flow),
+         "hold each timing figure's value and backing, and a step's latest reasons; trigger_read: the step a flow that "
+         "decides at its trigger reads first (\"\" none), and trigger_reads: what those reads found over the window "
+         "(looked, started, idle, last_at, last_said)", _flow),
     Read("ruler", "/projects/{project}/ruler", "the ruler over a window (since: 7d, 2w or a date, default 7d; until: "
          "a date, default now; process: one flow): per flow, each task's time split into machine, waiting for a "
          "person and in a queue, failed runs by class, the share of machine time on repeated steps, landings and "

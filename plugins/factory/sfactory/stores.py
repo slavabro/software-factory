@@ -54,6 +54,8 @@ STORES = (
     # the last run number each flow took in each second on this machine, which every run log's version numbers on
     # from: its form never changes (a new version would number from 0 again)
     Store("run-ids", 1, ".db", "sfactory/runlog.py"),
+    # every read of a flow that decides at its trigger (sdlc.trigger_read): when, what it found, the run it started
+    Store("trigger-reads", 1, ".db", "sfactory/runlog.py"),
     Store("api", 1, ".db", "engine/tokens.py"),
     # what was seen, by project: one JSON file each; 2: the newest succeeded rollout too
     Store("production-events", 2, "", "engine/watch.py"),
