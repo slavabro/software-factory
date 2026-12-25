@@ -1772,7 +1772,7 @@ class StartsAndWaits(unittest.TestCase):
         self.assertTrue(self.in_workflow("resume", acts.flow_resume, at).ok)
         step = StepInput(repo=str(self.repo), paths=paths, run_id=run.id)
         for act, inp in ((repo_acts.deliver_report, step), (repo_acts.remove_worktree, step), (acts.flow_close, at),
-                         (acts.flow_fail, at.model_copy(update={"problem": "late"}))):
+                         (acts.flow_close, at.model_copy(update={"problem": "late"}))):
             self.assertEqual(self.in_workflow("first", act, inp).message, "the run goes on in resume", act)
         now = runlog.get(run.id)
         self.assertEqual((bool(now.ended), now.workflow, kept.read_text()), (False, "resume", "the resumed run's"))
@@ -1793,7 +1793,7 @@ class StartsAndWaits(unittest.TestCase):
             with self.assertRaisesRegex(Exception, "cannot be read"):
                 self.in_workflow("answer", acts.flow_answer, at.model_copy(update={
                     "outcome": "approved", "who": "cli", "person": True}))
-        failed = self.in_workflow("answer", acts.flow_fail, at.model_copy(update={"problem": "cannot be read"}))
+        failed = self.in_workflow("answer", acts.flow_close, at.model_copy(update={"problem": "cannot be read"}))
         self.assertEqual(failed.message, "the run goes on in first")
         now = runlog.get(run.id)
         self.assertEqual((now.workflow, bool(now.ended), now.open_step.step), ("first", False, "approve"))  # it waits
