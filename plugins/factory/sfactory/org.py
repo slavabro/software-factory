@@ -48,7 +48,7 @@ class Department:
     skills: list[str] = field(default_factory=list)
     agents: list[str] = field(default_factory=list)  # subagent types
     capabilities: list[str] = field(default_factory=list)
-    fixes_line: bool | None = None  # a task of a kind it owns fixes the line: it starts over a limit (limits.fixes)
+    fixes_line: bool | None = None  # a task of a kind it owns fixes the line: it starts over a limit (limits.fixers)
 
 
 @dataclass

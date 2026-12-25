@@ -13,12 +13,11 @@ import os
 import re
 import subprocess
 from collections.abc import Callable
-from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, TypeVar
 
-from engine.factory import config
+from engine.factory import atonce, config
 from engine.factory import gh as factory_gh
 from engine.factory import org as factory_org
 
@@ -162,7 +161,4 @@ class GitHub:
 
     def repos(self, roots: list[Path]) -> dict[str, RepoGitHub]:
         """Every repo's reads at once, so a page waits for the slowest repo, not the sum."""
-        if not roots:
-            return {}
-        with ThreadPoolExecutor(max_workers=min(8, len(roots))) as pool:
-            return dict(zip((str(r) for r in roots), pool.map(self.repo, roots)))
+        return dict(zip((str(r) for r in roots), atonce.run(self.repo, roots, atonce.machine().remote)))

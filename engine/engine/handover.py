@@ -18,7 +18,7 @@ from engine.settings import EngineSettings
 
 
 def _done(project_id: str, handover: str) -> bool:
-    return any(r.data.get("handover") == handover for r in factory_runlog.runs(project_id))
+    return bool(factory_runlog.find(project_id, data={"handover": handover}, limit=1))
 
 
 async def hand_over(client: Client, settings: EngineSettings, project_id: str, source: str,

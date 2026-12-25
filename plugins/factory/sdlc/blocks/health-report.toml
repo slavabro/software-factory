@@ -1,4 +1,5 @@
 kind = "script"
+role = "health_report"
 name = "The health verdict"
 does = "Says each earlier check of the run in words (passes or fails, how long, why) and ends the step failed when any check failed, so the run's own result is the project's health. The checks before it each go on after a failure, so one report names every problem."
 run = ["factory doctor report \"$FACTORY_RUN\""]

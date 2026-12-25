@@ -119,7 +119,7 @@ class ExpansionTests(Base):
                                             'skill = "fill-template"\nruns_in = ["session", "engine"]\n')
         report = flow_of(
             {"id": "facts", "block": "repo:make", "makes": ["facts.md"]},
-            {"id": "write", "block": "repo:author", "model": "opus", "budget_minutes": 20, "makes": ["report.md"],
+            {"id": "write", "block": "repo:author", "model": "opus", "makes": ["report.md"],
              "instructions": "Write the report.", "inputs": {"facts": {"from": "facts", "file": "facts.md"}}},
             {"id": "approve", "block": "factory:approve",
              "exits": {"revise": "revise-write", "changes": "write", "rejected": "end"}},
@@ -137,7 +137,7 @@ class ExpansionTests(Base):
         side = by["report.revise-write"]
         self.assertEqual((side["resume"], side["exits"]), ("report.write", {"ok": "report.approve"}))
         self.assertEqual({k: side.get(k) for k in sdlc.INHERITED},
-                         {"model": "opus", "budget_minutes": 20, "makes": ["report.md"], "before": None, "after": None,
+                         {"model": "opus", "makes": ["report.md"], "before": None, "after": None,
                           "inputs": {"facts": {"from": "report.facts", "file": "facts.md"}}})
         self.assertEqual(side["instructions"], "Write the report.\n\n" + flow.REVISE_ONLY)
         self.assertEqual(made.left_out, [])  # the resumed step is there under its new id: the side path stays

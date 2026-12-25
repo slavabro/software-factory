@@ -32,13 +32,12 @@ import subprocess
 import time
 from collections import Counter, defaultdict
 from collections.abc import Callable
-from concurrent.futures import ProcessPoolExecutor
 from dataclasses import asdict, dataclass, field
 from fnmatch import fnmatch
 from pathlib import Path
 from typing import Any
 
-from . import identity
+from . import atonce, identity
 from . import runner
 from . import sdlc, usage
 from . import config as config_mod
@@ -1056,12 +1055,8 @@ class Report:
 
 
 def _read_all(paths: list[Path], corrections, workers: int) -> list[Session]:
-    args = [(str(p), corrections) for p in paths]
-    if workers <= 1 or len(paths) < 8:
-        found = [read_session(*a) for a in args]
-    else:
-        with ProcessPoolExecutor(max_workers=workers) as pool:
-            found = list(pool.map(_read_one, args, chunksize=4))
+    """Each transcript read in a process of its own, `workers` at once: parsing holds the interpreter."""
+    found = atonce.run(_read_one, [(str(p), corrections) for p in paths], workers, processes=True)
     return [s for s in found if s]
 
 
@@ -1096,7 +1091,7 @@ def scan(cfg: Config, since: str | None = None, all_repos: bool | None = None, p
     pdir = projects_dir or Path(eff.projects_dir).expanduser()
     corrections = ([(f"pattern-{i + 1}", rx) for i, rx in enumerate(eff.corrections)] if eff.corrections else None)
     paths = transcripts(pdir, cutoff) if pdir.is_dir() else []
-    sessions = _read_all(paths, corrections, workers if workers is not None else min(8, os.cpu_count() or 1))
+    sessions = _read_all(paths, corrections, workers if workers is not None else atonce.machine().local)
     for s in sessions:
         place(s)
     adopt(sessions)

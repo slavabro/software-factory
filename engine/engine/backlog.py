@@ -97,9 +97,16 @@ def dispatch_queue(settings: EngineSettings, project_id: str) -> Any:
             raise ops.OpError(str(e)) from None
 
 
-def dispatch_passed_over(project_id: str) -> dict[str, str]:
+def dispatch_flow(settings: EngineSettings, project_id: str) -> str:
+    """The project's dispatch flow, as merged (dispatch.flow_id: found by its starting step); "" when it has none."""
+    _, ref = _project(settings, project_id)
+    with flow_acts.merged(ref) as project:
+        return str(factory_dispatch.flow_id(project))
+
+
+def dispatch_passed_over(project_id: str, flow_id: str) -> dict[str, str]:
     """Task -> why the last triage left it, for the strip."""
-    return dict(factory_dispatch.passed_over(project_id, datetime.now(timezone.utc)))
+    return dict(factory_dispatch.passed_over(project_id, flow_id, datetime.now(timezone.utc)))
 
 
 def runnable(view: BoardView, card: Any) -> list[tuple[Any, bool]]:
