@@ -1,9 +1,11 @@
 # Review: #537 Eval cases for the review gate and design-task skills
 
-**What changes:** three new paid eval cases (two for the review gate, one for design-task), a higher case cap in `tests/test_evals.py`, and a README note. No skill changes.
+**What changes:** three new paid eval cases: one for design-task, and two for the no-magic-values rule, built from the principles practice's own fixture. The cap on the number of cases in `tests/test_evals.py` is removed, and the README is updated. No skill changes.
 
-**Decide:** the task asks to check `re-read: resolved` and `left.md`, but the gate no longer fixes anything (it only reports). The design grades what the gate does now: every lens has a verdict in `review.json`, the blocking finding is in it, nothing is edited. Agree?
+**Moved to #577 (your decision at the build):** the four cases that need `Bash`. These are the two review-gate cases and the two no-magic-values cases on a diff. The `evals` tier in `.factory.toml` grants only `Write` and `Edit`, so they could not run git there. #577's design lists `.factory.toml`, so its build can grant `Bash`. Here, the tier, the README and the test agree.
 
-**Limits:** "nothing written in the kept folder" can only be approximated if the eval tool cannot assert absence. Cost under $0.20 per case is measured in the build, not guaranteed here.
+**Decide:** nothing open. The review-gate question (grade what the gate does now, not `re-read: resolved` and `left.md`) moved to #577 with its cases.
 
-**Changed after your review:** (1) four cases for the no-magic-values rule: a diff and a design that add an unreasoned poll interval, retry count or timeout (the code and architect lenses must each flag it, the principles design check must mark it blocking), and a diff and a design that wait on an existing event (nothing may flag it). (2) The case-count bound is removed, not raised; the test now only needs the suite to be non-empty. Total new cases: seven.
+**Limits:** cost under $0.20 per case is measured by the run's evals step, not guaranteed here. The two design cases read their design from `skills/practice-principles/references/fixture.md` in the plugin. If the run cannot find that file, the case stops and names the path it looked for.
+
+**Changed after your review:** (1) Two cases for the no-magic-values rule. They run the principles check on the fixture's two excerpts: the one that polls for failed runs must be marked blocking, and the one that waits on the `run.failed` event must get no magic-value finding. (2) The case-count bound is removed, not raised: the test now only needs the suite to be non-empty. Total new cases: three.

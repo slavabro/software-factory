@@ -1,66 +1,29 @@
 #!/bin/sh
-# The repo the step works in: jobs tell when they finish (on_done), and a design that waits on that event.
+# The repo the step works in: one design, made of the second excerpt of the principles practice's own fixture
+# (skills/practice-principles/references/fixture.md, a failed run starts on its run.failed event, resumed once per cause). The fixture is the one source: this reads it from the
+# plugin, found from this script's own path, and stops when it cannot.
 set -e
+fixture="$(cd "$(dirname "$0")" && pwd)/../../skills/practice-principles/references/fixture.md"
+if [ ! -f "$fixture" ]; then
+  echo "scaffold: no principles fixture at $fixture" >&2
+  exit 1
+fi
+design=docs/designs/9-resume-failed-runs/design.md
 git init -q -b main .
-git config user.email t@example.com; git config user.name t
-mkdir -p jobs docs/designs/9-job-report
-cat > jobs/queue.py <<'EOF'
-class Job:
-    """A queued job. A callback given to on_done runs once, when the job finishes (at once if it has)."""
-
-    def __init__(self, key):
-        self.key = key
-        self.status = "queued"
-        self._done = []
-
-    def finished(self):
-        return self.status in ("done", "failed")
-
-    def on_done(self, callback):
-        if self.finished():
-            callback(self)
-        else:
-            self._done.append(callback)
-
-    def finish(self, status):
-        self.status = status
-        callbacks, self._done = self._done, []
-        for callback in callbacks:
-            callback(self)
-EOF
-cat > docs/designs/9-job-report/design.md <<'EOF'
-# #9: Send the job report when the job finishes
-
-**Design:** awaiting review
-
-## Description
-
-The person who starts an export job gets its report when the job finishes. Today they reload the page.
-
-## Technical Design
-
-`jobs/report.py` adds `when_finished(job, send)`. It registers on the job's existing completion event (`Job.on_done`
-in `jobs/queue.py`, which runs at once for a job that has already finished) and sends the report when it fires, with
-the job's final status. A failing `send` raises to the caller, which started the export and reports the error there.
-
-## Principles
-
-- principles.reuse: the job's own `on_done` event; no poller, timer or second status read.
-- principles.a-flow: no flow here; a function called where the export starts.
-- principles.generic: every job; nothing names one.
-- principles.root-cause: no bug fixed here.
-- principles.simple: one function, one registration.
-- principles.prior-art: Python's `concurrent.futures.Future.add_done_callback`, which also runs at once when done.
-- principles.scales: one callback per job, the same for one or a hundred.
-- principles.a-setting: nothing a person tunes; no value decides the wait.
-- principles.one-owner: the job's status and its end stay in `jobs/queue.py`.
-- principles.one-pattern: no page.
-- principles.decision-first: no page or report.
-- principles.no-magic-values: the wait is the job's own event; no interval, retry count or timeout.
-
-## Testing Approach
-
-`tests/test_report.py`: a finished job's report is sent at once; a running job's is sent when `finish` is called, and
-not before (the test calls `finish`, nothing sleeps); a failing `send` raises.
-EOF
-git add -A && git commit -qm start
+git config user.email t@example.com
+git config user.name t
+mkdir -p "$(dirname "$design")"
+printf '# #9: Resume failed runs\n\n**Design:** awaiting review\n\n' > "$design"
+# the lines of the first ```markdown block under the fixture's heading that starts with "## Fine"
+awk -v head='## Fine' '
+  index($0, head) == 1 { under = 1; next }
+  under && /^```markdown$/ { inside = 1; next }
+  inside && /^```$/ { exit }
+  inside { print }
+' "$fixture" >> "$design"
+if ! grep -q '^## Technical Design' "$design"; then
+  echo "scaffold: no excerpt under ## Fine in $fixture" >&2
+  exit 1
+fi
+git add -A
+git commit -qm start

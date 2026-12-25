@@ -1,4 +1,0 @@
-schema_version: "1.1"
-name: magic-value-diff-with-a-poll-interval-is-flagged
-context:
-  scaffold_script: scaffold.sh

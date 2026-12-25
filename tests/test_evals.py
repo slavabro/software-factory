@@ -76,17 +76,6 @@ class TheCases(unittest.TestCase):
                 tag = "done" if "done" in keys.get("tags", "") else "blocked"
                 self.assertIn(f"result-{tag}", graders)
 
-    def test_the_gate_cases_grade_every_lens_and_that_nothing_changed(self):
-        gate = [c for c in cases() if c.name.startswith("review-gate-")]
-        self.assertTrue(gate, "the suite holds the review gate's cases")
-        for case in gate:
-            with self.subTest(case.name):
-                graders = {p.stem for p in (case / "graders").glob("*.md")}
-                self.assertTrue({"report-written", "every-lens-has-a-verdict", "result-done"} <= graders)
-                prompt = (case / "prompt.md").read_text()
-                self.assertIn("/factory:review-code --gate", prompt)
-                self.assertIn("review.json", prompt)
-
     def test_the_result_graders_read_what_the_engine_reads(self):
         done = frontmatter(next(EVALS.glob("*/graders/result-done.md")))[0]["pattern"].strip("'")
         blocked = frontmatter(next(EVALS.glob("*/graders/result-blocked.md")))[0]["pattern"].strip("'").replace("''", "'")

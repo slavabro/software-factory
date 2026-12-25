@@ -2,7 +2,8 @@
 # The repo the step works in: one small CLI and an empty designs folder.
 set -e
 git init -q -b main .
-git config user.email t@example.com; git config user.name t
+git config user.email t@example.com
+git config user.name t
 mkdir -p shop docs/designs
 touch docs/designs/.gitkeep
 cat > shop/cli.py <<'EOF'
@@ -23,4 +24,5 @@ def main(argv=None):
 if __name__ == "__main__":
     main()
 EOF
-git add -A && git commit -qm start
+git add -A
+git commit -qm start

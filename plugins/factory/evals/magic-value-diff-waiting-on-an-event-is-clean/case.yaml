@@ -1,4 +1,0 @@
-schema_version: "1.1"
-name: magic-value-diff-waiting-on-an-event-is-clean
-context:
-  scaffold_script: scaffold.sh
