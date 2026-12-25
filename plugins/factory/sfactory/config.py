@@ -289,7 +289,6 @@ class Config:
     agent_attribution: bool = False
     agent_allowed_tools: list[str] = field(default_factory=lambda: list(DEFAULT_ALLOWED_TOOLS))
     agent_disallowed_tools: list[str] = field(default_factory=lambda: list(DEFAULT_DISALLOWED_TOOLS))
-    agent_timeout_minutes: int = 180
     # Appended to the agent command when a step names a model ({model} = the catalog alias, e.g. "sonnet"); [] when
     # the agent client takes no model.
     agent_model_args: list[str] = field(default_factory=lambda: list(_CLAUDE.model_args))
@@ -353,6 +352,8 @@ RETIRED_KEYS = {
     "dispatch.max_failures": "a task is left alone once a run fails the way an earlier one in a row did (once for each "
                              "cause)",
     "landing.reruns": "failed checks run again once, and count when they fail on their own re-run",
+    "agent.timeout_minutes": "no wall time bounds an agent session: the client bounds its own requests, a call past the "
+                             "timeout it declared is said in the run's log, and its spend cap stops it as it replies",
     "support.attempts": "support does a case's known operation once a round: the case is the cause, and its "
                         "coming back is the next rung",
 }
@@ -364,7 +365,7 @@ SECTIONS = {
     "tasks": {"system", "new", "exists", "id_pattern"},
     "worktree": {"setup", "path", "env"},
     "agent": {"client", "session_args", "interactive_command", "interactive_isolation_args",
-              "command", "allowed_tools", "extra_allowed_tools", "disallowed_tools", "extra_disallowed_tools", "timeout_minutes",
+              "command", "allowed_tools", "extra_allowed_tools", "disallowed_tools", "extra_disallowed_tools",
               "model_args", "resume_args", "result_args", "dir_args", "plugin_args", "result", "on_denied", "attribution", "isolation", "isolation_args", "sandbox"},
     "report": {"with"},
     "upgrade": {f.name for f in fields(Upgrade)},
@@ -853,7 +854,6 @@ def parse(root: Path, text: str | None, path: Path, project: str | None = None) 
     cfg.agent_allowed_tools += [t for t in agent.get("extra_allowed_tools", []) if t not in cfg.agent_allowed_tools]
     cfg.agent_disallowed_tools = list(agent.get("disallowed_tools", cfg.agent_disallowed_tools))
     cfg.agent_disallowed_tools += [t for t in agent.get("extra_disallowed_tools", []) if t not in cfg.agent_disallowed_tools]
-    cfg.agent_timeout_minutes = int(agent.get("timeout_minutes", cfg.agent_timeout_minutes))
     cfg.agent_sandbox = _sandbox(agent.get("sandbox", {}), path)
     cfg.agent_on_denied = str(agent.get("on_denied", cfg.agent_on_denied))
     cfg.agent_attribution = agent.get("attribution", cfg.agent_attribution)

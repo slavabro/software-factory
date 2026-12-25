@@ -341,6 +341,7 @@ class Heard:
         self.flight: dict[str, tuple[str, int | None]] = {}  # tool_use id -> (in words, its declared bound)
         self.doing = Doing()
         self.rest = ""
+        self.replies = 0  # the model's replies heard (`assistant` events): when a run's spend moves
 
     def feed(self, text: str) -> bool:
         """Read what grew; whether it held an event (the session was heard)."""
@@ -378,6 +379,7 @@ class Heard:
             self.doing = Doing(f"retries the model request ({event.get('error') or 'an error'}){seconds}",
                                str(event.get("uuid") or ""))
             return True
+        self.replies += event.get("type") == "assistant"
         body = event.get("message")
         items = body.get("content") if isinstance(body, dict) else None
         for item in (i for i in items if isinstance(i, dict)) if isinstance(items, list) else ():

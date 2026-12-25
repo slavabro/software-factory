@@ -67,7 +67,8 @@ allowed_tools = [...]         # replaces the default list (sfactory/config.py DE
 extra_allowed_tools = []      # added to it — usually what a repo wants (its own scripts, make targets)
 disallowed_tools = [...]      # replaces the default deny list (merge, push to the default branch, force push, …)
 extra_disallowed_tools = []   # added to it
-timeout_minutes = 180         # the agent's whole process group is killed after this
+# timeout_minutes: no longer read (config.RETIRED_KEYS): no wall time bounds a session; a call past the timeout it
+# declared is said in the run's log, and the run's spend cap stops it as it replies
 isolation = "sandbox"         # how the agent is fenced. "sandbox" (default for the default command): the client's OS sandbox
                               # confines it (writes only in the worktree and the run's folders, network only to the domains
                               # below, credential folders unreadable) and everything inside is allowed, so no command ever
@@ -758,7 +759,7 @@ monthly_spend_usd = 50
 Department, agent, task and all-spend budgets are **alert only** by default (steering targets). Over a hard limit,
 `factory run <capability>` and the engine's `check_budget` refuse a run the budget covers (all spend, the run's
 project, its department, its agent `run:<capability>` or its capability) and say which budget and where it is set; a
-`run_spend_usd` cap stops a `factory run` while it runs (its spend is checked every minute); a hard runtime budget is
+`run_spend_usd` cap stops a `factory run` while it runs (its spend is checked as the session replies); a hard runtime budget is
 shown and reported, and the product enforces it. The plugin's SessionStart hook (`factory cost hook`) prints one line
 per budget at its danger line or over, and nothing otherwise; it reads the state the last scan saved, never scans.
 

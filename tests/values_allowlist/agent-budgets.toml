@@ -8,5 +8,4 @@ mechanism = "The run's cost against the person's spend (`run_spend_usd`) and a n
 entries = [
   "plugins/factory/sdlc/flows/support-diagnose.json | - | limits.budget_usd=3",
   "plugins/factory/sdlc/flows/support-sync.json | - | limits.budget_usd=5",
-  "plugins/factory/sfactory/config.py | setting agent_timeout_minutes=180 has no `# chosen:` reason",
 ]
