@@ -915,10 +915,6 @@ class RolloutRunTest(unittest.TestCase):
         self.assertIsNone(asyncio.run(production.rollout_run(client, "acme/app", "production")))
 
 
-if __name__ == "__main__":
-    unittest.main()
-
-
 class RequestWaitsTest(unittest.TestCase):
     def test_a_request_that_waits_for_a_running_deploy_beats_until_it_is_made_and_has_no_time_of_its_own(self):
         """A rollout's request may wait as long as the deploy already running (the engine's own record waits for its
@@ -963,3 +959,7 @@ class RequestWaitsTest(unittest.TestCase):
                     and n.args[0].value == "production_request")
         given = {k.arg: ast.unparse(k.value) for k in call.keywords}
         self.assertEqual((given["start_to_close_timeout"], given["heartbeat_timeout"]), ("UNTIL_IT_ENDS", "HEARTBEAT_TIMEOUT"))
+
+
+if __name__ == "__main__":
+    unittest.main()
