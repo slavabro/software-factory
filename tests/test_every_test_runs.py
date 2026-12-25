@@ -6,6 +6,8 @@ import ast
 import unittest
 from pathlib import Path
 
+import isolation  # noqa: F401 — the user's state is never touched
+
 ROOT = Path(__file__).resolve().parents[1]
 FOLDERS = ("tests", "engine/tests", "runtime/tests")
 
