@@ -298,7 +298,7 @@ class RunThroughACallTests(Base):
             flow.end(p, second.id, "review.write", "ok")
             flow.answer(p, second.id, "review.approve", "rejected")
             self.assertEqual(flow.advance(p, runlog.get(second.id)), {"state": "done", "result": "rejected",
-                                                                       "run": second.id})
+                                                                       "run": second.id, "events": []})
 
     def test_a_lost_trust_is_keyed_by_the_called_flow(self):
         project = sdlc.load(config.load(self.repo))
