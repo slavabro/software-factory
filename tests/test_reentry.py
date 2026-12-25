@@ -605,7 +605,8 @@ class Engine(Base):
         self.assertEqual(began["context"], context)
         files = files_of(run_id, "design", 2)
         self.assertEqual(files["feedback.md"], want + "\n")
-        self.assertIn("- moved.md: added (+1 -0)", files["changes.md"])  # what the catch-up merge brought in
+        self.assertIn("brought in 1 path(s) besides: not this branch's change.", files["changes.md"])  # the merge's
+        self.assertNotIn("moved.md", files["changes.md"])  # counted, never listed as the branch's own
         self.assertTrue((self.tree / "moved.md").exists())
 
     def test_a6_a_session_run_is_not_told_of_a_merge(self):
