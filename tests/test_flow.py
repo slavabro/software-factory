@@ -22,7 +22,7 @@ import isolation  # noqa: F401,E402 — the user's state is never touched (tests
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "plugins" / "factory"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))  # test_cost's fixtures
 
-from sfactory import config, cost, flow, flowstats, identity, outputs, runlog, runner, sdlc, usage  # noqa: E402
+from sfactory import agentsession, config, cost, flow, flowstats, identity, outputs, runlog, runner, sdlc, usage  # noqa: E402
 
 SHOP = "local/shop"  # make_project's id: its origin is a local path, so the checkout's folder names it
 from test_cost import Sandbox, at, turn, typed  # noqa: E402
@@ -154,15 +154,6 @@ class PlanTests(Base):
         self.assertIn("legacy.toml: a command reads $FACTORY_TASK", said)
         self.assertNotIn("fine.sh", said)  # FACTORY_TASKS_DB and FACTORY_SUBJECT are not the retired name
 
-    def test_a_steps_time_budget_its_own_then_the_processs_then_its_blocks(self):
-        def entry(value, source):
-            return {"settings": {"budget_minutes": {"value": value, "from": source}}}
-        self.assertEqual(flow.step_minutes(entry(10, "step"), {"limits": {"budget_minutes": 120}}), 10)
-        self.assertEqual(flow.step_minutes(entry(45, "block"), {"limits": {"budget_minutes": 120}}), 120)
-        self.assertEqual(flow.step_minutes(entry(45, "block"), {}), 45)
-        self.assertEqual(flow.step_minutes(entry(30, "catalog"), {"limits": {"budget_minutes": 120}}), 120)
-        self.assertEqual(flow.step_minutes(entry(30, "catalog"), {}), 30)
-
     def test_a_run_keeps_its_event_data_and_depth(self):
         run = runlog.start(SHOP, "/x", "feature", event="pr.merged", data={"pr": "7"}, depth=2)
         got = runlog.get(run.id)
@@ -208,6 +199,18 @@ class RunTests(Base):
     def merged(self):
         with flow.at_ref(self.repo, "origin/main") as project:
             yield project
+
+    def test_the_merge_page_shows_what_its_step_is_given_in_order_under_the_makers_names(self):
+        """The merge brief's sections are its step's inputs in the flow's order, each named as the step that made it:
+        a record a flow adds to its merge step is shown with no change to the page's code."""
+        from sfactory import cli, config as config_mod
+
+        run = runlog.start(SHOP, str(self.repo), "feature-delivery")
+        with self.merged() as p:
+            names = {e["id"]: e["name"] for e in flow.plan(p, "feature-delivery")}
+        shown = cli.shown_inputs(config_mod.load(self.repo), run, "report-merge")
+        self.assertEqual(shown, [("checks", names["checks"]), ("looks", names["look"]), ("evals", names["evals"]),
+                                 ("review", names["bar"])])
 
     def test_a_whole_run_with_actions_a_human_loop_and_a_check_that_goes_back(self):
         run = runlog.start(SHOP, str(self.repo), "feature", target="task", subject="T-7", session="s9")
@@ -286,24 +289,27 @@ class RunTests(Base):
         self.assertEqual((row.step, row.attempt, row.result), ("design", 1, "ok"))
         self.assertIn(f"asked “Which table is the source?”, answered “{said}”", runlog.outputs(run.id)[0]["note"])
 
-    def test_a_step_past_its_budget_asks_continue_or_stop_and_the_wait_is_the_persons(self):
+    def test_a_budget_question_an_earlier_build_asked_is_still_answered_continue_or_stop(self):
+        """Nothing asks it now (no wall time bounds a step); one asked before stays answerable, and its wait is the
+        person's."""
+        old = "This step used its 45-minute time budget across its tries in this run and was stopped where it was."
         run = runlog.start(SHOP, str(self.repo), "feature", target="task", subject="T-7", session="s9")
         with self.merged() as p:
             flow.begin(p, run.id, "design")
-            flow.wait_for_person(run.id, "design", p, question=flow.over_budget_question(45), over_budget=True)
+            agentsession.ask(run.id, "design", old, agentsession.OVER_BUDGET)
             item = flow.waiting(p, runlog.get(run.id))
             self.assertEqual(item["outcomes"], ["continue", "stop"])
             self.assertIn("45-minute time budget", item["question"])
             with self.assertRaisesRegex(flow.FlowError, "an answer is one of continue, stop"):
                 flow.answer(p, run.id, "design", "answered", note="go on")
             flow.answer(p, run.id, "design", "continue", who="cli", person=True)
-            self.assertTrue(flow.answer_prompt(run.id, "design").startswith("You ran past this step's time budget"))
+            self.assertTrue(flow.answer_prompt(run.id, "design").startswith("You were stopped where you were"))
             self.assertEqual(runlog.get(run.id).open_step.step, "design")  # the same step goes on, in its session
             [waited] = [h for h in runlog.hooks(run.id) if h["phase"] == runlog.WAITED]
             self.assertEqual((waited["seq"], waited["kind"]), (runlog.get(run.id).open_step.seq, "person"))
             self.assertEqual(list(runlog.waits(SHOP)), [(run.id, waited["seq"])])
             # past it again, and this time the person says stop: the step fails, class budget, and the run ends
-            flow.wait_for_person(run.id, "design", p, question=flow.over_budget_question(45), over_budget=True)
+            agentsession.ask(run.id, "design", old, agentsession.OVER_BUDGET)
             flow.answer(p, run.id, "design", "stop", who="cli", person=True)
             self.assertEqual(flow.advance(p, runlog.get(run.id))["state"], "done")
         done = runlog.get(run.id)
@@ -798,6 +804,24 @@ class FlowFiguresTests(Sandbox):
         self.assertEqual([w.text for w in third["times"].steps["build"].whys], ["new words", "second words"])
 
 
+    def test_project_spend_says_where_each_runs_machine_time_was_lost_and_the_windows(self):
+        self.seed()
+        write_run([{"id": "rf", "project": SHOP, "process": "feature", "started": 3600, "ended": 3000,
+                    "result": "failed", "target": "task", "subject": "9",
+                    "steps": [{"step": "build", "begun": 3600, "ended": 3000, "result": "failed", "cause": "world"}]},
+                   {"id": "rg", "project": SHOP, "process": "feature", "started": 2000, "ended": 1900,
+                    "result": "ok", "target": "task", "subject": "9",
+                    "steps": [{"step": "build", "begun": 2000, "ended": 1900, "result": "ok"}]}], NOW)
+        read = flow.usage_of({SHOP: self.project}, self.since)[SHOP]
+        out = flow.project_spend(self.project, "feature", self.since, read)
+        runs = {r["id"]: r for r in out["runs"]}
+        self.assertEqual((runs["rf"]["lost"]["machine"], runs["rf"]["lost"]["lost"]["failed"]), (600, 600))
+        self.assertEqual([(a["kind"], a["seq"]) for a in runs["rg"]["lost"]["attempts"]], [("repeated", 1)])  # the
+        # task's earlier run built already
+        self.assertEqual((out["lost"]["lost"]["failed"], out["lost"]["lost"]["repeated"]), (600, 100))
+        self.assertNotIn("attempts", out["lost"])  # each run lists its own
+
+
 class ScheduleNumberTests(unittest.TestCase):
     """A schedule is numbered among its flow's `schedule:` triggers alone: its engine id, its tick runs and its
     `schedule.<n>` setting follow that number, so no other trigger renames it."""
@@ -829,15 +853,15 @@ class SettingTests(Base):
         path = repo / ".factory/processes/feature.json"
         project = sdlc.load(config.load(repo))
         C = flow.Change
-        changed, done = flow.preview(project, "feature", [C("build", "model", "opus"), C("build", "budget_minutes", 45),
+        changed, done = flow.preview(project, "feature", [C("build", "model", "opus"), C("build", "instructions", "Keep it short"),
                                                          C("build", "model", "opus")])
-        self.assertEqual([(d.op.key, d.old) for d in done], [("model", "sonnet"), ("budget_minutes", None)])
+        self.assertEqual([(d.op.key, d.old) for d in done], [("model", "sonnet"), ("instructions", None)])
         self.assertEqual(git("status", "--porcelain", cwd=repo), "")  # a preview writes nothing
-        written, done = flow.apply(project, "feature", [C("build", "model", "opus"), C("build", "budget_minutes", 45)])
+        written, done = flow.apply(project, "feature", [C("build", "model", "opus"), C("build", "instructions", "Keep it short")])
         self.assertEqual(written, path)
         self.assertEqual(git("diff", "--name-only", cwd=repo), ".factory/processes/feature.json")
         build = json.loads(path.read_text())["steps"][2]
-        self.assertEqual((build["model"], build["budget_minutes"]), ("opus", 45))
+        self.assertEqual((build["model"], build["instructions"]), ("opus", "Keep it short"))
         with self.assertRaisesRegex(flow.FlowError, "model: `gpt` is not one of"):
             flow.preview(project, "feature", [C("design", "model", "gpt")])
         moved, _ = flow.preview(project, "feature", [C("design", "model", "opus")])  # a model: its own context
@@ -847,8 +871,8 @@ class SettingTests(Base):
         with self.assertRaisesRegex(flow.FlowError, "nothing changes"):
             flow.preview(project, "feature", [C("build", "model", "opus")])
         # back to the default: the key goes, the block's or the catalog's value applies
-        flow.apply(project, "feature", [C("build", "budget_minutes", None), C("verify", "description", "Run the checks")])
-        self.assertNotIn("budget_minutes", flow._find(project.processes["feature"], "build"))
+        flow.apply(project, "feature", [C("build", "instructions", None), C("verify", "description", "Run the checks")])
+        self.assertNotIn("instructions", flow._find(project.processes["feature"], "build"))
         self.assertEqual(flow.plan(project, "feature")[3]["name"], "Run the checks")
         # the flow's own settings: a cost cap, a time limit, where it runs; a schedule needs a schedule trigger
         flow.apply(project, "feature", [C("", "limits.budget_usd", 5.0), C("", "runs_in", ["session", "engine"])])

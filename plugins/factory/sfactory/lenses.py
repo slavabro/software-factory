@@ -103,7 +103,7 @@ def calls_for(cfg: config_mod.Config, mode: str, *, paths: list[str] | None = No
               scoped: bool = False) -> dict[str, Any]:
     """The lenses of `mode` the input calls for, each with its reason; `None` for an input means it could not be had, and
     a lens that needs it runs (`complete` is then false). `scoped`: the paths are a design's declared Scope, the whole of
-    what it touches, so its words decide nothing."""
+    what it touches, so its words decide nothing. `at_once`: how many a review runs at once."""
     called, skipped, complete = [], [], True
     for lens in effective(cfg):
         if not lens.enabled:
@@ -149,7 +149,8 @@ def calls_for(cfg: config_mod.Config, mode: str, *, paths: list[str] | None = No
                            "why": "runs because it cannot be ruled out: " + "; ".join(unknown), "guidance": guidance(lens.skill), **({"practice": lens.practice} if lens.practice else {})})
         else:
             skipped.append({"name": lens.name, "skill": lens.skill, "why": "nothing it covers is in this change"})
-    return {"mode": mode, "complete": complete, "lenses": called, "skipped": skipped}
+    at_once = cfg.review.lenses_at_once if cfg.review.lenses_at_once is not None else len(called)  # [review] lenses_at_once
+    return {"mode": mode, "complete": complete, "lenses": called, "skipped": skipped, "at_once": at_once}
 
 
 def for_design(cfg: config_mod.Config, text: str, guidance: Callable[[str], str] = lambda skill: "") -> dict[str, Any]:
@@ -228,7 +229,6 @@ def judging_skills(cfg: config_mod.Config) -> list[str]:
 
 # ---- the review gate's report: the data the factory reads, and the block it renders for people --------------------
 
-BAR_BLOCK = "factory:review-bar"  # the step that holds the gate's report to the bar
 REPORT = "review.json"  # what the review gate keeps (review-code, "The report"): each lens it chose and its findings
 SEVERITIES = ("blocking", "major", "minor")
 

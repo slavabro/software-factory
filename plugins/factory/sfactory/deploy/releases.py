@@ -12,12 +12,11 @@ from __future__ import annotations
 
 import itertools
 import subprocess
-from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable, Iterable
 
-from .. import gh
+from .. import atonce, gh
 from ..merge.checks import State, judge
 from ..merge.decide import Policy
 from ..merge.forge import ForgeError
@@ -72,9 +71,9 @@ def merges(root: Path, branch: str, policy: Policy, running: Iterable[str] = ())
     read. The work follows what is new since what runs, not the branch's history."""
     running = tuple(running)
     found: list[Release] = []
+    at_once = atonce.machine().remote  # each read asks the forge
     with subprocess.Popen(["git", "log", "--first-parent", "--format=%H", f"origin/{branch}"], cwd=root,
-                          stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True) as shown, \
-            ThreadPoolExecutor(max_workers=8) as pool:
+                          stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True) as shown:
         assert shown.stdout is not None
         line = (sha.strip() for sha in shown.stdout)
         tip = ""
@@ -89,9 +88,9 @@ def merges(root: Path, branch: str, policy: Policy, running: Iterable[str] = ())
             """Every running version is read, or the line is past it (it is not in `sha`'s history)."""
             return all(any(r.version == v for r in found) or not _holds(root, sha, v) for v in running)
 
-        while batch := list(itertools.islice(line, pool._max_workers)):  # read side by side, judged in order
+        while batch := list(itertools.islice(line, at_once)):  # read side by side, judged in order
             tip = tip or batch[0]
-            for sha, release in zip(batch, pool.map(one, batch)):
+            for sha, release in zip(batch, atonce.run(one, batch, at_once)):
                 if running and reached(sha):
                     shown.kill()
                     return found

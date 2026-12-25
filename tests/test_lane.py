@@ -589,6 +589,16 @@ class TheYesAfterARepair(LaneCase):
         self.forge.labels[1] = set()
         return unasked.decide(cfg, POLICY, self.forge, PlainGit(self.here), 1, "approve-merge", run_id, head)
 
+    def test_the_approval_it_is_about_is_the_one_its_step_skips_to(self):
+        """No step named: the approval is the one the step's `exits.unasked` leads to in the run's flow, whatever
+        it is called."""
+        from sfactory import runlog
+        cfg = config.Config(root=self.here)
+        run = runlog.start(self.project, str(self.work), "feature-delivery")
+        self.assertEqual(unasked.asked_at(cfg, run.id, "unasked"), "approve-merge")
+        self.assertEqual(unasked.asked_at(cfg, run.id, "build"), "")  # a step that skips to no approval
+        self.assertEqual(unasked.asked_at(cfg, "", "unasked"), "")  # by hand, no run: nothing to read
+
     def test_a_resolution_within_the_conflicting_lines_keeps_the_yes(self):
         yes, head = self.sync({"a.txt": "one\nTWO ZWEI\nthree\n"})
         self.assertIn("your yes for", self.decide(self.run_with_yes(yes), head))

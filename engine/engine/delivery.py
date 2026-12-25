@@ -22,6 +22,8 @@ from dataclasses import dataclass, replace
 from datetime import datetime
 from typing import Any
 
+from factory_runtime import fanout
+
 from engine import awake, production, schedules
 from engine.factory import deploy_policy, deploy_releases
 from engine.readings import Reading, Readings
@@ -219,7 +221,7 @@ async def deliver(client: Any, settings: EngineSettings, readings: Readings) -> 
             await asyncio.to_thread(schedules.fetch_default, root)
         except Exception:  # noqa: BLE001 — offline: the last fetched branch stands, as for every action
             pass
-    await asyncio.gather(*(fetch(root) for root in settings.repo_paths() if root.is_dir()))
+    await fanout.gather(settings.at_once.remote, (fetch(root) for root in settings.repo_paths() if root.is_dir()))
     prod = await asyncio.to_thread(production.read, settings, readings, None, _wanted, False)
     said = []
     for p in prod.products:

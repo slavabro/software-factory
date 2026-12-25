@@ -19,6 +19,7 @@ from temporalio.common import WorkflowIDReusePolicy
 from temporalio.exceptions import WorkflowAlreadyStartedError
 from temporalio.service import RPCError, RPCStatusCode
 
+from factory_runtime import fanout
 from factory_runtime.support.bindings.sqlite.store import SqliteCaseLog
 from factory_runtime.support.core import evidence, model
 from factory_runtime.support.core.operations import Operation, mode
@@ -274,8 +275,9 @@ def _watched_ended(case: model.Case, project: str, provider: Any) -> bool:
         id = case.watch.removeprefix(PIPELINE)
         return (found := provider.pipeline(id)) is None or found.state.finished  # none: gone
     if case.watch == model.NEXT and case.kind == "run":
-        return any(r.ended and r.subject == case.data.get("subject", "") and _after(r.started, case.since)
-                   for r in runlog.runs(project, case.data.get("flow", "")))
+        return any(r.ended and _after(r.started, case.since)
+                   for r in runlog.find(project, process=case.data.get("flow", ""),
+                                        subject=case.data.get("subject", ""), since=case.since))
     if case.watch == model.NEXT and case.kind == "ci":
         since = dt.datetime.fromisoformat(case.since).timestamp()
         return any(p.state.finished and p.workflow == case.data.get("workflow") and (p.created or 0) > since
@@ -492,4 +494,5 @@ async def sweep(client: Client, settings: EngineSettings, repo: Path, now: dt.da
     on = settings_mod.load().unattended
     wakes = await asyncio.to_thread(support.sweep, cfg.project, known, now, on)
     # each start is waited for until its run is recorded or refused: side by side, so one slow start holds none back
-    return said + list(await asyncio.gather(*(_start(client, settings, repo, cfg, support, wake, now) for wake in wakes)))
+    return said + await fanout.gather(settings.at_once.temporal,
+                                      (_start(client, settings, repo, cfg, support, wake, now) for wake in wakes))

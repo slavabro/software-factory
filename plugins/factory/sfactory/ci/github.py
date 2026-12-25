@@ -649,11 +649,15 @@ def push_branches(text: str) -> list[str] | None:
 
 
 # What every workflow a pull request starts carries, at its top level: a new push to a pull request cancels that pull
-# request's runs still going (they judge a head nobody reads any more); a push (the default branch, the lane's
-# candidates, whose every verdict is read) is a group of its own, so it is never cancelled nor replaced. A reusable
-# workflow (the router, a suite) sets none: its caller's group covers it.
+# request's runs still going (they judge a head nobody reads any more). A push is a group per branch that never
+# cancels: a run that started finishes, and of the pushes waiting behind it only the newest runs (GitHub replaces a
+# waiting run with a newer one), because the newest commit's run tests everything before it. Nothing reads a verdict
+# on every commit of the default branch: a release ships the newest that passed (deploy/releases.py) and the lane
+# reads the newest base commit CI has a verdict on (merge/github.py `base_ci`); a commit whose run was replaced has
+# none. Each lane candidate is a branch of its own (lane/<n>), so each is tested. A reusable workflow (the router, a
+# suite) sets none: its caller's group covers it.
 CONCURRENCY = """concurrency:
-  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || github.run_id }}
+  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 """
 
@@ -677,10 +681,11 @@ def on_events(text: str) -> set[str]:
 
 
 def concurrency_problems(files: dict[str, str]) -> list[str]:
-    """A workflow a pull request starts without the factory's concurrency (CONCURRENCY, word for word): each push to
-    the pull request would leave its older runs going, queueing CI for heads nobody reads."""
-    return [f"{path} runs on pull requests without the factory's concurrency: a new push leaves its older runs going. "
-            f"Add at its top level:\n{CONCURRENCY}"
+    """A workflow a pull request starts without the factory's concurrency (CONCURRENCY, word for word), an older one
+    included: a push to a pull request would leave its older runs going, or every push to a branch would queue a run
+    of its own, and CI would test heads nobody reads."""
+    return [f"{path} runs on pull requests without the factory's concurrency, word for word: older runs would go on "
+            f"testing heads nobody reads. Put at its top level, in place of any concurrency it has:\n{CONCURRENCY}"
             for path, text in sorted(files.items())
             if "pull_request" in on_events(text) and CONCURRENCY not in text]
 

@@ -366,8 +366,9 @@ class Lane:
 def unknown_labelled(project: str, forge: Forge) -> list[int]:
     """The open pull requests labelled for the lane that it does not hold: labelled by hand, or put out and labelled
     again."""
-    known = {e.pr: e.state for e in queue.entries(project)}
-    return [n for n in forge.labelled(LABEL) if known.get(n) not in (*queue.WAITING, queue.LANDED)]
+    labelled = tuple(forge.labelled(LABEL))
+    known = {e.pr: e.state for e in queue.entries(project, prs=labelled)} if labelled else {}
+    return [n for n in labelled if known.get(n) not in (*queue.WAITING, queue.LANDED)]
 
 
 def carried(project: str, found: list[rollouts_mod.Rollout], contains: rollouts_mod.Contains,
@@ -376,9 +377,7 @@ def carried(project: str, found: list[rollouts_mod.Rollout], contains: rollouts_
     the rollout carrying it or None, its state, the rollout's key). The one reading the lane records (`follow`) and
     looks for work by (`pending`)."""
     out = []
-    for entry in queue.entries(project, (queue.LANDED,)):
-        if entry.rollout_state in rollouts_mod.FINAL:
-            continue
+    for entry in queue.entries(project, (queue.LANDED,), rollout_not_in=tuple(rollouts_mod.FINAL)):
         carrier = rollouts_mod.carrying(found, entry.landed, contains)
         out.append((entry, carrier, rollouts_mod.state(carrier), (carrier.id or carrier.version) if carrier else ""))
     return out
@@ -396,7 +395,7 @@ def pending(project: str, base: str, forge: Forge, rollouts: rollouts_mod.Read |
         return "waiting: " + ", ".join(f"#{e.pr}" for e in waiting)
     if words := owed(project):
         return "a run waits for the lane's word on " + ", ".join(f"#{w['data']['pr']}" for w in words)
-    if landed := [e for e in queue.entries(project, (queue.LANDED,)) if e.rollout_state not in rollouts_mod.FINAL]:
+    if landed := queue.entries(project, (queue.LANDED,), rollout_not_in=tuple(rollouts_mod.FINAL)):
         if rollouts is None or contains is None:  # no record to read it from: the lane's run reads it
             return "the rollout of " + ", ".join(f"#{e.pr}" for e in landed) + " is not recorded yet"
         try:
