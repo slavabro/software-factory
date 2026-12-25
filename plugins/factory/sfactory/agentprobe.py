@@ -34,7 +34,7 @@ import time
 from dataclasses import dataclass
 from pathlib import Path
 
-from . import agentresult, agentsandbox, guard, locks, stores
+from . import agentresult, agentsandbox, envcache, guard, locks, stores
 from .engine import write_atomic
 from . import config as config_mod
 from . import runner
@@ -204,7 +204,8 @@ def check_main(cfg: config_mod.Config) -> int:
 def _version(command: list[str]) -> str:
     """The agent client's own version, so a client that updated is a box not yet proven; "" when it will not say."""
     try:
-        done = subprocess.run([command[0], "--version"], capture_output=True, text=True, timeout=15)
+        done = subprocess.run([command[0], "--version"], capture_output=True, text=True,
+                              timeout=runner.liveness_bound())
         return done.stdout.strip() if done.returncode == 0 else ""
     except (OSError, subprocess.TimeoutExpired, IndexError):
         return ""
@@ -267,7 +268,8 @@ def probe_in(wcfg: config_mod.Config, tree: Path, folder: Path, env: dict[str, s
     if invocation is None:
         return "", 0, f"agent command {runner.agent_argv(wcfg, '')[0]!r} not found on PATH"
     argv, run_env = invocation
-    done = subprocess.run(argv, cwd=tree, env=run_env, capture_output=True, text=True, timeout=900)
+    # the session runs until it ends, as an engine agent step does: a person (Ctrl-C) ends one that hangs
+    done = subprocess.run(argv, cwd=tree, env=run_env, capture_output=True, text=True)
     report, differ = table(found, [outcome(folder, i + 1) for i in range(len(found))])
     problem = f"the agent exited {done.returncode}: {(done.stderr or done.stdout).strip()[-300:]}" if done.returncode else ""
     return report, differ, problem
@@ -280,7 +282,8 @@ def prepare(wcfg: config_mod.Config, tree: Path, env: dict[str, str]) -> str:
     if not wcfg.agent_sandbox.must_run:
         return ""
     for command in wcfg.worktree_setup:
-        done = subprocess.run(command, shell=True, cwd=tree, env=env, capture_output=True, text=True, timeout=1800)
+        done = subprocess.run(command, shell=True, cwd=tree, env=env, capture_output=True, text=True,
+                              timeout=envcache.build_limit())  # as every environment build: env_build_minutes
         if done.returncode:
             return f"worktree setup `{command}` failed: {(done.stderr or done.stdout).strip()[-300:]}"
     return ""

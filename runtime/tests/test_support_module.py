@@ -5,6 +5,7 @@ import datetime as dt
 import json
 import os
 import sqlite3
+import subprocess
 import sys
 import tempfile
 import threading
@@ -378,7 +379,11 @@ class CommandOperates(OperatorCases, OnDisk):
         script = "import sys, pathlib; pathlib.Path('argv').write_text(repr(sys.argv[1:]))"
         commands = {"relight": [sys.executable, "-c", script, "LAMP={lamp}", "on"], "bad": [sys.executable, "-c", "raise SystemExit('no mains')"],
                     "missing": ["no-such-command-anywhere"], "slow": [sys.executable, "-c", "import time; time.sleep(60)"]}
-        return CommandOperator(commands, self.out, {"PATH": os.environ.get("PATH", "")}, timeout=10 if not getattr(self, "quick", 0) else 1)
+        wait = 10 if not getattr(self, "quick", 0) else 1  # the test's own: a caller decides when a command is gone
+
+        def run(argv, cwd, env):  # noqa: ANN001, ANN202
+            return subprocess.run(argv, cwd=cwd, env=env, capture_output=True, text=True, timeout=wait)
+        return CommandOperator(commands, self.out, {"PATH": os.environ.get("PATH", "")}, run)
 
     def can(self):
         return RELIGHT, case()

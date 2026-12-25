@@ -6,16 +6,5 @@
 name = "Calls to outside systems"
 mechanism = "The outside system's own end state under its own timeout: git's and gh's network timeouts and exit, SQLite's busy handler waiting on the lock's release, the HTTP client's own; a call that never ends is the step's hang, caught by the step's declared wait. Each call names no time of its own."
 entries = [
-  "plugins/factory/sfactory/agent.py | const TIMEOUT",
-  "plugins/factory/sfactory/agent.py | timeout=5",
-  "plugins/factory/sfactory/agentprobe.py | timeout=15",
-  "plugins/factory/sfactory/agentprobe.py | timeout=1800",
-  "plugins/factory/sfactory/agentprobe.py | timeout=900",
-  "plugins/factory/sfactory/brief.py | const WRITTEN_TIMEOUT",
-  "plugins/factory/sfactory/efficiency.py | timeout=600",
-  "plugins/factory/sfactory/merge/settings.py | timeout=120",
-  "plugins/factory/sfactory/merge/settings.py | timeout=60",
-  "plugins/factory/sfactory/tasks/providers/commands.py | const TIMEOUT",
   "runtime/factory_runtime/process/steps.py | const MAX_DURATION_SECONDS",
-  "runtime/factory_runtime/support/bindings/command/operator.py | param timeout=600",
 ]
