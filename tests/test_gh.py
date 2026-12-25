@@ -45,10 +45,6 @@ class WithoutHintsTest(unittest.TestCase):
         self.assertEqual((done.stdout, done.stderr), ("7\n", ""))
 
 
-if __name__ == "__main__":
-    unittest.main()
-
-
 class EveryTest(unittest.TestCase):
     def test_a_list_is_asked_again_for_more_while_it_comes_back_full(self):
         rows, asked = list(range(250)), []
@@ -119,3 +115,7 @@ class MergedPullRequestsTest(unittest.TestCase):
             later = cost._gh_merged("/r", "2026-11-29T00:00:00Z")
         self.assertEqual({p["mergedAt"] for p in later}, {"2026-11-30T00:00:00Z", "2026-11-29T00:00:00Z"})
         self.assertEqual(len(asked), 3)  # pages back to the cursor, inclusive, and no further
+
+
+if __name__ == "__main__":
+    unittest.main()
