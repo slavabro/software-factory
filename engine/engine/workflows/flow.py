@@ -21,9 +21,9 @@ flow_next activity), so what runs next (the same step again, a person's answer, 
                      workflow ends: the answer goes back to that session (flow_next's `resume`). Past its budget the
                      same way: the session is stopped where it was and kept, and the person says continue (the same
                      session goes on with a fresh budget) or stop (the step fails `budget`). A session the world
-                     failed is tried again after a pause (`agent_options`), and a step the world failed (those tries spent:
-                     a hang, a worker that died) waits a pause and runs again in its own session (`after_world`,
-                     once for each cause: the same cause again asks the person): neither counts against the change.
+                     failed (a crash, a signal, a hang, a worker that died: Temporal tries it once) waits the world's
+                     pause and runs again in its own session (`after_world`, once for each cause: the same cause
+                     again asks the person); it never counts against the change.
         script step: flow_exec (its commands; then what it announces starts the flows listening). A step whose
                      command says it waits for an event stays open: the run holds no place, its record says what it
                      waits for, and the workflow waits for the `event` signal (no timer), then runs it again
@@ -64,29 +64,26 @@ with workflow.unsafe.imports_passed_through():
         StepResult,
     )
 
-SHORT = RetryPolicy(maximum_attempts=3)
-PATIENT = RetryPolicy(maximum_attempts=5, initial_interval=timedelta(seconds=5), backoff_coefficient=2)
+# Temporal tries each of the flow's activities once: a failure is the flow's to decide (a step's failure by the one rule,
+# once for each cause, sfactory/flow.py `_failed_again`; one outside a step ends the run failed by the world, `_fail`)
+ONCE = RetryPolicy(maximum_attempts=1)
 HEARTBEAT_TIMEOUT = timedelta(minutes=3)
 SETTLE_GRACE = timedelta(minutes=2)  # past a step's budget, for the activity to stop the agent and keep what it did
-INTERRUPT_RETRY = timedelta(minutes=30)  # how long an interrupted agent step (a restart, a signal) may still be retried
 
 
 WORLD = "world"  # the failure class the workflow sets (sfactory/causes.py; a test keeps them equal); `budget` is a person's
-WORLD_TRIES = 3  # an agent session the world failed (it crashed, a signal stopped it, its worker died) is tried this often
 
 
-def agent_options(budget: timedelta, pause: timedelta = timedelta(minutes=1)) -> dict[str, Any]:
+def agent_options(budget: timedelta) -> dict[str, Any]:
     """How an agent step is scheduled, from its budget alone: the one place the numbers meet. The activity stops the agent at
-    `budget`; Temporal's own timeout is one grace later, the backstop for a worker that died. A session the world failed
-    (the agent crashed or was stopped by a signal, its worker died) is tried again after `pause`, doubling, inside the
-    retry window: in the step's own session, and never counted against the change's tries. Past its budget is the
-    person's to decide, and an agent command that is not there stays so."""
+    `budget`; Temporal's own timeout is one grace later, the backstop for a worker that died. Temporal tries a session
+    once: whatever ends it otherwise (the agent crashed or a signal stopped it, its worker died) ends the step failed
+    with the world's class, and the flow's rule runs it again once for each cause, in its own session (sfactory/flow.py
+    `_failed_again`, `world_retry`). Past its budget is the person's to decide."""
     return {
         "start_to_close_timeout": budget + SETTLE_GRACE,
-        "schedule_to_close_timeout": budget + SETTLE_GRACE + INTERRUPT_RETRY,
         "heartbeat_timeout": HEARTBEAT_TIMEOUT,
-        "retry_policy": RetryPolicy(maximum_attempts=WORLD_TRIES, initial_interval=pause, backoff_coefficient=2,
-                                    non_retryable_error_types=["AgentMissing", "AgentOverBudget"]),
+        "retry_policy": ONCE,
         "cancellation_type": workflow.ActivityCancellationType.WAIT_CANCELLATION_COMPLETED,
     }
 
@@ -163,7 +160,7 @@ class FlowWorkflow:
 
     async def _state(self, name: str, arg: object, result_type: type, timeout: timedelta = STATE) -> object:
         return await workflow.execute_activity(name, arg, result_type=result_type, start_to_close_timeout=timeout,
-                                               retry_policy=SHORT, summary=name.replace("_", " "))
+                                               retry_policy=ONCE, summary=name.replace("_", " "))
 
     @workflow.signal(name="again")
     def look_again(self) -> None:
@@ -242,7 +239,7 @@ class FlowWorkflow:
     async def _exec(self, this: FlowStepInput) -> FlowStepResult:
         done: FlowStepResult = await workflow.execute_activity(
             "flow_exec", this, result_type=FlowStepResult, start_to_close_timeout=UNTIL_IT_ENDS,
-            heartbeat_timeout=HEARTBEAT_TIMEOUT, retry_policy=SHORT,
+            heartbeat_timeout=HEARTBEAT_TIMEOUT, retry_policy=ONCE,
             cancellation_type=workflow.ActivityCancellationType.WAIT_CANCELLATION_COMPLETED,
             summary="flow exec")
         return done
@@ -300,14 +297,14 @@ class FlowWorkflow:
                     try:
                         await workflow.execute_activity(
                             "deliver_report", StepInput(repo=ref.repo, paths=paths), result_type=StepResult,
-                            start_to_close_timeout=timedelta(minutes=5), retry_policy=PATIENT,
+                            start_to_close_timeout=timedelta(minutes=5), retry_policy=ONCE,
                             summary="collect and send the run's report")
                     except ActivityError:
                         pass  # a report that couldn't be sent never changes the run's result
                 if paths is not None:
                     await workflow.execute_activity(
                         "remove_worktree", StepInput(repo=ref.repo, paths=paths), result_type=StepResult,
-                        start_to_close_timeout=timedelta(minutes=5), retry_policy=SHORT,
+                        start_to_close_timeout=timedelta(minutes=5), retry_policy=ONCE,
                         summary="remove the run's worktree (keeps unpushed work)")
                 await self._state("flow_close", step_in, FlowStepResult)
                 self.state = nxt.result
@@ -331,7 +328,7 @@ class FlowWorkflow:
                         "prepare_worktree",
                         StepInput(repo=ref.repo, paths=paths, process=ref.process, start_ref=nxt.start_ref),
                         result_type=StepResult, start_to_close_timeout=timedelta(minutes=35),
-                        heartbeat_timeout=HEARTBEAT_TIMEOUT, retry_policy=SHORT,
+                        heartbeat_timeout=HEARTBEAT_TIMEOUT, retry_policy=ONCE,
                         cancellation_type=workflow.ActivityCancellationType.WAIT_CANCELLATION_COMPLETED,
                         summary="fresh worktree and the repo's setup")
                     unready = "" if prepared.ok else prepared.message or "the worktree could not be prepared"
@@ -404,7 +401,7 @@ class FlowWorkflow:
                                       step=nxt.step, resume_from="" if resume else nxt.resume_from,
                                       fallback_prompt=fallback,
                                       budget_minutes=max(1, int(left.total_seconds() // 60)), resume=resume),
-                            result_type=StepResult, **agent_options(left, timedelta(seconds=nxt.world_pause)),
+                            result_type=StepResult, **agent_options(left),
                             summary=f"agent: {prompt.splitlines()[0][:80]}")
                         if not session.ok and session.feedback and not asked_again:  # no result: once more, same session
                             asked_again = True

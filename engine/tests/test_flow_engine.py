@@ -200,11 +200,11 @@ class EngineCase(unittest.IsolatedAsyncioTestCase):
         self.toml.write_text(f'repos = ["{self.repo}"]\ntime_zone = "UTC"\nunattended = true\n')
         for patch in (mock.patch.object(install, "SETTINGS", self.toml),
                       mock.patch.dict(os.environ, {"FACTORY_ENGINE_STATE": str(self.base / "state"),
-                                                   "FACTORY_RUNS_DB": str(self.base / "runs.db")}),
-                      mock.patch.object(factory_flow, "WORLD_PAUSE", 1)):  # the world's pause: a second, not a minute
+                                                   "FACTORY_RUNS_DB": str(self.base / "runs.db")})):
             patch.start()
             self.addCleanup(patch.stop)
-        self.settings = EngineSettings(repos=(str(self.repo),), time_zone="UTC")
+        # the world's pause: a second, not a minute
+        self.settings = EngineSettings(repos=(str(self.repo),), time_zone="UTC", world_pause_seconds=1)
         tasks_store.TaskStore().apply("local/demo", "memory", [  # the tasks its runs are on (targets.check finds them)
             tasks_model.Task(key=f"T-{n}", title=f"Task {n}", updated="2026-12-01T00:00:00Z") for n in range(1, 5)])
         self.build = f"test-{uuid.uuid4().hex[:8]}"

@@ -578,10 +578,12 @@ the only thing between a retry and the step.
 read from a failure's words). `world`: the sandbox, a network, an agent that crashed, a test server: not the change.
 `budget`: the step ran past its time budget. `contract`: the agent returned no result, or it was refused commands it needed (`[agent] on_denied = "fail"`, naming them: running it again changes nothing, so a person is asked at once). `change`: the change itself (a
 check, a test, a file it had to make). A world failure is tried again after a pause and never goes back to earlier
-work: an agent session that crashed or was stopped by a signal is tried again by the engine (Temporal's
-retry, up to three tries, a minute apart and doubling) in the step's own session. Once those are spent (a heartbeat
-or the retry window), the agent step itself fails `world`, waits a minute and runs again,
-going on in its own session; when the machine slept through the lost session (the machine's own record of its sleep shows a sleep during the attempt, with it awake for less than its budget across its attempts), the step ends interrupted instead, with no class; a script step the world failed waits a minute and runs again. Either runs again once for each cause (below). The ruler counts failed runs by class (`factory sdlc ruler`); a run
+work. The engine (Temporal) tries each activity once: an agent session that crashed, was stopped by a signal, hung or
+lost its worker fails the step `world`, which waits the world's pause and runs again, going on in its own session; when
+the machine slept through the lost session (the machine's own record of its sleep shows a sleep during the attempt, with it awake for less than its budget across its attempts), the step ends interrupted instead, with no class; a script step the world failed waits the same pause and runs again. Either runs again once for each cause (below). The pause is the failure's own
+`retry_after` (an ISO time a step's result file may give, a service's Retry-After) when that is later, else engine.toml
+`world_pause_seconds` (60): how soon something outside the factory comes back can't be seen from here. It is the only
+wait before a rerun; a person's or an event's wait is their own. The ruler counts failed runs by class (`factory sdlc ruler`); a run
 that failed outside any step is the world's, and a step a person resumed keeps its class beside the mark
 (`resumed:change`). The line's limits on the ruler's numbers, and the stop rule, are `[limits]` (docs/factory-toml.md). A script step that fails ends with an exit code. The codes in
 its `transient_exits` (the catalog's default: `[75]`, sysexits' "temporary failure") mean the world failed, not the work

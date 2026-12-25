@@ -1,10 +1,11 @@
 """How an agent step is scheduled and how its end is read (engine/workflows/flow.py): one owner of the budget, one route
-to `timed_out`, and an interrupted step retried only inside a stated window."""
+to `timed_out`; Temporal tries a session once, and a world failure waits one pause before the flow runs it again."""
 
 from __future__ import annotations
 
+import inspect
 import unittest
-from datetime import timedelta
+from datetime import datetime, timedelta, timezone
 
 from temporalio.exceptions import ActivityError, ApplicationError, TimeoutError, TimeoutType
 
@@ -22,16 +23,16 @@ class Scheduling(unittest.TestCase):
     def test_the_timeouts_come_from_the_budget_and_nothing_else(self):
         o = flow.agent_options(timedelta(minutes=20))
         self.assertEqual(o["start_to_close_timeout"], timedelta(minutes=22))  # the budget and the grace to settle in
-        self.assertEqual(o["schedule_to_close_timeout"], timedelta(minutes=52))  # and the window an interrupt may retry in
+        self.assertNotIn("schedule_to_close_timeout", o)  # one try: no window for retries
         self.assertEqual(o["heartbeat_timeout"], flow.HEARTBEAT_TIMEOUT)
 
-    def test_a_session_the_world_failed_is_tried_again_after_a_pause_but_one_over_its_budget_is_not(self):
-        policy = flow.agent_options(timedelta(minutes=5), timedelta(seconds=40))["retry_policy"]
-        self.assertEqual((policy.maximum_attempts, policy.initial_interval, policy.backoff_coefficient),
-                         (flow.WORLD_TRIES, timedelta(seconds=40), 2))
-        self.assertEqual(sorted(policy.non_retryable_error_types), ["AgentMissing", "AgentOverBudget"])
-        for world in ("AgentFailed", "AgentInterrupted"):  # a crash, a signal: the world's, not the change's
-            self.assertNotIn(world, policy.non_retryable_error_types)
+    def test_temporal_tries_a_session_once_and_the_flow_s_rule_takes_every_failure(self):
+        """A session the world failed (a crash, a signal, a worker that died) ends the step `failed` with the world's
+        class, and the flow's one rule runs it again once for each cause (sfactory/flow.py `_failed_again`): no count
+        of tries here."""
+        policy = flow.agent_options(timedelta(minutes=5))["retry_policy"]
+        self.assertEqual(policy.maximum_attempts, 1)
+        self.assertFalse(hasattr(flow, "WORLD_TRIES") or hasattr(flow, "INTERRUPT_RETRY"))
 
     def test_the_class_the_workflow_sets_is_the_run_logs(self):
         from engine.factory import runlog
@@ -74,3 +75,26 @@ class LostRoute(unittest.TestCase):
                       ApplicationError("x", type="AgentInterrupted"), RuntimeError("x")):
             with self.subTest(cause=str(cause)):
                 self.assertFalse(flow.is_lost(error(cause)))
+
+
+class WorldPause(unittest.TestCase):
+    """The one wait between a world failure and its one rerun: the failure's own later `retry_after` when it gives
+    one, else the engine's `world_pause_seconds` (engine.toml), a person's chosen value with one owner."""
+
+    def test_a_later_retry_after_wins_and_else_the_setting_is_the_pause(self):
+        from engine.activities.flows import world_pause
+        from engine.settings import EngineSettings
+
+        now = datetime(2026, 12, 25, 10, 0, tzinfo=timezone.utc)
+        settings = EngineSettings(world_pause_seconds=45)
+        self.assertEqual(world_pause(settings, "2026-12-25T10:02:00+00:00", now), 120)
+        for none_later in ("", "2026-12-25T09:59:00+00:00", "soon"):
+            self.assertEqual(world_pause(settings, none_later, now), 45, none_later)
+
+    def test_no_other_owner_of_the_pause_is_left(self):
+        from engine.factory import flow as factory_flow
+        from engine.models import FlowNext
+
+        self.assertFalse(hasattr(factory_flow, "WORLD_PAUSE"))
+        self.assertEqual(FlowNext(state="done").world_pause, 0)
+        self.assertNotIn("pause", inspect.signature(flow.agent_options).parameters)

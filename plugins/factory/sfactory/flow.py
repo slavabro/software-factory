@@ -254,7 +254,6 @@ def _runs_again(entry: dict[str, Any], cls: str) -> bool:
                                    and isinstance(entry.get("on_fail"), dict)) or target not in (None, "end")
 
 
-WORLD_PAUSE = 60  # seconds a failure of the world waits before its step runs again (the engine's; a session goes on)
 # What an agent step's own session is told when it goes on after the world failed it (flow_next, `after_world`)
 WORLD_GO_ON = ("Your session was stopped by a failure outside the change (the machine slept, a network, the engine), "
                "not by your work. Go on with the step from where you stopped.")
@@ -395,8 +394,15 @@ def _went_on(run_id: str, step: str) -> dict[str, Any] | None:
     return last
 
 
+def world_retry_after(run: runlog.Run, step: str) -> str:
+    """When the world's failure of `step`'s last try said it may be tried again (outputs.read_retry_after), or ""."""
+    last = run.steps[-1] if run.steps else None
+    return outputs.read_retry_after(outputs.folder(run.id, step, last.attempt)) if last and last.step == step else ""
+
+
 def world_retry(run: runlog.Run, step: str) -> bool:
-    """`step` runs again because the world failed its last try (not the change): what waits `WORLD_PAUSE` first."""
+    """`step` runs again because the world failed its last try (not the change): what waits the engine's world pause
+    first (engine.toml `world_pause_seconds`, or the failure's own `world_retry_after`)."""
     last = run.steps[-1] if run.steps else None
     return last is not None and last.step == step and last.result == "failed" and last.cause == runlog.WORLD
 

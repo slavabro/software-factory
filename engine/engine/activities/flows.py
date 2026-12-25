@@ -37,8 +37,10 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import datetime as dt
 import hashlib
 import json
+import math
 import subprocess
 import uuid
 from contextlib import contextmanager
@@ -114,6 +116,18 @@ def report_current(ref: FlowRef, run_id: str) -> None:
 
 def _flow_error(e: Exception) -> ApplicationError:
     return ApplicationError(str(e), type="FlowRefused", non_retryable=True)
+
+
+def world_pause(settings: EngineSettings, retry_after: str, now: dt.datetime) -> int:
+    """Seconds a step the world failed waits before its one rerun: until the failure's own `retry_after` when that
+    is later, else the engine's `world_pause_seconds`. Never a person's wait or an event's: those wait on their own."""
+    try:
+        until = dt.datetime.fromisoformat(retry_after) if retry_after else None
+    except ValueError:
+        until = None
+    if until is not None and until.tzinfo is not None and until > now:
+        return math.ceil((until - now).total_seconds())
+    return settings.world_pause_seconds
 
 
 def _cause(run: Any) -> str:
@@ -264,7 +278,9 @@ class FlowActivities:
                 elif after_world:  # the world failed its last try, not the work: its own session goes on from there
                     prompt, fallback = factory_flow.WORLD_GO_ON, prompt
             return FlowNext(state="step", step=entry["id"], kind=entry["kind"], how=nxt["how"], prompt=prompt,
-                            resume=bool(fallback), fallback_prompt=fallback, world_pause=factory_flow.WORLD_PAUSE,
+                            resume=bool(fallback), fallback_prompt=fallback,
+                            world_pause=world_pause(self.settings, factory_flow.world_retry_after(run, entry["id"]),
+                                                    dt.datetime.now(dt.timezone.utc)) if after_world else 0,
                             after_world=after_world, question=str(nxt.get("question") or ""),
                             attempt=int(nxt["attempt"]), resume_from=resume_from,
                             model=model, edits_rules=bool(entry.get("edits_rules")),
@@ -483,11 +499,7 @@ class FlowActivities:
             await emit(self.client, self.settings, event)
         except config.ConfigError as e:  # the repo is ahead of this build: support has the signal, no flow can be read
             activity.logger.warning("run %s: no flow was told of %s: %s", run.id, event.event, e)
-        except Exception as e:  # noqa: BLE001 — sent again with the activity; news never fails the run it is about
-            from engine.workflows.flow import SHORT  # it imports nothing of this module; imported late as FlowWorkflow is
-
-            if activity.info().attempt < SHORT.maximum_attempts:
-                raise
+        except Exception as e:  # noqa: BLE001 — news never fails the run it is about
             activity.logger.warning("run %s: %s was not sent: %s", run.id, event.event, str(e)[:200])
 
     @activity.defn(name="flow_wake")
