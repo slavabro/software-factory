@@ -79,8 +79,6 @@ SERVICE_ENV = {"FACTORY_ENGINE_STATE", "FACTORY_ENGINE_HOME", "FACTORY_ENGINE_CO
 PROJECT = os.environ.get("FACTORY_ENGINE_PROJECT", "solo")  # Docker Compose project
 SNAPSHOT = ("engine", "runtime", "plugins/factory")  # what a build needs at run time
 COMMIT = "COMMIT"  # in each build: the commit it was snapshotted from (not an input of the Build ID)
-DESK_STOP_WAIT = 20.0  # seconds the service manager may take to let the desk go
-SHUTDOWN_ALLOWANCE = 90  # seconds a stopping worker gets: 10 s graceful + 30 s agent kill grace + margin
 
 # Build ID: everything the build contains (docs/designs/engine.md, section 6). It is computed over the same paths the
 # snapshot takes (SNAPSHOT), every file but caches and tests, so what the worker and the Desk read at run time (a report
@@ -392,16 +390,9 @@ def server_up(file: Path | None = None) -> None:
     a healthy server, so its success means the server is serving. (`up --wait` counts a one-shot that exited as a
     failure, so the one-shots are awaited by exit code instead.)"""
     compose("up", "-d", file=file)
-    deadline = time.monotonic() + 600  # a first start pulls images and creates the database
-    for one_shot in ("temporal-schema", "temporal-setup"):
-        while True:
-            state = compose("ps", "-a", "--format", "{{.State}} {{.ExitCode}}", one_shot, check=False, file=file).stdout.split()
-            if state[:1] == ["exited"]:
-                break
-            if time.monotonic() > deadline:
-                raise SystemExit(f"factory engine: {one_shot} did not finish in 10 minutes")
-            time.sleep(2)
-        if state[1:2] != ["0"]:
+    for one_shot in ("temporal-schema", "temporal-setup"):  # each exit waited for (a first start pulls images)
+        said = compose("wait", one_shot, check=False, file=file).stdout.split()
+        if said[-1:] != ["0"]:
             logs = compose("logs", "--no-color", "--tail", "20", one_shot, check=False, file=file).stdout
             raise SystemExit(f"factory engine: {one_shot} failed:\n{logs}")
 
@@ -657,13 +648,21 @@ def worker_log(build: str) -> Path:
     return SHARE / "logs" / f"worker-{build}.log"
 
 
+def stop_allowance() -> int:
+    """How long the service manager lets a stopping worker go before it kills it: the worker's own graceful shutdown
+    (stop_grace, engine/worker.py), after which its activities are cancelled and each stops what it started, which
+    gets stop_grace again (process.kill_group). The worker then exits by itself; the manager's kill is only the bound
+    for a worker that hangs. Read when the service is written: a change holds from the next deploy."""
+    return 2 * shared().stop_grace
+
+
 def worker_service(build: str, build_dir: Path, python: Path) -> hostos.Service:
     # The stop signal goes to the worker alone, which cancels its sessions and kills their groups itself; only what
     # is left after the allowance is killed.
     return hostos.Service(
         label=service_label(build), description=f"Solo engine worker {build}",
         argv=[str(python), "-m", "engine.worker", "--build-id", build], cwd=build_dir, log=worker_log(build),
-        env=service_env(), restart_delay=30, stop_timeout=SHUTDOWN_ALLOWANCE, stop_main_only=True,
+        env=service_env(), stop_timeout=stop_allowance(), stop_main_only=True,
     )  # fmt: skip
 
 
@@ -673,7 +672,7 @@ def desk_service(build_dir: Path, python: Path) -> hostos.Service:
     stopped with it; the upgrade it starts is not its child (hostos.spawn_detached)."""
     return hostos.Service(
         label=DESK_LABEL, description="Solo desk", argv=[str(python), "-m", "engine.desk"],
-        cwd=build_dir, log=state_dir() / "desk.log", env=service_env(), restart_delay=10, stop_main_only=True,
+        cwd=build_dir, log=state_dir() / "desk.log", env=service_env(), stop_main_only=True,
     )  # fmt: skip
 
 
@@ -685,7 +684,7 @@ def agent_service() -> hostos.Service:
     return hostos.Service(
         label=AGENT_LABEL, description="Solo agent",
         argv=[str(FACTORY / "home" / "bin" / "factory"), "fleet", "agent"], cwd=FACTORY, log=state_dir() / "agent.log",
-        env=service_env(), restart=hostos.Restart.ON_FAILURE, restart_delay=30, background=True,
+        env=service_env(), restart=hostos.Restart.ON_FAILURE, background=True,
     )  # fmt: skip
 
 
@@ -713,7 +712,7 @@ def stop_agent() -> str:
 
 def start_worker(build: str, build_dir: Path, python: Path) -> str:
     try:
-        return hostos.install(worker_service(build, build_dir, python), _ran, stop_wait=SHUTDOWN_ALLOWANCE + 10,
+        return hostos.install(worker_service(build, build_dir, python), _ran,
                               restart=False) or ""  # a running worker holds runs: never restarted from under them
     except RuntimeError as exc:
         raise SystemExit(f"factory engine: the worker for build {build} did not start: {exc}") from None
@@ -731,7 +730,7 @@ def start_desk(build: str) -> str | None:
     build_dir = BUILDS / build
     svc = desk_service(build_dir, build_dir / ".venv" / "bin" / "python")
     try:
-        how = hostos.install(svc, _ran, stop_wait=DESK_STOP_WAIT, unchanged_ok=True)
+        how = hostos.install(svc, _ran, unchanged_ok=True)
     except RuntimeError as exc:
         return f"did not start on build {build}: {exc}; `factory engine start` tries again"
     return f"{how} on build {build}" if how else None
@@ -766,13 +765,17 @@ def deploy() -> list[str]:
     previous = current_build()
     if previous != build or not _service_present(build):
         out.append(f"worker for build {build}: {start_worker(build, build_dir, python)}")
-    for attempt in range(60):  # the version exists once its worker has polled
-        proc = engine_cli(python, "set-current", "--build-id", build, capture=True)
-        if proc.returncode == 0:
-            break
-        time.sleep(2)
-    else:
-        raise SystemExit(f"factory engine: build {build} never became current:\n{proc.stderr[-1500:]}")
+    # Temporal has the build once its worker has polled: asked until it does, for as long as that worker runs (one
+    # that stopped never will). No event says it, so it is asked at the service manager's pace (hostos.until).
+    said: list[subprocess.CompletedProcess] = []
+
+    def current() -> bool:
+        said.append(engine_cli(python, "set-current", "--build-id", build, capture=True))
+        if said[-1].returncode and not hostos.running(service_label(build), _ran):
+            raise SystemExit(f"factory engine: build {build} never became current: its worker stopped "
+                             f"(its log: {worker_log(build)}):\n{said[-1].stderr[-1500:]}")
+        return said[-1].returncode == 0
+    hostos.until(None, current)
     write_atomic(CURRENT, build)
     record_source()  # the checkout this build came from, now that it is current
     out.append(f"current build: {build}" + (f" (was {previous})" if previous and previous != build else ""))

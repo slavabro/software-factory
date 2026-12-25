@@ -126,10 +126,10 @@ class EveryOsTest(unittest.TestCase):
         for os_name, sm in hostos.MANAGERS.items():
             with self.subTest(os_name), mock.patch.object(hostos.time, "sleep", lambda s: None):
                 gone = Recorded({("launchctl", "print"): 113})
-                self.assertEqual(sm.start(SVC.label, self.tmp, gone, 1), "")
-                failing = Recorded({("launchctl", "print"): 113, ("launchctl", "bootstrap"): 5,
+                self.assertEqual(sm.start(SVC.label, self.tmp, gone), "")
+                failing = Recorded({("launchctl", "print"): 113, ("launchctl", "bootstrap"): 37,
                                     ("systemctl", "--user", "restart"): 1})  # fmt: skip
-                self.assertIn("said no", sm.start(SVC.label, self.tmp, failing, 1))
+                self.assertIn("said no", sm.start(SVC.label, self.tmp, failing))
                 for suffix in sm.suffixes:
                     self.assertTrue(any(SVC.label in " ".join(c) for c in sm.stop_commands(SVC.label, suffix)))
 
@@ -248,10 +248,10 @@ class EveryOsTest(unittest.TestCase):
 
     def test_a_running_job_is_left_running_when_asked_not_to_restart_it(self):
         run = Recorded()
-        hostos.Systemd().start("com.example.w", self.tmp, run, 1, restart=False)
+        hostos.Systemd().start("com.example.w", self.tmp, run, restart=False)
         self.assertEqual(run.calls[-1], ["systemctl", "--user", "start", "com.example.w.service"])  # no-op if running
         run = Recorded()
-        hostos.Systemd().start("com.example.w", self.tmp, run, 1)
+        hostos.Systemd().start("com.example.w", self.tmp, run)
         self.assertEqual(run.calls[-1], ["systemctl", "--user", "restart", "com.example.w.service"])
 
     def test_opening_uses_this_os_opener_and_says_when_there_is_none(self):

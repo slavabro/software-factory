@@ -372,7 +372,7 @@ class EngineInstallTest(unittest.TestCase):
         second = second[len(second) - second[::-1].index("bootout") - 1:]  # the restart of a loaded worker
         self.assertEqual(second, ["bootout", "print", "print", "print", "bootstrap"])
         self.assertEqual(sum(1 for c in calls if c[1:2] == ["bootstrap"]), 3)  # 1 failure, then two starts
-        self.services("darwin", bootstrap_fails=10 ** 6)
+        self.services("darwin", bootstrap_code=78)  # launchd refuses it
         with self.assertRaises(SystemExit) as caught:
             engine.start_worker("b2", self.tmp / "b2", self.tmp / "py")
         self.assertIn("did not start", str(caught.exception))
@@ -384,7 +384,7 @@ class EngineInstallTest(unittest.TestCase):
         self.assertFalse([c for c in calls if "restart" in c])
 
     def test_an_agent_that_does_not_start_fails_the_join(self):
-        self.services("darwin", bootstrap_fails=10 ** 6)
+        self.services("darwin", bootstrap_code=78)  # launchd refuses it
         with self.assertRaises(SystemExit) as caught:
             engine.start_agent()
         self.assertIn("the agent did not start", str(caught.exception))

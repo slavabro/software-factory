@@ -59,9 +59,9 @@ def make_worker(
         workflow_runner=build_workflow_runner(PASSTHROUGH),
         deployment_config=deployment,
         interceptors=[Awake(still_open(client), sleeps.Record(settings.state))],  # the machine is held while a run has work in flight (engine/awake.py)
-        # On stop: 10 s for activities to finish, then they are cancelled and an agent session kills its process
-        # group (up to engine.toml's stop_grace); the service manager allows SHUTDOWN_ALLOWANCE for all of it.
-        graceful_shutdown_timeout=timedelta(seconds=10),
+        # On stop: stop_grace for activities to finish, then they are cancelled and each stops what it started (up to
+        # stop_grace again); the service manager allows both (sfactory/engine.py stop_allowance).
+        graceful_shutdown_timeout=timedelta(seconds=settings.stop_grace),
     )
 
 
