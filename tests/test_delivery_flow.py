@@ -531,7 +531,7 @@ class VariantsFollowTheProjectsMainFlow(unittest.TestCase):
 
     def test_a_step_referring_to_one_a_variant_leaves_out_makes_it_run_the_main_flow(self):
         project = self.project({"insert": [{"after": "complete", "step": {
-            "id": "qa", "block": "factory:verify", "on_fail": {"back_to": "build", "retries": 1}}}]})
+            "id": "qa", "block": "factory:verify", "on_fail": {"back_to": "build"}}}]})
         self.assertTrue(any("`build`, which this variant leaves out" in w for w in project.report.warnings),
                         project.report.warnings)
         self.assertEqual(self.ids(project, "design-to-main"), self.ids(project, "feature-delivery"))
@@ -1123,8 +1123,8 @@ class TheShippedFlow(unittest.TestCase):
         self.assertEqual(steps["open-pr"]["inputs"]["body"], {"from": "bar", "file": "review-gate.md"})
         self.assertNotIn("hold", steps)  # no window between opening and holding
         self.assertEqual(self.IDS[self.IDS.index("gate"):][:4], ["gate", "bar", "open-pr", "checks"])  # once reviewed
-        self.assertEqual(steps["checks"]["on_fail"], {"back_to": "build", "retries": 2})
-        self.assertEqual(steps["bar"]["on_fail"], {"back_to": "build", "retries": 2})
+        self.assertEqual(steps["checks"]["on_fail"], {"back_to": "build"})
+        self.assertEqual(steps["bar"]["on_fail"], {"back_to": "build"})
 
     def test_every_head_the_merge_question_is_asked_about_passed_review_and_ci_as_it_is(self):
         """The principle, on every shipped flow and every route through it: from any step that writes the work (an

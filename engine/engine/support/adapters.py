@@ -22,7 +22,7 @@ from factory_runtime.support.core.operations import Operation, Outcome
 from engine import ops
 from engine.activities import flows as flow_acts
 from engine.factory import ci_providers, config, events as factory_events, hostos, runenv, runlog, tasks_model, tasks_steps
-from engine.factory import tasks_store
+from engine.factory import flow as factory_flow, tasks_store
 from engine.models import FlowRef
 from engine.settings import EngineSettings
 
@@ -45,9 +45,10 @@ def run_of(settings: EngineSettings, branch: str) -> Any | None:
 
 
 def owner(settings: EngineSettings, branch: str) -> Any | None:
-    """The open run that owns the branch: while it runs, what happens there is its business."""
+    """The open run that owns the branch: while it runs, what happens there is its business. One that waits on
+    whether it goes on after failing the same way again (flow.asks_again) works no more, as one that failed."""
     run = run_of(settings, branch)
-    return run if run is not None and not run.ended else None
+    return run if run is not None and not run.ended and not factory_flow.asks_again(run) else None
 
 
 def git(cwd: Path, *args: str) -> subprocess.CompletedProcess[str]:
@@ -120,10 +121,17 @@ class EngineOperator:
     def resume(self, run_id: str) -> Outcome:
         """Go on with a run that ended early, on its branch as origin has it now; when its worktree is gone after a
         step used it (`ops.worktree_lost`, the rule a resume by hand follows), start it again, if its flow may be
-        started by hand. A run that never used a worktree resumes: the steps it did are not done again."""
+        started by hand. A run that never used a worktree resumes: the steps it did are not done again. One that waits
+        on whether it goes on after failing the same way again (flow.asks_again) is answered `continue`, there."""
         run = runlog.get(run_id)
         if run is None:
             return Outcome(False, f"run {run_id} is not on record")
+        if not run.ended and (step := factory_flow.asks_again(run)):
+            if stuck := self._fast_forward(run):
+                return Outcome(False, stuck)
+            self._wait(ops.answer_flow(self.client, self.settings, run_id, step, factory_flow.CONTINUE, who=WHO,
+                                       person=False))
+            return self._runs(f"run {run_id} goes on past {step}", run_id)
         if not run.ended:
             return self._runs(f"run {run_id} is going on already", run_id)
         if ops.worktree_lost(self.settings, run):

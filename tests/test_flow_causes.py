@@ -88,56 +88,52 @@ class CauseTests(Cases):
             flow.end(p, run.id, "design", "failed", cause=runlog.WORLD)
             self.assertEqual(runlog.get(run.id).steps[-1].cause, runlog.WORLD)
 
-    def test_it_runs_again_as_often_as_the_catalog_says_then_ends_failed_naming_the_cause(self):
+    def test_the_world_failing_it_the_same_way_again_asks_a_person(self):
         p, run, _ = self.failing(75)
-        for _ in range(2):
-            flow.execute(p, run.id, "verify")
-        end = flow.advance(p, runlog.get(run.id))
-        self.assertEqual((end["state"], end["result"]), ("done", "failed"))
+        flow.execute(p, run.id, "verify")
+        nxt = flow.advance(p, runlog.get(run.id))
+        self.assertEqual((nxt["step"]["id"], nxt["how"], nxt["outcomes"]), ("verify", "ask", ["continue", "stop"]))
+        self.assertIn("`verify` failed the same way again", nxt["question"])
+        flow.answer(p, run.id, "verify", "continue", who="cli", person=True)
         row = runlog.get(run.id).steps[-1]
-        self.assertEqual((row.result, row.cause), ("failed", runlog.WORLD))
-        self.assertEqual(runlog.get(run.id).transients("verify"), 3)  # the first try and the catalog's two again
+        self.assertEqual((row.result, row.cause), ("failed", runlog.WORLD))  # ended as it would have
+        self.assertEqual(flow.advance(p, runlog.get(run.id))["step"]["id"], "verify")  # the same step again
 
-    def test_an_agent_step_the_world_failed_runs_again_as_often_as_the_catalog_says_then_ends_failed_saying_so(self):
+    def test_an_agent_step_the_world_failed_runs_again_and_the_same_failure_again_asks_saying_so(self):
         # its session timed out (the machine slept through Temporal's own tries): the world's, not the change's
         repo = self.project(process(), "true")
         run = runlog.start(SHOP, str(repo), "feature")
-        retries = sdlc.load_catalog().defaults["agent"]["transient_retries"]
-        self.assertGreaterEqual(retries, 1)
         with self.merged(repo) as p:
-            for _ in range(retries + 1):
-                flow.begin(p, run.id, "design")
-                flow.end(p, run.id, "design", "failed", problem="activity Heartbeat timeout", cause=runlog.WORLD)
-                nxt = flow.advance(p, runlog.get(run.id))
-                if nxt["state"] == "done":
-                    break
-                self.assertEqual(nxt["step"]["id"], "design")  # the same step, never earlier work
-                self.assertTrue(flow.world_retry(runlog.get(run.id), "design"))  # after a pause, in its own session
-            self.assertEqual((nxt["state"], nxt["result"]), ("done", "failed"))
-        ended = runlog.get(run.id)
-        self.assertEqual((ended.transients("design"), ended.failures("design")), (retries + 1, 0))
-        why = runlog.why(ended)
-        self.assertIn(f"failed outside the change {retries + 1} times", why)  # a person reads why it stopped for them
-        self.assertIn("activity Heartbeat timeout", why)
+            flow.begin(p, run.id, "design")
+            flow.end(p, run.id, "design", "failed", problem="activity Heartbeat timeout", cause=runlog.WORLD)
+            nxt = flow.advance(p, runlog.get(run.id))
+            self.assertEqual(nxt["step"]["id"], "design")  # the same step, never earlier work
+            self.assertTrue(flow.world_retry(runlog.get(run.id), "design"))  # after a pause, in its own session
+            flow.begin(p, run.id, "design")
+            flow.end(p, run.id, "design", "failed", problem="activity Heartbeat timeout", cause=runlog.WORLD)
+            nxt = flow.advance(p, runlog.get(run.id))
+            self.assertEqual((nxt["step"]["id"], nxt["how"]), ("design", "ask"))
+            self.assertIn("activity Heartbeat timeout", nxt["question"])  # a person reads why it stopped for them
+            flow.answer(p, run.id, "design", "stop", who="cli", person=True)
+        self.assertEqual(runlog.get(run.id).result, "stopped")
 
     def test_a_failure_of_the_work_still_goes_back(self):
         _, _, nxt = self.failing(1)
         self.assertEqual(nxt["step"]["id"], "build")
 
     def test_a_step_can_say_no_exit_code_means_the_world_failed(self):
-        _, _, nxt = self.failing(75, verify={"on_fail": {"back_to": "build", "retries": 1}, "transient_exits": []})
+        _, _, nxt = self.failing(75, verify={"on_fail": {"back_to": "build"}, "transient_exits": []})
         self.assertEqual(nxt["step"]["id"], "build")  # none: 75 is the work's failure here
 
     def test_a_step_can_name_its_own_exit_codes(self):
-        _, _, nxt = self.failing(3, verify={"on_fail": {"back_to": "build", "retries": 1}, "transient_exits": [3]})
+        _, _, nxt = self.failing(3, verify={"on_fail": {"back_to": "build"}, "transient_exits": [3]})
         self.assertEqual(nxt["step"]["id"], "verify")
 
     def test_a_step_a_signal_stopped_failed_by_the_world_and_runs_again_not_the_work_before_it(self):
         # a shutdown, a restart or a stop ends the command, not the change: whatever exit codes the step names
         for n, command in enumerate(("kill -TERM $$", "sh -c 'kill -TERM $$'")):  # killed (-15), or a shell's child (143)
             with self.subTest(command=command):
-                repo = self.project(process(verify={"on_fail": {"back_to": "build", "retries": 1},
-                                                    "transient_exits": [], "transient_retries": 2}), command)
+                repo = self.project(process(verify={"on_fail": {"back_to": "build"}, "transient_exits": []}), command)
                 run = runlog.start(SHOP, str(repo), "feature", target="task", subject=str(n))
                 with self.merged(repo) as p:
                     self.to_verify(p, run)
@@ -148,7 +144,7 @@ class CauseTests(Cases):
                 self.assertEqual(runlog.get(run.id).failures("verify"), 0)
 
     def test_a_command_that_crashed_on_a_signal_of_its_own_is_the_changes(self):
-        repo = self.project(process(verify={"on_fail": {"back_to": "build", "retries": 1}}), "kill -SEGV $$")
+        repo = self.project(process(verify={"on_fail": {"back_to": "build"}}), "kill -SEGV $$")
         run = runlog.start(SHOP, str(repo), "feature")
         with self.merged(repo) as p:
             self.to_verify(p, run)
@@ -156,16 +152,15 @@ class CauseTests(Cases):
             nxt = flow.advance(p, runlog.get(run.id))
         self.assertEqual((runlog.get(run.id).steps[-1].cause, nxt["step"]["id"]), (runlog.CHANGE, "build"))
 
-    def test_a_step_says_how_often(self):
-        p, run, _ = self.failing(75, verify={"transient_retries": 0})
-        self.assertEqual(flow.advance(p, runlog.get(run.id))["result"], "failed")
+    def test_a_retired_count_of_tries_is_not_read(self):
+        p, run, nxt = self.failing(75, verify={"transient_retries": 0})
+        self.assertEqual(nxt["step"]["id"], "verify")  # the world's first: the same step again, whatever it said
 
     def test_the_settings_are_checked(self):
         catalog = sdlc.load_catalog()
-        for key, bad in (("transient_exits", [0]), ("transient_exits", "75"), ("transient_retries", -1),
-                         ("transient_retries", catalog.max_retries + 1), ("binds", "sometimes")):
+        for key, bad in (("transient_exits", [0]), ("transient_exits", "75"), ("binds", "sometimes")):
             self.assertTrue(sdlc._setting_problems("script" if key != "binds" else "human", key, bad, catalog, None), (key, bad))
-        for key, good in (("transient_exits", []), ("transient_exits", [75, 111]), ("transient_retries", 0), ("binds", "head")):
+        for key, good in (("transient_exits", []), ("transient_exits", [75, 111]), ("binds", "head")):
             self.assertEqual(sdlc._setting_problems("script" if key != "binds" else "human", key, good, catalog, None), [])
 
 
@@ -359,8 +354,9 @@ if __name__ == "__main__":
 
 
 class SleepTests(Cases):
-    """A step the machine's sleep cut short has no verdict: it runs again (the catalog's `sleep_retries`), and a run
-    that gave up can be resumed by a person."""
+    """A step the machine's sleep cut short has no verdict: it runs again after every sleep, and never asks (each cut
+    is a new sleep, one the OS recorded inside the attempt). A run an earlier version ended interrupted can be resumed
+    by a person."""
 
     def interrupted(self, times: int):
         repo = self.project(process(), "true")
@@ -391,42 +387,31 @@ class SleepTests(Cases):
                 self.assertEqual((row.result, row.cause), want)
                 self.assertEqual(asked, [] if code == 0 else [row.begun])  # since the step began, asked once
 
-    def test_it_runs_again_as_often_as_the_catalog_says_then_ends_interrupted(self):
-        retries = sdlc.load_catalog().sleep_retries
-        p, run, nxt = self.interrupted(retries)
-        self.assertEqual(nxt["state"], "step")  # the first cut and the catalog's retries: still going
-        flow.begin(p, run.id, "design")
-        flow.end(p, run.id, "design", "interrupted")
-        end = flow.advance(p, runlog.get(run.id))
-        self.assertEqual((end["state"], end["result"]), ("done", "interrupted"))
+    def test_it_runs_again_after_every_sleep_and_never_ends_for_it(self):
+        _, run, nxt = self.interrupted(8)  # no count: however often the machine sleeps
+        self.assertEqual((nxt["state"], nxt["step"]["id"], nxt["how"]), ("step", "design", "conversation"))
+        self.assertEqual(runlog.get(run.id).interruptions("design"), 8)
 
-    def test_a_person_resumes_a_run_that_gave_up_and_the_step_runs_again(self):
-        retries = sdlc.load_catalog().sleep_retries
-        p, run, _ = self.interrupted(retries + 1)
+    def test_a_person_resumes_a_run_that_ended_interrupted_and_the_step_runs_again(self):
+        p, run, _ = self.interrupted(1)
+        runlog.finish(run.id, "interrupted")  # as an earlier version ended it
         ended = runlog.get(run.id)
-        self.assertEqual(ended.result, "interrupted")
         self.assertTrue(runlog.resumable(ended))
         runlog.reopen(run.id)
         nxt = flow.advance(p, runlog.get(run.id))
         self.assertEqual((nxt["state"], nxt["step"]["id"]), ("step", "design"))
-        for _ in range(retries):  # and has the catalog's retries again from there
-            flow.begin(p, run.id, "design")
-            flow.end(p, run.id, "design", "interrupted")
-            self.assertEqual(flow.advance(p, runlog.get(run.id))["state"], "step")
 
     def test_a_resumed_run_whose_cut_step_the_flow_has_since_dropped_goes_on_after_the_last_one_it_kept(self):
         """A resume reads the flow as merged now: a step removed meanwhile is not a failed run."""
-        retries = sdlc.load_catalog().sleep_retries
         repo = self.project(process(), "true")
         run = runlog.start(SHOP, str(repo), "feature")
         with self.merged(repo) as p:
             flow.begin(p, run.id, "design")
             flow.end(p, run.id, "design", "ok")
             flow.answer(p, run.id, "approve", "approved")
-            for _ in range(retries + 1):
-                flow.begin(p, run.id, "build")
-                flow.end(p, run.id, "build", "interrupted")
-            flow.advance(p, runlog.get(run.id))
+            flow.begin(p, run.id, "build")
+            flow.end(p, run.id, "build", "interrupted")
+        runlog.finish(run.id, "interrupted")  # as an earlier version ended it
         dropped = process()
         dropped["steps"] = [s for s in dropped["steps"] if s["id"] != "build"]
         dropped["steps"][-1].pop("on_fail")  # it went back to the step that is gone
@@ -440,9 +425,6 @@ class SleepTests(Cases):
         run = runlog.start(SHOP, str(repo), "feature")
         runlog.finish(run.id, "interrupted")
         self.assertFalse(runlog.resumable(runlog.get(run.id)))
-
-    def test_the_setting_is_checked(self):
-        self.assertGreaterEqual(sdlc.load_catalog().sleep_retries, 1)
 
 
 class GoneStepTests(Cases):

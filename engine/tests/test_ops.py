@@ -509,7 +509,7 @@ class FlowFiguresOpsTest(unittest.TestCase):
 
     def test_moves_are_step_fields(self):
         plan = [{"id": "make", "kind": "agent", "name": "Make", "settings": {"model": {"value": "sonnet"}}},
-                {"id": "check", "kind": "script", "name": "Check", "on_fail": {"back_to": "make", "retries": 1}},
+                {"id": "check", "kind": "script", "name": "Check", "on_fail": {"back_to": "make"}},
                 {"id": "ok", "kind": "human", "name": "OK"},
                 {"id": "call", "kind": "flow", "name": "Call"}]
         view = ops.FlowView("p", "", "f", "F", "origin/main", plan, {}, ("opus", "sonnet"), engine=True)

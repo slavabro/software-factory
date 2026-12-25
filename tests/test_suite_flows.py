@@ -40,12 +40,12 @@ def call(sid, target, **over):
 # a project's own flow that proves its change with the full suite, and again after a review gate that changed files
 PROVED = flow_of(
     {"id": "build", "block": "factory:implement-feature", "description": "Build"},
-    call("verify", "test-suite", description="Tests on the finished work", on_fail={"back_to": "build", "retries": 2}),
+    call("verify", "test-suite", description="Tests on the finished work", on_fail={"back_to": "build"}),
     {"id": "gate", "block": "factory:review-code", "description": "Review gate"},
     {"id": "gate-changed", "block": "factory:changed-since", "description": "Did the gate change files?",
      "inputs": {"step": "gate"}, "exits": {"changed": "tests-after-gate"}},
     call("tests-after-gate", "test-suite", description="Tests after the review gate", side=True,
-         exits={"ok": "open-pr"}, on_fail={"back_to": "build", "retries": 2}),
+         exits={"ok": "open-pr"}, on_fail={"back_to": "build"}),
     {"id": "open-pr", "block": "factory:open-pr", "description": "Open the PR"})
 
 
@@ -126,7 +126,7 @@ class CallRoutes(Suite):
                 checks = [e for e in entries if e["block"] == "factory:ci-checks"]
                 work = "upgrade" if pid == "upgrade" else "build"
                 # one CI wait, on the head the person is asked about: nothing changes it after the checks
-                self.assertEqual([c["on_fail"] for c in checks], [{"back_to": work, "retries": 2}], pid)
+                self.assertEqual([c["on_fail"] for c in checks], [{"back_to": work}], pid)
                 self.assertEqual({e["calls"][-1][1] for e in entries if e["block"] == "factory:deprecations"},
                                  {"deprecation-check"} if pid == "upgrade" else set())
                 nodes = list(flowgraph.nodes(entries, sdlc.stages(callflow.expand(library, pid).steps), str))
@@ -140,14 +140,14 @@ class CallRoutes(Suite):
     def test_a_calls_failure_and_pass_go_where_the_caller_says(self):
         two = flow_of({"id": "one", "block": "repo:ok"}, {"id": "own", "block": "repo:ok", "on_fail": "continue"})
         self.make({"two": two, "main": flow_of(
-            {"id": "work", "block": "repo:ok"}, call("prove", "two", on_fail={"back_to": "work", "retries": 2}),
+            {"id": "work", "block": "repo:ok"}, call("prove", "two", on_fail={"back_to": "work"}),
             call("suite", "test-suite", description="Prove it", side=True, exits={"ok": "last"},
                  on_fail={"back_to": "work"}),
             {"id": "last", "block": "repo:ok", "on_fail": {"back_to": "suite"}})})
         made = callflow.expand(self.project(), "main")
         self.assertEqual(made.problems, [])
         by = {s["id"]: s for s in made.steps}
-        self.assertEqual(by["prove.one"]["on_fail"], {"back_to": "work", "retries": 2})
+        self.assertEqual(by["prove.one"]["on_fail"], {"back_to": "work"})
         self.assertEqual(by["prove.own"]["on_fail"], "continue")  # a step's own wins
         self.assertEqual(by["suite.run"]["exits"], {"ok": "last"})
         self.assertEqual(by["suite.run"]["description"], "Prove it")  # one step goes by the call's name
@@ -335,8 +335,9 @@ class Upgrade(Suite):
         self.agent("upgrade", keep={"pr.md": "a 1 → 2\n", **NOTHING_KEPT})  # changes nothing
         self.script("file-tasks")
         self.script("moved")
-        self.assertFalse(self.script("deprecations.run")["ok"])  # the check runs again
-        self.assertEqual(self.next(), "done:failed")
+        self.assertFalse(self.script("deprecations.run")["ok"])  # the check runs again, and fails the same way
+        view = flow.advance(self.p, runlog.get(self.run_id))  # a person decides: it never ends ok without a PR
+        self.assertEqual((view["step"]["id"], view["how"]), ("deprecations.run", "ask"))
         self.assertEqual(self.ran().count("deprecations.run"), 2)
 
     def test_a_clean_upgrade_goes_on_to_its_pr(self):

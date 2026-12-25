@@ -160,7 +160,7 @@ class RulerTest(unittest.TestCase):
         ship = flow.ruler(self.project, self.repo, BASE, UNTIL)["flows"]["ship"]
         self.assertEqual(ship["steps"]["build"]["classes"], {"world": 1, "contract": 1})  # never "unclassified"
         self.assertEqual(flow._after(runlog.get("c1"), {e["id"]: e for e in flow.plan(self.project, "ship")},
-                                     [e["id"] for e in flow.plan(self.project, "ship")], 0, 2), "build")
+                                     [e["id"] for e in flow.plan(self.project, "ship")]), "build")
 
     def test_a_question_no_one_has_answered_yet_is_the_persons_time_up_to_the_windows_end(self) -> None:
         write_run([r("i1", 5000, None, None, [s("build", 5000, None, None)], **task("4"))], UNTIL)

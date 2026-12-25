@@ -1208,7 +1208,7 @@ def runs_behind(settings: EngineSettings, process: str, figure: str, step: str =
 
 @dataclass(frozen=True)
 class Field:
-    key: str  # a step setting, `on_fail.retries`, or a flow setting (flow.PROCESS_SETTINGS, schedule.<n>)
+    key: str  # a step setting, or a flow setting (flow.PROCESS_SETTINGS, schedule.<n>)
     label: str
     widget: Literal["choice", "number", "text", "longtext", "list"]  # list: names, comma-separated
     help: str = ""
@@ -1250,10 +1250,6 @@ def step_fields(view: FlowView, entry: dict[str, Any]) -> list[Field]:
         out.append(Field("on_fail", "If it fails", "choice", options=(
             ("stop", "Stop the flow there"), ("continue", "Note it and go on"),
             *((f"back:{x['id']}", f"Go back to {x['name']}") for x in earlier))))
-        if isinstance(entry.get("on_fail"), dict):
-            back = next((x["name"] for x in view.plan if x["id"] == entry["on_fail"].get("back_to")), "")
-            out.append(Field("on_fail.retries", "Retries", "number",
-                             f"Times a failure goes back to {back} before the run fails."))
         out.append(Field("announce", "Announce when done", "text",
                          "An event, e.g. release.published: every flow that starts on it runs once this step is ok. "
                          "Only the engine delivers events."))
@@ -1291,8 +1287,6 @@ def field_now(view: FlowView, entry: dict[str, Any] | None, f: Field) -> tuple[s
         if not view.runs_in_own:
             return "default", "default"  # it runs where the project says: shown as inherited
         return ("both" if view.engine and view.session else "engine" if view.engine else "session"), ""
-    if f.key == "on_fail.retries":
-        return str((entry.get("on_fail") or {}).get("retries", 1)), ""
     if f.key == "description":
         return entry["name"], ""
     held = entry["settings"].get(f.key, {})
@@ -1313,7 +1307,7 @@ def _number(f: Field, raw: str) -> int | float | None:
         value = float(raw) if f.unit == "$" else int(raw)
     except ValueError:
         raise OpError(f"{f.label}: give a number") from None
-    if value <= 0 and f.key != "on_fail.retries":
+    if value <= 0:
         raise OpError(f"{f.label}: more than 0")
     return value
 
@@ -1377,16 +1371,9 @@ def form_changes(view: FlowView, step: str, form: dict[str, str]) -> list[Any]:
             value = [x.strip() for x in raw.split(",") if x.strip()] or None
         else:
             value = raw.strip() or None
-        if f.key == "on_fail.retries":
-            assert entry is not None
-            out.append(Change(step, "on_fail", {**entry["on_fail"], "retries": value if value is not None else 1}))
-        elif f.key == "on_fail":
-            assert entry is not None
-            now = entry.get("on_fail")
+        if f.key == "on_fail":
             if raw.startswith("back:"):
-                target = raw.split(":", 1)[1]
-                keep = now.get("retries", 1) if isinstance(now, dict) and now.get("back_to") == target else 1
-                out.append(Change(step, "on_fail", {"back_to": target, "retries": keep}))
+                out.append(Change(step, "on_fail", {"back_to": raw.split(":", 1)[1]}))
             else:
                 out.append(Change(step, "on_fail", raw))
         elif f.key == "runs_in":
@@ -1515,7 +1502,7 @@ def _value_words(value: Any, key: str = "") -> str:
         return "; ".join(f"{n}: {input_words(v, {})}" for n, v in value.items()) or "none"
     if key == "on_fail":
         if isinstance(value, dict):
-            return f"back to {value.get('back_to')}, up to {value.get('retries', 1)}×"
+            return f"back to {value.get('back_to')}, once for each cause"
         return {"stop": "stop the flow", "continue": "note it and go on"}.get(str(value), str(value))
     if isinstance(value, bool):
         return "yes" if value else "no"
@@ -2094,10 +2081,11 @@ def _resolver(settings: EngineSettings) -> Callable[[factory_runlog.Run], Any]:
     return resolve
 
 
-def inbox(settings: EngineSettings) -> list[dict[str, Any]]:
+def inbox(settings: EngineSettings, handled: bool = False) -> list[dict[str, Any]]:
     """Every person's decision a flow run waits for, oldest first: what it is, where it runs, how to answer. The same
     reader as `factory inbox` (brief.waiting); the engine only says where a project's checkout is. A run whose wait
-    can't be read is listed as unknown (`unread`: why), with nothing to answer."""
+    can't be read is listed as unknown (`unread`: why), with nothing to answer. `handled`: with the waits support's
+    case asks the person about instead (what an answer may still be given to)."""
     def extra(project: Any, run: factory_runlog.Run, item: dict[str, Any]) -> None:
         item["boxes"] = factory_brief.form_boxes(project, run.process, item["step"])
         item["case"] = factory_brief.case(run, factory_brief.load(run.id, item["step"]))
@@ -2105,7 +2093,7 @@ def inbox(settings: EngineSettings) -> list[dict[str, Any]]:
         # a discussion that needs the person shows in place of the answers: its session is open, or left changes
         item["discussion"] = discuss.state(run.id, Path(run.root)) if run.executor == "engine" else ""
 
-    found: list[dict[str, Any]] = factory_brief.waiting(resolve=_resolver(settings), extra=extra)
+    found: list[dict[str, Any]] = factory_brief.waiting(resolve=_resolver(settings), extra=extra, handled=handled)
     return found
 
 
@@ -2435,7 +2423,7 @@ async def answer_flow(client: Client, settings: EngineSettings, run_id: str, ste
     run = factory_runlog.get(run_id)
     if run is None:
         raise OpError(f"no run {run_id}")
-    item = next((i for i in inbox(settings) if i["run"] == run_id), None)
+    item = next((i for i in inbox(settings, handled=True) if i["run"] == run_id), None)
     if item is None or item["step"] != step:
         raise OpError(f"run {run_id} is not waiting for {step}")
     if item.get("unread"):

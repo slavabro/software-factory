@@ -264,7 +264,8 @@ def step(cfg: config_mod.Config, args: argparse.Namespace) -> int:
             links = []
     except (delivery.DeliveryError, ValueError) as e:
         if result := os.environ.get("FACTORY_RESULT"):
-            Path(result).write_text(json.dumps({"summary": f"Not done: {e}"}))
+            said = getattr(e, "cause", "")
+            Path(result).write_text(json.dumps({"summary": f"Not done: {e}", **({"cause": said} if said else {})}))
         print(f"factory step {args.action}: {e}", file=sys.stderr)
         return 1
     if result := os.environ.get("FACTORY_RESULT"):
@@ -277,11 +278,12 @@ def step(cfg: config_mod.Config, args: argparse.Namespace) -> int:
 def review_bar(cfg: config_mod.Config, run: Any, given: Callable[[str], str]) -> str:
     """The `bar` step: the review gate's report (input `review`) held to the bar (input `fix`). It renders the
     `## Review gate` block (review-gate.md) and what is left for a task (left.json) into its folder. Findings at the bar
-    fail it, listed, so its `on_fail` sends them back to the build; once that way back has no tries left, it passes
-    with them open at the head of the block, and the person decides at the merge question. The summary."""
+    fail it, listed, so its `on_fail` sends them back to the build; the same findings again after a build (a cause this
+    step already failed with in the run: flow.seen) are not sent back once more: it passes with them open at the head
+    of the block, and the person decides at the merge question. The summary."""
     import os
 
-    from . import delivery, flow, lenses
+    from . import delivery, flow, lenses, runlog
 
     if run is None:
         raise delivery.DeliveryError("this runs inside a flow run (no FACTORY_RUN)")
@@ -291,20 +293,18 @@ def review_bar(cfg: config_mod.Config, run: Any, given: Callable[[str], str]) ->
         raise delivery.DeliveryError(why)
     bar = lenses.bar_of(given("fix"))
     at = lenses.at_bar(report, bar)
-    ref = config_mod.governing_ref(cfg.root, cfg.default_branch, run.id)
-    with flow.at_ref(cfg.root, ref) as project:  # the flow this run follows: its own way back and its tries
-        left = flow.sends_left(project, run, os.environ.get("FACTORY_STEP", ""))
-    open_at_bar = bool(at) and left <= 0
+    cause = "\n".join(sorted(lenses.lines(at)))  # the findings at the bar: what two tries of this step are told by
+    open_at_bar = bool(at) and flow.seen(run.id, os.environ.get("FACTORY_STEP", ""), runlog.CHANGE, cause)
     out = Path(os.environ.get("FACTORY_OUT") or Path.cwd())
     (out / "review-gate.md").write_text(lenses.render(report, bar, open_at_bar))
     (out / "left.json").write_text(json.dumps({"findings": lenses.below_bar(report, bar) + (at if open_at_bar else [])}))
     if at and not open_at_bar:
         raise delivery.DeliveryError(
             f"{len(at)} finding{'s' if len(at) != 1 else ''} at the review's bar ({', '.join(bar)}). Fix each, or say in "
-            "build.md why it stands (the next review reads it):\n" + "\n".join(lenses.lines(at)))
+            "build.md why it stands (the next review reads it):\n" + "\n".join(lenses.lines(at)), cause=cause)
     if open_at_bar:
-        return (f"{len(at)} finding{'s' if len(at) != 1 else ''} at the bar still open, its sends back used up: the merge "
-                "question shows them first")
+        return (f"{len(at)} finding{'s' if len(at) != 1 else ''} at the bar still open, the same after a build: the "
+                "merge question shows them first")
     return f"Nothing at the review's bar ({', '.join(bar)})"
 
 

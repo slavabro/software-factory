@@ -17,8 +17,7 @@ from engine.factory import flow as flow_mod, supportsettings
 
 # run causes that say the world failed, not the change: its class (sfactory/causes.py), or the machine slept
 WORLD_RUN = frozenset({"world", "interrupted"})
-# their signals are ignored: no loops
-OWN_FLOWS = frozenset({"support", "support-diagnose", "support-sync", "support-close"})
+OWN_FLOWS = supportsettings.OWN_FLOWS  # their signals are ignored: no loops
 
 
 def _need(data: Mapping[str, str], *names: str) -> str:
@@ -31,7 +30,10 @@ def _run_says(event: str, d: Mapping[str, str]) -> str:
     on = f" on {'#' if subject.isdigit() else ''}{subject}" if subject else ""
     if event == "schedule.paused":
         return f"{flow} is paused after repeated failures{on}"
-    return f"{flow} {'is stuck' if event == 'run.stuck' else 'failed'}{on}"
+    return f"{flow} {RUN_SAYS.get(event, 'failed')}{on}"
+
+
+RUN_SAYS = {"run.stuck": "is stuck", "run.again": "failed the same way again"}
 
 
 def _pr_says(event: str, d: Mapping[str, str]) -> str:

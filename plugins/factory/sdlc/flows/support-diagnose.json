@@ -12,13 +12,13 @@
      "inputs": {"case": {"from": "open", "file": "case.md"}}, "makes": ["triage.json"]},
     {"id": "route", "block": "factory:support-route",
      "inputs": {"triage": {"from": "triage", "file": "triage.json"}},
-     "on_fail": {"back_to": "triage", "retries": 1},
+     "on_fail": {"back_to": "triage"},
      "exits": {"operate": "mend", "ask": "end", "merged": "end", "nothing": "end"}},
     {"id": "diagnose", "block": "factory:support-diagnose", "stage": "Diagnose",
      "inputs": {"case": {"from": "open", "file": "case.md"}}, "makes": ["diagnosis.json", "diagnosis.md"]},
     {"id": "file", "block": "factory:support-file",
      "inputs": {"diagnosis": {"from": "diagnose", "file": "diagnosis.json"}},
-     "on_fail": {"back_to": "diagnose", "retries": 1}, "exits": {"ok": "end"}},
+     "on_fail": {"back_to": "diagnose"}, "exits": {"ok": "end"}},
     {"id": "mend", "block": "factory:support-mend", "stage": "Mend", "side": true, "exits": {"ok": "end"}}
   ]
 }
