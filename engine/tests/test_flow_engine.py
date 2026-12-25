@@ -991,7 +991,7 @@ class SleptTimeoutTest(EngineCase):
         self.addCleanup(isolation.SLEPT.clear)
 
         def once(*details):  # the agent's first beat reaches the server, the rest are lost as in a sleep
-            if details and isinstance(details[0], dict) and "output_bytes" in details[0]:
+            if details and isinstance(details[0], dict) and "pid" in details[0]:  # the session's own word
                 if sent:
                     return
                 sent.append(details)
