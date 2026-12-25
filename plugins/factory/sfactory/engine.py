@@ -317,7 +317,7 @@ def read_desk_token() -> str | None:
         token = DESK_TOKEN.read_text().strip()
     except FileNotFoundError:
         return None
-    if mode != 0o600:
+    if mode != 0o600:  # source: chmod(2), read and write for the owner alone
         os.chmod(DESK_TOKEN, 0o600)
         print(f"factory engine: {DESK_TOKEN} was mode {mode:o}; made it 0600 (if others could read it, delete it to "
               "get a new token)", file=sys.stderr)

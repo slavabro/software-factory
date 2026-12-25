@@ -27,8 +27,9 @@ change the task's status, labels or milestone: a flow moves a task, and the flow
 ## 1. Find the task and its design
 
 1. With no key, run `factory task board`, show it and stop.
-2. `factory task show KEY --json` is the task: the body is the ask (description, technical detail, acceptance
-   criteria); kind, parent, size and links are fields of the task. An unknown key: say so and stop.
+2. `factory task show KEY --json` is the task: the body and its `comments` are the ask (description, technical detail,
+   acceptance criteria; a comment adds to or corrects the body, the later one wins); kind, parent, size and links are
+   fields of the task. An unknown key: say so and stop.
 3. `factory task design-path KEY` prints where this task's design file lives. Print it, never build the path yourself.
    The other files (`REVIEW.md`, `mockup.html`, sibling designs) go in the same folder.
 4. If the design file exists, read it. If it is a draft someone is working on, continue it; reset it only when asked.
@@ -149,7 +150,8 @@ Mandatory sections, in this order:
 hand. Add a `## Looks` section after Testing Approach holding one fenced `toml` block of `[[look]]` tables (`id`, `page`
 as a path on the served app, optional `widths`, `schemes`, `wait` (a selector), `settle_ms`; the defaults are the
 project's `[look]`, docs/factory-toml.md#look), and cite the id in the criterion: `- [ ] The backlog page has no
-sideways scroll at phone width and reads in both themes (look:backlog)`. Never write "checked by hand" or "a manual
+sideways scroll at phone width and reads in both themes (look:backlog)`. Only a criterion cites a look: `look:ID` written
+anywhere else cites nothing. Never write "checked by hand" or "a manual
 step of the build": no step can do it.
 Run `factory look --check DESIGN` before you finish: it validates the block and its message is the contract. A look's page must be one the look server serves (docs/factory-toml.md#look); the plan step checks it before the build. A design
 with no page to look at has no `## Looks` section. The design step's check refuses one whose `## Scope` files are page

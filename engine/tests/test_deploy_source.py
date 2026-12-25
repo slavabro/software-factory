@@ -111,10 +111,6 @@ class DeploySourceTest(unittest.TestCase):
         self.assertIn("one of origin, checkout", str(caught.exception))
 
 
-if __name__ == "__main__":
-    unittest.main()
-
-
 class DeploySourcePartTest(unittest.TestCase):
     """The Production page's part for where the engine's code comes from: every setting in words from the one registry."""
 
@@ -132,3 +128,7 @@ class DeploySourcePartTest(unittest.TestCase):
         self.assertNotIn("Change…", quiet)  # read-only: no way to change it
         self.assertNotIn('name="from"', quiet)
         self.assertIn("A deploy-only clone of origin", quiet)  # but it still says what it is
+
+
+if __name__ == "__main__":
+    unittest.main()

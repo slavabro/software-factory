@@ -29,6 +29,7 @@ import os
 import re
 from collections.abc import Mapping
 from pathlib import Path
+from typing import Any
 
 from .. import config as config_mod
 from .. import board, designscope, outputs, runlog, targets
@@ -36,7 +37,7 @@ from ..engine import checkout_of
 from ..look import spec as look_spec
 from ..merge import queue as lane_queue
 from ..merge import rollouts
-from ..merge.model import TEMPFAIL
+from ..causes import TEMPFAIL
 from . import intake
 from .model import CHANGEABLE, MOVES, PRIORITIES, STATUS_WORDS, Change, Draft, Task, draft_problems, move_problems
 from .port import NotFound, Tracker, TrackerError, open_tracker
@@ -47,6 +48,10 @@ from .store import TaskStore
 
 class StepError(Exception):
     """The step can't do its work; the message says why (the step fails with it)."""
+
+
+class NoTracker(StepError):
+    """The project keeps its tasks in no tracker: a run's task, if it names one, is no tracker's."""
 
 
 class WorldError(StepError):
@@ -69,7 +74,7 @@ def context(env: Mapping[str, str], cwd: Path) -> tuple[runlog.Run, Path, TaskSe
     except SettingsError as e:
         raise StepError(str(e)) from None
     if settings is None:
-        raise StepError(f"{run.project} has no {cfg.sdlc.dir}/tasks.toml on {cfg.default_branch}: no tracker")
+        raise NoTracker(f"{run.project} has no {cfg.sdlc.dir}/tasks.toml on {cfg.default_branch}: no tracker")
     return run, root, settings, open_tracker(settings, root, run.project)
 
 
@@ -98,9 +103,9 @@ def change_from(given: Mapping[str, str]) -> Change:
     return Change(values)
 
 
-def record(run: runlog.Run, tracker: Tracker, task: Task | list[Task], env: Mapping[str, str]) -> list[str]:
+def record(run: runlog.Run, tracker: Tracker, task: Task | list[Task], env: Mapping[str, str]) -> list[dict[str, Any]]:
     """The task (or tasks) as the tracker returned it, into the projection now; their events left for the runner to
-    deliver, all in the step's one result file."""
+    deliver, all in the step's one result file (when it runs as a step), and returned."""
     tasks = task if isinstance(task, list) else [task]
     moved = TaskStore().apply(run.project, tracker.where(), tasks)
     events = [{"event": m.event, "data": {"task": m.task.key}} for m in moved if m.event]
@@ -111,7 +116,7 @@ def record(run: runlog.Run, tracker: Tracker, task: Task | list[Task], env: Mapp
                                             "links": [{"label": f"Task {t.key}", "url": t.url} for t in tasks
                                                       if t.url.startswith(("https://", "http://"))],
                                             "events": events}))
-    return [e["event"] for e in events]
+    return events
 
 
 def _found_or_made(tracker: Tracker, draft: Draft) -> Task:
@@ -190,24 +195,37 @@ def start(env: Mapping[str, str], cwd: Path) -> str:
     return f"{task.key} {task.title}: in progress"
 
 
+NO_TASK_DESIGN = "not a task's design: nothing to check"
+
+
 def scope(env: Mapping[str, str], cwd: Path) -> str:
-    """The design's `## Scope` holds (designscope.read), and the tasks it is blocked by are links on the task: added to
-    its `blocked_by` through the tracker, none taken away. A design whose files make a page (designscope.pages) declares
-    a look. Run as the design step's check, so it writes no result."""
-    run, root, settings, tracker = context(env, cwd)
+    """The task's design holds, after every step that writes it (the design blocks' `after`): it is there, its looks
+    are declared and cited right (look/spec.py, in the words `factory look` gives), its `## Scope` holds
+    (designscope.read), a design whose files make a page (designscope.pages) declares a look, and the tasks it is
+    blocked by are links on the task: added to its `blocked_by` through the tracker, none taken away. A run on no
+    task, or in a project whose tasks live in no tracker, has no task's design: nothing to check. Writes no result."""
+    run_id = env.get("FACTORY_RUN", "")
+    found_run = runlog.get(run_id) if run_id else None
+    if found_run is not None and not found_run.on("task"):
+        return NO_TASK_DESIGN
+    try:
+        run, root, settings, tracker = context(env, cwd)
+    except NoTracker:
+        return NO_TASK_DESIGN
     key = run.on("task")
-    if not key:
-        raise StepError("the run has no task")
     task = tracker.get(key)
     path = board.find_design(cwd, settings.designs, task)
     if not path:
         raise StepError(f"task {key} has no design file ({settings.designs})")
     text = (cwd / path).read_text()
+    cfg = config_mod.governing(root, run.project, run.id)
+    looks, problems = look_spec.read(text, cfg.look)
+    if problems:
+        raise StepError(f"{path}: " + "; ".join(problems))
     found, problems = designscope.read(text)
     if found is None:
         raise StepError(f"{path}: " + "; ".join(problems))
-    cfg = config_mod.governing(root, run.project, run.id)
-    if (shown := designscope.pages(cfg, found.files)) and not look_spec.read(text, cfg.look)[0]:
+    if (shown := designscope.pages(cfg, found.files)) and not looks:
         raise StepError(f"{path}: `## Scope` changes page code ({', '.join(shown)}) and the design declares no look: "
                         "add a `## Looks` section with a [[look]] for each page it changes (`id`, `page` on the served "
                         "app), cite each as `look:ID` in an acceptance criterion, and check it with "
@@ -260,19 +278,30 @@ def kept_files(run: runlog.Run) -> list[Path]:
 
 
 def file_tasks(env: Mapping[str, str], cwd: Path) -> str:
-    """Every task the run's steps kept (`kept_files`), filed: the one path a task left for later takes. A step keeps
-    its tasks typed, in KEPT_TASKS, because an agent's box cannot write the task store; this step, outside it, files
-    them. Each is filed once in the run (its marker: the run and its title), and a later round that keeps it again with
-    another body changes the body of the one filed. A task an open one already has the title of is not filed again:
-    the open one takes the higher of the two priorities (a reason given twice is raised). Filing that fails fails
-    the step, which says where the tasks are kept; what was filed before is recorded."""
+    """The file-tasks step: every task the run's steps kept, filed (`file_kept`). Filing that fails fails the step."""
     run = runlog.get(env.get("FACTORY_RUN", ""))
     if run is None:
         raise StepError("this runs inside a flow run (no FACTORY_RUN)")
+    return _file(run, env, cwd)[0]
+
+
+def file_kept(run: runlog.Run, cwd: Path) -> list[dict[str, Any]]:
+    """What the run's steps kept and no step filed, filed as its end does it (flow.close): the events of what it filed.
+    StepError says what failed to file and where it is kept."""
+    return _file(run, {"FACTORY_RUN": run.id}, cwd)[1]
+
+
+def _file(run: runlog.Run, env: Mapping[str, str], cwd: Path) -> tuple[str, list[dict[str, Any]]]:
+    """Every task the run's steps kept (`kept_files`), filed: the one path a task left for later takes. A step keeps
+    its tasks typed, in KEPT_TASKS, because an agent's box cannot write the task store; this, outside it, files
+    them. Each is filed once in the run (its marker: the run and its title), and a later round that keeps it again with
+    another body changes the body of the one filed. A task an open one already has the title of is not filed again:
+    the open one takes the higher of the two priorities (a reason given twice is raised). Filing that fails says where
+    the tasks are kept (StepError); what was filed before is recorded. Returns what it says and the events."""
     paths = kept_files(run)
     kept = [(path, read_kept(path)) for path in paths]
     if not any(drafts for _, drafts in kept):
-        return "nothing to file"
+        return "nothing to file", []
     _, _, _, tracker = context(env, cwd)
     made: list[Task] = []
     try:
@@ -298,9 +327,8 @@ def file_tasks(env: Mapping[str, str], cwd: Path) -> str:
         if made:  # what was filed before the failure is in the tracker: the projection shows it too
             record(run, tracker, made, env)
         raise StepError(f"the tasks could not be filed ({e}); they are kept in {', '.join(map(str, paths))}") from None
-    if made:
-        record(run, tracker, made, env)
-    return "; ".join(f"{t.key} {t.title}" for t in made) or "nothing new to file"
+    events = record(run, tracker, made, env) if made else []
+    return "; ".join(f"{t.key} {t.title}" for t in made) or "nothing new to file", events
 
 
 STATUS_LINE = re.compile(r"(?m)^\*\*Design:\*\*.*$")  # a design's status line (design-task writes it under the title)

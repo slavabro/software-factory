@@ -5,6 +5,7 @@
                                         the run's record in its PR kept up to date
     begin / end / execute / answer      record a step; the deterministic parts run here: an agent step's `before`
                                         and `after` actions, a script's commands
+    close(project, run_id, result)      end the run: the one way every run ends, each part of an end done once
     spend(project, pid, records, runs)  tokens and cost per step: by recorded run first, by stage otherwise
     preview(project, pid, changes)      the process with settings changed (validated, nothing written), and each
                                         change with its old value
@@ -537,8 +538,8 @@ def _advance(project: sdlc.Project, run: runlog.Run) -> dict[str, Any]:
     entries = plan(project, run.process)
     by, order = {e["id"]: e for e in entries}, [e["id"] for e in entries]
     while True:
-        if run.ended:
-            return {"state": "done", "result": run.result, "run": run.id}
+        if run.ended:  # ended before: what its end filed was told then
+            return {"state": "done", "result": run.result, "run": run.id, "events": []}
         if (open_step := run.open_step) is not None:
             view = _view(instructions(by[open_step.step], run, open_step.attempt), open_step.attempt, True)
             if agentsession.waiting_kind(run.id, open_step.step) == AGAIN:  # failed the same way again: a person decides
@@ -546,10 +547,9 @@ def _advance(project: sdlc.Project, run: runlog.Run) -> dict[str, Any]:
                         "outcomes": [CONTINUE, STOP]}
             return view
         target = _first(by, order) if not run.steps else _after(run, by, order)
-        if isinstance(target, tuple):
-            run = runlog.finish(run.id, target[1])
-            miss(run, by)
-            continue
+        if isinstance(target, tuple):  # the end: what it filed goes with it, for the executor to send (once)
+            closed = _close(project, run, target[1])
+            return {"state": "done", "result": closed["result"], "run": run.id, "events": closed["events"]}
         entry = by[target]
         if entry.get("when") and not run.data.get(entry["when"]):  # not asked for in this run: passed over
             runlog.begin(run.id, target)
@@ -636,6 +636,59 @@ def preapproved(project: sdlc.Project, run: runlog.Run, entry: dict[str, Any]) -
 
 
 NOT_A_MISS = ("ok", "stopped", "budget", "interrupted")  # a person stopping a run, or its cost cap, says nothing about a checkpoint
+
+
+def close(project: sdlc.Project, run_id: str, result: str, *, workflow: str = "", says: str = "", cause: str = "",
+          who: str = "") -> dict[str, Any]:
+    """End the run: the one way every run ends (a routed end or failure, a person's stop, a place that cannot be made,
+    the cost cap, the engine failing it). Only the run's own workflow ends it (`driving`: Moved for another); a run
+    that has ended already is left as it is (`already`), so every part of an end is done once. `_close` says what."""
+    with driving(run_id, workflow) as run:
+        return _close(project, run, result, says=says, cause=cause, who=who)
+
+
+def _close(project: sdlc.Project, run: runlog.Run, result: str, *, says: str = "", cause: str = "",
+           who: str = "") -> dict[str, Any]:
+    """`close`, under the run's lock. Its open step ends as the run does (its session settled), nothing holds it, the
+    tasks its steps kept and did not file yet are filed (a filing that fails is said, never fails the end), the run
+    ends with why, a trusted step that let it fail loses its trust (`miss`) and its work's report is written.
+    Returns the end and the events of what it filed, for the executor to send."""
+    if run.ended:
+        return {"run": run.id, "result": run.result, "already": True, "events": []}
+    if (row := run.open_step) is not None:
+        agentsession.settle(run.id, row.step, row.seq)  # a question it still waited on was the person's wait
+        runlog.end(run.id, result, who=who, cause=cause)
+    runlog.hold(run.id, "")
+    filed, events = _file_kept(run)
+    ended = runlog.finish(run.id, result, says="\n".join(x for x in (says, filed) if x))
+    try:
+        by = {e["id"]: e for e in plan(project, run.process)}
+    except FlowError:
+        by = {}
+    miss(ended, by)
+    _report(project, ended)
+    return {"run": run.id, "result": ended.result, "already": False, "events": events}
+
+
+def _file_kept(run: runlog.Run) -> tuple[str, list[dict[str, Any]]]:
+    """The tasks the run's steps kept and no step filed yet, filed now (`tasks.steps.file_kept`): what failed to
+    file, said, and the events of what was filed."""
+    from .tasks import steps as task_steps
+
+    try:
+        return "", task_steps.file_kept(run, Path(run.root))
+    except task_steps.StepError as e:
+        return str(e), []
+
+
+def _report(project: sdlc.Project, run: runlog.Run) -> None:
+    """The run's work's report, from its end (reports/fill.py). Never fails the end: a report is read, the run is over."""
+    from .reports import fill
+
+    try:
+        fill.refresh(project, run)
+    except Exception as e:  # noqa: BLE001
+        print(f"factory: the report of run {run.id} was not written: {str(e)[:200]}", file=sys.stderr)
 
 
 def miss(run: runlog.Run, by: dict[str, dict[str, Any]]) -> list[str]:
@@ -751,13 +804,13 @@ def open_place(project: sdlc.Project, run: runlog.Run) -> runlog.Run:
     if ref is None:
         said = (f"{run.process} starts at the branch in `{project.processes[run.process]['starts_at']}`, "
                 "and it was given none")
-        runlog.finish(run.id, "failed", says=said)
+        close(project, run.id, "failed", says=said)
         raise FlowError(said)
     cfg = config_mod.load_committed(repo, run.id)
     env = {**runenv.start(cfg, place.worktree, run.id, place.branch), IN_FLOW: run.id}
     code, said = runner.prepare_run(cfg, place, env, process=run.process, ref=ref)
     if code:
-        runlog.finish(run.id, "failed", says=said)
+        close(project, run.id, "failed", says=said)
         raise FlowError(f"the run's worktree: {said}")
     runlog.set_root(run.id, str(place.worktree))
     return _reload(run.id)
@@ -1861,9 +1914,7 @@ def _answer_again(project: sdlc.Project, run: runlog.Run, step: str, outcome: st
     if row is None or row.step != step:
         return {"step": step, "ok": True, "result": outcome}
     if outcome == STOP:
-        agentsession.settle(run.id, step, row.seq)
-        runlog.end(run.id, "stopped", who=who)
-        runlog.finish(run.id, "stopped", says=note)
+        _close(project, _reload(run.id), "stopped", says=note, who=who)
     elif asked is not None and asked.get("ends"):
         agentsession.settle(run.id, step, row.seq)
         runlog.end(run.id, str(asked["ends"]), cause=str(asked.get("class") or runlog.CHANGE))
@@ -2034,27 +2085,16 @@ def run_timelines(runs: Iterable[runlog.Run], records: list[Any]) -> list[dict[s
     return out
 
 
-def model_id(alias: str) -> str:
-    """A catalog alias (opus, sonnet, haiku) as the newest model id the price table knows, e.g. claude-opus-5-5."""
-    from .usage import DEFAULT_PRICES
-
-    def version(name: str) -> tuple[int, ...]:
-        return tuple(int(x) for x in name.split("-")[2:] if x.isdigit())
-
-    known = [m for m in DEFAULT_PRICES.models if m.startswith(f"claude-{alias}-")]
-    return max(known, key=version) if known else alias
-
-
 def estimate(spend: dict[str, Any], models: Iterable[str]) -> dict[str, Any]:
     """What one session of a step would cost on each model, from the step's own token mix over the window."""
-    from .usage import DEFAULT_PRICES
+    from .usage import DEFAULT_PRICES, newest
 
     sessions = max(spend.get("sessions") or 0, 1)
     if not spend.get("tokens"):
         return {"tokens": 0, "per_model": {}}
     per = {k: spend[k] / sessions for k in ("input", "output", "cache_write", "cache_read")}
     return {"tokens": int(spend["tokens"] / sessions), "per_model": {
-        m: round(DEFAULT_PRICES.cost(model_id(m), int(per["input"]), int(per["output"]), int(per["cache_write"]), 0,
+        m: round(DEFAULT_PRICES.cost(newest(m), int(per["input"]), int(per["output"]), int(per["cache_write"]), 0,
                                      int(per["cache_read"]))[0], 2) for m in models}}
 
 

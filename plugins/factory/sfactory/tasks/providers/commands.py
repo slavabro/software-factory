@@ -1,6 +1,7 @@
 """The commands adapter: any tracker with no adapter of its own, through the project's commands (backlog.md, section
 4). Each operation is a command in `[tracker.commands]`, run in the repo's root with its request as JSON on stdin; it
-prints JSON on stdout: a task is the model's fields by name (task.to_dict), anything else under `extra`.
+prints JSON on stdout: a task is the model's fields by name (task.to_dict), its comments as `comments`
+([{author, at, body}, …], oldest first), anything else under `extra`.
 
     tasks    {}                                  → [task, …]
     get      {"key": "12"}                       → task
@@ -30,6 +31,7 @@ from ..settings import TaskSettings
 
 OPERATIONS = ("tasks", "get", "create", "update", "changes", "buckets", "setup")
 LINKS = ("parent", "blocked_by", "closes_on_merge", "rank")
+# source: the commands protocol in this module's docstring: exit 4 means no such task
 NOT_FOUND = 4
 TIMEOUT = 120
 

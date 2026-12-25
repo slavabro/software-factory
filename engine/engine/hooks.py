@@ -41,6 +41,7 @@ class Provider:
     event: Callable[[Mapping[str, str]], str]  # the event's name, from the headers
     events: tuple[str, ...]  # what to subscribe to, as the provider names them
     content_type: str
+    payload_bytes: int  # the most a delivery's body holds, as the provider says
 
 
 def _github_verify(secret: bytes, headers: Mapping[str, str], body: bytes) -> bool:
@@ -52,7 +53,9 @@ def _github_verify(secret: bytes, headers: Mapping[str, str], body: bytes) -> bo
 PROVIDERS: dict[str, Provider] = {
     "github": Provider("github", _github_verify, lambda h: h.get("x-github-event", ""),
                        ("push", "check_suite", "workflow_run", "deployment_status", "status", "issues", "issue_comment",
-                        "label"), "json"),
+                        "label"), "json",
+                       # source: GitHub docs, "Webhook events and payloads": payloads are capped at 25 MB
+                       25 * 1024 * 1024),
 }
 
 

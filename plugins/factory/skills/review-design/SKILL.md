@@ -171,6 +171,9 @@ Re-read the whole design and make it consistent end to end:
   design as the lenses left it.
 - It meets the factory's engineering rules (`factory rules engineering`): the generic base and its contract tests
   before the first implementation, each layer to its duty, every change of state a workflow run.
+- The design's own check still holds, the one the design step answered: `factory task step scope` (it is there,
+  only an acceptance criterion cites a `look:ID` and each cited look is declared, its Scope holds; `factory look
+  --check DESIGN` gives the looks part alone). It runs after this step too, and a failure comes back to you.
 
 ## 5. Sync REVIEW.md and the mockup
 

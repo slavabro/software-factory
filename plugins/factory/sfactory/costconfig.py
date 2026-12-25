@@ -187,7 +187,7 @@ def _budget(body, where: str, source: str, owner_repo: str | None) -> Budget:
     for key in ("warn", "danger"):
         if key in body:
             setattr(b, key, _num(body[key], f"{where}.{key}"))
-    if not 0 < b.warn < b.danger <= 100:
+    if not 0 < b.warn < b.danger <= 100:  # source: a percent's whole is 100
         raise CostConfigError(f"{where}: needs 0 < warn < danger ≤ 100 (percent of the limit)")
     if "hard" in body:
         if not isinstance(body["hard"], bool):

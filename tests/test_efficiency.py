@@ -12,7 +12,7 @@ from pathlib import Path
 import isolation  # noqa: F401,E402 — the user's state is never touched (tests/isolation.py)
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "plugins" / "factory"))
 
-from sfactory import cli, config, efficiency  # noqa: E402
+from sfactory import cli, config, efficiency, usage  # noqa: E402
 
 SECRET = "SECRET-ACCOUNT-4417"  # stands in for private data: must never reach any output
 MODEL = "claude-opus-4-5"
@@ -402,12 +402,25 @@ class RuntimeTests(Base):
         self.assertEqual(self.found(report, "runtime-unused")[0].usd, 0.5)
         (exp,) = self.found(report, "runtime-expensive-model")
         self.assertIn("analyst / summarise (process daily-brief)", exp.what)
+        # what a move one tier down saves is the calls' own tokens priced on the next tier (the catalog's order), at
+        # the one price table's list prices: never a share written down
+        own = usage.DEFAULT_PRICES.cost("claude-opus-4-5", 3000, 120, 0, 0, 0)[0]
+        down = usage.DEFAULT_PRICES.cost(usage.newest("sonnet"), 3000, 120, 0, 0, 0)[0]
+        self.assertAlmostEqual(exp.usd, round(7 * 0.5 * (1 - down / own), 2))  # the seven calls of analyst / summarise
         # the app's own department is carried through; a call that names none is unassigned
         self.assertEqual((rep.department, exp.department), ("Investment", "Investment"))
         self.assertEqual(self.found(report, "runtime-unused")[0].department, "unassigned")
         self.assertIn("| Investment |", efficiency.markdown(report))
         _, errors = efficiency.parse_runtime(json.dumps({"v": 3, "ts": "2026-11-01T00:00:00Z", "model": "m"}))
         self.assertEqual(errors, ["runtime usage line 1: schema v3 is newer than this reader (v2)"])
+
+    def test_a_call_is_priced_from_the_one_price_table(self):
+        opus = usage.DEFAULT_PRICES.price("claude-opus-4-5")
+        self.assertEqual(efficiency.price("claude-opus-4-5-20251101"),
+                         (opus.input, opus.output, opus.cache_write_5m, opus.cache_write_1h, opus.cache_read))
+        newest = usage.DEFAULT_PRICES.price(usage.newest("sonnet"))
+        self.assertEqual(efficiency.price("sonnet")[:2], (newest.input, newest.output))  # a tier's name: its newest
+        self.assertEqual(efficiency.price("some-other-model"), (0, 0, 0, 0, 0))  # unpriced, never a guess
 
     def test_missing_cost_is_priced_and_a_failing_command_is_reported_quietly(self):
         recs, errors = efficiency.parse_runtime(json.dumps(

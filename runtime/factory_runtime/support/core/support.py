@@ -16,7 +16,6 @@ from .policy import Policy
 from .signals import stamp
 
 NOTHING = "nothing"  # the case is no longer this run's: the run ends well
-BODY_LIMIT = 4000  # characters of a ticket's body
 
 
 @dataclass(frozen=True)
@@ -150,7 +149,7 @@ class Support:
             return ""
         key = self.tickets.file_once(
             f"support-{case.id}-{case.opened}-r{case.round}", redact(fix["title"]),
-            f"{redact(fix['body'])[:BODY_LIMIT]}\n\nFiled by support case {case.id}", fix["kind"])
+            f"{redact(fix['body'])}\n\nFiled by support case {case.id}", fix["kind"])
         self.log.move(case_id, lambda c: model.waits(c, run, model.FIX, now, self.policy, task=key), found)
         return key
 

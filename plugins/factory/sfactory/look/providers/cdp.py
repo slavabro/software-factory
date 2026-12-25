@@ -17,6 +17,10 @@ from typing import Any, Protocol
 from ..port import DriverError
 
 GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
+# source: RFC 6455, 5.2: a payload length below 126 is the length; 126 says a 16-bit one follows, 127 a 64-bit one
+LENGTH_16, LENGTH_64 = 126, 127
+# source: RFC 6455, 5.2 and 11.8: the frame opcodes
+CONTINUED, TEXT, BINARY, CLOSE, PING, PONG = 0, 1, 2, 8, 9, 10
 
 
 class CdpError(DriverError):
@@ -66,17 +70,17 @@ class WebSocket:
     def _frame(self, opcode: int, payload: bytes) -> None:
         n = len(payload)
         head = bytes([0x80 | opcode])
-        if n < 126:
+        if n < LENGTH_16:
             head += bytes([0x80 | n])
-        elif n < 65536:
-            head += bytes([0x80 | 126]) + struct.pack(">H", n)
+        elif n < 1 << 16:  # what 16 bits hold
+            head += bytes([0x80 | LENGTH_16]) + struct.pack(">H", n)
         else:
-            head += bytes([0x80 | 127]) + struct.pack(">Q", n)
+            head += bytes([0x80 | LENGTH_64]) + struct.pack(">Q", n)
         mask = os.urandom(4)
         self.sock.sendall(head + mask + bytes(b ^ mask[i % 4] for i, b in enumerate(payload)))
 
     def send(self, text: str) -> None:
-        self._frame(1, text.encode())
+        self._frame(TEXT, text.encode())
 
     def recv(self, timeout: float) -> str | None:
         if not self.buffer:  # only the wait for a first byte is bounded by `timeout`: a frame that began is read whole
@@ -94,24 +98,24 @@ class WebSocket:
         while True:
             first, second = self._take(2)
             size = second & 0x7F
-            if size == 126:
+            if size == LENGTH_16:
                 size = struct.unpack(">H", self._take(2))[0]
-            elif size == 127:
+            elif size == LENGTH_64:
                 size = struct.unpack(">Q", self._take(8))[0]
             payload = self._take(size)  # a server's frames are not masked
             opcode = first & 0x0F
-            if opcode == 9:
-                self._frame(10, payload)
-            elif opcode == 8:
+            if opcode == PING:
+                self._frame(PONG, payload)
+            elif opcode == CLOSE:
                 raise CdpError("the browser closed the connection")
-            elif opcode in (0, 1, 2):
+            elif opcode in (CONTINUED, TEXT, BINARY):
                 message += payload
                 if first & 0x80:
                     return message.decode()
 
     def close(self) -> None:
         try:
-            self._frame(8, b"")
+            self._frame(CLOSE, b"")
         except OSError:
             pass
         self.sock.close()

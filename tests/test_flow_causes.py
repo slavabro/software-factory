@@ -6,6 +6,7 @@ import contextlib
 import json
 import sys
 import tempfile
+import tomllib
 import unittest
 from pathlib import Path
 
@@ -16,7 +17,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from test_flow import FEATURE, SHOP, Base, make_project  # noqa: E402
 
-from sfactory import config, flow, outputs, runlog, sdlc  # noqa: E402
+from sfactory import causes, config, flow, outputs, runlog, sdlc  # noqa: E402
 
 
 def process(**changes) -> dict:
@@ -155,6 +156,13 @@ class CauseTests(Cases):
     def test_a_retired_count_of_tries_is_not_read(self):
         p, run, nxt = self.failing(75, verify={"transient_retries": 0})
         self.assertEqual(nxt["step"]["id"], "verify")  # the world's first: the same step again, whatever it said
+
+    def test_the_worlds_exit_has_one_owner_that_the_catalogs_reader_gives_every_script_step(self):
+        # sysexits' EX_TEMPFAIL is a fact of the outside world, named once (causes.TEMPFAIL): the catalog's file does not
+        # write it again, and its reader gives it to every script step that names no codes of its own
+        written = tomllib.loads((sdlc.FACTORY_DIR / "catalog.toml").read_text())["defaults"]["script"]
+        self.assertNotIn("transient_exits", written)
+        self.assertEqual(sdlc.load_catalog().defaults["script"]["transient_exits"], [causes.TEMPFAIL])
 
     def test_the_settings_are_checked(self):
         catalog = sdlc.load_catalog()
@@ -349,10 +357,6 @@ class GateRuleTests(unittest.TestCase):
         self.assertEqual([e for e in self.errors([self.DEPLOY]) if "requires none" in e], [])
 
 
-if __name__ == "__main__":
-    unittest.main()
-
-
 class SleepTests(Cases):
     """A step the machine's sleep cut short has no verdict: it runs again after every sleep, and never asks (each cut
     is a new sleep, one the OS recorded inside the attempt). A run an earlier version ended interrupted can be resumed
@@ -461,3 +465,7 @@ class GoneStepTests(Cases):
         _, run = self.stopped_at_a_step_the_flow_lost()
         runlog.finish(run.id, "failed")
         self.assertTrue(runlog.resumable(runlog.get(run.id)))
+
+
+if __name__ == "__main__":
+    unittest.main()

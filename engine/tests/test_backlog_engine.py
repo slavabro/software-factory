@@ -700,6 +700,20 @@ class ApprovedOnTheDesk(unittest.TestCase):
                 self.assertIn(word, drawer(key))
         self.assertNotIn(">Approve…<", drawer("2"))
 
+    def test_the_drawer_shows_the_comments_under_the_ask(self):
+        from engine.desk import backlog_pages as bp
+        task = tasks_model.Task(key="1", title="Task 1", body="Add the cases.", kind="feature", bucket="M1",
+                                updated="2026-12-01T00:00:00Z",
+                                comments=({"author": "ana", "at": "2026-12-02T09:30:00Z", "body": "Also <the> rule."},))
+        bound = factory_bindings.Bindings()
+        built = factory_board.build("o/r", self.SETTINGS, [task], [], None, [], {}, bound, "", factory_board.Filters(),
+                                    {"engineering": "Engineering"}, now=self.NOW)
+        v = backlog.BoardView(board=built, settings=self.SETTINGS, bindings=bound, actions={}, default_flow="",
+                              can=frozenset({"create", "update"}))
+        page = bp.drawer_html(v, built, built.card("1"), "o/r", False, "")
+        self.assertLess(page.index("Add the cases."), page.index("Also &lt;the&gt; rule."))
+        self.assertIn("ana", page)
+
     def test_the_list_the_plan_a_folded_lane_and_the_finding_say_approved(self):
         from engine.desk import backlog_pages as bp
         two = (("1", "open", "feature"), ("2", "approved", "feature"))

@@ -244,7 +244,7 @@ class RunTests(Base):
             (self.repo / "built").write_text("yes\n")
             flow.end(p, run.id, "build", "ok")
             self.assertTrue(flow.execute(p, run.id, "verify")["ok"])
-            self.assertEqual(flow.advance(p, runlog.get(run.id)), {"state": "done", "result": "ok", "run": run.id})
+            self.assertEqual(flow.advance(p, runlog.get(run.id)), {"state": "done", "result": "ok", "run": run.id, "events": []})
         done = runlog.get(run.id)
         self.assertEqual(done.result, "ok")
         self.assertEqual([(s.step, s.attempt, s.result, s.model) for s in done.steps], [
@@ -1021,7 +1021,7 @@ class TimelineTests(Base):
                              "sessions": 2}, ["opus", "haiku"])
         self.assertEqual(est["tokens"], 1_000_000)
         self.assertGreater(est["per_model"]["opus"], est["per_model"]["haiku"])
-        self.assertEqual(flow.model_id("opus"), "claude-opus-5-5")
+        self.assertEqual(usage.newest("opus"), "claude-opus-5-5")
 
 
 class DiffTests(Base):
@@ -1274,10 +1274,6 @@ class EventTests(Base):
         errors = "\n".join(sdlc.check(config.load(make_project(self.base / "b", {"feature": bad}))).errors)
         self.assertIn("trusted_since: the date", errors)
         self.assertIn("belongs only to a step that asks until-trusted", errors)
-
-
-if __name__ == "__main__":
-    unittest.main()
 
 
 class PreapprovedTests(Base):
@@ -1771,3 +1767,7 @@ class RunPathTest(unittest.TestCase):
     def test_a_broken_config_leaves_the_step_its_environment(self):
         (self.root / ".factory.toml").write_text("[nonsense\n")
         self.assertEqual(flow._env(self.run_, "verify", "run", 1)["PATH"], os.environ["PATH"])
+
+
+if __name__ == "__main__":
+    unittest.main()

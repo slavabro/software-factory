@@ -880,7 +880,7 @@ def parse(root: Path, text: str | None, path: Path, project: str | None = None) 
             raise ConfigError(f"{path}: dispatch.{key} must be a list of names")
     for key, value in raw.get("limits", {}).items():
         setattr(cfg.limits, key, value)
-    if bad := [f.name for f in fields(Limits) if getattr(cfg.limits, f.name) < 1
+    if bad := [f.name for f in fields(Limits) if getattr(cfg.limits, f.name) < 1  # source: a percent's whole is 100
                or f.name.endswith("_percent") and getattr(cfg.limits, f.name) > 100]:
         raise ConfigError(f"{path}: limits.{bad[0]} is a whole number of at least 1 (a share: at most 100)")
     for key, value in raw.get("landing", {}).items():

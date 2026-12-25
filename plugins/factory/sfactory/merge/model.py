@@ -13,11 +13,10 @@ class Verdict(StrEnum):
 
 
 # A check that ended this way says nothing about the code (a runner lost, a job superseded, one that never started); a
-# `failure` does. The flow runs a step again on exit 75 (sysexits' "temporary failure"), never the work before it.
+# `failure` does. The flow runs a step again on exit `causes.TEMPFAIL`, never the work before it.
 WORLD_CONCLUSIONS = frozenset({"cancelled", "timed_out", "startup_failure"})
 FAILED_CONCLUSIONS = WORLD_CONCLUSIONS | {"failure", "action_required"}
 PASSED_CONCLUSIONS = frozenset({"success", "skipped", "neutral"})
-TEMPFAIL = 75
 MERGED = "MERGED"  # a pull request's state once the forge merged it (`gh pr view --json state`): the goal
 
 

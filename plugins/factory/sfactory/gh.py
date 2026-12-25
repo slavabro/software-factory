@@ -20,6 +20,8 @@ TIMEOUT = 20  # seconds a call may take
 Run = Callable[..., subprocess.CompletedProcess[str]]
 # gh's hint: a `hint: ` line and the indented lines under it (git's hints differ: every line of theirs says `hint:`)
 HINT = re.compile(r"^hint: [^\n]*(?:\n[ \t]+[^\n]*)+\n?", re.M)
+# The most characters an issue's or a pull request's body may have.
+BODY_CHARS = 65_536  # source: GitHub, which refuses a longer one: "body is too long (maximum is 65536 characters)"
 ENV = {"GH_PROMPT_DISABLED": "1", "NO_COLOR": "1"}  # never a prompt, never a colour code in captured text
 
 

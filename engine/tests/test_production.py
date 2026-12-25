@@ -139,10 +139,6 @@ class ProductionTest(unittest.TestCase, Isolated, Served):
                          ("the deploy record", "deployed"))
 
 
-if __name__ == "__main__":
-    unittest.main()
-
-
 ASKED = '''
 [deploy]
 record = "github-deployments"
@@ -917,3 +913,7 @@ class RolloutRunTest(unittest.TestCase):
         h.describe = mock.AsyncMock(side_effect=RPCError("not found", RPCStatusCode.NOT_FOUND, b""))
         client = mock.Mock(get_workflow_handle=mock.Mock(return_value=h))
         self.assertIsNone(asyncio.run(production.rollout_run(client, "acme/app", "production")))
+
+
+if __name__ == "__main__":
+    unittest.main()

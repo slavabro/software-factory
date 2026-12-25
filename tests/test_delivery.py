@@ -18,7 +18,7 @@ import isolation  # noqa: F401,E402 — the user's state is never touched (tests
 sys.path.insert(0, str(ROOT / "plugins" / "factory"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from sfactory import config, delivery, flow, runlog, sdlc  # noqa: E402
+from sfactory import config, delivery, flow, gh, runlog, sdlc  # noqa: E402
 from test_flow import git, make_project  # noqa: E402
 
 # A stand-in gh: logs each call; `pr list` answers from $GH_PRS (a JSON file holding a list of answers, the last one
@@ -74,6 +74,13 @@ class ABodyThatFitsTheForge(unittest.TestCase):
     def test_a_short_body_is_the_record_then_the_review_block_unchanged(self):
         self.assertEqual(delivery.fit_body("record\n", "## Review gate\nok"), "record\n\n## Review gate\nok\n")
         self.assertEqual(delivery.fit_body("record\n", ""), "record\n")
+
+    def test_a_record_as_long_as_the_forge_takes_is_kept_whole(self):
+        # GitHub's own limit decides, not a margin below it: fit_body counts what it adds itself
+        record = "x" * (gh.BODY_CHARS - len("\n\n## Review gate\nok\n"))
+        self.assertEqual(delivery.fit_body(record, "## Review gate\nok"), record + "\n\n## Review gate\nok\n")
+        self.assertEqual(len(delivery.fit_body(record, "## Review gate\nok")), gh.BODY_CHARS)
+        self.assertIn("the Desk's run page has all of it", delivery.fit_body(record + "y", "## Review gate\nok"))
 
 
     def test_a_record_too_long_gives_way_and_the_review_block_stays_whole(self):
