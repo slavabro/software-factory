@@ -10,7 +10,7 @@ from typing import Any
 
 from factory_runtime.support.bindings.command.operator import HOLE, holes
 from factory_runtime.support.core.operations import ALWAYS, TRIAGE, Operation
-from factory_runtime.support.core.policy import Policy
+from factory_runtime.support.core.policy import AUTO, Policy
 from factory_runtime.support.core.signals import Kind, events
 
 from engine.factory import flow as flow_mod, supportsettings
@@ -61,7 +61,8 @@ KINDS: tuple[Kind, ...] = tuple(
 
 OPERATIONS: tuple[Operation, ...] = tuple(
     Operation(o["id"], o["says"], tuple(o["kinds"]), known=o["known"], needs=tuple(o.get("needs", ())),
-              events=tuple(o.get("events", ())), when=dict(o.get("when", {})), flow=o.get("flow", ""))
+              events=tuple(o.get("events", ())), when=dict(o.get("when", {})), default=o.get("mode", AUTO),
+              flow=o.get("flow", ""))
     for o in supportsettings.OWN["operation"])
 
 

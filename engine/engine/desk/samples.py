@@ -19,6 +19,7 @@ from engine.desk.repos import CI, PR, RepoGitHub
 from engine.factory import ci_model, ci_settings, ci_view, ci_write, flowlib, flowstats, runlog
 from engine.factory import config as factory_config
 from engine.factory import flow as factory_flow
+from engine.factory import flowstats as factory_flowstats
 from engine.factory import report_layout, report_page
 from engine.factory import templates as factory_templates
 from engine.factory import tasks_model, tasks_port, tasks_settings, tasks_store
@@ -608,6 +609,51 @@ def project_settings() -> str:
     return settings_pages.settings_page(settings(), PROJECT, view, "", TOKEN, "")
 
 
+def _figure(key: str, words: str, value: float | None, backing: int, unit: str = "hours") -> dict[str, Any]:
+    """One figure as the `limits` read gives it, against the project's default limit of that key."""
+    limit, least = getattr(factory_config.Limits(), key), factory_flowstats.MIN_RUNS
+    return {"key": key, "words": words, "unit": unit, "value": value, "limit": limit, "backing": backing,
+            "least": least, "over": value is not None and backing >= least and value > limit}
+
+
+def line() -> str:
+    """A project's Line tab: one limit crossed so dispatch holds, the lane held on red checks, two runs in their
+    places and one waiting, and a week of the ruler."""
+    from engine.desk import line_pages
+
+    window = factory_config.Limits().window
+    lead = _figure("lead_hours", "lead time", factory_config.Limits().lead_hours * 1.5, window)
+    limits = {"window": window, "tasks": ["1.1", "1.2", "1.3"], "until": "", "over": ["lead_hours"],
+              "stops": ["lead_hours"], "ended": None,
+              "says": f"lead time is {lead['value']:.1f} h, over its limit of {lead['limit']} h",
+              "figures": [lead, _figure("failed_percent", "failed", factory_config.Limits().failed_percent / 2, window,
+                                        "percent"),
+                          _figure("open_hours", "open", None, 0)]}
+    landing = {"held": "main's checks are red", "since": _at(-40),
+               "queue": [{"pr": 71, "title": "Fix the flaky checkout test", "state": "queued", "priority": 1,
+                          "reason": "", "outcome": "", "updated": _at(-12)},
+                         {"pr": 69, "title": "Export orders as CSV", "state": "queued", "priority": 0,
+                          "reason": "waits for main", "outcome": "", "updated": _at(-30)}],
+               "recent": [{"pr": 66, "title": "Round the total once", "state": "landed", "priority": 0,
+                           "reason": "", "outcome": "merged", "updated": _at(-90)}]}
+    run = ops.PlaceRun("feature-delivery-20261201-085000-1a2b", "feature-delivery", "task", "7", _at(-40))
+    places = ops.RunPlaces(4, 3, (ops.ProjectPlaces(PROJECT, 2, (run, replace(run, run="fix-20261201-091000-3c4d",
+                                                                              flow="fix", subject="12",
+                                                                              since=_at(-20))),
+                                                    (replace(run, run="feature-delivery-20261201-092000-5e6f",
+                                                             subject="9", since=_at(-10), resume=True),)),))
+    median = {"seconds": 5400, "machine": 3000, "person": 1800, "queue": 600}
+    ruler = {"until": _at(0), "settings_changes": [], "flows": {
+        "feature-delivery": {"name": "Feature delivery", "runs": 9, "median": median, "failed_share": 0.11,
+                             "classes": {"flaky": 1}, "repeated_share": 0.22, "landings": 7,
+                             "rollout_failed_share": 0.0},
+        "fix": {"name": "Fix", "runs": 4, "median": {k: v / 3 for k, v in median.items()}, "failed_share": 0.0,
+                "classes": {},
+                "repeated_share": 0.0, "landings": 4, "rollout_failed_share": 0.25}}}
+    return line_pages.line_page(settings(), PROJECT, "7d", {"limits": (limits, ""), "landing": (landing, ""),
+                                                            "places": (places, ""), "ruler": (ruler, "")})
+
+
 def review() -> str:
     """A project's Review tab: the factory's reviewers, a practice's and the project's own; one practice that applies
     with a waiver in its addendum, one that does not apply here."""
@@ -670,7 +716,8 @@ PAGES: dict[str, Callable[[], str]] = {"run": run, "run-going": run_going, "flow
                                        "message": message, "error": error,
                                        "act": act, "new-task": new_task, "settings": tasks_settings_page,
                                        "confirm-settings": confirm_settings, "decide": decide,
-                                       "project-settings": project_settings, "review": review, "rules": rules}
+                                       "project-settings": project_settings, "review": review, "rules": rules,
+                                       "line": line}
 
 ROUTES: dict[str, str] = {"/": "overview", "/flows": "flows", "/engine": "engine", "/fleet": "fleet",
                           "/costs": "costs", "/production": "production-list", "/rules": "rules"}
@@ -699,6 +746,7 @@ UNSAMPLED: dict[str, str] = {
     "/backlog/new": "needs ?project: under /sample/new-task",
     "/backlog/settings": "needs ?project: under /sample/settings",
     "/settings": "needs ?project: under /sample/project-settings",
+    "/line": "needs ?project: under /sample/line",
     "/review": "needs ?project: under /sample/review",
     "/deploy": "answers 404 without ?id=: a sample is of one run, under /sample/deploy",
     "/confirm": "needs ?action: one confirm step, under /sample/confirm",

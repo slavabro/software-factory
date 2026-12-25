@@ -22,11 +22,12 @@ from factory_runtime.support.core.operations import Operation, Outcome
 from engine import ops
 from engine.activities import flows as flow_acts
 from engine.factory import ci_providers, config, events as factory_events, hostos, runenv, runlog, tasks_model, tasks_steps
-from engine.factory import flow as factory_flow, tasks_store
+from engine.factory import flow as factory_flow, limits as factory_limits, tasks_store
 from engine.models import FlowRef
 from engine.settings import EngineSettings
 
 WHO = "support"
+ENDED_BY = "your answer to support"  # end-stop runs only asked (support.toml): the person's yes
 RUN, PIPELINE = "run/", "pipeline/"  # what an `Outcome.watch` names
 T = TypeVar("T")
 
@@ -100,6 +101,7 @@ class EngineOperator:
             "resume-schedule": self._resume_schedule,
             "release-hold": self._release_hold,
             "sync-branch": self._sync_branch,
+            "end-stop": self._end_stop,
         }
 
     def run(self, operation: Operation, case: Case) -> Outcome:
@@ -194,6 +196,15 @@ class EngineOperator:
         if id not in self._wait(ops.release_held(self.client, self.settings)):
             return Outcome(False, f"run {id} could not be told: no workflow runs it")
         return self._runs(f"released run {id}", id)
+
+    def _end_stop(self, operation: Operation, case: Case) -> Outcome:
+        """The person's word, given through support's ask: the crossings over now stop nothing while they stay over."""
+        over = [f.key for f in ops.limits(self.settings, self.cfg.project).over]
+        if not over:
+            return Outcome(False, "the line is under every limit: there is no stop to end")
+        factory_limits.end(self.cfg.project, over, ENDED_BY)
+        return Outcome(True, f"ended the stop for {', '.join(over)}: tasks start again while they stay over; a new "
+                             "crossing stops the line again")
 
     def _sync_branch(self, operation: Operation, case: Case) -> Outcome:
         branch, pr = case.data["branch"], case.data["pr"]

@@ -16,10 +16,11 @@ from unittest import mock
 
 from factory_runtime.support.core import model
 from factory_runtime.support.core.operations import Operation
+from factory_runtime.support.core.policy import ASK
 from factory_runtime.support.core.support import Question
 
 from engine import ops  # noqa: F401 — first, as the engine loads: the support package and the activities import each other
-from engine.factory import config, runlog, supportsettings
+from engine.factory import config, limits as factory_limits, runlog, supportsettings
 from engine.settings import EngineSettings
 from engine.support import adapters, catalog, steps
 from tests import test_flow_engine as flow_engine
@@ -195,6 +196,23 @@ class TheCatalog(unittest.TestCase):
         operator = adapters.EngineOperator(mock.Mock(), EngineSettings(), SimpleNamespace(
             support=supportsettings.SupportSettings()), Path("."), loop=mock.Mock())
         self.assertEqual(set(operator._does), set(supportsettings.OWN_OPERATIONS))
+
+
+class EndingTheStop(OnARepo):
+    """The stop rule ends when the person says so (sfactory/limits.py `end`): support asks it through the Inbox, the
+    one answer path, never on its own (the operation's default mode is ask), and only on the limits case."""
+
+    def test_end_stop_is_asked_on_the_limits_case_and_ends_the_crossings_over_now(self) -> None:
+        (op,) = [o for o in catalog.OPERATIONS if o.id == "end-stop"]
+        self.assertEqual((op.kinds, dict(op.when), op.default), (("reported",), {"key": "limits"}, ASK))
+        case = model.Case(1, PROJECT, "reported:limits", "reported", "s", "", "", data={"key": "limits"})
+        over = SimpleNamespace(over=(SimpleNamespace(key="open_hours"), SimpleNamespace(key="failed_percent")))
+        with mock.patch.object(ops, "limits", return_value=over):
+            done = self.operator().run(op, case)
+        self.assertTrue(done.done, done.says)
+        self.assertEqual(factory_limits.ended(PROJECT)[0], ("failed_percent", "open_hours"))
+        with mock.patch.object(ops, "limits", return_value=SimpleNamespace(over=())):
+            self.assertFalse(self.operator().run(op, case).done)  # nothing over: nothing to end
 
 
 class WhatApprovingDoes(unittest.TestCase):

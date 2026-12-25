@@ -464,13 +464,16 @@ its own:
   pull requests, the gate, CI and the deploys; the user file's `[[org.departments]]` may mark another). Give such a
   task that kind and dispatch starts it while the line is stopped.
 - **It ends when the number is back under its limit**, read again at every dispatch look, or **when you say so**: a
-  task you start by hand is never held (the stop holds dispatch, never you), and a limit you change through the
+  task you start by hand is never held (the stop holds dispatch, never you); a limit you change through the
   `settings.change` action, kind `limits`, is in force once its pull request merges, with a date, a diff and a way
-  back.
+  back; and support's case asks you whether to end the stop (operation `end-stop`, always asked unless
+  `[support] operations` says otherwise). Your yes ends it for the numbers over at that moment while they stay over;
+  once they are back under, a new crossing stops the line again. The limits read says which crossings you ended
+  (`ended`) and which still stop the line (`stops`).
 - **You hear of it**: with support on, a crossing opens one case in the Inbox (`support.reported`, key `limits`), and
   it clears when the line is back under every limit.
-- **Seen**: `factory engine get /projects/{project}/limits` gives each number, its limit, what it rests on and which
-  are crossed. A number resting on fewer than 3 tasks, runs or landings crosses nothing; one change open too long is
+- **Seen**: `factory engine get /projects/{project}/limits`, and the project's Line tab on the Desk, give each number,
+  its limit, what it rests on and which are crossed. A number resting on fewer than 3 tasks, runs or landings crosses nothing; one change open too long is
   enough for `open_hours`.
 
 **Why these defaults.** They were read off the run log of the week of 15 to 22 December, when the factory's own line

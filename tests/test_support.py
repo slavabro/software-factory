@@ -95,8 +95,10 @@ class Settings(unittest.TestCase):
         self.assertEqual(len(supportsettings.OWN_OPERATIONS), len(own["operation"]))
         for op in own["operation"]:
             with self.subTest(op["id"]):
-                self.assertLessEqual(set(op) - {"id", "says", "kinds", "known", "needs", "events", "when", "flow"}, set())
+                self.assertLessEqual(set(op) - {"id", "says", "kinds", "known", "needs", "events", "when", "mode", "flow"},
+                                     set())
                 self.assertIn(op["known"], ("world", "always", "triage"))
+                self.assertIn(op.get("mode", "auto"), supportsettings.MODES)
                 self.assertLessEqual(set(op["kinds"]), set(raises))
                 self.assertLessEqual(set(op.get("events", ())), set().union(*(raises[k] for k in op["kinds"])))
 

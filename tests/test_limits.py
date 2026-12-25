@@ -203,6 +203,18 @@ class TheRead(unittest.TestCase):
         got = limits.read(project, UNTIL)
         self.assertEqual((got.tasks, [f.key for f in got.over]), (("1",), ["open_hours"]))
 
+        # the person ends the stop (support's ask, answered): the crossing stays seen, and stops nothing
+        limits.end(project.cfg.project, [f.key for f in got.over], "desk")
+        ended = limits.read(project, UNTIL)
+        self.assertEqual(([f.key for f in ended.over], ended.ended, ended.stops, ended.says()),
+                         (["open_hours"], ("open_hours",), (), ""))
+        self.assertEqual(ended.as_dict()["ended"], {"keys": ["open_hours"], "by": "desk",
+                                                    "at": limits.ended(project.cfg.project)[2]})
+        # once the number is back under its limit, the person's word is spent: a new crossing stops the line again
+        runlog.finish("a", "ok")
+        self.assertEqual(limits.read(project, UNTIL).over, ())
+        self.assertEqual(limits.ended(project.cfg.project), ((), "", ""))
+
     def test_read_takes_the_window_from_the_run_log_and_reads_only_its_runs_and_the_open_ones(self) -> None:
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
