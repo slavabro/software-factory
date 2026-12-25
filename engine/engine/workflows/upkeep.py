@@ -15,7 +15,6 @@ with workflow.unsafe.imports_passed_through():
 
 
 PASS = timedelta(minutes=5)  # each activity's time
-LONGEST = PASS  # the longest a run stays open (UPKEEP_LONGEST): its two activities run side by side
 ONCE = RetryPolicy(maximum_attempts=1)
 
 

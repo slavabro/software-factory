@@ -1,5 +1,3 @@
-import sys
-from datetime import timedelta
 
 from engine.workflows.ci import CiControl
 from engine.workflows.events import EventPoll
@@ -18,9 +16,6 @@ WORKFLOWS = [FlowWorkflow, EventPoll, CiControl, TestServerSweep, FeedWorkflow, 
 # starts on the new build. Every other workflow (a flow's run, a rollout) finishes on the build it started on.
 UPKEEP = (FeedWorkflow, CiControl, EventPoll, TestServerSweep, PrListen)
 MOVES = tuple(w for w in UPKEEP if callable(getattr(w, MOVE, None)))  # those that take MOVE; the others end
-# The longest an upkeep run stays open on its build: each workflow's module owns its own (LONGEST, from the timeouts
-# its activities run with); a deploy waits for upkeep at most this and a margin (ops.upkeep_patience()).
-UPKEEP_LONGEST: timedelta = max(sys.modules[w.__module__].LONGEST for w in UPKEEP)
 
-__all__ = ["MOVE", "MOVES", "UPKEEP", "UPKEEP_LONGEST", "WORKFLOWS", "CiControl", "EventPoll", "FeedWorkflow",
+__all__ = ["MOVE", "MOVES", "UPKEEP", "WORKFLOWS", "CiControl", "EventPoll", "FeedWorkflow",
            "FlowWorkflow", "PrListen", "RolloutWorkflow", "SupportSignal", "TestServerSweep"]

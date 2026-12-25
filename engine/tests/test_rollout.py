@@ -131,6 +131,14 @@ class RolloutTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((type(got).__name__, got.outcome, got.version), ("RolloutProgress", "done", "v1.4"))
         self.assertIsNone(await production.rollout_run(self.env.client, "acme/app", "never"))
 
+    async def test_where_it_is_is_kept_by_the_server_so_a_page_reads_it_with_no_worker(self):
+        world = World(asks=True)
+        handle = await self.start(world)
+        while (await handle.query(RolloutWorkflow.progress)).doing != "waiting":
+            await self.env.sleep(60)
+        kept = await (await handle.describe()).memo_value("progress", type_hint=RolloutProgress)
+        self.assertEqual(kept, await handle.query(RolloutWorkflow.progress))
+
     async def test_a_soak_longer_than_the_deploy_deadline_still_finishes(self):
         got = await self.roll(World(soak=180))
         self.assertEqual(got.outcome, "done")
