@@ -10,6 +10,7 @@ import time
 import unittest
 import warnings
 import uuid
+from unittest import mock
 from concurrent.futures import ThreadPoolExecutor
 
 from datetime import timedelta
@@ -222,6 +223,36 @@ class EndToEndTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((row.status, row.user_comment), ("EXECUTED", "yes"))
         self.assertEqual(self.store.writes[0], "create:PENDING")
         self.assertIn("record:APPROVED", self.store.writes)
+
+    async def test_a_write_that_fails_runs_again_once_for_each_cause_and_fails_on_one_seen_before(self):
+        """A topic decision's row must be written: a lock then success records it; the same error twice fails the
+        decision down its failed path; two different errors, then success, record it. No count of tries."""
+        real = self.store.create
+        for errors, records in (
+            (["database is locked (waited 5012 ms)"], True),
+            (["database is locked (waited 5012 ms)", "database is locked (waited 31 ms)"], False),
+            (["database is locked", "server closed the connection unexpectedly"], True),
+        ):
+            with self.subTest(errors=errors):
+                left = list(errors)
+
+                def create(data, left=left):
+                    if left:
+                        raise RuntimeError(left.pop(0))
+                    return real(data)
+
+                with mock.patch.object(self.store, "create", side_effect=create):
+                    handle = await self.start([action()], topic_key=f"topic-{uuid.uuid4().hex[:6]}")
+                    if records:
+                        await self.pending(handle)
+                        self.assertIsNotNone(self.store.get(handle.id))
+                        await handle.cancel()
+                    else:
+                        with self.assertRaises(WorkflowFailureError) as caught:
+                            await handle.result()
+                        self.assertIn("could not be recorded", str(caught.exception.cause))
+                        self.assertIsNone(self.store.get(handle.id))
+                self.assertEqual(left, [])
 
     async def test_the_notification_names_the_decision_and_says_it_needs_you(self):
         handle = await self.start([action()], wid="decision-notes-1")
