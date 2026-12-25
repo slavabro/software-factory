@@ -5,6 +5,7 @@
   "department": "design",
   "patch": {
     "skip": [
+      "design-unasked",
       "build",
       "scope",
       "docs",
@@ -38,8 +39,7 @@
             "from": "checks",
             "file": "checks.md"
           }
-        },
-        "instructions": "Show the principal what they are approving: the merge. The subject is task-$FACTORY_SUBJECT. Say what the checks found on the commit they ran on, naming it (input `checks`): that commit is the one the principal is asked about."
+        }
       },
       "approve-merge": {
         "exits": {

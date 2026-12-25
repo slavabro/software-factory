@@ -40,57 +40,8 @@ def repo_with(test: unittest.TestCase, text: str = "", skills: tuple[str, ...] =
 
 
 
-def unchecked_heads(entries: list[dict]) -> list[str]:
-    """The routes `writer → asker` along which a step that asks a person about the head (`binds: head`) is reached from
-    a step that writes the work without a review and then CI after the last write. The writers: each agent step a way
-    back or a person's answer sends work to, each side step, and each agent step on the normal pass before the first
-    judgment (a review or CI). Every route is followed: the normal
-    pass, each `exits` target and each `on_fail.back_to`."""
-    by = {e["id"]: e for e in entries}
-    order = [e["id"] for e in entries]
-    reviewed = any(e["block"] == "factory:review-code" for e in entries)
+unchecked_heads = sdlc.unchecked_heads  # the check's own walk (sdlc.check runs it on every flow)
 
-    def following(sid: str) -> str | None:
-        return next((i for i in order[order.index(sid) + 1:] if not by[i].get("side")), None)
-
-    def routes(e: dict) -> list[str]:
-        out = [t for t in (e.get("exits") or {}).values() if t in by]
-        if isinstance(e.get("on_fail"), dict):
-            out.append(e["on_fail"]["back_to"])
-        if e["kind"] != "human" or "approved" not in (e.get("exits") or {}):
-            if (e.get("exits") or {}).get("ok") not in by and (nxt := following(e["id"])):
-                out.append(nxt)
-        return out
-
-    sent = {t for e in entries for t in ([e["on_fail"]["back_to"]] if isinstance(e.get("on_fail"), dict) else [])}
-    sent |= {t for e in entries if e["kind"] in ("human", "script") for w, t in (e.get("exits") or {}).items()
-             if t in by and w != "ok" and w != "approved"}
-    judged = next((order.index(e["id"]) for e in entries if e["block"] in ("factory:review-code", "factory:ci-checks")),
-                  len(order))
-    writers = [e["id"] for e in entries if e["kind"] == "agent" and e["block"] != "factory:review-code"
-               and (e["id"] in sent or e.get("side") or order.index(e["id"]) < judged)]
-    found: list[str] = []
-    for writer in writers:
-        seen: set[tuple[str, int]] = set()
-        todo = [(t, 0 if reviewed else 1) for t in routes(by[writer])]
-        while todo:
-            sid, phase = todo.pop()
-            e = by[sid]
-            if sid in writers:
-                phase = 0 if reviewed else 1
-            elif e["block"] == "factory:review-code":
-                phase = max(phase, 1)
-            elif e["block"] == "factory:ci-checks":
-                phase = 2 if phase == 1 else phase
-            if (sid, phase) in seen:
-                continue
-            seen.add((sid, phase))
-            if e.get("binds") == "head":
-                if phase != 2 and f"{writer} → {sid}" not in found:
-                    found.append(f"{writer} → {sid}")
-                continue
-            todo += [(t, phase) for t in routes(e)]
-    return found
 
 class LensConfig(unittest.TestCase):
     def test_a_project_declares_lenses_and_defaults_to_none(self):
@@ -1096,8 +1047,8 @@ class TheShippedStageSkills(unittest.TestCase):
 
 
 class TheShippedFlow(unittest.TestCase):
-    IDS = ["start", "design", "review", "look-plan", "report", "approve", "revise-design", "build", "scope", "docs",
-           "complete",
+    IDS = ["start", "design", "review", "look-plan", "design-unasked", "report", "approve", "revise-design", "build",
+           "scope", "docs", "complete",
            "gate", "bar", "open-pr", "checks", "look", "evals", "name-in-pr", "sync", "unasked", "report-merge",
            "approve-merge", "revise-merge", "queue", "landed"]
     PLAN = IDS  # it calls no other flow: CI on the pull request is the one full test run
@@ -1186,6 +1137,17 @@ class TheShippedFlow(unittest.TestCase):
                     self.assertEqual(report["inputs"]["checks"], {"from": "checks", "file": "checks.md"})
         self.assertGreaterEqual(asked, 4)  # feature delivery, quick fix, quick change, design to main
 
+    def test_check_refuses_an_agent_step_between_the_review_and_the_merge_question(self):
+        """The rule holds in every project, not only in the shipped flows: an agent step placed after the review and CI
+        on a way to the merge question fails `factory sdlc check`, since the factory commits what it leaves."""
+        cfg = repo_with(self, '[verify]\ncommands = ["true"]\n[ci]\ngate = "Tests"\n', files={
+            ".factory/processes/feature-delivery.json": json.dumps({"extends": "factory:feature-delivery", "patch": {
+                "insert": [{"after": "unasked", "step": {"id": "sum-up", "block": "factory:report"}}]}})})
+        errors = sdlc.check(cfg).errors
+        self.assertTrue(any("step `approve-merge` asks about a head that step `sum-up` may have changed" in e
+                            for e in errors), errors)
+        self.assertEqual(sdlc.check(repo_with(self, '[verify]\ncommands = ["true"]\n[ci]\ngate = "Tests"\n')).errors, [])
+
     def test_the_walk_finds_a_head_asked_about_unchecked(self):
         """The walk itself: a flow that reviews after CI, or writes after CI, is caught."""
         project = self.project()
@@ -1193,6 +1155,9 @@ class TheShippedFlow(unittest.TestCase):
         ids = [e["id"] for e in base]
         late = [base[ids.index(i)] for i in ("start", "build", "open-pr", "checks", "gate", "bar", "approve-merge")]
         self.assertEqual(unchecked_heads(late), ["build → approve-merge"])
+        tail = [base[ids.index(i)] for i in ("start", "build", "gate", "bar", "open-pr", "checks")]
+        agent_after = tail + [{"id": "sum-up", "block": "skill:sum-up", "kind": "agent"}, base[ids.index("approve-merge")]]
+        self.assertEqual(unchecked_heads(agent_after), ["sum-up → approve-merge"])  # any agent step may commit
         self.assertEqual(unchecked_heads(base), [])
         revise = base[ids.index("revise-merge")]
         shortcut = [e if e is not revise else {**revise, "exits": {"ok": "approve-merge"}} for e in base]
@@ -1232,7 +1197,7 @@ class TheShippedFlow(unittest.TestCase):
                 self.assertEqual(entries["evals"]["makes"], ["tiers.md"])
                 if report := entries.get("report-merge"):
                     self.assertEqual(report["inputs"]["evals"], {"from": "evals", "file": "tiers.md"})
-                    self.assertIn("input `evals`", report["instructions"])
+                    self.assertEqual((report["kind"], report["block"]), ("script", "factory:merge-brief"))
 
     def test_the_approved_design_lands_saying_so(self):
         """The person's answer at the design gate reaches the committed design's status line: the first step after
