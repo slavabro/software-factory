@@ -297,6 +297,91 @@ def set_feed(settings: EngineSettings, feed: str, values: dict[str, int], who: W
     return log_action(settings, who, "feed-setting", feed, before.get("feeds", {}).get(feed), after["feeds"][feed])
 
 
+def engine_changeable(shown_only: frozenset[str] | set[str] = frozenset()) -> tuple[str, ...]:
+    """The engine.toml keys the engine-settings change sets: every key but those with an action of their own
+    (settings.OWN_ACTIONS) and those no face may change (`shown_only`)."""
+    return tuple(k for k in sorted(settings_mod.KEYS) if k not in settings_mod.OWN_ACTIONS and k not in shown_only)
+
+
+def _engine_typed(key: str, text: str) -> Any:
+    """What a form typed for an engine setting, as its default's type; "" is None: back to its default."""
+    text = text.strip()
+    if not text:
+        return None
+    kind = type(getattr(EngineSettings(), key))
+    if kind is bool:
+        if text not in ("yes", "no", "true", "false"):
+            raise OpError(f"{key}: yes or no")
+        return text in ("yes", "true")
+    if kind is int:
+        if not (text.isascii() and text.isdigit()):
+            raise OpError(f"{key}: a whole number")
+        return int(text)
+    return text
+
+
+def _engine_changes(raw: dict[str, Any], values: dict[str, str], changeable: tuple[str, ...]) -> dict[str, Any]:
+    """The keys the form changes, each typed (None: back to its default); a field that says what holds is left out."""
+    if bad := sorted(set(values) - set(changeable)):
+        raise OpError(f"{bad[0]} can't be set here (these can: {', '.join(changeable)})")
+    try:
+        now = settings_mod.parse(raw)
+    except ValueError as e:
+        raise OpError(str(e)) from None
+    out = {}
+    for key, text in values.items():
+        typed = _engine_typed(key, text)
+        if (typed is None and key not in raw) or (typed is not None and typed == getattr(now, key)):
+            continue
+        out[key] = typed
+    return out
+
+
+def _with(raw: dict[str, Any], changes: dict[str, Any]) -> dict[str, Any]:
+    after = dict(raw)
+    for key, typed in changes.items():
+        if typed is None:
+            after.pop(key, None)
+        else:
+            after[key] = typed
+    return after
+
+
+def engine_settings_preview(settings: EngineSettings, values: dict[str, str],
+                            changeable: tuple[str, ...]) -> list[tuple[str, str, str]]:
+    """What the change would do to engine.toml: (key, before, after) with when it takes hold, checked by the reader
+    every process uses and the Desk's own address check. Nothing is written."""
+    raw = install.settings()
+    changes = _engine_changes(raw, values, changeable)
+    if not changes:
+        raise OpError("nothing to change: engine.toml already says that")
+    try:
+        old, new = settings_mod.parse(raw), settings_mod.parse(_with(raw, changes))
+    except ValueError as e:
+        raise OpError(str(e)) from None
+    if problem := new.address_problem():
+        raise OpError(problem)
+    return [(k, str(getattr(old, k)), str(getattr(new, k)) + (" (once the engine restarts)"
+                                                              if k in settings_mod.AT_START else ""))
+            for k in changes]
+
+
+def set_engine_settings(settings: EngineSettings, values: dict[str, str], changeable: tuple[str, ...],
+                        who: Who = "cli") -> Change:
+    """Set engine.toml keys (each one value; empty: back to its default), checked as their preview was, under the
+    settings writer's lock; logged with each before and after. engine.toml is this machine's own file, so the change
+    is made here, as the spend switch, a feed's intervals and the projects are."""
+    rows = engine_settings_preview(settings, values, changeable)
+
+    def change(data: dict[str, Any]) -> None:  # read again under the lock: what the file says now
+        after = _with(data, _engine_changes(data, values, changeable))
+        data.clear()
+        data.update(after)
+    install.edit_settings(change)
+    return log_action(settings, who, "engine-setting", "engine.toml", {k: b for k, b, _ in rows},
+                      {k: a for k, _, a in rows})
+
+
 def set_deploy_source(settings: EngineSettings, changes: dict[str, str], who: Who = "cli") -> Change:
     """Set keys of `deploy-source.toml` (where the engine's code comes from, and when it ships by itself)."""
     try:

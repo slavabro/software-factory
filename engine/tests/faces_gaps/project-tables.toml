@@ -5,8 +5,8 @@
 name = "`.factory.toml` settings that are tables or arrays of tables"
 closes = "The project Settings page and `settings-set`: each table shown and changed as its TOML, checked by the reader every run uses before the `settings.change` flow opens the PR; `ci.provider` on CI's own form, which rewrites the router workflow with it"
 entries = [
-  ".factory.toml:ci.provider | change",
   ".factory.toml:budgets | change",
+  ".factory.toml:ci.provider | change",
   ".factory.toml:ci.suites | change",
   ".factory.toml:cost.prices | change",
   ".factory.toml:deploy.environments | change",

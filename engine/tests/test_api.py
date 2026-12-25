@@ -193,6 +193,35 @@ class ServedApiTest(unittest.TestCase, Isolated, Served):
         self.assertEqual(settings_mod.load().feeds, {"machine/delivery": {"pull_seconds": 20}})  # refused: nothing written
         self.assertEqual(self.call("GET", "/api/v1/engine/feeds", self.read)[0], 503)  # no engine answering here: said
 
+    def test_the_engines_settings_are_set_through_the_one_action_checked_and_previewed(self):
+        """engine.toml's own keys (api.ENGINE_SET: not those with an action of their own, nor the fleet's identity):
+        each typed by its default, an empty one back to its default, a field that holds left out, the Desk's address
+        check refused before anything is written; the deploy source is read back as its values."""
+        self.assertNotIn("machine", api.ENGINE_SET)
+        self.assertNotIn("repos", api.ENGINE_SET)
+        self.assertIn("max_parallel", api.ENGINE_SET)
+        path = "/api/v1/engine/settings"
+        status, _, out = self.call("POST", path + "/preview", self.read, {"max_parallel": "3", "listen": "127.0.0.1:9000"})
+        self.assertEqual(status, 200)
+        self.assertEqual({r["what"]: r["after"] for r in out["data"]["changes"]},
+                         {"max_parallel": "3", "listen": "127.0.0.1:9000 (once the engine restarts)"})
+        self.assertNotIn("max_parallel", install.settings())  # a preview writes nothing
+        status, _, out = self.call("POST", path, self.act, {"max_parallel": "3", "discuss_in": "terminal"})
+        self.assertEqual((status, out["data"]["action"]), (200, "engine-setting"))
+        self.assertEqual(out["data"]["after"], {"max_parallel": "3"})  # discuss_in said what holds: left out
+        self.assertEqual(settings_mod.load().max_parallel, 3)
+        for bad, said in (({"max_parallel": "0"}, "at least 1"), ({"max_parallel": "many"}, "whole number"),
+                          ({"listen": "0.0.0.0:8245"}, "public_url"), ({"machine": "other"}, "can't be set here"),
+                          ({"max_parallel": "3"}, "nothing to change")):
+            status, _, out = self.call("POST", path, self.act, bad)
+            self.assertEqual(status, 400, bad)
+            self.assertIn(said, out["error"]["message"])
+        self.assertEqual(settings_mod.load().max_parallel, 3)  # refused: nothing written
+        self.call("POST", path, self.act, {"max_parallel": ""})  # empty: back to its default
+        self.assertNotIn("max_parallel", install.settings())
+        status, _, out = self.call("GET", "/api/v1/engine/deploy-source", self.read)
+        self.assertEqual((status, out["data"]["from"]), (200, "origin"))
+
     def test_another_machine_manages_the_engines_deploy_source_through_the_api_alone(self):
         # The engine runs on one machine; a person on another uses `factory fleet do …`, which is only the API with their
         # token. Nothing connects in, and nothing here is special-cased: any action in the table works this way.
