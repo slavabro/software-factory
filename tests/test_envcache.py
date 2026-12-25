@@ -7,11 +7,12 @@ import tempfile
 import time
 import unittest
 from pathlib import Path
+from unittest import mock
 
 import isolation  # noqa: F401,E402 — the user's state is never touched (tests/isolation.py)
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "plugins" / "factory"))
 
-from sfactory import config, envcache  # noqa: E402
+from sfactory import config, envcache, runner  # noqa: E402
 
 
 class EnvCacheTest(unittest.TestCase):
@@ -114,6 +115,34 @@ class EnvCacheTest(unittest.TestCase):
         self.assertIn("the build failed", log)
         self.assertEqual([p for p in self.store.rglob("*") if p.is_dir() and p.name != "python"], [])
         self.assertFalse((tree / ".venv").exists())
+
+    def test_a_build_past_its_setting_is_stopped_with_its_group_and_says_so(self):
+        """engine.toml's env_build_minutes bounds a shared environment's build: the tools build quietly (`pip -q`,
+        `npm ci --silent`), so no output says a build is stuck, and a person sets how long one may take. Past it, the
+        whole group is stopped (what it started too), nothing is kept, and the log says which setting ended it."""
+        pids = self.base / "pids"
+        stuck = envcache.Env("python", ".venv", f'mkdir -p "$ENV_DIR"; sleep 60 & echo $! > {pids}; wait',
+                             inputs=["requirements.txt"])
+        tree = self.worktree("a")
+        with mock.patch.object(envcache, "build_limit", lambda: 0.5), mock.patch.object(runner, "stop_grace", lambda: 0.5):
+            ok, log = self.ensure(tree, env=stuck)
+        self.assertFalse(ok)
+        self.assertIn("env_build_minutes", log)
+        child = int(pids.read_text())
+        with self.assertRaises(ProcessLookupError):
+            os.kill(child, 0)  # the build's own child went with it: nothing of it is left running
+        self.assertFalse(any(self.store.rglob(envcache.READY)))
+        self.assertFalse((tree / ".venv").exists())
+
+    def test_the_build_limit_is_engine_tomls_setting(self):
+        from sfactory import engine as install
+
+        with tempfile.TemporaryDirectory() as tmp:
+            toml = Path(tmp) / "engine.toml"
+            with mock.patch.object(install, "SETTINGS", toml):
+                self.assertEqual(envcache.build_limit(), install.Shared().env_build_minutes * 60)  # no file: the default
+                toml.write_text("env_build_minutes = 2\n")
+                self.assertEqual(envcache.build_limit(), 120)
 
     def test_a_build_that_makes_no_folder_fails(self):
         none = envcache.Env("python", ".venv", 'true "$ENV_DIR"', inputs=["requirements.txt"])

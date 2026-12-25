@@ -179,9 +179,8 @@ def sleeps_anyway() -> str:
 
 
 def stop(proc: subprocess.Popen[bytes] | None) -> None:
+    """End a hold (keep_awake): it has nothing to save, and the OS takes its hold back as it exits, so a KILL, which no
+    process refuses, then its exit, waited for."""
     if proc is not None and proc.poll() is None:
-        proc.terminate()
-        try:
-            proc.wait(timeout=5)
-        except subprocess.TimeoutExpired:
-            proc.kill()
+        proc.kill()
+        proc.wait()

@@ -32,13 +32,13 @@ import time
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from . import engine as install
 from . import hostos
 
 READY = ".factory-env-ready"
 PRIVATE = Path(".factory-run") / "env"  # a flow that changes an environment builds its own here, in the run's folder
 KEEP = 3  # keys kept per environment: the current one and the last few before it
 UNUSED_DAYS = 14  # an older key unused this long is removed
-BUILD_MINUTES = 30
 
 
 @dataclass
@@ -80,18 +80,29 @@ def _exclude(worktree: Path, links: list[str]) -> None:
         path.write_text("\n".join([*lines, *add]) + "\n")
 
 
+def build_limit() -> float:
+    """Seconds a build may run before it is stopped as stuck: engine.toml's `env_build_minutes`, read at each build."""
+    return install.shared().env_build_minutes * 60.0
+
+
 def _run(command: str, worktree: Path, env: dict, log, env_dir: Path) -> int:
+    """The build's exit code. Past `build_limit()`, or when what runs it is stopped, its whole group is stopped (the
+    engine's stop: TERM, stop_grace, KILL, waited for) and nothing of it is left running."""
+    from .runner import stop_group  # runner gives every run its environments (ensure) through this module
+
     log.write(f"$ {command}   (ENV_DIR={env_dir})\n")
     log.flush()
     proc = subprocess.Popen(command, shell=True, cwd=worktree, env={**env, "ENV_DIR": str(env_dir)},
                             stdout=log, stderr=subprocess.STDOUT, start_new_session=True)
+    limit = build_limit()
     try:
-        return proc.wait(timeout=BUILD_MINUTES * 60)
+        return proc.wait(timeout=limit)
+    except subprocess.TimeoutExpired:
+        stop_group(proc)
+        log.write(f"the build ran past engine.toml's env_build_minutes ({limit / 60:g} min) and was stopped\n")
+        return proc.returncode or 1
     except BaseException:
-        try:
-            os.killpg(proc.pid, 15)
-        except OSError:
-            pass
+        stop_group(proc)
         raise
 
 
