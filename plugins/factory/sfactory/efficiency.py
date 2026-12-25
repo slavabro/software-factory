@@ -42,7 +42,7 @@ from . import sdlc, usage
 from .config import Config, Efficiency
 from .ui import fmt as ui_fmt
 
-# Where unattended runs keep their worktrees: `factory run` (runner.HOME) and the engine (engine/engine/settings.py).
+# Where unattended runs kept their worktrees: the retired `factory run` (runner.HOME) and the engine (engine/engine/settings.py).
 ENGINE_STATE = Path(os.environ.get("FACTORY_ENGINE_STATE", "~/.local/state/solo")).expanduser()
 
 DETECTORS = (
@@ -543,9 +543,8 @@ def normalise_department(value: str) -> str:
 
 
 def capability_skill(capability: str) -> str:
-    """The skill a factory capability runs (`factory run` prompts; an engine team named like its skill)."""
-    prompt = runner.PROMPTS.get(capability, f"/factory:{capability}")
-    return prompt.split()[0].lstrip("/")
+    """The skill a factory capability runs: the factory's skill of its name (a flow's agent, an engine team)."""
+    return f"factory:{capability}"
 
 
 def department_of(s: Session, org: Org, parent: Session | None = None) -> str:

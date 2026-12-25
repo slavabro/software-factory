@@ -3,7 +3,7 @@ Upkeep, Direct), and a project (repo) is a second dimension that cuts across the
 
 The shape follows a product's org registry: a department has an id, a name, a description, who it reports to, and
 the processes and agents it owns: skills (as invoked, "factory:upgrade" or "fleet"), subagent types and factory
-capabilities (`factory run` / engine teams). Who says what:
+capabilities (engine teams). Who says what:
 
     sfactory/org.toml                    the default org (generic)
     SKILL.md `metadata: department: x`   a factory skill declares its own department

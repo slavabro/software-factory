@@ -15,10 +15,12 @@ from . import org as org_mod
 USER_CONFIG = Path(os.environ.get("FACTORY_USER_CONFIG", "~/.config/solo/factory.toml")).expanduser()
 
 COST_KEYS = {"task_pattern", "plan_monthly_usd", "stale_hours", "web_search_usd", "prices"}
-# Budget vocabulary as a product's spending rules: monthly_spend_usd, daily_spend_usd, monthly_call_count; plus tokens
-# and a cap on each single factory run.
+# Budget vocabulary as a product's spending rules: monthly_spend_usd, daily_spend_usd, monthly_call_count; plus tokens.
 SCOPES = ("department", "project", "agent", "task", "capability")
-LIMITS = ("daily_spend_usd", "monthly_spend_usd", "monthly_call_count", "daily_tokens", "monthly_tokens", "run_spend_usd")
+LIMITS = ("daily_spend_usd", "monthly_spend_usd", "monthly_call_count", "daily_tokens", "monthly_tokens")
+# A key no longer read, and what does its job now: refused by name, so a budget never silently stops holding
+RETIRED = {"run_spend_usd": "it capped a run of the retired `factory run`; a flow's `limits.budget_usd` caps each of "
+                            "its runs"}
 BUDGET_KEYS = {"name", "warn", "danger", "hard", "runtime", *SCOPES, *LIMITS}
 REPO_ORG_KEYS = org_mod.MAP_KEYS  # a repo's [org] only maps its own skills; the org itself is the user file's
 SECTIONS = ("cost", "org", "budgets")  # [efficiency] belongs to config.Efficiency, which checks its keys; we read runtime_usage
@@ -51,7 +53,6 @@ class Budget:
     monthly_call_count: int = 0
     daily_tokens: int = 0
     monthly_tokens: int = 0
-    run_spend_usd: float = 0  # each single run of `capability`
     warn: float = 75
     danger: float = 90
     hard: bool = False
@@ -71,7 +72,7 @@ class Budget:
 
 
 def default_hard(b: Budget) -> bool:
-    """Hard caps by default where they guard money: a project's spend, each factory run, and runtime spend.
+    """Hard caps by default where they guard money: a project's spend, a capability's, and runtime spend.
     Department, agent and task budgets are steering targets: alert only, unless `hard = true`."""
     keys = {k for k, _ in b.scope}
     return b.runtime or "capability" in keys or keys == {"project"}
@@ -155,6 +156,8 @@ def parse(raw: dict, path: Path | str, owner_repo: str | None = None) -> CostCon
 def _budget(body, where: str, source: str, owner_repo: str | None) -> Budget:
     if not isinstance(body, dict):
         raise CostConfigError(f"{where} must be a table")
+    if retired := sorted(set(body) & RETIRED.keys()):
+        raise CostConfigError(f"{where}: {retired[0]} is no longer read ({RETIRED[retired[0]]}): delete it")
     bad = set(body) - BUDGET_KEYS
     if bad:
         raise CostConfigError(f"{where}: unknown {', '.join(sorted(bad))} (known: {', '.join(sorted(BUDGET_KEYS))})")
@@ -177,8 +180,6 @@ def _budget(body, where: str, source: str, owner_repo: str | None) -> Budget:
             setattr(b, key, _num(body[key], f"{where}.{key}", key in ("monthly_call_count", "daily_tokens", "monthly_tokens")))
     if not any(getattr(b, k) for k in LIMITS):
         raise CostConfigError(f"{where}: set at least one of {', '.join(LIMITS)}")
-    if b.run_spend_usd and b.capability is None:
-        raise CostConfigError(f"{where}: run_spend_usd caps each run of a capability: set capability")
     if "runtime" in body:
         if not isinstance(body["runtime"], bool):
             raise CostConfigError(f"{where}.runtime must be true or false")
