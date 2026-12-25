@@ -712,7 +712,13 @@ agent designs for the task from short guidelines and no template, and `finding.t
 `review.files`: the Inbox draws it in place under the ask, folds everything else and shows small answer buttons; the terminal brief prints the finding and the page's
 path. The page is shown sandboxed (no script, nothing loaded from elsewhere; pictures kept beside it are inlined), and
 `factory page check`, run after the step, sends back what would not draw (`sfactory/keptpage.py`). Any flow that wants to
-present something to a person adds the same step. A step that leaves either file missing or empty fails. A project's
+present something to a person adds the same step. A step that leaves either file missing or empty fails. The merge
+question's page is code's, not an agent's: *Show the merge* (block `factory:merge-brief`, `factory step merge-brief`)
+makes both files from what the run recorded (the checks on the commit asked about, the looks and their pictures, the
+evals, the review gate's block), each in its own step's words, and says a record that is missing. No agent step may
+come between the review and CI and a step that asks about the head (`binds: head`): the factory commits what an agent
+step leaves, so the head asked about would be one nothing judged; `factory sdlc check` refuses such a flow
+(`sdlc.unchecked_heads`, engineering rules §7). A project's
 own copy of feature delivery that still asks for `brief.md` keeps working and shows as text; one with the old `after` hook
 (`factory report check --written`) must delete it: the copy's `copied_from` drift mark says it is behind.
 

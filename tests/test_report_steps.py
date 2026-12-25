@@ -40,13 +40,15 @@ class ReportSteps(unittest.TestCase):
 
     def test_every_approval_of_a_task_flow_has_a_report_written_since_the_last_approval(self):
         checked = 0
+        pages = {ref for ref, b in sdlc.factory_blocks().items() if "brief.html" in b.defaults.get("makes", [])}
+        self.assertIn("factory:merge-brief", pages)  # the merge's page is made by code (engineering rules §7)
         for name, flow in self.flows().items():
             blocks = [s["block"] for s in flow["steps"]]
             if not DELIVERS & set(blocks):
                 continue
             wrote = False
             for step in flow["steps"]:
-                if step["block"] == "factory:report":
+                if step["block"] in pages:
                     wrote = True
                 elif step["block"] == "factory:approve":
                     self.assertTrue(wrote, f"{name}: the approval '{step['id']}' comes before any report is written for it")
