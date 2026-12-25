@@ -19,6 +19,7 @@ from temporalio.common import WorkflowIDReusePolicy
 from temporalio.exceptions import WorkflowAlreadyStartedError
 from temporalio.service import RPCError, RPCStatusCode
 
+from factory_runtime import fanout
 from factory_runtime.support.bindings.sqlite.store import SqliteCaseLog
 from factory_runtime.support.core import evidence, model
 from factory_runtime.support.core.operations import Operation, mode
@@ -491,4 +492,5 @@ async def sweep(client: Client, settings: EngineSettings, repo: Path, now: dt.da
     on = settings_mod.load().unattended
     wakes = await asyncio.to_thread(support.sweep, cfg.project, known, now, on)
     # each start is waited for until its run is recorded or refused: side by side, so one slow start holds none back
-    return said + list(await asyncio.gather(*(_start(client, settings, repo, cfg, support, wake, now) for wake in wakes)))
+    return said + await fanout.gather(settings.at_once.temporal,
+                                      (_start(client, settings, repo, cfg, support, wake, now) for wake in wakes))

@@ -81,5 +81,7 @@ threshold, a percentage), try in order:
 This applies to settings too: a setting is not a way around the order. A timeout, a retry count or a threshold is
 chosen with that care, never as a default guess. The only numbers left are the person's policies, read from a setting
 with that reason, and cited facts of the outside world, such as an API limit or an exit code. Never a tuned or measured
-guess, and never the same value twice. Tests drive time with events or a controlled clock, never sleeps. Designs
+guess, and never the same value twice. Wherever several things run at once, how many is always a setting with one
+owner, and its default is derived (the machine's cores, or all that are planned); the person may raise or lower it.
+Tests drive time with events or a controlled clock, never sleeps. Designs
 answer it as `principles.no-magic-values`.

@@ -105,7 +105,9 @@ ancestor of one. A lens reads its own skill for the rest.
 ## 5. Run the lenses
 
 Launch the chosen lenses in the listed order with the subagent tool, each a general-purpose subagent. **Never a fork**:
-a fork inherits this conversation. Independent lenses may be launched in one message. Run each in the foreground and
+a fork inherits this conversation. Launch at most `at_once` lenses in one message (the `at_once` of
+`factory lenses --changed --json`: the project's `[review] lenses_at_once`, else every lens it chose), and the next
+ones once those report. Run each in the foreground and
 wait for every lens's report before you go on: never end your turn while a lens runs. In a flow, ending your turn ends
 the step, and a gate whose lenses did not all report has not kept its contract: the step's check (`factory lenses
 --check-report`) sends you back to run them. Each prompt is self-contained and

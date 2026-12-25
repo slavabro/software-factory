@@ -47,6 +47,8 @@ from temporalio.client import Client
 from temporalio.common import WorkerDeploymentVersion
 from temporalio.service import RPCError, RPCStatusCode
 
+from factory_runtime import fanout
+
 from engine import behind, discuss, feeds, registry, schedules, sleeps
 from engine.recorded import recorded
 from engine import settings as settings_mod
@@ -83,6 +85,7 @@ from engine.factory import tasks_store as factory_tasks_store
 from engine.factory import sources as factory_sources
 from engine.factory import starts as factory_starts
 from engine.factory import templates as factory_templates
+from engine.factory import atonce as factory_atonce
 from engine.factory import install
 from engine.models import MACHINE, EmitInput, EmitResult, FlowInput, FlowRef, schedule_of
 from engine.settings import DEPLOYMENT, NAMESPACE, TASK_QUEUE, EngineSettings
@@ -291,6 +294,34 @@ def set_feed(settings: EngineSettings, feed: str, values: dict[str, int], who: W
         data.setdefault("feeds", {}).setdefault(feed, {}).update(values)
     before, after = install.edit_settings(change)
     return log_action(settings, who, "feed-setting", feed, before.get("feeds", {}).get(feed), after["feeds"][feed])
+
+
+def at_once(settings: EngineSettings) -> list[factory_atonce.Shown]:
+    """How many of each kind of work run at once on this machine (sfactory/atonce.py): each count in effect, whether
+    the person set it, and the default it is derived from."""
+    shown: list[factory_atonce.Shown] = factory_atonce.shown(install.settings())
+    return shown
+
+
+def at_once_words(raw: dict[str, Any]) -> str:
+    """The counts in one line, as the action log keeps them."""
+    return ", ".join(f"{s.count.key}={'all' if s.value is None else s.value}" for s in factory_atonce.shown(raw))
+
+
+def set_at_once(settings: EngineSettings, changes: dict[str, str], who: Who = "cli") -> Change:
+    """Set how many of a kind run at once on this machine (engine.toml `max_parallel` and `[at_once]`): a whole number
+    of at least 1, or "" for its derived default. The engine reads it when it next starts its worker and Desk."""
+    try:
+        factory_atonce.changed(install.settings(), changes)
+    except ValueError as e:
+        raise OpError(str(e)) from None
+
+    def change(data: dict[str, Any]) -> None:
+        new = factory_atonce.changed(data, changes)
+        data.clear()
+        data.update(new)
+    before, after = install.edit_settings(change)
+    return log_action(settings, who, "at-once-setting", "engine", at_once_words(before), at_once_words(after))
 
 
 def set_deploy_source(settings: EngineSettings, changes: dict[str, str], who: Who = "cli") -> Change:
@@ -553,7 +584,7 @@ async def build_status(client: Client, build: str, grace: float = VISIBILITY_GRA
 
 
 async def wait_drained(client: Client, builds: list[str], patience: float | None = None, every: float = 2.0,
-                       grace: float = VISIBILITY_GRACE) -> dict[str, BuildStatus]:
+                       grace: float = VISIBILITY_GRACE, at_once: int | None = None) -> dict[str, BuildStatus]:
     """Each build's status, all asked at once against one deadline (`patience` seconds; by default
     upkeep_patience()): a build is waited for while only the engine's upkeep holds it or it was replaced too lately for
     its count to be trusted, and answered at once when it may stop or a person's or a flow's run holds it (which ends
@@ -567,7 +598,7 @@ async def wait_drained(client: Client, builds: list[str], patience: float | None
                 return status
             await asyncio.sleep(every)
 
-    got = await asyncio.gather(*(one(b) for b in builds))
+    got = await fanout.gather(at_once, (one(b) for b in builds))  # `at_once`: the machine's at_once.temporal
     return dict(zip(builds, got))
 
 
@@ -798,7 +829,8 @@ async def tell_waiters(client: Client, settings: EngineSettings) -> list[str]:
     told = await _tell_held(client) if settings_mod.load().unattended else []
     now = await asyncio.to_thread(places, settings)
     if now.used < now.machine:
-        free = {w.run for p in now.projects if p.waiting and len(p.holders) < p.limit for w in p.waiting}
+        free = {w.run for p in now.projects if p.waiting and (p.limit is None or len(p.holders) < p.limit)
+                for w in p.waiting}
         if free:
             told += await flow_acts.place_free(client, free)
     return told
@@ -2167,7 +2199,7 @@ class PlaceRun:
 @dataclass(frozen=True)
 class ProjectPlaces:
     project: str
-    limit: int  # [dispatch] max_parallel, as merged; 0 when the project's config can't be read
+    limit: int | None  # [dispatch] max_parallel, as merged; None: the machine's alone (or its config can't be read)
     holders: tuple[PlaceRun, ...]
     waiting: tuple[PlaceRun, ...]  # in their turn
     problem: str = ""  # why its limit could not be read
@@ -2184,14 +2216,14 @@ class RunPlaces:
 def places(settings: EngineSettings) -> RunPlaces:
     """The run places now, from the run log and the same limits the runs take them by (flow_place)."""
     runs = factory_runlog.open_runs()
-    slots = factory_runlog.Slots(0, settings.max_parallel, waiting_ids(settings))
+    slots = factory_runlog.Slots(None, settings.max_parallel, waiting_ids(settings))
 
     def one(run: factory_runlog.Run) -> PlaceRun:
         return PlaceRun(run.id, run.process, run.target, run.subject, run.started, resume=bool(run.steps))
 
     out = []
     for root, project in flow_acts.repo_refs(settings):
-        limit, problem = 0, ""
+        limit, problem = None, ""
         try:
             limit = config.load_committed(root).dispatch.max_parallel
         except config.ConfigError as e:
@@ -2508,7 +2540,7 @@ async def emit_event(client: Client, settings: EngineSettings, event: str, repo:
     result = await flow_acts.emit(client, settings, EmitInput(event=event, repo=root, data=data or {}, who=who,
                                                               person=person))
     log_action(settings, who, "emit", event, None, {"repo": root, "started": result.started})
-    await asyncio.gather(*(flow_acts.started(client, w) for w in result.started))  # each run in the record
+    await fanout.gather(settings.at_once.temporal, (flow_acts.started(client, w) for w in result.started))  # each run in the record
     return result
 
 

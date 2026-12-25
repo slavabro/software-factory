@@ -3,10 +3,10 @@
 from __future__ import annotations
 
 import contextlib
-import re
 import io
 import json
 import os
+import re
 import sys
 import time
 from dataclasses import replace
@@ -151,6 +151,31 @@ class ServedApiTest(unittest.TestCase, Isolated, Served):
         self.assertEqual(self.call("POST", path, self.act, {})[0], 400)  # asking for nothing is a mistake
         self.call("POST", path, self.act, {"from": "", "path": ""})  # empty: back to the defaults
         self.assertFalse(install.DEPLOY_SOURCE.exists())
+
+    def test_how_many_run_at_once_is_read_and_set_through_the_one_action_and_empty_is_the_default(self):
+        status, _, out = self.call("GET", "/api/v1/engine/at-once", self.read)
+        got = {c["count"]["key"]: c for c in out["data"]}
+        self.assertEqual((status, got["local"]["chosen"], got["local"]["value"]), (200, False, os.cpu_count() or 1))
+        self.assertEqual((got["temporal"]["value"], got["temporal"]["count"]["derived"]), (None, "every one that is planned"))
+        path = "/api/v1/engine/at-once"
+        status, _, out = self.call("POST", path + "/preview", self.read, {"local": "3"})
+        self.assertEqual((status, out["data"]["Work on this machine"]["after"]), (200, "3"))
+        self.assertEqual(settings_mod.load().at_once.local, os.cpu_count() or 1)  # a preview writes nothing
+        status, _, out = self.call("POST", path, self.act, {"local": "3", "max_parallel": "5"})
+        self.assertEqual((status, out["data"]["action"], out["data"]["who"]), (200, "at-once-setting", "token:script"))
+        self.assertEqual((settings_mod.load().at_once.local, settings_mod.load().max_parallel), (3, 5))
+        for bad in ({"local": "0"}, {"local": "many"}, {"nowhere": "3"}, {}):
+            self.assertEqual(self.call("POST", path, self.act, bad)[0], 400, bad)
+        self.assertEqual(settings_mod.load().at_once.local, 3)  # refused: nothing written
+        self.call("POST", path, self.act, {"local": "", "max_parallel": ""})  # empty: back to the derived defaults
+        self.assertEqual(settings_mod.load().at_once.local, os.cpu_count() or 1)
+        self.assertNotIn("at_once", install.settings())
+        out = io.StringIO()  # the CLI: the same counts, set through the same service
+        with contextlib.redirect_stdout(out):
+            self.assertEqual(cli.cmd_at_once(self.settings, cli.parser().parse_args(["at-once", "set", "streams=2"])), 0)
+            cli.cmd_at_once(self.settings, cli.parser().parse_args(["at-once"]))
+        self.assertEqual(settings_mod.load().at_once.streams, 2)
+        self.assertIn("default: this machine's cores", out.getvalue())
 
     def test_a_feeds_intervals_are_set_through_the_one_action_with_a_preview_that_writes_nothing(self):
         path = "/api/v1/engine/feeds/set"

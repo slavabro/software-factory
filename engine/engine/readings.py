@@ -20,10 +20,9 @@ from contextlib import AbstractContextManager, nullcontext
 from dataclasses import dataclass, replace
 from typing import Any, Generic, TypeVar
 
+from engine.factory import atonce
+
 T = TypeVar("T")
-
-HEAVY_WORKERS = 2  # reads of every transcript running at once, across all heavy readers
-
 
 @dataclass(frozen=True)
 class Reader:
@@ -36,7 +35,7 @@ class Reader:
     retry: float = 0.0  # seconds before a failed read is tried again (0: `fresh`)
     local: bool = False  # read from the factory's own record, quickly: a change makes the next look read it again
     first: float = 0.5  # seconds a page waits for a read it has no current value of; then it shows what is kept
-    heavy: bool = False  # parses every transcript: shares HEAVY_WORKERS slots so a start's refreshes don't pile up
+    heavy: bool = False  # parses every transcript: shares the machine's `at_once.local` slots with the others
 
 
 READERS: dict[str, Reader] = {r.kind: r for r in (
@@ -140,7 +139,7 @@ class Unanswered(Exception):
 class Kept(Generic[T]):
     """Reads of one reader by key, shared by request threads; at most one read of a key runs at a time."""
 
-    def __init__(self, reader: Reader, background: bool = True, heavy: threading.Semaphore | None = None) -> None:
+    def __init__(self, reader: Reader, background: bool = True, heavy: AbstractContextManager[Any] | None = None) -> None:
         self.reader, self.background = reader, background
         self.fresh, self.retry = reader.fresh, reader.retry
         self._heavy = heavy if reader.heavy else None  # slots shared by every heavy reader (Readings makes them)
@@ -281,7 +280,7 @@ class Readings:
     """Every reader's kept reads, by kind: what the Desk's request threads share."""
 
     def __init__(self, background: bool = True, readers: dict[str, Reader] | None = None) -> None:
-        heavy = threading.Semaphore(HEAVY_WORKERS)
+        heavy = atonce.slots(atonce.machine().local)  # the heavy readers' reads of every transcript at once
         self._kept: dict[str, Kept[Any]] = {k: Kept(r, background, heavy) for k, r in (readers or READERS).items()}
 
     def changed(self, wait: bool = True) -> None:

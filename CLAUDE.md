@@ -27,7 +27,7 @@ never name a project's domain, paths or people (docs may cite a consumer as an e
 10. **No magic values.** Behaviour follows state and events. For a value that decides behaviour, try in order: state,
    status or event; a probe that asks the system; a value derived from facts it holds; only then a chosen value, with
    a written reason why none of those works. Settings too: never a default guess, a tuned guess or the same value
-   twice; tests never sleep (engineering rules §6).
+   twice; how many run at once is always a setting with a derived default; tests never sleep (engineering rules §6).
 
 ## Check before you push
 

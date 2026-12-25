@@ -101,7 +101,7 @@ def _says(lens: Lens, hits: list[str]) -> str:
 def calls_for(cfg: config_mod.Config, mode: str, *, paths: list[str] | None = None, text: str | None = None,
               added: list[str] | None = None, guidance: Callable[[str], str] = lambda skill: "") -> dict[str, Any]:
     """The lenses of `mode` the input calls for, each with its reason; `None` for an input means it could not be had, and
-    a lens that needs it runs (`complete` is then false)."""
+    a lens that needs it runs (`complete` is then false). `at_once`: how many a review runs at once."""
     called, skipped, complete = [], [], True
     for lens in effective(cfg):
         if not lens.enabled:
@@ -147,7 +147,8 @@ def calls_for(cfg: config_mod.Config, mode: str, *, paths: list[str] | None = No
                            "why": "runs because it cannot be ruled out: " + "; ".join(unknown), "guidance": guidance(lens.skill), **({"practice": lens.practice} if lens.practice else {})})
         else:
             skipped.append({"name": lens.name, "skill": lens.skill, "why": "nothing it covers is in this change"})
-    return {"mode": mode, "complete": complete, "lenses": called, "skipped": skipped}
+    at_once = cfg.review.lenses_at_once if cfg.review.lenses_at_once is not None else len(called)  # [review] lenses_at_once
+    return {"mode": mode, "complete": complete, "lenses": called, "skipped": skipped, "at_once": at_once}
 
 
 def _git(root: Path, *args: str) -> str | None:

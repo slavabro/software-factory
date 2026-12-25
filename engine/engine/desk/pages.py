@@ -231,13 +231,13 @@ def pins_html(pins: tuple[str, ...] | None) -> str:
 ACTIONS = ("production-deploy", "production-approve", "production-rollback", "production-pause", "production-resume",
            "production-retire",
            "production-settings",
-           "fleet-code", "fleet-set", "fleet-remove", "spend-on", "spend-off", "deploy-source-set", "pause", "resume", "add-repo",
+           "fleet-code", "fleet-set", "fleet-remove", "spend-on", "spend-off", "deploy-source-set", "at-once-set", "pause", "resume", "add-repo",
            "remove-repo", "deploy", "flow-change",
            "draft-add", "draft-undo", "draft-discard", "draft-publish",
            "sdlc-init", "answer", "discuss", "trust-stop", "flow-run", "flow-stop", "flow-resume", "template-override", "ci-use", "ci-tick", "ci-settings",
            "act", "flow-projects", "task-sync", "tasks-settings")
 CONFIRM = ("production-deploy", "production-approve", "production-rollback", "production-pause", "production-retire",
-           "production-resume", "production-settings", "deploy-source-set", "fleet-remove", "spend-on", "remove-repo", "deploy", "flow-change", "sdlc-init", "flow-run", "flow-stop", "flow-resume",
+           "production-resume", "production-settings", "deploy-source-set", "at-once-set", "fleet-remove", "spend-on", "remove-repo", "deploy", "flow-change", "sdlc-init", "flow-run", "flow-stop", "flow-resume",
            "draft-publish", "template-override", "ci-use", "ci-settings", "act", "flow-projects", "tasks-settings")
 
 
@@ -1057,10 +1057,40 @@ def feeds_html(views: list[Any]) -> str:
               'machine.</p>')
 
 
+def at_once_html(counts: list[Any], form: str) -> str:
+    """How many of each kind of work run at once on this machine (sfactory/atonce.py): each count in effect, and the
+    default it is derived from unless the person set it; with `form`, a change reviewed before it is made. The same
+    counts are `factory engine at-once` and the API's `at-once` and `at-once-set`, from any machine."""
+    rows, inputs = [], []
+    for s in counts:
+        value = "every one planned" if s.value is None else str(s.value)
+        how = (mark("active", "Set") if s.chosen
+               else f'<span class="note">default: {e(s.count.derived)}</span>')
+        rows.append([f"{e(s.count.label)}<div class=\"note\">{e(s.count.means)}</div>", f"<strong>{e(value)}</strong>",
+                     how])
+        current = str(s.value) if s.chosen and s.value is not None else ""
+        control = (f'<input type="number" min="1" step="1" name="{e(s.count.key)}" id="ao-{e(s.count.key)}" '
+                   f'value="{e(current)}" placeholder="{e(value if not s.chosen else "")}">')
+        inputs.append(ui_form.field(s.count.label, control, help=f"empty: {s.count.derived}", for_id=f"ao-{s.count.key}"))
+    shown = table([Col("Kind of work"), Col("At once", num=True), Col("From")], rows)
+    change = ""
+    if form:
+        change = details("Change…", (
+            '<form method="get" action="/confirm" class="settings-form">'
+            f'{hidden({"action": "at-once-set"})}<div class="settings">{"".join(inputs)}</div>'
+            '<div class="actions"><button type="submit" class="secondary">Review the change…</button></div>'
+            '<p class="note">Nothing changes here: the next page shows before → after. The engine takes it when it next '
+            'starts its worker and Desk. From another machine: <code>factory fleet do at-once-set local=4</code>.</p>'
+            '</form>'))
+    return shown + change
+
+
 def engine_page(settings: EngineSettings, live: Live, plan: ops.DeployPlan | None, deploys: list[ops.DeployRun],
-                form: str = "", feeds: list[Any] | None = None, feeds_read: Reading[list[Any]] | None = None) -> str:
+                form: str = "", feeds: list[Any] | None = None, feeds_read: Reading[list[Any]] | None = None,
+                notice_html: str = "") -> str:
     """`feeds`: every running feed, or None when there is no table; `feeds_read`: the kept read they came from (its age
-    joins the page's "as of"), or the failed one, whose reason the Feeds part says in their place."""
+    joins the page's "as of"), or the failed one, whose reason the Feeds part says in their place. `notice_html`: what
+    a change just made said."""
     reachable = (being_read() if live.reading
                  else mark("running", "Reachable") if live.reachable
                  else mark("stopped", "Not answering") + f' <span class="note">{e(live.error)}</span>')
@@ -1100,9 +1130,10 @@ def engine_page(settings: EngineSettings, live: Live, plan: ops.DeployPlan | Non
         feeds_part = part("Feeds", f"<p>{unread(feeds_read.error or 'the engine did not answer')}</p>")
     else:
         feeds_part = ""
-    body = (system_tabs("/engine") + lede(finding) + (as_of(*kept) if kept else "") + part("Builds", build_rows(live)) + part("Deploying new code", source_section(plan, deploys, form))
+    body = (system_tabs("/engine") + notice_html + lede(finding) + (as_of(*kept) if kept else "") + part("Builds", build_rows(live)) + part("Deploying new code", source_section(plan, deploys, form))
             + feeds_part
-            + part("Upkeep", upkeep) + part("Settings", settings_facts + plumbing))
+            + part("Upkeep", upkeep) + part("How many at once", at_once_html(ops.at_once(settings), form), anchor="at-once")
+            + part("Settings", settings_facts + plumbing))
     return layout("System", "/engine", settings, live, body)
 
 
@@ -3472,10 +3503,11 @@ CONFIRM_TITLES = {  # the question a confirm page asks, from its fields; the act
     "production-retire": "Retire {instance}?",
     "production-resume": "Resume releases into {where}?",
     "production-settings": "Open a PR for this change?",
+    "at-once-set": "Change how many run at once?",
     "deploy-source-set": "Change where the engine deploys from?",
     "flow-projects": "Change which projects have {flow_name}?",
 }
-CONFIRM_LABELS = {"production-settings": "Open the PR", "deploy-source-set": "Change it",
+CONFIRM_LABELS = {"production-settings": "Open the PR", "deploy-source-set": "Change it", "at-once-set": "Change it",
                   "flow-projects": "Open the PRs"}  # the yes button, when "Yes, do it" says too little
 
 

@@ -181,6 +181,7 @@ set = "code"                  # a starting set: quick (the default) · document 
 views = []                    # or the views themselves (factory sdlc check names them); empty: the set's
 detail = ""                   # short or everything; empty: the set's
 form = ""                     # a template whose questions are answered for you and whose boxes you tick
+lenses_at_once = 3            # lenses a review (the gate, a design review) runs at once; default: every one it chose
 
 [efficiency]                  # the efficiency scout (docs/tasks/F-32-efficiency-scout.md); when it runs is a flow
                               # (factory sdlc new efficiency --from efficiency); `factory efficiency scan` works either way
@@ -395,7 +396,8 @@ default, so a project without the section is complete.
 
 ```toml
 [dispatch]
-max_parallel = 2             # task runs working at once in this project, however started; one waiting for a person holds no place
+max_parallel = 3             # task runs working at once in this project, however started; one waiting for a person holds
+                             # no place. Default: none of its own, only the machine's
 kinds = []                   # the task kinds it takes ([[kinds]] ids); empty: every kind
 flows = ["quick-change"]     # besides the kind's own flow and the main one, for a simple task that may skip your approval
 auto_approve = "standard"    # the highest level that may skip the design approval: "simple", "standard", "" (always ask)
@@ -407,13 +409,20 @@ The levels (`simple`, `standard`, `complex`) and the red flags that make any tas
 skipped only when the level allows it **and** the design review kept `auto-ok.md`; the merge approval is never skipped. Save it
 through a pull request with the `settings.change` action, kind `dispatch` (numbers as they are, lists space-separated).
 
-A machine has a limit of its own over every project on it: `max_parallel` in `engine.toml` (default 2). These are the
+A machine has a limit of its own over every project on it: `max_parallel` in `engine.toml` (default: its cores; each
+place holds a worktree, an agent session and the project's environment, so raising it costs that much more memory
+and disk at once). These are the
 **run places**, and they hold for every run on a task that needs the code, however it started (dispatch, a hand-over,
 the Desk, the command line) and when it goes on after a person's answer or a resume. Before a step that needs the code
 the run takes a place where both have one free; with none it waits its turn (a resume before a new start), and
 `factory engine get /places` names who holds them and who waits. A run holds none while it waits for a person, or at a
 script step that needs no code (`checkout = false`: the wait for its landing); put out of the lane, it takes one again
 before its sync or build works.
+
+Every other count of work at once on the machine is `engine.toml`'s `[at_once]`: work on its cores, calls to a forge,
+calls to Temporal, pull-request streams and the worker's slots, each with a default derived from the machine or from
+what is planned (`plugins/factory/sfactory/atonce.py`). The System page's *How many at once*, `factory engine at-once`
+and the API's `at-once` show each one and what its default comes from, and change it.
 
 ## The line's limits and the stop rule (`[limits]`)
 

@@ -171,6 +171,13 @@ class TheDerivedLenses(unittest.TestCase):
         got = lenses.calls_for(cfg, "design", paths=["x.py"], text="widget gadget")
         self.assertIn("widgets", [s["name"] for s in got["skipped"]])
 
+    def test_a_review_runs_as_many_lenses_at_once_as_the_project_says_else_every_one_it_chose(self):
+        for given, wanted in (("", None), ("[review]\nlenses_at_once = 2\n", 2)):
+            with self.subTest(given=given):
+                cfg = repo_with(self, given)
+                got = lenses.calls_for(cfg, "code", paths=["x.py"], added=[])
+                self.assertEqual(got["at_once"], len(got["lenses"]) if wanted is None else wanted)
+
     def test_an_entry_rescopes_a_practice(self):
         cfg = repo_with(self, '[[lens]]\nname = "widgets"\nwhen = ["only/**"]\n', files={"requirements.txt": "widgetlib\n"})
         lens = next(l for l in lenses.effective(cfg) if l.name == "widgets")

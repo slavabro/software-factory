@@ -54,6 +54,7 @@ CASES = {
     "limits": ("", {"window": "30", "open_hours": "8"}, {"open_hours": "soon"}),
     "landing": ("", {"candidates": "2", "ask_after_repair": "always", "unasked": "quick-change"},
                 {"candidates": "many"}),
+    "review": ("", {"lenses_at_once": "2"}, {"lenses_at_once": "many"}),
 }
 # a stand-in `gh`: `pr list` shows the PR it opened (none at first); `pr create` fails once when told to
 FAKE_GH = """
@@ -213,11 +214,24 @@ class EveryKindKeepsOneContract(Fixture):
         kind.change(self.cfg, "", {"max_parallel": "3", "auto_approve": "simple", "flows": ""})(tree)
         got = config.load(tree).dispatch
         self.assertEqual((got.max_parallel, got.auto_approve, got.flows), (3, "simple", []))
+        kind.change(self.cfg, "", {"max_parallel": ""})(tree)  # empty: the project's own count goes, the machine's bounds it
+        self.assertIsNone(config.load(tree).dispatch.max_parallel)
         for fields, said in (({"max_parallel": "0"}, "at least 1"), ({"max_parallel": "many"}, "whole number"),
                              ({"auto_approve": "complex"}, "auto_approve is simple, standard"),
                              ({"max_open": "2"}, "takes max_parallel"), ({}, "takes max_parallel")):
             with self.subTest(fields), self.assertRaisesRegex(settingskinds.REFUSALS, said):
                 kind.change(self.cfg, "", fields)(tree)
+
+    def test_how_many_lenses_a_review_runs_at_once_is_set_and_emptied_back_to_every_one(self):
+        tree = self.base / "tree"
+        git("worktree", "add", "-q", "--detach", str(tree), "origin/main", cwd=self.repo)
+        kind = settingskinds.KINDS["review"]
+        kind.change(self.cfg, "", {"lenses_at_once": "2"})(tree)
+        self.assertEqual(config.load(tree).review.lenses_at_once, 2)
+        kind.change(self.cfg, "", {"lenses_at_once": ""})(tree)
+        self.assertIsNone(config.load(tree).review.lenses_at_once)
+        with self.assertRaisesRegex(settingskinds.REFUSALS, "at least 1"):
+            kind.change(self.cfg, "", {"lenses_at_once": "0"})(tree)
 
     def test_a_tasks_change_reads_the_default_branch_not_the_checkout(self):
         (self.repo / ".factory/tasks.toml").write_text(TASKS.replace("engineering", "local-only"))  # never pushed

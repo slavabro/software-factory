@@ -197,7 +197,8 @@ class WaitersAreTold(Base):
         self.addCleanup(install.SETTINGS.unlink, missing_ok=True)
 
     def places(self, settings: EngineSettings, count: int) -> list[runlog.Run]:
-        """`count` runs that ask for a place in turn, under the project's limit (2) and the machine's."""
+        """`count` runs that ask for a place in turn, under the project's limit (2) and the machine's (none set: the
+        machine's alone in the upkeep pass)."""
         runs = [self.a_run(settings, f"T-{n}", f"wf-{n}") for n in range(count)]
         slots = runlog.Slots(2, settings.max_parallel, frozenset())
         for run in runs:
@@ -205,7 +206,7 @@ class WaitersAreTold(Base):
         return [runlog.get(r.id) for r in runs]  # type: ignore[misc]
 
     def test_the_upkeep_pass_tells_only_the_runs_a_missed_signal_would_have_let_go_on(self):
-        settings = self.settings()
+        settings = EngineSettings(repos=self.settings().repos, time_zone="UTC", max_parallel=2)  # two places here
         self.switch(False)
         one, two, three = self.places(settings, 3)
         self.assertEqual([r.held for r in (one, two, three)], ["", "", runlog.PLACE])  # the third waits its turn

@@ -199,9 +199,14 @@ class Slots:
     code keeps it. It is recorded waiting for one (`start`), and again when it goes on after a person's answer or an
     event to a step that needs the code (`wait_for_place`) or is resumed (`reopen`): before its first step that works
     it takes one (`take`), or waits its turn."""
-    project: int
+    project: int | None  # the project's own ([dispatch] max_parallel); None: only the machine's bounds it
     machine: int
     waiting: frozenset[str] = frozenset()
+
+    @property
+    def limit(self) -> int:
+        """How many of the project's runs may work at once: its own count, never more than the machine's."""
+        return self.machine if self.project is None else min(self.project, self.machine)
 
     def holds(self, run: Run) -> bool:
         return (bool(run.data.get(SLOT)) and run.data.get(SLOT) != AWAY and not run.ended
@@ -221,7 +226,7 @@ class Slots:
 
     def free(self, runs: list[Run], project: str) -> int:
         """The places no run holds and none waits for: what a new start would get at once."""
-        return max(0, min(self.project - self.used(runs, project) - len(self.queue(runs, project)),
+        return max(0, min(self.limit - self.used(runs, project) - len(self.queue(runs, project)),
                           self.machine - self.used(runs) - len(self.queue(runs))))
 
 
@@ -343,7 +348,7 @@ def take(run_id: str, slots: Slots) -> Place:
         others = [r for r in runs if r.id != run_id]
         ahead = [r for r in slots.queue(others) if turn(r) < turn(run)]
         mine = slots.holders(others, run.project)
-        if len(mine) + sum(r.project == run.project for r in ahead) >= slots.project:
+        if slots.project is not None and len(mine) + sum(r.project == run.project for r in ahead) >= slots.project:
             place = Place(False, tuple(mine), sum(r.project == run.project for r in ahead), "project")
         elif slots.used(others) + len(ahead) >= slots.machine:
             place = Place(False, tuple(slots.holders(others)), len(ahead), "machine")
