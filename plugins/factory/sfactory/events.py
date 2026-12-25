@@ -25,7 +25,7 @@ from .merge.model import WORLD_CONCLUSIONS
 
 CI_MAIN, CI_BRANCH = ("ci.failed", "ci.passed"), ("ci.branch_failed", "ci.branch_passed")
 PR_STATES = ("pr.conflicted", "pr.behind", "pr.clean")  # how an open factory pull request stands against its base
-GITHUB_EVENTS = ("pr.opened", "pr.merged", *CI_MAIN, "issue.opened", "issue.labeled", *CI_BRANCH, *PR_STATES)
+GITHUB_EVENTS = ("pr.opened", "pr.merged", "pr.closed", *CI_MAIN, "issue.opened", "issue.labeled", *CI_BRANCH, *PR_STATES)
 FACTORY_HEADS = "factory/"  # the branches the factory's own runs push: the only ones PR_STATES are about
 LANE_HEADS = "lane/"  # the lane's candidates (merge/lane.py BRANCH): CI_BRANCH is about these too, the lane waits on them
 CI_HEADS = (FACTORY_HEADS, LANE_HEADS)  # the branches CI_BRANCH is about
@@ -111,6 +111,36 @@ def git_conflicts(root: Path) -> Conflicts:
     return ask
 
 
+PR_FIELDS = "number,state,headRefName,headRefOid,title,url,mergedAt,updatedAt"
+PR_ENDS = ("pr.merged", "pr.closed")  # how a pull request ends: merged, or closed without
+
+
+def _pr_data(pr: dict[str, Any]) -> dict[str, str]:
+    return {"pr": str(pr["number"]), "branch": str(pr.get("headRefName", "")), "title": str(pr.get("title", "")),
+            "url": str(pr.get("url", ""))}
+
+
+def _pr_ended(pr: dict[str, Any], wanted: set[str], read_at: str) -> list[Event]:
+    """`pr.merged` or `pr.closed` when the pull request ended so and the name is wanted; nothing while it is open."""
+    name = "pr.merged" if pr.get("mergedAt") else "pr.closed" if pr.get("state") == "CLOSED" else ""
+    if name not in wanted:
+        return []
+    return [Event(name, f"{name}:#{pr['number']}", _pr_data(pr), str(pr.get("updatedAt") or read_at))]
+
+
+def read_pr(root: Path, number: int, wanted: set[str], gh: str = "gh") -> list[Event]:
+    """The events `wanted` names about one pull request, as GitHub shows them now: the CI runs on its head and how it
+    ended. The same events, under the same ids, as `read` gives for it, so a word read here and by the poll starts
+    nothing twice. What a stream on the pull request (engine/prlisten.py) reads on each attach and each event."""
+    read_at = datetime.now(timezone.utc).isoformat(timespec="seconds")
+    pr = _gh(root, gh, "pr", "view", str(number), "--json", PR_FIELDS)
+    out = _pr_ended(pr, wanted, read_at)
+    if wanted & set(CI_BRANCH) and pr.get("headRefOid"):
+        runs = _gh(root, gh, "run", "list", "--commit", str(pr["headRefOid"]), "--json", CI_FIELDS)
+        out = _ci(runs, CI_BRANCH, "", wanted, read_at) + out
+    return out
+
+
 def read(root: Path, default_branch: str, wanted: set[str], gh: str = "gh",
          conflicts: Conflicts | None = None) -> list[Event]:
     """The GitHub events `wanted` names, as GitHub shows them now (the latest of each kind). A pull request the forge
@@ -118,16 +148,12 @@ def read(root: Path, default_branch: str, wanted: set[str], gh: str = "gh",
     clean is behind, and one git cannot be asked about yet fires nothing."""
     out: list[Event] = []
     read_at = datetime.now(timezone.utc).isoformat(timespec="seconds")
-    if wanted & {"pr.opened", "pr.merged"}:
-        for pr in _gh(root, gh, "pr", "list", "--state", "all", "--limit", "30",
-                      "--json", "number,state,headRefName,title,url,mergedAt,updatedAt"):
-            data = {"pr": str(pr["number"]), "branch": str(pr.get("headRefName", "")), "title": str(pr.get("title", "")),
-                    "url": str(pr.get("url", ""))}
-            at = str(pr.get("updatedAt") or read_at)
+    if wanted & {"pr.opened", *PR_ENDS}:
+        for pr in _gh(root, gh, "pr", "list", "--state", "all", "--limit", "30", "--json", PR_FIELDS):
             if "pr.opened" in wanted:
-                out.append(Event("pr.opened", f"pr.opened:#{pr['number']}", data, at))
-            if "pr.merged" in wanted and pr.get("mergedAt"):
-                out.append(Event("pr.merged", f"pr.merged:#{pr['number']}", data, at))
+                out.append(Event("pr.opened", f"pr.opened:#{pr['number']}", _pr_data(pr),
+                                 str(pr.get("updatedAt") or read_at)))
+            out += _pr_ended(pr, wanted, read_at)
     if wanted & set(CI_MAIN):
         runs = _gh(root, gh, "run", "list", "--branch", default_branch, "--limit", "10", "--json", CI_FIELDS)
         out += _ci(runs, CI_MAIN, default_branch, wanted, read_at)

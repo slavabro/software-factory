@@ -297,6 +297,9 @@ async def ensure_every(client: Client, sid: str, workflow_name: str, every: time
 
 
 EVENTS_SCHEDULE = "events/poll"
+# The net, not the way a waiting step hears its pull request (that is the PR's own stream, engine/prlisten.py): it
+# covers only what no stream does: CI on the lane's lane/ candidates and on the default branch, issues, and a pull
+# request whose stream could not attach (the forge's refusal, another forge) or dropped events while disconnected.
 EVENTS_EVERY = timedelta(minutes=2)
 
 

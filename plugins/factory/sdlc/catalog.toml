@@ -24,6 +24,7 @@ production = "the run's environment, changed through its deploy record: only the
 [events]
 "pr.opened" = "GitHub: a pull request opened"
 "pr.merged" = "GitHub: a pull request merged"
+"pr.closed" = "GitHub: a pull request closed without merging"
 "ci.failed" = "GitHub: a CI run failed"
 "ci.passed" = "GitHub: a CI run passed"
 "issue.opened" = "GitHub: an issue opened"

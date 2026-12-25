@@ -54,7 +54,7 @@ from temporalio.exceptions import ApplicationError, WorkflowAlreadyStartedError
 from temporalio.service import RPCError, RPCStatusCode
 
 from engine import discuss, factory
-from engine import process, sleeps
+from engine import prlisten, process, sleeps
 from engine.activities.repo import HEARTBEAT_EVERY, gone_on
 from engine import settings as settings_mod
 from engine.recorded import recorded
@@ -76,6 +76,8 @@ from engine.models import (
     FlowStart,
     FlowStepInput,
     FlowStepResult,
+    PrListenInput,
+    PrListenResult,
     RunPaths,
 )
 from engine.settings import TASK_QUEUE, EngineSettings
@@ -631,6 +633,7 @@ class FlowActivities:
                         process.clear_pidfile(record, pid)
 
         await asyncio.to_thread(process.kill_stale, record)  # a command a dead worker left running
+        was = await asyncio.to_thread(lambda: runlog.waiting(r) if (r := runlog.get(inp.run_id)) else None)
         # the commands run until they end: the activity says it is alive while they run, and a cancel (the run
         # stopped, the worker shutting down) takes the running command's whole group
         task = asyncio.ensure_future(asyncio.to_thread(go))
@@ -646,6 +649,8 @@ class FlowActivities:
         await asyncio.to_thread(report_current, inp.ref, inp.run_id)
         run = runlog.get(inp.run_id)
         assert run is not None
+        if (done.get("waits") or {}).get("about") or (was and was.about):  # it began or stopped waiting on a PR
+            await prlisten.look(self.client, run.project)
         if waits := done.get("waits"):  # the step waits for an event, holding nothing: the runs waiting for a place go
             if done.get("gave_place"):
                 await place_free(self.client)
@@ -766,6 +771,58 @@ class FlowActivities:
             inp = inp.model_copy(update={"id": f"{info.workflow_run_id}/{info.activity_id}"})
         return await emit(self.client, self.settings, inp)
 
+    @activity.defn(name="pr_wanted")
+    async def pr_wanted(self, project: str) -> list[str]:
+        """The pull requests the project's open runs wait on that can be heard (runlog.listened)."""
+        return sorted(await asyncio.to_thread(runlog.listened, project))
+
+    @activity.defn(name="pr_listen")
+    async def pr_listen(self, inp: PrListenInput) -> PrListenResult:
+        """One stream on each of the pull requests (engine/prlisten.py `serve`), as the project's forge streams them;
+        each attach and each event reads the pull request (events.read_pr) and sends what it found through `emit`,
+        under the poll's ids. Its set follows the run log's on each poke (`pr_poke`); it ends once no stream is left
+        (none waited on, or the forge refused the rest)."""
+        from engine.factory import merge_github
+
+        found = [(root, name) for root, name in repo_refs(self.settings) if name == inp.project]
+        if not found:
+            return PrListenResult(refused={u: "its project is not served here" for u in inp.urls})
+        root = found[0][0]
+        with merged(FlowRef(repo=str(root), project_id=inp.project, process="")) as project:
+            wanted = github_wanted(project)
+        forge = merge_github.GitHubForge(root)  # the merge gate's forge; its `listen` says None off github.com
+
+        async def read(url: str) -> None:
+            number = int(url.rstrip("/").rsplit("/", 1)[1])
+            for ev in await asyncio.to_thread(factory_events.read_pr, root, number, wanted):
+                await emit(self.client, self.settings, EmitInput(event=ev.name, repo=str(root), data=ev.data, id=ev.id,
+                                                                 at=ev.at))
+
+        async def now() -> set[str]:
+            return await asyncio.to_thread(runlog.listened, inp.project)
+
+        poked = prlisten.POKES[inp.project] = asyncio.Event()  # `pr_poke` reaches it here
+        task = asyncio.ensure_future(prlisten.serve(set(inp.urls), forge.listen, read, now, poked))
+        try:
+            while not task.done():
+                if activity.in_activity():
+                    activity.heartbeat()
+                await asyncio.wait({task}, timeout=HEARTBEAT_EVERY)
+        except asyncio.CancelledError:
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+            raise
+        finally:
+            if prlisten.POKES.get(inp.project) is poked:
+                del prlisten.POKES[inp.project]
+        return PrListenResult(refused=task.result().refused)
+
+    @activity.defn(name="pr_poke")
+    async def pr_poke(self, project: str) -> bool:
+        """Tell the project's running streams, when they run in this worker, to reconcile with what runs wait on
+        now (prlisten.poke); False when they don't run here (the workflow starts them again)."""
+        return prlisten.poke(project)
+
     @activity.defn(name="poll_events")
     async def poll_events(self) -> EmitResult:
         """GitHub's events for every repo whose flows, or whose support, want any (sfactory/events.py): each new one
@@ -777,8 +834,7 @@ class FlowActivities:
             for root, name in repo_refs(self.settings):
                 ref = FlowRef(repo=str(root), project_id=name, process="")
                 with merged(ref) as project:
-                    wanted = catalog.wanted(project.processes, project.cfg.support, factory_flow.events_waited(project)) \
-                        & set(factory_events.GITHUB_EVENTS)
+                    wanted = github_wanted(project)
                 if not wanted:
                     continue
                 branch = config.default_branch(root)
@@ -809,6 +865,15 @@ class FlowActivities:
         if failed:
             raise ApplicationError("events not sent, read again next time: " + "; ".join(failed), non_retryable=True)
         return EmitResult(started=started)
+
+
+def github_wanted(project: Any) -> set[str]:
+    """The GitHub events a project needs read: what its flows start on, what their steps wait on, and its support's
+    (catalog.wanted). The poll and a pull request's stream read the same."""
+    from engine.support import catalog
+
+    return catalog.wanted(project.processes, project.cfg.support, factory_flow.events_waited(project)) \
+        & set(factory_events.GITHUB_EVENTS)
 
 
 def owed_folder(settings: EngineSettings) -> Path:

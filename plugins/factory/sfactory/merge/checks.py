@@ -117,12 +117,12 @@ def check_once(forge: Forge, number: int, policy: Policy, say: Say, log: Callabl
                passed: Callable[[Reading], None] = lambda seen: None, out: Path | None = None,
                configured: Callable[[], bool] = lambda: True,
                failed_on: Callable[[str], None] = lambda head: None,
-               outcome: Callable[[str], None] = lambda word: None) -> tuple[int | None, str]:
-    """One read of the checks on the pull request's head: (exit, its branch). 0 passed, or merged by the person (the
-    goal: `outcome(MERGED_WORD)`, which the step's flow routes to the landing, never back to the build); 1 red, with
-    `log(head)` said last (where a step's tail shows it), closed without merging, or no CI that could ever judge it; 75
-    the forge could not be read, or the world ended a job again after one re-run (the step runs again: never the work
-    before it); None not known yet,
+               outcome: Callable[[str], None] = lambda word: None) -> tuple[int | None, str, str]:
+    """One read of the checks on the pull request's head: (exit, its branch, its url). 0 passed, or merged by the
+    person (the goal: `outcome(MERGED_WORD)`, which the step's flow routes to the landing, never back to the build); 1
+    red, with `log(head)` said last (where a step's tail shows it), closed without merging, or no CI that could ever
+    judge it; 75 the forge could not be read, or the world ended a job again after one re-run (the step runs again:
+    never the work before it); None not known yet,
     a re-run asked for, or the CI system re-running it itself (`hold(head)`, as the merge gate reads it): the step
     waits for the next CI run to finish on the branch. A head with no checks is read once more for whether CI could
     run at all: docs-only (`[merge] docs_only`, the paths CI skips) passes, and a repo with no CI configured
@@ -136,43 +136,43 @@ def check_once(forge: Forge, number: int, policy: Policy, say: Say, log: Callabl
                     forge.files(number) if not pr.checks else (), policy)
     except ForgeError as e:
         say(f"NOT KNOWN #{number}: the forge could not be read ({e}) (exit {TEMPFAIL}: run it again)")
-        return TEMPFAIL, ""
+        return TEMPFAIL, "", ""
     say(f"CHECKS #{number}" + (f" at {short(seen.head)}" if seen.head else "") + f": {seen.words}")
     if seen.state is State.PASSED:
         passed(seen)
-        return 0, pr.branch
+        return 0, pr.branch, pr.url
     if seen.state is State.MERGED:
         outcome(MERGED_WORD)
-        return 0, pr.branch
+        return 0, pr.branch, pr.url
     if seen.state is State.GONE:
-        return 1, pr.branch
+        return 1, pr.branch, pr.url
     if seen.state is State.NONE:
         try:
             runs = configured()
         except Exception as e:  # noqa: BLE001 — whatever the CI system's read raises: said, the world's
             say(f"NOT KNOWN #{number}: whether CI runs here could not be read ({e}) (exit {TEMPFAIL}: run it again)")
-            return TEMPFAIL, pr.branch
+            return TEMPFAIL, pr.branch, pr.url
         if not runs:
             if policy.gate_check:
                 say(f"NO CI #{number}: no CI is configured here, so '{policy.gate_check}' ([ci] gate) can never pass")
-                return 1, pr.branch
+                return 1, pr.branch, pr.url
             say(f"CHECKS #{number}: no CI is configured here: nothing to wait for")
             passed(Reading(State.PASSED, "no CI configured", seen.head))
-            return 0, pr.branch
+            return 0, pr.branch, pr.url
     asked = _asked(out)
     mine = asked.get(seen.head, {})
     if mine.get("since") is not None:
         if seen.state in (State.RED, State.WORLD) and mine["since"] and newest_failed(pr.checks) <= str(mine["since"]):
-            return None, pr.branch  # a re-run was asked for, and what shows is still the run before it (a CI system
+            return None, pr.branch, pr.url  # a re-run was asked for, and what shows is still the run before it (a CI system
             # that gives no start time is taken at its word)
         _ask(out, asked, seen.head, since=None)  # it showed
         mine = asked[seen.head]
     if seen.state in (State.WAIT, State.NONE):
-        return None, pr.branch
+        return None, pr.branch, pr.url
     if seen.state is State.WORLD:
         if mine.get("world"):
             say(f"NOT KNOWN #{number}: the world, not the code, ended a CI job again (exit {TEMPFAIL}: run it again)")
-            return TEMPFAIL, pr.branch
+            return TEMPFAIL, pr.branch, pr.url
         say(f"CI: the world ended a job, not the code: re-running {short(seen.head)}")
         try:
             taken = forge.rerun_world_failures(seen.head)
@@ -180,9 +180,9 @@ def check_once(forge: Forge, number: int, policy: Policy, say: Say, log: Callabl
             taken = False
         if not taken:
             say(f"NOT KNOWN #{number}: the re-run was not taken (exit {TEMPFAIL}: run it again)")
-            return TEMPFAIL, pr.branch
+            return TEMPFAIL, pr.branch, pr.url
         _ask(out, asked, seen.head, world=True, since=newest_failed(pr.checks))
-        return None, pr.branch
+        return None, pr.branch, pr.url
     answer = hold(seen.head)
     red = int(str(mine.get("red", 0)))
     if answer is None and not red:  # once: red checks that fail on their own re-run count
@@ -193,11 +193,11 @@ def check_once(forge: Forge, number: int, policy: Policy, say: Say, log: Callabl
         if taken:
             say(f"CI: {seen.words}: running the failed jobs again, once, before it counts")
             _ask(out, asked, seen.head, red=red + 1, since=newest_failed(pr.checks))
-            return None, pr.branch
+            return None, pr.branch, pr.url
     if answer:
         say(f"CI SYSTEM: {answer[1]}")
         if answer[0]:
-            return None, pr.branch
+            return None, pr.branch, pr.url
     try:
         text = log(seen.head).strip()
     except Exception as e:  # noqa: BLE001 — whatever the CI system's command does: said, never raised
@@ -205,4 +205,4 @@ def check_once(forge: Forge, number: int, policy: Policy, say: Say, log: Callabl
     failed_on(seen.head)
     say(f"RED #{number} at {short(seen.head)}: fix it on this branch. The failed jobs' log:")
     say(text or "(the CI system kept no log of the failed jobs)")
-    return 1, pr.branch
+    return 1, pr.branch, pr.url

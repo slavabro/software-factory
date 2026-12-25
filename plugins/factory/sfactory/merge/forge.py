@@ -38,6 +38,10 @@ class Forge(Protocol):
     def rerun_failed(self, head: str) -> bool:
         """Re-run the failed jobs of every run of `head` that failed, whatever ended it; True when the forge took one."""
 
+    def listen(self, url: str) -> list[str] | None:
+        """The command that streams the pull request's events as they happen, one JSON object a line, saying on
+        stderr each time it attaches; None when this forge has no such stream (the engine's poll is then the net)."""
+
     def commit_checks(self, sha: str) -> tuple[Check, ...]:
         """The checks of one commit, whatever branch it is on (the lane's candidate has no pull request)."""
 

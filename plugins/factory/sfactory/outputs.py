@@ -363,6 +363,18 @@ def read_waits(out: Path) -> dict[str, str] | None:
     return dict(found)
 
 
+def read_about(out: Path) -> str:
+    """What a waiting step's wait is about, from its result file: `about`, a pull request's url, which the engine may
+    listen to while the step waits; "" when it names none."""
+    path = result_path(out)
+    try:
+        data = json.loads(path.read_text()) if path.is_file() else {}
+    except (OSError, ValueError):
+        return ""
+    about = data.get("about") if isinstance(data, dict) else None
+    return about if isinstance(about, str) and about.startswith("https://") else ""
+
+
 def read_starts(out: Path) -> list[dict[str, Any]]:
     """What a script step hands over once it is ok: `starts`, each {"action"} and, when the action takes them,
     "subject", "flow" (else the bound one), "given" (its inputs), "data" (the new run's own) and "note" (why, in words
