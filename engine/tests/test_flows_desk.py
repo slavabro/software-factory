@@ -1042,6 +1042,7 @@ class BaseFlowPageTest(Fixture, unittest.TestCase):
         for part in ('<div class="lede">', '<span class="sub-title">Settings', "<code>/factory:design-task</code>", "Designs a task by key", "What it’s asked", "Checks around it",
                      '<span class="sub-title">Inputs', '<span class="sub-title">Output'):
             self.assertIn(part, design)
+        self.assertIn("On a task, code hands it the task first", design)  # what code gives it, not the skill
         self.assertNotIn("Default: set by the factory", design)  # every setting of it is the step's own
         start = drawer_of(page, "start")  # a setting tagged as the project page tags it, then the note, once
         self.assertIn(' · default</div>', start)

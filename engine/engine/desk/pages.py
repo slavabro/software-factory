@@ -1418,6 +1418,8 @@ def prompt_html(view: ops.FlowView, entry: dict[str, Any]) -> str:
         asked += "\n\n" + str(entry["instructions"])
     where = ("In the engine it is the session's whole prompt, with what started the run (an event's PR, branch …) "
              "added." if view.engine else "")
+    where += (" On a task, code hands it the task first, as a file: its fields, its design file, the ask and its "
+              "comments (the source <code>task</code>).")
     session = ("In your session, <code>/factory:run</code> runs it " +
                ("as a fresh subagent." if entry.get("runs") == "subagent" else "in your conversation.")
                if view.session else "")
