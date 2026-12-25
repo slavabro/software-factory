@@ -47,6 +47,7 @@ def all_activities(client: Client, settings: EngineSettings) -> list[Callable[..
         flows.flow_wake,
         flows.emit_event,
         flows.poll_events,
+        flows.send_missed,
         feeds.feed_read,
         CiActivities().ci_control,
         prod.plan,

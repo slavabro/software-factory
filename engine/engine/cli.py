@@ -642,8 +642,8 @@ async def run(argv: list[str]) -> int:
                     told = await ops.release_held(await get_client(settings.temporal))
                     if told:
                         print(f"told {len(told)} held run(s) to go on: " + ", ".join(told))
-                except Exception:  # noqa: BLE001 — the server down: each held run reads the switch within 30 min
-                    print("the engine is not answering: held runs read the switch again within 30 minutes")
+                except Exception:  # noqa: BLE001 — the server down: the upkeep pass tells each held run
+                    print("the engine is not answering: held runs are told at its next upkeep pass, once it answers")
             return code
         if a.command == "desk":  # the token file and a local probe: no server needed
             return cmd_desk(settings, a)

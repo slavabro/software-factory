@@ -328,10 +328,12 @@ SWEEP_EVERY = timedelta(minutes=10)
 
 
 async def ensure_test_server_sweep(client: Client) -> str:
-    """Leftover Temporal test servers on this machine stopped every 10 minutes (engine/workflows/upkeep.py); always
-    there. It starts no agent session, so the spend switch doesn't hold it."""
+    """The upkeep pass every 10 minutes (engine/workflows/upkeep.py), always there: leftover Temporal test servers on
+    this machine stopped, and the one net for news and signals that could not be sent when they happened. It starts
+    no agent session, so the spend switch doesn't hold it."""
     return await ensure_every(client, SWEEP_SCHEDULE, "TestServerSweep", SWEEP_EVERY, True,
-                              f"leftover test servers stopped every {int(SWEEP_EVERY.total_seconds() // 60)} min", "")
+                              f"every {int(SWEEP_EVERY.total_seconds() // 60)} min: leftover test servers stopped, "
+                              "owed news sent, waiting runs told what they missed", "")
 
 
 # Machine schedules that no longer exist: removed wherever an older engine left them (the engine's release is now a

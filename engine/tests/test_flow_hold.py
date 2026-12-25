@@ -20,7 +20,7 @@ from factory_runtime.testing import time_skipping_env
 from engine import behind
 from engine.models import (FlowCheck, FlowHold, FlowInput, FlowNext, FlowRef, FlowStart, FlowStepInput, FlowStepResult,
                            RunPaths, StepInput, StepResult)
-from engine.workflows.flow import HOLD_RECHECK, PLACE_RECHECK, FlowWorkflow
+from engine.workflows.flow import FlowWorkflow
 
 PATHS = RunPaths(worktree="/w", branch="factory/b", log="/l", report="/r")
 
@@ -189,14 +189,16 @@ class FlowHoldTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual([(e.result, e.problem) for e in world.ends],
                          [("failed", "the agent was refused 1 command it needed")])
 
-    async def test_a_missed_signal_is_made_up_by_the_recheck(self):
+    async def test_a_held_run_reads_the_switch_again_only_when_told_never_by_a_timer(self):
         world = World(on=False)
         handle = await self.start(world)
         await self.held(handle, world)
-        world.on = True  # turned on with no signal (the Desk was down)
-        await self.env.sleep(HOLD_RECHECK.total_seconds() + 60)
+        world.on = True  # turned on with no signal (the Desk was down): the upkeep pass tells it (ops.tell_waiters)
+        await self.env.sleep(timedelta(days=30).total_seconds())
+        self.assertEqual((world.holds, world.agents), (1, []))  # no time made it read the switch again
+        await handle.signal(FlowWorkflow.spend_switch_on)
         got = await handle.result()
-        self.assertEqual((got.state, world.agents), ("ok", ["/write-plan T-1"]))
+        self.assertEqual((got.state, world.holds, world.agents), ("ok", 2, ["/write-plan T-1"]))
 
     async def test_a_go_on_that_comes_while_the_switch_is_read_is_not_lost(self):
         world = World(on=False, client=self.env.client)
@@ -255,13 +257,15 @@ class FlowHoldTest(unittest.IsolatedAsyncioTestCase):
         got = await handle.result()
         self.assertEqual((got.state, world.agents, world.places), ("ok", ["/write-plan T-1"], ["plan", "plan"]))
 
-    async def test_a_missed_place_free_is_made_up_by_the_recheck(self):
+    async def test_a_run_waiting_for_a_place_reads_again_only_when_told_never_by_a_timer(self):
         world = World(on=True)
         world.free = False
         handle = await self.start(world)
         await self.placing(handle, world)
-        world.free = True  # a place came free and no signal said so
-        await self.env.sleep(PLACE_RECHECK.total_seconds() + 60)
+        world.free = True  # a place came free and no signal said so: the upkeep pass tells it (ops.tell_waiters)
+        await self.env.sleep(timedelta(days=30).total_seconds())
+        self.assertEqual((len(world.places), world.agents), (1, []))  # no time made it read again
+        await handle.signal(FlowWorkflow.a_place_is_free)
         got = await handle.result()
         self.assertEqual((got.state, world.agents), ("ok", ["/write-plan T-1"]))
 

@@ -32,6 +32,7 @@ TWICE = {
     "flow_wake": "a second signal asks the same run to look once more",
     "emit_event": "the event's id starts each listener once",
     "poll_events": "an event carries its id, which starts each listener once and records one signal",
+    "send_missed": "owed news carries its id, which starts each listener once; a second signal only reads again",
     "pr_wanted": "reads the run log and writes nothing",
     "pr_listen": "each attach reads what stands, and what it sends carries the poll's ids, which start each listener once",
     "pr_poke": "a second poke asks the streams to read the set once more",

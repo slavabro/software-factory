@@ -267,10 +267,12 @@ class CiControlResult(BaseModel):
 
 
 class SweepResult(BaseModel):
-    """What one sweep of leftover Temporal test servers did (factory_runtime/testing/servers.py), in words."""
+    """What one upkeep pass did, in words: the leftover Temporal test servers it stopped or could not
+    (factory_runtime/testing/servers.py), and the waiting runs it told what they missed (ops.tell_waiters)."""
 
     stopped: list[str] = Field(default_factory=list)
     failed: list[str] = Field(default_factory=list)
+    told: list[str] = Field(default_factory=list)
 
 
 class RolloutInput(BaseModel):

@@ -40,9 +40,11 @@ import contextlib
 import datetime as dt
 import hashlib
 import json
+import logging
 import math
 import subprocess
 import uuid
+from collections.abc import Collection
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Any, Iterator
@@ -82,6 +84,7 @@ from engine.models import (
 )
 from engine.settings import TASK_QUEUE, EngineSettings
 
+log = logging.getLogger(__name__)
 
 
 def flow_paths(settings: EngineSettings, ref: FlowRef, run_id: str) -> RunPaths:
@@ -321,7 +324,7 @@ class FlowActivities:
     async def flow_place(self, inp: FlowStepInput) -> FlowHold:
         """Before a run's first step that works, in every workflow that goes on with it (a start, an answer, a resume):
         the one check of the run limit (runlog.take). With no free place the run log says it waits for one, and the
-        workflow waits until a run gives one back (`place_free`) or a recheck finds one; the words name who holds them."""
+        workflow waits until it is told one may be free (`place_free`); the words name who holds them."""
         def go() -> FlowHold:
             from engine import ops  # it imports this module
 
@@ -534,13 +537,17 @@ class FlowActivities:
         await start_flow(self.client, inp, ONE)
 
     async def _freed(self, ref: FlowRef, run_id: str, event: str) -> None:
-        """Tell the runs waiting for a run place, and the listening flows, that a run on a task ended or began to wait.
+        """Tell the runs waiting for a run place that a run ended or began to wait, and the listening flows when it is
+        on a task.
         The id makes a retry start nothing twice; a run that is resumed and ends again has more steps, so another id.
         News that can't be sent now never fails the run it is about: it is owed (`_tell`)."""
         run = runlog.get(run_id)
-        if run is None or run.target != targets.TASK.key:
+        if run is None:
             return
-        await place_free(self.client)
+        if run.data.get(runlog.SLOT):  # it held a place, or waited for one: whatever its subject, a place may be free
+            await place_free(self.client)
+        if run.target != targets.TASK.key:
+            return
         await self._tell(None, run, EmitInput(
             event=event, repo=ref.repo, id=f"{run.id}/{event}/{len(run.steps)}", depth=run.depth + 1,
             data={"run": run.id, "task": run.subject, "flow": run.process, "result": run.result or ""}))
@@ -833,6 +840,15 @@ class FlowActivities:
         now (prlisten.poke); False when they don't run here (the workflow starts them again)."""
         return prlisten.poke(project)
 
+    @activity.defn(name="send_missed")
+    async def send_missed(self) -> list[str]:
+        """The upkeep pass's net for what could not be sent when it happened: the news owed (`send_owed`), then the
+        signals a waiting run missed (ops.tell_waiters). The runs told."""
+        from engine import ops  # it imports this module
+
+        await send_owed(self.client, self.settings)
+        return await ops.tell_waiters(self.client, self.settings)
+
     @activity.defn(name="poll_events")
     async def poll_events(self) -> EmitResult:
         """GitHub's events for every repo whose flows, or whose support, want any (sfactory/events.py): each new one
@@ -858,7 +874,6 @@ class FlowActivities:
                 found.append((str(root), fresh, seen_path, seen))
             return found
 
-        await send_owed(self.client, self.settings)  # the news a run could not send yet: this pass sends it
         repos = await asyncio.to_thread(read_all)
         started: list[str] = []
         failed: list[str] = []
@@ -990,16 +1005,20 @@ async def start_flow(client: Client, inp: FlowInput, key: str, once: bool = Fals
     return workflow_id
 
 
-async def place_free(client: Client) -> None:
-    """Tell every run waiting for a run place that one may be free: each takes it in its turn (runlog.take) or waits
-    on. Best effort: a run that missed it reads again within PLACE_RECHECK."""
+async def place_free(client: Client, only: Collection[str] | None = None) -> list[str]:
+    """Tell every run waiting for a run place (or those of `only`) that one may be free: each takes it in its turn
+    (runlog.take) or waits on. A signal that can't be sent never fails the run that freed the place: the upkeep pass
+    tells again each run a free place waits for (ops.tell_waiters). Which were told."""
+    told = []
     for run in await asyncio.to_thread(runlog.open_runs):
-        if run.held != runlog.PLACE or not run.workflow:
+        if run.held != runlog.PLACE or not run.workflow or (only is not None and run.id not in only):
             continue
         try:
             await client.get_workflow_handle(run.workflow).signal("place_free")
+            told.append(run.id)
         except Exception as e:  # noqa: BLE001 — a cancellation is no Exception and still ends the activity
-            activity.logger.warning("run %s was not told a place may be free: %s", run.id, str(e)[:200])
+            log.warning("run %s was not told a place may be free: %s", run.id, str(e)[:200])
+    return told
 
 
 async def wake(client: Client, settings: EngineSettings, inp: EmitInput) -> list[str]:

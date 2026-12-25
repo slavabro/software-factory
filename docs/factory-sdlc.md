@@ -119,7 +119,7 @@ run of it is open (several drafts waiting for you); a task still takes one run a
 (a failing `after` check goes back to the agent once for each cause, below); the
 hard budgets stop a run before it starts. The **spend switch**: while it is off, a run a person started starts and
 waits at its next agent step ("waits for the spend switch", on the Runs page and in the run log's `held`); turned
-on, it goes on at once (or within 30 minutes, if the signal was missed). A run a schedule or an event asks for, with
+on, it goes on at once (or at the engine's next upkeep pass, every 10 minutes, if the signal was missed). A run a schedule or an event asks for, with
 agent steps, doesn't start: the run log records it `skipped`, saying the switch was off. A decision's brief is built
 without its agent pass while the switch is off, and says so. **Every start** passes one check
 (`starts.check`, above): the flow may run in the engine, the subject exists in the project and the flow takes it, and

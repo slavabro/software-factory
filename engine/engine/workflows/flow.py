@@ -5,12 +5,13 @@ flow_next activity), so what runs next (the same step again, a person's answer, 
     flow_start (budgets, one run per subject, a run in the run log) → loop:
         before a step that needs the code (in every workflow: a start, an answer, a resume, a step that needs no
                      code before it): flow_place, the run limit; with no free place the run waits its turn, held in
-                     the run log, until the `place_free` signal or a recheck finds one. Before a script step that
+                     the run log, until the `place_free` signal (sent by every change that frees a place, and again
+                     by the upkeep pass when one is free: ops.tell_waiters). Before a script step that
                      needs no code (the wait for the landing) it gives its place back: flow_away
         before the first step that needs the code: prepare_worktree (a run that never reaches one has no worktree; one
                      that can't be made ends the run failed, and a resume makes it again)
         agent step:  flow_hold (the spend switch: while it is off the run waits here, held in the run log, until the
-                     `spend_on` signal or a recheck finds it on) → flow_begin (cost cap, `before` actions) →
+                     `spend_on` signal, sent when it turns on and again by the upkeep pass) → flow_begin (cost cap, `before` actions) →
                      run_agent_session (its prompt and model; a revision resumes the session of the step it revises)
                      → flow_check (its `after` checks; a failing one goes back to the same session, by its ID, once
                      for each cause: one that failed the same way again asks the person, and the step's budget, which
@@ -39,7 +40,6 @@ is open signals `again`, and it continues as new once its pass ends (flow_wake h
 
 from __future__ import annotations
 
-import asyncio
 from datetime import timedelta
 from typing import Any
 
@@ -108,8 +108,6 @@ WAIT = timedelta(minutes=8)  # a decision opens: its brief, with its one cheap a
 # workflow.execute_activity). A script step's commands have no time of their own: the activity takes the longest
 # duration there is (factory_runtime's MAX_DURATION_SECONDS) and is held alive by its heartbeats alone.
 UNTIL_IT_ENDS = timedelta(seconds=MAX_DURATION_SECONDS)
-HOLD_RECHECK = timedelta(minutes=30)  # a run held for the spend switch reads it again this often, signal or not
-PLACE_RECHECK = timedelta(minutes=10)  # a run waiting for a run place reads again this often, signal or not
 
 
 def turn_ended(activity: str, result: object) -> bool:
@@ -230,17 +228,14 @@ class FlowWorkflow:
             return await self._fail(step_in, str(e.cause or e)[:500], permanent)
 
     async def _place(self, step_in: FlowStepInput) -> None:
-        """Take a run place (flow_place), or wait for one: woken by `place_free` when a run gives one back, and reading
-        again every PLACE_RECHECK in case that signal was missed. Durable: the wait is a timer and a signal."""
+        """Take a run place (flow_place), or wait for one: woken by `place_free` when a run gives one back, or by the
+        upkeep pass when one is free and that signal was missed (ops.tell_waiters). No timer: the signal alone."""
         self.place_free = False  # before each read: a signal that comes while it reads is kept, not lost
         placed = await self._state("flow_place", step_in, FlowHold)
         assert isinstance(placed, FlowHold)
         while not placed.go:
             self.state = placed.says
-            try:
-                await workflow.wait_condition(lambda: self.place_free, timeout=PLACE_RECHECK)
-            except asyncio.TimeoutError:
-                pass
+            await workflow.wait_condition(lambda: self.place_free)
             self.place_free = False
             placed = await self._state("flow_place", step_in, FlowHold)
             assert isinstance(placed, FlowHold)
@@ -379,10 +374,7 @@ class FlowWorkflow:
             assert isinstance(held, FlowHold)
             while not held.go:
                 self.state = f"{nxt.step}: {held.says}"
-                try:
-                    await workflow.wait_condition(lambda: self.spend_on, timeout=HOLD_RECHECK)
-                except asyncio.TimeoutError:
-                    pass  # read it again: a signal can be missed (the Desk down when the switch turned on)
+                await workflow.wait_condition(lambda: self.spend_on)  # a missed one: the upkeep pass sends it again
                 self.spend_on = False
                 held = await self._state("flow_hold", this, FlowHold)
                 assert isinstance(held, FlowHold)
