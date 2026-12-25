@@ -364,6 +364,8 @@ def action_problems(action: Any) -> list[str]:
 
 def load_block(path: Path, ref: str, catalog: Catalog) -> tuple[Block | None, list[str]]:
     """A block file and its problems (a block with problems is still returned when its kind is known)."""
+    from . import callflow
+
     try:
         raw = _toml(path)
     except SdlcError as e:
@@ -372,8 +374,8 @@ def load_block(path: Path, ref: str, catalog: Catalog) -> tuple[Block | None, li
     kind = raw.get("kind")
     if kind not in KINDS:
         return None, [f"{path}: `kind` must be one of {', '.join(KINDS)}"]
-    if kind == "flow" and ref != "factory:flow":
-        return None, [f"{path}: `kind = \"flow\"` belongs to factory:flow alone"]
+    if kind == "flow" and ref != callflow.BLOCK:
+        return None, [f"{path}: `kind = \"flow\"` belongs to {callflow.BLOCK} alone"]
     derived = shipped_skill_words(raw.get("skill", "")) if kind == "agent" and ref.startswith("factory:") else None
     for key in ("name", "does"):
         if key not in raw and derived:  # a factory block of a shipped skill: the skill is the one owner of what it does

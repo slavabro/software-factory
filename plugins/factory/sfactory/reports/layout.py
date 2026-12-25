@@ -19,7 +19,6 @@ from .. import overlay, status
 
 FACTORY_REPORTS = Path(__file__).resolve().parents[2] / "reports"
 KIND = overlay.register(overlay.Kind("report template", FACTORY_REPORTS, "reports", (".html",), "<!-- factory report template: {name} sha256:{hash} -->"))
-STAGES = ("idea", "design", "build", "review", "merge", "live")  # the starter's stage names: a report's own `stages.items` are the rest
 
 # What a template may not contain. The box refuses all of it; saying so here saves an author a blank page.
 REFUSED = [

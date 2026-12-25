@@ -3113,6 +3113,7 @@ def publish(cfg: Config, pid: str, changes: list[Op], *, gh: str = "gh") -> dict
 SPECIAL_STEPS = {"approve": "a person approves (asks always; changes go back to the first step)",
                  "verify": "the repo's [verify] commands (a failure goes back to the agent step before it)",
                  "open-pr": "pushes the run's branch and opens its PR (added at the end when not given)"}
+SPECIAL_BLOCKS = {"approve": "factory:approve", "verify": "factory:verify", "open-pr": "factory:open-pr"}  # each word's block
 
 
 def skill_descriptions(texts: dict[str, str]) -> dict[str, str]:
@@ -3180,16 +3181,16 @@ def build_process(pid: str, name: str, steps: list[tuple[str, str]], skills: dic
             raise FlowError(f"`{item}:{model}`: {model} is not a model the catalog knows ({', '.join(models)})")
         agents = [s["id"] for s in proc_steps if s["block"].startswith("skill:")]
         if item == "approve":
-            step: dict[str, Any] = {"id": "approve", "block": "factory:approve",
+            step: dict[str, Any] = {"id": "approve", "block": SPECIAL_BLOCKS["approve"],
                                     "description": "Approve", "asks": "always", "exits": {"rejected": "end"}}
             if proc_steps:
                 step["exits"] = {"changes": proc_steps[0]["id"], "rejected": "end"}
         elif item == "verify":
-            step = {"id": "verify", "block": "factory:verify"}
+            step = {"id": "verify", "block": SPECIAL_BLOCKS["verify"]}
             if agents:
                 step["on_fail"] = {"back_to": agents[-1]}
         elif item == "open-pr":
-            step = {"id": "open-pr", "block": "factory:open-pr"}
+            step = {"id": "open-pr", "block": SPECIAL_BLOCKS["open-pr"]}
         elif item.startswith(("factory:", "repo:")):
             if item not in (scripts or {}):
                 raise FlowError(f"`{item}` is not a script block a flow here can run ({', '.join(scripts or {}) or 'none'})")
@@ -3210,7 +3211,7 @@ def build_process(pid: str, name: str, steps: list[tuple[str, str]], skills: dic
             raise FlowError(f"`{item}` takes no model")
         proc_steps.append(step)
     if "open-pr" not in {s["id"] for s in proc_steps}:
-        proc_steps.append({"id": "open-pr", "block": "factory:open-pr"})  # a flow delivers through a PR
+        proc_steps.append({"id": "open-pr", "block": SPECIAL_BLOCKS["open-pr"]})  # a flow delivers through a PR
     process = {"name": name, "description": f"{name}: " + " → ".join(s["id"] for s in proc_steps) + ".",
                "runs_in": ["session"], "triggers": [{"manual": True}], "steps": proc_steps}
     return process

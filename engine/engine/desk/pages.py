@@ -2451,8 +2451,8 @@ def setup_page(settings: EngineSettings, project_id: str, skills: dict[str, str]
                                       "agent step before it."],
              ["<code>open-pr</code>", "Pushes the run’s branch and opens its PR; added at the end when the list leaves "
                                        "it out."]]
-    rows += [[f"<code>{e(ref)}</code>", e(does)] for ref, does in scripts.items() if ref not in
-             ("factory:verify", "factory:open-pr")]  # those two are named above
+    rows += [[f"<code>{e(ref)}</code>", e(does)] for ref, does in scripts.items()
+             if ref not in factory_flow.SPECIAL_BLOCKS.values()]  # named above by their words
     fields = [ui_form.field("Flow id", f'<input type="text" name="process" id="setup-process" value="{e(v["process"])}" '
                             'required pattern="[a-z][a-z0-9-]*">', for_id="setup-process"),
               ui_form.field("Name", f'<input type="text" name="name" id="setup-name" value="{e(v["name"])}" required>',
