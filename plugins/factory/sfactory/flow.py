@@ -1232,32 +1232,19 @@ def head_moved(run: runlog.Run, row: runlog.StepRow) -> str:
 
 COMMIT_FILES = 8  # paths a step's commit message names; the rest are counted
 COMMIT_SUBJECT = 100  # characters of a step commit's subject line, at most
-# Conventional Commits 1.0.0 (https://www.conventionalcommits.org/en/v1.0.0/): `feat` is a commit that adds a feature,
-# `fix` one that patches a bug, and other types may be used. A task's kind names the type; one the spec has no word
-# for is its own type.
-CONVENTIONAL_TYPES = {"feature": "feat", "bug": "fix"}
 UNREAD = targets.UNREAD
 
 
 def commit_message(project: sdlc.Project, run: runlog.Run, row: runlog.StepRow, entry: dict[str, Any], ok: bool,
                    files: list[dict[str, Any]]) -> str:
     """The message of the commit a step's changes land as, on main too (the lane fast-forwards), and the only way a
-    commit of a run is named (an agent makes none: `head_moved`), in the project's style (`[commits] style`): plain,
-    its subject names the run's subject ("#12") and what it is ("Build: Export to CSV"); conventional, the type its
-    task's kind names (CONVENTIONAL_TYPES; the flow when it has no task), the subject as its scope and the task's
-    title ("fix(#12): Export to CSV"). The body: the files it changed, the step, run and attempt it came from, then the
+    commit of a run is named (an agent makes none: `head_moved`). Its subject is the work's name with the step, in the
+    project's style (`delivery.headline`, which names the PR too). The body: the files it changed, the step, run and attempt it came from, then the
     subject's reference as a PR names it ("Part of #12", `targets` `mention`), last, where a trailer is read. What
     cannot be read (a task not in the board's copy, a tracker that cannot be opened) is left out: the commit is never
     refused."""
-    shown, mention = targets.naming(project.cfg, run.target, run.subject)
-    found = targets.found(project.cfg, run.target, run.subject) if shown else None
-    title = found.title if found else ""
-    if project.cfg.commits.style == "conventional":
-        kind = found.value if found and run.target == targets.TASK.key else ""
-        subject = (f"{CONVENTIONAL_TYPES.get(kind, kind) or run.process}" + (f"({shown})" if shown else "")
-                   + f": {title or entry['name']}")
-    else:
-        subject = " ".join(p for p in (shown, f"{entry['name']}: {title}" if title else entry["name"]) if p)
+    _, mention = targets.naming(project.cfg, run.target, run.subject)
+    subject = delivery.headline(project.cfg, run, entry["name"])
     if len(subject) > COMMIT_SUBJECT:
         subject = subject[:COMMIT_SUBJECT - 1].rstrip() + "…"
     paths = [f["path"] for f in files]
