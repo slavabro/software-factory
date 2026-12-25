@@ -391,5 +391,24 @@ class ComponentsTest(unittest.TestCase):
             self.assertNotIn(absent, plain)
 
 
+class AWindowIsThePersonsAndEveryRecordUntilTheyPickOne(unittest.TestCase):
+    """A view's time window (F): every record by default, a window only when the person picks one, and no count of
+    days standing for "all"."""
+
+    def test_the_address_names_the_window_and_anything_else_is_every_record(self):
+        self.assertEqual([listview.window(raw) for raw in (None, "", "all", "0", "-3", "soon", "30", "40000")],
+                         [None, None, None, None, None, None, 30, 40000])
+        self.assertEqual([listview.window_words(d) for d in (None, 1, 30)],
+                         ["ever", "in the last day", "in the last 30 days"])
+
+    def test_the_control_offers_each_window_and_all_and_keeps_the_rest_of_the_address(self):
+        out = ui.windows("/costs", {"project": "a/b", "days": "30"}, 30)
+        for days in listview.WINDOWS:
+            self.assertIn(f'href="/costs?project=a%2Fb&amp;days={days}"', out)
+        self.assertIn('<a href="/costs?project=a%2Fb" aria-current="true">', ui.windows("/costs", {"project": "a/b"}, None))
+        self.assertIn('days=30" aria-current="true">', out)
+        self.assertEqual(out.count("aria-current"), 1)
+
+
 if __name__ == "__main__":
     unittest.main()

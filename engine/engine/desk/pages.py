@@ -658,8 +658,9 @@ def doc_url(run_id: str, item: dict[str, Any]) -> str:
     return kept_url(run_id, item["seq"], item["name"]) if "seq" in item else changed_url(run_id, item["path"])
 
 
-def answered_html(answered: list[dict[str, Any]], settings: EngineSettings) -> str:
-    """The decisions answered from the Desk, the CLI or the API lately, newest first: when, which, the answer, who."""
+def answered_html(answered: list[dict[str, Any]], settings: EngineSettings, days: int | None = None) -> str:
+    """The decisions answered from the Desk, the CLI or the API (every one, or in the last `days`), newest first: when,
+    which, the answer, who."""
     rows = []
     for a in answered:
         step = a["step"].replace("-", " ").capitalize()
@@ -669,7 +670,7 @@ def answered_html(answered: list[dict[str, Any]], settings: EngineSettings) -> s
                      f'{link(run_url_of(a["project"], a["process"], a["run"]), name)}<div class="note">{e(under)}</div>',
                      e(OUTCOME_LABELS.get(a["outcome"], a["outcome"])), e(a["who"])])
     return table([Col("When", phone=False), Col("Decision"), Col("Answer"), Col("From")], rows,
-                 empty_text=f"Nothing answered here in the last {ops.ANSWERED_DAYS} days.")
+                 empty_text=f"Nothing answered here {ui_list.window_words(days)}.")
 
 
 def decide_url(run_id: str, step: str) -> str:
@@ -1018,7 +1019,8 @@ def source_section(plan: ops.DeployPlan | None, deploys: list[ops.DeployRun], fo
 
 
 def sweeps_html(sweeps: ops.TestServerSweeps, settings: EngineSettings) -> str:
-    """What the engine's sweep of leftover Temporal test servers did in the last day (activities/upkeep.py)."""
+    """What the engine's sweeps of leftover Temporal test servers did: every one stopped, and what the latest could not
+    stop (activities/upkeep.py)."""
     why = info("A test run killed midway can't stop the Temporal test server it started. Every 10 minutes the engine "
                "stops the ones whose test run has ended, and only those.")
     if sweeps.failed:
@@ -1026,9 +1028,9 @@ def sweeps_html(sweeps: ops.TestServerSweeps, settings: EngineSettings) -> str:
                 + "".join(f'<div class="note">{e(f)}</div>' for f in sweeps.failed))
     if sweeps.stopped:
         last = when(datetime.fromisoformat(sweeps.last), settings) if sweeps.last else ""
-        return (f"Stopped {e(plural(sweeps.stopped, 'test server'))} in the last day, left behind by test runs that "
+        return (f"Stopped {e(plural(sweeps.stopped, 'test server'))}, left behind by test runs that "
                 f"ended{f' (latest {last})' if last else ''}" + why)  # `when` is markup, escaped already
-    return "None in the last day" + why
+    return "None left behind so far" + why
 
 
 def feeds_html(views: list[Any]) -> str:
@@ -2450,9 +2452,10 @@ def cost_lines(view: ops.CostsView) -> list[CostLine]:
             + [CostLine("task", name, t) for name, t in view.by_task])
 
 
-def costs_list() -> ui_list.Spec[CostLine]:
+def costs_list(days: int | None = None) -> ui_list.Spec[CostLine]:
     """The costs list's registry: grouped by what the spend is counted by (each group one of the old tables), or one
-    list; narrowed to one kind; the most spent first. A new way to count is one more COST_KINDS entry."""
+    list; narrowed to one kind; the most spent first. A new way to count is one more COST_KINDS entry. `days`: the
+    window the person picked, which the list's own choices keep."""
     keys = [k for k, _, _ in COST_KINDS]
     words = {k: w for k, w, _ in COST_KINDS}
     heads = {k: h for k, _, h in COST_KINDS}
@@ -2461,7 +2464,7 @@ def costs_list() -> ui_list.Spec[CostLine]:
         return lambda x: float(x.totals[key])
 
     return ui_list.Spec(
-        "/costs", name=lambda x: x.name, words=lambda x: (words[x.by],),
+        f"/costs?days={days}" if days else "/costs", name=lambda x: x.name, words=lambda x: (words[x.by],),
         facets=(ui_list.Facet("by", "Counted by", [ui_list.Choice(k, words[k]) for k in keys], lambda x: (x.by,)),),
         groupings=(ui_list.Grouping("by", "Counted by", lambda x: ui_list.Band(keys.index(x.by), x.by, heads[x.by])),
                    ui_list.ONE_LIST),
@@ -2494,17 +2497,19 @@ def costs_page(settings: EngineSettings, view: ops.CostsView, read: Reading[Any]
     """Agent spend over the window: the finding, the figures, per day, the budgets, then where it went as one list,
     grouped and sorted through its toolbar (`args`: the address's choices)."""
     total = view.total
-    whole = float(total["cost"])
+    whole = float(total.get("cost") or 0)
     top = view.by_department[0] if view.by_department else None
+    period = (ui_list.window_words(view.days) if view.days or not view.by_day
+              else f"since {view.by_day[0][0]}")  # every day: from the first one anything was spent
     if whole and top:
-        finding = (f"Over the last {view.days} days agents used <strong>{usd(whole)}</strong> across "
+        finding = (f"{e(period[:1].upper() + period[1:])} agents used <strong>{usd(whole)}</strong> across "
                    f"{e(plural(total['sessions'], 'session'))}; <strong>{e(top[0])}</strong> took the most, "
                    f"{e(ui_fmt.share(float(top[1]['cost']), whole))}.")
     else:
-        finding = f"No agent spend in the last {view.days} days."
+        finding = f"No agent spend {e(period)}."
     models = view.by_model[0][0] if view.by_model else "—"
     stat_items = (
-        (f"Last {view.days} days", usd(whole), "at API list rates"),
+        (e(period[:1].upper() + period[1:]), usd(whole), "at API list rates"),
         ("Today", usd(view.today), e(ui_fmt.share(view.today, whole)) + " of the period" if whole else ""),
         ("Tokens", count(int(total["tokens"])), f'cache read {100 * float(total["cache_hit"] or 0):.0f}% of the prompt'),
         ("Most used model", e(model_word(models)), ""),
@@ -2517,10 +2522,11 @@ def costs_page(settings: EngineSettings, view: ops.CostsView, read: Reading[Any]
     explain = info(f"Every agent session on {e(ops.here(settings).label)}, priced at API list rates (on a subscription that is plan "
                    "usage, not a bill), attributed to departments by the org model. The same numbers as "
                    "<code>factory cost</code>.")
-    body = (lede(f"{finding} {explain}") + (as_of(read) if read else "") + strip(stat_items)
+    body = (lede(f"{finding} {explain}") + ui.windows("/costs", dict(args or {}), view.days)
+            + (as_of(read) if read else "") + strip(stat_items)
             + part("Per day", day_chart(view.by_day)) + meters)
     if lines := cost_lines(view):
-        state = ui_list.State.read(costs_list(), args or {})
+        state = ui_list.State.read(costs_list(view.days), args or {})
         page = state.paged(lines)
         body += part("Where it went", str(ui.toolbar(state, lines, "row", "Search departments, projects, models or tasks",
                                                      headings_sort=True))

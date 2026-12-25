@@ -110,7 +110,21 @@ class RenderTest(unittest.TestCase):
         self.assertIn("/run?project=owner%2Fdemo&amp;process=qa&amp;id=qa-1", page)  # what was answered, and its run
         empty = inbox_pages.inbox_page(self.settings, [], [])
         self.assertIn("Nothing waits for you.", empty)
-        self.assertIn("Nothing answered here in the last 7 days.", empty)
+        self.assertIn("Nothing answered here ever.", empty)  # every answer by default: no window counted for the person
+        self.assertIn('<a href="/inbox?days=30">30 days</a>', empty)  # the window is the person's to pick
+        picked = inbox_pages.inbox_page(self.settings, [], [], answered_days=30)
+        self.assertIn("Nothing answered here in the last 30 days.", picked)
+        self.assertIn('<a href="/inbox">All</a>', picked)
+        self.assertIn('<a href="/inbox?days=30" aria-current="true">30 days</a>', picked)
+
+    def test_an_answer_from_long_ago_is_listed_until_the_person_picks_a_window(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            settings = EngineSettings(time_zone="UTC", state=Path(tmp))
+            ops.log_action(settings, "desk", "flow-answer", "owner/demo/qa/qa-1.approve", None, "approved")
+            log = settings.state / "actions.jsonl"
+            log.write_text(log.read_text().replace(f'"{datetime.now(timezone.utc).year}-', '"2001-', 1))
+            self.assertEqual([a["run"] for a in ops.answered(settings)], ["qa-1"])
+            self.assertEqual(ops.answered(settings, days=365), [])
 
     def test_a_refused_change_goes_back_to_the_page_it_came_from(self):
         came = desk_server.came_from
@@ -1099,7 +1113,7 @@ class KeptReadsTest(unittest.TestCase, Isolated, Served):
             go.set()
             for kind in ("overview.runs", "overview.fleet", "overview.plan"):
                 self.settled(kind, self.settings.repos)
-            self.settled("answered", ops.ANSWERED_DAYS)
+            self.settled("answered", None)
             self.settled("answered", 1)
             overview_page, inbox = self.look("/", "/inbox", times=1)
         self.assertIn("No run in the last 24 h", overview_page)
@@ -1128,7 +1142,7 @@ class KeptReadsTest(unittest.TestCase, Isolated, Served):
             return read
         answered: list[int] = []
 
-        def answered_in(settings: EngineSettings, days: int = ops.ANSWERED_DAYS) -> list[dict[str, Any]]:
+        def answered_in(settings: EngineSettings, days: int | None = None) -> list[dict[str, Any]]:
             answered.append(days)
             return []
         with mock.patch.object(runlog, "started_since", counted("runs", [])), \
@@ -1137,7 +1151,7 @@ class KeptReadsTest(unittest.TestCase, Isolated, Served):
                 mock.patch.object(ops, "answered", answered_in):
             self.look("/", "/inbox", times=3)
         self.assertEqual(calls, {"runs": 1, "fleet": 1, "plan": 1})
-        self.assertEqual(sorted(answered), [1, ops.ANSWERED_DAYS])  # one read for each look-back, shared
+        self.assertEqual(sorted(answered, key=str), [1, None])  # one read for each look-back, shared
 
     def test_an_api_change_does_not_make_a_page_wait(self):
         self.engine(pages.Live(snapshot(settings=self.settings)))
@@ -1392,7 +1406,7 @@ class KeptReadsTest(unittest.TestCase, Isolated, Served):
             self.assertIn('data-every="5"', reading)  # asked again soon while it is being read
             self.assertIn("the action log: its first read is under way", reading)
             go.set()
-            self.settled("answered", ops.ANSWERED_DAYS)
+            self.settled("answered", None)
             done = region(self.look("/inbox", times=1)[0])
         self.assertIn("Nothing answered", done)  # the same region, now with its value
         self.assertNotIn("Reading…", done)

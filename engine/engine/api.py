@@ -34,6 +34,7 @@ from engine.factory import install
 from engine.factory import targets as factory_targets
 from engine.factory import terminals as factory_terminals
 from engine.factory import runlog as factory_runlog
+from engine.factory import ui_list
 from engine.readings import Reading
 from engine.settings import MACHINE_ID
 from engine.settings import EngineSettings
@@ -514,7 +515,7 @@ def _settings_form(f: dict[str, str]) -> dict[str, str]:
 
 def _task(ctx: Ctx, p: dict[str, str]) -> Any:
     project, [key] = _project(ctx, p), _need(p, "key")
-    card = backlog.board(ctx.settings, project, factory_board.Filters(days=3650)).board.card(key)
+    card = backlog.board(ctx.settings, project, factory_board.Filters(days=None)).board.card(key)
     if card is None:
         raise Refused(f"no task {key} in {project}'s board", 404, "not-found")
     return factory_board.card_json(card)
@@ -841,6 +842,17 @@ def _bounded(p: dict[str, str], key: str, default: int, most: int) -> int:
         raise Refused(f"{key}: give a number") from None
 
 
+def _window(p: dict[str, str]) -> int | None:
+    """The `days` a read is narrowed to: none or `all` is every record (a view's window is the person's, never ours)."""
+    raw = (p.get("days") or "").strip()
+    if raw in ("", ui_list.ALL):
+        return None
+    days: int | None = ui_list.window(raw)
+    if days is None:
+        raise Refused(f"days: a whole number of days, or {ui_list.ALL}")
+    return days
+
+
 def _deploy(ctx: Ctx, p: dict[str, str]) -> Any:
     found = ops.read_deploy(ctx.settings, _need(p, "id")[0])
     if found is None:
@@ -902,8 +914,8 @@ READS: dict[str, Read] = {r.name: r for r in (
          "waiting for one in their turn (a resume before a new start), and the machine's limit",
          lambda ctx, p: ops.places(ctx.settings)),
     Read("decisions", "/decisions", "every decision a run waits for", lambda ctx, p: ops.inbox(ctx.settings)),
-    Read("costs", "/costs", "agent spend over the last days (days, up to 366)",
-         lambda ctx, p: ops.costs_view(ctx.settings, _bounded(p, "days", 30, 366))),
+    Read("costs", "/costs", "agent spend, every day since the first or over the last `days`",
+         lambda ctx, p: ops.costs_view(ctx.settings, days=_window(p))),
     Read("actions", "/actions", "every change made, by whom", lambda ctx, p: ops.read_actions(ctx.settings)[-200:]),
     Read("support", "/projects/{project}/support",
          "a project's open support cases, what support may do there and how each is set, and why it is not working",

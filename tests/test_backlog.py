@@ -305,6 +305,15 @@ class Board(unittest.TestCase):
         self.assertEqual(board.Filters.parse(f.query()), f)
         self.assertEqual(board.Filters.parse({"view": "nope", "days": "-3"}), board.Filters())
 
+    def test_every_done_task_is_one_window_and_no_count_of_days_stands_for_all(self):
+        every = board.Filters(days=None)  # all: no window at all
+        self.assertEqual(every.query(), {"days": "all"})
+        self.assertEqual(board.Filters.parse(every.query()), every)
+        self.assertEqual(board.Filters.parse({"days": "40000"}).days, 40000)  # any count of days the person asks for
+        old = [Task(key="1", title="long done", status="done", closed="2001-01-01T00:00:00Z")]
+        self.assertEqual([c.task.key for c in self.make(old, filters=every).cards], ["1"])
+        self.assertEqual(self.make(old, filters=board.Filters()).cards, [])  # the default window: not that far back
+
     def test_run_menu_lists_the_kinds_flow_first(self):
         flows = self.flows()
         out = board.runnable(SETTINGS, bindings_mod.Bindings(), flows, "feature", "feature-delivery")

@@ -76,6 +76,13 @@ class JsonFieldsTest(unittest.TestCase):
         with self.assertRaises(api.Refused):
             api.fields_of({"order": ["pool", "hosted"]})
 
+    def test_a_window_is_every_record_unless_one_is_asked_for_and_a_wrong_one_is_refused(self):
+        self.assertEqual([api._window(p) for p in ({}, {"days": ""}, {"days": "all"}, {"days": "40000"})],
+                         [None, None, None, 40000])  # no ceiling: the window is the asker's
+        for wrong in ("0", "-3", "soon"):
+            with self.assertRaises(api.Refused):
+                api._window({"days": wrong})
+
     def test_a_setting_typed_in_the_flow_picker_reaches_its_project_even_when_both_hold_dots(self):
         _, _, _, _, said = api._ticks({"flow_id": "land-pr", "set.git.example.com/team/app.ci.gate": "build",
                                        "set.local/api.verify": "make test", "set.local/api.nope": "x"})

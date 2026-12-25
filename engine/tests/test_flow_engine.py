@@ -580,7 +580,7 @@ class FlowEngineTest(EngineCase):
         self.assertEqual(desc.schedule.action.workflow, "TestServerSweep")
         self.assertEqual(ops.test_server_sweeps(self.settings), ops.TestServerSweeps())
         self.assertEqual(sweep_lines(ops.test_server_sweeps(self.settings)), [])  # nothing stopped: nothing said
-        self.assertIn("None in the last day", pages.sweeps_html(ops.test_server_sweeps(self.settings), self.settings))
+        self.assertIn("None left behind so far", pages.sweeps_html(ops.test_server_sweeps(self.settings), self.settings))
         # which servers are leftovers is factory_runtime's to test (runtime/tests/test_test_servers.py); here: what
         # the engine does with what a sweep stopped
         found = Stopped(4242, "Temporal dev server", "Fri Dec  4 10:00:00 2026", "its test run had ended")
@@ -600,11 +600,18 @@ class FlowEngineTest(EngineCase):
         self.assertEqual((sweeps.stopped, sweeps.failed), (1, ()))
         self.assertIn("test servers: stopped 1 left behind by test runs that ended", sweep_lines(sweeps)[0])
         shown = pages.sweeps_html(sweeps, self.settings)
-        self.assertIn("Stopped 1 test server in the last day", shown)
+        self.assertIn("Stopped 1 test server, left behind", shown)  # every one stopped: no window counted for you
         self.assertIn("(latest <time datetime=", shown)  # a time, not its markup escaped as text
         with mock.patch.object(upkeep.servers, "sweep", return_value=([], [])):  # a quiet sweep logs nothing
             self.assertEqual(await upkeep.sweep_test_servers(), SweepResult())
         self.assertEqual(ops.test_server_sweeps(self.settings), sweeps)
+        with mock.patch.object(upkeep.servers, "sweep", return_value=([], ["Temporal dev server (pid 9): did not stop"])):
+            await upkeep.sweep_test_servers()
+        self.assertEqual(ops.test_server_sweeps(self.settings).failed, ("Temporal dev server (pid 9): did not stop",))
+        with mock.patch.object(upkeep.servers, "sweep", return_value=([found], [])):  # the next sweep stopped it
+            await upkeep.sweep_test_servers()
+        self.assertEqual(ops.test_server_sweeps(self.settings).failed, ())  # a failure is the latest sweep's, not old
+        self.assertEqual(ops.test_server_sweeps(self.settings).stopped, 2)
         failed = ops.TestServerSweeps(failed=("Temporal dev server (pid 9): did not stop",))
         self.assertIn("✕ Could not stop", sweep_lines(failed)[0])  # a shape and a word, never a colour alone
         self.assertIn("Could not stop 1", pages.sweeps_html(failed, self.settings))
