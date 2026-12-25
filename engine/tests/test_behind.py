@@ -92,6 +92,17 @@ class Behind(unittest.TestCase):
 
 
 class NoTimer(unittest.TestCase):
+    def test_a_run_waits_on_its_signal_alone_never_on_a_timer_beside_it(self) -> None:
+        """A run's waits (for the build, the spend switch, a run place, an event) end on their signal; one that could
+        be lost is sent again by the upkeep pass (ops.tell_waiters), never made up by a timer in the workflow."""
+        import ast
+
+        root = Path(__file__).resolve().parents[1] / "engine" / "workflows"
+        for name in ("flow.py", "support.py"):
+            timed = [n.lineno for n in ast.walk(ast.parse((root / name).read_text())) if isinstance(n, ast.Call)
+                     and getattr(n.func, "attr", "") == "wait_condition" and any(k.arg == "timeout" for k in n.keywords)]
+            self.assertEqual(timed, [], name)
+
     def test_no_wait_for_the_engine_s_build_has_a_timer_or_a_deadline(self) -> None:
         root = Path(__file__).resolve().parents[1] / "engine"
         for path in (root / "behind.py", root / "workflows" / "flow.py", root / "workflows" / "support.py"):

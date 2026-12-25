@@ -572,7 +572,8 @@ class FlowEngineTest(EngineCase):
         from factory_runtime.testing.servers import Stopped
 
         report = await schedules.reconcile(self.client, self.settings)
-        self.assertIn(f"created {schedules.SWEEP_SCHEDULE} (leftover test servers stopped every 10 min)", report)
+        self.assertIn(f"created {schedules.SWEEP_SCHEDULE} (every 10 min: leftover test servers stopped, owed news sent, "
+                      "waiting runs told what they missed)", report)
         self.assertFalse(any(schedules.SWEEP_SCHEDULE in line for line in await schedules.reconcile(
             self.client, self.settings)))  # there: left alone
         desc = await self.client.get_schedule_handle(schedules.SWEEP_SCHEDULE).describe()
@@ -583,13 +584,18 @@ class FlowEngineTest(EngineCase):
         # which servers are leftovers is factory_runtime's to test (runtime/tests/test_test_servers.py); here: what
         # the engine does with what a sweep stopped
         found = Stopped(4242, "Temporal dev server", "Fri Dec  4 10:00:00 2026", "its test run had ended")
-        with mock.patch.object(upkeep.servers, "sweep", return_value=([found], [])):
+        # the same pass is the one net for a signal or news that could not be sent (ops.tell_waiters, send_owed)
+        told = mock.AsyncMock(return_value=["run-7"])
+        owed = mock.AsyncMock(return_value=[])
+        with mock.patch.object(upkeep.servers, "sweep", return_value=([found], [])), \
+                mock.patch.object(ops, "tell_waiters", told), mock.patch.object(flow_acts, "send_owed", owed):
             async with self.worker:
                 await self.current()
                 handle = await self.client.start_workflow("TestServerSweep", id="upkeep/test-servers-test",
                                                          task_queue=TASK_QUEUE, result_type=SweepResult)
                 res = await asyncio.wait_for(handle.result(), timeout=60)
-        self.assertEqual(res, SweepResult(stopped=[str(found)]))
+        self.assertEqual(res, SweepResult(stopped=[str(found)], told=["run-7"]))
+        self.assertEqual((told.await_count, owed.await_count), (1, 1))
         sweeps = ops.test_server_sweeps(self.settings)
         self.assertEqual((sweeps.stopped, sweeps.failed), (1, ()))
         self.assertIn("test servers: stopped 1 left behind by test runs that ended", sweep_lines(sweeps)[0])
@@ -1259,9 +1265,9 @@ class OneRunAtATime(EngineCase):
             down.append(True)
             await self.acts._tell(None, run, failed.model_copy(update={"id": "run:r-3:1"}))
             down.clear()
-            await self.acts.poll_events()  # the event poll's pass sends what is owed too
+            await self.acts.send_missed()  # the upkeep pass, always there, sends what is owed
             self.assertEqual(sent[2:], ["run:r-3:1"])
-            await self.acts.poll_events()
+            await self.acts.send_missed()
             self.assertEqual(sent[2:], ["run:r-3:1"])  # sent once: nothing is owed any more
 
     async def test_a_plain_flow_following_its_own_end_stops_at_the_chains_depth(self):

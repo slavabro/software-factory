@@ -24,7 +24,7 @@ from temporalio.testing import ActivityEnvironment
 from engine import actions, ops, tokens
 from engine.activities import flows as flow_acts
 from engine.factory import deploy_records, install, runlog, sdlc, stores
-from engine.models import EmitInput, FlowInput, FlowRef
+from engine.models import EmitInput, FlowInput, FlowRef, FlowStepInput
 from engine.settings import EngineSettings
 from tests.repo_fixture import git, read_only_record
 
@@ -115,6 +115,7 @@ class Engine:
     def __init__(self) -> None:
         self.started: list[tuple[str, Any]] = []
         self.terminated: list[str] = []
+        self.signalled: list[tuple[str, str]] = []  # (workflow id, signal)
 
     async def start_workflow(self, fn: Any, inp: Any, id: str, **_: Any) -> None:  # noqa: A002
         self.started.append((id, inp))
@@ -125,6 +126,9 @@ class Engine:
         class Handle:
             async def terminate(self, reason: str = "") -> None:
                 engine.terminated.append(workflow_id)
+
+            async def signal(self, name: Any, *_: Any) -> None:
+                engine.signalled.append((workflow_id, getattr(name, "__name__", name)))
 
             async def describe(self) -> Any:  # no worker: every run it is told of has already ended, recording nothing
                 return SimpleNamespace(status=WorkflowExecutionStatus.COMPLETED, run_id="stand-in")
@@ -175,6 +179,66 @@ class Base(unittest.TestCase):
     def settings(self, record: str = "github-deployments", unattended: bool = True) -> EngineSettings:
         repo = make_repo(self.base, record)
         return EngineSettings(repos=(str(repo),), time_zone="UTC", unattended=unattended)
+
+
+class WaitersAreTold(Base):
+    """A run held for the spend switch, or waiting for a run place, waits on no timer: every change that frees a place
+    tells the runs waiting for one, and the upkeep pass (`ops.tell_waiters`) tells, from the state alone, each one a
+    signal it missed would have let go on, and no other."""
+
+    def a_run(self, settings: EngineSettings, subject: str, wf: str) -> runlog.Run:
+        """An engine run on a task that takes a run place, its workflow `wf`."""
+        return runlog.start(PROJECT, settings.repos[0], "restart", target="task", subject=subject, executor="engine",
+                            workflow=wf, data={runlog.SLOT: runlog.TAKES})
+
+    def switch(self, on: bool) -> None:
+        install.SETTINGS.parent.mkdir(parents=True, exist_ok=True)
+        install.SETTINGS.write_text(f"unattended = {'true' if on else 'false'}\n")  # the tests' own engine.toml
+        self.addCleanup(install.SETTINGS.unlink, missing_ok=True)
+
+    def places(self, settings: EngineSettings, count: int) -> list[runlog.Run]:
+        """`count` runs that ask for a place in turn, under the project's limit (2) and the machine's."""
+        runs = [self.a_run(settings, f"T-{n}", f"wf-{n}") for n in range(count)]
+        slots = runlog.Slots(2, settings.max_parallel, frozenset())
+        for run in runs:
+            runlog.take(run.id, slots)
+        return [runlog.get(r.id) for r in runs]  # type: ignore[misc]
+
+    def test_the_upkeep_pass_tells_only_the_runs_a_missed_signal_would_have_let_go_on(self):
+        settings = self.settings()
+        self.switch(False)
+        one, two, three = self.places(settings, 3)
+        self.assertEqual([r.held for r in (one, two, three)], ["", "", runlog.PLACE])  # the third waits its turn
+        held = self.a_run(settings, "T-9", "wf-held")
+        runlog.hold(held.id, "spend")
+        engine = Engine()
+        self.assertEqual(asyncio.run(ops.tell_waiters(engine, settings)), [])  # type: ignore[arg-type]
+        self.assertEqual(engine.signalled, [])  # the switch off, every place held: nobody to tell
+        self.switch(True)  # turned on with no signal (the engine was not answering)
+        for run in (one, two):  # places came free, and no signal said so (the held run keeps the one it took)
+            runlog.finish(run.id, "ok")
+        told = asyncio.run(ops.tell_waiters(engine, settings))  # type: ignore[arg-type]
+        self.assertEqual(sorted(engine.signalled), [("wf-2", "place_free"), ("wf-held", "spend_on")])
+        self.assertEqual(sorted(told), sorted([three.id, held.id]))
+
+    def test_a_run_that_ends_on_any_subject_tells_the_runs_waiting_for_a_place(self):
+        settings = self.settings()
+        _, two, waiter = self.places(settings, 3)
+        project_run = runlog.start(PROJECT, settings.repos[0], "restart", target="environment", subject="production",
+                                   executor="engine", data={runlog.SLOT: runlog.TAKES})  # not on a task
+        engine = Engine()
+        acts = flow_acts.FlowActivities(engine, settings)  # type: ignore[arg-type]
+        ref = FlowRef(repo=settings.repos[0], project_id=PROJECT, process="restart")
+        asyncio.run(ActivityEnvironment().run(acts.flow_fail, FlowStepInput(ref=ref, run_id=project_run.id,
+                                                                            problem="gone")))
+        self.assertIn(("wf-2", "place_free"), engine.signalled)
+
+    def test_a_run_a_person_stops_tells_the_runs_waiting_for_a_place(self):
+        settings = self.settings()
+        one, _, waiter = self.places(settings, 3)
+        engine = Engine()
+        asyncio.run(ops.stop_run(engine, settings, one.id, who="desk"))  # type: ignore[arg-type]
+        self.assertEqual((engine.terminated, engine.signalled), (["wf-0"], [("wf-2", "place_free")]))
 
 
 class ARunNeedsWhatItsBlocksNeed(Base):

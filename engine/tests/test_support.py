@@ -1051,7 +1051,8 @@ class Sweeps(Department):
             sent.append(inp)
             return EmitResult()
         with mock.patch.object(flow_acts, "emit", keep):
-            for hours, told in ((0, set()), (1, {"flaky"}), (5, {"broken", "flaky"})):
+            # held for a switch that is on stands still too, by the same policy (stuck_minutes, 4 h), from its hold
+            for hours, told in ((0, set()), (1, set()), (5, {"broken", "flaky"})):
                 with self.subTest(hours=hours):
                     sent.clear()
                     await self.sweep(dt.timedelta(hours=hours))
