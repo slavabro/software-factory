@@ -1547,15 +1547,11 @@ def output_html(run_id: str, step: dict[str, Any]) -> str:
         parts.append(f"<p>Changed {e(str(outputs.tally_words(o['files'])))}{commit}.</p>{lists}")
     if o["kept"]:
         parts.append("<p>" + "".join(
-            ui_detail.artifact(f'{k["name"]} · {size_words(k["bytes"])}', kept_url(run_id, int(step["seq"]), k["name"]))
+            ui_detail.artifact(f'{k["name"]} · {ui_fmt.size(k["bytes"])}', kept_url(run_id, int(step["seq"]), k["name"]))
             for k in o["kept"]) + "</p>")
     if o["note"]:
         parts.append(f'<p class="note">{e(o["note"])}</p>')
     return f'<div>{"".join(parts)}</div>' if parts else '<p class="note">It changed and kept nothing.</p>'
-
-
-def size_words(n: int) -> str:
-    return f"{n} B" if n < 1024 else f"{n / 1024:.0f} KB" if n < 1024 * 1024 else f"{n / 1024 / 1024:.1f} MB"
 
 
 GROUP_WORDS = {"change": "The change", "code": "The code", "judgement": "Judgement and money"}
@@ -2728,7 +2724,7 @@ def machine_load(report: dict[str, Any]) -> str:
                       if x)
     if not isinstance(load, (int, float)):
         return f'—<div class="note">{e(size or "size not reported")}</div>'
-    said = f"{load:.1f}" if load < 10 else f"{load:.0f}"
+    said = ui_fmt.figures(load)
     over = f' {mark("degraded", "Overloaded")}' if overloaded(report) else ""
     return f'{e(said)}{over}<div class="note">{e(size or "size not reported")}</div>'
 
@@ -2752,14 +2748,15 @@ def fleet_page(settings: EngineSettings, machines: list[Any], form: str, now: fl
     rows, silent = [], []
     for m in machines:
         r = machine_report(m, now)
-        if r.read_at is None or r.stale(now):
+        unheard = r.read_at is None or r.stale(now)  # never reported, or silent: the state says so, not when
+        if unheard:
             silent.append(m)
         here = ' <span class="note">· the Desk runs here</span>' if m.id == settings.machine else ""
         roles = "".join(f'<div>{e(role.replace("-", " "))} <span class="note">{e(registry.ROLES[role])}</span></div>'
                         for role in m.roles) or '<span class="note">no role yet</span>'
         roles += change_machine(m, form) if form else ""
-        key, word, rank = machine_state(m, now)
-        reported = mark(key, word) if rank >= 2 else mark("done", ui_fmt.ago(r.age(now)))
+        key, word, _ = machine_state(m, now)
+        reported = mark(key, word) if unheard else mark("done", ui_fmt.ago(r.age(now)))
         remove = (confirm_button("fleet-remove", {"machine": m.id}, "Remove…", quiet=True)
                   if form and not m.control_plane else "")
         report = r.value or {}
@@ -3379,12 +3376,10 @@ def product_production_page(settings: EngineSettings, p: Any, machines: dict[str
         replaced = replacements(rollouts)
         for j, r in enumerate(rollouts):
             history.append([when(datetime.fromisoformat(r.started), settings), release_named(p.project, r.version, labels),
-                            e(v.instance.key) if len(p.instances) > 1 else "",
+                            *([e(v.instance.key)] if len(p.instances) > 1 else []),
                             rollout_progress(r, p.project, labels, replaced.get(j, "")), took(r.took())])
     cols = [Col("Started"), Col("Release", phone=False)] + ([Col("Instance")] if len(p.instances) > 1 else []) + \
         [Col("Outcome"), Col("Took", num=True)]
-    if len(p.instances) == 1:
-        history = [[c for i, c in enumerate(row) if i != 2] for row in history]
     body += part("Rollouts", live_region("rollouts", readings.every(*reads),
                                          table(cols, history, empty_text="The record has no rollout yet.")))
     for i, env in enumerate(p.deploy.environments):

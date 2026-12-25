@@ -327,16 +327,15 @@ def _environment(name: str, raw: object, path: Path | str, addressed: bool = Fal
         # source: RFC 9110, 15: a status code is three digits, 100 to 599
         if isinstance(expect, bool) or not isinstance(expect, int) or not 100 <= expect <= 599:
             raise _err(path, f"{where}.health.expect", "an HTTP status, e.g. 200")
-        if isinstance(timeout, bool) or not isinstance(timeout, (int, float)) or not 0 < timeout <= 60:
-            raise _err(path, f"{where}.health.timeout_seconds", "seconds, more than 0 and at most 60")
+        if isinstance(timeout, bool) or not isinstance(timeout, (int, float)) or timeout <= 0:
+            raise _err(path, f"{where}.health.timeout_seconds", "seconds, more than 0")
         health = HealthRule(str(h["path"]), expect, str(h.get("parts", "")), float(timeout))
     least, most = _count(raw, "min_instances", path, where), _count(raw, "max_instances", path, where)
     if most and least > most:
         raise _err(path, f"{where}.min_instances", f"more than max_instances ({most})")
     silent = raw.get("silent_after_minutes", 15)
-    if isinstance(silent, bool) or not isinstance(silent, int) or silent < 2:
-        raise _err(path, f"{where}.silent_after_minutes", "a whole number of minutes, at least 2 (a deployer checks "
-                                                         "in every minute)")
+    if isinstance(silent, bool) or not isinstance(silent, int) or silent < 1:
+        raise _err(path, f"{where}.silent_after_minutes", "a whole number of minutes, at least 1")
     groups = []
     for label, body in (raw.get("groups") or {}).items():
         gw = f"{where}.groups.{label}"

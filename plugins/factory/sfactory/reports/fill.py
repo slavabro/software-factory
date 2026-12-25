@@ -20,7 +20,8 @@ from typing import Any
 
 from .. import board, flow as flow_mod, org, runlog
 from ..tasks.store import TaskStore
-from . import model
+from ..ui import fmt
+from . import model, text
 
 USUAL_RUNS = 12  # how many of a step's last durations its usual is taken from
 USUAL_MIN = 3  # fewer than this: there is no usual yet
@@ -72,17 +73,11 @@ class Usual:
 
 
 def _minutes(start: dt.datetime, end: dt.datetime) -> float:
-    return max((end - start).total_seconds() / 60, 0.0)
+    return max((end - start).total_seconds() / fmt.MINUTE, 0.0)
 
 
 def _say(minutes: float | None) -> str:
-    if minutes is None:
-        return "no usual yet"
-    seconds = round(minutes * 60)
-    if seconds < 60:
-        return f"{seconds} second{'' if seconds == 1 else 's'}"
-    x = round(minutes, 1)
-    return f"{x:g} minute{'' if x == 1 else 's'}"
+    return "no usual yet" if minutes is None else text.minutes(minutes)
 
 
 def engine_blocks(run: Any, usual_of: Callable[[str], float | None], info: Any | None, names: dict[str, str],

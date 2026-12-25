@@ -324,7 +324,7 @@ def failure_text(results: list[dict[str, Any]], problem: str = "", declared: str
         return declared.strip()
     failed = next((r for r in reversed(results) if r["code"] != 0 and r["blocking"]), None)
     if failed is not None:
-        return f"`{failed['name']}` failed (exit {failed['code']}):\n" + "\n".join(failed["tail"][-WHY_LINES:])
+        return f"`{failed['name']}` failed ({causes.said(failed['code'])}):\n" + "\n".join(failed["tail"][-WHY_LINES:])
     return problem
 
 
@@ -1363,7 +1363,7 @@ def run_action(root: Path, action: dict[str, Any], env: dict[str, str], log: Pat
         except subprocess.TimeoutExpired:
             runner.stop_group(proc)
             wrote = gh_mod.without_hints(proc.communicate()[0] or "")
-            code, output = 124, wrote + ("\n" if wrote and not wrote.endswith("\n") else "") + f"timed out after {timeout} s"
+            code, output = causes.TIMED_OUT, wrote + ("\n" if wrote and not wrote.endswith("\n") else "") + f"timed out after {timeout} s"
         except BaseException:
             runner.stop_group(proc)  # the step stopped under it: the command goes, with all it started
             raise
@@ -1404,7 +1404,7 @@ def _why(results: list[dict[str, Any]]) -> str:
     if failed is None:
         return ""
     said = "\n".join(failed["tail"][-WHY_LINES:]).strip()
-    head = f"`{failed['name']}` failed (exit {failed['code']})"
+    head = f"`{failed['name']}` failed ({causes.said(failed['code'])})"
     if failed.get("log"):
         head += f"\nFull output: {failed['log']}"
     return head + (f":\n{said}" if said else "")[:1500]
@@ -1572,7 +1572,7 @@ def check_feedback(results: list[dict[str, Any]]) -> str:
     if failed is None:
         return ""
     shown = "\n".join(failed["tail"][-WHY_LINES:])
-    return (f"The check `{failed['name']}` ran after you said you were done and failed (exit {failed['code']}). "
+    return (f"The check `{failed['name']}` ran after you said you were done and failed ({causes.said(failed['code'])}). "
             f"Its output:\n\n{shown}\n\nFix what it names, then say you are done; the check runs again.")
 
 

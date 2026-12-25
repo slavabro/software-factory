@@ -25,8 +25,8 @@ class Compose:
         if not isinstance(build, bool):
             raise MachineError(f"{where}.build: true or false")
         wait = raw.get("wait_seconds", 600)
-        if isinstance(wait, bool) or not isinstance(wait, int) or not 10 <= wait <= 3600:
-            raise MachineError(f"{where}.wait_seconds: whole seconds from 10 to 3600")
+        if isinstance(wait, bool) or not isinstance(wait, int) or wait < 1:
+            raise MachineError(f"{where}.wait_seconds: whole seconds, at least 1")
         return {"file": text(raw, "file", where, required=True), "project": text(raw, "project", where, required=True),
                 "env_file": text(raw, "env_file", where), "build": build, "wait_seconds": wait}
 
