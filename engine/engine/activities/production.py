@@ -12,6 +12,7 @@ from temporalio import activity
 from temporalio.exceptions import ApplicationError
 
 from engine import ops, production
+from engine.activities.repo import HEARTBEAT_EVERY
 from engine import settings as settings_mod
 from engine.factory import deploy_health, deploy_policy, deploy_settings
 from engine.models import RolloutCheck, RolloutPlan, RolloutProgress, RolloutWave
@@ -55,7 +56,9 @@ class ProductionActivities:
 
     @activity.defn(name="production_request")
     async def request(self, project: str, key: str, version: str, by: str) -> str:
-        """Ask the instance's record for the release; the id its progress is read by."""
+        """Ask the instance's record for the release; the id its progress is read by. A record that waits for a deploy
+        already running (the engine's own) waits until it ends: the activity beats meanwhile, so a worker that dies
+        is the heartbeat's to find."""
         def ask() -> str:
             root, deploy, record = _setup(self.load(), project)
             try:
@@ -66,11 +69,16 @@ class ProductionActivities:
             paused = record.paused(root, inst.record_name)
             if paused:
                 raise ApplicationError(f"{key} is paused ({paused})", non_retryable=True)
-            made = record.request(root, inst.record_name, version, False, by)
+            made = record.request(root, inst.record_name, version, False, by, wait=True)
             if not made.get("id"):
                 raise ApplicationError(f"the record made no deployment for {key}: {made}", non_retryable=True)
             return str(made["id"])
-        return await asyncio.to_thread(ask)
+        task = asyncio.ensure_future(asyncio.to_thread(ask))
+        while not task.done():
+            await asyncio.wait({task}, timeout=HEARTBEAT_EVERY)
+            if not task.done():
+                activity.heartbeat()
+        return task.result()
 
     @activity.defn(name="production_check")
     async def check(self, project: str, key: str, rollout: str) -> RolloutCheck:
