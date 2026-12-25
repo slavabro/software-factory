@@ -11,12 +11,11 @@ and one more option in policy.py; nothing that reads releases changes.
 from __future__ import annotations
 
 import subprocess
-from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable
 
-from .. import gh
+from .. import atonce, gh
 from ..merge.checks import State, judge
 from ..merge.decide import Policy
 from ..merge.forge import ForgeError
@@ -72,23 +71,24 @@ def merges(root: Path, branch: str, policy: Policy, limit: int = 15) -> list[Rel
         return []
     found: list[str] = []
     tip = ""
-    with ThreadPoolExecutor(max_workers=8) as pool:
-        for page in range(SCAN):
-            shown = subprocess.run(["git", "log", "--first-parent", "--format=%H", "-n", str(limit), "--skip",
-                                    str(page * limit), f"origin/{branch}"], cwd=root, capture_output=True, text=True)
-            if shown.returncode != 0:
-                raise gh.GhError(f"origin/{branch} can't be read in the checkout: {shown.stderr.strip()[:200]}")
-            commits = shown.stdout.split()
-            tip = tip or (commits[0] if commits else "")
-            found += [sha for sha, kept in zip(commits, pool.map(lambda c: landed_as(str(root), c), commits)) if kept]
-            if len(found) >= limit or len(commits) < limit:  # enough, or the line ends here
-                break
+    at_once = atonce.machine().remote  # each read asks the forge
+    for page in range(SCAN):
+        shown = subprocess.run(["git", "log", "--first-parent", "--format=%H", "-n", str(limit), "--skip",
+                                str(page * limit), f"origin/{branch}"], cwd=root, capture_output=True, text=True)
+        if shown.returncode != 0:
+            raise gh.GhError(f"origin/{branch} can't be read in the checkout: {shown.stderr.strip()[:200]}")
+        commits = shown.stdout.split()
+        tip = tip or (commits[0] if commits else "")
+        found += [sha for sha, kept in zip(commits, atonce.run(lambda c: landed_as(str(root), c), commits, at_once))
+                  if kept]
+        if len(found) >= limit or len(commits) < limit:  # enough, or the line ends here
+            break
 
-        def one(sha: str) -> Release:
-            pr = pr_of(str(root), sha)
-            return Release(sha, _ci(root, sha, policy, sha == tip), pr[0] if pr else None, pr[1] if pr else "")
+    def one(sha: str) -> Release:
+        pr = pr_of(str(root), sha)
+        return Release(sha, _ci(root, sha, policy, sha == tip), pr[0] if pr else None, pr[1] if pr else "")
 
-        return list(pool.map(one, found[:limit]))
+    return atonce.run(one, found[:limit], at_once)
 
 
 SOURCES: dict[str, Callable[..., list[Release]]] = {"merges": merges}  # one per policy.RELEASE option

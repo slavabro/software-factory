@@ -58,6 +58,7 @@ CASES = {
                 {"candidates": "many"}),
     "practice": ("testing", {"addendum": "Owners: `tests/CLAUDE.md`.\nwaive: testing.one-tier — one tier here\n"},
                  {"addendum": "waive: testing.gone — x\n"}),
+    "review": ("", {"lenses_at_once": "2"}, {"lenses_at_once": "many"}),
     "settings": ("", {"dispatch.max_parallel": "3", "merge.docs_only": "docs/**\n*.md", "agent.sandbox.local_binding": "yes"},
                  {"dispatch.max_parallel": "many"}),
 }
@@ -219,11 +220,24 @@ class EveryKindKeepsOneContract(Fixture):
         kind.change(self.cfg, "", {"max_parallel": "3", "auto_approve": "simple", "flows": ""})(tree)
         got = config.load(tree).dispatch
         self.assertEqual((got.max_parallel, got.auto_approve, got.flows), (3, "simple", []))
+        kind.change(self.cfg, "", {"max_parallel": ""})(tree)  # empty: the project's own count goes, the machine's bounds it
+        self.assertIsNone(config.load(tree).dispatch.max_parallel)
         for fields, said in (({"max_parallel": "0"}, "at least 1"), ({"max_parallel": "many"}, "whole number"),
                              ({"auto_approve": "complex"}, "auto_approve is simple, standard"),
                              ({"max_open": "2"}, "takes max_parallel"), ({}, "takes max_parallel")):
             with self.subTest(fields), self.assertRaisesRegex(settingskinds.REFUSALS, said):
                 kind.change(self.cfg, "", fields)(tree)
+
+    def test_how_many_lenses_a_review_runs_at_once_is_set_and_emptied_back_to_every_one(self):
+        tree = self.base / "tree"
+        git("worktree", "add", "-q", "--detach", str(tree), "origin/main", cwd=self.repo)
+        kind = settingskinds.KINDS["review"]
+        kind.change(self.cfg, "", {"lenses_at_once": "2"})(tree)
+        self.assertEqual(config.load(tree).review.lenses_at_once, 2)
+        kind.change(self.cfg, "", {"lenses_at_once": ""})(tree)
+        self.assertIsNone(config.load(tree).review.lenses_at_once)
+        with self.assertRaisesRegex(settingskinds.REFUSALS, "at least 1"):
+            kind.change(self.cfg, "", {"lenses_at_once": "0"})(tree)
 
     def test_a_settings_change_writes_any_one_value_setting_by_its_name_and_leaves_tables_and_other_forms(self):
         """The project's settings form: each `<section>.<key>` as its default's type, a list one item per line, an
@@ -234,7 +248,7 @@ class EveryKindKeepsOneContract(Fixture):
         change = settingskinds.KINDS["settings"].change
         paths, title, body = change(self.cfg, "", {"limits.window": "30", "landing.unasked": "quick-change\nfix",
                                                    "agent.sandbox.tls_service": "no", "look.widths": "390\n1280",
-                                                   "dispatch.max_parallel": "2"})(tree)  # 2: its default already
+                                                   "dispatch.max_parallel": ""})(tree)  # empty, not written: as it holds
         got = config.load(tree)
         self.assertEqual((paths, title), ([".factory.toml"], "settings: 4 changes"))
         self.assertEqual((got.limits.window, got.landing.unasked, got.agent_sandbox.tls_service, got.look.widths),

@@ -16,7 +16,7 @@ from engine.backlog import SettingsView
 from engine.desk import act_pages, backlog_pages, ci_pages, flows_pages, inbox_pages, pages, review_pages
 from engine.desk import overview as overview_page
 from engine.desk.repos import CI, PR, RepoGitHub
-from engine.factory import ci_model, ci_settings, ci_view, ci_write, flowlib, runlog
+from engine.factory import ci_model, ci_settings, ci_view, ci_write, flowlib, flowstats, runlog
 from engine.factory import config as factory_config
 from engine.factory import flow as factory_flow
 from engine.factory import report_layout, report_page
@@ -63,7 +63,10 @@ def run_record(ended: bool = True, resumable: bool = False, executor: str = "ses
          "result": "failed" if ended else None, "model": "sonnet", "cost": 0.37, "tokens": 221000,
          "seconds": 600.0 if ended else None},
     ]
+    lost = (flowstats.Lost("feature-delivery-20261201-085000-1a2b", 3, "build", flowstats.FAILED, 600.0, "change"),
+            flowstats.Lost("feature-delivery-20261201-085000-1a2b", 4, "build", flowstats.FAILED, 600.0, "change"))
     return {"id": "feature-delivery-20261201-085000-1a2b", "target": "task", "subject": "T-7", "who": "desk",
+            "lost": flowstats.account(lost if ended else lost[:1], 1740.0 if ended else 1140.0),
             "started": _at(-40), "ended": _at(-2) if ended else None, "result": "failed" if ended else None,
             "billing": "plan", "executor": executor, "cost": 1.62, "tokens": 871000, "steps": steps,
             "why": "The build's tests failed twice: test_checkout_total expected 42.00, got 41.99." if ended else "",
@@ -88,7 +91,7 @@ def flow_view() -> ops.FlowView:
                     models={"claude-sonnet-5-5": 459000, "claude-opus-5-5": 412000}, sessions=3, runs=1)
     spend = {"steps": [{"id": "design", "spend": _bucket()}, {"id": "approve", "spend": _bucket()},
                        {"id": "build", "spend": spent}],
-             "outside": _bucket(), "total": spent, "runs": [run_record()]}
+             "outside": _bucket(), "total": spent, "runs": [run_record()], "lost": run_record()["lost"]}
     return ops.FlowView(PROJECT, "/srv/acme/shop", "feature-delivery", "Feature delivery", "origin/main", plan, spend,
                         ("opus", "sonnet", "haiku"), stages=(("Design", ("design", "approve")), ("Build", ("build",))),
                         triggers=({"manual": True},), engine=True, default_runs_in=("engine",))

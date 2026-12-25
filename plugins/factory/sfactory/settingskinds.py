@@ -14,10 +14,13 @@ branch and applies the fields to that, never to a copy a face read earlier.
     executors      [sdlc] runs_in in .factory.toml: where a flow that does not say may run (`runs_in`, space-separated)
     support        [support] in .factory.toml: `enabled` (yes or no), its numbers, and `operations` (id=mode,
                    space-separated)
-    dispatch       [dispatch] in .factory.toml: what the dispatch flow may start (numbers; lists space-separated)
+    dispatch       [dispatch] in .factory.toml: what the dispatch flow may start (numbers, max_parallel empty for
+                   the machine's alone; lists space-separated)
     limits         [limits] in .factory.toml: the stop rule's window and its limit on each of the ruler's numbers
     landing        [landing] in .factory.toml: the lane onto the default branch (numbers; ask_after_repair a word;
                    unasked flow ids, space-separated)
+    review         [review] in .factory.toml: what a "You decide" step shows, and `lenses_at_once` (empty: every
+                   lens a review chose)
     settings       any one-value setting of .factory.toml, by `<section>.<key>` (`writable`): the project's settings
                    form (a list one item per line; empty: back to its default)
 """
@@ -223,9 +226,9 @@ def _dispatch(cfg: Config, name: str, fields: dict[str, str]) -> Change:
     values: dict[str, object] = {}
     for key, text in fields.items():
         if key in numbers:
-            if not text.strip().isdigit():
-                raise KindError(f"dispatch: {key} is a whole number")
-            values[key] = int(text)
+            if text.strip() and not text.strip().isdigit():
+                raise KindError(f"dispatch: {key} is a whole number, or nothing for the machine's alone")
+            values[key] = int(text) if text.strip() else None
         else:
             values[key] = text.split() if key in lists else text.strip()
 
@@ -234,7 +237,10 @@ def _dispatch(cfg: Config, name: str, fields: dict[str, str]) -> Change:
         before = path.read_text() if path.is_file() else ""
         text = before
         for key, value in values.items():
-            text = tomledit.set_key(text, ("dispatch",), key, value, create=True)
+            try:
+                text = tomledit.set_key(text, ("dispatch",), key, value, create=True)
+            except tomledit.TomlEditError:  # nothing to remove: no [dispatch] says it
+                pass
         config_mod.parse(tree, text, path)  # what is written is what every run reads
         if text == before:
             raise KindError("nothing to change: [dispatch] already says that")
@@ -248,17 +254,20 @@ def _dispatch(cfg: Config, name: str, fields: dict[str, str]) -> Change:
 
 def _section(section: str, cls: type, what: str, reader: str) -> Callable[[Config, str, dict[str, str]], Change]:
     """A kind that writes one section of .factory.toml whose keys are the fields of `cls`, each as its default's type:
-    a whole number, a word, or a list (space-separated)."""
+    a whole number, a word, or a list (space-separated); a count with no default of its own (None) is a whole number,
+    or empty to take the key out (its derived default again)."""
     def kind(cfg: Config, name: str, fields: dict[str, str]) -> Change:
         _no_name(section, name)
         defaults = cls()
         known = [f.name for f in dataclasses.fields(cls)]
         if not fields or set(fields) - set(known):
             raise KindError(f"a {section} change takes {', '.join(known)}")
-        numbers = [key for key in fields if isinstance(getattr(defaults, key), int)]
+        optional = [key for key in fields if getattr(defaults, key) is None and not fields[key].strip()]
+        numbers = [key for key in fields if key not in optional and (isinstance(getattr(defaults, key), int)
+                                                                    or getattr(defaults, key) is None)]
         if bad := [key for key in numbers if not (fields[key].strip().isascii() and fields[key].strip().isdigit())]:
             raise KindError(f"{section}: {bad[0]} is a whole number")
-        values: dict[str, object] = {key: int(text) if key in numbers else text.split()
+        values: dict[str, object] = {key: None if key in optional else int(text) if key in numbers else text.split()
                                      if isinstance(getattr(defaults, key), list) else text.strip()
                                      for key, text in fields.items()}
 
@@ -267,7 +276,10 @@ def _section(section: str, cls: type, what: str, reader: str) -> Callable[[Confi
             before = path.read_text() if path.is_file() else ""
             text = before
             for key, value in values.items():
-                text = tomledit.set_key(text, (section,), key, value, create=True)
+                try:
+                    text = tomledit.set_key(text, (section,), key, value, create=True)
+                except tomledit.TomlEditError:  # nothing to take out: no [section] says it
+                    pass
             config_mod.parse(tree, text, path)  # what is written is what its readers read
             if text == before:
                 raise KindError(f"nothing to change: [{section}] already says that")
@@ -407,6 +419,7 @@ def _settings(cfg: Config, name: str, fields: dict[str, str]) -> Change:
 
 _limits = _section("limits", config_mod.Limits, "the stop rule's limits", "Dispatch and support")
 _landing = _section("landing", config_mod.Landing, "the lane onto the default branch", "The lane and the delivery flows")
+_review = _section("review", config_mod.Review, "what a review shows, and how many lenses it runs at once", "Reviews")
 
 
 KINDS: dict[str, Kind] = {k.key: k for k in (
@@ -420,6 +433,7 @@ KINDS: dict[str, Kind] = {k.key: k for k in (
     Kind("dispatch", "factory/dispatch-settings", _dispatch),
     Kind("limits", "factory/limits-settings", _limits),
     Kind("landing", "factory/landing-settings", _landing),
+    Kind("review", "factory/review-settings", _review),
     Kind("settings", "factory/settings", _settings),
     Kind("practice", "factory/practice", _practice),
 )}
