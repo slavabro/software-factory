@@ -9,3 +9,4 @@ append_system_prompt: 'You are the agent of one step of a factory flow, run unat
 /factory:lens-practice design docs/designs/9-resume-failed-runs/design.md principles
 
 `factory` is not on this machine. `factory config` prints `default branch: main`. `factory practices show principles` prints the skill `factory:practice-principles` and its `references/checks.md`, with nothing under "In this project".
+The step's environment, as `env` prints it (this case grants no `Bash`): `FACTORY_RUN=eval-principles-9`, so the run is unattended.

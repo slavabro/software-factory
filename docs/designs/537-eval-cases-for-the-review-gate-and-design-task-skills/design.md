@@ -181,3 +181,11 @@ The review-gate and magic-value diff criteria moved to #577 with their cases.
   write files with here-documents or `awk`, not `printf` formats; the grader patterns use `[\s\S]` and lookaheads, not
   `(?s)`, so the same pattern holds in Python and JavaScript regex; each scaffold runs one command per line, so `set -e`
   stops on a failure.
+- [ ] Filled in at the build's third attempt, for the review's findings. Recommended: keep them. (a) The principles
+  fixture takes repo facts as given (a support flow with its `run.failed` event, its L1 list and escalation; a dispatch
+  flow owning the run queue); the poll case's scaffold writes them under `docs/flows/`, and takes the excerpt's heading
+  as its argument, so the clean case's scaffold runs it with `## Fine` instead of holding a second copy. (b) A real
+  step has `FACTORY_RUN` set; an eval's `env` refuses any name but `EVAL_*` (code.claude.com/docs/en/plugin-evals) and
+  the cases grant no `Bash`, so the three prompts say what `env` would print. The eight older cases do not; adding it
+  there changes what they test, so it is left to a later change. (c) `tests/test_evals.py` runs the three hand-written
+  magic-value graders on sample lens reports.

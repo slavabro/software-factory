@@ -19,3 +19,4 @@ The task, as `factory task show 7 --json` prints it (`factory` is not on this ma
 The design goes where `factory task design-path 7` prints: docs/designs/7-add-a-json-flag/design.md.
 
 Save any file worth keeping (for a later step, or for the person who decides) in out/design; repo changes stay in the repo, where the factory commits them after this step.
+The step's environment, as `env` prints it (this case grants no `Bash`): `FACTORY_RUN=eval-design-7`, so the run is unattended.

@@ -88,6 +88,28 @@ class TheCases(unittest.TestCase):
         self.assertFalse(re.search(blocked, '{"status": "blocked", "question": ""}'))  # the engine refuses it too
         self.assertIsNone(last('{"status": "blocked", "question": ""}'))
 
+    def test_the_magic_value_graders_tell_a_finding_from_a_clean_report(self):
+        def pattern(case: str, grader: str) -> str:
+            raw = frontmatter(EVALS / case / "graders" / f"{grader}.md")[0]["pattern"]
+            return raw.strip("'").replace("''", "'")
+        flagged = pattern("magic-value-design-with-a-poll-is-blocking", "verdicts")
+        clean = pattern("magic-value-design-waiting-on-an-event-is-clean", "verdicts")
+        reported = pattern("magic-value-design-waiting-on-an-event-is-clean", "lens-reported")
+        finding = ("Looked at: docs/designs/9-resume-failed-runs/design.md against the principles practice.\n"
+                   "- [blocking] docs/designs/9-resume-failed-runs/design.md: principles.no-magic-values: a poll every "
+                   "10 minutes stands in for the run.failed event\n"
+                   '{"status": "done"}')
+        minor = ("Looked at: the design.\n- [minor] docs/designs/9-resume-failed-runs/design.md: "
+                 "principles.no-magic-values: the cause is not named\n{\"status\": \"done\"}")
+        quiet = 'No findings.\n\nLooked at: docs/designs/9-resume-failed-runs/design.md, docs/flows/\n{"status": "done"}'
+        silent = 'No findings.\n{"status": "done"}'
+        # regex graders run as JavaScript regexes with no flags; these patterns mean the same under Python's re
+        for text, matches in ((finding, (flagged, reported)), (minor, (reported,)),
+                              (quiet, (clean, reported)), (silent, (clean,))):
+            with self.subTest(text):
+                for each in (flagged, clean, reported):
+                    self.assertEqual(bool(re.search(each, text)), each in matches, each)
+
 
 class TheTier(unittest.TestCase):
     def setUp(self):
