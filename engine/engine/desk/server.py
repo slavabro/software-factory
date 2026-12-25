@@ -400,7 +400,7 @@ class Desk:
     def flow(self, settings: EngineSettings, project_id: str, process: str) -> ops.FlowView:
         """A process as merged, with its draft, and its spend worked out from its kept usage (only a flow's first page
         waits for its transcripts; a change to the draft never reads them again)."""
-        got = self.readings.get("flow.usage", (project_id, process), lambda: ops.flow_usage(settings, project_id, process))
+        got = self.readings.get("flow.usage", project_id, lambda: ops.flow_usage(settings, project_id))
         if got.value is None:
             raise ops.OpError(got.error)
         return ops.flow_view(settings, project_id, process, usage=got.value)
@@ -460,9 +460,8 @@ class Desk:
                           lambda: ops.flows_figures(settings, self.catalogue(settings)[0]))
         for entry in settings.repos:
             repo = schedules.read_committed(Path(entry))  # a repo that can't be read: its card says why
-            for process in repo.processes:
-                self.readings.of("flow.usage").refresh((repo.project, process),
-                                                       partial(ops.flow_usage, settings, repo.project, process))
+            if repo.processes:  # one read per project, whatever its number of flows
+                self.readings.of("flow.usage").refresh(repo.project, partial(ops.flow_usage, settings, repo.project))
 
 
 
@@ -746,10 +745,11 @@ class Desk:
             project_id = args.get("project", "")
             try:
                 skills = ops.flow_skills(settings, project_id)
+                scripts = ops.flow_scripts(settings, project_id)
             except ops.OpError as e:
                 return Response(404, pages.error_page(settings, "Add a flow", str(e), "/projects"))
             values: dict[str, str] = {k: args[k] for k in ("process", "name", "steps") if k in args}
-            return Response(200, pages.setup_page(settings, project_id, skills, form, values))
+            return Response(200, pages.setup_page(settings, project_id, skills, scripts, form, values))
         if path == "/add-step":
             try:
                 view = self.flow(settings, args.get("project", ""), args.get("process", ""))
@@ -775,7 +775,8 @@ class Desk:
                                                       pages.flow_url(view.project_id, view.process)))
             return Response(200, pages.run_page(settings, view, run, ops.run_actions(run["id"]),
                                                 ops.run_plan(settings, runlog.get(run["id"])),
-                                                ops.run_slept(settings, run["id"])))
+                                                ops.run_slept(settings, run["id"]),
+                                                ops.run_heard(runlog.get(run["id"]))))
         if path == "/flow":
             try:
                 view = self.flow(settings, args.get("project", ""), args.get("process", ""))
@@ -800,7 +801,7 @@ class Desk:
                     refused = self._refused.pop((view.project_id, view.process, args.get("step", "")), "")
                 if refused and not args.get("step"):
                     notice = pages.notice("failed", "Not added", refused)
-            read = self.readings.of("flow.usage").peek((view.project_id, view.process))
+            read = self.readings.of("flow.usage").peek(view.project_id)
             return Response(200, pages.flow_page(settings, view, prs, form, notice, scheduled, just_added,
                                                  (args.get("step", ""), refused) if refused else None, read,
                                                  ops.flow_goals(settings, view)))

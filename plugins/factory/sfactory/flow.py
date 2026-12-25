@@ -47,7 +47,6 @@ from .config import Config
 from .merge import queue as lane_queue
 
 TAIL_LINES = 20  # of an action's output, shown to whoever runs the step; never stored
-WHY_LINES = 25  # lines of a failed check's output kept: a checker's explanation is a paragraph, not a line
 
 
 class FlowError(ValueError):
@@ -326,7 +325,7 @@ def failure_text(results: list[dict[str, Any]], problem: str = "", declared: str
         return declared.strip()
     failed = next((r for r in reversed(results) if r["code"] != 0 and r["blocking"]), None)
     if failed is not None:
-        return f"`{failed['name']}` failed ({causes.said(failed['code'])}):\n" + "\n".join(failed["tail"][-WHY_LINES:])
+        return f"`{failed['name']}` failed ({causes.said(failed['code'])}):\n" + "\n".join(failed["tail"])
     return problem
 
 
@@ -1348,8 +1347,6 @@ def head_moved(run: runlog.Run, row: runlog.StepRow) -> str:
             "rebases or resets; it leaves its changes in the worktree and the factory commits them")
 
 
-COMMIT_FILES = 8  # paths a step's commit message names; the rest are counted
-COMMIT_SUBJECT = 100  # characters of a step commit's subject line, at most
 UNREAD = targets.UNREAD
 
 
@@ -1362,12 +1359,10 @@ def commit_message(project: sdlc.Project, run: runlog.Run, row: runlog.StepRow, 
     cannot be read (a task not in the board's copy, a tracker that cannot be opened) is left out: the commit is never
     refused."""
     _, mention = targets.naming(project.cfg, run.target, run.subject)
-    subject = delivery.headline(project.cfg, run, entry["name"])
-    if len(subject) > COMMIT_SUBJECT:
-        subject = subject[:COMMIT_SUBJECT - 1].rstrip() + "…"
+    # git's convention: the subject is the message's first line, whole; what it changed is the body, every path
+    subject = " ".join(delivery.headline(project.cfg, run, entry["name"]).split())
     paths = [f["path"] for f in files]
-    changed = (f"Changed {outputs.tally_words(files)}: " + ", ".join(paths[:COMMIT_FILES])
-               + (f" and {len(paths) - COMMIT_FILES} more" if len(paths) > COMMIT_FILES else "") + ".") if paths else ""
+    changed = (f"Changed {outputs.tally_words(files)}: " + ", ".join(paths) + ".") if paths else ""
     origin = (f"{entry['name']}, in {run.process} run {run.id}, step {row.seq}" + (f" (attempt {row.attempt})" if row.attempt > 1 else "")
               + f": {'ok' if ok else 'failed'}.")
     return "\n\n".join(p for p in (subject, changed, origin, mention) if p)
@@ -1506,12 +1501,13 @@ def _actions(run: runlog.Run, seq: int, attempt: int, step: str, phase: str,
 
 
 def _why(results: list[dict[str, Any]]) -> str:
-    """Why the actions stopped: the blocking one that failed, its exit code and what it printed (the last WHY_LINES
-    lines, 1500 characters at most), so a person reads the reason without re-running the hook."""
+    """Why the actions stopped: the blocking one that failed, its exit code and the end of what it printed (its kept
+    tail, 1500 characters at most) with where the full output is, so a person reads the reason without re-running
+    the hook."""
     failed = next((r for r in reversed(results) if r["code"] != 0 and r["blocking"]), None)
     if failed is None:
         return ""
-    said = "\n".join(failed["tail"][-WHY_LINES:]).strip()
+    said = "\n".join(failed["tail"]).strip()
     head = f"`{failed['name']}` failed ({causes.said(failed['code'])})"
     if failed.get("log"):
         head += f"\nFull output: {failed['log']}"
@@ -1713,7 +1709,7 @@ def check_feedback(results: list[dict[str, Any]]) -> str:
     failed = next((r for r in reversed(results) if r["code"] != 0 and r["blocking"]), None)
     if failed is None:
         return ""
-    shown = "\n".join(failed["tail"][-WHY_LINES:])
+    shown = "\n".join(failed["tail"])
     return (f"The check `{failed['name']}` ran after you said you were done and failed ({causes.said(failed['code'])}). "
             f"Its output:\n\n{shown}\n\nFix what it names, then say you are done; the check runs again.")
 
@@ -1959,7 +1955,6 @@ def outputs_text(run: runlog.Run) -> str:
     return "\n".join(lines)
 
 
-NOTE_LIMIT = 4000  # characters of a person's note with their answer
 
 
 def takes_note(entry: dict[str, Any]) -> bool:
@@ -2024,9 +2019,9 @@ def _answer(project: sdlc.Project, run: runlog.Run, step: str, outcome: str, who
 
 def asked_outcomes(run_id: str, step: str) -> list[str]:
     """The answers the question a step waits on takes: continue or stop past its budget or after it failed the same way
-    again, else the person's words."""
-    return [CONTINUE, STOP] if agentsession.waiting_kind(run_id, step) in (agentsession.OVER_BUDGET, AGAIN) \
-        else [ANSWERED]
+    again, or while its session is overdue (keep waiting, or stop the run), else the person's words."""
+    kind = agentsession.waiting_kind(run_id, step)
+    return [CONTINUE, STOP] if kind in (agentsession.OVER_BUDGET, AGAIN, agentsession.OVERDUE) else [ANSWERED]
 
 
 def _answer_asked(project: sdlc.Project, run: runlog.Run, step: str, outcome: str, who: str, person: bool,
@@ -2041,7 +2036,7 @@ def _answer_asked(project: sdlc.Project, run: runlog.Run, step: str, outcome: st
     if said := answer_refusal(asked_outcomes(run.id, step), False, outcome, person, note):
         raise FlowError(said)
     brief.path_for(run.id, step).unlink(missing_ok=True)
-    words = note.strip()[:NOTE_LIMIT] or outcome
+    words = note.strip() or outcome
     kept = agentsession.answer(run.id, step, words, who)
     if kept is None:
         raise FlowError(f"step `{step}` asks nothing: it is not waiting for an answer")
@@ -2051,7 +2046,7 @@ def _answer_asked(project: sdlc.Project, run: runlog.Run, step: str, outcome: st
         if kind == agentsession.OVER_BUDGET and outcome == CONTINUE:  # one more budget for the step in this run
             runlog.hook(run.id, row.seq, runlog.GRANTED, "a person gave it a fresh budget", "person", 0, 0.0)
     if kind == AGAIN:
-        return _answer_again(project, run, step, outcome, who, note.strip()[:NOTE_LIMIT])
+        return _answer_again(project, run, step, outcome, who, note.strip())
     if outcome == STOP:
         _end(project, run.id, step, "failed", f"it ran past its time budget, and {who or 'a person'} said stop",
              checked=True, cause=runlog.BUDGET)
@@ -2104,7 +2099,7 @@ def _keep_words(run_id: str, row: runlog.StepRow, step: str, note: str) -> None:
     """The person's words with their answer, kept with the step."""
     if note.strip():
         runlog.output_begin(run_id, row.seq, step, row.attempt, "")
-        runlog.output_end(run_id, row.seq, note=note.strip()[:NOTE_LIMIT])
+        runlog.output_end(run_id, row.seq, note=note.strip())
 
 
 # ---- spend per step ------------------------------------------------------------------------------------------------
@@ -2318,7 +2313,8 @@ def usage_of(projects: Mapping[str, sdlc.Project], since: dt.datetime, current: 
     return {n: Usage(since, tuple(rs)) for n, rs in by_project.items()}
 
 
-def usage(project: sdlc.Project, pid: str, since: dt.datetime) -> Usage:
+def usage(project: sdlc.Project, since: dt.datetime) -> Usage:
+    """One project's `Usage` since `since`, for every flow of it (`project_spend` takes each flow's part)."""
     return usage_of({project.cfg.project: project}, since, project.cfg.root)[project.cfg.project]
 
 
@@ -2328,7 +2324,7 @@ def project_spend(project: sdlc.Project, pid: str, since: dt.datetime, read: Usa
     """`spend` over the usage store and the run log, with `times` (flowstats.measure) for the flow and each step
     (`read`: what `usage` read already, for this process; `runs` and `reasons`: the project's runs since `read.since`,
     any process, and the words kept with their steps, when the caller read them once for many flows)."""
-    read = read or usage(project, pid, since)
+    read = read or usage(project, since)
     runs = (runlog.runs(project.cfg.project, pid, read.since) if runs is None
             else [r for r in runs if r.process == pid])
     reasons = runlog.reasons(project.cfg.project, read.since) if reasons is None else reasons
@@ -3010,11 +3006,15 @@ def skills_at(root: Path, ref: str, skills_dirs: list[str]) -> dict[str, str]:
 
 
 def parse_steps(spec: str) -> list[tuple[str, str]]:
-    """`design-task, review-design:opus, approve, implement-feature:opus, verify` -> [(item, model or "")]. A
-    `:model` gives the step its own context on that model; without one it runs in the conversation."""
+    """`design-task, review-design:opus, approve, factory:skillcheck, verify` -> [(item, model or "")]. A `:model`
+    gives the step its own context on that model; without one it runs in the conversation. A script block is named
+    by its ref (`factory:<id>`, `repo:<id>`)."""
     out = []
     for raw in spec.replace("\n", ",").split(","):
         item, _, model = raw.strip().partition(":")
+        if item in ("factory", "repo") and model:
+            name, _, model = model.partition(":")
+            item = f"{item}:{name}"
         if item:
             out.append((item.strip(), model.strip()))
     if not out:
@@ -3022,10 +3022,19 @@ def parse_steps(spec: str) -> list[tuple[str, str]]:
     return out
 
 
+def script_blocks(project: sdlc.Project) -> dict[str, str]:
+    """The script blocks a new flow can use (ref -> what it does): the factory's and the repo's own that run in a
+    session, where a flow `init` builds runs. A step code can do is one of these, never an agent (engineering rules
+    §7)."""
+    return {ref: b.does for ref, b in sorted(project.blocks.items())
+            if b.kind == "script" and not ref.startswith("skill:") and "session" in b.runs_in}
+
+
 def build_process(pid: str, name: str, steps: list[tuple[str, str]], skills: dict[str, str],
-                  models: list[str]) -> dict[str, Any]:
-    """The process a step list makes; each skill is a step as is (`skill:<name>`). Pure, so a page can show it before
-    anything is written; sdlc's writer validates it when it is written."""
+                  models: list[str], scripts: dict[str, str] | None = None) -> dict[str, Any]:
+    """The process a step list makes; each skill is a step as is (`skill:<name>`), each script block (`scripts`, from
+    `script_blocks`) a script step. Pure, so a page can show it before anything is written; sdlc's writer validates
+    it when it is written."""
     if not sdlc.ID.fullmatch(pid):
         raise FlowError(f"`{pid}`: a flow's id is lowercase letters, digits and dashes, e.g. feature-delivery")
     proc_steps: list[dict[str, Any]] = []
@@ -3044,13 +3053,20 @@ def build_process(pid: str, name: str, steps: list[tuple[str, str]], skills: dic
                 step["on_fail"] = {"back_to": agents[-1]}
         elif item == "open-pr":
             step = {"id": "open-pr", "block": "factory:open-pr"}
+        elif item.startswith(("factory:", "repo:")):
+            if item not in (scripts or {}):
+                raise FlowError(f"`{item}` is not a script block a flow here can run ({', '.join(scripts or {}) or 'none'})")
+            if model:
+                raise FlowError(f"`{item}` takes no model: code runs it")
+            step = {"id": item.partition(":")[2], "block": item}
         elif item in skills:
             step = {"id": item, "block": f"skill:{item}"}  # the skill itself: no block file
             if model:
                 step["model"] = model  # its own context, on that model
         else:
             known = ", ".join(sorted(skills)) or "none found"
-            raise FlowError(f"`{item}` is not a skill of this repo ({known}) nor approve, verify or open-pr")
+            raise FlowError(f"`{item}` is not a skill of this repo ({known}) nor approve, verify, open-pr or a script "
+                            "block (factory:<id>, repo:<id>)")
         if step["id"] in {s["id"] for s in proc_steps}:
             raise FlowError(f"`{item}` is in the list twice")
         if model and item in SPECIAL_STEPS:
@@ -3070,7 +3086,8 @@ def init_flow(root: Path, pid: str, name: str, steps: list[tuple[str, str]]) -> 
     project = sdlc.load(cfg)
     if pid in project.processes and pid not in project.factory_flows:  # one the factory ships may be written over by the project's own
         raise FlowError(f"a flow `{pid}` already exists in {project.dir / 'processes'}")
-    process = build_process(pid, name, steps, skills_in(root, cfg.sdlc.skills_dirs), project.catalog.models)
+    process = build_process(pid, name, steps, skills_in(root, cfg.sdlc.skills_dirs), project.catalog.models,
+                            script_blocks(project))
     written = []
     toml = root / config_mod.CONFIG_NAME
     if not toml.is_file():
@@ -3308,7 +3325,9 @@ def waiting(project: sdlc.Project, run: runlog.Run) -> dict[str, Any] | None:
                 "shows": "", "outcomes": asked_outcomes(run.id, entry["id"]), "exits": {}, "since": open_step.begun,
                 "executor": run.executor,
                 "approve_note": False, "author": "", "goes_on": "", "goes_to": "", "discuss": False,
-                "question": question, "handled": "support" if support else ""}
+                "question": question, "handled": "support" if support else "",
+                # overdue: the session works on, so the run does not wait for the person (it holds its place)
+                "working": agentsession.waiting_kind(run.id, entry["id"]) == agentsession.OVERDUE}
     if entry is None or entry["kind"] != "human":
         return None
     return {"run": run.id, "project": run.project, "process": run.process, "asks": entry.get("asks", "always"),
