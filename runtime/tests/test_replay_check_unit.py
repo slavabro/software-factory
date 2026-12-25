@@ -25,6 +25,7 @@ from temporalio.worker import Interceptor, Plugin
 
 from factory_runtime.temporal import WorkerDefinition, activity_names
 from factory_runtime.temporal.definition import DYNAMIC
+from factory_runtime.temporal.liveness import Liveness
 from factory_runtime.temporal.patches import PatchReport, PatchStatus, RunRef, history_markers
 from factory_runtime.temporal import replay_check
 from factory_runtime.temporal.replay_check import (
@@ -134,7 +135,9 @@ class WorkerDefinitionTest(unittest.TestCase):
         self.assertIs(replayer["workflow_runner"], defn.workflow_runner)
         self.assertIs(replayer["data_converter"], defn.data_converter)
         self.assertEqual(replayer["namespace"], "prod")
-        self.assertEqual(replayer["interceptors"], [tracing, other])
+        *own, rule = replayer["interceptors"]
+        self.assertEqual(own, [tracing, other])
+        self.assertIsInstance(rule, Liveness)  # the one liveness rule, last on both (temporal/liveness.py)
         self.assertEqual(replayer["workflow_failure_exception_types"], [FailureOne])
         for client_interceptors, given in (([], [tracing, other]), ([tracing], [other])):
             with self.subTest(client_interceptors=client_interceptors):
@@ -142,7 +145,9 @@ class WorkerDefinitionTest(unittest.TestCase):
                 with mock.patch("factory_runtime.temporal.definition.Worker") as worker:
                     defn.worker(client_for(defn, interceptors=client_interceptors), activities=ACTIVITIES)
                 kwargs = worker.call_args.kwargs
-                self.assertEqual(kwargs["interceptors"], given)
+                *own, last = kwargs["interceptors"]
+                self.assertEqual(own, given)
+                self.assertEqual((type(last), last.heartbeat_timeout), (Liveness, rule.heartbeat_timeout))
                 self.assertEqual(kwargs["workflow_failure_exception_types"], [FailureOne])
                 self.assertIs(kwargs["workflow_runner"], defn.workflow_runner)
 

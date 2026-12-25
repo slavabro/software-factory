@@ -169,10 +169,18 @@ class WorkerDefinition:
             workflows=list(self.workflows),
             activities=list(activities),
             workflow_runner=self.workflow_runner,
-            interceptors=self._interceptors_beyond(client),
+            interceptors=[*self._interceptors_beyond(client), *self._liveness()],
             workflow_failure_exception_types=list(self.workflow_failure_exception_types),
             **options,
         )
+
+    def _liveness(self) -> list[Interceptor]:
+        """The one liveness rule (temporal/liveness.py) every worker of the definition carries, so no product can leave
+        it out: a worker that dies mid-activity is noticed within the bound (`settings.heartbeat_timeout_seconds`,
+        else the runtime's own), and the activity goes to its retry policy. None added when the definition has one."""
+        from factory_runtime.temporal.liveness import Liveness
+
+        return [] if any(isinstance(i, Liveness) for i in self.interceptors) else [Liveness.of(self.settings)]
 
     def _interceptors_beyond(self, client: Client) -> list[Interceptor]:
         """The interceptors to hand `Worker` on top of the client's: `Worker` puts the client's worker interceptors
@@ -207,7 +215,7 @@ class WorkerDefinition:
             workflow_runner=self.workflow_runner,
             namespace=namespace,
             data_converter=self.data_converter,
-            interceptors=[*self.interceptors, *extra_interceptors],
+            interceptors=[*self.interceptors, *self._liveness(), *extra_interceptors],
             workflow_failure_exception_types=list(self.workflow_failure_exception_types),
             **options,
         )

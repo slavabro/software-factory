@@ -15,6 +15,7 @@ from temporalio import activity
 from temporalio.client import WorkflowExecutionStatus, WorkflowFailureError, WorkflowUpdateFailedError
 from temporalio.exceptions import ApplicationError
 
+from factory_runtime.temporal import TemporalSettings
 from factory_runtime.testing import make_worker, time_skipping_env
 from tests.process_server_workflows import CancellableRecordingChild, MockChildWorkflow, MockSlowChildWorkflow
 from tests.process_workflows import (
@@ -698,7 +699,8 @@ class StepPolicyTest(ProcessServerCase):
         async with self.worker([report_heartbeat_timeout_activity]):
             result = await self.run_process(LinearProcessWorkflow.run, process_def)
         self.assertEqual(result["with_hb"], 7)
-        self.assertIsNone(result["without_hb"])
+        # none of its own: the worker's one liveness bound (temporal/liveness.py; make_worker carries it)
+        self.assertEqual(result["without_hb"], TemporalSettings.heartbeat_timeout_seconds)
 
 
 # ===========================================================================

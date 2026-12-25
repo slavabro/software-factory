@@ -57,7 +57,8 @@ SETTINGS = [FACTORY / "sfactory" / p for p in (
     "config.py", "costconfig.py", "supportsettings.py", "branches/settings.py", "ci/settings.py",
     "deploy/settings.py", "look/settings.py", "machine/settings.py", "merge/settings.py", "tasks/settings.py",
     "engine.py")] + [  # engine.py: engine.toml's keys its own processes read (Shared)
-    ROOT / "engine" / "engine" / "settings.py"]
+    ROOT / "engine" / "engine" / "settings.py",
+    ROOT / "runtime" / "factory_runtime" / "temporal" / "settings.py"]  # a product's Temporal settings (TemporalSettings)
 
 # The words of a name that say its value is a time, a wait, a try count, an interval, a cap or a threshold.
 WORDS = frozenset("""timeout timeouts wait waits interval delay grace retry retries attempt attempts tries every fresh

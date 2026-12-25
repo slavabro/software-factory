@@ -22,23 +22,32 @@ class TemporalSettings:
     warn_bytes: int = BLOB_SIZE_WARN  # one still that big once compressed is logged as a warning
     tls: bool = False  # True for a server behind TLS (Temporal Cloud); mTLS: pass a TLSConfig to get_client
     api_key: str | None = field(default=None, repr=False)  # Temporal Cloud API key; implies TLS
+    # how long a running activity's worker may go unheard before Temporal takes it as lost and the activity goes to its
+    # retry policy: the one liveness bound every worker the runtime builds carries (temporal/liveness.py). A product
+    # weighs a loss noticed sooner against a busy machine's pause taken for one; the factory's engine passes its own
+    # (engine.toml `heartbeat_timeout_seconds`)
+    # chosen: a worker's death has no event anyone hears, only its silence
+    heartbeat_timeout_seconds: int = 180
 
     def __post_init__(self) -> None:
         if not self.task_queue or not self.server_url or not self.namespace:
             raise ValueError("TemporalSettings needs a task_queue, server_url and namespace")
         if self.compress_min_bytes < 1 or self.warn_bytes < 1:
             raise ValueError("payload limits must be at least 1 byte")
+        if self.heartbeat_timeout_seconds < 1:
+            raise ValueError("heartbeat_timeout_seconds must be at least 1 second")
 
     @classmethod
     def from_env(cls, prefix: str = "TEMPORAL_", **defaults: Any) -> TemporalSettings:
-        """`<prefix>` + TASK_QUEUE, SERVER_URL, NAMESPACE, COMPRESS_MIN_BYTES, WARN_BYTES, TLS, API_KEY;
+        """`<prefix>` + TASK_QUEUE, SERVER_URL, NAMESPACE, COMPRESS_MIN_BYTES, WARN_BYTES, TLS, API_KEY,
+        HEARTBEAT_TIMEOUT_SECONDS;
         `defaults` fill what the environment leaves out."""
         values: dict[str, Any] = dict(defaults)
         for f in fields(cls):
             raw = os.environ.get(prefix + f.name.upper())
             if raw is None:
                 continue
-            if f.name.endswith("_bytes"):
+            if f.name.endswith(("_bytes", "_seconds")):
                 values[f.name] = int(raw)
             elif f.name == "tls":
                 values[f.name] = raw.strip().lower() in {"1", "true", "yes", "on"}

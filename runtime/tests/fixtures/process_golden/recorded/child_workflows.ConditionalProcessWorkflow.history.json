@@ -1562,8 +1562,8 @@
     },
     "scheduleToCloseTimeout": "315360000s",
     "scheduleToStartTimeout": "315360000s",
-    "startToCloseTimeout": "60s",
-    "heartbeatTimeout": "0s",
+    "startToCloseTimeout": "315360000s",
+    "heartbeatTimeout": "180s",
     "workflowTaskCompletedEventId": "93",
     "retryPolicy": {
      "initialInterval": "1s",

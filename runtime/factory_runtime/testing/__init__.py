@@ -2,7 +2,8 @@
 
 - `make_worker(client, passthrough=…, **kwargs)`: a drop-in for `Worker(...)` built with the production sandbox
   runner and the strict import policy, so a workflow that pulls settings or I/O into the sandbox is reported in
-  tests, not in production. Pass `workflow_runner=` to override.
+  tests, not in production, and with the one liveness rule (`Liveness`, temporal/liveness.py) unless `interceptors=`
+  carries one. Pass `workflow_runner=` to override.
 - `time_skipping_env(...)`: the SDK's time-skipping test server with the shared data converter.
 - `local_env(**kwargs)`: the SDK's local dev server (`WorkflowEnvironment.start_local`), the shared data converter
   unless one is passed. Both are guarded so the server never outlives its test run, however the run ends
@@ -41,6 +42,11 @@ def make_worker(client: Client, passthrough: Iterable[str] = (), **kwargs: Any) 
         kwargs["workflow_runner"] = build_workflow_runner(
             (*passthrough, *TEST_PASSTHROUGH_MODULES), import_policy=STRICT_IMPORT_POLICY
         )
+    from factory_runtime.temporal.liveness import Liveness
+
+    given = list(kwargs.get("interceptors", ()))
+    if not any(isinstance(i, Liveness) for i in given):
+        kwargs["interceptors"] = [*given, Liveness.of()]  # as every worker the runtime builds (WorkerDefinition.worker)
     return Worker(client, **kwargs)
 
 

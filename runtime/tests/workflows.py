@@ -75,3 +75,25 @@ class Waiting:
     @workflow.run
     async def run(self) -> None:
         await workflow.wait_condition(lambda: False)
+
+
+@workflow.defn
+class LostWorker:
+    """Runs the activity `hang` on its own task queue as the runtime runs its own (no time of its own, one try) and says
+    how it ended: a worker that died mid-activity is noticed by the worker's liveness bound, not left pending. With
+    `elsewhere`, on that queue instead: the rule gives it nothing."""
+
+    @workflow.run
+    async def run(self, elsewhere: str = "") -> str:
+        from temporalio.exceptions import ActivityError, TimeoutError
+
+        from factory_runtime.process.steps import STEP_RETRY, UNTIL_IT_ENDS
+
+        try:
+            await workflow.execute_activity("hang", task_queue=elsewhere or None, start_to_close_timeout=UNTIL_IT_ENDS,
+                                            retry_policy=STEP_RETRY)
+        except ActivityError as e:
+            if isinstance(e.cause, TimeoutError):
+                return f"lost: {e.cause.type.name if e.cause.type else ''}"
+            raise
+        return "done"
