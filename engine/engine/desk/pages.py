@@ -300,8 +300,8 @@ def alert(key: str, word: str, html: str) -> str:
 
 
 def change_started(subject: str = "") -> str:
-    """A settings change whose settings.change run was still going when the page came back: it is started, not done,
-    and Runs shows its run. The one wording for every page that saves settings through a PR."""
+    """A settings change: its settings.change run is started, and opens the PR as it goes (a page never waits on a
+    run), so Runs shows it. The one wording for every page that saves settings through a PR."""
     lead = f"{e(subject)}: " if subject else ""
     return str(ui_detail.callout("running", f'{lead}the change runs now; its PR is opened in a moment '
                                  f'(<a href="/runs">Runs</a> shows its run); it applies once you merge it.',
@@ -604,10 +604,7 @@ def confirm_template_override(settings: EngineSettings, project_id: str, name: s
 
 
 def template_notice(args: dict[str, str]) -> str:
-    if not args.get("pr"):  # the settings.change run still going when the page came back
-        return change_started(args.get("name", ""))
-    return notice("running", "PR opened", f"{args.get('name', '')}: the override is opened as {args.get('pr', '')}; "
-                  "it applies once merged.")
+    return change_started(args.get("name", ""))
 
 
 def project_card(repo: ops.RepoView, gh: RepoGitHub | None, pins: tuple[str, ...] | None, full: bool,
@@ -1942,6 +1939,15 @@ def run_picture(plan: ops.EntryPlan, steps: list[dict[str, Any]]) -> str:
     return str(ui.flowchart(flowgraph.nodes(plan.entries, plan.stages, plan.title_of), node_face, OUTCOME_WORDS))
 
 
+def hook_line(a: dict[str, Any], settings: EngineSettings) -> str:
+    """One row of what a step did around its work: a command and its exit, or the event its wait was for, when it
+    happened and how long after the engine heard it (runlog.WOKE)."""
+    if a["phase"] == runlog.WOKE:
+        return (f'<li>woke: <code>{e(a["name"])}</code> came {when(datetime.fromisoformat(a["ts"]), settings)} · '
+                f'heard {took(a["seconds"])} later</li>')
+    return f'<li>{e(a["phase"])}: {e(a["name"])} · exit {e(a["code"])} · {took(a["seconds"])}</li>'
+
+
 def run_page(settings: EngineSettings, view: ops.FlowView, run: dict[str, Any], actions_done: list[dict[str, Any]],
              plan: ops.EntryPlan | None = None, slept: ops.Slept | None = None) -> str:
     by_id = {x["id"]: x for x in view.plan}
@@ -1951,8 +1957,7 @@ def run_page(settings: EngineSettings, view: ops.FlowView, run: dict[str, Any], 
     rows: list[Any] = []
     for s in run["steps"]:
         entry = by_id.get(s["step"], {"id": s["step"], "name": s["step"], "kind": "agent"})
-        did = "".join(f'<li>{e(a["phase"])}: {e(a["name"])} · exit {e(a["code"])} · {took(a["seconds"])}</li>'
-                      for a in acts.get(int(s["seq"]), []))
+        did = "".join(hook_line(a, settings) for a in acts.get(int(s["seq"]), []))
         attempt = "" if s["attempt"] == 1 else f' <span class="note">(attempt {s["attempt"]})</span>'
         did_html = f'<ul class="plain">{did}</ul>' if did else ""
         rows.append([f'<a id="step-{e(s["seq"])}"></a>{e(s["seq"])}', f'<strong>{e(entry["name"])}</strong>{attempt}{did_html}', face(entry),

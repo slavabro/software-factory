@@ -39,6 +39,7 @@ from engine.readings import READERS, Reading
 from engine.settings import NAMESPACE, EngineSettings
 from engine.worker import make_worker
 from tests.test_desk import Isolated, Served
+from tests import worker_fixture
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -1258,14 +1259,7 @@ class EngineFlowsTest(unittest.IsolatedAsyncioTestCase, Isolated, Served):
         self.worker = make_worker(self.client, self.settings, build=self.build)
 
     async def current(self) -> None:
-        args = parser().parse_args(["set-current", "--build-id", self.build])
-        for _ in range(50):
-            try:
-                await COMMANDS["set-current"](self.client, self.settings, args)
-                return
-            except Exception:  # noqa: BLE001
-                await asyncio.sleep(0.2)
-        self.fail("the worker's build never became current")
+        await worker_fixture.current(self, self.client, self.settings, self.build)
 
     async def result(self, workflow_id: str) -> dict[str, Any]:
         res = await asyncio.wait_for(self.client.get_workflow_handle(workflow_id).result(), timeout=120)
