@@ -185,7 +185,7 @@ class SilenceTest(unittest.TestCase):
             self.assertEqual(rec.entry(Path("."), "production/m1").seen, "2026-12-08T10:00:00Z")
 
     def test_the_minutes_are_checked(self):
-        for bad in ("1", "true", '"soon"'):
+        for bad in ("0", "true", '"soon"'):
             with self.subTest(bad=bad), self.assertRaises(settings.DeploySettingsError):
                 settings.parse(tomllib.loads(CONFIG + f"silent_after_minutes = {bad}\n")["deploy"], "f.toml")
 

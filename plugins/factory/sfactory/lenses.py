@@ -6,7 +6,7 @@ switches it off). Which of them a change calls for is matching, so it is code th
 run, and a skill reads the answer instead of re-judging a table in prose:
 
     factory lenses --changed [--base BRANCH]   the lenses the branch's diff against BRANCH (default branch) calls for
-    factory lenses --design FILE               the lenses a design file calls for, by the paths and words it holds
+    factory lenses --design FILE               the lenses a design file calls for, by its Scope (else the paths and words it holds)
     factory lenses --check-report FILE         the review gate's report (review.json) keeps its contract: exit 1 says why
     factory lenses --render FILE [--fix BAR]   the `## Review gate` block of a report, for a PR's body
 
@@ -99,9 +99,11 @@ def _says(lens: Lens, hits: list[str]) -> str:
 
 
 def calls_for(cfg: config_mod.Config, mode: str, *, paths: list[str] | None = None, text: str | None = None,
-              added: list[str] | None = None, guidance: Callable[[str], str] = lambda skill: "") -> dict[str, Any]:
+              added: list[str] | None = None, guidance: Callable[[str], str] = lambda skill: "",
+              scoped: bool = False) -> dict[str, Any]:
     """The lenses of `mode` the input calls for, each with its reason; `None` for an input means it could not be had, and
-    a lens that needs it runs (`complete` is then false)."""
+    a lens that needs it runs (`complete` is then false). `scoped`: the paths are a design's declared Scope, the whole of
+    what it touches, so its words decide nothing."""
     called, skipped, complete = [], [], True
     for lens in effective(cfg):
         if not lens.enabled:
@@ -117,7 +119,7 @@ def calls_for(cfg: config_mod.Config, mode: str, *, paths: list[str] | None = No
         unknown: list[str] = []
         # a design is read for paths and words, a diff for paths and added lines: the other mode's trigger is not "unknown", it
         # does not apply (a lens with only that trigger runs in this mode only for the triggers it has)
-        words, lines = mode == "design", mode == "code"
+        words, lines = mode == "design" and not scoped, mode == "code"
         if not (lens.when or (lens.when_text and words) or (lens.when_added and lines)):
             called.append({"name": lens.name, "skill": lens.skill, "mode": lens.mode, "why": "reviews every change",
                            "guidance": guidance(lens.skill), **({"practice": lens.practice} if lens.practice else {})})
@@ -148,6 +150,18 @@ def calls_for(cfg: config_mod.Config, mode: str, *, paths: list[str] | None = No
         else:
             skipped.append({"name": lens.name, "skill": lens.skill, "why": "nothing it covers is in this change"})
     return {"mode": mode, "complete": complete, "lenses": called, "skipped": skipped}
+
+
+def for_design(cfg: config_mod.Config, text: str, guidance: Callable[[str], str] = lambda skill: "") -> dict[str, Any]:
+    """The lenses a design calls for. A design that declares its `## Scope` (designscope.read) is matched by those files
+    alone: they are what it touches, checked and approved, while its words may only mention a page or a schema. One that
+    declares none is matched by the paths it names and its words."""
+    from . import designscope
+
+    scope, _ = designscope.read(text)
+    if scope is not None and scope.files:
+        return calls_for(cfg, "design", paths=list(scope.files), text=text, guidance=guidance, scoped=True)
+    return calls_for(cfg, "design", paths=named_paths(text), text=text, guidance=guidance)
 
 
 def _git(root: Path, *args: str) -> str | None:
@@ -461,7 +475,7 @@ def main(argv: list[str], cfg: config_mod.Config, out: Callable[[str], None] = p
             out(f"factory lenses: no design file {args.design}")
             return 1
         text = args.design.read_text()
-        found = calls_for(cfg, "design", paths=named_paths(text), text=text, guidance=guidance)
+        found = for_design(cfg, text, guidance)
     else:
         got = diff(cfg.root, args.base)
         found = (calls_for(cfg, "code", paths=got[0], added=got[1], guidance=guidance) if got
