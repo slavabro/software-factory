@@ -11,10 +11,12 @@ makes = ["review.json", "flags.json"]
 before = [{ name = "plan the review", run = "factory lenses --plan \"$FACTORY_OUT\" --design \"$(factory task design-path \"$FACTORY_SUBJECT\")\"" }]
 # the design's own rules, after every step that writes it (design, revision, review): a failing check goes back to the
 # same session, before anything later reads the design. It judges from the run: a run on no task's design has
-# nothing to check. Then every planned lens answered, the report is the one code builds from the answers (the agent
-# built it to apply it) with every finding marked, and the red flags are in shape.
+# nothing to check. Then REVIEW.md's file lists are drawn from the Files table (code's, never an agent's copy), every
+# planned lens answered, the report is the one code builds from the answers (the agent built it to apply it) with every
+# finding marked, and the red flags are in shape.
 after = [
   { name = "the design holds: it is there, its looks and its scope are declared right, and the task's blockers are links on it", run = "factory task step scope" },
+  { name = "REVIEW.md lists the Files table's files", run = "factory task step review-files" },
   { name = "every lens answered", run = "factory lenses --check-lens \"$FACTORY_OUT\"" },
   { name = "the report is code's, every finding is marked applied or not, and the red flags are in shape", run = "factory task step review-kept" },
 ]

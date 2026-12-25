@@ -257,6 +257,32 @@ def scope(env: Mapping[str, str], cwd: Path) -> str:
     return said
 
 
+def review_files(env: Mapping[str, str], cwd: Path) -> str:
+    """REVIEW.md's file lists, drawn from the design's Files table (designscope.review_lists) after every step that
+    writes the design, so the person approving reads the files the build will change and no agent's copy of them. The
+    step's commit holds the change. Nothing to draw for a run on no task's design, a design with no REVIEW.md yet, or
+    a Files table with problems (the design's check names them). Writes no result."""
+    run_id = env.get("FACTORY_RUN", "")
+    found_run = runlog.get(run_id) if run_id else None
+    if found_run is not None and not found_run.on("task"):
+        return NO_TASK_DESIGN
+    try:
+        run, root, settings, tracker = context(env, cwd)
+    except NoTracker:
+        return NO_TASK_DESIGN
+    path = board.find_design(cwd, settings.designs, tracker.get(run.on("task")))
+    review = (cwd / path).parent / "REVIEW.md" if path else None
+    if review is None or not review.is_file():
+        return "no REVIEW.md beside the design yet"
+    rows, problems = designscope.table((cwd / path).read_text())
+    if problems:
+        return "the Files table has problems (the design's check names them): REVIEW.md left as it is"
+    drawn = designscope.with_lists(review.read_text(), designscope.review_lists(rows))
+    if drawn != review.read_text():
+        review.write_text(drawn)
+    return f"REVIEW.md lists the Files table's {len(rows)} files"
+
+
 REVIEW_KEPT = ("review.json", "flags.json")  # what the design review keeps: its typed findings, the red flags it named
 
 
@@ -522,8 +548,7 @@ def close(env: Mapping[str, str], cwd: Path) -> str:
     run, _, _, tracker = context(env, cwd)
     key = run.on("task")
     ready = (rollouts.HEALTHY, rollouts.NONE)
-    landed = next((e for e in lane_queue.entries(run.project)
-                   if e.by == run.id and e.state == lane_queue.LANDED and e.rollout_state in ready), None)
+    landed = next(iter(lane_queue.entries(run.project, (lane_queue.LANDED,), by=run.id, rollout_in=ready)), None)
     if landed is None:
         raise StepError(f"the lane has not landed this run's change with a healthy rollout: {key} stays open")
     try:
@@ -647,8 +672,8 @@ def intake_create(env: Mapping[str, str], cwd: Path) -> str:
 
 
 MOVE_PACE = 1.0  # seconds between writes: trackers rate-limit creation (GitHub's secondary limits)
-STEPS = {"apply": apply, "start": start, "scope": scope, "widened": widened, "review-kept": review_kept,
-         "design-unasked": design_unasked, "approved": approved, "file-tasks": file_tasks,
+STEPS = {"apply": apply, "start": start, "scope": scope, "widened": widened, "review-files": review_files,
+         "review-kept": review_kept, "design-unasked": design_unasked, "approved": approved, "file-tasks": file_tasks,
          "close": close, "move-check": move_check, "move": move, "intake-context": intake_context,
          "intake-check": intake_check, "intake-create": intake_create}
 

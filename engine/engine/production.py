@@ -106,8 +106,9 @@ def flows_on(settings: EngineSettings, root: Path, project: str, environment: st
         return flow in processes and factory_targets.takes(processes[flow], env, environment)
 
     def row(plan: Any, name: str, does: str) -> EnvironmentFlow:
-        ran = [r for r in factory_runlog.runs(project, plan.flow) if r.target == env and r.subject == environment]
-        last = ran[-1] if ran else None
+        ran = factory_runlog.find(project, process=plan.flow, target=env, subject=environment, newest_first=True,
+                                  limit=1)
+        last = ran[0] if ran else None
         return EnvironmentFlow(
             name=name, does=does, action=plan.action, flow=plan.flow, last_run=last.id if last else "",
             last_result=(last.result or "") if last else "",
