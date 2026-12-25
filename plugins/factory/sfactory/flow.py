@@ -1323,23 +1323,25 @@ FULL_REVIEW = "full review"  # the person's words that ask a review gate to revi
 
 
 def review_plan(project: sdlc.Project, run: runlog.Run, step: str, root: Path,
-                chosen: list[dict[str, Any]]) -> dict[str, Any] | None:
-    """What the review gate `step` of the run reviews when it runs again (`lenses.plan_review`), from state alone: its
-    latest attempt that ended ok and kept a report (`lenses.REPORT`), the person's words since (FULL_REVIEW asks for a
-    full one), the bar the step after it holds the report to (`factory:review-bar`'s `fix`), and the branch's own change
-    since that report's head (a path only the default branch's catch-up merge changed is not the branch's:
-    `outputs.branch_paths`). With the plan, what a lens that runs again is told: `earlier` (the report's path),
-    `words` and `since` (its head). None when the step has not ended before in the run."""
+                chosen: list[dict[str, Any]], mode: str = "code") -> dict[str, Any] | None:
+    """What the review `step` of the run (the gate's, or a design's: `mode`) reviews when it runs again
+    (`lenses.plan_review`), from state alone: its latest attempt that ended ok and kept a report (`lenses.REPORT`), the
+    person's words since (FULL_REVIEW asks for a full one), the bar the step after it holds the report to
+    (`factory:review-bar`'s `fix`), and the branch's own change since the commit that attempt left (a design review
+    commits the findings it applied, which are not a move; a path only the default branch's catch-up merge changed is
+    not the branch's: `outputs.branch_paths`). The lenses a move calls for are those of the mode: a diff's by its paths
+    and added lines, a design's by its paths and added words. With the plan, what a lens that runs again is told:
+    `earlier` (the report's path), `words` and `since` (that commit). None when the step has not ended before."""
     rows = [r for r in run.steps if r.step == step and r.ended]
     if not rows:
         return None
     records = {o["seq"]: o for o in runlog.outputs(run.id)}
-    earlier, since, kept = None, rows[-1].seq, ""
+    earlier, since, kept, left = None, rows[-1].seq, "", ""
     for r in reversed(rows):
         if r.result == "ok" and any(k.get("name") == lenses.REPORT for k in records.get(r.seq, {}).get("kept") or []):
             kept = str(outputs.folder(run.id, step, r.attempt) / lenses.REPORT)
             earlier, _ = lenses.read_report(Path(kept))
-            since = r.seq
+            since, left = r.seq, str(records[r.seq].get("head") or "")
             break
     words = " ".join(str(records.get(r.seq, {}).get("note") or "") for r in run.steps
                      if r.seq > since and r.result in ("changes", "revise"))
@@ -1349,7 +1351,7 @@ def review_plan(project: sdlc.Project, run: runlog.Run, step: str, root: Path,
     bar = lenses.bar_of(input_values(project, run, bars[0], 1).get("fix", "")) if bars else lenses.bar_of("")
     moved: list[str] | None = None
     added: list[str] = []
-    head = str((earlier or {}).get("head") or "")
+    head = left or str((earlier or {}).get("head") or "")  # the commit the attempt left, else the one it read
     if earlier is not None and head:
         branch = project.cfg.default_branch
         try:
@@ -1364,8 +1366,8 @@ def review_plan(project: sdlc.Project, run: runlog.Run, step: str, root: Path,
                                                             *moved, timeout=REENTRY_GIT_TIMEOUT))
         except (OSError, subprocess.SubprocessError):  # a head git no longer has, a hung git: unknown, so full
             moved = None
-    calls = ({c["name"] for c in lenses.calls_for(project.cfg, "code", paths=moved, added=added)["lenses"]}
-             if moved else set())
+    calls = ({c["name"] for c in lenses.calls_for(project.cfg, mode, paths=moved, added=added,
+                                                  text="\n".join(added))["lenses"]} if moved else set())
     rules = config_mod.protected_paths(project.cfg)
     rules_moved = bool(moved and lenses.matching([*rules, *(f"{r}/**" for r in rules), "CLAUDE.md", "**/CLAUDE.md"],
                                                  moved))
