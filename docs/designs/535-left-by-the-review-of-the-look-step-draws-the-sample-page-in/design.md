@@ -22,26 +22,6 @@ The review of #528 left eight small faults in what it shipped: a stale comment, 
 | 10 | `tests/test_look_port.py` | Modify | `no_address` scenario for both drivers; each failed shot's whole `why` equals the port's sentence; quoted wording |
 | 11 | `tests/test_look_run.py` | Modify | `fetch` stubs return `Reply`; `--plan` on a page the server redirects fails |
 
-## Scope
-
-```toml
-files = [
-  ".factory.toml",
-  "plugins/factory/sfactory/look/port.py",
-  "plugins/factory/sfactory/look/providers/chrome.py",
-  "plugins/factory/sfactory/look/providers/memory.py",
-  "plugins/factory/sfactory/look/run.py",
-  "plugins/factory/sfactory/look/cli.py",
-  "docs/factory-toml.md",
-  "docs/designs/528-the-look-step-draws-the-sample-page-instead-of-the-page-the/REVIEW.md",
-  "engine/tests/test_desk_samples.py",
-  "tests/test_look_port.py",
-  "tests/test_look_run.py",
-]
-```
-
-`.factory.toml` is the project's rules file: the build may change it only by the one comment line.
-
 ## Technical Design
 
 ### Before and after

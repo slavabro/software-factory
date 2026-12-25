@@ -272,18 +272,19 @@ class RunTests(Base):
             self.assertEqual(flow.answer_prompt(run.id, "design"), "")  # nothing to give it yet
             with self.assertRaisesRegex(flow.FlowError, "your answer is its words"):
                 flow.answer(p, run.id, "design", "answered")
-            flow.answer(p, run.id, "design", "answered", who="cli", person=True, note="The orders table")
+            said = "The orders table" + ", and why" * 1_000  # a person's words are kept whole, however many
+            flow.answer(p, run.id, "design", "answered", who="cli", person=True, note=said)
             with self.assertRaisesRegex(flow.FlowError, "asks nothing"):
                 flow.answer(p, run.id, "design", "answered", who="cli", person=True, note="Another")
             self.assertIsNone(flow.waiting(p, runlog.get(run.id)))
             self.assertEqual(brief.waiting(), [])
-            self.assertIn("The person answered:\n\nThe orders table", flow.answer_prompt(run.id, "design"))
+            self.assertIn(f"The person answered:\n\n{said}", flow.answer_prompt(run.id, "design"))
             self.assertEqual(runlog.get(run.id).open_step.step, "design")  # the same step goes on
             flow.end(p, run.id, "design", "ok")
             self.assertEqual(flow.answer_prompt(run.id, "design"), "")
         [row] = [s for s in runlog.get(run.id).steps]
         self.assertEqual((row.step, row.attempt, row.result), ("design", 1, "ok"))
-        self.assertIn("asked “Which table is the source?”, answered “The orders table”", runlog.outputs(run.id)[0]["note"])
+        self.assertIn(f"asked “Which table is the source?”, answered “{said}”", runlog.outputs(run.id)[0]["note"])
 
     def test_a_step_past_its_budget_asks_continue_or_stop_and_the_wait_is_the_persons(self):
         run = runlog.start(SHOP, str(self.repo), "feature", target="task", subject="T-7", session="s9")
@@ -400,10 +401,10 @@ class RunTests(Base):
             self.assertEqual((nxt["step"]["id"], nxt["how"], nxt["outcomes"]), ("design", "ask", ["continue", "stop"]))
 
     def test_a_failed_checks_reason_keeps_its_output_bounded(self):
-        tail = [f"line {n}" for n in range(1, 41)]
+        tail = [f"line {n}" for n in range(1, flow.TAIL_LINES + 1)]  # what an action's record keeps of its output
         why = flow._why([{"name": "gate", "code": 2, "blocking": True, "tail": tail}])
-        self.assertTrue(why.startswith("`gate` failed (exit 2):\nline 16\n"), why)  # the last 25 lines
-        self.assertTrue(why.endswith("line 40"))
+        self.assertTrue(why.startswith("`gate` failed (exit 2):\nline 1\n"), why)  # the kept tail, not cut again
+        self.assertTrue(why.endswith(f"line {flow.TAIL_LINES}"))
         long = flow._why([{"name": "gate", "code": 2, "blocking": True, "tail": ["x" * 200] * 30}])
         self.assertEqual(len(long), len("`gate` failed (exit 2)") + 1500)  # its output at most 1500 characters
         self.assertEqual(flow._why([{"name": "gate", "code": 2, "blocking": True, "tail": []}]), "`gate` failed (exit 2)")
@@ -974,6 +975,26 @@ class InitTests(Base):
         self.assertTrue(any("block `skill:gone` not found (factory:<id>, repo:<id> or skill:<name>)" in err
                             for err in sdlc.check(config.load(repo)).errors))
 
+    def test_init_takes_script_blocks_so_code_does_what_code_can(self):
+        """Engineering rules §7: a step code can do is a script step, so a new flow is built from scripts as well as
+        from the repo's skills: the factory's own (`factory:<id>`) and the repo's (`repo:<id>`)."""
+        repo = bare_project(self.base)
+        self.assertEqual(flow.parse_steps("land, factory:skillcheck, repo:lint:opus"),
+                         [("land", ""), ("factory:skillcheck", ""), ("repo:lint", "opus")])
+        written = flow.init_flow(repo, "tidy", "Tidy", flow.parse_steps("land, factory:skillcheck"))
+        self.assertEqual(sdlc.check(config.load(repo)).errors, [])
+        entries = flow.plan(sdlc.load(config.load(repo)), "tidy")
+        self.assertEqual([(e["id"], e["kind"]) for e in entries],
+                         [("land", "agent"), ("skillcheck", "script"), ("open-pr", "script")])
+        self.assertTrue(written)
+        scripts = flow.script_blocks(sdlc.load(config.load(repo)))
+        self.assertEqual(scripts.get("factory:skillcheck"), sdlc.factory_blocks()["factory:skillcheck"].does)
+        self.assertNotIn("factory:approve", scripts)  # a person's decision is no script
+        for spec, needle in (("land, factory:skillcheck:opus", "takes no model"),
+                             ("land, factory:nope", "not a script block"), ("land, factory:approve", "not a script block")):
+            with self.subTest(spec=spec), self.assertRaisesRegex(flow.FlowError, needle):
+                flow.init_flow(repo, "other", "Other", flow.parse_steps(spec))
+
     def test_init_refuses_what_it_cant_build_and_leaves_nothing_behind(self):
         repo = bare_project(self.base)
         for spec, needle in (("design-task,nope", "not a skill of this repo"), ("land:gpt", "not a model"),
@@ -1294,7 +1315,7 @@ class PreapprovedTests(Base):
     """A human step a run was started to pass (its data says so) and an earlier step agreed to (it kept a file): through
     `flow.advance` on the shipped flows' own plans and a real run log; nothing runs."""
 
-    RULE = {"data": "design_preapproved", "if_kept": {"from": "review", "file": "auto-ok.md"}}
+    RULE = {"data": "design_preapproved", "if_kept": {"from": "design-unasked", "file": "auto-ok.md"}}
 
     def setUp(self):
         super().setUp()
@@ -1310,13 +1331,14 @@ class PreapprovedTests(Base):
         return view["step"]["id"] if view["state"] == "step" else f"done:{view['result']}"
 
     def to_approval(self, run_id: str, kept: int | None) -> None:
-        """Every step up to the design approval ends ok; the review keeps `auto-ok.md` of `kept` bytes (None: none)."""
+        """Every step up to the design approval ends ok; the rule after the review keeps `auto-ok.md` of `kept` bytes
+        (None: none)."""
         order = [e["id"] for e in flow.plan(self.p, runlog.get(run_id).process)]
         first = order.index(self.next(run_id))
         for step in order[first:order.index("approve")]:
             row = runlog.begin(run_id, step)
             runlog.output_begin(run_id, row.seq, step, row.attempt, "")
-            if step == "review" and kept is not None:
+            if step == "design-unasked" and kept is not None:
                 runlog.output_end(run_id, row.seq, kept=[{"name": "auto-ok.md", "bytes": kept, "sha256": ""}])
             runlog.end(run_id, "ok")
 
@@ -1340,8 +1362,8 @@ class PreapprovedTests(Base):
     def test_only_the_latest_review_counts(self):
         run_id = self.start(design_preapproved="yes")
         self.to_approval(run_id, 40)
-        row = runlog.begin(run_id, "review")  # reviewed once more, and this time it kept no file
-        runlog.output_begin(run_id, row.seq, "review", row.attempt, "")
+        row = runlog.begin(run_id, "design-unasked")  # judged once more, and this time it kept no file
+        runlog.output_begin(run_id, row.seq, "design-unasked", row.attempt, "")
         runlog.end(run_id, "ok")
         entry = {e["id"]: e for e in flow.plan(self.p, "feature-delivery")}["approve"]
         self.assertFalse(flow.preapproved(self.p, runlog.get(run_id), entry))

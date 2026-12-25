@@ -170,6 +170,19 @@ class TheGuard(unittest.TestCase):
         nobody = queue(card("1"), asks=())
         self.assertIn("use Start, by hand", dispatch.check({"starts": [pick("1", MAIN, "complex")]}, nobody)[1]["1"])
 
+    def test_code_routes_a_task_the_triage_names_no_flow_for(self):
+        """Engineering rules §7: the route follows from the level; only a simple task's choice of a `simple_only` flow
+        is the agent's judgement."""
+        def unnamed(key, level, *flags):
+            return {k: v for k, v in pick(key, MAIN, level, *flags).items() if k != "flow"}
+        now = queue(card("1"), card("2"), card("3", kind="chore"), bound={"chore": "quick-change"})
+        starts, refused = dispatch.check({"starts": [unnamed("1", "standard"), unnamed("2", "simple"),
+                                                     unnamed("3", "complex")]}, now)
+        self.assertEqual(([(s["subject"], s["flow"]) for s in starts], refused),
+                         ([("1", MAIN), ("2", MAIN), ("3", MAIN)], {}))  # the task's own; complex: one that asks
+        _, refused = dispatch.check({"starts": [unnamed("1", "complex")]}, queue(card("1"), asks=()))
+        self.assertIn("use Start, by hand", refused["1"])
+
     def test_what_the_queue_does_not_offer_is_refused_by_name_and_the_rest_start(self):
         now = queue(card("1"), card("2"), card("3"), card("4"), free=2)
         starts, refused = dispatch.check({"starts": [

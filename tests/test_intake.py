@@ -50,6 +50,11 @@ class Intake(unittest.TestCase):
                      "parent: no task 99", "duplicates: no task 99", "conflicts: each entry", "questions:"):
             self.assertIn(part, said)
 
+    def test_a_title_is_one_line_of_any_length(self):
+        """A title is a line (the rest is the body); no count of characters refuses a long one."""
+        self.assertEqual(intake.check({**GOOD, "title": "A" * 500}, TASKS, KINDS, PLANS), [])
+        self.assertIn("title: one line", " | ".join(intake.check({**GOOD, "title": "a\nb"}, TASKS, KINDS, PLANS)))
+
     def test_a_field_that_is_not_text_is_a_reason_not_a_crash(self):
         self.assertEqual(intake.check({**GOOD, "title": 3}, TASKS, KINDS, PLANS), ["title: text"])
         with self.assertRaisesRegex(ValueError, "not JSON"):
