@@ -48,9 +48,9 @@ class TheFilesTable(unittest.TestCase):
         self.assertEqual(designscope.read(whole())[0].blocked_by, ())  # no block: nothing to wait for
 
     def test_a_files_list_in_the_scope_block_is_refused_for_the_table(self):
-        found, problems = designscope.read(whole(blocked='files = ["app.py"]'))
+        found, problems = designscope.read(whole(blocked='files = ["app.py"]'), strict=True)
         self.assertIsNone(found)
-        self.assertIn("`files` is the Files table's", "; ".join(problems))
+        self.assertIn("`files`: move these to the Files table: app.py", "; ".join(problems))
 
     def test_a_design_with_no_table_or_a_bad_row_says_what_to_fix(self):
         self.assertIn("no `## Files to Create/Modify` table", designscope.read("# x\n\n## Description\n\nx\n")[1][0])
