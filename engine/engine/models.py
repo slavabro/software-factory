@@ -99,8 +99,9 @@ class FlowStart(BaseModel):
 
 
 class FlowNext(BaseModel):
-    state: Literal["step", "done"]
+    state: Literal["step", "done", "moved"]  # moved: a person's answer took the run over in another workflow
     result: str = ""  # with done
+    workflow: str = ""  # with moved: the workflow the run goes on in
     step: str = ""
     kind: str = ""
     how: str = ""  # conversation | subagent | exec | ask | engine
@@ -192,7 +193,7 @@ class SweepInput(BaseModel):
 
 
 class FlowResult(BaseModel):
-    state: str  # ok, failed, stopped, a human outcome that ended it, waiting, skipped, budget
+    state: str  # ok, failed, stopped, a human outcome that ended it, waiting, skipped, budget, moved (FlowNext)
     run_id: str = ""
     summary: str = ""
 

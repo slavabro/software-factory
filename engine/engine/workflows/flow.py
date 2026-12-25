@@ -117,9 +117,13 @@ PLACE_RECHECK = timedelta(minutes=10)  # a run waiting for a run place reads aga
 def turn_ended(activity: str, result: object) -> bool:
     """After this activity the run has no work in flight (engine/awake.py): it is done, it waits on a person (an
     answer; the spend switch, flow_hold), on another run (a run place, flow_place), on an event (a script step that
-    waits, flow_exec) or on the engine's build (flow_start behind). A flow_wait that did not open a wait (the machine slept through the budget) goes on."""
+    waits, flow_exec) or on the engine's build (flow_start behind), or it goes on in another workflow (flow_next
+    moved: that one's activities hold it). A flow_wait that did not open a wait (the machine slept through the budget)
+    goes on."""
     if activity in ("flow_close", "flow_fail"):
         return True
+    if activity == "flow_next":
+        return isinstance(result, FlowNext) and result.state == "moved"
     if activity == "flow_wait":
         return isinstance(result, FlowStepResult) and result.ok
     if activity == "flow_exec":  # a script step that waits for an event: the run holds nothing until it comes
@@ -174,7 +178,8 @@ class FlowWorkflow:
         """The worktree could not be made: the run ends failed (an open one would hold its task and a slot), its
         worktree goes (unpushed work is kept), and the failure counts towards pausing the flow's schedules."""
         failed = await self._fail(step_in, why, permanent)
-        await self._state("remove_worktree", StepInput(repo=ref.repo, paths=paths), StepResult, timedelta(minutes=5))
+        await self._state("remove_worktree", StepInput(repo=ref.repo, paths=paths, run_id=self.run_id), StepResult,
+                          timedelta(minutes=5))
         await self._state("flow_close", step_in, FlowStepResult)
         return failed
 
@@ -291,19 +296,24 @@ class FlowWorkflow:
             assert isinstance(nxt, FlowNext)
             paths = nxt.paths or paths
             this = step_in.model_copy(update={"step": nxt.step, "attempt": nxt.attempt})
+            if nxt.state == "moved":  # a person's answer took the run over in its own workflow: the run, its worktree
+                self.state = f"goes on in {nxt.workflow}"  # and its report are that one's now
+                return FlowResult(state="moved", run_id=self.run_id, summary=f"the run goes on in {nxt.workflow}")
             if nxt.state == "done":
                 self.state = "cleaning"
                 if paths is not None and agents:  # the run's report, once
                     try:
                         await workflow.execute_activity(
-                            "deliver_report", StepInput(repo=ref.repo, paths=paths), result_type=StepResult,
+                            "deliver_report", StepInput(repo=ref.repo, paths=paths, run_id=self.run_id),
+                            result_type=StepResult,
                             start_to_close_timeout=timedelta(minutes=5), retry_policy=ONCE,
                             summary="collect and send the run's report")
                     except ActivityError:
                         pass  # a report that couldn't be sent never changes the run's result
                 if paths is not None:
                     await workflow.execute_activity(
-                        "remove_worktree", StepInput(repo=ref.repo, paths=paths), result_type=StepResult,
+                        "remove_worktree", StepInput(repo=ref.repo, paths=paths, run_id=self.run_id),
+                        result_type=StepResult,
                         start_to_close_timeout=timedelta(minutes=5), retry_policy=ONCE,
                         summary="remove the run's worktree (keeps unpushed work)")
                 await self._state("flow_close", step_in, FlowStepResult)
@@ -342,8 +352,11 @@ class FlowWorkflow:
                     return await self._unprepared(ref, paths, step_in, unready, permanent)
             self.state = f"{nxt.step} ({nxt.how})"
             if nxt.how == "ask":  # a person's step, or a step that failed the same way again (what it asks)
-                await self._state("flow_wait", this.model_copy(update={"note": nxt.question}) if nxt.question else this,
-                                  FlowStepResult, WAIT)
+                waited = await self._state("flow_wait", this.model_copy(update={"note": nxt.question})
+                                           if nxt.question else this, FlowStepResult, WAIT)
+                assert isinstance(waited, FlowStepResult)
+                if not waited.ok:
+                    continue  # nothing waits: it was answered first, and the next read says where the run went
                 self.state = f"waiting for {nxt.step}"
                 return FlowResult(state="waiting", run_id=self.run_id, summary=f"waiting for an answer to {nxt.step}")
             failed = ""  # another step runs: the run no longer ends on the failed one
@@ -449,7 +462,10 @@ class FlowWorkflow:
                     break
                 prompt, fallback, resume = checked.feedback, f"{nxt.prompt}\n\n{checked.feedback}", True
             if asks:  # blocked: the run waits for the person's answer with the step open, as at a human step
-                await self._state("flow_wait", this.model_copy(update={"note": asks}), FlowStepResult, WAIT)
+                waited = await self._state("flow_wait", this.model_copy(update={"note": asks}), FlowStepResult, WAIT)
+                assert isinstance(waited, FlowStepResult)
+                if not waited.ok:
+                    continue  # nothing waits: it was answered first, and the next read says where the run went
                 self.state = f"waiting for an answer to {nxt.step}"
                 return FlowResult(state="waiting", run_id=self.run_id, summary=f"{nxt.step} asks: {asks[:300]}")
             if timed_out:

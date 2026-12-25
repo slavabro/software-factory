@@ -26,7 +26,7 @@ TWICE = {
     "flow_end": "names its attempt: flow.end",
     "flow_exec": "names its attempt: flow.execute; its events carry ids, and each start it hands over a once-only key",
     "flow_wait": "keeps the decision again; the step opens once; run.waiting carries an id",
-    "flow_answer": "flow.answer(again=True) on a second try",
+    "flow_answer": "Temporal tries it once; run twice, the second finds nothing waiting and is refused, changing nothing",
     "flow_close": "pausing a paused schedule changes nothing; its events carry the run's id and end, run.ended an id",
     "flow_fail": "an ended run is left as it is; its event carries the run's id and end, run.ended an id",
     "flow_wake": "a second signal asks the same run to look once more",

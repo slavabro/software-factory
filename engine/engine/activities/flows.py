@@ -55,7 +55,7 @@ from temporalio.service import RPCError, RPCStatusCode
 
 from engine import discuss, factory
 from engine import process, sleeps
-from engine.activities.repo import HEARTBEAT_EVERY
+from engine.activities.repo import HEARTBEAT_EVERY, gone_on
 from engine import settings as settings_mod
 from engine.recorded import recorded
 from engine.factory import agentsession, config, identity, install
@@ -242,7 +242,10 @@ class FlowActivities:
             if run is None:
                 raise _flow_error(ValueError(f"no run {inp.run_id}"))
             with merged(inp.ref, inp.run_id) as project:
-                nxt = factory_flow.advance(project, run)
+                try:
+                    nxt = factory_flow.advance(project, run, activity.info().workflow_id)
+                except factory_flow.Moved as e:  # answered in a workflow of its own: this one moves nothing more
+                    return FlowNext(state="moved", workflow=e.workflow)
                 process = project.processes[inp.ref.process]
                 light = not factory_flow.needs_checkout(project, inp.ref.process)
                 paths = None if light else flow_paths(self.settings, inp.ref, run.id)
@@ -439,7 +442,14 @@ class FlowActivities:
     async def flow_close(self, inp: FlowStepInput) -> FlowStepResult:
         """A run has ended: once it failed the way an earlier failed run of the process in a row did (once for each
         cause, flow.failed_before), pause its schedules with a note (a person looks, then resumes them). Then its end
-        is told, as events."""
+        is told, as events. Not once another workflow took the run over (a resume while this one cleaned up): the run,
+        its pin and its sessions are that one's (`gone_on`)."""
+        async with gone_on(inp.run_id) as other:
+            if other:
+                return FlowStepResult(ok=True, message=f"the run goes on in {other}")
+            return await self._closing(inp)
+
+    async def _closing(self, inp: FlowStepInput) -> FlowStepResult:
         try:
             closed = await self._close(inp)
             await self._freed(inp.ref, inp.run_id, "run.ended")
@@ -539,7 +549,8 @@ class FlowActivities:
     @activity.defn(name="flow_fail")
     async def flow_fail(self, inp: FlowStepInput) -> FlowStepResult:
         """The workflow failed outside any step. The run must not stay open (the Desk would say Running for ever and refuse a
-        new run on the work): its open step and the run end `failed`, and the reason is kept where a person reads it."""
+        new run on the work): its open step and the run end `failed`, and the reason is kept where a person reads it.
+        Not once another workflow took the run over (`gone_on`): the run goes on there."""
         def go() -> None:
             run = runlog.get(inp.run_id)
             if run is None or run.ended:
@@ -551,7 +562,10 @@ class FlowActivities:
             report_current(inp.ref, inp.run_id)
             factory_flow.unpin_run(Path(inp.ref.repo), inp.run_id)
 
-        await asyncio.to_thread(go)
+        async with gone_on(inp.run_id) as other:
+            if other:
+                return FlowStepResult(ok=True, message=f"the run goes on in {other}")
+            await asyncio.to_thread(go)
         await self.ended(inp)
         await self._freed(inp.ref, inp.run_id, "run.ended")
         return FlowStepResult(ok=True, message=inp.problem[:200])
@@ -560,12 +574,14 @@ class FlowActivities:
     async def flow_resume(self, inp: FlowStepInput) -> FlowStepResult:
         """A run the engine failed between steps goes on in this workflow, on the flow as merged now (its pin went
         when it ended). Tried again, it finds the run open and only says so again."""
+        workflow_id = activity.info().workflow_id
+
         def go() -> None:
-            try:
-                runlog.reopen(inp.run_id)
+            try:  # it takes the run over: a workflow still cleaning up after the run's end leaves it be (gone_on)
+                with factory_flow.taking_over(inp.run_id, workflow_id):
+                    runlog.reopen(inp.run_id)
             except runlog.RunLogError as e:
                 raise _flow_error(e) from None
-            runlog.set_workflow(inp.run_id, activity.info().workflow_id)
             factory_flow.pin_run(Path(inp.ref.repo), inp.run_id, f"origin/{config.default_branch(Path(inp.ref.repo))}")
             report_current(inp.ref, inp.run_id)
 
@@ -671,7 +687,11 @@ class FlowActivities:
         brief that can't be made never stops the run from waiting. With `note`, an agent step is blocked on that
         question: the wait is its own open step, the same way. With `timed_out`, the agent step ran past its budget:
         it asks whether to go on (flow.over_budget_question), unless the machine slept through the budget, when the
-        step ends `interrupted` (no verdict) and nothing waits (not ok)."""
+        step ends `interrupted` (no verdict) and nothing waits (not ok). A question a step recorded as it ended (it
+        failed the same way again) may be answered before this wait: the answer took the run over in a workflow of its
+        own, and this one records nothing and tells nobody (not ok; its next read says where the run went)."""
+        workflow_id = activity.info().workflow_id
+
         def go() -> FlowStepResult:
             run = runlog.get(inp.run_id)
             assert run is not None
@@ -687,16 +707,21 @@ class FlowActivities:
                     return FlowStepResult(ok=False, message="interrupted: the machine slept through its budget")
                 question, over = factory_flow.over_budget_question(minutes), True
             with contextlib.ExitStack() as stack:
-                try:  # only opening the merged flow falls back; any other error reaches Temporal and is retried
-                    project = stack.enter_context(merged(inp.ref, inp.run_id))
+                flow: Any = None
+                try:  # only opening the merged flow falls back; any other error reaches Temporal and fails the run
+                    flow = stack.enter_context(merged(inp.ref, inp.run_id))
                 except Exception as e:  # noqa: BLE001 — the flow can't be read: the run still waits, through the same writer
-                    note = (f"; {factory_flow.wait_for_person(run.id, inp.step, question=question, over_budget=over)}"
-                            f": {str(e)[:200]}")
+                    unread = f": {str(e)[:200]}"
                 else:
-                    on = settings_mod.load().unattended  # its written views are an agent pass: only with the switch on
-                    note = "; " + factory_flow.wait_for_person(run.id, inp.step, project, write_views=on,
-                                                               unwritten="" if on else factory_brief.SPEND_OFF,
-                                                               question=question, over_budget=over)
+                    unread = ""
+                on = flow is not None and settings_mod.load().unattended  # its written views are an agent pass
+                try:
+                    note = "; " + factory_flow.wait_for_person(
+                        run.id, inp.step, flow, write_views=on,
+                        unwritten="" if on or flow is None else factory_brief.SPEND_OFF, question=question,
+                        over_budget=over, workflow=workflow_id) + unread
+                except factory_flow.Moved as e:
+                    return FlowStepResult(ok=False, message=f"answered before it waited: {e}")
             report_current(inp.ref, inp.run_id)
             return FlowStepResult(ok=True, message=f"waiting for an answer to {inp.step}{note}")
 
@@ -722,11 +747,10 @@ class FlowActivities:
     @activity.defn(name="flow_answer")
     async def flow_answer(self, inp: FlowStepInput) -> FlowStepResult:
         def go() -> FlowStepResult:
-            runlog.set_workflow(inp.run_id, activity.info().workflow_id)  # the run goes on in this workflow now
             with merged(inp.ref, inp.run_id) as project:
-                try:
+                try:  # the run goes on in this workflow now: the answer records it as the run's
                     factory_flow.answer(project, inp.run_id, inp.step, inp.outcome, inp.who, inp.person, inp.note,
-                                        again=activity.info().attempt > 1)
+                                        workflow=activity.info().workflow_id)
                 except factory_flow.FlowError as e:
                     raise _flow_error(e) from None
             runlog.wait_for_place(inp.run_id)  # it goes on: it takes a run place again before it works (flow_place)
