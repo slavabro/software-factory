@@ -52,14 +52,14 @@ class FakeGitHub:
         body = dict(body or {})
         if rest == "milestones":
             if method == "GET":
-                return list(self.milestones.values())
+                return self._page(list(self.milestones.values()), path)
             n = len(self.milestones) + 1
             self.milestones[n] = {"number": n, "title": body["title"], "state": "open", "due_on": None,
                                   "description": "", "html_url": f"https://github.com/{self.repo}/milestone/{n}"}
             return self.milestones[n]
         if rest == "labels":
             if method == "GET":
-                return list(self.labels.values())
+                return self._page(list(self.labels.values()), path)
             self.labels[body["name"]] = body
             return body
         if rest == "issues" and method == "POST":
@@ -109,28 +109,39 @@ class FakeGitHub:
         issue["comments"].append({"author": {"login": author}, "createdAt": stamp, "body": body})
         issue["updatedAt"] = stamp
 
-    def comments(self, i: dict[str, Any], after: str | None) -> dict[str, Any]:
+    @staticmethod
+    def _page(items: list[Any], path: str) -> list[Any]:
+        """A REST list's page, as GitHub's per_page and page ask for it."""
+        asked = urllib.parse.parse_qs(urllib.parse.urlparse(path).query)
+        size, page = int(asked.get("per_page", ["30"])[0]), int(asked.get("page", ["1"])[0])
+        return items[(page - 1) * size:page * size]
+
+    def connection(self, i: dict[str, Any], name: str, after: str | None) -> dict[str, Any]:
+        """One of an issue's lists, a page of two at a time (small pages, so paging is exercised)."""
+        items = {"labels": [{"name": n} for n in i["labels"]], "blockedBy": [{"number": n} for n in i["blocked_by"]],
+                 "assignees": [{"login": n} for n in i.get("assignees", [])], "comments": i["comments"],
+                 "closedByPullRequestsReferences": i.get("prs", [])}[name]
         start = int(after or 0)
-        page = i["comments"][start:start + 2]  # small pages, so paging is exercised
-        return {"totalCount": len(i["comments"]), "nodes": page,
-                "pageInfo": {"hasNextPage": start + 2 < len(i["comments"]), "endCursor": str(start + 2)}}
+        return {"nodes": items[start:start + 2],
+                "pageInfo": {"hasNextPage": start + 2 < len(items), "endCursor": str(start + 2)}}
 
     def node(self, i: dict[str, Any]) -> dict[str, Any]:
         milestone = self.milestones.get(i["milestone"]) if i["milestone"] else None
         return {"number": i["number"], "databaseId": i["id"], "title": i["title"], "body": i["body"], "state": i["state"],
                 "stateReason": i["stateReason"], "url": f"https://github.com/{self.repo}/issues/{i['number']}",
                 "createdAt": i["createdAt"], "updatedAt": i["updatedAt"], "closedAt": i["closedAt"],
-                "labels": {"nodes": [{"name": n} for n in i["labels"]]},
+                "labels": self.connection(i, "labels", None),
                 "milestone": {"title": milestone["title"], "dueOn": None, "state": "OPEN"} if milestone else None,
                 "parent": {"number": i["parent"]} if i["parent"] else None,
-                "blockedBy": {"nodes": [{"number": n} for n in i["blocked_by"]]},
-                "assignees": {"nodes": []}, "author": {"login": "someone"}, "comments": self.comments(i, None),
-                "closedByPullRequestsReferences": {"nodes": []}}
+                "blockedBy": self.connection(i, "blockedBy", None), "assignees": self.connection(i, "assignees", None),
+                "author": {"login": "someone"}, "comments": self.connection(i, "comments", None),
+                "closedByPullRequestsReferences": self.connection(i, "closedByPullRequestsReferences", None)}
 
     def graphql(self, query: str, variables: Any) -> Any:
-        if "number" in variables and variables.get("comments"):  # the rest of one issue's comments
+        if "number" in variables and variables.get("after"):  # the rest of one of an issue's lists
             issue = self.issues.get(variables["number"])
-            return {"repository": {"issue": {"comments": self.comments(issue, variables["comments"])} if issue else None}}
+            name = re.search(r"issue\(number: \$number\) \{ (\w+)\(", query)[1]
+            return {"repository": {"issue": {name: self.connection(issue, name, variables["after"])} if issue else None}}
         if "number" in variables:
             issue = self.issues.get(variables["number"])
             return {"repository": {"issue": self.node(issue) if issue else None}}

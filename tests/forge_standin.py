@@ -254,6 +254,13 @@ elif args[:1] == ["api"]:
             sys.exit(1)
         else:
             print(json.dumps({"object": {"sha": sha}}))
+    elif route == "pulls":  # the REST list, newest change first, one page (the stand-in holds fewer than one)
+        listed = [pr_json(n) for n in db["prs"]] if params.get("page", "1") == "1" else []
+        print(json.dumps([{"number": p["number"], "state": "open" if p["state"] == "OPEN" else "closed",
+                           "merged_at": p["mergedAt"], "head": {"ref": p["headRefName"], "sha": p["headRefOid"]},
+                           "title": p["title"], "html_url": p["url"], "updated_at": p["updatedAt"],
+                           "created_at": p["updatedAt"]} for p in listed
+                          if params.get("state", "open") == "all" or p["state"] == "OPEN"]))
     elif route == "actions/runs":
         print(json.dumps({"workflow_runs": [
             {"id": r["id"], "name": "CI", "status": "completed", "conclusion": conclusion(s), "head_sha": s,

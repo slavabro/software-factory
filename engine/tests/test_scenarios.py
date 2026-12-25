@@ -46,7 +46,7 @@ TRACKER_OPS = ("tasks", "get", "create", "update", "changes", "buckets", "setup"
 #   shared the build adds its line to the end of shared.txt, where another change may add its own
 #   wait   the build waits for the file `go-<task>` beside the repo
 #   skill  the build changes a skill (skills/<task>.md), a path the project's `evals` tier covers
-#   review the review gate reports a major finding once: the bar sends it back to the build
+#   review the review gate's code lens reports a major finding once: the bar sends it back to the build
 #   same   sent back, the build changes nothing
 #   answer sent back, the build changes no code and answers in its build.md why the finding stands
 # Every build writes work/<task>.txt, and a build sent back adds a line to work/<task>.rounds: it acts on what sent
@@ -75,12 +75,13 @@ def done():
     print('{"status": "done"}')
     sys.exit(0)
 
-if skill == "review-code":
-    found = [{"lenses": ["code"], "severity": "major", "place": "work/x.txt", "finding": "the work is unnamed",
+if skill == "review-code":  # the lenses the factory planned each answer in their file, as their prompts say
+    found = [{"severity": "major", "place": "work/x.txt", "finding": "the work is unnamed",
               "fix": "name it"}] if "review" in does and once("review") else []
-    head = subprocess.run(["git", "rev-parse", "--short", "HEAD"], capture_output=True, text=True).stdout.strip()
-    (out / "review.json").write_text(json.dumps({"head": head, "findings": found, "lenses": [
-        {"name": n, "reported": True, "attempt": 1} for n in ("code", "architect")]}))
+    for lens in json.loads((out / "lens-plan.json").read_text())["lenses"]:
+        if lens["rerun"]:
+            Path(lens["answer"]).write_text(json.dumps({"findings": found if lens["name"] == "code" else [],
+                                                        "looked_at": "the diff"}))
     done()
 if "resolve the open merge" in prompt:
     for path in Path(".").rglob("*.txt"):
