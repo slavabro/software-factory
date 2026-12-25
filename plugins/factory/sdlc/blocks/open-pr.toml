@@ -1,6 +1,6 @@
 kind = "script"
 name = "Open the PR"
-does = "Pushes the run's branch and opens its PR on the default branch, or updates the one already open. The PR's body is the run's record: each step's result, its commits and the files it changed by kind, with the `body` input below it; every step that ends after it brings that record up to date (`delivery.keep_record`), so the PR shows the run's real state to its end. The PR's link is the step's result. It never pushes the default branch; merging is the project's own gate. With the input `hold` set the PR opens carrying the merge gate's hold label (`[merge] hold_label`), so it is never green and free to merge in between."
+does = "Pushes the run's branch and opens its PR on the default branch, or updates the one already open. The PR's body is rendered whole from what the run recorded (`delivery.pr_body`, its one writer): each step's result, its commits and the files it changed by kind, the `body` input below it, then the run's subject as a PR names it and the tasks its steps filed; every step that ends after it renders it again, so the PR shows the run's real state to its end and no step patches text in it. The PR's link is the step's result. It never pushes the default branch; merging is the project's own gate. With the input `hold` set the PR opens carrying the merge gate's hold label (`[merge] hold_label`), so it is never green and free to merge in between."
 run = ["factory step open-pr"]
 runs_in = ["session", "engine"]
 reads = ["merge.hold_label"]

@@ -34,7 +34,6 @@ from pathlib import Path
 
 from .. import config as config_mod
 from .. import board, designscope, lenses, runlog, targets
-from .. import gh as gh_mod
 from ..engine import checkout_of
 from ..look import spec as look_spec
 from ..merge import queue as lane_queue
@@ -317,28 +316,15 @@ def approved(env: Mapping[str, str], cwd: Path) -> str:
     return f"{path}: {APPROVED}"
 
 
-def name_in_pr(env: Mapping[str, str], cwd: Path, gh: str = "gh") -> str:
-    """The run's task named in its PR, and the task filed from what its review gate left (`file_left`), when it left
-    something, named there too."""
+def name_in_pr(env: Mapping[str, str], cwd: Path) -> str:
+    """The task filed from what the run's review gate left (`file_left`), when it left something. The PR names the
+    run's task and that task from the run's record (`delivery.pr_body`): this step writes nothing there."""
     run, _, _, tracker = context(env, cwd)
     key = run.on("task")
     if not key:
         raise StepError("the run has no task")
     left = file_left(run, tracker, key, env.get("FACTORY_IN_LEFT", ""), env)
-    # the task closes when its rollout is healthy (`close`), not on merge
-    lines = [tracker.reference(key, closing=False), *([f"Left by the review: {left.url or left.key}"] if left else [])]
-    got = gh_mod.call(cwd, "pr", "view", "--json", "number,body", gh=gh, timeout=None)
-    if got.returncode:
-        raise StepError("no open PR for this run's branch: open it before naming the task in it")
-    pr = json.loads(got.stdout)
-    new = [line for line in lines if line not in (pr.get("body") or "")]
-    if not new:
-        return f"PR #{pr['number']} already names {key}" + (f" and {left.key}" if left else "")
-    body = (pr.get("body") or "").rstrip() + "\n\n" + "\n".join(new) + "\n"
-    edited = gh_mod.call(cwd, "pr", "edit", str(pr["number"]), "--body", body, gh=gh, timeout=None)
-    if edited.returncode:
-        raise StepError(f"the PR's body could not be changed: {edited.stderr.strip()}")
-    return f"PR #{pr['number']}: " + "; ".join(lines)
+    return f"filed {left.key} {left.title}" if left else "the review left nothing to file"
 
 
 def close(env: Mapping[str, str], cwd: Path) -> str:

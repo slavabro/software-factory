@@ -200,9 +200,7 @@ def step(cfg: config_mod.Config, args: argparse.Namespace) -> int:
             if args.body_file is not None and not args.body_file.is_file():
                 raise delivery.DeliveryError(f"no body at {args.body_file}")
             own = args.body_file.read_text() if args.body_file else ""  # replaces the run's record
-            extra = given("body")  # added below it: a file (e.g. a review a step kept) or text
-            if extra and Path(extra).is_absolute() and Path(extra).is_file():
-                extra = Path(extra).read_text()
+            extra = delivery.given_text(given("body"))  # added below it: a file (e.g. a review a step kept) or text
             made = delivery.open_pr(cfg, run, title=args.title or given("title"), body=own, extra=extra,
                                     branch=args.branch or given("branch"),
                                     draft=args.draft or given("draft").lower() in ("yes", "true", "1"),

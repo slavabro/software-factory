@@ -5,8 +5,9 @@ mechanism, never a policy: where a product deploys, how its PRs merge and what i
     publish_release(cfg, run, ...)    once the run's PR has merged, create or update the release with notes
     add_to_file(root, src, target)    put a kept file at the top (below the title) or the bottom of a repo file
     named_in(folder, run)             a file in a folder, named after the day and what the run acts on
-    record_body(run)                  the run's record as a PR body: steps, commits, files by kind
-    keep_record(run)                  the run's record in its open PR brought up to date, as each step ends
+    record_body(run)                  the run's record: steps, commits, files by kind
+    pr_body(cfg, run, extra)          the run's PR body, whole, rendered from what the run recorded: its one writer
+    keep_body(cfg, run, url, extra)   the run's open PR given that body again, as each step ends
 
 `factory step open-pr|publish-release|add-to-file` runs them as a flow's script step, reading the step's inputs
 ($FACTORY_IN_<NAME>) and writing its result ($FACTORY_RESULT).
@@ -21,7 +22,7 @@ from pathlib import Path
 from typing import Any
 
 from . import gh as gh_mod
-from . import outputs, runlog
+from . import outputs, runlog, targets
 from .config import Config
 
 TAG = re.compile(r"[A-Za-z0-9][A-Za-z0-9._/+-]*")
@@ -79,27 +80,31 @@ def _branch(cfg: Config, branch: str) -> str:
 KEPT_SHOWN = 6  # kept files named per step in the record: a step that kept a folder's worth is said so, not listed
 BODY_LIMIT = 60_000  # a forge refuses a PR body past its limit (GitHub: 65,536 characters); leave room for its own wrapping
 
-
-RECORD_START, RECORD_END = "<!-- run record -->", "<!-- /run record -->"  # around the run's record in its PR's body
+OPEN_PR = "factory:open-pr"  # the block whose step opens the run's PR: the PR whose body is the run's
 PR_LINK = re.compile(r"PR #\d+$")  # the label of the link Open the PR leaves: the run's PR
+TASK_LINK = re.compile(r"Task (\S+)$")  # the label of the link a task step leaves (`tasks.steps.record`)
 
 
-def fit_body(record: str, extra: str, limit: int = BODY_LIMIT, marked: bool = False) -> str:
+def fit_body(record: str, extra: str, limit: int = BODY_LIMIT) -> str:
     """The PR body: the run's record, then `extra` (the review block a merge bar may require). `extra` is kept whole when it fits
-    and the record gives way first, cut at a line with a word saying so; an `extra` that alone is too long is cut last.
-    `marked`: the record (what is kept of it) is between RECORD_START and RECORD_END, so a later step can replace it."""
+    and the record gives way first, cut at a line with a word saying so; an `extra` that alone is too long is cut last."""
     extra = extra.strip()
     tail = ("\n\n" + extra) if extra else ""
-    start, end = (RECORD_START + "\n", "\n" + RECORD_END) if marked else ("", "")
-    if len(start) + len(record) + len(end) + len(tail) + 1 <= limit:
-        return start + record.rstrip() + end + tail + "\n"
+    if len(record) + len(tail) + 1 <= limit:
+        return record.rstrip() + tail + "\n"
     note = "\n\n_(the run's record is longer than a pull request body may be: the Desk's run page has all of it)_"
-    room = limit - len(start) - len(end) - len(tail) - len(note) - 1
+    room = limit - len(tail) - len(note) - 1
     if room < 2_000:  # the review block alone fills it: keep its start, say so, and give the record no room
         keep = extra[: limit - len(note) - 200].rsplit("\n", 1)[0]
         return keep + "\n\n_(cut: the review block is longer than a pull request body may be)_" + note + "\n"
     cut = record[:room].rsplit("\n", 1)[0]
-    return start + cut + note + end + tail + "\n"
+    return cut + note + tail + "\n"
+
+
+def given_text(value: str) -> str:
+    """A step's input as text: the file's content when it names one (a kept file, a template), else the text given."""
+    path = Path(value) if value else None
+    return path.read_text() if path is not None and path.is_absolute() and path.is_file() else value
 
 
 def record_body(run: runlog.Run) -> str:
@@ -131,6 +136,27 @@ def record_body(run: runlog.Run) -> str:
     return "\n".join(lines) + "\n"
 
 
+def left_links(run: runlog.Run) -> list[str]:
+    """The tasks the run's steps linked, other than its own subject (a task a step filed), in the order they were."""
+    seen: list[str] = []
+    for o in runlog.outputs(run.id):
+        for link in o.get("links") or []:
+            m = TASK_LINK.match(str(link.get("label", "")))
+            if m and link.get("url") and not (run.target == "task" and m.group(1) == run.subject) \
+                    and link["url"] not in seen:
+                seen.append(str(link["url"]))
+    return seen
+
+
+def pr_body(cfg: Config, run: runlog.Run, extra: str) -> str:
+    """The run's PR body, whole: its record, then `extra` (the open-pr step's `body` input, a review block), then its
+    subject's reference as a PR names it (`targets.naming`) and the tasks it left. The one writer of the body: it is
+    rendered from what the run recorded, never patched, so the steps that change it cannot race."""
+    _, mention = targets.naming(cfg, run.target, run.subject)
+    named = "\n".join([*([mention] if mention else []), *(f"Left for later: {url}" for url in left_links(run))])
+    return fit_body(record_body(run), "\n\n".join(p for p in (extra.strip(), named) if p))
+
+
 # ---- Open the PR --------------------------------------------------------------------------------------------------
 
 def pr_for(root: Path, branch: str, gh: str, state: str = "open") -> dict[str, Any] | None:
@@ -150,13 +176,13 @@ def open_heads(root: Path, gh: str) -> tuple[tuple[str, int], ...]:
 def open_pr(cfg: Config, run: runlog.Run | None, *, title: str = "", body: str = "", extra: str = "",
             branch: str = "", draft: bool = False, gh: str = "gh", hold: str = "") -> dict[str, Any]:
     """Push the branch (the checkout's own by default) and open its PR on the default branch, or update the body of
-    the one already open. The body is `body`, else the run's record, followed by `extra`. `hold`: a label the PR carries from
+    the one already open. The body is `body` followed by `extra`, else the run's (`pr_body`). `hold`: a label the PR carries from
     the moment it exists (the merge gate's hold label), so no window opens in which it is green and free to merge."""
     root = cfg.root
     branch = _branch(cfg, branch)
     if not body and run is None:
         raise DeliveryError("give the PR's body (--body-file): there is no run to describe")
-    text = fit_body(body, extra) if body else fit_body(record_body(run), extra, marked=True)
+    text = fit_body(body, extra) if body else pr_body(cfg, run, extra)
     found = pr_for(root, branch, gh)
     if hold and found:  # a PR already open is held before anything new reaches it
         _gh(gh, root, "label", "create", hold, "--description", "held until the principal decides", "--color", "BFD4F2")
@@ -184,48 +210,37 @@ def open_pr(cfg: Config, run: runlog.Run | None, *, title: str = "", body: str =
     return {"number": number, "url": url, "branch": branch, "updated": False}
 
 
-def run_pr(run: runlog.Run) -> str:
-    """The address of the run's PR: the newest link Open the PR left in the run's outputs; "" before there is one."""
+def run_pr(run: runlog.Run, opened_by: set[str]) -> str:
+    """The address of the run's PR: the newest link one of the steps `opened_by` (its Open the PR steps) left; "" before
+    there is one."""
+    steps = {s.seq: s.step for s in run.steps}
     for o in reversed(runlog.outputs(run.id)):
+        if steps.get(o.get("seq")) not in opened_by:
+            continue
         for link in o.get("links") or []:
             if PR_LINK.match(str(link.get("label", ""))) and link.get("url"):
                 return str(link["url"])
     return ""
 
 
-def keep_record(run: runlog.Run, gh: str = "gh") -> bool:
-    """The run's record in its PR's body (between RECORD_START and RECORD_END) brought up to date, so the PR shows
-    every step's result to the run's end, whichever step ran last; what is below the record (the review block, a
-    task's reference) stays. Asks the forge only when the record changed since it was last kept (a file beside the
-    run's outputs). True when the body changed. Never raises: a forge that cannot be read is asked again at the next
+def keep_body(cfg: Config, run: runlog.Run, url: str, extra: str, gh: str = "gh") -> bool:
+    """The run's open PR at `url` given its body (`pr_body`) again, so it shows the run's real state to its end,
+    whichever step ran last. The forge is asked only when the rendering changed since it was last given (a file beside
+    the run's outputs). True when it was given. Never raises: a forge that cannot be reached is asked again at the next
     step's end."""
-    url = run_pr(run)
-    if not url:
-        return False
-    record, kept = record_body(run), outputs.root() / run.id / "pr-record.md"
+    text, kept = pr_body(cfg, run, extra), outputs.root() / run.id / "pr-body.md"
     try:
-        if kept.is_file() and kept.read_text() == record:
+        if kept.is_file() and kept.read_text() == text:
             return False
-        cwd = Path(run.root) if Path(run.root).is_dir() else None
-        body = str(json.loads(_said(gh_mod.call(cwd, "pr", "view", url, "--json", "body", gh=gh), "gh pr view")
-                              or "{}").get("body") or "")
-        start, end = body.find(RECORD_START), body.find(RECORD_END)
-        changed = False
-        if 0 <= start < end:
-            head, below = body[:start], body[end + len(RECORD_END):]
-            made = head + fit_body(record, below, BODY_LIMIT - len(head), marked=True)
-            if made.strip() != body.strip():
-                body_file = outputs.root() / run.id / "pr-body.md"
-                body_file.parent.mkdir(parents=True, exist_ok=True)
-                body_file.write_text(made)
-                try:
-                    _said(gh_mod.call(cwd, "pr", "edit", url, "--body-file", str(body_file), gh=gh), "gh pr edit")
-                finally:
-                    body_file.unlink(missing_ok=True)
-                changed = True
         kept.parent.mkdir(parents=True, exist_ok=True)
-        kept.write_text(record)  # a body with no record in it (a PR opened with a body of its own) is not asked again
-        return changed
+        kept.write_text(text)
+        cwd = Path(run.root) if Path(run.root).is_dir() else None
+        try:
+            _said(gh_mod.call(cwd, "pr", "edit", url, "--body-file", str(kept), gh=gh), "gh pr edit")
+        except BaseException:
+            kept.unlink(missing_ok=True)  # not given: the next step's end asks again
+            raise
+        return True
     except (DeliveryError, OSError, ValueError, subprocess.SubprocessError):
         return False
 
