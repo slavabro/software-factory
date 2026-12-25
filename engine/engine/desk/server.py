@@ -863,7 +863,8 @@ class Desk:
             live = self.live(settings)
             running = self.feeds(settings)  # its value None: the page says why the feeds couldn't be read
             return Response(200, pages.engine_page(settings, live, ops.deploy_plan(settings),
-                                                   ops.recent_deploys(settings), form, running.value, running))
+                                                   ops.recent_deploys(settings), form, running.value, running,
+                                                   api.ENGINE_SET))
         if path == "/deploy":
             run = ops.read_deploy(settings, args.get("id", ""))
             if run is None:
@@ -1070,9 +1071,9 @@ class Desk:
                                                       backlog_pages.settings_url(project_id)))
             return Response(200, backlog_pages.confirm_settings(settings, project_id, before, after, changes, fields,
                                                                  form))
-        if action == "settings-set":
+        if action in ("settings-set", "engine-set", "feed-set"):
             fields = {k: v for k, v in args.items() if k not in ("action", "form", "confirmed")}
-            back = settings_pages.settings_url(fields.get("project", ""))
+            back = settings_pages.settings_url(fields.get("project", "")) if action == "settings-set" else "/engine"
             try:
                 shown = api.perform(api.ACTIONS[action], api.Ctx(settings, "desk",
                                     lambda op: self.on_engine(settings, op), None, self.readings), fields, preview=True)
@@ -1222,6 +1223,8 @@ class Desk:
             return "/?done=spend"
         if action == "deploy-source-set":
             return "/production?" + urlencode({"done": "deploy-source"})
+        if action in ("engine-set", "feed-set"):
+            return "/engine?" + urlencode({"done": action})
         if action in ("pause", "resume"):
             sid = f.get("schedule", "")
             owner = _schedule_owner(settings, sid)
