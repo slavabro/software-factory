@@ -98,11 +98,16 @@ def table(text: str) -> tuple[list[Row], list[str]]:
     return rows, problems
 
 
-def read(text: str) -> tuple[Scope | None, list[str]]:
+def read(text: str, strict: bool = False) -> tuple[Scope | None, list[str]]:
     """(the scope, the problems) of a design's text. Its files are the Files table's (`table`, their one owner); its
-    `## Scope` block, when it has one, holds only `blocked_by`: the tasks that must be done first."""
+    `## Scope` block, when it has one, holds only `blocked_by`: the tasks that must be done first.
+
+    A design approved before the table owned the list carries `files` in its Scope block (`carrying_files` finds
+    them): read as it was approved, those are its files, so a run in flight keeps what a person approved. `strict`
+    (the check of a design written or edited now) refuses the key: the table is the list."""
     rows, problems = table(text)
     keys: list[str] = []
+    listed: list[str] | None = None
     if HEADING.search(text):
         blocks = BLOCK.findall(section(text, HEADING))
         if len(blocks) > 1:
@@ -113,7 +118,12 @@ def read(text: str) -> tuple[Scope | None, list[str]]:
             except tomllib.TOMLDecodeError as e:
                 return None, [*problems, f"the `## Scope` block is not valid toml: {e}"]
             if "files" in raw:
-                problems.append("`## Scope`: `files` is the Files table's: list each file there, once")
+                given = raw["files"] if isinstance(raw["files"], list) else []
+                if strict:
+                    problems.append("`## Scope` `files`: move these to the Files table: " + ", ".join(map(str, given)))
+                else:
+                    listed = [str(f) for f in given]
+                    problems += [f"`## Scope`: `{f}` {why}" for f in listed if (why := _path_problem(f))]
             problems += [f"`## Scope`: unknown key `{k}` (only {', '.join(sorted(KEYS))})"
                          for k in sorted(set(raw) - KEYS - {"files"})]
             blocked = raw.get("blocked_by", [])
@@ -122,9 +132,25 @@ def read(text: str) -> tuple[Scope | None, list[str]]:
                 blocked = []
             keys = [str(b).strip().lstrip("#") for b in blocked]
             problems += [f"`## Scope`: `{b}` in `blocked_by` is not a task key" for b in keys if not TASK_KEY.fullmatch(b)]
+    if listed is not None:  # as it was approved: the block's list, the table beside it was its copy
+        problems = [p for p in problems if not p.startswith(("the design has no `## Files", "the Files table lists no"))]
     if problems:
         return None, problems
-    return Scope(tuple(dict.fromkeys(r.path for r in rows)), tuple(dict.fromkeys(keys))), []
+    return Scope(tuple(dict.fromkeys(listed if listed is not None else (r.path for r in rows))),
+                 tuple(dict.fromkeys(keys))), []
+
+
+def carrying_files(cfg: config_mod.Config) -> list[str]:
+    """The project's designs whose Scope block still lists `files` (written before the Files table owned the list),
+    for `factory sdlc check` to name: each is read as approved, and moves its list to the table when next edited."""
+    found = []
+    pattern = designs_pattern(cfg).replace("{key}", "*").replace("{slug}", "*")
+    for path in sorted(cfg.root.glob(pattern)):
+        text = path.read_text(errors="replace")
+        blocks = BLOCK.findall(section(text, HEADING)) if HEADING.search(text) else []
+        if blocks and re.search(r"^\s*files\s*=", blocks[0], re.M):
+            found.append(path.relative_to(cfg.root).as_posix())
+    return found
 
 
 def rules(cfg: config_mod.Config, files: Iterable[str]) -> list[str]:

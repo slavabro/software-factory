@@ -247,7 +247,7 @@ def design_check(cfg: Config, path: Path, out=print) -> int:
         print(f"factory task design-check: no design file {path}", file=sys.stderr)
         return 1
     text = path.read_text()
-    found, problems = designscope.read(text)
+    found, problems = designscope.read(text, strict=True)  # a design written now: the table owns its files
     if found is None:
         out("\n".join(f"- {p}" for p in problems))
         return 1

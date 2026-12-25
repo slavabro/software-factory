@@ -77,10 +77,10 @@ class Repo(unittest.TestCase):
         self.repo = make_project(self.base, {"feature": APPROVED_DESIGN})
         self.cfg = config.load(self.repo)
 
-    def commit(self, files: str) -> str:
+    def commit(self, files: str, text: str = "") -> str:
         path = self.repo / DESIGN.format(key="7")
         path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(design(files))
+        path.write_text(text or design(files))
         git("add", "-A", cwd=self.repo)
         git("commit", "-qm", "design", cwd=self.repo)
         return git("rev-parse", "HEAD", cwd=self.repo)
@@ -116,6 +116,29 @@ class Repo(unittest.TestCase):
         self.assertEqual(designscope.allowed(run.id, self.repo), (".factory.toml",))
         self.step(run, "approve", "changes")  # the design sent back: nothing is open any more
         self.assertEqual(designscope.allowed(run.id, self.repo), ())
+
+    def test_a_design_approved_with_its_files_in_the_scope_block_keeps_the_same_allowed_set(self):
+        """Designs approved before the Files table owned the list carry `files` in their Scope block: a run in flight,
+        or resumed, keeps exactly what was approved."""
+        run = runlog.start(self.cfg.project, str(self.repo), "feature", target="task", subject="7")
+        old = ("# #7: x\n\n**Design:** approved\n\n## Files to Create/Modify\n\n| # | File | Action | Description |\n"
+               "|---|---|---|---|\n| 1 | `app.py` | Modify | why |\n\n## Scope\n\n```toml\n"
+               'files = ["app.py", ".factory.toml"]\nblocked_by = ["12"]\n```\n')
+        self.step(run, "design", "ok", self.commit("", old))
+        self.step(run, "approve", "approved")
+        self.assertEqual(designscope.allowed(run.id, self.repo), (".factory.toml",))
+        self.assertEqual(designscope.read(old)[0], designscope.Scope(("app.py", ".factory.toml"), ("12",)))
+        found, problems = designscope.read(old, strict=True)  # a design written or edited now: the table owns them
+        self.assertIsNone(found)
+        self.assertIn("`files`: move these to the Files table: app.py, .factory.toml", "; ".join(problems))
+
+    def test_sdlc_check_lists_the_designs_that_still_carry_scope_files(self):
+        path = self.repo / DESIGN.format(key="7")
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(design('"app.py"', 'files = ["app.py"]'))
+        self.assertEqual(designscope.carrying_files(self.cfg), [DESIGN.format(key="7")])
+        path.write_text(design('"app.py"'))
+        self.assertEqual(designscope.carrying_files(self.cfg), [])
 
     def test_a_run_with_no_task_opens_nothing(self):
         run = runlog.start(self.cfg.project, str(self.repo), "feature")

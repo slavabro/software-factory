@@ -232,7 +232,7 @@ def scope(env: Mapping[str, str], cwd: Path) -> str:
     looks, problems = look_spec.read(text, cfg.look)
     if problems:
         raise StepError(f"{path}: " + "; ".join(problems))
-    found, problems = designscope.read(text)
+    found, problems = designscope.read(text, strict=True)  # a design written now: the table owns its files
     if found is None:
         raise StepError(f"{path}: " + "; ".join(problems))
     shape = designcheck.check(text, found.files, principle_ids(cfg))
