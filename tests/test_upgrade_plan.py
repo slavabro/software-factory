@@ -7,6 +7,7 @@ import json
 import sys
 import tempfile
 import unittest
+import unittest.mock
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -84,6 +85,23 @@ class Plan(unittest.TestCase):
         for said in ("# Upgrade plan", "| jinja2 | pip | 3.1.4 | 3.1.5 | security |", "GHSA-1"):
             self.assertIn(said, text)
         self.assertIn("1 in this run", summary)
+
+
+class Lookups(unittest.TestCase):
+    """Neither lookup cuts what GitHub has: each reads every page, so 10x the open PRs or advisories are all seen."""
+
+    def test_every_page_of_open_prs_and_of_advisories_is_read(self):
+        asked = []
+
+        def api(root, *args):
+            asked.append(args)
+            return [[{"n": 1}, {"n": 2}], [{"n": 3}]]
+
+        with unittest.mock.patch.object(gh, "api", api):
+            self.assertEqual(len(upgrade.open_prs(Path("."))), 3)
+            self.assertEqual(len(upgrade.advisories(Path("."), "pip", ["a@1", "b@2"])), 3)
+        self.assertTrue(all(a[:2] == ("--paginate", "--slurp") for a in asked), asked)
+        self.assertIn("affects=a@1,b@2", asked[1][2])
 
 
 class TheFlow(unittest.TestCase):

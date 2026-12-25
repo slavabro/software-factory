@@ -131,9 +131,10 @@ def open_prs(root) -> list[dict]:
 
 
 def advisories(root, ecosystem: str, pins: list[str]) -> list[dict]:
-    """GitHub's reviewed advisories affecting any of `pins` (`name@version`), in one call for the ecosystem."""
-    return gh.api(root, "/advisories?" + "&".join((f"ecosystem={ADVISORY_ECOSYSTEMS[ecosystem]}",
-                                                   "affects=" + ",".join(pins), "per_page=100"))) or []
+    """GitHub's reviewed advisories affecting any of `pins` (`name@version`) for the ecosystem, every page of them."""
+    pages = gh.api(root, "--paginate", "--slurp", "/advisories?" + "&".join(
+        (f"ecosystem={ADVISORY_ECOSYSTEMS[ecosystem]}", "affects=" + ",".join(pins)))) or []
+    return [adv for page in pages for adv in page]
 
 
 def _fixed(v: dict) -> str:
