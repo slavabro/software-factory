@@ -22,14 +22,13 @@ from factory_runtime.support.core.operations import Operation, Outcome
 from engine import ops
 from engine.activities import flows as flow_acts
 from engine.factory import ci_providers, config, events as factory_events, hostos, runenv, runlog, tasks_model, tasks_steps
-from engine.factory import flow as factory_flow, tasks_store
+from engine.factory import flow as factory_flow, limits as factory_limits, tasks_store
 from engine.models import FlowRef
 from engine.settings import EngineSettings
 
 WHO = "support"
-SYNC_FLOW = "support-sync"
+ENDED_BY = "your answer to support"  # end-stop runs only asked (support.toml): the person's yes
 RUN, PIPELINE = "run/", "pipeline/"  # what an `Outcome.watch` names
-PIPELINES_READ = 50
 T = TypeVar("T")
 
 
@@ -102,6 +101,7 @@ class EngineOperator:
             "resume-schedule": self._resume_schedule,
             "release-hold": self._release_hold,
             "sync-branch": self._sync_branch,
+            "end-stop": self._end_stop,
         }
 
     def run(self, operation: Operation, case: Case) -> Outcome:
@@ -148,7 +148,8 @@ class EngineOperator:
     def _start(self, process: str, target: str, subject: str, data: dict[str, str]) -> str:
         workflow_id = self._wait(ops.run_flow(self.client, self.settings, str(self.repo), process, target, subject,
                                               data, who=WHO, person=False))
-        return str(next(r.id for r in runlog.runs(self.cfg.project, process) if r.workflow == workflow_id))
+        # the run it started is the workflow's to say (its `status` query); run_flow returned once it was recorded
+        return str(self._wait(self.client.get_workflow_handle(workflow_id).query("status"))["run"])
 
     def _fast_forward(self, run: Any) -> str:
         """Bring the run's worktree to its branch on origin, when that is there; why it could not be, or ""."""
@@ -170,9 +171,9 @@ class EngineOperator:
     def _rerun_ci(self, operation: Operation, case: Case) -> Outcome:
         provider = ci_providers.for_project(self.repo, self.cfg.ci)
         id = case.data["run"]
-        found = next((p for p in provider.pipelines(PIPELINES_READ) if p.id == id), None)
+        found = provider.pipeline(id)
         if found is None:
-            return Outcome(False, f"CI run {id} is no longer among the newest {PIPELINES_READ}")
+            return Outcome(False, f"CI run {id} is not there any more")
         if found.state.finished:
             provider.rerun(found)
         return Outcome(True, f"CI run {id} {'runs again' if found.state.finished else 'is going on already'}",
@@ -192,18 +193,27 @@ class EngineOperator:
         run = runlog.get(id)
         if run is None or run.held != "spend":
             return Outcome(False, f"run {id} is not held")
-        if id not in self._wait(ops.release_held(self.client)):
+        if id not in self._wait(ops.release_held(self.client, self.settings)):
             return Outcome(False, f"run {id} could not be told: no workflow runs it")
         return self._runs(f"released run {id}", id)
 
+    def _end_stop(self, operation: Operation, case: Case) -> Outcome:
+        """The person's word, given through support's ask: the crossings over now stop nothing while they stay over."""
+        over = [f.key for f in ops.limits(self.settings, self.cfg.project).over]
+        if not over:
+            return Outcome(False, "the line is under every limit: there is no stop to end")
+        factory_limits.end(self.cfg.project, over, ENDED_BY)
+        return Outcome(True, f"ended the stop for {', '.join(over)}: tasks start again while they stay over; a new "
+                             "crossing stops the line again")
+
     def _sync_branch(self, operation: Operation, case: Case) -> Outcome:
         branch, pr = case.data["branch"], case.data["pr"]
-        if going := next((r for r in runlog.open_runs() if r.project == self.cfg.project and r.process == SYNC_FLOW
+        if going := next((r for r in runlog.open_runs() if r.project == self.cfg.project and r.process == operation.flow
                           and r.data.get("branch") == branch), None):
             return self._runs(f"run {going.id} is bringing {branch} up to date already", going.id)
         if said := refused_branch(self.settings, self.repo, branch):
             return Outcome(False, said)
-        run_id = self._start(SYNC_FLOW, "project", "", {"pr": pr, "branch": branch})
+        run_id = self._start(operation.flow, "project", "", {"pr": pr, "branch": branch})
         return self._runs(f"run {run_id} brings {branch} up to date", run_id)
 
 

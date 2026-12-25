@@ -1,10 +1,10 @@
 """The Desk's Settings tab of a project: every setting of its `.factory.toml` as the default branch has it, each with
-its value in force and whether the project sets it or its default holds, and one form per section that changes the
-one-value settings through the `settings-set` action (the same as the API and `factory engine do settings-set`).
+its value in force and whether the project sets it or its default holds, and one form per section that changes them
+through the `settings-set` action (the same as the API and `factory engine do settings-set`); a table as its TOML.
 
 The read and the change are engine/api.py's `settings` and `settings-set` (ops.project_settings, its preview and its
 save): the page draws what they return and posts to the one table, so the three faces can't differ (CLAUDE.md rule 12).
-A setting another form owns (CI's settings, the delivery policy) or a table is shown here and changed where it says.
+A setting another form owns (CI's settings, the delivery policy) is shown here and changed where it says.
 """
 
 from __future__ import annotations
@@ -20,13 +20,18 @@ from engine.factory import ui_form
 from engine.settings import EngineSettings
 
 SETTINGS_INFO = ("Saved as one PR to the project's .factory.toml, which applies once you merge it. Each change is "
-                 "shown before and after first. A list takes one item per line; an empty field puts the setting back "
-                 "to its default.")
+                 "shown before and after first. A list takes one item per line; a table is its TOML, with its header; "
+                 "an empty field puts the setting back to its default.")
 ELSEWHERE = {"ci": ("CI's settings", "/ci/project"), "deploy": ("Production", "/production/project")}
 
 
 def settings_url(project: str, done: dict[str, str] | None = None) -> str:
     return "/settings?" + urlencode({"project": project, **(done or {})})
+
+
+def section_anchor(title: str) -> str:
+    """Where a factory.toml table's part sits on the settings page: what another page links to."""
+    return "s-" + title.replace(".", "-")
 
 
 def shown(value: Any) -> str:
@@ -44,6 +49,10 @@ def shown(value: Any) -> str:
 
 def _control(row: dict[str, Any]) -> str:
     name, value, fid = row["name"], row["value"], "s-" + row["name"].replace(".", "-")
+    if row["table"]:
+        text = row.get("toml", "")
+        return (f'<textarea id="{e(fid)}" name="{e(name)}" class="code" rows="{max(3, text.count(chr(10)) + 2)}" '
+                f'placeholder="[{e(name)}] or [[{e(name)}]], then its keys">{e(text)}</textarea>')
     if isinstance(row["default"], bool):
         options = "".join(f'<option value="{w}"{" selected" if shown(value) == w else ""}>{w}</option>'
                           for w in ("yes", "no"))
@@ -55,14 +64,18 @@ def _control(row: dict[str, Any]) -> str:
 
 
 def _where(row: dict[str, Any]) -> str:
+    if row["table"]:
+        return ("set by the project: its TOML, with its header; empty takes it out" if row["written"] is not None
+                else f"its default{': ' + shown(row['default']) if row['default'] else ''}; give its TOML, with its "
+                     "header, to set it")
     return "set by the project" if row["written"] is not None else "its default"
 
 
 def _field(row: dict[str, Any]) -> str:
-    key = row["name"].split(".", 1)[1]
+    key = row["name"].split(".", 1)[-1]  # `lens` is a table of its own: its name is its section
     fid = "s-" + row["name"].replace(".", "-")
-    return str(ui_form.field(key, _control(row), help=_where(row), wide=isinstance(row["default"], list),
-                             for_id=fid))
+    return str(ui_form.field(key, _control(row), help=_where(row),
+                             wide=row["table"] or isinstance(row["default"], list), for_id=fid))
 
 
 def _fixed(row: dict[str, Any], project: str) -> str:
@@ -70,13 +83,13 @@ def _fixed(row: dict[str, Any], project: str) -> str:
     section = row["name"].split(".", 1)[0]
     owner = ELSEWHERE.get(section)
     where = (f'changed on <a href="{owner[1]}?{urlencode({"project": project})}">{e(owner[0])}</a>' if owner
-             else "a table")
+             else "changed by hand")
     return (f'<div><strong>{e(row["name"].split(".", 1)[1] if "." in row["name"] else row["name"])}</strong> '
             f'<span class="note">{_where(row)} · {where}</span><pre>{e(shown(row["value"])) or "—"}</pre></div>')
 
 
 def section(project: str, title: str, rows: list[dict[str, Any]], form: str) -> str:
-    """One section of the file: its one-value settings as a form, the rest shown."""
+    """One section of the file: its settings as a form (a table as its TOML), those another form owns shown."""
     changeable = [r for r in rows if r["writable"]]
     fixed = "".join(_fixed(r, project) for r in rows if not r["writable"])
     body = ""
@@ -88,7 +101,7 @@ def section(project: str, title: str, rows: list[dict[str, Any]], form: str) -> 
                  f'{ui_form.form_grid([_field(r) for r in changeable])}{submit}</form>')
     elif changeable:
         body += empty("Sign in with the link <code>factory engine desk</code> prints to change them.")
-    return part(f"[{title}]", body + fixed, anchor=f"s-{title.replace('.', '-')}")
+    return part(f"[{title}]", body + fixed, anchor=section_anchor(title))
 
 
 def settings_page(settings: EngineSettings, project: str, view: dict[str, Any] | None, error: str, form: str,

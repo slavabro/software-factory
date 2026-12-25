@@ -23,6 +23,7 @@ from temporalio.worker import Worker
 
 from factory_runtime.temporal import data_converter
 from factory_runtime.testing import local_env
+from engine import attributes
 from engine import ops
 from engine.models import CiControlResult, FeedRef, FeedResult, FeedState
 from engine.settings import DEPLOYMENT, NAMESPACE, TASK_QUEUE, EngineSettings
@@ -40,12 +41,14 @@ async def eventually(check: Callable[[], Awaitable[bool]], what: str, tries: int
 
 class UpkeepMovesTest(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
-        self.env = await local_env(namespace=NAMESPACE, data_converter=data_converter(),
+        self.env = await local_env(search_attributes=attributes.KEYS,
+                                   namespace=NAMESPACE, data_converter=data_converter(),
                                    dev_server_extra_args=["--dynamic-config-value", "frontend.WorkflowPauseEnabled=true"])
         self.addAsyncCleanup(self.env.shutdown)
         self.client: Client = self.env.client
         self.settings = EngineSettings()
         self.reads: list[str] = []  # the build of each feed read, in order
+        self.stales: list[list[list[str]]] = []  # the readings each read was told are stale
         self.fail_reads = 0  # reads still to fail
         self.ci_go = asyncio.Event()
         tag = uuid.uuid4().hex[:6]
@@ -55,6 +58,7 @@ class UpkeepMovesTest(unittest.IsolatedAsyncioTestCase):
         @activity.defn(name="feed_read")
         async def feed_read(state: FeedState) -> FeedResult:
             self.reads.append(build)
+            self.stales.append(state.stale)
             if self.fail_reads:
                 self.fail_reads -= 1
                 raise ApplicationError(".factory.toml: unknown section [x]", non_retryable=True)
@@ -185,6 +189,14 @@ class UpkeepMovesTest(unittest.IsolatedAsyncioTestCase):
                 return (await handle.query(FeedWorkflow.status))["ok"] is True
 
             await eventually(read_again, "the next read")
+            await handle.signal("stale", [["deploy.record", "o/f"]])  # a pushed event: what it changed
+            await handle.signal(FeedWorkflow.poke)
+
+            async def read_stale() -> bool:
+                return len(self.stales) >= 3
+
+            await eventually(read_stale, "the pushed read")
+            self.assertEqual(self.stales, [[], [], [["deploy.record", "o/f"]]])  # told once, to the read after it
             described = await handle.describe()
             self.assertEqual(described.raw_description.workflow_execution_info.status,
                              WorkflowExecutionStatus.WORKFLOW_EXECUTION_STATUS_RUNNING)
@@ -199,7 +211,8 @@ FAST = [  # the server's drainage re-check and its memory of a stopped worker's 
 
 class ForgetVersionsTest(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
-        self.env = await local_env(namespace=NAMESPACE, data_converter=data_converter(), dev_server_extra_args=FAST)
+        self.env = await local_env(search_attributes=attributes.KEYS,
+                                   namespace=NAMESPACE, data_converter=data_converter(), dev_server_extra_args=FAST)
         self.addAsyncCleanup(self.env.shutdown)
         self.client: Client = self.env.client
         self.settings = EngineSettings()

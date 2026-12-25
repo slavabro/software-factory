@@ -99,6 +99,20 @@ class Templates(unittest.TestCase):
             "“Changed”: say why it is not applicable"])
         self.assertEqual(templates.check(t, "# Notes\n"), ["“Highlights” is missing", "“New” is missing"])
 
+    def test_doc_show_prints_the_factorys_own_document_by_name(self):
+        """A skill points at the factory's docs by name (`factory doc show`), never by a path into its repo."""
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            subprocess.run(["git", "init", "-q"], cwd=base, check=True)
+            shown = factory_cli("doc", "show", "factory-sdlc", cwd=base)
+            self.assertEqual(shown.returncode, 0, shown.stderr)
+            self.assertIn("## Processes", shown.stdout)
+            self.assertIn("## ", factory_cli("doc", "show", "tasks/F-32-efficiency-scout", cwd=base).stdout)
+            for bad in ("nope", "../README"):
+                missing = factory_cli("doc", "show", bad, cwd=base)
+                self.assertEqual(missing.returncode, 1)
+                self.assertIn("factory-sdlc", missing.stderr)  # says what there is
+
     def test_doc_check_reads_the_steps_inputs_and_writes_its_result(self):
         with tempfile.TemporaryDirectory() as tmp:
             base = Path(tmp)
@@ -274,6 +288,30 @@ class Inputs(unittest.TestCase):
         big = "line\n" * 200_000
         with mock.patch.dict(sources.SOURCES, {"big": sources.Source("a long one", lambda root, run: big)}):
             self.assertEqual(sources.make("big", self.repo, run, self.base / "big.md").read_text(), big)
+
+    def test_every_commit_and_merged_pull_request_since_the_release_is_given_whole(self):
+        run = runlog.start("shop", str(self.repo), "notes")
+        git("tag", "v1.0", cwd=self.repo)
+        for n in range(520):  # past the 500 once cut at
+            git("commit", "-q", "--allow-empty", "-m", f"commit {n}", cwd=self.repo)
+        made = sources.make("commits-since-release", self.repo, run, self.base / "c.md").read_text()
+        self.assertIn("commit 0 (", made)
+        self.assertIn("commit 519 (", made)
+        prs = [{"number": n, "title": f"PR {n}", "url": "u", "author": {"login": "a"}, "mergedAt": "2026-01-01",
+                "labels": [], "body": "b" * 5000 + f" end {n}"} for n in range(250)]
+
+        real = subprocess.run
+
+        def answer(cmd, **kw):
+            if cmd[:3] != ["gh", "pr", "list"]:
+                return real(cmd, **kw)
+            limit = int(cmd[cmd.index("--limit") + 1])
+            return subprocess.CompletedProcess(cmd, 0, json.dumps(prs[:limit]), "")
+        with mock.patch("shutil.which", return_value="/bin/gh"), mock.patch.object(subprocess, "run", side_effect=answer):
+            made = sources.make("merged-prs-since-release", self.repo, run, self.base / "p.md").read_text()
+        self.assertIn("## #249 PR 249", made)  # past the 200 once cut at
+        self.assertIn(" end 249", made)  # each body whole: no cut at 4000 characters
+        self.assertNotIn("search gives at most", made)
 
     def test_the_cli_lists_templates_overrides_one_and_lists_sources(self):
         listed = factory_cli("sdlc", "templates", cwd=self.repo)

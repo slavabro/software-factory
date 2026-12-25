@@ -110,12 +110,16 @@ it word for word):
 
 ```yaml
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || github.run_id }}
+  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 ```
 
-A new push to a pull request cancels its older runs. A push (the default branch, the lane's candidates) is a group of
-its own and is never cancelled, because each of those verdicts is read. The router and the suites set none: their
+A new push to a pull request cancels its older runs. A push (the default branch, the lane's candidates) is a group per
+branch that never cancels: a run that started finishes, and of the pushes waiting behind it only the newest runs,
+because GitHub replaces a waiting run with a newer one and the newest commit's run tests every commit before it.
+Nothing needs a verdict on every commit of the default branch: a release ships the newest that passed, and the lane
+reads the newest base commit CI has a verdict on. Each lane candidate has a branch of its own (`lane/<n>`), so each is
+tested. A repo with an older block is told to replace it. The router and the suites set none: their
 caller's group covers them. A cancelled run is never red for the head after it: CI is judged on the head's own commit,
 where a run that goes or passed after the cancel stands for the check, and a cancelled run makes no CI event.
 

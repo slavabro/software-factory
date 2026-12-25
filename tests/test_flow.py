@@ -22,7 +22,7 @@ import isolation  # noqa: F401,E402 — the user's state is never touched (tests
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "plugins" / "factory"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))  # test_cost's fixtures
 
-from sfactory import config, cost, flow, flowstats, identity, runlog, runner, sdlc, usage  # noqa: E402
+from sfactory import agentsession, config, cost, flow, flowstats, identity, outputs, runlog, runner, sdlc, usage  # noqa: E402
 
 SHOP = "local/shop"  # make_project's id: its origin is a local path, so the checkout's folder names it
 from test_cost import Sandbox, at, turn, typed  # noqa: E402
@@ -154,15 +154,6 @@ class PlanTests(Base):
         self.assertIn("legacy.toml: a command reads $FACTORY_TASK", said)
         self.assertNotIn("fine.sh", said)  # FACTORY_TASKS_DB and FACTORY_SUBJECT are not the retired name
 
-    def test_a_steps_time_budget_its_own_then_the_processs_then_its_blocks(self):
-        def entry(value, source):
-            return {"settings": {"budget_minutes": {"value": value, "from": source}}}
-        self.assertEqual(flow.step_minutes(entry(10, "step"), {"limits": {"budget_minutes": 120}}), 10)
-        self.assertEqual(flow.step_minutes(entry(45, "block"), {"limits": {"budget_minutes": 120}}), 120)
-        self.assertEqual(flow.step_minutes(entry(45, "block"), {}), 45)
-        self.assertEqual(flow.step_minutes(entry(30, "catalog"), {"limits": {"budget_minutes": 120}}), 120)
-        self.assertEqual(flow.step_minutes(entry(30, "catalog"), {}), 30)
-
     def test_a_run_keeps_its_event_data_and_depth(self):
         run = runlog.start(SHOP, "/x", "feature", event="pr.merged", data={"pr": "7"}, depth=2)
         got = runlog.get(run.id)
@@ -208,6 +199,18 @@ class RunTests(Base):
     def merged(self):
         with flow.at_ref(self.repo, "origin/main") as project:
             yield project
+
+    def test_the_merge_page_shows_what_its_step_is_given_in_order_under_the_makers_names(self):
+        """The merge brief's sections are its step's inputs in the flow's order, each named as the step that made it:
+        a record a flow adds to its merge step is shown with no change to the page's code."""
+        from sfactory import cli, config as config_mod
+
+        run = runlog.start(SHOP, str(self.repo), "feature-delivery")
+        with self.merged() as p:
+            names = {e["id"]: e["name"] for e in flow.plan(p, "feature-delivery")}
+        shown = cli.shown_inputs(config_mod.load(self.repo), run, "report-merge")
+        self.assertEqual(shown, [("checks", names["checks"]), ("looks", names["look"]), ("evals", names["evals"]),
+                                 ("review", names["bar"])])
 
     def test_a_whole_run_with_actions_a_human_loop_and_a_check_that_goes_back(self):
         run = runlog.start(SHOP, str(self.repo), "feature", target="task", subject="T-7", session="s9")
@@ -286,24 +289,27 @@ class RunTests(Base):
         self.assertEqual((row.step, row.attempt, row.result), ("design", 1, "ok"))
         self.assertIn(f"asked “Which table is the source?”, answered “{said}”", runlog.outputs(run.id)[0]["note"])
 
-    def test_a_step_past_its_budget_asks_continue_or_stop_and_the_wait_is_the_persons(self):
+    def test_a_budget_question_an_earlier_build_asked_is_still_answered_continue_or_stop(self):
+        """Nothing asks it now (no wall time bounds a step); one asked before stays answerable, and its wait is the
+        person's."""
+        old = "This step used its 45-minute time budget across its tries in this run and was stopped where it was."
         run = runlog.start(SHOP, str(self.repo), "feature", target="task", subject="T-7", session="s9")
         with self.merged() as p:
             flow.begin(p, run.id, "design")
-            flow.wait_for_person(run.id, "design", p, question=flow.over_budget_question(45), over_budget=True)
+            agentsession.ask(run.id, "design", old, agentsession.OVER_BUDGET)
             item = flow.waiting(p, runlog.get(run.id))
             self.assertEqual(item["outcomes"], ["continue", "stop"])
             self.assertIn("45-minute time budget", item["question"])
             with self.assertRaisesRegex(flow.FlowError, "an answer is one of continue, stop"):
                 flow.answer(p, run.id, "design", "answered", note="go on")
             flow.answer(p, run.id, "design", "continue", who="cli", person=True)
-            self.assertTrue(flow.answer_prompt(run.id, "design").startswith("You ran past this step's time budget"))
+            self.assertTrue(flow.answer_prompt(run.id, "design").startswith("You were stopped where you were"))
             self.assertEqual(runlog.get(run.id).open_step.step, "design")  # the same step goes on, in its session
             [waited] = [h for h in runlog.hooks(run.id) if h["phase"] == runlog.WAITED]
             self.assertEqual((waited["seq"], waited["kind"]), (runlog.get(run.id).open_step.seq, "person"))
             self.assertEqual(list(runlog.waits(SHOP)), [(run.id, waited["seq"])])
             # past it again, and this time the person says stop: the step fails, class budget, and the run ends
-            flow.wait_for_person(run.id, "design", p, question=flow.over_budget_question(45), over_budget=True)
+            agentsession.ask(run.id, "design", old, agentsession.OVER_BUDGET)
             flow.answer(p, run.id, "design", "stop", who="cli", person=True)
             self.assertEqual(flow.advance(p, runlog.get(run.id))["state"], "done")
         done = runlog.get(run.id)
@@ -400,15 +406,33 @@ class RunTests(Base):
             nxt = flow.advance(p, runlog.get(run.id))
             self.assertEqual((nxt["step"]["id"], nxt["how"], nxt["outcomes"]), ("design", "ask", ["continue", "stop"]))
 
-    def test_a_failed_checks_reason_keeps_its_output_bounded(self):
-        tail = [f"line {n}" for n in range(1, flow.TAIL_LINES + 1)]  # what an action's record keeps of its output
-        why = flow._why([{"name": "gate", "code": 2, "blocking": True, "tail": tail}])
-        self.assertTrue(why.startswith("`gate` failed (exit 2):\nline 1\n"), why)  # the kept tail, not cut again
-        self.assertTrue(why.endswith(f"line {flow.TAIL_LINES}"))
-        long = flow._why([{"name": "gate", "code": 2, "blocking": True, "tail": ["x" * 200] * 30}])
-        self.assertEqual(len(long), len("`gate` failed (exit 2)") + 1500)  # its output at most 1500 characters
-        self.assertEqual(flow._why([{"name": "gate", "code": 2, "blocking": True, "tail": []}]), "`gate` failed (exit 2)")
-        self.assertEqual(flow._why([{"name": "soft", "code": 2, "blocking": False, "tail": ["x"]}]), "")
+    def test_a_failed_checks_reason_is_its_excerpt_and_says_where_the_whole_is(self):
+        log = self.base / "log.txt"
+        log.write_text("$ gate\n" + "".join(f"line {n}\n" for n in range(1, 301)))
+        failed = {"name": "gate", "code": 2, "blocking": True, "tail": ["line 300"], "log": str(log)}
+        why = flow._why([failed], 10)
+        self.assertEqual(why.splitlines()[:2], ["`gate` failed (exit 2):", f"(last 10 of 300 lines; whole: {log})"])
+        self.assertTrue(why.endswith("line 291\nline 292\nline 293\nline 294\nline 295\nline 296\nline 297\n"
+                                     "line 298\nline 299\nline 300"))
+        self.assertEqual(flow._why([{**failed, "log": str(self.base / "gone.txt")}], 10),
+                         "`gate` failed (exit 2):\nline 300")  # no whole to read: the kept tail
+        self.assertEqual(flow._why([{"name": "gate", "code": 2, "blocking": True, "tail": []}], 10), "`gate` failed (exit 2)")
+        self.assertEqual(flow._why([{"name": "soft", "code": 2, "blocking": False, "tail": ["x"]}], 10), "")
+
+    def test_a_check_that_fails_is_told_with_the_lines_that_name_the_failure_first(self):
+        strict = json.loads(json.dumps(FEATURE))
+        strict["steps"][0]["after"] = [{"name": "gate", "run": "echo 'FAIL: test_total (t.T)'; seq 1 400; exit 3"}]
+        repo = make_project(self.base / "strict", {"feature": strict}, toml="[logs]\nexcerpt_lines = 5\n")
+        run = runlog.start(SHOP, str(repo), "feature")
+        with flow.at_ref(repo, "origin/main") as p:
+            flow.begin(p, run.id, "design")
+            first = flow.check(p, run.id, "design", attempt=1)
+        log = outputs.folder(run.id, "design", 1) / "after-log.txt"
+        self.assertIn(f"(5 of 401 lines: the 1 that name a failure, then the last 4; whole: {log})", first["feedback"])
+        self.assertIn("FAIL: test_total (t.T)\n…\n397\n398\n399\n400", first["feedback"])
+        self.assertEqual(first["why"].splitlines()[1:3], [f"(5 of 401 lines: the 1 that name a failure, then the "
+                                                          f"last 4; whole: {log})", "FAIL: test_total (t.T)"])
+        self.assertTrue(log.read_text().startswith("$ gate\nFAIL: test_total"))
 
     def test_a_reason_the_caller_knows_is_kept_as_the_failed_steps_note(self):
         run = runlog.start(SHOP, str(self.repo), "feature")
@@ -730,6 +754,14 @@ class FlowFiguresTests(Sandbox):
         self.assertEqual((r.runs, r.tokens), (0, 1000))
         self.assertAlmostEqual(r.plan, 0.004, places=6)
 
+    def test_with_no_window_every_run_and_turn_counts(self):
+        """A flow's figures with no window the person picked: the 15 Nov run and turn count too (F, no 30 days)."""
+        self.seed()
+        read = flow.usage_of({SHOP: self.project}, None)[SHOP]
+        f = flow.flow_figures(self.project, read)["feature"]
+        self.assertEqual((f.runs, f.tokens), (3, 8000))
+        self.assertEqual(flow.project_spend(self.project, "feature", None, read)["since"], "")
+
     def test_the_run_log_is_read_once_and_a_flow_that_cant_be_planned_has_no_figure(self):
         self.seed()
         read = flow.usage_of({SHOP: self.project}, self.since)[SHOP]
@@ -780,6 +812,24 @@ class FlowFiguresTests(Sandbox):
         self.assertEqual([w.text for w in third["times"].steps["build"].whys], ["new words", "second words"])
 
 
+    def test_project_spend_says_where_each_runs_machine_time_was_lost_and_the_windows(self):
+        self.seed()
+        write_run([{"id": "rf", "project": SHOP, "process": "feature", "started": 3600, "ended": 3000,
+                    "result": "failed", "target": "task", "subject": "9",
+                    "steps": [{"step": "build", "begun": 3600, "ended": 3000, "result": "failed", "cause": "world"}]},
+                   {"id": "rg", "project": SHOP, "process": "feature", "started": 2000, "ended": 1900,
+                    "result": "ok", "target": "task", "subject": "9",
+                    "steps": [{"step": "build", "begun": 2000, "ended": 1900, "result": "ok"}]}], NOW)
+        read = flow.usage_of({SHOP: self.project}, self.since)[SHOP]
+        out = flow.project_spend(self.project, "feature", self.since, read)
+        runs = {r["id"]: r for r in out["runs"]}
+        self.assertEqual((runs["rf"]["lost"]["machine"], runs["rf"]["lost"]["lost"]["failed"]), (600, 600))
+        self.assertEqual([(a["kind"], a["seq"]) for a in runs["rg"]["lost"]["attempts"]], [("repeated", 1)])  # the
+        # task's earlier run built already
+        self.assertEqual((out["lost"]["lost"]["failed"], out["lost"]["lost"]["repeated"]), (600, 100))
+        self.assertNotIn("attempts", out["lost"])  # each run lists its own
+
+
 class ScheduleNumberTests(unittest.TestCase):
     """A schedule is numbered among its flow's `schedule:` triggers alone: its engine id, its tick runs and its
     `schedule.<n>` setting follow that number, so no other trigger renames it."""
@@ -805,21 +855,42 @@ class ScheduleNumberTests(unittest.TestCase):
             flow._set(copy.deepcopy(process), flow.Change("", "schedule.1", "0 7 * * *"), None)  # type: ignore[arg-type]
 
 
+class EveryKeyChanges(Base):
+    """CLAUDE.md rule 12: every key a step or a flow takes is a change a face can ask for (flow.STEP_SETTINGS,
+    flow.FLOW_SETTINGS), checked as `check` checks it before anything is written."""
+
+    def test_a_steps_route_condition_and_side_and_the_flows_triggers_change_and_are_checked(self):
+        repo = make_project(self.base)
+        project = sdlc.load(config.load(repo))
+        C = flow.Change
+        changed, done = flow.preview(project, "feature", [
+            C("build", "when", "design_needed"), C("", "triggers", [{"manual": True}, {"event": "rollout.failed"}]),
+            C("", "description", "Ships a task")])
+        self.assertEqual(flow._find(changed, "build")["when"], "design_needed")
+        self.assertEqual(changed["triggers"], [{"manual": True}, {"event": "rollout.failed"}])
+        self.assertEqual([d.what for d in done], ["Build when", "The flow triggers", "The flow description"])
+        with self.assertRaisesRegex(flow.FlowError, "not a flow setting"):
+            flow.preview(project, "feature", [C("", "steps", [])])  # the structure changes by its own ops
+        for key in sdlc.COMMON_KEYS - flow.STEP_FIXED.keys():
+            self.assertIn(key, flow.STEP_SETTINGS)
+        self.assertEqual(set(flow.FLOW_SETTINGS) | flow.FLOW_FIXED.keys() | {"limits"},
+                         set(sdlc.PROCESS_KEYS))  # limits: limits.<key>
+
 class SettingTests(Base):
     def test_changes_are_previewed_then_applied_through_the_writer(self):
         repo = make_project(self.base)
         path = repo / ".factory/processes/feature.json"
         project = sdlc.load(config.load(repo))
         C = flow.Change
-        changed, done = flow.preview(project, "feature", [C("build", "model", "opus"), C("build", "budget_minutes", 45),
+        changed, done = flow.preview(project, "feature", [C("build", "model", "opus"), C("build", "instructions", "Keep it short"),
                                                          C("build", "model", "opus")])
-        self.assertEqual([(d.op.key, d.old) for d in done], [("model", "sonnet"), ("budget_minutes", None)])
+        self.assertEqual([(d.op.key, d.old) for d in done], [("model", "sonnet"), ("instructions", None)])
         self.assertEqual(git("status", "--porcelain", cwd=repo), "")  # a preview writes nothing
-        written, done = flow.apply(project, "feature", [C("build", "model", "opus"), C("build", "budget_minutes", 45)])
+        written, done = flow.apply(project, "feature", [C("build", "model", "opus"), C("build", "instructions", "Keep it short")])
         self.assertEqual(written, path)
         self.assertEqual(git("diff", "--name-only", cwd=repo), ".factory/processes/feature.json")
         build = json.loads(path.read_text())["steps"][2]
-        self.assertEqual((build["model"], build["budget_minutes"]), ("opus", 45))
+        self.assertEqual((build["model"], build["instructions"]), ("opus", "Keep it short"))
         with self.assertRaisesRegex(flow.FlowError, "model: `gpt` is not one of"):
             flow.preview(project, "feature", [C("design", "model", "gpt")])
         moved, _ = flow.preview(project, "feature", [C("design", "model", "opus")])  # a model: its own context
@@ -829,8 +900,8 @@ class SettingTests(Base):
         with self.assertRaisesRegex(flow.FlowError, "nothing changes"):
             flow.preview(project, "feature", [C("build", "model", "opus")])
         # back to the default: the key goes, the block's or the catalog's value applies
-        flow.apply(project, "feature", [C("build", "budget_minutes", None), C("verify", "description", "Run the checks")])
-        self.assertNotIn("budget_minutes", flow._find(project.processes["feature"], "build"))
+        flow.apply(project, "feature", [C("build", "instructions", None), C("verify", "description", "Run the checks")])
+        self.assertNotIn("instructions", flow._find(project.processes["feature"], "build"))
         self.assertEqual(flow.plan(project, "feature")[3]["name"], "Run the checks")
         # the flow's own settings: a cost cap, a time limit, where it runs; a schedule needs a schedule trigger
         flow.apply(project, "feature", [C("", "limits.budget_usd", 5.0), C("", "runs_in", ["session", "engine"])])
@@ -1031,6 +1102,13 @@ class InitTests(Base):
         with contextlib.redirect_stdout(out):
             self.assertEqual(sdlc.main(["init", "--steps", "design-task,verify", "--process", "quick"], cfg), 0)
         self.assertIn("quick.json", out.getvalue())
+        # with no id, the flow the project starts a task with: its `task.start` binding, else the catalog's
+        (repo / ".factory").mkdir(exist_ok=True)
+        (repo / ".factory/actions.toml").write_text('["task.start"]\n"*" = "ship"\n')
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            self.assertEqual(sdlc.main(["init", "--steps", "design-task"], config.load(repo)), 0)
+        self.assertIn("ship.json", out.getvalue())
 
 
 class TimelineTests(Base):
@@ -1121,7 +1199,7 @@ import json, os, sys
 state = json.load(open(os.environ["FAKE_GH_STATE"]))
 args = sys.argv[1:]
 with open(os.environ["FAKE_GH_STATE"] + ".calls", "a") as f:
-    f.write(" ".join(args[:2]) + "\\n")
+    f.write(" ".join(args) + "\\n")
 print(json.dumps(state.get(" ".join(args[:2]), [])))
 """
 
@@ -1139,8 +1217,9 @@ class EventTests(Base):
 
     def test_the_first_read_takes_stock_and_later_reads_fire_each_new_event_once(self):
         from sfactory import events
-        pr = {"number": 4, "state": "MERGED", "headRefName": "f/x", "title": "x", "url": "u", "mergedAt": "2026-11-30"}
-        gh = self.gh({"pr list": [pr], "run list": [
+        pr = {"number": 4, "state": "closed", "head": {"ref": "f/x"}, "title": "x", "html_url": "u",
+              "merged_at": "2026-11-30", "updated_at": "2026-11-30"}  # as the REST list gives it
+        gh = self.gh({"api -X": [pr], "run list": [
             {"databaseId": 9, "status": "completed", "conclusion": "failure", "workflowName": "CI", "headSha": "abc",
              "url": "r"}, {"databaseId": 10, "status": "in_progress", "conclusion": "", "workflowName": "CI"}]})
         got = events.read(self.base, "main", {"pr.merged", "ci.failed"}, gh=gh)
@@ -1157,6 +1236,39 @@ class EventTests(Base):
         self.assertEqual(events.new(later, seen, wanted)[0], [])
         calls = (self.base / "gh-state.json.calls").read_text().split()
         self.assertNotIn("issue", calls)  # only what some flow listens for is read
+
+    def test_each_list_is_read_from_where_its_last_read_reached_to_its_end(self):
+        from sfactory import events
+        prs = [{"number": 7, "state": "closed", "merged_at": "2026-12-25T12:00:00Z", "updated_at": "2026-12-25T12:00:00Z",
+                "created_at": "2026-12-25T11:00:00Z", "head": {"ref": "f/7"}, "title": "t", "html_url": "u7"},
+               {"number": 5, "state": "open", "updated_at": "2026-12-25T11:30:00Z", "created_at": "2026-12-25T08:00:00Z",
+                "head": {"ref": "f/5"}, "title": "t", "html_url": "u5"},
+               {"number": 6, "state": "closed", "merged_at": "2026-12-25T10:00:00Z", "updated_at": "2026-12-25T10:00:00Z",
+                "created_at": "2026-12-25T09:00:00Z", "head": {"ref": "f/6"}, "title": "t", "html_url": "u6"}]
+        runs = [self.run_of(20, "main", None, status="in_progress", createdAt="2026-12-25T11:00:00Z"),
+                self.run_of(19, "main", createdAt="2026-12-25T10:00:00Z")]
+        gh = self.gh({"api -X": prs, "run list": runs})
+        since = {"pr": "2026-12-25T10:30:00Z", "ci.main": "2026-12-25T09:00:00Z"}
+        got = events.read(self.base, "main", {"pr.opened", "pr.merged", "ci.failed"}, gh=gh, since=since)
+        # #6 changed before the last read reached: not read again; #5 opened before it: changed, not opened since
+        self.assertEqual([e.id for e in got], ["pr.opened:#7", "pr.merged:#7", "ci.failed:19"])
+        # the PRs' newest change; the CI run still going, made at 11:00, is read again until it ends
+        self.assertEqual(since, {"pr": "2026-12-25T12:00:00Z", "ci.main": "2026-12-25T11:00:00Z"})
+        calls = (self.base / "gh-state.json.calls").read_text().splitlines()
+        self.assertTrue(any("sort=updated&direction=desc" in c for c in calls), calls)
+        _, seen = events.new(got, [], {"pr.opened", "pr.merged", "ci.failed"}, since)
+        self.assertEqual(events.since_of(seen), since)  # kept with the seen ids, read back by the next poll
+        self.assertEqual(events.since_of(events.new([], seen, set())[1]), since)  # and kept as it was by a read of none
+
+    def test_a_first_read_takes_its_newest_page_and_where_it_reached(self):
+        from sfactory import events, gh as gh_mod
+        full = [self.run_of(3, "main", createdAt="2026-12-25T07:00:00Z")] * gh_mod.PER_PAGE
+        gh = self.gh({"run list": full})
+        since: dict[str, str] = {}
+        events.read(self.base, "main", {"ci.failed"}, gh=gh, since=since)
+        self.assertEqual(since, {"ci.main": "2026-12-25T07:00:00Z"})
+        [call] = (self.base / "gh-state.json.calls").read_text().splitlines()
+        self.assertIn(f"--limit {gh_mod.PER_PAGE}", call)  # one page, though it came back full
 
     def run_of(self, id_, branch, conclusion="failure", **more):
         return {"databaseId": id_, "status": "completed", "conclusion": conclusion, "workflowName": "CI",

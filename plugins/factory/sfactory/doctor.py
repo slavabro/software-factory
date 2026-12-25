@@ -30,11 +30,10 @@ import time
 from pathlib import Path
 from typing import Any, Callable
 
-from . import flow, runenv, runlog, runner, sdlc, starts
+from . import bindings, flow, runenv, runlog, runner, sdlc, starts
 from . import config as config_mod
 
-PROCESS = "doctor"
-REPORT_BLOCK = "factory:health-report"  # the step that says the verdict: not itself one of the checks
+ACTION = "project.doctor"  # the catalog action it is: the flow it runs is the project's binding, else the catalog's
 WORDS = {"ok": "passes", "failed": "FAILS", "skipped": "skipped"}
 
 
@@ -54,7 +53,7 @@ def checks(project: sdlc.Project, run: runlog.Run) -> list[dict[str, Any]]:
     found = []
     for row in run.steps:
         entry = entries.get(row.step)
-        if entry is None or entry["block"] == REPORT_BLOCK:
+        if entry is None or entry.get("role") == "health_report":  # the verdict: not itself one of the checks
             continue
         found.append({"step": row.step, "name": entry["name"], "result": row.result or "", "seconds": _seconds(row),
                       "why": notes.get(row.seq, "") if row.result == "failed" else ""})
@@ -121,17 +120,18 @@ def run(cfg: config_mod.Config, agent: bool = True, model: str = "", keep: bool 
             return 1
         out(line(name, "passes", seconds))
         project = sdlc.load(wcfg)
-        entries = flow.plan(project, PROCESS) if PROCESS in project.processes else []
+        process, why = bindings.resolve(bindings.load(wcfg), ACTION, "", project.catalog.actions.get(ACTION, {}))
+        entries = flow.plan(project, process) if process in project.processes else []
         if not entries:
-            out(f"factory doctor: the project has no `{PROCESS}` flow")
+            out(f"factory doctor: {why or f'the project has no `{process}` flow'}")
             return 1
         if loud := [e["id"] for e in entries if e["kind"] != "script"]:
-            out(f"factory doctor: the {PROCESS} flow runs script steps only here ({', '.join(loud)} is not one)")
+            out(f"factory doctor: the {process} flow runs script steps only here ({', '.join(loud)} is not one)")
             return 1
         os.environ["PATH"] = f"{_shim(tmp / 'bin')}{os.pathsep}{old_path}"
         data = {"sandbox": "yes", **({"model": model} if model else {})} if agent else {}
         try:
-            run_ = starts.begin(project, PROCESS, "session", root=str(tree), data=data)
+            run_ = starts.begin(project, process, "session", root=str(tree), data=data)
         except (starts.StartRefused, runlog.Busy) as e:
             out(f"factory doctor: {e}")
             return 1
@@ -140,7 +140,7 @@ def run(cfg: config_mod.Config, agent: bool = True, model: str = "", keep: bool 
             if nxt["state"] == "done":
                 break
             entry = nxt["step"]
-            if entry["block"] == REPORT_BLOCK:
+            if entry.get("role") == "health_report":
                 flow.execute(project, run_.id, entry["id"])
                 continue
             done = flow.execute(project, run_.id, entry["id"])

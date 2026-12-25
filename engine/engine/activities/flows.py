@@ -56,9 +56,11 @@ from temporalio.common import WorkflowIDConflictPolicy, WorkflowIDReusePolicy
 from temporalio.exceptions import ApplicationError, WorkflowAlreadyStartedError
 from temporalio.service import RPCError, RPCStatusCode
 
-from engine import behind, discuss, factory
+from engine import attributes, behind, discuss, factory
 from engine import prlisten, process, sleeps
-from engine.activities.repo import HEARTBEAT_EVERY, gone_on
+from engine import liveness
+from engine.activities.repo import gone_on
+from engine.liveness import heard
 from engine import settings as settings_mod
 from engine.recorded import confirmed
 from engine.factory import agentsession, config, identity, install
@@ -260,12 +262,12 @@ class FlowActivities:
         read: list[factory_flow.TriggerAnswer] = []  # the read at the trigger, when the flow decides there
 
         def recorded() -> FlowStart:
-            """The start, and the trigger's read with how it ended: every read is recorded (runlog.read_at_trigger)."""
+            """The start, and the trigger's read with how it ended, in its words: the workflow records it in Temporal
+            (attributes.READ), where the flow page counts them."""
             started = go()
             if read:
                 said = read[0].said if started.ok or read[0].idle else f"{read[0].said}; not started: {started.reason}"
-                runlog.read_at_trigger(inp.ref.project_id, inp.ref.process, inp.trigger, inp.event, read[0].idle, said,
-                                       started.run_id)
+                started = started.model_copy(update={"said": said})
             return started
 
         return await asyncio.to_thread(recorded)
@@ -283,7 +285,6 @@ class FlowActivities:
                     nxt = factory_flow.advance(project, run, activity.info().workflow_id)
                 except factory_flow.Moved as e:  # answered in a workflow of its own: this one moves nothing more
                     return FlowNext(state="moved", workflow=e.workflow)
-                process = project.processes[inp.ref.process]
                 light = not factory_flow.needs_checkout(project, inp.ref.process)
                 paths = None if light else flow_paths(self.settings, inp.ref, run.id)
                 checkout, start_ref = False, ""
@@ -300,7 +301,6 @@ class FlowActivities:
             after_world = not nxt["open"] and factory_flow.world_retry(run, entry["id"])
             after_sleep = not nxt["open"] and factory_flow.slept_retry(run, entry["id"])
             prompt = model = resume_from = fallback = ""
-            minutes = 30
             if entry["kind"] == "agent":
                 prompt = f"/{entry['skill']} {run.subject}".strip()
                 prompt += started_by(run)
@@ -310,7 +310,6 @@ class FlowActivities:
                     prompt += "\n\n" + entry["instructions"]
                 prompt += "\n\n" + factory_flow.context(project, entry, run, int(nxt["attempt"]))
                 model = entry.get("model", "")  # every engine step is its own session: the step's model applies
-                minutes = factory_flow.budget_left(run, entry, process, self._asleep)  # all its attempts, awake
                 resume_from = entry.get("resume", "")  # a revision continues the session of the step it revises
                 if nxt["open"] and (answered := factory_flow.answer_prompt(run.id, entry["id"])):
                     # a person answered the step's question: their words go back to its own session
@@ -329,7 +328,7 @@ class FlowActivities:
                             after_world=after_world, question=str(nxt.get("question") or ""),
                             attempt=int(nxt["attempt"]), resume_from=resume_from,
                             model=model, edits_rules=bool(entry.get("edits_rules")),
-                            read_only=bool(entry.get("read_only")), budget_minutes=minutes, paths=paths,
+                            read_only=bool(entry.get("read_only")), paths=paths,
                             checkout=checkout, code=code, start_ref=start_ref)
 
         nxt = await asyncio.to_thread(go)
@@ -432,22 +431,15 @@ class FlowActivities:
         """Seconds the machine slept between two run log times, by its record (engine/sleeps.py)."""
         return sleeps.Record(self.settings.state).slept(_wall(begun), _wall(ended))
 
-    def _slept_through(self, inp: FlowStepInput) -> tuple[bool, int]:
+    def _slept_through(self, inp: FlowStepInput) -> bool:
         """Whether the machine slept through this step's open attempt, from its start until the server gave its session
-        up (`gave_up`), while its budget, counted awake across all its attempts in the run (flow.budget_left), is not
-        used up: without the sleep it would not have run out of time. A sleep after the loss is not why it was lost.
-        By the machine's record (engine/sleeps.py); where the OS keeps none, it did not, as far as anyone can say. And
-        the step's budget in minutes."""
-        with merged(inp.ref, inp.run_id) as project:
-            entry = next(e for e in factory_flow.plan(project, inp.ref.process) if e["id"] == inp.step)
-            process = project.processes[inp.ref.process]
-            minutes = factory_flow.step_minutes(entry, process)
+        up (`gave_up`): a sleep after the loss is not why it was lost. By the machine's record (engine/sleeps.py); where
+        the OS keeps none, it did not, as far as anyone can say."""
         run = runlog.get(inp.run_id)
         row = run.open_step if run is not None else None
         if run is None or row is None or row.step != inp.step:
-            return False, minutes
-        slept = self._asleep(row.begun, inp.gave_up or runlog.now()) > 0
-        return slept and factory_flow.budget_left(run, entry, process, self._asleep) > 0, minutes
+            return False
+        return self._asleep(row.begun, inp.gave_up or runlog.now()) > 0
 
     def _slept_since(self, begun: str) -> bool:
         """Whether the machine slept since `begun` (a step's start in the run log), by its record."""
@@ -455,11 +447,11 @@ class FlowActivities:
 
     @activity.defn(name="flow_end")
     async def flow_end(self, inp: FlowStepInput) -> FlowStepResult:
-        """Ends the step on its result. A session lost to a timeout that is not its budget (`lost`) the machine slept
-        through ends `interrupted` (no verdict, it runs again); otherwise it is the world's failure, as sent."""
+        """Ends the step on its result. A session lost to a timeout (`lost`) the machine slept through ends
+        `interrupted` (no verdict, it runs again); otherwise it is the world's failure, as sent."""
         def go() -> FlowStepResult:
             result, cause, problem = inp.result or "failed", inp.cause, inp.problem
-            slept = inp.lost and self._slept_through(inp)[0]
+            slept = inp.lost and self._slept_through(inp)
             if slept:
                 result, cause = "interrupted", ""
             elif inp.lost and not sleeps.Record(self.settings.state).known:
@@ -478,7 +470,8 @@ class FlowActivities:
             report_current(inp.ref, inp.run_id)
             # what was recorded, not this try's reading: a retry of this activity says what the first try ended
             return FlowStepResult(ok=bool(ended["ok"]), message=str(ended["result"]),
-                                  interrupted=ended["result"] == "interrupted")
+                                  interrupted=ended["result"] == "interrupted",
+                                  links=list((ended.get("outputs") or {}).get("links") or []))
 
         return await asyncio.to_thread(go)
 
@@ -676,18 +669,15 @@ class FlowActivities:
 
         await asyncio.to_thread(process.kill_stale, record)  # a command a dead worker left running
         was = await asyncio.to_thread(lambda: runlog.waiting(r) if (r := runlog.get(inp.run_id)) else None)
-        # the commands run until they end: the activity says it is alive while they run, and a cancel (the run
-        # stopped, the worker shutting down) takes the running command's whole group
-        task = asyncio.ensure_future(asyncio.to_thread(go))
+        # the commands run until they end: their worker beats for them, saying what runs and when its log last grew
+        # (engine/liveness.py), and a cancel (the run stopped, the worker shutting down) takes the command's whole group
+        log = Path(flow_paths(self.settings, inp.ref, inp.run_id).log)
+        liveness.says(lambda: heard(f"running {inp.step}'s commands", log))
         try:
-            while not task.done():
-                if activity.in_activity():  # called as a plain function too (a test, a step run again by hand)
-                    activity.heartbeat()
-                await asyncio.wait({task}, timeout=HEARTBEAT_EVERY)
+            done = await asyncio.to_thread(go)
         except asyncio.CancelledError:
             await asyncio.to_thread(process.kill_stale, record)
             raise
-        done = task.result()
         await asyncio.to_thread(report_current, inp.ref, inp.run_id)
         run = runlog.get(inp.run_id)
         assert run is not None
@@ -724,7 +714,8 @@ class FlowActivities:
             row = next(s for s in reversed(run.steps) if s.step == inp.step)
             await asyncio.to_thread(runlog.output_end, run.id, row.seq, note="; ".join(said))
             message += "; " + "; ".join(said)
-        return FlowStepResult(ok=bool(done["ok"]), message=message)
+        return FlowStepResult(ok=bool(done["ok"]), message=message,
+                              links=list((done.get("outputs") or {}).get("links") or []))
 
     @activity.defn(name="flow_wait")
     async def flow_wait(self, inp: FlowStepInput) -> FlowStepResult:
@@ -732,9 +723,7 @@ class FlowActivities:
         written while the run's worktree is there (the same as `factory brief`; its written views come from one cheap
         agent pass, kept per head commit), and the run waits in the inbox. Asking again (a retry) changes nothing. A
         brief that can't be made never stops the run from waiting. With `note`, an agent step is blocked on that
-        question: the wait is its own open step, the same way. With `timed_out`, the agent step ran past its budget:
-        it asks whether to go on (flow.over_budget_question), unless the machine slept through the budget, when the
-        step ends `interrupted` (no verdict) and nothing waits (not ok). A question a step recorded as it ended (it
+        question: the wait is its own open step, the same way. A question a step recorded as it ended (it
         failed the same way again) may be answered before this wait: the answer took the run over in a workflow of its
         own, and this one records nothing and tells nobody (not ok; its next read says where the run went)."""
         workflow_id = activity.info().workflow_id
@@ -744,15 +733,7 @@ class FlowActivities:
             assert run is not None
             if run.held == runlog.PLACE:  # answered and asking again before it worked: it waits for the person only
                 runlog.hold(run.id, "")
-            question, over = inp.note, False
-            if inp.timed_out:
-                slept, minutes = self._slept_through(inp)
-                if slept:
-                    with merged(inp.ref, inp.run_id) as project:
-                        factory_flow.end(project, inp.run_id, inp.step, "interrupted", attempt=inp.attempt,
-                                         checked=True)
-                    return FlowStepResult(ok=False, message="interrupted: the machine slept through its budget")
-                question, over = factory_flow.over_budget_question(minutes), True
+            question = inp.note
             with contextlib.ExitStack() as stack:
                 flow: Any = None
                 try:  # only opening the merged flow falls back; any other error reaches Temporal and fails the run
@@ -766,7 +747,7 @@ class FlowActivities:
                     note = "; " + factory_flow.wait_for_person(
                         run.id, inp.step, flow, write_views=on,
                         unwritten="" if on or flow is None else factory_brief.SPEND_OFF, question=question,
-                        over_budget=over, workflow=workflow_id) + unread
+                        workflow=workflow_id) + unread
                 except factory_flow.Moved as e:
                     return FlowStepResult(ok=False, message=f"answered before it waited: {e}")
             report_current(inp.ref, inp.run_id)
@@ -835,7 +816,7 @@ class FlowActivities:
         forge = merge_github.GitHubForge(root)  # the merge gate's forge; its `listen` says None off github.com
 
         async def read(url: str) -> None:
-            number = int(url.rstrip("/").rsplit("/", 1)[1])
+            (number,) = factory_events.pr_numbers([url])
             for ev in await asyncio.to_thread(factory_events.read_pr, root, number, wanted):
                 await emit(self.client, self.settings, EmitInput(event=ev.name, repo=str(root), data=ev.data, id=ev.id,
                                                                  at=ev.at))
@@ -844,12 +825,10 @@ class FlowActivities:
             return await asyncio.to_thread(runlog.listened, inp.project)
 
         poked = prlisten.POKES[inp.project] = asyncio.Event()  # `pr_poke` reaches it here
-        task = asyncio.ensure_future(prlisten.serve(set(inp.urls), forge.listen, read, now, poked))
+        task = asyncio.ensure_future(prlisten.serve(set(inp.urls), forge.listen, read, now, poked,
+                                                    at_once=self.settings.at_once.streams))
         try:
-            while not task.done():
-                if activity.in_activity():
-                    activity.heartbeat()
-                await asyncio.wait({task}, timeout=HEARTBEAT_EVERY)
+            await asyncio.wait({task})  # until it ends: its worker beats for it meanwhile (engine/liveness.py)
         except asyncio.CancelledError:
             task.cancel()
             await asyncio.gather(task, return_exceptions=True)
@@ -890,12 +869,15 @@ class FlowActivities:
                     continue
                 branch = config.default_branch(root)
                 seen_path = self.settings.state / "events" / f"{identity.slug(name)}.json"
+                seen = factory_events.load_seen(seen_path)
+                since = factory_events.since_of(seen)  # each list from where its last read reached
+                waited = factory_events.pr_numbers(runlog.listened(name))  # heard however far back they are
                 try:
-                    events = factory_events.read(root, branch, wanted)
+                    events = factory_events.read(root, branch, wanted, since=since, waited=waited)
                 except factory_events.EventReadError as e:
                     activity.logger.warning(f"{name}: {e}")
                     continue
-                fresh, seen = factory_events.new(events, factory_events.load_seen(seen_path), wanted)
+                fresh, seen = factory_events.new(events, seen, wanted, since)
                 found.append((str(root), fresh, seen_path, seen))
             return found
 
@@ -1020,11 +1002,13 @@ async def start_flow(client: Client, inp: FlowInput, key: str, once: bool = Fals
         inp = inp.model_copy(update={"coalesce": True, "depth": 0})
         workflow_id = f"{inp.ref.workflow_prefix}/{ONE}"
         await client.start_workflow(FlowWorkflow.run, inp, id=workflow_id, task_queue=TASK_QUEUE, start_signal="again",
+                                    search_attributes=attributes.at_start(inp),
                                     id_reuse_policy=WorkflowIDReusePolicy.ALLOW_DUPLICATE,
                                     id_conflict_policy=WorkflowIDConflictPolicy.USE_EXISTING)
         return workflow_id
     workflow_id = f"{inp.ref.workflow_prefix}/{key}"
     await client.start_workflow(FlowWorkflow.run, inp, id=workflow_id, task_queue=TASK_QUEUE,
+                                search_attributes=attributes.at_start(inp),
                                 id_reuse_policy=WorkflowIDReusePolicy.REJECT_DUPLICATE if once
                                 else WorkflowIDReusePolicy.ALLOW_DUPLICATE)
     return workflow_id
@@ -1050,23 +1034,24 @@ async def wake(client: Client, settings: EngineSettings, inp: EmitInput) -> list
     """Tell every open run whose script step waits for this event (runlog.waiting: its name, and data that holds the
     wait's match) that it came: its workflow reads the state again (the `event` signal). Of the projects `inp.repo`
     names, or of every repo. A signal that can't be sent raises, so whoever sent the event sends it again: a wait has
-    no time to make up for a lost one. Sent twice, it only makes the step read once more. Each told run's waiting step
-    keeps the event's own time (a `runlog.WOKE` hook), so the wait's dead part is measured. Returns the runs told."""
+    no time to make up for a lost one. Sent twice, it only makes the step read once more. The signal carries the event,
+    its own time and the waiting step, so the run's history holds when it happened and when it was heard: the wait's dead
+    part (ops.run_woke). Returns the runs told."""
     def waiting() -> list[Any]:
         projects = {name for _, name in repo_refs(settings, inp.repo)}
         return [r for r in runlog.open_runs() if r.workflow and r.project in projects
                 and (w := runlog.waiting(r)) is not None and w.wakes(inp.event, inp.data)]
 
     told = []
+    at = inp.at or dt.datetime.now(dt.timezone.utc).isoformat(timespec="microseconds")  # its source's time, else now
     for run in await asyncio.to_thread(waiting):
+        came = {"event": inp.event, "at": at, "seq": run.open_step.seq if run.open_step is not None else 0}
         try:
-            await client.get_workflow_handle(run.workflow).signal(EVENT_CAME)
+            await client.get_workflow_handle(run.workflow).signal(EVENT_CAME, came)
         except RPCError as e:
             if e.status != RPCStatusCode.NOT_FOUND:  # its workflow is gone: a person stopped it, nothing waits
                 raise
             continue
-        if run.open_step is not None:  # the event's own time on the step that waited (runlog.WOKE)
-            await asyncio.to_thread(runlog.woke, run.id, run.open_step.seq, inp.event, inp.at)
         told.append(run.id)
     return told
 

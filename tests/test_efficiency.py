@@ -8,6 +8,7 @@ import tempfile
 import time
 import unittest
 from pathlib import Path
+from unittest import mock
 
 import isolation  # noqa: F401,E402 — the user's state is never touched (tests/isolation.py)
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "plugins" / "factory"))
@@ -254,6 +255,22 @@ class SessionDetectorTests(Base):
         self.assertEqual(dup.items, files)
         self.assertEqual(dup.project, "local/repo")
 
+    def test_work_on_the_default_branch_is_not_one_task_for_its_branch_alone(self):
+        """Two sessions on the repo's default branch, whatever it is called, are not one task done twice; two on one
+        feature branch are."""
+        (self.repo / ".factory.toml").write_text('[repo]\ndefault_branch = "trunk"\n')
+        git = ["git", "-C", str(self.repo), "-c", "user.email=t@t", "-c", "user.name=t"]
+        subprocess.run([*git, "commit", "-q", "--allow-empty", "-m", "init"], check=True)
+        for sid, branch, f in (("t1", "trunk", "a.py"), ("t2", "trunk", "b.py"), ("f1", "feat/y", "c.py"),
+                               ("f2", "feat/y", "d.py")):
+            wt = (self.dir / sid).resolve()
+            subprocess.run([*git, "worktree", "add", "-q", "--detach", str(wt)], check=True, capture_output=True)
+            t = Transcript(wt, branch=branch)  # each in its own worktree: the branch alone would tie them
+            t.call("Edit", {"file_path": str(wt / f), "old_string": "x", "new_string": SECRET})
+            self.save(t, sid)
+        found = self.found(self.scan('thresholds = { min_usd = 0 }\n'), "duplicate-effort")
+        self.assertEqual([sorted(d.sessions) for d in found], [["f1", "f2"]])
+
 
 class DepartmentTests(Base):
     def declare(self, rel: str, department: str, nested: bool = True) -> None:
@@ -297,6 +314,18 @@ class DepartmentTests(Base):
         })
         self.assertIn("## By department", efficiency.markdown(report))
         self.assertEqual({d["department"] for d in report.departments}, {"Quality", "Design", "Direct"})
+
+    def test_a_declared_department_is_named_as_the_org_names_it(self):
+        """The names come from the org (the user file may add a department), never from a list in the scout."""
+        from sfactory import org
+
+        mine = org.load({"departments": [{"id": "legal", "name": "Legal and compliance"}]})
+        with mock.patch.object(efficiency, "_org", lambda: mine):
+            self.assertEqual(efficiency.normalise_department("legal"), "Legal and compliance")  # by its id
+            self.assertEqual(efficiency.normalise_department("legal-and_compliance"), "Legal and compliance")
+            self.assertEqual(efficiency.normalise_department("upkeep"), "Upkeep")
+            self.assertEqual(efficiency.normalise_department("Nobody"), "Nobody")  # unknown: kept as written
+            self.assertEqual(efficiency.direct(), "Direct")
 
     def test_a_factory_run_belongs_to_its_capability_skill(self):
         run = self.dir / "home" / "runs" / "local~repo" / "efficiency-20261101-0600"

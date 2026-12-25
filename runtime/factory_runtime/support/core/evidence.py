@@ -1,5 +1,5 @@
 """What is known about a case, as one page: for the agent that triages it and the person who reads it. It cuts
-nothing: how much log it holds is the project's `[support] log_lines`, and each run named says where its whole log is."""
+nothing: how much log it holds is the project's `[logs] excerpt_lines`, and each run named says where its whole log is."""
 
 from __future__ import annotations
 
@@ -61,7 +61,7 @@ def page(case: Case, attempts: Sequence[Attempt], open_cases: Sequence[Case], op
          log_text: str) -> str:
     """`open_cases`: the project's open cases; `operations`: those that apply to this one."""
     others = [c for c in open_cases if c.id != case.id]
-    log = redact(log_text).strip("\n")  # as long as the project's `[support] log_lines` makes it
+    log = redact(log_text).strip("\n")  # as long as the project's `[logs] excerpt_lines` makes it
     fence = _fence(log)
     lines = [
         f"# Support case {case.id}: {_line(case.summary)}", "",

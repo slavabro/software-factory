@@ -257,23 +257,49 @@ def scope(env: Mapping[str, str], cwd: Path) -> str:
     return said
 
 
+def review_files(env: Mapping[str, str], cwd: Path) -> str:
+    """REVIEW.md's file lists, drawn from the design's Files table (designscope.review_lists) after every step that
+    writes the design, so the person approving reads the files the build will change and no agent's copy of them. The
+    step's commit holds the change. Nothing to draw for a run on no task's design, a design with no REVIEW.md yet, or
+    a Files table with problems (the design's check names them). Writes no result."""
+    run_id = env.get("FACTORY_RUN", "")
+    found_run = runlog.get(run_id) if run_id else None
+    if found_run is not None and not found_run.on("task"):
+        return NO_TASK_DESIGN
+    try:
+        run, root, settings, tracker = context(env, cwd)
+    except NoTracker:
+        return NO_TASK_DESIGN
+    path = board.find_design(cwd, settings.designs, tracker.get(run.on("task")))
+    review = (cwd / path).parent / "REVIEW.md" if path else None
+    if review is None or not review.is_file():
+        return "no REVIEW.md beside the design yet"
+    rows, problems = designscope.table((cwd / path).read_text())
+    if problems:
+        return "the Files table has problems (the design's check names them): REVIEW.md left as it is"
+    drawn = designscope.with_lists(review.read_text(), designscope.review_lists(rows))
+    if drawn != review.read_text():
+        review.write_text(drawn)
+    return f"REVIEW.md lists the Files table's {len(rows)} files"
+
+
 REVIEW_KEPT = ("review.json", "flags.json")  # what the design review keeps: its typed findings, the red flags it named
 
 
 def _review_kept(review: Path, flags: Path) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
-    """The design review's findings and red flags, as it kept them: the gate's report shape (lenses.report_problems), each
-    finding saying whether it was `applied` to the design, and `flags.json` naming only the triage's red flags
-    (dispatch.FLAGS), each with why. StepError says what is out of shape."""
+    """The design review's findings and red flags, as it kept them. The report is code's (`factory lenses --report`);
+    what the review adds is checked here: each finding marked `applied` (true or false) by its id, and `flags.json`
+    naming only the triage's red flags (dispatch.FLAGS), each with why. StepError says what is out of shape."""
     from .. import dispatch, lenses
 
     problems: list[str] = []
     report, why = lenses.read_report(review)
     if report is None:
         raise StepError(why)
-    problems += lenses.report_problems(report, [])
     findings = [f for f in report.get("findings", []) if isinstance(f, dict)]
-    problems += [f"finding {n}: `applied` is true or false (was it applied to the design)"
-                 for n, f in enumerate(findings, 1) if not isinstance(f.get("applied"), bool)]
+    problems += [f"finding {f.get('id', n)} ({f.get('place', '')}): set `applied` to true or false in "
+                 f"{review.name}, and `why` when false" for n, f in enumerate(findings, 1)
+                 if not isinstance(f.get("applied"), bool)]
     said, why = lenses.read_report(flags)
     if said is None:
         raise StepError(why)
@@ -292,10 +318,23 @@ def _review_kept(review: Path, flags: Path) -> tuple[list[dict[str, Any]], list[
 
 
 def review_kept(env: Mapping[str, str], cwd: Path) -> str:
-    """The design review's check: what it keeps for the rule after it (`design-unasked`) is there and in shape. Writes
-    no result."""
+    """The design review's check: what it keeps for the rule after it (`design-unasked`) is there and in shape, and
+    its report is the one code builds from the lenses' answers with only the review's marks added (the agent ran
+    `factory lenses --report` once, to apply what it found; this compares, so nothing runs it twice). Writes no
+    result."""
+    from .. import lenses
+
     out = Path(env.get("FACTORY_OUT", "."))
-    findings, flags = _review_kept(*(out / name for name in REVIEW_KEPT))
+    review, flags_file = (out / name for name in REVIEW_KEPT)
+    if (out / lenses.PLAN).is_file():
+        try:
+            built = lenses.build_report(config_mod.load(cwd), out, save=False)
+        except ValueError as e:
+            raise StepError(f"the review is not done: {e}") from None
+        if lenses.read_report(review)[0] != built:
+            raise StepError(f"{review.name} is not the report `factory lenses --report {out}` builds from the lenses' "
+                            "answers: build it again, then mark each finding by its id (`applied`, and `why` when not)")
+    findings, flags = _review_kept(review, flags_file)
     return f"{len(findings)} findings, {len(flags)} red flags kept"
 
 
@@ -390,6 +429,8 @@ def kept_files(run: runlog.Run) -> list[Path]:
 
 FILED = "filed:"  # a task's marker when a run filed it: FILED<run>:<its title's slug> (`_file`)
 LEFT = "Left by the review of"  # the title of what a run's review left for later
+BAR = "The bar: "  # the title of a reason the person gave for sending work back (practice-principles, "The habit")
+BAR_TWICE = "P1"  # the priority of a bar reason given again: twice is the bar ("The habit")
 
 
 def first_subject(cfg: config_mod.Config, run: runlog.Run) -> targets.Subject | None:
@@ -509,8 +550,7 @@ def close(env: Mapping[str, str], cwd: Path) -> str:
     run, _, _, tracker = context(env, cwd)
     key = run.on("task")
     ready = (rollouts.HEALTHY, rollouts.NONE)
-    landed = next((e for e in lane_queue.entries(run.project)
-                   if e.by == run.id and e.state == lane_queue.LANDED and e.rollout_state in ready), None)
+    landed = next(iter(lane_queue.entries(run.project, (lane_queue.LANDED,), by=run.id, rollout_in=ready)), None)
     if landed is None:
         raise StepError(f"the lane has not landed this run's change with a healthy rollout: {key} stays open")
     try:
@@ -641,8 +681,8 @@ def intake_create(env: Mapping[str, str], cwd: Path) -> str:
 
 
 MOVE_PACE = 1.0  # seconds between writes: trackers rate-limit creation (GitHub's secondary limits)
-STEPS = {"apply": apply, "start": start, "scope": scope, "widened": widened, "review-kept": review_kept,
-         "design-unasked": design_unasked, "approved": approved, "file-tasks": file_tasks,
+STEPS = {"apply": apply, "start": start, "scope": scope, "widened": widened, "review-files": review_files,
+         "review-kept": review_kept, "design-unasked": design_unasked, "approved": approved, "file-tasks": file_tasks,
          "close": close, "move-check": move_check, "move": move, "intake-context": intake_context,
          "intake-check": intake_check, "intake-create": intake_create}
 

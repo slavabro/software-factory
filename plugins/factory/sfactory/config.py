@@ -17,7 +17,7 @@ from enum import Enum
 from typing import Any
 from pathlib import Path
 
-from . import agentclients, costconfig, envcache, identity, oscheck, supportsettings
+from . import agentclients, costconfig, envcache, identity, oscheck, supportsettings, tomledit
 from .branches import settings as branches_settings
 from .ci import settings as ci_settings
 from .deploy import settings as deploy_settings
@@ -159,6 +159,7 @@ class Review:
     views: list[str] = field(default_factory=list)
     detail: str = ""
     form: str = ""
+    lenses_at_once: int | None = None  # lenses a review runs at once (`factory lenses --changed`); none: every one chosen
 
 
 # The efficiency scout's detector thresholds (docs/factory-toml.md → [efficiency]); a repo overrides any of them.
@@ -213,9 +214,11 @@ class Efficiency:
 @dataclass
 class Dispatch:
     """`[dispatch]`: what the dispatch flow may start (docs/factory-toml.md#dispatch)."""
-    max_parallel: int = 2  # run places: task runs working at once in this project, however started (runlog.Slots)
+    max_parallel: int | None = None  # run places: task runs working at once in this project, however started
+    # (runlog.Slots); none: only the machine's own (engine.toml max_parallel) bounds it
     kinds: list[str] = field(default_factory=list)  # the task kinds it takes; empty: every kind
-    flows: list[str] = field(default_factory=lambda: ["quick-change"])  # besides the kind's own, for a simple task
+    flows: list[str] = field(default_factory=list)  # besides the kind's own, for a simple task; not given: the flows
+    # whose file says `simple` (dispatch.simple_flows)
     auto_approve: str = "standard"  # the highest triage level that may skip the design approval; "": always ask
     ask_kinds: list[str] = field(default_factory=list)  # kinds that always ask, whatever their level
 
@@ -236,7 +239,10 @@ class Limits:
 class Landing:
     """`[landing]`: the lane that lands approved changes on the default branch, one after another (sfactory/merge/lane.py,
     docs/factory-toml.md#landing)."""
-    candidates: int = 1  # changes tested at once: the second on the default branch plus the first, and so on
+    # changes tested at once: the second on the default branch plus the first, and so on. Testing a change on top of
+    # others spends CI on a run thrown away when one below fails, and one tests each change on what has landed:
+    # chosen: how much CI is worth a shorter wait is the person's to weigh, and nothing the factory holds says it
+    candidates: int = 1
     ask_after_repair: str = "beyond"  # after a conflict is resolved, ask again: "beyond" the conflicting lines, or "always"
     unasked: list[str] = field(default_factory=list)  # flows whose changes land without asking (a clean review, green
     # checks, no protected file); none: every change asks
@@ -248,6 +254,14 @@ class Commits:
     own choice of convention (docs/factory-toml.md#commits): "plain" ("#12 Build: Export to CSV") or "conventional"
     (Conventional Commits 1.0.0: "fix(#12): Export to CSV", its type from the task's kind)."""
     style: str = "plain"
+
+
+@dataclass
+class Logs:
+    """`[logs]`: how much of a long output a reader is told (sfactory/excerpt.py, docs/factory-toml.md#logs): a step's
+    failed command, a stopped agent's commands, a failed CI log, what support reads about a case. The lines that name
+    a failure come first, then the end; the excerpt says where the whole is."""
+    excerpt_lines: int = 150  # chosen: a test run's failures and its summary, with room for a traceback each
 
 
 COMMIT_STYLES = ("plain", "conventional")
@@ -292,7 +306,6 @@ class Config:
     agent_attribution: bool = False
     agent_allowed_tools: list[str] = field(default_factory=lambda: list(DEFAULT_ALLOWED_TOOLS))
     agent_disallowed_tools: list[str] = field(default_factory=lambda: list(DEFAULT_DISALLOWED_TOOLS))
-    agent_timeout_minutes: int = 180
     # Appended to the agent command when a step names a model ({model} = the catalog alias, e.g. "sonnet"); [] when
     # the agent client takes no model.
     agent_model_args: list[str] = field(default_factory=lambda: list(_CLAUDE.model_args))
@@ -324,6 +337,7 @@ class Config:
     limits: Limits = field(default_factory=Limits)  # [limits]
     landing: Landing = field(default_factory=Landing)  # [landing]
     commits: Commits = field(default_factory=Commits)  # [commits]
+    logs: Logs = field(default_factory=Logs)  # [logs]
     specs: Specs = field(default_factory=Specs)
     sdlc: Sdlc = field(default_factory=Sdlc)
     files: Files = field(default_factory=Files)
@@ -356,6 +370,8 @@ RETIRED_KEYS = {
     "dispatch.max_failures": "a task is left alone once a run fails the way an earlier one in a row did (once for each "
                              "cause)",
     "landing.reruns": "failed checks run again once, and count when they fail on their own re-run",
+    "agent.timeout_minutes": "no wall time bounds an agent session: the client bounds its own requests, a call past the "
+                             "timeout it declared is said in the run's log, and its spend cap stops it as it replies",
     "support.attempts": "support does a case's known operation once a round: the case is the cause, and its "
                         "coming back is the next rung",
 }
@@ -367,7 +383,7 @@ SECTIONS = {
     "tasks": {"system", "new", "exists", "id_pattern"},
     "worktree": {"setup", "path", "env"},
     "agent": {"client", "session_args", "interactive_command", "interactive_isolation_args",
-              "command", "allowed_tools", "extra_allowed_tools", "disallowed_tools", "extra_disallowed_tools", "timeout_minutes",
+              "command", "allowed_tools", "extra_allowed_tools", "disallowed_tools", "extra_disallowed_tools",
               "model_args", "resume_args", "result_args", "dir_args", "plugin_args", "result", "on_denied", "attribution", "isolation", "isolation_args", "sandbox"},
     "report": {"with"},
     "upgrade": {f.name for f in fields(Upgrade)},
@@ -376,6 +392,7 @@ SECTIONS = {
     "limits": {f.name for f in fields(Limits)},
     "landing": {f.name for f in fields(Landing)},
     "commits": {f.name for f in fields(Commits)},
+    "logs": {f.name for f in fields(Logs)},
     "specs": {f.name for f in fields(Specs)},
     "sdlc": {f.name for f in fields(Sdlc)},
     "files": {f.name for f in fields(Files)},
@@ -458,13 +475,17 @@ TABLES = frozenset({"verify.tier", "worktree.env", "lens", "budgets", "sdlc.repl
 
 def settings_shown(cfg: "Config", text: str | None) -> list[dict[str, Any]]:
     """Every setting `.factory.toml` takes (declared()), each with its value in force, what the file says (None: the
-    default holds), its default and whether it is a table (TABLES): what the faces show (CLAUDE.md rule 12)."""
+    default holds), its default and whether it is a table (TABLES), a table's also as its TOML (`toml`): what the faces
+    show (CLAUDE.md rule 12)."""
     defaults = Config(root=cfg.root)
     out = []
     for name in declared():
         raw = as_written(text, name)
-        out.append({"name": name, "value": plain(in_force(cfg, name, raw)), "written": plain(raw),
-                    "default": plain(in_force(defaults, name)), "table": name in TABLES})
+        row = {"name": name, "value": plain(in_force(cfg, name, raw)), "written": plain(raw),
+               "default": plain(in_force(defaults, name)), "table": name in TABLES}
+        if name in TABLES:  # as a form shows it and the settings kind takes it back (tomledit.set_table)
+            row["toml"] = tomledit.table_text(tuple(name.split(".")), raw) if raw not in (None, {}, []) else ""
+        out.append(row)
     return out
 
 
@@ -485,8 +506,10 @@ def _check(raw: dict, path: Path) -> None:
     for section, defaults in (("upgrade", Upgrade()), ("merge", Merge()), ("specs", Specs()), ("sdlc", Sdlc()), ("files", Files()),
                               ("review", Review()), ("efficiency", Efficiency()), ("practices", Practices()),
                               ("dispatch", Dispatch()), ("limits", Limits()), ("landing", Landing()),
-                              ("commits", Commits())):
+                              ("commits", Commits()), ("logs", Logs())):
         for key, value in raw.get(section, {}).items():
+            if getattr(defaults, key) is None:  # an optional count: checked as a whole number of its own, below
+                continue
             want = type(getattr(defaults, key))
             if not isinstance(value, want) or (want is int and isinstance(value, bool)):
                 raise ConfigError(f"{path}: {section}.{key} must be {want.__name__}, got {type(value).__name__}")
@@ -949,7 +972,6 @@ def parse(root: Path, text: str | None, path: Path, project: str | None = None) 
     cfg.agent_allowed_tools += [t for t in agent.get("extra_allowed_tools", []) if t not in cfg.agent_allowed_tools]
     cfg.agent_disallowed_tools = list(agent.get("disallowed_tools", cfg.agent_disallowed_tools))
     cfg.agent_disallowed_tools += [t for t in agent.get("extra_disallowed_tools", []) if t not in cfg.agent_disallowed_tools]
-    cfg.agent_timeout_minutes = int(agent.get("timeout_minutes", cfg.agent_timeout_minutes))
     cfg.agent_sandbox = _sandbox(agent.get("sandbox", {}), path)
     cfg.agent_on_denied = str(agent.get("on_denied", cfg.agent_on_denied))
     cfg.agent_attribution = agent.get("attribution", cfg.agent_attribution)
@@ -967,8 +989,9 @@ def parse(root: Path, text: str | None, path: Path, project: str | None = None) 
         raise ConfigError(f"{path}: merge.review_block and merge.review_check are two ways to judge the body: set one")
     for key, value in raw.get("dispatch", {}).items():
         setattr(cfg.dispatch, key, value)
-    if cfg.dispatch.max_parallel < 1:
-        raise ConfigError(f"{path}: dispatch.max_parallel is at least 1")
+    if cfg.dispatch.max_parallel is not None and (type(cfg.dispatch.max_parallel) is not int
+                                                  or cfg.dispatch.max_parallel < 1):
+        raise ConfigError(f"{path}: dispatch.max_parallel is a whole number of at least 1")
     if cfg.dispatch.auto_approve not in ("", "simple", "standard"):
         raise ConfigError(f"{path}: dispatch.auto_approve is simple, standard or \"\"")
     for key in ("kinds", "flows", "ask_kinds"):
@@ -983,6 +1006,10 @@ def parse(root: Path, text: str | None, path: Path, project: str | None = None) 
         setattr(cfg.landing, key, value)
     for key, value in raw.get("commits", {}).items():
         setattr(cfg.commits, key, value)
+    for key, value in raw.get("logs", {}).items():
+        setattr(cfg.logs, key, value)
+    if cfg.logs.excerpt_lines < 1:
+        raise ConfigError(f"{path}: logs.excerpt_lines is at least 1")
     if cfg.commits.style not in COMMIT_STYLES:
         raise ConfigError(f"{path}: commits.style is {' or '.join(COMMIT_STYLES)}")
     if cfg.landing.candidates < 1:
@@ -999,6 +1026,9 @@ def parse(root: Path, text: str | None, path: Path, project: str | None = None) 
         setattr(cfg.files, key, value)
     for key, value in raw.get("review", {}).items():
         setattr(cfg.review, key, value)
+    if cfg.review.lenses_at_once is not None and (type(cfg.review.lenses_at_once) is not int
+                                                  or cfg.review.lenses_at_once < 1):
+        raise ConfigError(f"{path}: review.lenses_at_once is a whole number of at least 1")
     for key, value in raw.get("efficiency", {}).items():
         setattr(cfg.efficiency, key, value)
     for key, value in raw.get("practices", {}).items():

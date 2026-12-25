@@ -253,9 +253,45 @@ class ReleasesTest(unittest.TestCase):
                 return {"check_runs": []}
 
             with mock.patch.object(releases.gh, "api", api), mock.patch.dict(records._PRS, clear=True):
-                got = releases.merges(root, "main", releases.Policy(), limit=15)
+                got = releases.merges(root, "main", releases.Policy())  # none passed and none runs: the whole line
                 self.assertEqual([(r.version, r.pr) for r in got], [(direct, None), (fix, 2), (merge, 1), (first, None)])
-                self.assertEqual([r.version for r in releases.merges(root, "main", releases.Policy(), limit=2)], [direct, fix])
+
+    def test_the_releases_are_read_down_to_the_newest_that_passed_and_to_what_runs_however_far(self):
+        # What delivery decides by: the newest release that passed CI, and where each running version is (it never
+        # goes back). The line is read down to both, however many commits that is, and no further.
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "repo"
+            subprocess.run(["git", "init", "-q", "-b", "main", str(root)], check=True)
+
+            def git(*args: str) -> str:
+                return subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@t", *args], cwd=root,
+                                      check=True, capture_output=True, text=True).stdout.strip()
+
+            line = []
+            for n in range(40):
+                git("commit", "-q", "--allow-empty", "-m", f"c{n}")
+                line.append(git("rev-parse", "HEAD"))
+            git("update-ref", "refs/remotes/origin/main", "HEAD")
+            newest = line[::-1]
+            passed = {line[3]}
+            asked = []
+
+            def api(_root, path, **_):
+                if path.endswith("/pulls"):
+                    return []
+                sha = path.split("/commits/")[1].split("/")[0]
+                asked.append(sha)
+                ok = sha in passed
+                return {"check_runs": [{"name": "ci", "status": "completed", "conclusion": "success" if ok else "failure",
+                                        "head_sha": sha, "app": {"slug": "github-actions"}}]}
+
+            with mock.patch.object(releases.gh, "api", api), mock.patch.dict(records._PRS, clear=True):
+                got = [r.version for r in releases.merges(root, "main", releases.Policy())]
+                self.assertEqual(got, newest[:37])  # down to the one that passed, 36 below the tip
+                got = [r.version for r in releases.merges(root, "main", releases.Policy(), running=(line[30],))]
+                self.assertEqual(got, newest[:10])  # down to what runs: an older pass would be going back
+                got = [r.version for r in releases.merges(root, "main", releases.Policy(), running=(line[1],))]
+                self.assertEqual(got, newest[:39])  # past the pass, down to what runs
 
 
 class RecordTest(unittest.TestCase):

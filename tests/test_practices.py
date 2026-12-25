@@ -171,6 +171,13 @@ class TheDerivedLenses(unittest.TestCase):
         got = lenses.calls_for(cfg, "design", paths=["x.py"], text="widget gadget")
         self.assertIn("widgets", [s["name"] for s in got["skipped"]])
 
+    def test_a_review_runs_as_many_lenses_at_once_as_the_project_says_else_every_one_it_chose(self):
+        for given, wanted in (("", None), ("[review]\nlenses_at_once = 2\n", 2)):
+            with self.subTest(given=given):
+                cfg = repo_with(self, given)
+                got = lenses.calls_for(cfg, "code", paths=["x.py"], added=[])
+                self.assertEqual(got["at_once"], len(got["lenses"]) if wanted is None else wanted)
+
     def test_an_entry_rescopes_a_practice(self):
         cfg = repo_with(self, '[[lens]]\nname = "widgets"\nwhen = ["only/**"]\n', files={"requirements.txt": "widgetlib\n"})
         lens = next(l for l in lenses.effective(cfg) if l.name == "widgets")
@@ -261,6 +268,56 @@ class TheAddendum(unittest.TestCase):
         self.assertEqual(found["widgets"].waivers, [])
 
 
+class InEveryFace(unittest.TestCase):
+    """What the faces read and change (CLAUDE.md rule 12): each practice with whether it applies and why, its rules
+    with the waived and the fixed marked, the project's addendum and where it lives; each lens and where it comes
+    from; an addendum's change checked as the reader checks it, before a PR is opened."""
+
+    def test_each_practice_is_shown_with_its_rules_its_addendum_and_whether_it_applies(self):
+        cfg = repo_with(self, files={"requirements.txt": "widgetlib\n",
+                                     ".factory/practices/widgets.md": "waive: widgets.named — ids only here\n"})
+        got = {p["name"]: p for p in practices.shown(cfg)["practices"]}
+        w = got["widgets"]
+        self.assertEqual((w["source"], w["applies"], w["why"], w["file"]),
+                         ("factory", True, "the repository has `dep:pip:widgetlib`", ".factory/practices/widgets.md"))
+        self.assertEqual(w["rules"], [
+            {"id": "widgets.bounded", "rule": "every widget call has a timeout.", "fixed": True, "waived": ""},
+            {"id": "widgets.named", "rule": "a widget is created by name, never by id.", "fixed": False,
+             "waived": "ids only here"}])
+        self.assertEqual(w["addendum"], "waive: widgets.named — ids only here")
+        self.assertTrue(w["changeable"])
+
+    def test_an_addendum_change_is_checked_before_it_is_written(self):
+        cfg = repo_with(self, files={"requirements.txt": "widgetlib\n"})
+        rel, text = practices.addendum_change(cfg, "widgets", "Owners: `w/`.\nwaive: widgets.named — ids here\n")
+        self.assertEqual((rel, text), (".factory/practices/widgets.md", "Owners: `w/`.\nwaive: widgets.named — ids here\n"))
+        self.assertEqual(practices.addendum_change(cfg, "widgets", "  \n"), (".factory/practices/widgets.md", ""))
+        for name, given, said in (("widgets", "waive: widgets.bounded — slow\n", "does not let a project waive"),
+                                  ("ghost", "x\n", "no practice `ghost`"),
+                                  ("widgets", "```\ncode\n```\n", "no ``` fence")):
+            with self.subTest(said), self.assertRaisesRegex(practices.PracticeError, said):
+                practices.addendum_change(cfg, name, given)
+
+    def test_the_factorys_rules_are_shown_each_by_its_number_and_change_only_in_the_factory(self):
+        got = practices.factory_rules()
+        files = sorted(p.stem for p in practices.RULES_DIR.glob("*.md"))
+        self.assertEqual([f["name"] for f in got["files"]], files)
+        engineering = next(f for f in got["files"] if f["name"] == "engineering")
+        self.assertEqual(engineering["rules"][0]["number"], "1")
+        self.assertEqual(engineering["rules"][0]["title"], "Foundation first, no technical debt")
+        self.assertIn("no stopgap", engineering["rules"][0]["text"])
+        self.assertIn("a PR to the factory", got["changes"])
+
+    def test_each_lens_says_where_it_comes_from(self):
+        cfg = repo_with(self, '[[lens]]\nname = "own"\nskill = "own-skill"\n', files={"requirements.txt": "widgetlib\n"})
+        got = {x["name"]: x for x in lenses.shown(cfg)}
+        self.assertEqual(got["widgets"]["from"], "practice widgets")
+        self.assertEqual(got["own"]["from"], "the project ([[lens]])")
+        self.assertEqual(got["code"]["from"], "the factory")
+        self.assertEqual(set(got["own"]), {"name", "skill", "mode", "when", "when_text", "when_added", "enabled",
+                                           "practice", "from"})
+
+
 class WhatTheReviewerIsTold(unittest.TestCase):
     def shown(self, addendum):
         cfg = repo_with(self, files={"requirements.txt": "widgetlib\n", ".factory/practices/widgets.md": addendum})
@@ -321,6 +378,13 @@ class HostileManifests(unittest.TestCase):
         cfg = repo_with(self, files=files, shipped=False)
         self.assertTrue(practices.marker_hit(practices.Repo(cfg), "content:**/*.conf:use widget"))
 
+    def test_a_content_marker_reads_every_matching_file_whatever_its_size(self):
+        """A marker answers for the repo: no count of files and no size of a file leaves one unread."""
+        files = {f"c/{i:04d}.conf": "x" for i in range(400)}
+        files["c/zz-last.conf"] = "x" * 1_200_000 + "\nuse widget\n"
+        cfg = repo_with(self, files=files, shipped=False)
+        self.assertTrue(practices.marker_hit(practices.Repo(cfg), "content:**/*.conf:use widget"))
+
 
 class TheWorkInHand(unittest.TestCase):
     def test_changed_sees_what_is_not_committed_yet(self):
@@ -335,6 +399,8 @@ class TheWorkInHand(unittest.TestCase):
         paths, added = lenses.diff(cfg.root, "main", work_tree=True)
         self.assertIn("src/widgets/new.py", paths)
         self.assertIn("create(id=1)", added)
+        (cfg.root / "src/widgets/long.py").write_text("pass\n" * 6000 + "create(id=2)\n")  # however long a new file
+        self.assertIn("create(id=2)", lenses.diff(cfg.root, "main", work_tree=True)[1])
         out = io.StringIO()
         with redirect_stdout(out):
             practices.main(["--applicable", "--changed", "--base", "main", "--digest"], cfg)
@@ -484,11 +550,10 @@ class ThePrinciples(unittest.TestCase):
     def test_the_habit_is_written_where_a_send_back_is_handled(self):
         said = " ".join((practices.SKILLS_DIR / "practice-principles" / "SKILL.md").read_text().split())
         self.assertIn("gives twice", said)
-        for skill in ("review-design", "review-code"):
+        for skill in ("review-code", "review-design"):  # both reviews' habit is code's (tests/test_bar_habit.py)
             with self.subTest(skill=skill):
-                text = (practices.SKILLS_DIR / skill / "SKILL.md").read_text()
-                self.assertIn("principles", text)
-                self.assertIn("The bar:", text)
+                text = " ".join((practices.SKILLS_DIR / skill / "SKILL.md").read_text().split())
+                self.assertIn("Nothing of the habit is yours.", text)
 
     def test_a_design_is_asked_to_answer_them(self):
         text = (practices.SKILLS_DIR / "design-task" / "SKILL.md").read_text()

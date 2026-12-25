@@ -15,6 +15,7 @@ ROOT = Path(__file__).resolve().parents[1]
 import isolation  # noqa: F401,E402 — the user's state is never touched (tests/isolation.py)
 sys.path.insert(0, str(ROOT / "plugins" / "factory"))
 
+from sfactory import display  # noqa: E402
 from sfactory.ui import html as ui, listview  # noqa: E402
 from sfactory.ui.listview import ONE_LIST, Band, Choice, Facet, Grouping, Quick, Sort, Spec, State  # noqa: E402
 
@@ -209,7 +210,8 @@ class ModelTest(unittest.TestCase):
 class ComponentsTest(unittest.TestCase):
     def test_a_new_dimension_is_a_registry_entry_and_long_ones_fold(self):
         """Test 4."""
-        for many, folds in ((7, False), (8, True), (80, True)):
+        glance = display.glance()  # the person's one display setting (tokens.GLANCE by default)
+        for many, folds in ((glance, False), (glance + 1, True), (80, True)):
             items = [Book(f"Book {i:02}", f"s{i}") for i in range(many)]
             spec = replace(SPEC, facets=(Facet("shelf", "Shelf", [Choice(f"s{i}", f"Shelf {i}") for i in range(many)],
                                                lambda x: (x.shelf,)),),
@@ -389,6 +391,25 @@ class ComponentsTest(unittest.TestCase):
         plain = table(state(), select=lambda x: x.name)
         for absent in ("bulk", "pick.", "row-menu"):
             self.assertNotIn(absent, plain)
+
+
+class AWindowIsThePersonsAndEveryRecordUntilTheyPickOne(unittest.TestCase):
+    """A view's time window (F): every record by default, a window only when the person picks one, and no count of
+    days standing for "all"."""
+
+    def test_the_address_names_the_window_and_anything_else_is_every_record(self):
+        self.assertEqual([listview.window(raw) for raw in (None, "", "all", "0", "-3", "soon", "30", "40000")],
+                         [None, None, None, None, None, None, 30, 40000])
+        self.assertEqual([listview.window_words(d) for d in (None, 1, 30)],
+                         ["so far", "in the last day", "in the last 30 days"])
+
+    def test_the_control_offers_each_window_and_all_and_keeps_the_rest_of_the_address(self):
+        out = ui.windows("/costs", {"project": "a/b", "days": "30"}, 30)
+        for days in listview.WINDOWS:
+            self.assertIn(f'href="/costs?project=a%2Fb&amp;days={days}"', out)
+        self.assertIn('<a href="/costs?project=a%2Fb" aria-current="true">', ui.windows("/costs", {"project": "a/b"}, None))
+        self.assertIn('days=30" aria-current="true">', out)
+        self.assertEqual(out.count("aria-current"), 1)
 
 
 if __name__ == "__main__":

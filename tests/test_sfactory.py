@@ -16,10 +16,9 @@ from unittest import mock
 import isolation  # noqa: F401,E402 — the user's state is never touched (tests/isolation.py)
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "plugins" / "factory"))
 
-from sfactory import config, costconfig, deprecations, guard, manifests, runlog, runner, upgrade, versions  # noqa: E402
+from sfactory import cli, config, deprecations, guard, manifests, runlog, runner, upgrade, versions  # noqa: E402
+from sfactory.runenv import REPORT_REL  # noqa: E402
 
-# `factory run` checks budgets first: never against the developer's own budget file (tests/isolation.py points
-# FACTORY_USER_CONFIG at the tests' own state).
 
 
 def write(root: Path, rel: str, text: str) -> None:
@@ -39,6 +38,42 @@ class Repo(unittest.TestCase):
 
     def track(self):
         subprocess.run(["git", "add", "-A"], cwd=self.root, check=True)
+
+
+class StopGraceTests(unittest.TestCase):
+    """How long stopped work gets to save: engine.toml's stop_grace, one value for every stop the factory makes."""
+
+    def test_it_is_read_from_engine_toml_and_has_a_chosen_default(self):
+        from sfactory import engine as install
+
+        with tempfile.TemporaryDirectory() as tmp:
+            toml = Path(tmp) / "engine.toml"
+            with mock.patch.object(install, "SETTINGS", toml):
+                self.assertEqual(runner.stop_grace(), install.Shared().stop_grace)  # no file: the default
+                toml.write_text("stop_grace = 3\n")
+                self.assertEqual(runner.stop_grace(), 3)
+
+    def test_a_group_that_ignores_term_is_killed_once_the_grace_has_passed(self):
+        child = subprocess.Popen(["sh", "-c", "trap '' TERM; sleep 60"], start_new_session=True)
+        self.addCleanup(lambda: child.poll() is None and child.kill())
+        import time
+
+        time.sleep(0.3)
+        began = time.monotonic()
+        with mock.patch.object(runner, "stop_grace", lambda: 0.5):
+            runner.stop_group(child)
+        child.wait(timeout=10)
+        self.assertLess(time.monotonic() - began, 10)
+
+    def test_a_stop_returns_once_the_child_has_ended_however_busy_the_machine(self):
+        """The child's end is what a stop waits for, not a moment: once it returns the child is gone and reaped, so
+        what follows (a profile removed, a port read again) never meets it still running."""
+        for script in ("sleep 60", "trap '' TERM; sleep 60"):  # ends on TERM; ignores it until KILL
+            with self.subTest(script=script):
+                child = subprocess.Popen(["sh", "-c", script], start_new_session=True)
+                self.addCleanup(lambda child=child: child.poll() is None and child.kill())
+                runner.stop_group(child, grace=0)
+                self.assertIsNotNone(child.returncode)  # waited for: no poll of ours made it so
 
 
 class VersionTests(unittest.TestCase):
@@ -433,40 +468,27 @@ class RunnerAndScheduleTests(Repo):
         subprocess.run(["git", "clone", "-q", str(origin), str(repo)], check=True)
         return repo
 
-    def _run(self, repo: Path):
-        home = self.root / "home"
-        old = runner.HOME
-        runner.HOME = home
-        try:
-            code = runner.run(config.load(repo), "efficiency")
-        finally:
-            runner.HOME = old
-        trees = subprocess.run(["git", "worktree", "list"], cwd=repo, capture_output=True, text=True).stdout
-        return code, trees.count("\n"), home
+    def test_factory_run_is_gone_its_capabilities_are_flows(self):
+        """The legacy runner ran a capability outside any flow; each is a flow now (efficiency, upgrade), run by the
+        engine or a session like any other."""
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err), self.assertRaises(SystemExit) as said:
+            cli.main(["run", "efficiency"])
+        self.assertEqual(said.exception.code, 2)
+        self.assertFalse(hasattr(runner, "PROMPTS") or hasattr(runner, "run"))
 
-    def test_run_without_opt_in_does_nothing_and_cleans_up(self):
-        repo = self._origin({"README.md": "x\n"})
-        code, trees, _ = self._run(repo)
-        self.assertEqual((code, trees), (0, 1))
-
-    def test_run_uses_origin_config_runs_agent_and_cleans_up(self):
-        cfg = '[worktree]\nsetup = ["touch setup-ran"]\n[agent]\ncommand = ["sh", "-c", "test -f setup-ran && echo agent-ran {prompt}"]\n'
-        repo = self._origin({".factory.toml": cfg, ".gitignore": "setup-ran\n"})
-        code, trees, home = self._run(repo)
-        self.assertEqual((code, trees), (0, 1))  # nothing pushed -> worktree removed
-        said = next((home / "logs").rglob("efficiency-*.agent.md")).read_text()
-        self.assertIn("agent-ran /factory:efficiency", said)
-        self.assertEqual(next((home / "logs").rglob("efficiency-*.report.md")).read_text(), said)  # last message = digest
-        self.assertFalse(list((home / "runs").rglob("*.lock")))
-
-    def test_the_report_file_in_the_worktree_is_collected_and_never_tracked(self):
-        cfg = ('[agent]\ncommand = ["sh", "-c", "echo digest > $FACTORY_REPORT && test -z \\"$(git status --porcelain)\\" '
-               '&& echo clean"]\n')
-        repo = self._origin({".factory.toml": cfg})
-        code, _, home = self._run(repo)
-        self.assertEqual(code, 0)
-        self.assertIn("clean", next((home / "logs").rglob("efficiency-*.agent.md")).read_text())
-        self.assertEqual(next((home / "logs").rglob("efficiency-*.report.md")).read_text(), "digest\n")
+    def test_the_report_file_in_the_worktree_is_collected_else_what_the_agent_said(self):
+        tree, logs = self.root / "tree", self.root / "logs"
+        (tree / REPORT_REL).parent.mkdir(parents=True)
+        logs.mkdir()
+        log = logs / "r.log"
+        runner.agent_output_path(log).write_text("said\n")
+        report = logs / "r.report.md"
+        runner.collect_report(tree, log, report)
+        self.assertEqual(report.read_text(), "said\n")  # no digest written: the agent's last message
+        (tree / REPORT_REL).write_text("digest\n")
+        runner.collect_report(tree, log, report)
+        self.assertEqual(report.read_text(), "digest\n")
 
     def test_the_run_folder_is_excluded_and_the_sdlc_folder_never_is(self):
         repo = self._origin({".factory.toml": "", ".factory/processes/p.json": "{}\n"})
@@ -483,11 +505,19 @@ class RunnerAndScheduleTests(Repo):
         self.assertNotIn(".factory-run", status)  # the run's own folder never is
 
     def test_unpushed_work_is_kept_not_deleted(self):
-        cfg = ('[agent]\ncommand = ["sh", "-c", "git checkout -q -b $FACTORY_BRANCH-deps && echo x > f && git add f && '
-               'git -c user.name=t -c user.email=t@t commit -qm wip"]\n')
-        repo = self._origin({".factory.toml": cfg})
-        code, trees, _ = self._run(repo)
-        self.assertEqual((code, trees), (0, 2))  # the worktree with the unpushed commit survives
+        repo = self._origin({".factory.toml": ""})
+        cfg = config.load(repo)
+        for name, commit in (("kept", True), ("gone", False)):
+            tree = self.root / name
+            subprocess.run(["git", "worktree", "add", "-q", "-b", f"factory/{name}", str(tree), "origin/main"], cwd=repo,
+                           check=True)
+            if commit:
+                (tree / "f").write_text("x\n")
+                subprocess.run(["git", "add", "f"], cwd=tree, check=True)
+                subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "wip"], cwd=tree,
+                               check=True)
+            said = runner.cleanup(cfg, tree, f"factory/{name}")
+            self.assertEqual((tree.is_dir(), said.startswith("kept")), (commit, commit), said)
 
     def test_stale_lock_is_taken_over_live_one_is_not(self):
         lock = self.root / "x.lock"
@@ -497,30 +527,18 @@ class RunnerAndScheduleTests(Repo):
         lock.unlink()
 
     def test_the_runners_own_ends_are_never_a_code_a_command_ends_with(self):
-        # a command that exits 124 or 125 itself did not time out and was not stopped at the spend cap
+        # a command that exits 124 or 125 itself was not stopped at the spend cap
         log = (self.root / "c.log").open("w")
         for code in (124, 125, 126):
             got = runner._sh([sys.executable, "-c", f"raise SystemExit({code})"], self.root, dict(os.environ), log)
             self.assertEqual(got, code)
-            self.assertNotIn(got, (runner._TIMED_OUT, runner._OVER_BUDGET, runner._BLOCKED))
+            self.assertNotEqual(got, runner._TIMED_OUT)
 
-    def test_timeout_kills_the_agent(self):
-        log = (self.root / "t.log").open("w")
-        self.assertEqual(runner._sh(["sleep", "30"], self.root, {"PATH": "/usr/bin:/bin"}, log, timeout=0.5), runner._TIMED_OUT)
-
-    def test_dry_run_shows_the_default_branch_config_not_the_checkout(self):
-        repo = self._origin({".factory.toml": '[worktree]\nsetup = ["echo from-main"]\n'})
-        (repo / ".factory.toml").unlink()  # the checkout lags; the run (and its preview) follow origin
-        out = io.StringIO()
-        with contextlib.redirect_stdout(out):
-            self.assertEqual(runner.run(config.load(repo), "efficiency", dry_run=True), 0)
-        self.assertIn("setup     echo from-main", out.getvalue())
-        self.assertNotIn("not opted in", out.getvalue())
-
-    def test_dry_run_changes_nothing(self):
-        cfg = config.load(self.root)
-        self.assertEqual(runner.run(cfg, "efficiency", dry_run=True), 0)
-        self.assertEqual(subprocess.run(["git", "worktree", "list"], cwd=self.root, capture_output=True, text=True).stdout.count("\n"), 1)
+    def test_no_wall_time_bounds_an_agent_session(self):
+        """A session runs until it ends (the engine's agent activity reads what it prints, never a clock): the old
+        wall-time setting is retired, said by name."""
+        self.assertNotIn("timeout_minutes", config.SECTIONS["agent"])
+        self.assertIn("agent.timeout_minutes", config.RETIRED_KEYS)
 
 
 if __name__ == "__main__":

@@ -17,10 +17,13 @@ from temporalio.exceptions import ApplicationError
 from temporalio.worker import Worker
 
 from factory_runtime.testing import time_skipping_env
+from engine import attributes
 from engine import behind
 from engine.models import (FlowCheck, FlowHold, FlowInput, FlowNext, FlowRef, FlowStart, FlowStepInput, FlowStepResult,
                            RunPaths, StepInput, StepResult)
 from engine.workflows.flow import FlowWorkflow
+from engine.liveness import Liveness
+from engine.settings import EngineSettings
 
 PATHS = RunPaths(worktree="/w", branch="factory/b", log="/l", report="/r")
 
@@ -146,12 +149,14 @@ class World:
 
 class FlowHoldTest(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
-        self.env = await time_skipping_env()
+        self.env = await time_skipping_env(search_attributes=attributes.KEYS)
         self.addAsyncCleanup(self.env.shutdown)
 
     async def start(self, world: World, **given: str):  # noqa: ANN201
         queue = f"flow-{uuid.uuid4().hex[:6]}"
-        worker = Worker(self.env.client, task_queue=queue, workflows=[FlowWorkflow], activities=world.activities())
+        worker = Worker(self.env.client, task_queue=queue,
+                        interceptors=[Liveness.of(EngineSettings())],  # as engine/worker.py
+                        workflows=[FlowWorkflow], activities=world.activities())
         await worker.__aenter__()
         self.addAsyncCleanup(worker.__aexit__, None, None, None)
         ref = FlowRef(repo="/repo", project_id="acme/app", process="demo")

@@ -105,7 +105,7 @@ class DeskOf(unittest.TestCase, Isolated, Served):
         for target, name, fake in (
                 (repos, "run_gh", mock.MagicMock(side_effect=repos.GhError("offline"))),
                 (ops, "ci_snapshot", lambda settings, name: ci_snap()),
-                (ops, "costs_view", lambda settings: COSTS),
+                (ops, "costs_view", lambda settings, days=None: COSTS),
                 (ops, "flow_usage", lambda *a, **kw: factory_flow.Usage(since, ()))):  # not this machine's transcripts
             patch = mock.patch.object(target, name, fake)
             patch.start()
@@ -341,11 +341,11 @@ class PlacesTest(DeskOf):
         missing = self.page("/production/project?project=x/unknown", 404)
         self.assertEqual(lit(missing), [])  # nowhere in the sidebar
 
-    def test_the_system_is_one_item_with_two_tabs(self) -> None:
-        for target, current in (("/engine", "Engine"), ("/fleet", "Machines")):
+    def test_the_system_is_one_item_with_its_tabs(self) -> None:
+        for target, current in (("/engine", "Engine"), ("/fleet", "Machines"), ("/rules", "Rules")):
             page = self.page(target)
             self.assertEqual(lit(page), ["/engine"])
-            self.assertEqual(tabs_of(page, "System"), [(x, x == current) for x in ("Engine", "Machines")])
+            self.assertEqual(tabs_of(page, "System"), [(x, x == current) for x in ("Engine", "Machines", "Rules")])
 
 
 class DesignPageTest(DeskOf):
@@ -412,7 +412,7 @@ class DesignPageTest(DeskOf):
                       "4 h 10 min median time · 43% finished · 37% sent back", "Settings that move these"):
             self.assertIn(words, " ".join(html.unescape(re.sub(r"<[^>]+>", " ", body)).split()))
         self.assertRegex(body, r'data-label="Median time">—</td>')  # a flow with no figure: a dash, no link
-        self.assertIn("<details open><summary", body)  # the long reason, opened, wraps
+        self.assertIn('<span class="clamp" title="The tests did not pass', body)  # the long reason: whole, clamped
         timing = body.split("<h2>Flow figures, cards")[1]
         links = re.findall(r'href="([^"]*)"', timing)
         self.assertTrue(links)

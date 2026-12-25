@@ -22,6 +22,8 @@ from dataclasses import dataclass, replace
 from datetime import datetime
 from typing import Any
 
+from factory_runtime import fanout
+
 from engine import awake, production, schedules
 from engine.factory import deploy_policy, deploy_releases
 from engine.readings import Reading, Readings
@@ -128,7 +130,8 @@ def _one(p: production.ProductView, env: Any, before: Any, now: float) -> Next:
     if before is None:  # the first environment: the newest release that passed CI
         passed = [r for r in releases if r.ci == deploy_releases.PASSED]
         if not passed:
-            return Next(name, NOTHING, f"none of the last {len(releases)} releases has passed CI yet")
+            return Next(name, NOTHING, f"none of the {len(releases)} releases it may take has passed CI yet "
+                                       "(none older than what runs)")
         version = passed[0].version
     else:  # a later one: what the environment before runs, healthy past its bake time
         version, why = _baked(p, before, releases, now)
@@ -218,7 +221,7 @@ async def deliver(client: Any, settings: EngineSettings, readings: Readings) -> 
             await asyncio.to_thread(schedules.fetch_default, root)
         except Exception:  # noqa: BLE001 — offline: the last fetched branch stands, as for every action
             pass
-    await asyncio.gather(*(fetch(root) for root in settings.repo_paths() if root.is_dir()))
+    await fanout.gather(settings.at_once.remote, (fetch(root) for root in settings.repo_paths() if root.is_dir()))
     prod = await asyncio.to_thread(production.read, settings, readings, None, _wanted, False)
     said = []
     for p in prod.products:

@@ -26,7 +26,8 @@ from urllib.parse import urlsplit
 
 from .spec import Look
 
-MAX_HEIGHT = 6000  # the tallest image a shot keeps, in CSS pixels
+# source: Claude's vision docs, "The maximum dimensions for each image are 8000x8000 px"
+MAX_HEIGHT = 8000  # the tallest image a shot keeps, in pixels (one a CSS pixel): what an agent reading it may be sent
 
 
 class DriverError(RuntimeError):

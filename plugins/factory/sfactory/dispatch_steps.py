@@ -12,7 +12,7 @@ from itertools import takewhile
 from pathlib import Path
 from typing import Any
 
-from . import board, brief, config as config_mod, delivery, dispatch, engine, flow, runlog
+from . import atonce, board, brief, config as config_mod, delivery, dispatch, engine, flow, runlog
 
 @dataclasses.dataclass(frozen=True)
 class For:
@@ -45,7 +45,7 @@ def read(env: Mapping[str, str], cwd: Path) -> dispatch.Queue:
     with flow.at_ref(root, config_mod.governing_ref(root, cfg.default_branch, run_id)) as project:
         project.cfg.project = who.project  # a worktree of a repo with no forge is named after its own folder
         return dispatch.of_project(project, runlog.open_runs(), brief.waiting_runs(),
-                                   int(engine.settings().get("max_parallel", 1)))
+                                   atonce.places(engine.settings()))
 
 
 def _result(env: Mapping[str, str], body: Mapping[str, Any]) -> None:
@@ -67,8 +67,8 @@ def _unchanged(who: For, queue: Mapping[str, Any]) -> bool:
     if who.manual:
         return False
     own = who.run.id if who.run else ""
-    triaged = [p for p in reversed(runlog.runs(who.project, who.process))
-               if p.id != own and p.ended and dispatch.kept(p, "triage.json") is not None]
+    triaged = (p for p in runlog.each(who.project, process=who.process)  # newest first, read as walked
+               if p.id != own and p.ended and dispatch.kept(p, "triage.json") is not None)
     alike = list(takewhile(lambda p: p.result == "ok" and dispatch.same(queue, dispatch.kept(p, "queue.json") or {}), triaged))
     if not alike:
         return False

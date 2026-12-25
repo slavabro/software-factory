@@ -25,7 +25,6 @@ class StepInput(BaseModel):
     edits_rules: bool = False  # the step's block may edit the repo's own rules (skills folders); every other step may not
     read_only: bool = False  # the step's block only looks and reports: its session gets runner.READ_ONLY_TOOLS
     start_ref: str = ""  # what the worktree starts at (the flow's `starts_at`); "" = the default branch
-    budget_minutes: int = 0  # the flow's budget for the step: the activity stops the agent there (0: no deadline of its own)
     resume: bool = False  # the prompt continues the step's session: a failed check sent back
     run_id: str = ""  # the flow run and step the session is for: where its session ID is kept (sfactory/agentsession.py)
     step: str = ""
@@ -95,6 +94,7 @@ class FlowStart(BaseModel):
     reason: str = ""  # why it didn't start
     behind: bool = False  # not started because the repo is ahead of this build (a deploy puts it right): ask again
     idle: bool = False  # not started because the flow's trigger read found nothing to do (sdlc.trigger_read)
+    said: str = ""  # what the flow's read at its trigger said, and why no run started after it; "" no read was made
     run_id: str = ""
     paths: RunPaths | None = None
 
@@ -111,7 +111,6 @@ class FlowNext(BaseModel):
     attempt: int = 0  # which try of the step this is (a step sent back runs again): names what a retry must not redo
     edits_rules: bool = False  # an agent step whose block may edit the repo's skills folders
     read_only: bool = False  # an agent step whose block only looks and reports
-    budget_minutes: int = 30
     paths: RunPaths | None = None
     checkout: bool = False  # this step needs the run's worktree and it is not there yet
     code: bool = False  # this step needs the run's code (an agent's, or a script block's `checkout`): it holds a run place
@@ -135,13 +134,10 @@ class FlowStepInput(BaseModel):
     note: str = ""  # with an answer: the person's words
     who: str = ""  # with an answer: who gave it, and whether a person did
     person: bool = False
-    # an agent step's session ran out of time: with flow_wait, the person says continue or stop (interrupted when the
-    # machine slept through it)
-    timed_out: bool = False
-    # an agent step's session was lost to a timeout that is not its budget (a heartbeat that stopped, a retry window
-    # spent): flow_end ends it interrupted when the machine's record shows it slept through it, else it is the world's
+    # an agent step's session was lost to a timeout (a heartbeat that stopped): flow_end ends it interrupted when the
+    # machine's record shows it slept during it, else it is the world's
     lost: bool = False
-    # with `lost` or `timed_out`: when the server gave the session up (the workflow's clock at its failure). Only a sleep
+    # with `lost`: when the server gave the session up (the workflow's clock at its failure). Only a sleep
     # before it can be why; one after it, before the step ends, is not ("" from an older build: until the step ends)
     gave_up: str = ""
     problem: str = ""  # why an agent step failed, in words: kept with the step's outputs, where a person reads it
@@ -159,6 +155,8 @@ class FlowStepResult(BaseModel):
     # flow_exec: the script step waits for an event (flow.execute's `waits`: events, match, says): the step stays open,
     # the run holds nothing, and the workflow waits for the `event` signal, then runs the step again
     waits: dict[str, Any] = Field(default_factory=dict)
+    # flow_end: the links the step's result gave ({label, url}), so the run's history holds what the step made
+    links: list[dict[str, str]] = Field(default_factory=list)
 
 
 class FlowCheck(BaseModel):
@@ -239,6 +237,8 @@ class FeedState(BaseModel):
     """What a feed carries over when it continues as new."""
     ref: FeedRef
     reconciled_at: float = 0.0  # workflow time of the last full read
+    # the readings pushed events said changed since the last read, [reading kind, subject]: read again by the next one
+    stale: list[list[str]] = []
 
 
 class FeedResult(BaseModel):
@@ -279,16 +279,6 @@ class SweepResult(BaseModel):
     told: list[str] = Field(default_factory=list)
 
 
-class RolloutInput(BaseModel):
-    """A release to roll out through one environment of a project, wave by wave (workflows/rollout.py)."""
-
-    project: str
-    environment: str
-    version: str  # a commit or a tag the record's deployer can check out
-    by: str  # who asked: the action log's principal
-    yes: int = 1  # the waves a person said yes to by starting it: 1 when a person did, 0 when delivery control did
-
-
 class RolloutWave(BaseModel):
     instances: list[str]  # each instance's key, environment/instance
     asks: bool = False  # an instance in it has a gate that asks: a later wave waits for a person's yes
@@ -297,6 +287,17 @@ class RolloutWave(BaseModel):
 class RolloutPlan(BaseModel):
     waves: list[RolloutWave]
     soak_minutes: int
+
+
+class RolloutInput(BaseModel):
+    """A release to roll out through one environment of a project, wave by wave (workflows/rollout.py)."""
+
+    project: str
+    environment: str
+    version: str  # a commit or a tag the record's deployer can check out
+    by: str  # who asked: the action log's principal
+    plan: RolloutPlan  # read with the request (production.rollout_plan): fixed for the rollout's life
+    yes: int = 1  # the waves a person said yes to by starting it: 1 when a person did, 0 when delivery control did
 
 
 class RolloutCheck(BaseModel):
@@ -318,3 +319,4 @@ class RolloutProgress(BaseModel):
     soak_minutes: int = 0
     says: str = ""  # why it ended, or what it waits for
     reached: list[str] = Field(default_factory=list)  # instances that run the release and stayed healthy
+    asked: dict[str, str] = Field(default_factory=dict)  # this wave's instances → their request's id in the record

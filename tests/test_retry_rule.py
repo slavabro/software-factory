@@ -1,7 +1,6 @@
-"""The one rule for running work again (sfactory/flow.py `_failed_again`, `budget_left`; docs/factory-sdlc.md, "A
-failure has a cause"): a failure runs work again once for each cause, a cause the step already had in the run goes to
-a person, and a step's budget covers all of its attempts in the run, so a run whose every try fails some new way stops
-at the budget question. No setting counts tries. Each test pins the principle, not an instance of it.
+"""The one rule for running work again (sfactory/flow.py `_failed_again`; docs/factory-sdlc.md, "A failure has a
+cause"): a failure runs work again once for each cause, and a cause the step already had in the run goes to a person.
+No setting counts tries, and no wall time bounds a step. Each test pins the principle, not an instance of it.
 Run: python3 -m unittest discover -s tests"""
 
 import ast
@@ -50,6 +49,49 @@ class Rule(Base):
             nxt = self.build_then_verify(why)
             self.assertEqual((nxt["step"]["id"], nxt["how"]), ("build", "subagent"), n)  # back to the build
         self.assertEqual(brief.waiting_runs(), set())  # nobody was asked
+
+    def test_a_way_round_that_changes_nothing_asks_once_per_return_and_one_that_changes_the_work_does_not(self):
+        """No progress, decided exactly: the build starts on the very tree its last attempt started on, with no
+        person's answer since. The first time a failure sends the work back to it, it is told that failure, which it
+        never read: it runs. After that, a new cause each round does not make it progress (the check's words here
+        come from a file git ignores, so the tree never moves)."""
+        exclude = Path(self.run_.root) / ".git" / "info" / "exclude"
+        exclude.parent.mkdir(parents=True, exist_ok=True)
+        exclude.write_text(exclude.read_text() + "\nwhy.txt\n" if exclude.exists() else "why.txt\n")
+        self.assertEqual(self.build_then_verify("test_alpha failed")["step"]["id"], "build")  # the first time round
+        self.assertEqual(self.build_then_verify("test_beta failed")["step"]["id"], "build")  # told it once: it ran
+        began = flow.begin(self.p, self.run_.id, "build")  # back with the work as it was: asked, nothing runs
+        self.assertFalse(began["ok"])
+        self.assertIn("Came back to `build` with nothing changed since its last attempt (attempt 2)", began["asks"])
+        nxt = flow.advance(self.p, runlog.get(self.run_.id))
+        self.assertEqual((nxt["step"]["id"], nxt["how"], nxt["open"], nxt["outcomes"]), ("build", "ask", True,
+                                                                                         ["continue", "stop"]))
+        self.assertEqual(brief.waiting_runs(), {self.run_.id})
+        flow.answer(self.p, self.run_.id, "build", "continue", who="cli", person=True)
+        self.assertTrue(flow.begin(self.p, self.run_.id, "build")["ok"])  # the same open attempt runs, asked once
+        (Path(self.run_.root) / "why.txt").write_text("test_gamma failed")
+        flow.end(self.p, self.run_.id, "build", "ok")
+        flow.execute(self.p, self.run_.id, "verify")
+        self.assertIn("asks", flow.begin(self.p, self.run_.id, "build"))  # back again, still nothing changed: asked again
+
+    def test_a_step_its_own_check_sends_back_is_told_why_once_and_runs(self):
+        """Its work failed downstream (a malformed answer the next step can't use): the first return gives it that
+        failure to read, so it runs even though its tree and inputs are as they were."""
+        exclude = Path(self.run_.root) / ".git" / "info" / "exclude"
+        exclude.parent.mkdir(parents=True, exist_ok=True)
+        exclude.write_text(exclude.read_text() + "\nwhy.txt\n" if exclude.exists() else "why.txt\n")
+        self.build_then_verify("the answer is malformed")
+        self.assertTrue(flow.begin(self.p, self.run_.id, "build")["ok"])
+
+    def test_a_person_s_answer_since_the_last_attempt_is_not_a_return_with_no_progress(self):
+        exclude = Path(self.run_.root) / ".git" / "info" / "exclude"
+        exclude.write_text(exclude.read_text() + "\nwhy.txt\n" if exclude.exists() else "why.txt\n")
+        flow.begin(self.p, self.run_.id, "build")
+        flow.end(self.p, self.run_.id, "build", "ok")
+        row = runlog.begin(self.run_.id, "verify")
+        runlog.hook(self.run_.id, row.seq, runlog.WAITED, "a person's answer to its question", "person", 0, 1.0)
+        runlog.end(self.run_.id, "failed", cause=runlog.CHANGE)
+        self.assertTrue(flow.begin(self.p, self.run_.id, "build")["ok"])
 
     def test_the_same_cause_twice_asks_a_person_naming_both_tries_and_why(self):
         self.build_then_verify("test_alpha failed: expected 1, got 2 (in 0.31 s, at 2026-12-25T10:00:01Z)")
@@ -188,6 +230,52 @@ class Facts(Base):
         self.assertEqual(flow.cause_key("change", "red", {}), flow.cause_key("change", "red"))
 
 
+class CauseFromStructure(unittest.TestCase):
+    """A failure's cause is the failing command and the whole of what it printed, with what differs between two runs
+    of the same failure masked by one function (`flow.normal`): never a window of its last lines."""
+
+    def setUp(self):
+        import tempfile
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.base = Path(tmp.name)
+
+    def failed(self, text: str) -> dict:
+        (self.base / "out.txt").write_text(text)
+        return flow.run_action(self.base, {"run": "cat out.txt; exit 1", "name": "check"}, {"PATH": "/usr/bin:/bin"})
+
+    def key(self, text: str) -> str:
+        return flow.cause_key(runlog.CHANGE, flow.failure_cause([self.failed(text)]))
+
+    def test_two_runs_of_the_same_failure_with_different_noise_are_one_cause(self):
+        def noise(at: str, tmp: str, pid: int, took: str, addr: str, uid: str) -> str:
+            return (f"{at} starting, pid {pid}\nwrote {tmp}/build.log\n"
+                    f"<Widget object at {addr}> request {uid}\nFAILED test_cart.py::test_total\n"
+                    f"1 failed, 41 passed in {took}\n")
+        one = noise("2026-12-25T10:00:01.123Z", "/private/var/folders/np/T/tmpa1", 4312, "3.21s", "0x7f3a2b10",
+                    "1b4e28ba-2fa1-11d2-883f-0016d3cca427")
+        two = noise("2026-12-25 11:42:09+02:00", "/tmp/tmpzz9", 77, "12ms", "0x10e4c0",
+                    "6fa459ea-ee8a-3ca4-894e-db77e160355e")
+        self.assertEqual(flow.normal(one), flow.normal(two))
+        self.assertEqual(self.key(one), self.key(two))
+
+    def test_two_failures_that_differ_before_the_last_lines_are_two_causes(self):
+        after = "".join(f"teardown {n} of the fixtures\n" for n in range(60))  # the same long end on both
+        self.assertNotEqual(self.key("FAILED test_cart.py::test_total\n" + after),
+                            self.key("FAILED test_cart.py::test_tax\n" + after))
+
+    def test_what_a_person_reads_says_where_it_was_cut(self):
+        done = self.failed("".join(f"line {n}\n" for n in range(100)))
+        why = flow._why([done], 20)
+        self.assertIn("last 20 of 100 lines", why)
+        self.assertTrue(why.endswith("line 99"), why)
+        self.assertNotIn("of 3 lines", flow._why([self.failed("a\nb\nc\n")], 20))  # nothing cut: nothing said
+
+    def test_a_cause_is_the_same_size_whatever_the_output(self):
+        small, large = self.key("FAILED x\n"), self.key("".join(f"line {chr(97 + n % 26)}\n" for n in range(20000)))
+        self.assertEqual(len(small), len(large))
+
+
 class SupportOn(Base):
     """With support on, the engine's run that fails the same way again is support's case (engine/engine/support):
     the person is asked once, by the case, so the inbox does not list the step's question beside it."""
@@ -310,54 +398,9 @@ class Sleep(Base):
         self.assertEqual({s.result for s in runlog.get(run.id).steps if s.step == "verify"}, {"interrupted"})
 
 
-class Budget(Base):
-    """A step's budget covers all of its attempts in the run: a new cause each time still ends at the budget question."""
-
-    def test_each_attempt_spends_from_one_budget_and_a_person_s_continue_gives_one_more(self):
-        repo = make_project(self.base, {"feature": LOOP}, '[verify]\ncommands = ["exit 1"]\n')
-        run = runlog.start(SHOP, str(repo), "feature")
-        clock = [runlog.parse_ts("2026-12-25T10:00:00+00:00")]
-
-        def now() -> str:
-            return clock[0].isoformat(timespec="microseconds")
-
-        with mock.patch.object(runlog, "now", now), flow.at_ref(repo, "origin/main") as p:
-            entry = {e["id"]: e for e in flow.plan(p, "feature")}["build"]
-            budget = flow.step_minutes(entry, p.processes["feature"])
-            left = []
-            for _ in range(4):  # each build works a third of the budget, and the check after it fails a new way
-                runlog.begin(run.id, "build")
-                clock[0] += __import__("datetime").timedelta(minutes=budget / 3)
-                left.append(flow.budget_left(runlog.get(run.id), entry, p.processes["feature"]))
-                runlog.end(run.id, "failed", cause=runlog.CHANGE)
-            self.assertEqual(left, [budget - budget // 3, budget - 2 * budget // 3, 0, -(budget // 3)])
-            row = runlog.begin(run.id, "build")  # a person said go on past it: one more budget
-            runlog.hook(run.id, row.seq, runlog.GRANTED, "a person gave it a fresh budget", "person", 0, 0.0)
-            self.assertEqual(flow.budget_left(runlog.get(run.id), entry, p.processes["feature"]), budget - 4 * budget // 3
-                             + budget)
-
-    def test_a_person_s_wait_inside_an_attempt_is_not_spent(self):
-        repo = make_project(self.base, {"feature": LOOP}, '[verify]\ncommands = ["exit 1"]\n')
-        run = runlog.start(SHOP, str(repo), "feature")
-        with flow.at_ref(repo, "origin/main") as p:
-            entry = {e["id"]: e for e in flow.plan(p, "feature")}["build"]
-            row = runlog.begin(run.id, "build")
-            runlog.hook(run.id, row.seq, runlog.WAITED, "a person's answer to its question", "person", 0, 10 * 3600.0)
-            self.assertEqual(flow.budget_left(runlog.get(run.id), entry, p.processes["feature"]),
-                             flow.step_minutes(entry, p.processes["feature"]))
-
-    def test_the_machine_s_sleep_inside_an_attempt_is_not_spent(self):
-        repo = make_project(self.base, {"feature": LOOP}, '[verify]\ncommands = ["exit 1"]\n')
-        run = runlog.start(SHOP, str(repo), "feature")
-        with flow.at_ref(repo, "origin/main") as p:
-            entry = {e["id"]: e for e in flow.plan(p, "feature")}["build"]
-            budget = flow.step_minutes(entry, p.processes["feature"])
-            runlog.begin(run.id, "build")
-            began = runlog.get(run.id).open_step.begun
-            future = (runlog.parse_ts(began) + __import__("datetime").timedelta(hours=9)).isoformat()
-            with mock.patch.object(runlog, "now", lambda: future):  # nine hours on, every one of them asleep
-                self.assertEqual(flow.budget_left(runlog.get(run.id), entry, p.processes["feature"],
-                                                  lambda a, b: 9 * 3600.0), budget)
+class WayBack(Base):
+    """A way back runs the work again once for each cause; no wall time bounds the steps on it (a person's cost cap and
+    their Stop do), and a way round with no agent or person on it is said."""
 
     def test_a_way_back_through_scripts_alone_is_said_and_one_through_an_agent_is_not(self):
         bad = json.loads(json.dumps(FEATURE))
@@ -369,6 +412,45 @@ class Budget(Base):
                             for w in report.warnings), report.warnings)
         good = sdlc.check(config.load(make_project(self.base / "good", {"feature": LOOP})))
         self.assertFalse(any("goes back" in w for w in good.warnings), good.warnings)
+
+
+class Reads(Base):
+    """What a step reads is the tree and its `inputs`: a build sent back that answers in its kept build.md and changes
+    no code gives the step that judges that answer something new, so it runs; the same answer again is no progress."""
+
+    def judged_after(self, answer: str) -> dict:
+        """The first build changes the code and says so; the check sends it back; the second build changes no code
+        and leaves `answer` in its build.md. What the judge's second begin says."""
+        flows = {"feature": {**FEATURE, "steps": [
+            *FEATURE["steps"][:2],
+            {"id": "build", "block": "repo:build", "stage": "Build", "makes": ["build.md"]},
+            {"id": "judge", "block": "repo:design", "inputs": {"author": {"from": "build", "file": "build.md"}}},
+            {"id": "verify", "block": "factory:verify", "on_fail": {"back_to": "build"}}]}}
+        repo = make_project(self.base, flows, '[verify]\ncommands = ["exit 1"]\n')
+        run = runlog.start(SHOP, str(repo), "feature")
+        with flow.at_ref(repo, "origin/main") as p:
+            flow.begin(p, run.id, "design")
+            flow.end(p, run.id, "design", "ok")
+            flow.answer(p, run.id, "approve", "approved")
+            for said, code in (("Built it.\n", True), (answer, False)):
+                began = flow.begin(p, run.id, "build")
+                self.assertTrue(began["ok"])
+                if code:
+                    (Path(run.root) / "work.txt").write_text("the work\n")
+                (Path(began["out"]) / "build.md").write_text(said)
+                flow.end(p, run.id, "build", "ok")
+                judged = flow.begin(p, run.id, "judge")
+                if code:
+                    flow.end(p, run.id, "judge", "ok")
+                    flow.execute(p, run.id, "verify")
+        return judged
+
+    def test_a_new_answer_on_the_same_tree_is_judged(self):
+        self.assertTrue(self.judged_after("The finding stands: the name is the domain's.\n")["ok"])
+
+    def test_the_same_answer_on_the_same_tree_asks(self):
+        judged = self.judged_after("Built it.\n")
+        self.assertIn("Came back to `judge` with nothing changed since its last attempt", judged["asks"])
 
 
 class NoCountLeft(unittest.TestCase):

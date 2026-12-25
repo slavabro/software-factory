@@ -80,7 +80,8 @@ class DocsTest(unittest.TestCase):
         assert example is not None, "the section shows the block"
         self.assertIsNotNone(goals.parse(example.group(0)))
         skill = (ROOT / "plugins" / "factory" / "skills" / "draft-task" / "SKILL.md").read_text()
-        self.assertIn("docs/tasks.md#a-task-that-moves-a-figure", skill)
+        self.assertIn('`factory doc show tasks` says (its section "A task that moves a figure")', skill)  # by name
+        self.assertIn("## A task that moves a figure", tasks)  # the section the skill names
         self.assertNotIn("[figure]\n", skill)  # pointed at, not restated
 
 

@@ -58,6 +58,9 @@ class Kind:
     subjects: Callable[[EngineSettings], Awaitable[list[Subject]]]  # whose feeds should be running now
     read: Read  # a read: what changed since the last (everything when `full`), and the events it fires
     hooks: Mapping[str, Hook] = field(default_factory=dict)  # webhook provider → which subjects an event concerns
+    # webhook provider → the readings an event changed, (reading kind, subject): the read it pushes reads them again
+    stale: Mapping[str, Callable[[EngineSettings, str, dict[str, Any]], list[tuple[str, str]]]] = \
+        field(default_factory=dict)
 
 
 KINDS: dict[str, Kind] = {}
@@ -112,12 +115,16 @@ async def ensure(client: Client, settings: EngineSettings) -> list[str]:
     return said
 
 
-async def poke(client: Client, settings: EngineSettings, kind: str, subject: str, full: bool = False) -> bool:
-    """Ask the feed to read now (a full read with `full`). False when it is not running."""
+async def poke(client: Client, settings: EngineSettings, kind: str, subject: str, full: bool = False,
+               stale: list[tuple[str, str]] | None = None) -> bool:
+    """Ask the feed to read now (a full read with `full`), first telling it the readings that changed (`stale`), which
+    that read reads again. False when it is not running."""
     from engine.workflows.feed import FeedWorkflow
 
     handle = client.get_workflow_handle(f"feed/{subject}/{kind}")
     try:
+        if stale:
+            await handle.signal("stale", [list(n) for n in stale])
         await handle.signal(FeedWorkflow.reconcile if full else FeedWorkflow.poke)
     except RPCError as e:
         if e.status != RPCStatusCode.NOT_FOUND:
@@ -134,8 +141,10 @@ async def route(client: Client, settings: EngineSettings, provider: str, event: 
         hook = kind.hooks.get(provider)
         if hook is None:
             continue
+        names = kind.stale.get(provider)
+        stale = await asyncio.to_thread(names, settings, event, payload) if names else []
         for subject in await asyncio.to_thread(hook, settings, event, payload):
-            if await poke(client, settings, kind.name, subject):
+            if await poke(client, settings, kind.name, subject, stale=stale):
                 told.append(f"{subject}/{kind.name}")
     return told
 

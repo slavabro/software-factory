@@ -10,6 +10,7 @@ import re
 import subprocess
 import sys
 import tempfile
+import tomllib
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
@@ -21,6 +22,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "plugins" / "factory"))
 
 from sfactory import cli, config, delivery, settingskinds  # noqa: E402
+from sfactory.ci import write as ci_write  # noqa: E402
 
 GIT = ["git", "-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false"]
 TOML = """
@@ -54,6 +56,9 @@ CASES = {
     "limits": ("", {"window": "30", "open_hours": "8"}, {"open_hours": "soon"}),
     "landing": ("", {"candidates": "2", "ask_after_repair": "always", "unasked": "quick-change"},
                 {"candidates": "many"}),
+    "practice": ("testing", {"addendum": "Owners: `tests/CLAUDE.md`.\nwaive: testing.one-tier — one tier here\n"},
+                 {"addendum": "waive: testing.gone — x\n"}),
+    "review": ("", {"lenses_at_once": "2"}, {"lenses_at_once": "many"}),
     "settings": ("", {"dispatch.max_parallel": "3", "merge.docs_only": "docs/**\n*.md", "agent.sandbox.local_binding": "yes"},
                  {"dispatch.max_parallel": "many"}),
 }
@@ -215,11 +220,24 @@ class EveryKindKeepsOneContract(Fixture):
         kind.change(self.cfg, "", {"max_parallel": "3", "auto_approve": "simple", "flows": ""})(tree)
         got = config.load(tree).dispatch
         self.assertEqual((got.max_parallel, got.auto_approve, got.flows), (3, "simple", []))
+        kind.change(self.cfg, "", {"max_parallel": ""})(tree)  # empty: the project's own count goes, the machine's bounds it
+        self.assertIsNone(config.load(tree).dispatch.max_parallel)
         for fields, said in (({"max_parallel": "0"}, "at least 1"), ({"max_parallel": "many"}, "whole number"),
                              ({"auto_approve": "complex"}, "auto_approve is simple, standard"),
                              ({"max_open": "2"}, "takes max_parallel"), ({}, "takes max_parallel")):
             with self.subTest(fields), self.assertRaisesRegex(settingskinds.REFUSALS, said):
                 kind.change(self.cfg, "", fields)(tree)
+
+    def test_how_many_lenses_a_review_runs_at_once_is_set_and_emptied_back_to_every_one(self):
+        tree = self.base / "tree"
+        git("worktree", "add", "-q", "--detach", str(tree), "origin/main", cwd=self.repo)
+        kind = settingskinds.KINDS["review"]
+        kind.change(self.cfg, "", {"lenses_at_once": "2"})(tree)
+        self.assertEqual(config.load(tree).review.lenses_at_once, 2)
+        kind.change(self.cfg, "", {"lenses_at_once": ""})(tree)
+        self.assertIsNone(config.load(tree).review.lenses_at_once)
+        with self.assertRaisesRegex(settingskinds.REFUSALS, "at least 1"):
+            kind.change(self.cfg, "", {"lenses_at_once": "0"})(tree)
 
     def test_a_settings_change_writes_any_one_value_setting_by_its_name_and_leaves_tables_and_other_forms(self):
         """The project's settings form: each `<section>.<key>` as its default's type, a list one item per line, an
@@ -230,7 +248,7 @@ class EveryKindKeepsOneContract(Fixture):
         change = settingskinds.KINDS["settings"].change
         paths, title, body = change(self.cfg, "", {"limits.window": "30", "landing.unasked": "quick-change\nfix",
                                                    "agent.sandbox.tls_service": "no", "look.widths": "390\n1280",
-                                                   "dispatch.max_parallel": "2"})(tree)  # 2: its default already
+                                                   "dispatch.max_parallel": ""})(tree)  # empty, not written: as it holds
         got = config.load(tree)
         self.assertEqual((paths, title), ([".factory.toml"], "settings: 4 changes"))
         self.assertEqual((got.limits.window, got.landing.unasked, got.agent_sandbox.tls_service, got.look.widths),
@@ -240,7 +258,7 @@ class EveryKindKeepsOneContract(Fixture):
         change(self.cfg, "", {"limits.window": ""})(tree)  # empty: the key goes, its default holds
         self.assertEqual(config.load(tree).limits.window, config.Limits().window)
         for fields, said in (({"ci.gate": "CI"}, "its own form sets it"), ({"deploy.release": "tags"}, "own form"),
-                             ({"lens": "[]"}, "a table"), ({"limits.nope": "1"}, "no such setting"),
+                             ({"limits.nope": "1"}, "no such setting"),
                              ({"limits.window": "soon"}, "a whole number"), ({"agent.attribution": "maybe"}, "yes or no"),
                              ({"commits.style": "loud"}, "commits.style"), ({}, "at least one setting"),
                              ({"look.widths": "wide"}, "whole numbers")):
@@ -249,12 +267,74 @@ class EveryKindKeepsOneContract(Fixture):
         with self.assertRaisesRegex(settingskinds.KindError, "nothing to change"):
             change(self.cfg, "", {"merge.hold_label": "hold"})(tree)
 
-    def test_every_one_value_setting_is_one_the_settings_kind_writes_and_has_a_value_in_force(self):
+    def test_a_practice_addendum_is_written_checked_and_taken_out_when_empty(self):
+        """A project's addendum to a factory practice, with its waivers: written to `<sdlc dir>/practices/<name>.md`,
+        refused when the reader would refuse it, and removed when the form sends it empty."""
+        tree = self.base / "tree"
+        git("worktree", "add", "-q", "--detach", str(tree), "origin/main", cwd=self.repo)
+        change = settingskinds.KINDS["practice"].change
+        paths, title, body = change(self.cfg, "testing", {"addendum": "Owners: `tests/CLAUDE.md`.\n"})(tree)
+        self.assertEqual((paths, title), ([".factory/practices/testing.md"], "practice: the project's addendum to testing"))
+        self.assertEqual((tree / ".factory/practices/testing.md").read_text(), "Owners: `tests/CLAUDE.md`.\n")
+        with self.assertRaisesRegex(settingskinds.KindError, "nothing to change"):
+            change(self.cfg, "testing", {"addendum": "Owners: `tests/CLAUDE.md`.\n"})(tree)
+        change(self.cfg, "testing", {"addendum": ""})(tree)
+        self.assertFalse((tree / ".factory/practices/testing.md").exists())
+        for name, fields, said in (("testing", {"addendum": "waive: testing.one-tier\n"}, "gives no reason"),
+                                   ("nope", {"addendum": "x"}, "no practice `nope`"),
+                                   ("testing", {"text": "x"}, "takes only `addendum`")):
+            with self.subTest(said), self.assertRaisesRegex(settingskinds.REFUSALS, said):
+                change(self.cfg, name, fields)(tree)
+
+    def test_a_table_is_changed_as_its_toml_and_checked_before_it_is_written(self):
+        """A table or an array of tables (config.TABLES): the field is its TOML, with its header; it replaces the
+        table wherever the file had it, other keys keep their comments, an empty field takes it out, and what the
+        reader refuses is refused before anything is written."""
+        tree = self.base / "tree"
+        git("worktree", "add", "-q", "--detach", str(tree), "origin/main", cwd=self.repo)
+        (tree / ".factory.toml").write_text('[verify]\ncommands = ["true"]  # the gate\n\n[[verify.tier]]\nname = "a"\n'
+                                            'when = ["a/**"]\ncommands = ["make a"]\n\n[worktree.env]\nA = "1"\n')
+        change = settingskinds.KINDS["settings"].change
+        _, title, body = change(self.cfg, "", {
+            "verify.tier": '[[verify.tier]]\nname = "web"\nwhen = ["web/**"]\ncommands = ["make web"]\n',
+            "worktree.env": "", "lens": '[[lens]]\nname = "data"\nskill = "factory:lens-code"\nmode = "code"\nwhen = ["data/**"]\n'})(tree)
+        text = (tree / ".factory.toml").read_text()
+        got = config.load(tree)
+        self.assertEqual([(x.name, x.commands) for x in got.verify_tiers], [("web", ["make web"])])
+        self.assertNotIn("[worktree.env]", (tree / ".factory.toml").read_text())
+        self.assertIn('commands = ["true"]  # the gate', text)  # the rest as it was written
+        self.assertEqual(title, "settings: 3 changes")
+        self.assertIn("`verify.tier`", body)
+        for fields, said in (({"verify.tier": '[verify.tier]\nfast = 3\n'}, "array of tables"),
+                             ({"verify.tier": '[limits]\nwindow = 3\n'}, "give only verify.tier"),
+                             ({"verify.tier": "[verify.tier\n"}, "TOML")):
+            with self.subTest(fields), self.assertRaisesRegex(settingskinds.REFUSALS, said):
+                change(self.cfg, "", fields)(tree)
+
+    def test_a_table_as_the_form_shows_it_is_written_back_as_it_was_wherever_the_file_had_it(self):
+        """tomledit.table_text and set_table: a table with tables under it, an array of tables, and a table the
+        file wrote inline in its parent, each shown and written back to the same values."""
+        from sfactory import tomledit
+        cases = (("a.b", {"x": 1, "y": ["p", "q"], "deep": {"z": True}}), ("lens", [{"name": "n", "when": ["w/**"]}]))
+        for name, value in cases:
+            with self.subTest(name):
+                path = tuple(name.split("."))
+                shown = tomledit.table_text(path, value)
+                out = tomledit.set_table('top = 1  # kept\n\n[a]\nb = { x = 0 }\nc = 2\n', path, shown)
+                got = tomllib.loads(out)
+                node = got
+                for part in path:
+                    node = node[part]
+                self.assertEqual(node, value)
+                self.assertIn("top = 1  # kept", out)
+                self.assertEqual(got["a"]["c"], 2)
+
+    def test_every_setting_is_one_the_settings_kind_writes_and_has_a_value_in_force(self):
         for name in config.declared():
             with self.subTest(name):
                 config.in_force(self.cfg, name)  # every name resolves on Config
-                self.assertEqual(settingskinds.writable(name), name not in config.TABLES
-                                 and not name.startswith("ci.") and name != "deploy.release")
+                self.assertEqual(settingskinds.writable(name), name not in {f"ci.{k}" for k in ci_write.FORM_KEYS}
+                                 and name != "deploy.release")  # CI's own form; the delivery policy
         rows = {r["name"]: r for r in config.settings_shown(self.cfg, (self.repo / ".factory.toml").read_text())}
         self.assertEqual(set(rows), set(config.declared()))
         self.assertEqual(rows["deploy.record"]["written"], "github-deployments")

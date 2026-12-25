@@ -24,11 +24,11 @@ import re
 import subprocess
 import threading
 import time
-from collections import OrderedDict
 from collections.abc import Callable
-from datetime import datetime
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
+from urllib.parse import quote
 
 from .. import gh as gh_mod
 from .model import Health, Job, Kind, Pipeline, Runner, State, Target
@@ -52,9 +52,9 @@ RUNS_ON = re.compile(r"^\s*runs-on:\s*(\S.*)$")
 
 Run = Callable[..., subprocess.CompletedProcess[str]]
 _status_cache: dict[str, tuple[float, str]] = {}
-# A finished pipeline's jobs never change: kept across reads (by checkout, run and attempt), the oldest dropped first.
-FINISHED_KEPT = 2000
-_finished: OrderedDict[tuple[str, str, int], tuple[Job, ...]] = OrderedDict()
+# A finished pipeline's jobs never change: kept across reads (by checkout, run and attempt) while the newest list read
+# (`pipelines`) still shows the run.
+_finished: dict[tuple[str, str, int], tuple[Job, ...]] = {}
 _finished_lock = threading.Lock()
 
 
@@ -106,6 +106,16 @@ def _fetch(url: str) -> bytes:
     return out.stdout
 
 
+def _pipeline(r: dict[str, Any]) -> Pipeline:
+    """A workflow run as GitHub's REST API gives it, as the model's pipeline."""
+    return Pipeline(
+        id=str(r["id"]), workflow=str(r.get("name") or ""), state=state_of(r.get("status"), r.get("conclusion")),
+        branch=str(r.get("head_branch") or ""), commit=str(r.get("head_sha") or ""),
+        event=str(r.get("event") or ""), title=str(r.get("display_title") or ""),
+        created=iso(r.get("run_started_at") or r.get("created_at")), updated=iso(r.get("updated_at")),
+        url=str(r.get("html_url") or ""), attempt=int(r.get("run_attempt") or 1))
+
+
 class GitHubActions(Provider):
     name = "github-actions"
 
@@ -125,22 +135,51 @@ class GitHubActions(Provider):
         except gh_mod.GhError as e:
             raise ProviderError(str(e)) from None
 
+    def every(self, path: str, key: str) -> list[Any]:
+        """Every item of a REST list (sfactory/gh.py `api_all`), its refusal as a ProviderError."""
+        try:
+            return gh_mod.api_all(self.root, path, key, run_=self._run)
+        except gh_mod.GhError as e:
+            raise ProviderError(str(e)) from None
+
     # ---- reads -------------------------------------------------------------------------------------------------
 
     def pipelines(self, limit: int) -> list[Pipeline]:
         if self._pipelines is not None and len(self._pipelines) >= limit:
             return self._pipelines[:limit]
-        data = self.gh(f"repos/{{owner}}/{{repo}}/actions/runs?per_page={min(100, max(1, limit))}") or {}
-        out = []
-        for r in data.get("workflow_runs", []):
-            out.append(Pipeline(
-                id=str(r["id"]), workflow=str(r.get("name") or ""), state=state_of(r.get("status"), r.get("conclusion")),
-                branch=str(r.get("head_branch") or ""), commit=str(r.get("head_sha") or ""),
-                event=str(r.get("event") or ""), title=str(r.get("display_title") or ""),
-                created=iso(r.get("run_started_at") or r.get("created_at")), updated=iso(r.get("updated_at")),
-                url=str(r.get("html_url") or ""), attempt=int(r.get("run_attempt") or 1)))
+        data = self.gh(f"repos/{{owner}}/{{repo}}/actions/runs?per_page={min(gh_mod.PER_PAGE, max(1, limit))}") or {}
+        out = [_pipeline(r) for r in data.get("workflow_runs", [])]
         self._pipelines = out
+        shown = {p.id for p in out}
+        with _finished_lock:  # what the list shows is what is worth keeping: a run gone from it is not read again
+            for key in [k for k in _finished if k[0] == str(self.root) and k[1] not in shown]:
+                del _finished[key]
         return out[:limit]
+
+    def pipeline(self, pipeline_id: str) -> Pipeline | None:
+        try:
+            return _pipeline(self.gh(f"repos/{{owner}}/{{repo}}/actions/runs/{quote(pipeline_id, safe='')}") or {})
+        except ProviderError as e:
+            if gh_mod.missing(gh_mod.GhError(str(e))):
+                return None
+            raise
+
+    def pipelines_where(self, commit: str = "", branch: str = "", since: float | None = None, failed: bool = False,
+                        enough: Callable[[list[Pipeline]], bool] | None = None) -> list[Pipeline]:
+        query = [("head_sha", commit), ("branch", branch), ("status", "failure" if failed else "")]
+        if since is not None:
+            query.append(("created", ">=" + datetime.fromtimestamp(since, timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")))
+        asked = "&".join(f"{k}={quote(v, safe='')}" for k, v in query if v)
+        out: list[Pipeline] = []
+        try:
+            for page in gh_mod.pages(self.root, f"repos/{{owner}}/{{repo}}/actions/runs?{asked}", "workflow_runs",
+                                     run_=self._run):
+                out += [_pipeline(r) for r in page]
+                if enough is not None and enough(out):
+                    break
+        except gh_mod.GhError as e:
+            raise ProviderError(str(e)) from None
+        return out
 
     def jobs(self, pipeline: Pipeline) -> tuple[Job, ...]:
         key = (pipeline.id, pipeline.attempt, pipeline.updated)
@@ -151,17 +190,15 @@ class GitHubActions(Provider):
             kept = _finished.get(done) if pipeline.state.finished else None
         if kept is not None:
             return kept
-        data = self.gh(f"repos/{{owner}}/{{repo}}/actions/runs/{pipeline.id}/jobs?per_page=100&filter=latest") or {}
-        jobs = tuple(self._job(j) for j in data.get("jobs", []))
+        jobs = tuple(self._job(j) for j in self.every(f"repos/{{owner}}/{{repo}}/actions/runs/{pipeline.id}/jobs"
+                                                      "?filter=latest", "jobs"))
         self._jobs[key] = jobs
         if pipeline.state.finished and all(j.state.finished for j in jobs):
             with _finished_lock:
                 _finished[done] = jobs
-                while len(_finished) > FINISHED_KEPT:
-                    _finished.popitem(last=False)
         return jobs
 
-    def failed_log(self, pipeline_id: str, lines: int) -> str:
+    def failed_log(self, pipeline_id: str) -> str:
         try:
             done = gh_mod.call(self.root, "run", "view", pipeline_id, "--log-failed", runner=self._run, timeout=120)
         except (OSError, subprocess.TimeoutExpired) as e:
@@ -169,7 +206,7 @@ class GitHubActions(Provider):
         if done.returncode:
             said = (done.stderr or done.stdout or "").strip()
             raise ProviderError(f"gh run view failed: {said[-200:]}")
-        return "\n".join((done.stdout or "").splitlines()[-lines:])
+        return done.stdout or ""
 
     def _job(self, j: dict[str, Any]) -> Job:
         state = state_of(j.get("status"), j.get("conclusion"))
@@ -187,14 +224,12 @@ class GitHubActions(Provider):
                    url=str(j.get("html_url") or ""), refused=refused)
 
     def configured(self) -> bool:
-        data = self.gh("repos/{owner}/{repo}/actions/workflows?per_page=100") or {}
-        return any(w.get("state") == "active" for w in data.get("workflows", []))
+        return any(w.get("state") == "active" for w in self.every("repos/{owner}/{repo}/actions/workflows", "workflows"))
 
     def runners(self) -> list[Runner]:
-        data = self.gh("repos/{owner}/{repo}/actions/runners?per_page=100") or {}
         return [Runner(name=str(r.get("name") or ""), online=r.get("status") == "online", busy=bool(r.get("busy")),
                        labels=tuple(str(lb.get("name")) for lb in r.get("labels") or ()))
-                for r in data.get("runners", [])]
+                for r in self.every("repos/{owner}/{repo}/actions/runners", "runners")]
 
     def health(self, target: Target, runners: list[Runner], now: float) -> Health:
         if target.kind is Kind.POOL:
@@ -210,7 +245,8 @@ class GitHubActions(Provider):
         word = self._status()
         if word in DOWN:
             return Health(target.name, False, f"GitHub reports Actions: {word.replace('_', ' ')}")
-        recent = [p for p in self.pipelines(30) if p.state is State.FAILED and p.created and now - p.created < REFUSED_WITHIN]
+        recent = [p for p in self.pipelines_where(since=now - REFUSED_WITHIN, failed=True)
+                  if p.state is State.FAILED and p.created and now - p.created < REFUSED_WITHIN]
         refused = self._refused_on(recent, target)
         if refused:
             return Health(target.name, False, f"GitHub refused {len(refused)} run{'s' if len(refused) > 1 else ''} on "
@@ -232,8 +268,8 @@ class GitHubActions(Provider):
                 and live.get("heavy") == runs_on_json(target, "heavy"))
 
     def live(self) -> dict[str, str]:
-        data = self.gh("repos/{owner}/{repo}/actions/variables?per_page=30") or {}
-        found = {str(v.get("name")): str(v.get("value", "")) for v in data.get("variables", [])}
+        found = {str(v.get("name")): str(v.get("value", ""))
+                 for v in self.every("repos/{owner}/{repo}/actions/variables", "variables")}
         return {"order": found.get(VAR_ORDER, ""), "target": found.get(VAR_TARGET, ""),
                 "light": found.get(VAR_LIGHT, ""), "heavy": found.get(VAR_HEAVY, "")}
 
@@ -613,11 +649,15 @@ def push_branches(text: str) -> list[str] | None:
 
 
 # What every workflow a pull request starts carries, at its top level: a new push to a pull request cancels that pull
-# request's runs still going (they judge a head nobody reads any more); a push (the default branch, the lane's
-# candidates, whose every verdict is read) is a group of its own, so it is never cancelled nor replaced. A reusable
-# workflow (the router, a suite) sets none: its caller's group covers it.
+# request's runs still going (they judge a head nobody reads any more). A push is a group per branch that never
+# cancels: a run that started finishes, and of the pushes waiting behind it only the newest runs (GitHub replaces a
+# waiting run with a newer one), because the newest commit's run tests everything before it. Nothing reads a verdict
+# on every commit of the default branch: a release ships the newest that passed (deploy/releases.py) and the lane
+# reads the newest base commit CI has a verdict on (merge/github.py `base_ci`); a commit whose run was replaced has
+# none. Each lane candidate is a branch of its own (lane/<n>), so each is tested. A reusable workflow (the router, a
+# suite) sets none: its caller's group covers it.
 CONCURRENCY = """concurrency:
-  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || github.run_id }}
+  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 """
 
@@ -641,10 +681,11 @@ def on_events(text: str) -> set[str]:
 
 
 def concurrency_problems(files: dict[str, str]) -> list[str]:
-    """A workflow a pull request starts without the factory's concurrency (CONCURRENCY, word for word): each push to
-    the pull request would leave its older runs going, queueing CI for heads nobody reads."""
-    return [f"{path} runs on pull requests without the factory's concurrency: a new push leaves its older runs going. "
-            f"Add at its top level:\n{CONCURRENCY}"
+    """A workflow a pull request starts without the factory's concurrency (CONCURRENCY, word for word), an older one
+    included: a push to a pull request would leave its older runs going, or every push to a branch would queue a run
+    of its own, and CI would test heads nobody reads."""
+    return [f"{path} runs on pull requests without the factory's concurrency, word for word: older runs would go on "
+            f"testing heads nobody reads. Put at its top level, in place of any concurrency it has:\n{CONCURRENCY}"
             for path, text in sorted(files.items())
             if "pull_request" in on_events(text) and CONCURRENCY not in text]
 

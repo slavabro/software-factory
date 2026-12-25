@@ -307,22 +307,50 @@ class ChatDriven(Suite):
 NOTHING_KEPT = {"tasks.json": '{"tasks": []}\n'}  # the upgrade step's kept tasks: none
 
 
+# The plan step's `factory`: the real command, with only the outside faked (no open PR, no advisory, a registry
+# where every package has one newer minor version).
+PLAN_FACTORY = f"""#!/usr/bin/env python3
+import os, sys
+if sys.argv[1:3] != ["step", "upgrade-plan"]:
+    os.execv("{ROOT / 'home/bin/factory'}", ["factory", *sys.argv[1:]])
+sys.path.insert(0, "{ROOT / 'plugins/factory'}")
+from sfactory import cli, gh, registries
+gh.api = lambda root, *args: [[]]
+registries.LOOKUP["pip"] = lambda name, fetch: (["1.0.0", "1.1.0"], [], [])
+sys.exit(cli.main(sys.argv[1:]))
+"""
+
+
 class Upgrade(Suite):
     TOML = GATE + '[upgrade]\ndeprecation_check = ["test ! -f old"]\n'
 
     def setUp(self):
         super().setUp()
         self.make({"upgrade": {"extends": "factory:upgrade"}}, toml=self.TOML)
-        self.start("upgrade")
+        bin_dir = self.base / "plan-bin"
+        bin_dir.mkdir()
+        (bin_dir / "factory").write_text(PLAN_FACTORY)
+        (bin_dir / "factory").chmod(0o755)
+        path = mock.patch.dict(os.environ, {"PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}"})
+        path.start()
+        self.addCleanup(path.stop)
 
-    def test_nothing_to_upgrade_ends_ok_with_no_tests_and_no_pr(self):
-        self.agent("upgrade", keep={"pr.md": "Nothing to upgrade\n", **NOTHING_KEPT})
-        for step in ("file-tasks", "moved"):
-            self.assertTrue(self.script(step)["ok"], step)
+    def planned(self) -> None:
+        """A pin with a newer version: code plans it, and the agent is started on the plan."""
+        (self.repo / "requirements.txt").write_text("a==1.0.0\n")
+        self.push(self.repo, "a pin")
+        self.start("upgrade")
+        made = self.script("plan")
+        self.assertTrue(made["ok"], made)
+
+    def test_nothing_to_upgrade_ends_with_no_agent_no_tests_and_no_pr(self):
+        self.start("upgrade")
+        self.assertTrue(self.script("plan")["ok"])
         self.assertEqual(self.next(), "done:ok")
-        self.assertEqual(self.ran(), ["upgrade", "file-tasks", "moved"])
+        self.assertEqual(self.ran(), ["plan"])
 
     def test_an_attempt_that_changes_nothing_after_a_failed_check_never_ends_ok_without_a_pr(self):
+        self.planned()
         self.agent("upgrade", keep={"pr.md": "a 1 → 2\n", **NOTHING_KEPT}, old="calls the old API\n")
         self.script("file-tasks")
         self.script("moved")
@@ -336,6 +364,7 @@ class Upgrade(Suite):
         self.assertEqual(self.ran().count("deprecations.run"), 2)
 
     def test_a_clean_upgrade_goes_on_to_its_pr(self):
+        self.planned()
         self.agent("upgrade", keep={"pr.md": "a 1 → 2\n", **NOTHING_KEPT}, **{"a.txt": "2\n"})
         for step in ("file-tasks", "moved", "deprecations.run"):
             self.assertTrue(self.script(step)["ok"], step)
@@ -407,7 +436,7 @@ class Removal(Suite):
     def test_the_upgrades_check_leaves_in_one_pr(self):
         self.make({"upgrade": {"extends": "factory:upgrade"}})
         done, after = self.published("upgrade", ["deprecations"])
-        self.assertEqual([e["id"] for e in flow.plan(after, "upgrade")], ["upgrade", "file-tasks", "moved", "open-pr", "checks"])
+        self.assertEqual([e["id"] for e in flow.plan(after, "upgrade")], ["plan", "upgrade", "file-tasks", "moved", "open-pr", "checks"])
         self.assertEqual([d.after for d in done], ["removed"])
 
 
@@ -422,17 +451,13 @@ class FailedLog(Suite):
         self.assertTrue(log.read_text().endswith("the last line\n"))
         entry = next(e for e in flow.plan(self.p, "proved") if e["id"] == "build")
         told = flow.feedback(self.p, runlog.get(self.run_id), entry)
-        self.assertIn(f"Full output: {log}", told)
+        self.assertIn(f"(last 150 of 3001 lines; whole: {log})", told)
         self.assertIn("the last line", told)
         self.assertIn("run the tests you name", told)
 
-    def test_a_long_note_keeps_its_first_two_lines_and_its_end(self):
-        said = "what failed\nwhere\n" + "x" * 2000 + "\nthe end"
-        cut = flow._clip(said)
-        self.assertTrue(cut.startswith("what failed\nwhere\n…\n"))
-        self.assertTrue(cut.endswith("the end"))
-        self.assertLess(len(cut), 710)
-        self.assertEqual(flow._clip("short"), "short")
+    def test_a_step_is_told_a_failed_note_whole(self):
+        """A failed step's note already says where its full output is and quotes its kept end: it is told whole."""
+        self.assertFalse(hasattr(flow, "_clip"))
 
     def test_a_command_cut_off_by_its_limit_leaves_what_it_had_written(self):
         log = self.base / "out" / "log.txt"

@@ -11,11 +11,12 @@ import subprocess
 import sys
 import tempfile
 import time
+from unittest import mock
 from pathlib import Path
 
 from temporalio.testing import ActivityEnvironment
 
-from engine import process
+from engine import liveness, process
 from engine.activities import flows as flow_acts
 from engine.factory import outputs, runlog
 from engine.models import FlowRef, FlowStepInput
@@ -62,19 +63,23 @@ class ScriptStepTest(Base):
         ref = FlowRef(repo=str(self.repo), project_id=PROJECT, process="hang")
         return FlowStepInput(ref=ref, run_id=run.id, step="go", attempt=1)
 
-    def test_a_running_command_heartbeats_and_a_cancel_takes_its_whole_group(self):
+    def test_a_running_command_says_what_it_does_and_a_cancel_takes_its_whole_group(self):
+        """While its commands run, the step says so, the word its worker's beats carry (engine/liveness.py, which beats
+        for every activity), and a cancel takes the command's whole group."""
         async def go() -> list[object]:
-            env, beats = ActivityEnvironment(), []
-            env.on_heartbeat = lambda *details: beats.append(details)
-            task = asyncio.create_task(env.run(self.acts.flow_exec, self.started()))
-            await until(lambda: self.child.exists() and self.child.read_text().strip(), "started: the command's child")
-            await until(lambda: beats, "a heartbeat while the command runs")
+            env, says = ActivityEnvironment(), []
+            inp = self.started()
+            with mock.patch.object(liveness, "says", says.append):
+                task = asyncio.create_task(env.run(self.acts.flow_exec, inp))
+                await until(lambda: self.child.exists() and self.child.read_text().strip(), "started: the command's child")
+                await until(lambda: says and says[-1]()["what"] == f"running {inp.step}'s commands",
+                            "what it does, said while the command runs")
             env.cancel()
             try:
                 await task
             except BaseException:  # noqa: BLE001 — a cancelled activity raises; what matters is what it left
                 pass
-            return beats
+            return says
 
         asyncio.run(go())
         self.assertEqual(list(self.worktree.iterdir()), [])  # nothing of the engine's in the run's folder

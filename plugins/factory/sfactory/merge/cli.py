@@ -39,10 +39,11 @@ def ci_configured(cfg: config_mod.Config) -> Callable[[], bool]:
 
 
 def ci_log(cfg: config_mod.Config) -> Callable[[str], str]:
-    """The failed jobs' log of a commit, read from the project's CI system (`[ci]`)."""
+    """The failed jobs' log of a commit, read from the project's CI system (`[ci]`), as each one's excerpt
+    (`[logs] excerpt_lines`)."""
     from ..ci import providers
 
-    return lambda head: providers.for_project(cfg.root, cfg.ci).failed_logs(head, head_checks.LOG_LINES)
+    return lambda head: providers.for_project(cfg.root, cfg.ci).failed_logs(head, cfg.logs.excerpt_lines)
 
 
 def parser(repo: Path | None = None) -> argparse.ArgumentParser:
@@ -72,7 +73,8 @@ def parser(repo: Path | None = None) -> argparse.ArgumentParser:
                              "project's [landing] rules: keeps yes.md with the reason and reports `unasked` when it "
                              "does; always exit 0")
     unasked.add_argument("number", type=int)
-    unasked.add_argument("--step", default="approve-merge", help="the approval it is about (default: approve-merge)")
+    unasked.add_argument("--step", default="", help="the approval it is about (default: the one this flow step's "
+                         "`exits.unasked` leads to)")
     queued = sub.add_parser("queued", help="the lane: each change in its order, with its state and why")
     queued.add_argument("--json", action="store_true")
     for p in (checks, queue, lane, landed, unasked, queued):
@@ -123,8 +125,9 @@ def unasked_command(args: argparse.Namespace, cfg: config_mod.Config, pol, forge
     except ForgeError as e:
         print(f"ASK: the pull request could not be read ({e})")
         return 0
-    why = unasked_mod.decide(cfg, pol, forge, PlainGit(cfg.root), args.number, args.step,
-                             os.environ.get("FACTORY_RUN", ""), head)
+    run_id = os.environ.get("FACTORY_RUN", "")
+    step = args.step or unasked_mod.asked_at(cfg, run_id, os.environ.get("FACTORY_STEP", ""))
+    why = unasked_mod.decide(cfg, pol, forge, PlainGit(cfg.root), args.number, step, run_id, head)
     if not why:
         print(f"ASK: #{args.number} at {head[:10]} waits for your answer")
         return 0

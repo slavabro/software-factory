@@ -12,17 +12,13 @@ from typing import Any
 class Node:
     id: str  # the expanded step id; a call's is its call step's, a parallel group's its group's
     kind: str  # agent, script, human, production, flow, parallel, stage
-    title: str  # what the box says: short
+    title: str  # the step's name, whole: the box's width clamps it on screen (.fc-title)
     number: int = 0
     flow: str = ""  # for a call: the flow it runs
     inside: tuple["Node", ...] = ()  # a stage's, a call's or a group's nodes
     exits: tuple[tuple[str, str], ...] = ()  # (outcome, "end" or a step id) that does not just go on
-    full: str = ""  # the step's whole name, when the box says less
     side: bool = False  # a side step: entered only by a route, off the line and unnumbered (sdlc.following)
     branch: tuple["Node", ...] = ()  # the side path this step routes to (its first route there), drawn off it
-
-
-TITLE = 28  # the longest name a step's box holds in two lines
 
 
 def nodes(entries: Sequence[Mapping[str, Any]], stages: Sequence[tuple[str, Sequence[str]]],
@@ -55,11 +51,10 @@ def nodes(entries: Sequence[Mapping[str, Any]], stages: Sequence[tuple[str, Sequ
         on_fail = e.get("on_fail")
         if isinstance(on_fail, dict):
             exits += (("failure", on_fail["back_to"]),)
-        short = e["name"] if len(e["name"]) <= TITLE else e["id"].rsplit(".", 1)[-1].replace("-", " ").capitalize()
         branch = () if e["id"] in side else next((tuple(leaf(x) for x in found) for _, t in exits
                                                    if (found := path(t))), ())
-        return Node(e["id"], e.get("face", e["kind"]).replace("gate", "human"), short, number.get(e["id"], 0),
-                    exits=exits, full="" if short == e["name"] else e["name"], side=e["id"] in side, branch=branch)
+        return Node(e["id"], e.get("face", e["kind"]).replace("gate", "human"), e["name"], number.get(e["id"], 0),
+                    exits=exits, side=e["id"] in side, branch=branch)
 
     def group(items: Sequence[Mapping[str, Any]], depth: int) -> list[Node]:
         out: list[Node] = []

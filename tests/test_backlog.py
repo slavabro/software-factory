@@ -198,6 +198,13 @@ class Board(unittest.TestCase):
                          ["open", "approved", "stage:Design", "stage:Build", "stage:Land", "done", "dropped"])
         self.assertEqual(b.card("2").column, "done")
 
+    def test_a_board_reads_the_runs_on_its_tasks_and_no_others(self):
+        with runs_db():
+            on_task = runlog.start("o/r", "/x", "feature-delivery", target="task", subject="1", executor="engine")
+            runlog.start("o/r", "/x", "dispatch", executor="engine")  # on the project: not the board's
+            runlog.start("o/other", "/x", "feature-delivery", target="task", subject="1", executor="engine")
+            self.assertEqual([r.id for r in board.runs_of("o/r")], [on_task.id])
+
     def test_an_approved_task_sits_in_its_column_until_a_run_takes_it(self):
         from sfactory.tasks import cli as tasks_cli
         b = self.make([task("1", status="approved"), task("2")])
@@ -305,6 +312,15 @@ class Board(unittest.TestCase):
         self.assertEqual(f.query(), {"view": "list", "kind": "bug", "blocked": "1", "fold": "M1"})
         self.assertEqual(board.Filters.parse(f.query()), f)
         self.assertEqual(board.Filters.parse({"view": "nope", "days": "-3"}), board.Filters())
+
+    def test_every_done_task_is_one_window_and_no_count_of_days_stands_for_all(self):
+        every = board.Filters(days=None)  # all: no window at all
+        self.assertEqual(every.query(), {"days": "all"})
+        self.assertEqual(board.Filters.parse(every.query()), every)
+        self.assertEqual(board.Filters.parse({"days": "40000"}).days, 40000)  # any count of days the person asks for
+        old = [Task(key="1", title="long done", status="done", closed="2001-01-01T00:00:00Z")]
+        self.assertEqual([c.task.key for c in self.make(old, filters=every).cards], ["1"])
+        self.assertEqual(self.make(old, filters=board.Filters()).cards, [])  # the default window: not that far back
 
     def test_run_menu_lists_the_kinds_flow_first(self):
         flows = self.flows()
@@ -459,7 +475,7 @@ class Steps(unittest.TestCase):
     def test_design_unasked_refuses_flags_out_of_the_triage_list_and_findings_without_applied(self):
         with self.assertRaisesRegex(steps.StepError, "`risky` is not a red flag \\(data, interface"):
             self.judged([], [{"flag": "risky", "why": "x"}])
-        with self.assertRaisesRegex(steps.StepError, "finding 1: `applied` is true or false"):
+        with self.assertRaisesRegex(steps.StepError, "finding 1 \\(p\\): set `applied` to true or false"):
             self.judged([{"lenses": ["architect"], "severity": "minor", "place": "p", "finding": "f"}], [])
 
     def test_scope_adds_the_designs_blockers_to_the_task_and_writes_no_result(self):
@@ -473,6 +489,21 @@ class Steps(unittest.TestCase):
         self.assertEqual(TaskStore().get(self.project, key).blocked_by, (first, second))
         self.assertFalse(Path(env["FACTORY_RESULT"]).exists())  # the design step's result is its agent's
         self.assertEqual(steps.scope(env, self.repo), "1 files declared")  # a rerun changes nothing
+
+    def test_review_files_draws_reviews_lists_from_the_files_table(self):
+        key = self.tracker.create(Draft(title="Nine")).key
+        run = runlog.start(self.project, str(self.repo), "feature-delivery", target="task", subject=key)
+        self.design(key, ("app.py", "lib.py"))
+        self.assertEqual(steps.review_files(self.env(run), self.repo), "no REVIEW.md beside the design yet")
+        review = next((self.repo / "docs/designs").glob(f"{key}-*/design.md")).parent / "REVIEW.md"
+        review.write_text("# Review\n\n## What This Does\n\nIt does.\n\n## Modified Files\n\n- `x.py`\n  old\n\n"
+                          "## Approval\n\n- [ ] Approved\n")
+        self.assertEqual(steps.review_files(self.env(run), self.repo), "REVIEW.md lists the Files table's 2 files")
+        self.assertIn("## Modified Files\n\n- `app.py`\n  why\n- `lib.py`\n  why\n\nTotals: 0 new, 2 modified, 0 deleted\n\n"
+                      "## Approval", review.read_text())
+        self.assertNotIn("x.py", review.read_text())
+        bare = runlog.start(self.project, str(self.repo), "feature-delivery")  # on no task
+        self.assertEqual(steps.review_files(self.env(bare), self.repo), steps.NO_TASK_DESIGN)
 
     def test_scope_keeps_what_the_shape_check_found_where_the_runs_page_shows_it(self):
         key = self.tracker.create(Draft(title="Eight")).key

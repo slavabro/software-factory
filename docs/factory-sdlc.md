@@ -41,12 +41,12 @@ factory skillcheck . --strict            # lint the repo's skills, commands, sub
 factory sdlc templates                   # document templates: the factory's, overridden here, or the project's
 factory sdlc template show|override NAME [--pr]   # print one, or copy the factory's into <dir>/templates/
 factory sdlc sources                     # the sources a step can be given as an input
-factory sdlc init --steps a,b:opus,approve,factory:skillcheck,verify [--process ID] [--name N] [--pr]   # a flow from the repo's own skills and scripts, ending in open-pr
+factory sdlc init --steps a,b:opus,approve,factory:skillcheck,verify [--process ID] [--name N] [--pr]   # a flow from the repo's own skills and scripts, ending in open-pr (ID: default the flow task.start runs)
 factory step open-pr | publish-release | add-to-file | production-facts | settings-change   # the delivery Scripts, as a step runs them (below)
 factory sdlc diff BASE [HEAD] [--json] [--require settings]   # settings only, or what runs (exit 1 past --require)
 factory sdlc plan PROCESS [--json]       # the steps in the order they run, and how each runs (conversation, subagent, exec, ask)
-factory sdlc show PROCESS --spend [--since 30d] [--json]   # tokens and cost per step (plan vs billed), runs and sessions
-factory sdlc ruler [--process P] [--since 7d] [--until DATE] [--json]   # per flow: each task's time (machine, waiting for a person, in a queue), failed runs by class, rework, failed rollouts, each step's time and failures, and the settings changes that landed; the engine's /projects/{project}/ruler, from the run log
+factory sdlc show PROCESS --spend [--since 30d|all] [--json]   # tokens and cost per step (plan vs billed), runs and sessions
+factory sdlc ruler [--process P] [--since 7d|all] [--until DATE] [--json]   # per flow: each task's time (machine, waiting for a person, in a queue), failed runs by class, rework, failed rollouts, each step's time and failures, and the settings changes that landed; the engine's /projects/{project}/ruler, from the run log
 factory sdlc set PROCESS STEP KEY=VALUE [--pr]             # one setting, through the one writer; --pr: as a PR off the default branch
 factory sdlc run start PROCESS [--task ID] [--data NAME=VALUE …] [--billing plan|billed]   # a run in this session, of the process as merged; --data: what it is given, as an action's inputs
 factory sdlc run next|status|stop RUN                     # what comes next; the run as recorded; end it
@@ -63,7 +63,7 @@ repo's skills in order; `skill:model` gives a step its own context on that model
 step before it); a script block is named by its ref (`factory:skillcheck`, `repo:<id>`), since what code can do is a
 script step, never an agent's (engineering rules §7). The Desk's **New flow…** is the same, with a preview before the PR.
 
-`diff` says what a change does to the SDLC (F-62). **settings**: only a step's `model`, `budget_minutes`,
+`diff` says what a change does to the SDLC (F-62). **settings**: only a step's `model`,
 `description` or `stage`, a flow's `name` or `description`, a block's `name` or `does`; the flow runs the same commands
 in the same order behind the same people. **runs**: anything else in the SDLC folder (commands, scripts,
 `before`/`after`, steps or their order, triggers, `asks`, limits, a block's commands), reviewed as
@@ -109,8 +109,8 @@ leaves the resumed run be. An answer may carry
 a note (`--note`, the Desk's “What to change”): the step that runs again is told those words. Every agent step that runs again also gets the re-entry
 files (`flow.REENTRY_FILES`, named in its prompt: that paragraph, its last attempt, and what changed in the work since;
 `flow.reentry_files` owns them). The design review (`factory:review-design`) and the review gate (`factory:review-code`)
-use them to re-check only what changed and carry the other lenses forward; the words “full review” in the note ask for
-a full pass. The gate only reports, and changes nothing in the work: the bar step after it (`factory:review-bar`)
+re-check only what changed and carry the other lenses forward, as their plan decides from the run's record (below);
+the words “full review” in the note ask for a full pass. The gate only reports, and changes nothing in the work: the bar step after it (`factory:review-bar`)
 holds its report to the bar, the step input `fix` (the block's default `blocking major`). Findings at the bar go back
 to the build through the bar's `on_fail`, and the build fixes each or says in `build.md` why it stands; the next
 review reads that answer. The same findings at the bar after a build (a cause the bar already failed with) are not
@@ -323,9 +323,18 @@ outcomes = ["conflict"]          # script: the words its command may report, pas
 hands_over = ["task.start"]      # script: the catalog's actions its step may start (below)
 needs_after = ["factory:open-pr"]  # the blocks that take up its work: a flow with no later step of each does not start
 step_inputs = ["step"]           # inputs that name an earlier step of the flow: `check` refuses any other
+role = "review"                  # its step's part in a flow, one of the catalog's [roles] (below)
 [defaults]                       # the kind's settings (below)
 model = "sonnet"
 ```
+
+A block's `role` is what code finds its step by, never the block's name: the review and the CI a merge question is
+asked after (`review`, `ci`), the step that opens the run's PR (`opens_pr`), holds the review to the bar (`bar`),
+writes the page read before a decision (`report`), runs the project's tests (`verify`), says the health check's verdict
+(`health_report`) or starts what the dispatch chose (`dispatch_start`: its flow is the project's dispatch flow, whatever
+it is called). The catalog's `[roles]` lists them; `check` refuses another. A project's own block that does the same work
+says the same role; one that replaces a factory block (`[sdlc] replace`) takes its role, and may not say another.
+`factory sdlc block <ref>` shows it.
 
 ## Processes
 
@@ -335,7 +344,7 @@ model = "sonnet"
   "description": "…",
   "runs_in": ["engine", "session"],
   "triggers": [{"schedule": "0 6 * * 1"}, {"event": "pr.merged"}, {"manual": true}],
-  "limits": {"budget_minutes": 120, "budget_usd": 20},
+  "limits": {"budget_usd": 20},
   "steps": [
     {"id": "design", "block": "skill:design-task", "stage": "Design"},
     {"id": "review", "block": "skill:review-design", "model": "opus", "description": "Design review"},
@@ -410,7 +419,7 @@ model = "sonnet"
 
 | Kind | Settings |
 |------|----------|
-| agent | `model`, `budget_minutes` (covers all its attempts in the run: below), `instructions`, `before`, `after`, `makes`, `inputs` |
+| agent | `model`, `instructions`, `before`, `after`, `makes`, `inputs` |
 | script | `on_fail`: `stop` (the default), `continue`, or `{"back_to": an earlier step}` (once for each cause: below); `transient_exits` (a failure the world caused runs the step again: below); `announce`: an event every listening flow starts on once the step is ok (required for a script with no commands, e.g. `factory:emit`; only the engine delivers events); `env` (required when its block touches `deploy`); `makes`; `inputs`; `exits`: `ok` and the words its block's `outcomes` declares, each to a step id, `next` or `end` (the step's own: never a block's or the catalog's default; below) |
 | human | `preapproved` (below), `asks`, `shows`, `exits` (outcome to a step id, `next` or `end`), `binds` (`none` or `head`: below), `trusted_since` (with `until-trusted`), `review` (what it shows: below) |
 | flow | `flow`: the id of the flow it runs |
@@ -421,11 +430,11 @@ order: each `{"run": "a command"}` or `{"script": "path/in/repo", "args": […]}
 `timeout_seconds` (none by default: an action runs until it ends, and stopped at its limit or with its step it
 takes every process it started). In the engine a failing `after` check goes back to the agent: its name, exit code and
 output become the next prompt of the same session, resumed by its ID (`[agent] resume_args`; a client that cannot resume starts fresh with the step's whole prompt and the check's output), once for each cause: a check that fails
-the same way again asks you (below), never past the run's `limits.budget_usd` or the step's time budget; the last
+the same way again asks you (below), never past the run's `limits.budget_usd`; the last
 check's result is the step's. The session's own record is a check too: a failing call it makes again, failing the
 same way (the same tool, input and error), with no call between that could have changed the work (only the client's
 read-only tools, `agentresult.READ_ONLY_TOOLS`), stops the session, which goes on in its own session told so; the same
-again in the step asks you. A client whose record format declares no read-only tools is not read this way. The same record says what the session is doing: the run page, the API's run (`heard`) and `factory engine status` show what it was last heard doing and how long ago, and the ruler counts sessions a person stopped. The factory sets no bound of its own on a session's silence: the client bounds its own requests. Only a state that declares its own bound is ever overdue: a tool call with its `timeout` input, or the client's cited default for it (`agentresult.DECLARED_TIMEOUTS`, Bash: `BASH_DEFAULT_TIMEOUT_MS`). Past it with nothing heard, you are asked once for that call, stop the run or keep waiting; the session works on meanwhile and the run keeps its place, and the session heard again takes the question away. A model response streaming, a retry the client announced, or a call that declares nothing is never overdue. A step that still fails keeps the check's name, exit code and output (its last 25 lines) as its note, in the
+again in the step asks you. A client whose record format declares no read-only tools is not read this way. The same record says what the session is doing, and the step's heartbeat carries it to Temporal, where every face reads any running step's last word (a setup's or a script's too: its log's last write): the run page, the API's run (`heard`) and `factory engine status` show what it was last heard doing and how long ago, and the ruler counts sessions a person stopped. The factory sets no bound of its own on a session's silence: the client bounds its own requests. Only a state that declares its own bound is ever overdue: a tool call with its `timeout` input, or the client's cited default for it (`agentresult.DECLARED_TIMEOUTS`, Bash: `BASH_DEFAULT_TIMEOUT_MS`). Past it with nothing heard, you are asked once for that call, stop the run or keep waiting; the session works on meanwhile and the run keeps its place, and the session heard again takes the question away. A model response streaming, a retry the client announced, or a call that declares nothing is never overdue. A step that still fails keeps the check's name, exit code and output (its last 25 lines) as its note, in the
 run's engine log and in the workflow's result. They see `$FACTORY_RUN`, `$FACTORY_PROCESS`, `$FACTORY_STEP`, `$FACTORY_PHASE`,
 `$FACTORY_TARGET`, `$FACTORY_SUBJECT` (the run's task id, environment name, or empty) and `$FACTORY_ATTEMPT`. A
 script must exist in the repo and be executable. An agent step's `instructions` may name the same facts (`$FACTORY_SUBJECT`, `${FACTORY_DATA_<NAME>}`, and the rest but `$FACTORY_PHASE`): the agent reads them filled in, the same in a session and the engine (`flow.instructions`); any other `$` is left as written. `factory sdlc check` also fails a script or command that reads a variable the factory used to give and no longer does (`sdlc.RETIRED_ENV`, e.g. `$FACTORY_TASK`, now `$FACTORY_SUBJECT`), so a rename shows in a project's CI, not on its first run.
@@ -510,7 +519,7 @@ check goes on after a failure and the last step ends failed when any did, so the
 A project adds a check or removes one in a flow of its own (`factory sdlc new doctor --from doctor`, then edit the steps:
 a script block for "the database answers", or one of the factory's checks no shipped flow runs: `factory:skillcheck`
 (`factory skillcheck . --strict`), `factory:specs` (`factory spec check`) and `factory:tasks` (`factory task check`)), and runs it on a schedule by a trigger of its own. `factory doctor` runs the
-project's `doctor` flow in a scratch worktree prepared as a run is (`--ref` checks a branch before it merges,
+flow the project's `project.doctor` action runs (its binding in `actions.toml`, else the catalog's `doctor`) in a scratch worktree prepared as a run is (`--ref` checks a branch before it merges,
 `--no-agent` leaves the sandbox probe out): the same steps the engine runs, one at a time, with a table in words at the end.
 
 **A person's decision is the run's record.** When a human step is answered, the engine writes the outcome, who gave it
@@ -555,26 +564,54 @@ agent step stays open, the question is in the inbox (the one answer is `answered
 ID (a client that cannot resume starts fresh with the step's whole prompt and the answer). The step's note keeps what it
 asked and was told. No result, or one that is not the schema's, is the contract's failure: the same session is asked
 once more, then the step fails with the cause `contract` (`causes.CONTRACT`), which no block may report as an outcome.
-A review gate's contract is its report, `review.json`: the block's `after` check, `factory lenses --check-report`,
-fails while a lens `factory lenses --changed` chooses, or one a finding names, has not reported, or while the work is
-not as the report reviewed it (its `head` is not HEAD, or the worktree holds a change). Like any failing check it goes
-back to the same session, once for each cause. The merge question's Tests and CI view says, from the report, how
+A review gate is code around its lenses. The block's `before` action, `factory lenses --plan`, writes the run of the
+review: the inputs, the lenses `factory lenses --changed` chooses, which of them run again and which are carried from
+the last review (`lenses.plan_review`, from the run's record), in batches of `[review] lenses_at_once`, and each lens's
+whole prompt. The agent only launches them, on its own model. Its `after` check, `factory lenses --check-lens`, fails
+while a lens the plan runs has no valid answer file, launched or not, or while the work is not as the plan read it (HEAD
+moved, or the worktree holds a change); like any failing check it goes back to the same session, once for each cause.
+Then `factory lenses --report` builds `review.json` from the answers, each finding with a stable `id` (a digest of its
+lenses, place and problem). The design review is the same code in design mode, by its block for every flow that has
+it: `factory lenses --plan "$FACTORY_OUT" --design <the task's design>` plans the lenses the design's Files table calls
+for, with the design file as their input; the agent launches them, runs `--report`, applies each finding to the design
+with no research of its own, and marks it in `review.json` by its id (`applied`, and `why` when not). The report runs
+once, the agent's: the after check (`factory task step review-kept`) builds it again in memory, keeping only those
+marks, and fails when the kept one differs. `--check-lens` does not hold a design
+review to an unmoved worktree, since it edits the design. In both modes what moved since the last review is counted
+from the commit its last ok attempt left (the run's record), so a design review's own applied findings are not a move.
+The merge question's Tests and CI view says, from the report, how
 many of the gate's lenses reported and its findings by severity; the bar step renders the PR's block
 (`review-gate.md`, `factory lenses --render`) from the report, for people, and no step parses it. A step's session runs its subagents in the foreground, so its turn, and with it the step,
 cannot end while a lens still runs.
-A step past its time budget (`budget_minutes`) is never killed silently: the engine stops the agent where it is, keeps
-its session and asks the same way, "continue or stop" (`factory engine flow answer RUN STEP continue`). Continue goes
-on in the same session with a fresh budget; stop fails the step with the class `budget`. A machine that slept through
-the budget is no verdict: the step ends `interrupted` and runs again. In a session (`/factory:run`) a step that is
+No wall time bounds an agent step: the client bounds its own requests, a call past the timeout it declared asks you
+whether to stop the run or keep waiting (above), and you can stop a run. A question about a time budget that an earlier
+build asked is still answered "continue or stop" (`factory engine flow answer RUN STEP continue`): continue goes on in
+the same session; stop fails the step with the class `budget`. In a session (`/factory:run`) a step that is
 blocked ends with `factory sdlc run end RUN STEP --result blocked --question "…"`; the answer
 (`factory sdlc run answer RUN STEP answered --note "…"`) goes back to the same conversation or subagent. The time a
 step waited for an answer is the person's, not the machine's: it is kept in the run log (a `waited` action of the
 step) and the ruler counts it so; a question still waiting is counted to the window's end, and one never answered
 before its step ended (a stop) is kept up to that end.
 
+**Time lost, by class.** The ruler splits each task's machine time into value and time lost
+(`flowstats.lost`), decided by code from the run log, the outputs record and the cause record, never by an agent.
+Each attempt is given the first class that holds, so the classes add up: **failed** (it ended failed, interrupted or
+stopped, by its class); **route** (a wrong route: an attempt failed or was sent back, the run went to another step,
+and that step left the tree as it found it, or the sender then failed with the same cause; the round up to the
+sender's next try); **noop** (the step said `idle`, or an agent attempt left the tree as it was and kept nothing new);
+**repeated** (a step the task ran before, named by the sender of the round it ran in, with its cause). A person's time
+is never lost. `Elapsed.repeated`, which the `repeated_percent` limit reads, still counts every repeated attempt.
+Left out, since the record can't decide them without guessing: a wait whose event was already true when it began
+(a wait's start and its event's time are not kept), a factory defect that a check reported as the change's, and an
+agent's report rewritten in other words with nothing new. `factory sdlc ruler` prints the finding per flow and per
+task ("6 min of 41 min lost: 3 min 53 s to a round sent back by bar (cause: …), 30 s no-op at docs"); its `--json`,
+the engine's `/projects/{project}/ruler` and `/projects/{project}/limits` carry `lost`, `lost_parts` and `value`.
+On the Desk a run's page opens with its finding and marks each lost attempt beside its step, and a flow's "Time and
+rework" says where its runs lost time over the window; `/runs/{id}` and the flow read carry the same accounts.
+
 **A revise step `resume`s the step that wrote the work.** `"resume": "design"` on an agent step (`side: true`, with an
 `exits.ok` saying where the run goes on) makes it that step again: it takes the resumed step's `model`,
-`budget_minutes`, `inputs`, `makes`, `before` and `after` unless it sets its own, its instructions come after the
+`inputs`, `makes`, `before` and `after` unless it sets its own, its instructions come after the
 resumed step's, its earlier attempts are the resumed step's (so it is told the person's words, that step's
 `previous.md` and what changed since), and the files it keeps count as that step's work (a later step and the decision
 read the revised file). Its agent session is the one that wrote the work, resumed by its ID where the client can
@@ -611,14 +648,14 @@ the only thing between a retry and the step.
 
 **A failure has a class, set where it happens, and the class picks the remedy** (`sfactory/causes.py`; the class is never
 read from a failure's words). `world`: the sandbox, a network, an agent that crashed, a test server: not the change.
-`budget`: the step ran past its time budget. `contract`: the agent returned no result, or it was refused commands it needed (`[agent] on_denied = "fail"`, naming them: running it again changes nothing, so a person is asked at once). `change`: the change itself (a
+`budget`: a person said stop to a step past a time budget an earlier build set. `contract`: the agent returned no result, or it was refused commands it needed (`[agent] on_denied = "fail"`, naming them: running it again changes nothing, so a person is asked at once). `change`: the change itself (a
 check, a test, a file it had to make). A world failure is tried again after a pause and never goes back to earlier
 work. The engine (Temporal) tries each activity once: an agent session that crashed, was stopped by a signal, hung or
 lost its worker fails the step `world`, which waits the world's pause and runs again, going on in its own session; when
-the machine slept through the lost session (the machine's own record of its sleep shows a sleep during the attempt, before the server gave the session up, with it awake for less than its budget across its attempts), the step ends interrupted instead, with no class, and runs again at once in its own session, going on from where it stopped (a client that cannot resume starts afresh with the step's whole prompt); a script step the world failed waits the same pause and runs again. Either runs again once for each cause (below). The pause is the failure's own
+the machine slept through the lost session (the machine's own record of its sleep shows a sleep during the attempt, before the server gave the session up), the step ends interrupted instead, with no class, and runs again at once in its own session, going on from where it stopped (a client that cannot resume starts afresh with the step's whole prompt); a script step the world failed waits the same pause and runs again. Either runs again once for each cause (below). The pause is the failure's own
 `retry_after` (an ISO time a step's result file may give, a service's Retry-After) when that is later, else engine.toml
 `world_pause_seconds` (60): how soon something outside the factory comes back can't be seen from here. It is the only
-wait before a rerun; a person's or an event's wait is their own. The ruler counts failed runs by class (`factory sdlc ruler`); a run
+wait before a rerun; a person's or an event's wait is their own. A step has no time of its own; the engine knows a lost worker by its silence alone, past engine.toml `heartbeat_timeout_seconds` (180), the one bound on any step, while the run page shows a running step's last word and how long it has been quiet. The ruler counts failed runs by class (`factory sdlc ruler`); a run
 that failed outside any step is the world's, and a step a person resumed keeps its class beside the mark
 (`resumed:change`). The line's limits on the ruler's numbers, and the stop rule, are `[limits]` (docs/factory-toml.md). A script step that fails ends with an exit code. The codes in
 its `transient_exits` (by default `[75]`, sysexits' "temporary failure": `causes.TEMPFAIL`, which the catalog's reader
@@ -634,23 +671,31 @@ language; the factory reads no output for it.
 **Work runs again once for each cause.** No setting counts tries. A failure that runs work again (the world's, which
 runs the same step; one `on_fail` sends back; a word `exits` routes to a step, failed or passed; a failing `after`
 check, which goes back to the agent) is kept with its cause: its class and its words (the command's result file's
-`cause` when it gives one, else the failed command's exit code and the end of what it printed, else the reason it
-failed), with what differs between two tries of one failure masked (a clock time, a temporary path, a number on its
-own: `flow.normal`), and the facts the step knows about it as they are, never masked (the result file's `facts`:
+`cause` when it gives one, else the failed command, its exit code and the whole of what it printed, never a window
+of its last lines, else the reason it failed), with what differs between two tries of one failure masked by one
+function (a clock time, a temporary path, a random id, a memory address, a number on its own or with its unit:
+`flow.normal`) and kept as a digest of fixed size, and the facts the step knows about it as they are, never masked (the result file's `facts`:
 `{"against": "<commit>"}`). The state a step failed against is a fact, not words: `factory:landed` names the base the
 lane put the change out against, and `factory:ci-checks` the head CI was red on, so a conflict with a main that moved
 is another cause whatever its commit's characters. A cause the step did not
 have before in the run runs the work again. A cause it already had asks you on the step itself (the Inbox, the Desk,
 `factory sdlc run answer RUN STEP continue|stop`), naming both tries, their attempts and why: continue forgives that
 cause and the run goes on as the failure routes; stop stops the run there. A step the machine slept through never
-asks: each sleep is a new one. What bounds a run whose every try fails some new way is the agent step on the way
-round: its `budget_minutes` covers all its attempts in the run (awake, less the time it waited for you), and once it
-is spent the engine asks whether it goes on before another session; continue gives it one budget more.
-A way back with no budget on it (scripts alone, no agent or human step on the way round; the world failing a script,
+asks: each sleep is a new one. A run whose every try fails some new way goes on while the way round changes the work
+(the ruler shows the machine time spent on repeated steps); when it comes back to an agent step that would read
+exactly what that step's last attempt read (the same tree, by the outputs record, and each of its `inputs` the same:
+an earlier step's kept file such as the author's answer the review gate judges, a source, a template) and nobody has
+answered since, it asks you, once per such return: continue runs the step, stop stops the run. A failure whose
+route (`on_fail`, `exits`) aims at the step is an input it has not read until its first return there, so that return
+runs, as any changed input does; once read, the step has it: a new failure each round on unchanged work is still no
+progress. Beyond that, the run's cost cap
+(`limits.budget_usd`) and your Stop bound it.
+A way back with no agent or human step on the way round (scripts alone; the world failing a script,
 which runs it again) asks you each time round after the first, whatever the failure, and `factory sdlc check` warns of
 one. With [support](#support) on for the project, that question is support's case (`run.again`), not a second item
 in the Inbox: you are asked once, by the case. The retired counts (`on_fail.retries`, `transient_retries`,
-`limits.check_retries`) still load; `factory sdlc check` says each is no longer read.
+`limits.check_retries`) and the retired time budgets (`budget_minutes`, `limits.budget_minutes`) still load;
+`factory sdlc check` says each is no longer read.
 
 **A script step may wait for an event.** A script block names the events its step may wait on (`waits =
 ["lane.landed", "lane.out"]`, the catalog's). Its command reads the state once; not yet, it writes what it waits for in
@@ -660,12 +705,12 @@ gives its run place back, its turn ends (the machine is not held), and its page 
 for lane.landed or lane.out on pr 12, since …"; a person can stop it. No time ends the wait. The engine reads the state
 once more as soon as the wait is recorded, so an event that came before it is not missed, then waits for the `event`
 signal: every event sent (`emit`: GitHub's, through the event reader; the factory's own, from a step's result) wakes each
-run whose wait it matches, and the step runs again, reading anew; a signal twice only reads once more. Each wake keeps the event's own time on the waiting step (a `woke` row of its actions: when the event happened by its source, and how long after it the engine heard it, the wait's dead part), shown on the run's page and in the API's run read. Whoever sends an
+run whose wait it matches, and the step runs again, reading anew; a signal twice only reads once more. Each wake's signal carries the event, its own time and the waiting step, so the run's workflow history keeps them; the run's page and the API's run read show them from there (`ops.run_woke`: a `woke` row of its actions, when the event happened by its source and how long after it the engine heard it, the wait's dead part). Whoever sends an
 event owes it to the runs that wait: the lane's word on a change is owed by every landing pass until the run waiting on
 it reads it (`lane.owed`), so one lost on its way is sent again. In a session, `exec` says what the step waits for, and
 the session runs it again once it happened.
 
-**A script step reports a named outcome, and its `exits` route it.** A script block declares the words its command may report (`outcomes = ["conflict"]`: plain lowercase words, never `ok`, `failed` or a cause of the run log's own). The command writes the word beside its summary in its result file (`$FACTORY_RESULT`: `{"summary": …, "outcome": "conflict"}`) and exits non-zero. When its commands failed, the block declares the word and the step's `exits` route it, the row stays `failed` with the word as its cause, and the run goes to `exits[word]`, once for each cause (above). Any other failure (no word, a word not declared or not routed here, a step that failed after its commands passed) is the work's, and `on_fail` takes it as before. A command that passes may report a word too: the row stays `ok` with the word as its cause, and the run goes to `exits[word]` (`"exits": {"idle": "end"}` ends a run that found nothing to do, ok), under the same rule. A flow whose first step needs no checkout and routes `idle` to the end decides at its trigger (`sdlc.trigger_read`; `factory sdlc check` names each such flow): when an event or a schedule asks for it, the engine runs that step's own commands first, and `idle` starts no run at all; work, another word or a read that failed records the run as any start, and the step runs in it. A person's start is always recorded. Every read at the trigger is kept (the `trigger-reads` store: when, what started it, whether it was idle, what it said, the run it started), and the flow's page, its API read (`trigger_read`, `trigger_reads`) and `factory engine get /projects/<p>/flows/<id>` show how often it looked over the window, how many reads started a run and how many found nothing, with the last. An undeclared word, or one its step does not route, is ignored. `exits.ok` sends any other pass somewhere other than the next step. `factory sdlc check` refuses a word the block does not declare and a lap of steps that goes round when each passes, through a side step or a script's `exits.ok`, with no human step that always asks in it: a failure's way back ends at a cause seen before or a budget, and a person's answer is theirs, a pass is neither (a lap of a person's own routes is checked as before: not at all). `factory:landed` reports `conflict` when the lane put the change out because git could not merge it with the default branch (never on the forge's flag alone), `checks` when its candidate's checks stayed red, `rules` when it no longer passes the merge gate's rules, and `rollout` when the rollout that carries it failed. `feature-delivery` routes `conflict` to a short path (above): `sync` (Build's skill, on `sonnet`, after the factory's own catch-up merge, told why) resolves the open merge and nothing else, then the PR is pushed and named again, CI runs on it, and you are asked again, since the merge changed the head your yes was for, unless `factory:unasked` finds the resolution stayed within the conflicting lines (`[landing] ask_after_repair`, the default `beyond`): then your yes stands, recorded as automatic. The catch-up merge runs before the round's first agent step only, so no step after the round's push merges again, and a later agent step of a round sent back (a person's changes, a failure) does not see commits main gained after the round began. A round starts at a row that sends the run back: a failure the world caused (`world`), one the engine caused (`engine`), a step a person resumed (`resumed`), or one `on_fail: continue` goes past starts none, and an agent step skipped for its `when` has not begun one. `design-to-main` builds nothing, so it leaves the path out and a conflict goes back to Design. A project whose patch drops the PR steps or the landing wait, or replaces it with a block that does not report `conflict`, runs without the path, as before; `checks` goes back to the build, `rollout` ends the run (the lane holds and asks you: revert, or fix forward), anything else goes back to the build once.
+**A script step reports a named outcome, and its `exits` route it.** A script block declares the words its command may report (`outcomes = ["conflict"]`: plain lowercase words, never `ok`, `failed` or a cause of the run log's own). The command writes the word beside its summary in its result file (`$FACTORY_RESULT`: `{"summary": …, "outcome": "conflict"}`) and exits non-zero. When its commands failed, the block declares the word and the step's `exits` route it, the row stays `failed` with the word as its cause, and the run goes to `exits[word]`, once for each cause (above). Any other failure (no word, a word not declared or not routed here, a step that failed after its commands passed) is the work's, and `on_fail` takes it as before. A command that passes may report a word too: the row stays `ok` with the word as its cause, and the run goes to `exits[word]` (`"exits": {"idle": "end"}` ends a run that found nothing to do, ok), under the same rule. A flow whose first step needs no checkout and routes `idle` to the end decides at its trigger (`sdlc.trigger_read`; `factory sdlc check` names each such flow): when an event or a schedule asks for it, the engine runs that step's own commands first, and `idle` starts no run at all; work, another word or a read that failed records the run as any start, and the step runs in it. A person's start is always recorded. Every read at the trigger is kept in Temporal: each is one workflow execution, with how it ended in its search attribute `FactoryRead` (started, idle or refused) and what it said in its memo (engine/attributes.py). The flow's page, its API read (`trigger_read`, `trigger_reads`) and `factory engine get /projects/<p>/flows/<id>` show how often it looked over the page's window (none: every read Temporal still keeps, its `retention_days`), how many reads started a run and how many found nothing, with the last, counted in Temporal's visibility. An undeclared word, or one its step does not route, is ignored. `exits.ok` sends any other pass somewhere other than the next step. `factory sdlc check` refuses a word the block does not declare and a lap of steps that goes round when each passes, through a side step or a script's `exits.ok`, with no human step that always asks in it: a failure's way back ends at a cause seen before or a budget, and a person's answer is theirs, a pass is neither (a lap of a person's own routes is checked as before: not at all). `factory:landed` reports `conflict` when the lane put the change out because git could not merge it with the default branch (never on the forge's flag alone), `checks` when its candidate's checks stayed red, `rules` when it no longer passes the merge gate's rules, and `rollout` when the rollout that carries it failed. `feature-delivery` routes `conflict` to a short path (above): `sync` (Build's skill, on `sonnet`, after the factory's own catch-up merge, told why) resolves the open merge and nothing else, then the PR is pushed and named again, CI runs on it, and you are asked again, since the merge changed the head your yes was for, unless `factory:unasked` finds the resolution stayed within the conflicting lines (`[landing] ask_after_repair`, the default `beyond`): then your yes stands, recorded as automatic. The catch-up merge runs before the round's first agent step only, so no step after the round's push merges again, and a later agent step of a round sent back (a person's changes, a failure) does not see commits main gained after the round began. A round starts at a row that sends the run back: a failure the world caused (`world`), one the engine caused (`engine`), a step a person resumed (`resumed`), or one `on_fail: continue` goes past starts none, and an agent step skipped for its `when` has not begun one. `design-to-main` builds nothing, so it leaves the path out and a conflict goes back to Design. A project whose patch drops the PR steps or the landing wait, or replaces it with a block that does not report `conflict`, runs without the path, as before; `checks` goes back to the build, `rollout` ends the run (the lane holds and asks you: revert, or fix forward), anything else goes back to the build once.
 
 **A human step may pass on an approval given before (`preapproved`).** `"preapproved": {"data": "design_preapproved",
 "if_kept": {"from": "design-unasked", "file": "auto-ok.md"}}`: the step passes `approved` by itself, recorded as automatic, when the
@@ -683,6 +728,10 @@ shows as why it started). Only the engine starts them, once the step is ok, thro
 code takes a **run place**, as every start does: with the project's `[dispatch] max_parallel` or the machine's `max_parallel` used up
 it waits its turn (a run that waits for a person, or for an event such as its landing, holds none; a step that merely needs no code keeps the place, so no run takes it halfway). One refused start leaves the others started and the step ok; its note says what happened to each.
 A step run twice starts nothing twice. Nothing is handed over once the flow's schedule is paused, unless a person started the run.
+
+**Fit for a simple task (`"simple": true`).** A flow that makes a small, plain change says so in its file, and dispatch may
+offer it to a simple task besides the task kind's own flow, unless the project names the flows itself (`[dispatch] flows`).
+The factory's `quick-change` says it; no flow is chosen by its name.
 
 **One run at a time (`"coalesce": true`).** A flow that reads the state and acts on it, whatever started it, has one open run in a
 project: any number of starts while it is open (events, its schedule, a person's) make it run once more when it ends. It needs a
@@ -761,16 +810,33 @@ check and preview the change, then start the catalog's `settings.change` action 
 fields as a JSON object). Its flow, `settings-change`, has one step, `factory:settings-change` (`factory step
 settings-change`), that opens the change as one PR off the default branch on `<prefix>-<run id>`, so a retried step
 opens no second PR. The kinds (`settings`, `tasks`, `ci`, `deploy-policy`, `verify`, `template`, `executors`,
-`dispatch`, `support`, `limits`, `landing`) live in `sfactory/settingskinds.py`: each takes fields, never a path, and
+`dispatch`, `support`, `limits`, `landing`, `practice`) live in `sfactory/settingskinds.py`: each takes fields, never a path, and
 touches only its own files. A setting the Flows page writes (`flow.configure`, or `flow.attach` with a setting) is
 written by its kind too (`config.WRITABLE_FACTS` names it).
+
+**Reviewers, practices and rules, in every face.** A project's Review tab on the Desk, the API's `lenses`,
+`practices` and `rules` reads, and `factory engine get lenses|practices|rules` show each reviewer that applies (its
+triggers and where it comes from: the factory, a practice, the project's `[[lens]]`), each practice (whether it applies
+here and why, its rules with the factory's fixed ones and the project's waivers marked, the project's addendum) and the
+factory's rules. The `practice-set` action (`factory engine do practice-set name=<practice> addendum=...`, the form
+under each practice) changes the project's addendum, waivers and all, as one PR through the `practice` kind, checked
+as every run's reader checks it. The factory's rules are shown only: every project follows them, so they change by a
+PR to the factory.
 
 **Every project setting, in every face.** A project's Settings tab on the Desk, the API's `settings` read and
 `settings-set` action, and `factory engine get settings` / `factory engine do settings-set` all show every setting of
 `.factory.toml` as its default branch has it (its value in force, what the file says, its default) and change any
 one-value setting by `<section>.<key>` through the `settings` kind: a list one item per line, an empty value back to
-the default, a value that holds already left out. CI's settings and the delivery policy keep their own forms, which
-also change what follows from them; tables are shown.
+the default, a value that holds already left out. A table or an array of tables (`[[lens]]`, `[worktree.env]`,
+`[ci.suites]`, …) is changed as its TOML, with its own header: it replaces the table wherever the file had it, an
+empty field takes it out, and the reader every run uses checks it before the PR opens. CI's settings (its provider
+too) and the delivery policy keep their own forms, which also change what follows from them.
+
+**The line, in every face.** A project's Line tab on the Desk draws the API's `limits`, `landing`, `places` and `ruler`
+reads (also `factory engine get`): whether the line is over a limit and so dispatch starts only a fix to it, the lane
+onto the default branch and why it holds, who holds the run places and who waits in their turn, and the ruler over a
+window with the settings changes that landed in it. The `causes` read gives the classes a failed step records and
+what each means.
 
 **Ready-made steps:**
 - `factory:fill-template` (agent, the `fill-template` skill, takes `template`): writes the document from its sources,
@@ -783,6 +849,15 @@ On the Desk, a block's panel has an Inputs part: each input picked from lists (f
 sources), saved through the draft. A project's Templates page lists every template with whose file is used, a
 preview, and Override as a PR.
 
+**Every key of a step and a flow has a face.** Besides the fields with words of their own, a step's panel and the
+flow's settings have *Every other setting*: each other key its kind takes (`exits`, `when`, `requires`, `side`, `env`,
+`transient_exits`, `shows`, `binds`, `preapproved`, `resume`, …) and each other key of the flow (`name`,
+`description`, `triggers`, `starts_at`, `coalesce`, `simple`), as the flow file writes it: JSON or plain text,
+empty for its default. They go into the draft like any change, through the same `draft-add` action the API and the
+CLI use, and are checked as `factory sdlc check` checks them. A key no change sets says why (`flow.STEP_FIXED`,
+`flow.FLOW_FIXED`: a step's id and block, the flow's steps and department), and a test keeps every key in one of those places. The
+`blocks` read (`factory engine get blocks`) gives every block a step can be made of.
+
 **Looking at a page is a step** (design: `docs/designs/374-…`). An agent's box cannot start a browser, so a criterion
 such as "no sideways scroll at phone width, reads in both themes" is met by the script block `factory:look` (`factory look
 DESIGN`), which runs outside the box. A design asks for it in a `## Looks` section holding one fenced `toml` block of
@@ -791,7 +866,7 @@ criterion; the project's `.factory.toml [look]` says how its app starts ([factor
 step serves this checkout's app on a spare port (`$PORT`, with `FACTORY_LOOK=1`), drives a headless Chrome-family
 browser over the DevTools Protocol (`sfactory/look/`: a `Driver` port, its conformance suite, the Chrome adapter) at
 each page, width and scheme, and keeps in its folder:
-- `looks/<id>-<width>-<scheme>.png`: the image, at most 6000 px tall (a taller page is cut, and its line says where);
+- `looks/<id>-<width>-<scheme>.png`: the image, at most 8000 px tall, the most a model is sent in one image (a taller page is cut, and its line says where);
 - `looks.json`: the commit the pages were served from and, per shot, its status, whether the browser applied the scheme,
   sideways overflow, console errors (their count, and what the first five said, each cut short), the page's height
   and the cut;
@@ -813,7 +888,9 @@ it leaves a criterion citing `look:ID` unticked for the principal to judge at th
 design, its revision and its review: the `design-task` and `review-design` blocks' default `after`) runs `factory task
 step scope`: the task's design is there, its looks block and citations hold (the rule `factory look --check` applies,
 nothing about the project or the machine), and its `## Scope` holds. It judges from the run: a run on no task, or in
-a project whose tasks live in no tracker, has no task's design and nothing to check, so a flow never turns it off. A citation is a
+a project whose tasks live in no tracker, has no task's design and nothing to check, so a flow never turns it off. Then `factory task step
+review-files` draws REVIEW.md's file lists from the design's Files table, so the person approving reads the files
+the build will change and no agent's copy of them (`factory task review-files DESIGN` prints them). A citation is a
 `look:ID` in an acceptance criterion; written anywhere else it cites nothing. After the design review `look-plan`
 (`factory look --plan`) takes nothing and writes a `looks.md` saying which looks are planned, or that none can be taken
 and what stays unverified; the design report states it and the design approval shows it. `factory machine setup` installs a browser (the
@@ -947,8 +1024,10 @@ The catalog owns both lists (`[views]`, `[review_sets]`); a project picks from t
 
 **The brief** is what a decision shows, built by `sfactory/brief.py`:
 - fact views from the run's record;
-- written views and the form's answers from one agent pass on the cheapest model, kept per head commit, so asking
-  again costs nothing;
+- written views and the form's answers from one agent pass on the catalog's `cheap_model`, kept per head commit, so
+  asking again costs nothing. It is given the change's patch and the run's kept files whole when they fit the model's
+  window (the catalog's `[windows]`, one owner of each model's context and output), so it spends no turn reading them;
+  what does not fit is given as its path and size, with the change's stat always inline;
 - a view that doesn't apply says so.
 
 Either executor keeps the brief when a run starts waiting, while its worktree is there (Where a run executes, above). Where it shows:
@@ -974,7 +1053,7 @@ then changes like any flow of its own:
 |---|---|
 | `release-notes` | Write the notes (Fill a template `release-notes`, from merged PRs and commits since the last tag) → Check the notes (back once) → Approve the notes (Document review, notes.md in full) → Add to the changelog (`CHANGELOG.md`, at the top) → Open the PR → Publish the release (once merged; the tag is the run's data `tag`) |
 | `architecture-doc` | Write the architecture doc (Fill a template `architecture`, from the repo map, into `docs/architecture.md` and kept) → Check the doc (back once) → Approve the doc → Open the PR |
-| `upgrade` | Upgrade agent (one change on the run's branch, `pr.md`) → Is there an upgrade to land? (no: the run ends) → No deprecations in our code (back once) → Open the upgrade PR → Wait for the checks (red: back to the upgrade with the log, twice) |
+| `upgrade` | Plan the upgrade (code, `factory upgrade plan`: less what an open PR moves, each package's class from its advisories, bump and the `[upgrade] risky` glob, and this run's one PR; nothing left: the run ends without an agent) → Upgrade agent (reads the notes of the planned moves; one change on the run's branch, `pr.md`) → Is there an upgrade to land? (no: the run ends) → No deprecations in our code (back once) → Open the upgrade PR → Wait for the checks (red: back to the upgrade with the log, twice) |
 | `skills-review` | Take the inventory (code: what loads, its tokens, what names each skill, skillcheck's findings) → Review the skills (the report; no file changed) → Approve the fixes (your notes leave groups out) → Apply the approved fixes → Is there a fix to land? (no: the run ends) → Open the PR → Wait for the checks (red: back to the fixes with the log) |
 | `efficiency` | Find the patterns (code, `factory step efficiency-patterns`: the scan's findings grouped by owning department and detector, ranked by machine time at stake (its class of time lost beside it) then recurrence, $ shown but not ranked by, at most `[efficiency] max_tasks`, each with its typical fix and its worst session's timeline; none: the run ends without an agent) → Efficiency agent (confirms each cause, states the exact fix, files PRs and `tasks.json`) → File the tasks the review kept |
 
@@ -991,7 +1070,7 @@ approval, a task done and a run that ended or waits, with a check every 30 minut
 Each passes `factory sdlc check` in a fresh repo; a test runs each through every step with a stand-in agent. The
 week's scenarios run the quick change end to end in the engine, from its start to its landing through the `landing`
 flow, with a stand-in agent, forge and tracker (`engine/tests/test_scenarios.py`): a clean task; a blocked agent
-answered; the world's failures tried again without a try; a step over budget continued; red checks back to the build
+answered; the world's failures tried again without a try; red checks back to the build
 with the log; a flaky check passed on its re-run; a conflict in the lane resolved by the sync; two tasks landing one
 after the other; and the run limit holding a third start.
 
@@ -1021,7 +1100,9 @@ and `factory sdlc check` and a settings change check a project's `[support]` aga
 - **A run that fails the same way again** waits on whether it goes on (above) and raises `run.again`, the case a
   failed run raises: "resume the run" answers its step `continue`, and your "leave it" (or the case closing any other
   way) answers `stop`. While support takes the run, the Inbox lists the case's question, not the step's; with support
-  off, or for support's own flows, the step's question is yours.
+  off, or for support's own flows, the step's question is yours. Support's own flows are the ones it names: its case
+  flows (`support.toml` `[flows]`, a project's `[support.flows]`), every flow an operation starts (an operation's `flow`)
+  and every `support.*` action's flow in the catalog; it takes no signal or question of any of them.
 - **How far it goes** (D-61): the known operation once a round (the case is the cause: its coming back is the next
   rung), one diagnosis, then you. A clear signal closes a case; an
   operation that ran never does by itself. The same cause within `reopen_hours` is the same case, with what was tried.

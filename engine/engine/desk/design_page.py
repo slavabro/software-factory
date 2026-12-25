@@ -32,7 +32,7 @@ DECISION: dict[str, Any] = {  # a decision that takes every answer, as ops.inbox
 DISCUSSIONS = ("open", "unrecorded")  # discuss.state: what shows in place of the answers
 REVISE_PLAN: list[dict[str, Any]] = [  # a human step with Revise on, as a flow's page reads it
     {"id": "design", "kind": "agent", "name": "Design", "block": "factory:design-task", "face": "agent"},
-    {"id": "report", "kind": "agent", "name": "Report", "block": "factory:report", "face": "agent"},
+    {"id": "report", "kind": "agent", "name": "Report", "block": "factory:report", "role": "report", "face": "agent"},
     {"id": "approve", "kind": "human", "name": "Approve", "block": "factory:approve", "face": "gate",
      "exits": {"changes": "design", "revise": "revise-design"}, "sees": {"files": []}},
     {"id": "revise-design", "kind": "agent", "name": "Revise the design", "block": "factory:design-task",
@@ -139,8 +139,7 @@ def timing() -> str:
                      None))
     unusable = ("#46 Speed up review: figure.metric is one of " + ", ".join(flowstats.BY_KEY),)
     opened = figures.step_section(build, BUILD, ops.step_fields(view, build), href, run_href, 30)
-    opened = opened.replace('<details class="sub">', '<details class="sub" open>', 1).replace(
-        "<details><summary", "<details open><summary", 1)  # the long reason's words, wrapping
+    opened = opened.replace('<details class="sub">', '<details class="sub" open>', 1)  # a long reason: clamped
     finish = flowstats.BY_KEY["finish"]
     return str(ui.section("Flow figures, cards", "".join(
                    f"<p>{line}</p>" for line in (figures.card_line(FULL, href), figures.card_line(UNANSWERED, href))))

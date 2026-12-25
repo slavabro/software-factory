@@ -31,6 +31,7 @@ class HostError(RuntimeError):
 class ProcessInfo:
     pid: int
     ppid: int
+    pgid: int  # its process group: what a stop signals as one
     uid: int
     start: str  # fixed for the process's life: with the pid, its identity (pids are reused)
     epoch: float  # when it started, in seconds since the epoch: for a person to read, never an identity
@@ -44,7 +45,11 @@ class ProcessInfo:
 
 class ProcessReader(Protocol):
     """One per OS: a single process, or the whole table. A process that is gone, or that the OS will not describe, is
-    absent: `one` gives None and `all` leaves it out."""
+    absent: `one` gives None and `all` leaves it out. `resolution`: the most, in seconds, an `epoch` it reads may be
+    from the true start, derived from what it reads."""
+
+    @property
+    def resolution(self) -> float: ...
 
     def one(self, pid: int) -> ProcessInfo | None: ...
 
@@ -62,14 +67,27 @@ class ProcFs:
         self.root = root
         self.ticks = ticks or os.sysconf("SC_CLK_TCK")
 
-    def _boot(self) -> float:
+    def _btime(self) -> str:
         try:
             for line in (self.root / "stat").read_text().splitlines():
                 if line.startswith("btime "):
-                    return float(line.split()[1])
-        except (OSError, ValueError):
+                    return line.split()[1]
+        except OSError:
             pass
-        return 0.0
+        return ""
+
+    def _boot(self) -> float:
+        try:
+            return float(self._btime())
+        except ValueError:
+            return 0.0
+
+    @property
+    def resolution(self) -> float:
+        """The boot time's last written digit (the kernel writes whole seconds) and one tick (the start is counted in
+        whole ticks): each truncates."""
+        fraction = self._btime().partition(".")[2]
+        return 10.0 ** -len(fraction) + 1 / self.ticks
 
     def one(self, pid: int) -> ProcessInfo | None:
         return self._read(pid, self._boot())
@@ -90,7 +108,7 @@ class ProcFs:
             comm = stat.partition("(")[2].rpartition(")")[0]
             command = comm
         tick = int(fields[19])
-        return ProcessInfo(pid=pid, ppid=int(fields[1]), uid=uid, start=f"tick {tick}", epoch=boot + tick / self.ticks,
+        return ProcessInfo(pid=pid, ppid=int(fields[1]), pgid=int(fields[2]), uid=uid, start=f"tick {tick}", epoch=boot + tick / self.ticks,
                            command=command, zombie=fields[0] == "Z")
 
     def all(self) -> dict[int, ProcessInfo]:
@@ -128,6 +146,8 @@ class Libproc:
     """macOS's process interface. The start is seconds and microseconds since the epoch, fixed for the process's life.
     `lib` is the loaded library; a test hands in one that fills the same structures."""
 
+    resolution = 1e-6  # source: <sys/proc_info.h>, pbi_start_tvusec counts microseconds
+
     def __init__(self, lib: Any = None) -> None:
         if lib is None:
             found = ctypes.util.find_library("proc")
@@ -143,7 +163,7 @@ class Libproc:
         path = ctypes.create_string_buffer(PROC_PIDPATHINFO_MAXSIZE)
         got = self.lib.proc_pidpath(pid, path, ctypes.sizeof(path))
         command = path.value.decode(errors="replace") if got > 0 else (info.pbi_name or info.pbi_comm).decode(errors="replace")
-        return ProcessInfo(pid=pid, ppid=info.pbi_ppid, uid=info.pbi_uid, start=f"{info.pbi_start_tvsec}.{info.pbi_start_tvusec:06d}",
+        return ProcessInfo(pid=pid, ppid=info.pbi_ppid, pgid=info.pbi_pgid, uid=info.pbi_uid, start=f"{info.pbi_start_tvsec}.{info.pbi_start_tvusec:06d}",
                            epoch=info.pbi_start_tvsec + info.pbi_start_tvusec / 1e6, command=command,
                            zombie=info.pbi_status == SZOMB)
 

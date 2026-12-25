@@ -287,7 +287,7 @@ class Meter:
     """One limit of one budget (for a glob scope, of one matching value) over its window."""
 
     label: str
-    window: str  # "today" | "this month" | "latest run"
+    window: str  # "today" | "this month"
     unit: str  # "usd" | "tokens" | "calls"
     used: float
     limit: float
@@ -377,11 +377,6 @@ def meters(month: list[UsageRecord], budgets: Iterable[Budget], now: dt.datetime
                 ("this month", items, "calls", b.monthly_call_count), ("this month", items, "tokens", b.monthly_tokens),
                 ("today", today, "tokens", b.daily_tokens),
             ]
-            if b.run_spend_usd:
-                runs = group(items, "session")
-                latest = max(runs, key=lambda kv: kv[1].last or now, default=None)
-                limits.append(("latest run", [r for r in items if latest and r.session_id == latest[0]], "usd",
-                               b.run_spend_usd))
             for window, rows, unit, limit in limits:
                 if not limit:
                     continue
@@ -406,7 +401,7 @@ class Probe:
 
 
 def covers(m: Meter, probe: Probe) -> bool:
-    if m.runtime or m.window == "latest run":  # a run's own cap is enforced while it runs
+    if m.runtime:
         return False
     return all(getattr(probe, k) == v for k, v in m.scope.items())
 
@@ -420,14 +415,6 @@ def run_probe(settings: Settings, project: str, capability: str) -> Probe:
 def blockers(found: Iterable[Meter], probe: Probe) -> list[Meter]:
     """Hard budgets over their limit that cover the run."""
     return [m for m in found if m.hard and m.state == OVER and covers(m, probe)]
-
-
-def run_cap(settings: Settings, project: str, capability: str) -> tuple[float, str] | None:
-    """The lowest hard per-run cap ($) on this repo's runs of `capability`, with where it is set."""
-    caps = [(b.run_spend_usd, b.source) for b in settings.budgets()
-            if b.hard and b.run_spend_usd and usage.matches(capability, [b.capability or ""])
-            and (b.project is None or b.project == project)]
-    return min(caps) if caps else None
 
 
 # ── Saved state: what the SessionStart hook reads ────────────────────────────────────────────────────────────────
@@ -483,17 +470,19 @@ LANDED, NOT_LANDED, NOT_CHECKED = "landed", "not landed", "not checked"
 
 
 def merged_branches(root: str, refresh_hours: float = LANDED_REFRESH_HOURS, now: dt.datetime | None = None,
-                    gh: Callable[[str], list[dict] | None] | None = None) -> set[str] | None:
-    """Head branches of the repo's merged PRs (cached in the usage store), or None when `gh` can't tell."""
+                    gh: Callable[[str, str], list[dict] | None] | None = None) -> set[str] | None:
+    """Head branches of the repo's merged PRs (kept in the usage store), or None when `gh` can't tell. Each read asks
+    only for what merged at or after the newest merge kept (`gh(root, since)`, GitHub's own time; "" the first time)
+    and adds it to what is kept: the work follows what changed, not the repo's history."""
     now = now or dt.datetime.now(dt.timezone.utc)
     con = usage.connect()
     try:
         row = con.execute("SELECT fetched_at, ok FROM pr_fetch WHERE root=?", (root,)).fetchone()
         fresh = row and (now - dt.datetime.fromisoformat(row[0])).total_seconds() < refresh_hours * 3600
         if not fresh:
-            prs = (gh or _gh_merged)(root)
+            (since,) = con.execute("SELECT COALESCE(MAX(merged_at), '') FROM prs WHERE root=?", (root,)).fetchone()
+            prs = (gh or _gh_merged)(root, since)
             if prs is not None:
-                con.execute("DELETE FROM prs WHERE root=?", (root,))
                 con.executemany("INSERT OR REPLACE INTO prs VALUES(?,?,?,?)",
                                 [(root, p["headRefName"], p.get("number"), p.get("mergedAt")) for p in prs])
             con.execute("INSERT OR REPLACE INTO pr_fetch VALUES(?,?,?)", (root, now.isoformat(), int(prs is not None)))
@@ -506,18 +495,17 @@ def merged_branches(root: str, refresh_hours: float = LANDED_REFRESH_HOURS, now:
         con.close()
 
 
-def _gh_merged(root: str) -> list[dict] | None:
+def _gh_merged(root: str, since: str) -> list[dict] | None:
+    """The pull requests merged at or after `since` (GitHub's ISO time; "": every one), all of them: the closed ones,
+    newest change first, read a page at a time until a page goes past `since` (a merge changes its pull request, so
+    nothing merged since is older than that)."""
     try:
-        out = gh_mod.call(Path(root), "pr", "list", "--state", "merged", "--limit", "1000", "--json",
-                      "number,headRefName,mergedAt", timeout=60)
-    except (OSError, subprocess.TimeoutExpired):
+        closed = gh_mod.api_all(Path(root), "repos/{owner}/{repo}/pulls?state=closed&sort=updated&direction=desc",
+                                until=lambda page: bool(since) and str(page[-1].get("updated_at") or "") < since)
+    except (gh_mod.GhError, OSError, subprocess.TimeoutExpired):
         return None
-    if out.returncode != 0:
-        return None
-    try:
-        return json.loads(out.stdout)
-    except ValueError:
-        return None
+    return [{"headRefName": p["head"]["ref"], "number": p["number"], "mergedAt": p["merged_at"]} for p in closed
+            if p.get("merged_at") and p["merged_at"] >= since]
 
 
 def task_status(records: list[UsageRecord], roots: dict[str, str],
@@ -645,7 +633,7 @@ def _budgets(args, settings: Settings, now: dt.datetime) -> int:
     else:
         for m in found:
             kind = ("alert only" if not m.hard else "hard: the product enforces it" if m.runtime
-                    else "hard: stops the run" if m.window == "latest run" else "hard: stops factory runs")
+                    else "hard: stops factory runs")
             print(f"{m.sentence()} · {kind}")
     return 1 if any(m.state == OVER for m in found) else 0
 

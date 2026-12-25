@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import contextlib
 import copy
+import dataclasses
 import html
 import io
 import json
@@ -16,7 +17,6 @@ import sys
 import tempfile
 import threading
 import time
-import types
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -28,7 +28,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "plugins" / "factory"))
 
 from sfactory import cli as factory_cli  # noqa: E402
-from sfactory import overlay, status  # noqa: E402
+from sfactory import config, overlay, status  # noqa: E402
 from sfactory.reports import cli, layout, model, page, text  # noqa: E402
 
 FIXTURES = ROOT / "tests" / "fixtures" / "reports"
@@ -258,7 +258,7 @@ class Choosing(Folder):
                 problems = layout.lint(f"REPORT {snippet}")
                 self.assertTrue(any(said in p for p in problems), problems)
         self.assertTrue(any("never reads the report" in p for p in layout.lint("<p>hi</p>")))
-        self.assertTrue(any("KB" in p for p in layout.lint("REPORT" + "x" * layout.MAX_BYTES)))
+        self.assertEqual(layout.lint("REPORT" + "x" * 1_000_000), [])  # however long a template, no size refuses it
 
     def test_ordinary_text_is_not_refused(self):
         for snippet in ("it is at the top. Then more", "the parent. Each", "Function (the heading)",
@@ -283,6 +283,23 @@ class Choosing(Folder):
         self.assertIn("did you mean `failed`?", said)
         self.assertIn("quarterly.html", said)
         self.assertNotIn("waiting.html", said)
+
+    def test_a_stage_of_the_projects_flows_is_a_name_that_will_be_chosen(self):
+        """The stages a template may be named for are the flows' own (each step's `stage`), not a list in code."""
+        from sfactory import sdlc
+
+        repo = self.tmp / "repo"
+        (repo / ".factory/processes").mkdir(parents=True)
+        (repo / ".factory.toml").write_text("")
+        (repo / ".factory/processes/ship.json").write_text(json.dumps({"name": "Ship", "steps": [
+            {"id": "go", "block": "factory:verify", "stage": "Lift Off"}]}))
+        stages = layout.flow_stages(sdlc.load(config.load(repo)))
+        self.assertIn("lift-off", stages)
+        self.assertIn("build", stages)  # the factory's own flows are the project's too
+        project = self.project()
+        (project / "reports" / "lift-off.html").write_text(STARTER)
+        self.assertNotIn("lift-off.html", "\n".join(layout.name_problems(project, stages)))
+        self.assertIn("lift-off.html", "\n".join(layout.name_problems(project, set())))
 
     def test_a_stage_a_report_here_uses_is_a_name_that_will_be_chosen(self):
         project = self.project()
@@ -463,7 +480,8 @@ class Commands(Folder):
         super().setUp()
         self.root = self.tmp / "repo"
         (self.root / ".factory").mkdir(parents=True)
-        self.cfg = types.SimpleNamespace(root=self.root, project=PROJECT, sdlc=types.SimpleNamespace(dir=".factory"))
+        (self.root / ".factory.toml").write_text("")
+        self.cfg = dataclasses.replace(config.load(self.root), project=PROJECT)
 
     def run_cli(self, *argv: str) -> tuple[int, str, str]:
         out, err = io.StringIO(), io.StringIO()
@@ -515,7 +533,6 @@ class Commands(Folder):
         self.assertIn("skipped running.html", out)
 
     def test_the_command_is_reachable_through_the_factory_cli_and_reads_that_projects_report(self):
-        from sfactory import config
 
         repo = self.tmp / "gitrepo"
         repo.mkdir()

@@ -15,11 +15,13 @@ Arguments: `$ARGUMENTS` (packages to limit to; `--report-only` = steps 1–3 and
 
 The full playbook with commands per ecosystem: [references/playbook.md](references/playbook.md).
 
-## 1. Scan
+## 1. The plan
 
-`factory upgrade scan --json` → candidates (`current`, `latest`, `bump`, `risky`, `locations`, `notes`,
-`required_by`). Skip a package that already has an open PR (`gh pr list --state open --search "<name> in:title,body"`);
-a task already open under the same title is skipped when the tasks are filed (section 4).
+Code has planned the run: your input `plan` (by hand, `factory upgrade plan`). It lists the packages this run's PR
+takes, those that wait, those that become tasks, and those an open PR already moves (leave those alone). Each row
+gives `current`, `latest`, its class, the advisories on our version, the packages that move with it, `locations`
+and `notes` (`plan.json` beside it has every field). These are facts: don't scan, look up advisories or re-class
+by version again. A task already open under the same title is skipped when the tasks are filed (section 4).
 
 ## 2. Read the notes — every version in between
 
@@ -28,9 +30,7 @@ GitHub releases (`gh api repos/<o>/<r>/releases --paginate`), the CHANGELOG. Rec
 (advisory IDs), breaking changes, deprecations (old → new API), new features. Never upgrade on a version number
 alone.
 
-Advisories in one call per ecosystem, not package by package: `npm audit --json` (in each package.json dir) and
-`gh api '/advisories?ecosystem=pip&affects=<name>@<current>,<name>@<current>,…&per_page=100'` (batch the pins;
-`ecosystem=npm` works the same). Both are read-only.
+Read the notes of the packages in this run's PR and of the tasks; those that wait are for a later run.
 
 ## 3. Map to our code
 
@@ -40,6 +40,10 @@ backlog (paths from the repo's CLAUDE.md) to see whether a new feature serves so
 we wrote ourselves.
 
 ## 4. Decide each package
+
+The plan's classes come from the facts. Yours to judge from the notes: a `safe` move whose notes break an API we use
+is breaking (it then waits, unless it is the only move in this run), and a new feature worth adopting is an
+opportunity. The plan already applied the one-PR rule below.
 
 | Class | Rule | Outcome |
 |-------|------|---------|
@@ -67,7 +71,7 @@ one, stop and say so in the report. One PR per run: what is not in it waits for 
    out of the change and file it as *breaking* with what failed.
 
 The flow's next steps prove the change on this branch: the deprecation check, then CI on its pull request. When one
-sends you back, read the `Full output` file its paragraph names (a failed CI job's log is at its end), then fix what it reports or drop the package and file it.
+sends you back, read what its paragraph quotes (when it was cut, its note names the whole after `whole:`), then fix what it reports or drop the package and file it.
 Fix a deprecation raised **from our code** even when the upgrade didn't introduce it.
 
 ## 6. Leave it for the flow to land

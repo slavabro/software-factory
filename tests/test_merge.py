@@ -519,9 +519,10 @@ class OneVerdictTests(unittest.TestCase):
         return candidate, red, release
 
     def test_every_reader_gives_the_same_answer_for_the_same_check_runs(self):
+        world = {"the world ended a job"}  # no verdict on the code: the base reads the commit before (none here)
         for what, (runs, said) in self.cases().items():
             with self.subTest(what):
-                self.assertEqual(self.readers(runs), (said, said == "failed", said))
+                self.assertEqual(self.readers(runs), (said, said == "failed" and what not in world, said))
 
     def test_a_red_base_names_the_failed_run(self):
         runs = self.cases()["passed as the candidate, failed on main (f396ecf)"][0]
@@ -569,6 +570,42 @@ class GitHubTests(unittest.TestCase):
             ("gh", "api", "-X", "GET", "repos/{owner}/{repo}/commits/c1/check-runs"): (0, {"check_runs": [{"name": "CI OK", "status": "in_progress"}]}),
             ("gh", "api", "-X", "GET", "repos/{owner}/{repo}/commits/c2/check-runs"): (0, {"check_runs": [{"name": "CI OK", "status": "completed", "conclusion": "failure", "html_url": "u"}]})})
         self.assertEqual(forge.base_ci("main"), BaseCi(True, "u"))
+
+    def test_the_base_is_read_down_to_a_verdict_and_a_commits_checks_whole_however_many(self):
+        line = [{"sha": f"c{n}"} for n in range(250)]  # CI skipped the newest 150 (a docs-only stretch, say)
+        many = [{"name": f"job {n}", "status": "completed", "conclusion": "success"} for n in range(130)]
+        asked = []
+
+        def api(root, *args, **kw):
+            path = args[-1]
+            asked.append(path)
+            page = int(path.rsplit("page=", 1)[1])
+            if "/commits?sha=" in path:
+                return line[(page - 1) * gh.PER_PAGE:page * gh.PER_PAGE]
+            sha = path.split("/commits/")[1].split("/")[0]
+            runs = ([{"name": "CI OK", "status": "completed", "conclusion": "failure", "html_url": "u"}]
+                    if sha == "c150" else many if sha == "c0" else [])
+            return {"check_runs": runs[(page - 1) * gh.PER_PAGE:page * gh.PER_PAGE]}
+        with mock.patch.object(gh, "api", api):
+            forge = github.GitHubForge(Path("."), policy=d.Policy(gate_check="CI OK"))
+            self.assertEqual(len(forge.commit_checks("c0")), 130)
+            self.assertEqual(forge.base_ci("main"), BaseCi(True, "u"))
+        self.assertFalse(any("c151" in a for a in asked))  # no further than the verdict
+        self.assertFalse(any("commits?sha=" in a and "page=3" in a for a in asked))
+
+    def test_a_base_commit_whose_run_the_world_ended_says_nothing_and_the_one_before_is_read(self):
+        cancelled = {"check_runs": [{"name": "tests", "status": "completed", "conclusion": "cancelled", "html_url": "c"},
+                                    {"name": "CI OK", "status": "completed", "conclusion": "failure", "html_url": "g"}]}
+        for before, red in (({"check_runs": [{"name": "CI OK", "status": "completed", "conclusion": "success"}]},
+                             BaseCi(False)),
+                            ({"check_runs": [{"name": "CI OK", "status": "completed", "conclusion": "failure",
+                                              "html_url": "u"}]}, BaseCi(True, "u"))):
+            forge, _ = self.forge({
+                ("gh", "api", "-X", "GET", "repos/{owner}/{repo}/commits?sha=main"): (0, [{"sha": "c1"}, {"sha": "c2"}]),
+                ("gh", "api", "-X", "GET", "repos/{owner}/{repo}/commits/c1/check-runs"): (0, cancelled),
+                ("gh", "api", "-X", "GET", "repos/{owner}/{repo}/commits/c2/check-runs"): (0, before)})
+            with self.subTest(red):
+                self.assertEqual(forge.base_ci("main"), red)
 
     def test_a_landed_branch_is_deleted_on_the_forge_and_here(self):
         forge, runner = self.forge({("gh", "api", "-X", "DELETE"): (0, ""), ("git", "branch", "-d"): (0, "")})

@@ -20,7 +20,6 @@ from .. import overlay, status
 FACTORY_REPORTS = Path(__file__).resolve().parents[2] / "reports"
 KIND = overlay.register(overlay.Kind("report template", FACTORY_REPORTS, "reports", (".html",), "<!-- factory report template: {name} sha256:{hash} -->"))
 STAGES = ("idea", "design", "build", "review", "merge", "live")  # the starter's stage names: a report's own `stages.items` are the rest
-MAX_BYTES = 400_000
 
 # What a template may not contain. The box refuses all of it; saying so here saves an author a blank page.
 REFUSED = [
@@ -41,8 +40,6 @@ REFUSED = [
 def lint(text: str) -> list[str]:
     """What is wrong with a template file, by what it holds; [] when it is fine."""
     problems = []
-    if len(text.encode()) > MAX_BYTES:
-        problems.append(f"it is over {MAX_BYTES // 1000} KB")
     if "REPORT" not in text:
         problems.append("it never reads the report: a template draws itself from `window.REPORT`")
     for pattern, said in REFUSED:
@@ -95,6 +92,18 @@ def usable(project_dir: Path | None, report: dict[str, Any]) -> tuple[overlay.Fo
     return (overlay.Found("default", default, "factory") if default else None), skipped
 
 
+def _slug(name: Any) -> str:
+    return re.sub(r"[^a-z0-9]+", "-", str(name).lower()).strip("-")
+
+
+def flow_stages(project: Any) -> set[str]:
+    """The stage names the project's flows give their steps (`stage`), slugged as a file name would be."""
+    from .. import sdlc
+
+    return {_slug(s["stage"]) for proc in project.processes.values() if isinstance(proc, dict)
+            for s in sdlc._all_steps(proc) if s.get("stage")}
+
+
 def seen_stages() -> set[str]:
     """The stage names the reports on this machine actually use, slugged as a file name would be."""
     from . import model
@@ -104,17 +113,19 @@ def seen_stages() -> set[str]:
         if path.name.startswith("_"):  # the step times kept beside the reports are not a report
             continue
         report = model.read(path) or {}
-        found |= {re.sub(r"[^a-z0-9]+", "-", str(n).lower()).strip("-") for n in (report.get("stages") or {}).get("items", [])}
+        found |= {_slug(n) for n in (report.get("stages") or {}).get("items", [])}
     return found
 
 
 def name_problems(project_dir: Path | None, stages: set[str] | None = None) -> list[str]:
     """Names that would never be chosen, or that are two things at once; with the nearest name that would work. A name is a
-    stage when the starter's stages or a stage of a report here (`stages`, by default what `seen_stages` finds) says so."""
-    known = set(status.STATUSES) | set(STAGES) | (seen_stages() if stages is None else stages) | {"default"}
+    stage when a stage of the project's flows or of a report here says so (`stages`, by default what `seen_stages`
+    finds)."""
+    stages = seen_stages() if stages is None else stages
+    known = set(status.STATUSES) | stages | {"default"}
     problems = []
     for name, found in available(project_dir).items():
-        if name in set(status.STATUSES) and name in (set(STAGES) | (stages or set())):
+        if name in set(status.STATUSES) and name in stages:
             problems.append(f"{found.path.name}: `{name}` is both a state and a stage")
         if name not in known and found.source != "factory":
             near = difflib.get_close_matches(name, sorted(known), n=1, cutoff=0.6)

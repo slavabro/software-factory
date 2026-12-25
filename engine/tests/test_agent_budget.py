@@ -1,11 +1,10 @@
-"""How an agent step is scheduled and how its end is read (engine/workflows/flow.py): one owner of the budget, one route
-to `timed_out`; Temporal tries a session once, and a world failure waits one pause before the flow runs it again."""
+"""How an agent step is scheduled and how its end is read (engine/workflows/flow.py): no wall time bounds a session;
+Temporal tries it once, and a world failure waits one pause before the flow runs it again."""
 
 from __future__ import annotations
 
-import inspect
 import unittest
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timezone
 
 from temporalio.exceptions import ActivityError, ApplicationError, TimeoutError, TimeoutType
 
@@ -20,18 +19,19 @@ def error(cause: BaseException) -> ActivityError:
 
 
 class Scheduling(unittest.TestCase):
-    def test_the_timeouts_come_from_the_budget_and_nothing_else(self):
-        o = flow.agent_options(timedelta(minutes=20))
-        self.assertEqual(o["start_to_close_timeout"], timedelta(minutes=22))  # the budget and the grace to settle in
+    def test_no_wall_time_bounds_a_session_only_its_heartbeat(self):
+        """A session runs until it ends: the client bounds its own requests, a call past the timeout it declared asks
+        the person, and a person can stop the run. Temporal's own bound is only the heartbeat (a worker that died)."""
+        o = flow.AGENT_OPTIONS
         self.assertNotIn("schedule_to_close_timeout", o)  # one try: no window for retries
-        self.assertEqual(o["heartbeat_timeout"], flow.HEARTBEAT_TIMEOUT)
+        self.assertNotIn("start_to_close_timeout", o)  # every activity's, by the one rule (engine/liveness.py)
+        self.assertFalse(any(hasattr(flow, name) for name in ("SETTLE_GRACE", "agent_options", "over_budget")))
 
     def test_temporal_tries_a_session_once_and_the_flow_s_rule_takes_every_failure(self):
         """A session the world failed (a crash, a signal, a worker that died) ends the step `failed` with the world's
         class, and the flow's one rule runs it again once for each cause (sfactory/flow.py `_failed_again`): no count
         of tries here."""
-        policy = flow.agent_options(timedelta(minutes=5))["retry_policy"]
-        self.assertEqual(policy.maximum_attempts, 1)
+        self.assertEqual(flow.AGENT_OPTIONS["retry_policy"].maximum_attempts, 1)
         self.assertFalse(hasattr(flow, "WORLD_TRIES") or hasattr(flow, "INTERRUPT_RETRY"))
 
     def test_the_class_the_workflow_sets_is_the_run_logs(self):
@@ -39,35 +39,20 @@ class Scheduling(unittest.TestCase):
 
         self.assertEqual(flow.WORLD, runlog.WORLD)
 
-    def test_the_grace_covers_a_stop_one_heartbeat_late(self):
-        from engine.activities import agent
+    def test_no_step_carries_a_time_budget(self):
+        from engine.factory import flow as factory_flow
+        from engine.models import FlowNext, FlowStepInput, StepInput
 
-        self.assertLess(timedelta(seconds=agent.HEARTBEAT_EVERY), flow.SETTLE_GRACE)
-
-
-class OneRouteToTimedOut(unittest.TestCase):
-    def test_the_activitys_own_stop_and_temporals_backstop_are_both_over_budget(self):
-        self.assertTrue(flow.over_budget(error(ApplicationError("x", type="AgentOverBudget", non_retryable=True))))
-        self.assertTrue(flow.over_budget(error(TimeoutError("x", type=TimeoutType.START_TO_CLOSE, last_heartbeat_details=[]))))
-
-    def test_a_worker_that_died_or_a_spent_retry_window_is_the_worlds(self):
-        for kind in (TimeoutType.HEARTBEAT, TimeoutType.SCHEDULE_TO_CLOSE):
-            self.assertFalse(flow.over_budget(error(TimeoutError("x", type=kind, last_heartbeat_details=[]))))
-
-    def test_any_other_failure_is_not(self):
-        for cause in (ApplicationError("x", type="AgentFailed", non_retryable=True), ApplicationError("x", type="AgentInterrupted"),
-                      RuntimeError("x")):
-            with self.subTest(cause=str(cause)):
-                self.assertFalse(flow.over_budget(error(cause)))
+        for model in (FlowNext, StepInput, FlowStepInput):
+            self.assertFalse({"budget_minutes", "timed_out"} & set(model.model_fields), model)
+        self.assertFalse(any(hasattr(factory_flow, n) for n in ("step_minutes", "budget_left", "over_budget_question")))
 
 
 class LostRoute(unittest.TestCase):
-    def test_only_a_timeout_that_is_not_the_budget_is_lost(self):
-        for kind in (TimeoutType.HEARTBEAT, TimeoutType.SCHEDULE_TO_CLOSE):  # the machine may have slept through these
+    def test_a_timeout_is_a_lost_session_and_nothing_else_is(self):
+        for kind in (TimeoutType.HEARTBEAT, TimeoutType.SCHEDULE_TO_CLOSE, TimeoutType.START_TO_CLOSE):
             self.assertTrue(flow.is_lost(error(TimeoutError("x", type=kind, last_heartbeat_details=[]))))
-        for cause in (TimeoutError("x", type=TimeoutType.START_TO_CLOSE, last_heartbeat_details=[]),  # the budget's
-                      ApplicationError("x", type="AgentOverBudget", non_retryable=True),
-                      ApplicationError("x", type="AgentFailed", non_retryable=True),
+        for cause in (ApplicationError("x", type="AgentFailed", non_retryable=True),
                       ApplicationError("x", type="AgentInterrupted"), RuntimeError("x")):
             with self.subTest(cause=str(cause)):
                 self.assertFalse(flow.is_lost(error(cause)))
@@ -93,7 +78,7 @@ class WorldPause(unittest.TestCase):
 
         self.assertFalse(hasattr(factory_flow, "WORLD_PAUSE"))
         self.assertEqual(FlowNext(state="done").world_pause, 0)
-        self.assertNotIn("pause", inspect.signature(flow.agent_options).parameters)
+        self.assertNotIn("pause", flow.AGENT_OPTIONS)
 
 
 if __name__ == "__main__":

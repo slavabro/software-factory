@@ -8,10 +8,9 @@ metadata:
 # Draft a task
 
 A person wrote what they want in their own words. You turn it into one task they can approve as it stands. The
-prompt's `backlog` input is a file with their words, the values each field may hold, the tasks, the open pull
-requests with the files they change, and the other drafts waiting. An open task that shares a word with the ask is
-there in full, every other open task by its title, and a closed task only when it shares a word; the file says how
-many it left out. `factory task show KEY` reads any of them in full.
+prompt's `backlog` input is a file with their words, the values each field may hold, every task (open ones, then
+closed ones newest first, each whole), the open pull requests with the files they change, and the other drafts
+waiting. Read it a part at a time if it is long.
 
 ## 1. Understand the ask
 
@@ -40,7 +39,7 @@ happens today, so the description is true. Don't design or build the solution.
 - `questions`: only what would change the task, each with the answer you recommend.
 - An ask to make a flow or a step faster, fail less or be sent back less is an optimisation task: put the figure, its
   baseline (from the flow's page in the Desk) and its target in the body's block, as
-  [docs/tasks.md#a-task-that-moves-a-figure](../../../../docs/tasks.md#a-task-that-moves-a-figure) says.
+  `factory doc show tasks` says (its section "A task that moves a figure").
 - An ask to add or change a flow or a step: the body says which steps need judgment (an agent) and which code can do
   (a script or a before or after action, engineering rules §7).
 

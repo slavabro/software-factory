@@ -5,27 +5,29 @@ from __future__ import annotations
 import asyncio
 import os
 import tempfile
-import itertools
 import json
 import signal
 import subprocess
 import threading
 import time
 import unittest
+import uuid
+from collections.abc import Callable
 from pathlib import Path
 from unittest import mock
 
 from temporalio.exceptions import ApplicationError
+from temporalio import activity as temporal_activity, workflow as temporal_workflow
 from temporalio.testing import ActivityEnvironment
 
-from engine import process
+from engine import liveness, process
 from engine import settings as settings_mod
 from engine.activities import agent, repo as repo_acts
 from engine.activities.flows import flow_paths
 from engine.models import FlowRef, RunPaths, StepInput
 from engine.settings import EngineSettings
 from engine.worker import build_id
-from engine.factory import agentresult, agentsession, runlog
+from engine.factory import agentresult, agentsession, install, runlog, runner
 from tests.repo_fixture import make_repo
 
 DONE = '{"status": "done"}'  # a flow step's result, as a text client gives it on its last line
@@ -78,18 +80,51 @@ class RepoActivitiesTest(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(Path(plan.paths.worktree).exists(), cleaned.message)
         self.assertTrue((await self.env.run(repo_acts.remove_worktree, step)).ok)  # repeat: nothing left is fine
 
+    async def test_the_report_command_runs_until_it_ends_said_as_it_runs_and_a_stop_takes_its_group(self):
+        """`[report] with` has no time of its own: its worker beats for it saying what it does (engine/liveness.py),
+        and a stop takes its whole process group."""
+        out = Path(tempfile.mkdtemp())
+        self.addCleanup(lambda: __import__("shutil").rmtree(out, ignore_errors=True))
+        repo, _, tmp = make_repo(self, 'echo "agent ran" > .factory-run/report.md', extra_toml=(
+            f'\n[report]\nwith = "cp {{file}} {out}/sent; echo $$ > {out}/pid; sleep 60 & wait"\n'))
+        self.addCleanup(tmp.cleanup)
+        plan = Plan(repo, "qa-20261113-sent")
+        step = StepInput(repo=str(repo), paths=plan.paths, prompt=plan.prompt)
+        self.assertTrue((await self.env.run(repo_acts.prepare_worktree, step)).ok)
+        self.assertTrue((await self.env.run(agent.run_agent_session, step)).ok)
+        says: list[Callable[[], dict]] = []
+        with mock.patch.object(liveness, "says", says.append):
+            task = asyncio.create_task(self.env.run(repo_acts.deliver_report, step))
+            for _ in range(100):
+                await asyncio.sleep(0.1)
+                if (out / "pid").exists() and (out / "pid").read_text().strip():
+                    break
+            pid = int((out / "pid").read_text())
+            self.assertEqual(says[-1]()["what"], "sending the run's report")
+            await asyncio.sleep(0.5)
+            self.assertFalse(task.done())  # however long it takes
+            self.env.cancel()
+            with self.assertRaises(BaseException):
+                await task
+        await asyncio.sleep(0.5)
+        self.assertFalse(alive_group(pid), "the report command outlived the stop")
+        self.assertIn("agent ran", (out / "sent").read_text())
+
+
 class PrepareTest(unittest.IsolatedAsyncioTestCase):
     async def test_cancel_kills_the_setup_even_if_it_ignores_term(self):
-        os.environ["FACTORY_STOP_GRACE"] = "1"
-        self.addCleanup(os.environ.pop, "FACTORY_STOP_GRACE", None)
         marker = Path(tempfile.mkdtemp()) / "setup-pid"
         self.addCleanup(lambda: marker.parent.exists() and __import__("shutil").rmtree(marker.parent))
         repo, _, tmp = make_repo(self, "true", extra_toml=f'\n[worktree]\nsetup = ["trap \\"\\" TERM; echo $$ > {marker}; sleep 60"]\n')
         self.addCleanup(tmp.cleanup)
         env = ActivityEnvironment()
+        says: list[Callable[[], dict]] = []  # what it says it does, each beat's word (engine/liveness.py)
         plan = Plan(repo, "cafe1234")
         step = StepInput(repo=str(repo), paths=plan.paths, prompt=plan.prompt)
-        with mock.patch.object(process, "KILL_GRACE", 2.0):
+        toml = marker.parent / "engine.toml"  # the stop grace the prepare process reads, as every stop does
+        toml.write_text("stop_grace = 1\n")
+        with mock.patch.dict(os.environ, {"FACTORY_ENGINE_CONFIG": str(toml)}), \
+                mock.patch.object(runner, "stop_grace", lambda: 2.0), mock.patch.object(liveness, "says", says.append):
             task = asyncio.create_task(env.run(repo_acts.prepare_worktree, step))
             for _ in range(100):
                 await asyncio.sleep(0.1)
@@ -101,6 +136,7 @@ class PrepareTest(unittest.IsolatedAsyncioTestCase):
                 await task
         await asyncio.sleep(0.5)
         self.assertIsNone(process.started_at(setup_pid), "the setup kept running after the cancel")
+        self.assertEqual(says[-1]()["what"], "making the worktree and running the repo's setup")  # the faces read it
 
     async def test_a_failed_fetch_raises_to_be_retried_and_not_opted_in_does_not(self):
         repo, _, tmp = make_repo(self, "true")
@@ -193,28 +229,13 @@ result = "claude-stream"
         self.addCleanup(tmp.cleanup)
         self.env = ActivityEnvironment()
         plan = Plan(self.repo, "qa-20261113-stream")
-        self.step = StepInput(repo=str(self.repo), paths=plan.paths, prompt=plan.prompt, budget_minutes=1)
+        self.step = StepInput(repo=str(self.repo), paths=plan.paths, prompt=plan.prompt)
         await self.env.run(repo_acts.prepare_worktree, self.step)
         return Path(plan.paths.log).with_suffix(".agent.md")
 
-    async def test_an_agent_past_its_budget_is_stopped_once_and_keeps_what_it_did(self):
-        digest = await self.streaming("sleep 60")
-        clock = itertools.chain([0.0], itertools.repeat(10_000.0))  # the budget is spent at the first check: no test sleeps
-        began = time.monotonic()
-        with mock.patch.object(agent, "HEARTBEAT_EVERY", 0.3), mock.patch.object(agent, "CLOCK", lambda: next(clock)):
-            with self.assertRaises(ApplicationError) as caught:
-                await self.env.run(agent.run_agent_session, self.step)
-        self.assertLess(time.monotonic() - began, 10)  # the stop lands within a heartbeat of the budget, not a minute later
-        self.assertEqual((caught.exception.type, caught.exception.non_retryable), ("AgentOverBudget", True))
-        self.assertIn("1-minute budget", str(caught.exception))
-        text = digest.read_text()
-        self.assertTrue(text.startswith("## attempt 1"), text)
-        for want in ("Building now.", "Stopped: it ran past its 1-minute budget and was stopped.", "`make build`"):
-            self.assertIn(want, text)
-
     async def test_a_cancelled_step_keeps_what_it_did_and_says_it_was_cancelled(self):
         digest = await self.streaming("sleep 60")
-        with mock.patch.object(agent, "HEARTBEAT_EVERY", 0.2), mock.patch.object(process, "KILL_GRACE", 2.0):
+        with mock.patch.object(runner, "stop_grace", lambda: 2.0):
             task = asyncio.create_task(self.env.run(agent.run_agent_session, self.step))
             for _ in range(100):
                 await asyncio.sleep(0.1)
@@ -285,11 +306,10 @@ result = "claude-stream"
             await self.env.run(agent.run_agent_session, self.step)
         self.assertEqual((caught.exception.type, caught.exception.non_retryable), ("AgentFailed", False))
 
-    async def test_heartbeats_while_running_and_cancel_kills_the_whole_group(self):
+    async def test_says_what_it_does_while_running_and_cancel_kills_the_whole_group(self):
         worktree = await self.setup_repo("sleep 60 & sleep 60; wait")
-        beats = []
-        self.env.on_heartbeat = lambda *d: beats.append(d)
-        with mock.patch.object(agent, "HEARTBEAT_EVERY", 0.2), mock.patch.object(process, "KILL_GRACE", 2.0):
+        beats: list[Callable[[], dict]] = []  # its word, which its worker's beats carry (engine/liveness.py)
+        with mock.patch.object(runner, "stop_grace", lambda: 2.0), mock.patch.object(liveness, "says", beats.append):
             task = asyncio.create_task(self.env.run(agent.run_agent_session, self.step))
             for _ in range(50):
                 await asyncio.sleep(0.1)
@@ -303,7 +323,7 @@ result = "claude-stream"
         self.assertFalse(alive_group(pid), "the agent's process group outlived the cancel")
         self.assertEqual(json_pid(worktree), None)
         self.assertFalse((worktree / process.PIDFILE).exists())
-        self.assertIn("pid", beats[0][0])
+        self.assertIn("pid", beats[-1]())
 
     async def kept_session(self, body: str, keys: str = SESSION_KEYS,
                            result: str = DONE, prompted: bool = False) -> tuple[StepInput, Path, Path]:
@@ -348,13 +368,12 @@ result = "claude-stream"
         step, _, go = await self.kept_session(f"printf '%s\\n' '{said}'; " + 'while [ ! -f "$GO" ]; do sleep 0.05; done',
                                               keys='result = "claude-stream"\n',  # names no session of its own
                                               result='{"type":"result","result":"","structured_output":{"status":"done"}}')
-        with mock.patch.object(agent, "HEARTBEAT_EVERY", 0.1):
-            task = asyncio.create_task(self.env.run(agent.run_agent_session, step))
-            await self.until(lambda: agentsession.latest(step.run_id, ["plan"], "custom"), task)
-            self.assertFalse(task.done(), "the agent ended before it was let go")
-            self.assertEqual(agentsession.latest(step.run_id, ["plan"], "custom"), "reported-0456")
-            go.write_text("")
-            self.assertTrue((await task).ok)
+        task = asyncio.create_task(self.env.run(agent.run_agent_session, step))
+        await self.until(lambda: agentsession.latest(step.run_id, ["plan"], "custom"), task)
+        self.assertFalse(task.done(), "the agent ended before it was let go")
+        self.assertEqual(agentsession.latest(step.run_id, ["plan"], "custom"), "reported-0456")
+        go.write_text("")
+        self.assertTrue((await task).ok)
 
     async def test_a_session_that_repeats_a_failing_call_is_told_once_then_the_person_is_asked(self):
         """The session's own record shows a failing call made again, failing the same way, with nothing that could
@@ -376,8 +395,7 @@ result = "claude-stream"
         run = runlog.start("local/demo", str(self.repo), "qa")
         runlog.begin(run.id, "plan")
         step = step.model_copy(update={"run_id": run.id})
-        with mock.patch.object(agent, "HEARTBEAT_EVERY", 0.1):  # bounded, so a regression fails instead of holding CI
-            got = await asyncio.wait_for(self.env.run(agent.run_agent_session, step), 60)
+        got = await asyncio.wait_for(self.env.run(agent.run_agent_session, step), 60)
         made = calls.read_text().splitlines()
         self.assertEqual(len(made), 2, made)  # stopped once, resumed once, stopped again
         named = agentsession.latest(run.id, ["plan"], "custom")
@@ -387,7 +405,7 @@ result = "claude-stream"
         self.assertIn("`plan` failed the same way again", got.question)
 
     async def test_a_call_past_its_own_declared_timeout_asks_once_and_hearing_again_withdraws_it(self):
-        """What the session was last heard doing is kept for the faces. A call that declared its own timeout and passed
+        """What the session was last heard doing goes in its heartbeat, where the faces read it. A call that declared its own timeout and passed
         it with nothing heard is overdue: the person is asked once, stop or keep waiting, and the run does not wait on
         them; the session heard again withdraws the question. No bound of ours."""
         import shlex
@@ -407,18 +425,22 @@ result = "claude-stream"
             while not check():
                 await asyncio.sleep(0.05)
 
-        with mock.patch.object(agent, "HEARTBEAT_EVERY", 0.1):
-            task = asyncio.create_task(self.env.run(agent.run_agent_session, step))
-            await asyncio.wait_for(until(lambda: agentsession.waiting_kind(run.id, "plan") == agentsession.OVERDUE), 60)
-            self.assertIn("a Bash call in flight: make all", agentsession.asked(run.id, "plan"))
-            self.assertTrue((agentsession.heard(run.id, "plan") or {}).get("overdue"))
-            self.assertEqual(len(agentsession.asks(run.id, "plan")), 1)  # once for that call
-            go.write_text("")
-            await asyncio.wait_for(until(lambda: not agentsession.asked(run.id, "plan")), 60)
-            self.assertEqual(agentsession.asks(run.id, "plan"), [])  # withdrawn: no one's wait
-            self.assertEqual((agentsession.heard(run.id, "plan") or {}).get("what"), "waiting on the model")
-            Path(str(go) + ".2").write_text("")
-            await asyncio.wait_for(task, 60)
+        says: list[Callable[[], dict]] = []  # its word, which its worker's beats carry (engine/liveness.py)
+        self.enterContext(mock.patch.object(liveness, "says", says.append))
+        beats = [lambda: says[-1]() if says else {"overdue": False, "what": ""}]
+        task = asyncio.create_task(self.env.run(agent.run_agent_session, step))
+        await asyncio.wait_for(until(lambda: agentsession.waiting_kind(run.id, "plan") == agentsession.OVERDUE), 60)
+        self.assertIn("a Bash call in flight: make all", agentsession.asked(run.id, "plan"))
+        await asyncio.wait_for(until(lambda: beats[-1]()["overdue"]), 60)
+        self.assertEqual(beats[-1]()["what"], "a Bash call in flight: make all")
+        self.assertEqual(len(agentsession.asks(run.id, "plan")), 1)  # once for that call
+        go.write_text("")
+        await asyncio.wait_for(until(lambda: not agentsession.asked(run.id, "plan")), 60)
+        self.assertEqual(agentsession.asks(run.id, "plan"), [])  # withdrawn: no one's wait
+        await asyncio.wait_for(until(lambda: beats[-1]()["what"] == "waiting on the model"), 60)
+        self.assertFalse(beats[-1]()["overdue"])
+        Path(str(go) + ".2").write_text("")
+        await asyncio.wait_for(task, 60)
 
     async def test_a_resume_that_failed_after_changing_a_file_does_not_run_again(self):
         for body, runs in (("echo half > changed.txt; exit 5", 1), ("exit 5", 2)):  # nothing changed: once more, fresh
@@ -454,10 +476,76 @@ result = "claude-stream"
         stale = subprocess.Popen(["sleep", "60"], start_new_session=True)
         self.addCleanup(lambda: stale.poll() is None and stale.kill())
         process.write_pidfile(worktree, stale.pid)
-        with mock.patch.object(process, "KILL_GRACE", 2.0):
+        with mock.patch.object(runner, "stop_grace", lambda: 2.0):
             await self.env.run(agent.run_agent_session, self.step)
         stale.wait(timeout=5)
         self.assertIn("stopped a stale agent", Path(self.step.paths.log).read_text())
+
+
+@temporal_activity.defn(name="busy")
+async def _busy(words: bool) -> None:
+    """Says it runs (a heartbeat with what it does, or a bare one), then waits to be let go."""
+    from engine.liveness import heard
+
+    temporal_activity.heartbeat(heard("running the repo's setup", _Busy.log)) if words else temporal_activity.heartbeat()
+    _Busy.beaten.set()
+    await _Busy.go.wait()
+
+
+@temporal_workflow.defn(name="Busy", sandboxed=False)
+class _Busy:
+    log: Path
+    beaten: asyncio.Event
+    go: asyncio.Event
+
+    @temporal_workflow.run
+    async def run(self, words: bool) -> None:
+        from datetime import timedelta
+
+        await temporal_workflow.execute_activity("busy", words, start_to_close_timeout=timedelta(hours=1))
+
+
+class HeardTest(unittest.IsolatedAsyncioTestCase):
+    """Every face reads what a running activity was last heard doing from Temporal: its heartbeat's details, else its
+    last heartbeat. No file of ours keeps it."""
+
+    async def test_a_running_activitys_last_word_is_read_from_its_heartbeat(self):
+        from types import SimpleNamespace
+
+        from temporalio.worker import UnsandboxedWorkflowRunner, Worker
+
+        from engine import ops
+        from factory_runtime.testing import time_skipping_env
+
+        env = await time_skipping_env()
+        self.addAsyncCleanup(env.shutdown)
+        log = Path(tempfile.mkdtemp()) / "run.log"
+        log.write_text("cloning\n")
+        beaten, go = asyncio.Event(), asyncio.Event()
+        _Busy.log, _Busy.beaten, _Busy.go = log, beaten, go
+        busy, Busy = _busy, _Busy
+        queue = f"heard-{uuid.uuid4().hex[:6]}"
+        async with Worker(env.client, task_queue=queue, workflows=[Busy], activities=[busy],
+                          workflow_runner=UnsandboxedWorkflowRunner()):
+            for words, what in ((True, "running the repo's setup"), (False, "busy")):
+                beaten.clear()
+                go.clear()
+                wid = f"heard-{uuid.uuid4().hex[:6]}"
+                handle = await env.client.start_workflow("Busy", words, id=wid, task_queue=queue)
+                await asyncio.wait_for(beaten.wait(), 30)
+                run = SimpleNamespace(ended=None, open_step=SimpleNamespace(step="prepare"), workflow=wid)
+                got = None
+                for _ in range(100):  # the heartbeat reaches the server once the worker sends it
+                    if (got := await ops.run_heard(env.client, run)) is not None:
+                        break
+                    await asyncio.sleep(0.05)
+                assert got is not None
+                self.assertEqual((got.step, got.what, got.overdue), ("prepare", what, False))
+                self.assertGreaterEqual(got.seconds, 0)
+                go.set()
+                await handle.result()
+                self.assertIsNone(await ops.run_heard(env.client, run))  # nothing runs: nothing heard
+        self.assertIsNone(await ops.run_heard(env.client, SimpleNamespace(ended=None, open_step=None, workflow="x")))
 
 
 class ProcessTest(unittest.TestCase):
@@ -508,11 +596,82 @@ class ProcessTest(unittest.TestCase):
     def test_one_session_per_worktree(self):
         with tempfile.TemporaryDirectory() as tmp:
             first, second = process.WorktreeLock(Path(tmp)), process.WorktreeLock(Path(tmp))
-            self.assertTrue(first.acquire(timeout=1))
-            self.assertFalse(second.acquire(timeout=0.5))
+            self.assertTrue(first.acquire())
+            self.assertFalse(second.acquire())
             first.release()
-            self.assertTrue(second.acquire(timeout=1))
+            self.assertTrue(second.acquire())
             second.release()
+
+    def test_a_session_waits_for_the_one_holding_its_worktree_until_that_one_ends_with_no_time_of_its_own(self):
+        """The earlier session's end releases the lock (flock): that event, not a number of seconds, lets the next
+        one in; meanwhile its worker beats for it (engine/liveness.py), so the server and a person see it is alive and can
+        stop it."""
+        import asyncio
+        import inspect
+
+        self.assertNotIn("timeout", inspect.signature(process.WorktreeLock.acquire).parameters)
+        self.assertFalse(hasattr(agent, "LOCK_WAIT"))
+
+        async def go(tmp: str) -> None:
+            first, second = process.WorktreeLock(Path(tmp)), process.WorktreeLock(Path(tmp))
+            self.assertTrue(first.acquire())
+            waiting = asyncio.create_task(second.held())
+            await asyncio.sleep(0.3)
+            self.assertFalse(waiting.done())
+            first.release()
+            await asyncio.wait_for(waiting, 5)
+            self.assertFalse(process.WorktreeLock(Path(tmp)).acquire())  # the second holds it now
+            second.release()
+            # stopped while it waits: it never holds the worktree afterwards
+            self.assertTrue(first.acquire())
+            third = process.WorktreeLock(Path(tmp))
+            stopped = asyncio.create_task(third.held())
+            await asyncio.sleep(0.1)
+            stopped.cancel()
+            with self.assertRaises(asyncio.CancelledError):
+                await stopped
+            first.release()
+            await asyncio.sleep(0.2)
+            fourth = process.WorktreeLock(Path(tmp))
+            self.assertTrue(fourth.acquire())
+            fourth.release()
+
+        with tempfile.TemporaryDirectory() as tmp:
+            asyncio.run(go(tmp))
+
+    def test_a_stop_gives_the_engines_stop_grace_and_no_more(self):
+        """engine.toml's stop_grace is the one chosen time stopped work gets to save; a group that ignores TERM is
+        killed once it has passed."""
+        with tempfile.TemporaryDirectory() as tmp:
+            toml = Path(tmp) / "engine.toml"
+            toml.write_text("stop_grace = 1\n")
+            leader = subprocess.Popen(["sh", "-c", "trap '' TERM; sleep 60 & wait"], start_new_session=True)
+            self.addCleanup(lambda: process.group_alive(leader.pid) and os.killpg(leader.pid, signal.SIGKILL))
+            threading.Thread(target=leader.wait, daemon=True).start()
+            time.sleep(0.3)
+            began = time.monotonic()
+            with mock.patch.object(install, "SETTINGS", toml):
+                process.kill_group(leader.pid)
+            self.assertLess(time.monotonic() - began, 10)
+            self.assertFalse(process.group_alive(leader.pid))
+
+    def test_a_group_that_ends_on_term_is_not_waited_for_past_its_end(self):
+        leader = subprocess.Popen(["sh", "-c", "sleep 60 & wait"], start_new_session=True)
+        self.addCleanup(lambda: process.group_alive(leader.pid) and os.killpg(leader.pid, signal.SIGKILL))
+        threading.Thread(target=leader.wait, daemon=True).start()
+        time.sleep(0.3)
+        began = time.monotonic()
+        process.kill_group(leader.pid, grace=60)
+        self.assertLess(time.monotonic() - began, 10)
+        self.assertFalse(process.group_alive(leader.pid))
+
+    def test_a_killed_member_not_yet_reaped_is_not_alive(self):
+        """An exited process its parent has not reaped yet runs nothing: the group is gone, on every OS."""
+        leader = subprocess.Popen(["sh", "-c", "exec sleep 60"], start_new_session=True)
+        self.addCleanup(leader.wait)
+        os.killpg(leader.pid, signal.SIGKILL)
+        time.sleep(0.5)  # dead, and not reaped: nothing here waits on it
+        self.assertFalse(process.group_alive(leader.pid))
 
 class BuildIdTest(unittest.TestCase):
     def test_stable_and_blind_to_tests_and_caches(self):

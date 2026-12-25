@@ -1,6 +1,6 @@
 """The factory's versioned stores in its state folder: the one owner of their names and versions.
 
-A store's format is never migrated. A change to it is a new version, and the version is in the file's name
+A store's format (its tables) is never migrated. A change to it is a new version, and the version is in the file's name
 (`<name>.v<N><suffix>`), so code of another version (an older build still finishing the runs pinned to it) keeps its
 own file and nothing reads across versions. Every store whose format has a version is listed in STORES, and its code
 takes its path from `path` (a test refuses a `.v<N>` name built anywhere else), so a new store is cleaned up like the
@@ -16,6 +16,9 @@ session's CLI that isn't upgraded loses its old file at the next upgrade and sta
 
 Standard library only and imports nothing of the factory: an upgrade loads an installed build's own copy of this file
 by its path to learn which files that build uses.
+An index that only speeds a read is not format: a store declares its indexes apart from its tables, and `open_db`
+makes them in place (`CREATE INDEX IF NOT EXISTS`), so a store gains one with no new version, an older file keeps its
+rows, and an older build neither sees nor needs it. An index that is a rule (UNIQUE) is format.
 """
 
 from __future__ import annotations
@@ -54,13 +57,15 @@ STORES = (
     # the last run number each flow took in each second on this machine, which every run log's version numbers on
     # from: its form never changes (a new version would number from 0 again)
     Store("run-ids", 1, ".db", "sfactory/runlog.py"),
-    # every read of a flow that decides at its trigger (sdlc.trigger_read): when, what it found, the run it started
-    Store("trigger-reads", 1, ".db", "sfactory/runlog.py"),
+    # retired: a flow's reads at its trigger are Temporal's (engine/attributes.py READ). No code makes version 2, so an
+    # upgrade deletes version 1 as any older version
+    Store("trigger-reads", 2, ".db"),
     Store("api", 1, ".db", "engine/tokens.py"),
     # what was seen, by project: one JSON file each; 2: the newest succeeded rollout too
     Store("production-events", 2, "", "engine/watch.py"),
     Store("agent-proof", 1, ".json", "sfactory/agentprobe.py"),  # what the agent probe last proved, by project
     Store("lane", 1, ".db", "sfactory/merge/queue.py", "FACTORY_LANE_DB"),  # the landing lane's order and outcomes
+    Store("line", 1, ".db", "sfactory/limits.py"),  # the crossings a person ended the stop for
     Store("support", 1, ".db", "runtime/factory_runtime/support/bindings/sqlite/store.py", "FACTORY_SUPPORT_DB"),
 )
 BY_NAME = {s.name: s for s in STORES}
@@ -74,11 +79,18 @@ def path(state: Path, name: str) -> Path:
     return Path(named).expanduser() if named else state / store.file
 
 
-def open_db(path: Path, schema: str, timeout: float) -> sqlite3.Connection:
+_INDEXED: set[tuple[str, int, str]] = set()  # (file, its inode, its indexes) this process made sure of
+
+
+def open_db(path: Path, schema: str, timeout: float, indexes: str = "") -> sqlite3.Connection:
     """A connection to the SQLite store at `path`. A new file is made whole before anyone can open it: built under a
     name of its own (WAL journal, then `schema`), then linked into place, which fails when another process got there
     first, and theirs is kept. So no connection ever switches a file's journal mode while another holds it, the one
-    change SQLite refuses at once (database is locked) whatever the timeout, and a file in place never changes form."""
+    change SQLite refuses at once (database is locked) whatever the timeout, and a file in place never changes form.
+    `schema` is the store's format, its tables (and any index that is a rule, a UNIQUE one): a change to it is a new
+    version. `indexes` are access aids (`CREATE INDEX IF NOT EXISTS`): made in place the first time this process opens
+    the file, with no new version, so an older file gains them and keeps every row, and an older build neither sees nor
+    needs them."""
     if not path.exists():
         path.parent.mkdir(parents=True, exist_ok=True)
         fd, made = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.", suffix=".new")
@@ -86,7 +98,7 @@ def open_db(path: Path, schema: str, timeout: float) -> sqlite3.Connection:
         try:
             with closing(sqlite3.connect(made)) as con:
                 con.execute("PRAGMA journal_mode=WAL")
-                con.executescript(schema)
+                con.executescript(schema + indexes)
             try:
                 os.link(made, path)
             except FileExistsError:
@@ -94,7 +106,11 @@ def open_db(path: Path, schema: str, timeout: float) -> sqlite3.Connection:
         finally:
             for name in (made, *(made + s for s in SIDECARS)):
                 Path(name).unlink(missing_ok=True)
-    return sqlite3.connect(path, timeout=timeout)
+    con = sqlite3.connect(path, timeout=timeout)
+    if indexes and (key := (str(path), os.stat(path).st_ino, indexes)) not in _INDEXED:
+        con.executescript(indexes)
+        _INDEXED.add(key)
+    return con
 
 
 def named(envs: Iterable[Mapping[str, str]]) -> dict[str, set[Path]]:

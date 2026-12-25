@@ -70,6 +70,21 @@ class Settings(unittest.TestCase):
         self.assertEqual([found.flow("feed", t) for t in (False, True)], ["mend-feed", "mend-feed"])
         self.assertEqual([found.flow("ci", t) for t in (False, True)], ["support", "support-diagnose"])
 
+    def test_supports_own_flows_are_what_its_config_and_the_catalog_name_and_it_takes_none_of_them(self):
+        """Its triage flows (support.toml), every flow an operation starts, every `support.*` action's flow (the
+        catalog), and a project's own [support.flows]: the one list, read from where each is named."""
+        catalog = sdlc.load_catalog()
+        named = {supportsettings.OWN["flows"]["light"], supportsettings.OWN["flows"]["agent"],
+                 *(op["flow"] for op in supportsettings.OWN["operation"] if op.get("flow")),
+                 *(a["flow"] for n, a in catalog.actions.items() if n.startswith("support.") and a.get("flow"))}
+        self.assertEqual(supportsettings.OWN_FLOWS, named)
+        self.assertTrue(named >= {"support", "support-diagnose", "support-sync", "support-close"})
+        found = self.config(FEED).support
+        for flow_id in (*named, "mend-feed"):
+            self.assertFalse(found.takes(flow_id), flow_id)
+        self.assertTrue(found.takes("feature-delivery"))
+        self.assertEqual(found.flow("ci", False), supportsettings.OWN["flows"]["light"])
+
     def test_the_factorys_own_kinds_and_operations_are_one_list_that_holds_together(self):
         own = supportsettings.OWN
         raises = {k["name"]: set(k["raises"]) for k in own["kind"]}
@@ -80,8 +95,10 @@ class Settings(unittest.TestCase):
         self.assertEqual(len(supportsettings.OWN_OPERATIONS), len(own["operation"]))
         for op in own["operation"]:
             with self.subTest(op["id"]):
-                self.assertLessEqual(set(op) - {"id", "says", "kinds", "known", "needs", "events", "when"}, set())
+                self.assertLessEqual(set(op) - {"id", "says", "kinds", "known", "needs", "events", "when", "mode", "flow"},
+                                     set())
                 self.assertIn(op["known"], ("world", "always", "triage"))
+                self.assertIn(op.get("mode", "auto"), supportsettings.MODES)
                 self.assertLessEqual(set(op["kinds"]), set(raises))
                 self.assertLessEqual(set(op.get("events", ())), set().union(*(raises[k] for k in op["kinds"])))
 
@@ -112,7 +129,7 @@ class Settings(unittest.TestCase):
             ('[support]\nenabled = "yes"', "support.enabled must be true or false"),
             ('[support]\nmax_handling = 0', "support.max_handling must be a whole number above 0"),
             ('[support]\nmax_handling = true', "support.max_handling must be a whole number above 0"),
-            ('[support]\nlog_lines = "many"', "support.log_lines must be a whole number above 0"),
+            ('[support]\nmax_handling = "many"', "support.max_handling must be a whole number above 0"),
             ('[support]\noperations = { rerun-ci = "maybe" }', "support.operations is"),
             ('[support]\noperations = "auto"', "support.operations is"),
             ('[support]\nflows = { ci = 1 }', "[support.flows] is"),

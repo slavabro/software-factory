@@ -12,11 +12,41 @@ from collections import Counter
 from collections.abc import Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from typing import Any, Generic, NamedTuple, TypeVar
-from urllib.parse import urlencode
+from urllib.parse import parse_qsl, urlencode, urlsplit
 
 T = TypeVar("T")
 RESERVED = ("view", "group", "sort", "q", "per", "page", "hide")
 PAGE_SIZES = (25, 50, 100)
+ALL = "all"  # the window of every record, whenever: what a view shows until the person picks a shorter one
+# source: the calendar, in days: two weeks, a month, a quarter, a year (the windows a person picks a view's from)
+WINDOWS = (14, 30, 91, 365)
+
+
+def window(raw: str | None) -> int | None:
+    """The days a view's `days` address key asks for; anything else (none, `all`, not a count) is every record."""
+    return int(raw) if raw and raw.isdigit() and int(raw) > 0 else None
+
+
+def window_words(days: int | None) -> str:
+    """A window as a page says it after what it counts: "in the last 30 days", or "so far"."""
+    return "so far" if days is None else "in the last day" if days == 1 else f"in the last {days} days"
+
+
+def fold(items: Sequence[T], needs: Callable[[T], bool], glance: int) -> tuple[list[T], list[T]]:
+    """(shown, folded): every item that needs the person (waiting on them, failing, held, overdue) is shown however
+    many there are, and `glance` of the rest, in the items' order; the others fold behind "N more"."""
+    shown: list[T] = []
+    rest: list[T] = []
+    others = 0
+    for x in items:
+        if needs(x):
+            shown.append(x)
+        elif others < glance:
+            shown.append(x)
+            others += 1
+        else:
+            rest.append(x)
+    return shown, rest
 
 
 @dataclass(frozen=True)
@@ -159,6 +189,11 @@ class State(Generic[T]):
         kept = [(k, now[k]) for k in keys if now.get(k) and now[k] != default.get(k)]
         joint = "&" if "?" in self.spec.path else "?"  # a list scoped by its path (one project's) keeps that scope
         return self.spec.path + (f"{joint}{urlencode(kept)}" if kept else "")
+
+    def query(self) -> dict[str, str]:
+        """The list's own choices as its address keeps them (`url`), with its scope: what a control beside the list
+        keeps when it changes something else (a time window)."""
+        return dict(parse_qsl(urlsplit(self.url()).query))
 
     def cleared_url(self) -> str:
         return self.url(q="", **{f.key: "" for f in self.spec.facets})

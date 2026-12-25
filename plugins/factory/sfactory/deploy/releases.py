@@ -1,6 +1,6 @@
 """What can ship: a product's releases, newest first, each with CI's verdict (docs/designs/deployments.md §4).
 
-One source per `release` option (policy.py): `SOURCES[deploy.release](root, branch, ci policy, limit)`. The first,
+One source per `release` option (policy.py): `SOURCES[deploy.release](root, branch, ci policy, running=versions)`. The first,
 "merges", is each commit the default branch moved to, on its first-parent line from the checkout's last fetch: each
 merge, each change the lane landed by moving the branch to its head, each push by hand; never a PR's own commits
 before the one it merged as (`records.landed_as`), which a fast-forward puts on that line too. It is releasable once CI passed on it, by the one
@@ -10,13 +10,13 @@ and one more option in policy.py; nothing that reads releases changes.
 
 from __future__ import annotations
 
+import itertools
 import subprocess
-from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any, Callable, Iterable
 
-from .. import gh
+from .. import atonce, gh
 from ..merge.checks import State, judge
 from ..merge.decide import Policy
 from ..merge.forge import ForgeError
@@ -24,7 +24,6 @@ from ..merge.github import GitHubForge
 from .records import landed_as, pr_of
 
 PASSED, FAILED, RUNNING, NONE = "passed", "failed", "running", "none"  # CI's verdict on a release
-SCAN = 10  # first-parent commits read per release asked for, at most: a landed branch's own commits are passed over
 
 
 @dataclass(frozen=True)
@@ -65,30 +64,50 @@ def _ci(root: Path, sha: str, policy: Policy, tip: bool) -> str:
     return said
 
 
-def merges(root: Path, branch: str, policy: Policy, limit: int = 15) -> list[Release]:
-    """The newest `limit` commits the default branch moved to, as releases, newest first; GhError when GitHub can't
-    be read. The first-parent line is read a page at a time until that many are found (at most SCAN pages)."""
-    if limit < 1:
-        return []
-    found: list[str] = []
-    tip = ""
-    with ThreadPoolExecutor(max_workers=8) as pool:
-        for page in range(SCAN):
-            shown = subprocess.run(["git", "log", "--first-parent", "--format=%H", "-n", str(limit), "--skip",
-                                    str(page * limit), f"origin/{branch}"], cwd=root, capture_output=True, text=True)
-            if shown.returncode != 0:
-                raise gh.GhError(f"origin/{branch} can't be read in the checkout: {shown.stderr.strip()[:200]}")
-            commits = shown.stdout.split()
-            tip = tip or (commits[0] if commits else "")
-            found += [sha for sha, kept in zip(commits, pool.map(lambda c: landed_as(str(root), c), commits)) if kept]
-            if len(found) >= limit or len(commits) < limit:  # enough, or the line ends here
-                break
+def merges(root: Path, branch: str, policy: Policy, running: Iterable[str] = ()) -> list[Release]:
+    """The commits the default branch moved to, as releases, newest first, as far down its first-parent line as a
+    delivery decision needs: to every version `running` (delivery never goes back past one), else to the newest that
+    passed CI (what a first environment takes); the whole line when neither is on it. GhError when GitHub can't be
+    read. The work follows what is new since what runs, not the branch's history."""
+    running = tuple(running)
+    found: list[Release] = []
+    at_once = atonce.machine().remote  # each read asks the forge
+    with subprocess.Popen(["git", "log", "--first-parent", "--format=%H", f"origin/{branch}"], cwd=root,
+                          stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True) as shown:
+        assert shown.stdout is not None
+        line = (sha.strip() for sha in shown.stdout)
+        tip = ""
 
-        def one(sha: str) -> Release:
+        def one(sha: str) -> Release | None:
+            if not landed_as(str(root), sha):
+                return None
             pr = pr_of(str(root), sha)
             return Release(sha, _ci(root, sha, policy, sha == tip), pr[0] if pr else None, pr[1] if pr else "")
 
-        return list(pool.map(one, found[:limit]))
+        def reached(sha: str) -> bool:
+            """Every running version is read, or the line is past it (it is not in `sha`'s history)."""
+            return all(any(r.version == v for r in found) or not _holds(root, sha, v) for v in running)
+
+        while batch := list(itertools.islice(line, at_once)):  # read side by side, judged in order
+            tip = tip or batch[0]
+            for sha, release in zip(batch, atonce.run(one, batch, at_once)):
+                if running and reached(sha):
+                    shown.kill()
+                    return found
+                if release is not None:
+                    found.append(release)
+                    if not running and release.ci == PASSED:
+                        shown.kill()
+                        return found
+        if shown.wait() != 0:
+            raise gh.GhError(f"origin/{branch} can't be read in the checkout: {shown.stderr.read().strip()}")
+    return found
+
+
+def _holds(root: Path, commit: str, version: str) -> bool:
+    """`version` is in `commit`'s history (git: it is an ancestor, or the commit itself)."""
+    return subprocess.run(["git", "merge-base", "--is-ancestor", version, commit], cwd=root,
+                          capture_output=True).returncode == 0
 
 
 SOURCES: dict[str, Callable[..., list[Release]]] = {"merges": merges}  # one per policy.RELEASE option

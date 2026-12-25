@@ -41,7 +41,7 @@ from typing import Any
 
 from ..causes import TEMPFAIL
 from .. import config as config_mod
-from .. import runlog
+from .. import gh as gh_mod, runlog
 from ..events import LANE_HEADS, commit_of
 from . import queue
 from . import rollouts as rollouts_mod
@@ -60,7 +60,6 @@ FIRST = "landing:first"  # marked to go first: it jumps the line, and may pass a
 BRANCH = LANE_HEADS  # the lane's own branches, lane/<number>: a candidate's checks run there
 OUT_MARKER = "<!-- lane:out -->"
 OUTCOMES = ("conflict", "checks", "rules")  # why a change was put out: its resolve step, its build, a person
-LOG_SHOWN = 120  # lines of the failed jobs' log written on the pull request
 REVERTS = re.compile(r"^Reverts\s+(?:[\w.-]+/[\w.-]+)?#(\d+)\b", re.M)  # the body the forge writes for a revert
 
 
@@ -345,9 +344,12 @@ class Lane:
                   base=entry.base if against is None else against)
         self.say(f"PUT OUT #{entry.pr}: {reason}")
         body = f"{OUT_MARKER}\n**Put out of the lane:** {reason}."
-        if log:
-            tail = "\n".join(log.splitlines()[-LOG_SHOWN:])
-            body += f"\n\n<details><summary>The failed jobs' log</summary>\n\n```\n{tail}\n```\n</details>"
+        if log:  # kept as its excerpt ([logs] excerpt_lines); its end, when longer than the forge takes
+            fold = ("<details><summary>The failed jobs' log</summary>\n\n```\n", "\n```\n</details>")
+            cut = "(cut to what a comment may hold: the lane's record has all of it)\n"
+            room = gh_mod.BODY_CHARS - len(body) - len("\n\n") - sum(map(len, fold))
+            shown = log if len(log) <= room else cut + log[-(room - len(cut)):]
+            body += f"\n\n{fold[0]}{shown}{fold[1]}"
         try:
             self.forge.comment(entry.pr, body)
             self.forge.set_label(entry.pr, LABEL, False)
@@ -364,8 +366,9 @@ class Lane:
 def unknown_labelled(project: str, forge: Forge) -> list[int]:
     """The open pull requests labelled for the lane that it does not hold: labelled by hand, or put out and labelled
     again."""
-    known = {e.pr: e.state for e in queue.entries(project)}
-    return [n for n in forge.labelled(LABEL) if known.get(n) not in (*queue.WAITING, queue.LANDED)]
+    labelled = tuple(forge.labelled(LABEL))
+    known = {e.pr: e.state for e in queue.entries(project, prs=labelled)} if labelled else {}
+    return [n for n in labelled if known.get(n) not in (*queue.WAITING, queue.LANDED)]
 
 
 def carried(project: str, found: list[rollouts_mod.Rollout], contains: rollouts_mod.Contains,
@@ -374,9 +377,7 @@ def carried(project: str, found: list[rollouts_mod.Rollout], contains: rollouts_
     the rollout carrying it or None, its state, the rollout's key). The one reading the lane records (`follow`) and
     looks for work by (`pending`)."""
     out = []
-    for entry in queue.entries(project, (queue.LANDED,)):
-        if entry.rollout_state in rollouts_mod.FINAL:
-            continue
+    for entry in queue.entries(project, (queue.LANDED,), rollout_not_in=tuple(rollouts_mod.FINAL)):
         carrier = rollouts_mod.carrying(found, entry.landed, contains)
         out.append((entry, carrier, rollouts_mod.state(carrier), (carrier.id or carrier.version) if carrier else ""))
     return out
@@ -394,7 +395,7 @@ def pending(project: str, base: str, forge: Forge, rollouts: rollouts_mod.Read |
         return "waiting: " + ", ".join(f"#{e.pr}" for e in waiting)
     if words := owed(project):
         return "a run waits for the lane's word on " + ", ".join(f"#{w['data']['pr']}" for w in words)
-    if landed := [e for e in queue.entries(project, (queue.LANDED,)) if e.rollout_state not in rollouts_mod.FINAL]:
+    if landed := queue.entries(project, (queue.LANDED,), rollout_not_in=tuple(rollouts_mod.FINAL)):
         if rollouts is None or contains is None:  # no record to read it from: the lane's run reads it
             return "the rollout of " + ", ".join(f"#{e.pr}" for e in landed) + " is not recorded yet"
         try:
