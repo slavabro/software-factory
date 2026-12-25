@@ -113,8 +113,9 @@ plan has none.
 - **No gap at a handover.** A run that waits on a person, or one not begun, holds nothing until the worker's first
   activity. Every face's start and signal (an answer, a resume, a start by hand, an action, an event, the spend switch,
   a rollout and its yes) waits for its record (`engine/recorded.py`, read your writes), and that wait holds the
-  machine; the record is written by the worker's activity, which holds it by then. A test pins that every such
-  service function waits there.
+  machine; the record is written by the worker's activity, which holds it by then. A flow's own `recorded` Update
+  says when its record shows the change (`confirmed`); with no worker polling, the face is told at once that it is
+  not yet seen. A test pins that every such service function waits there, and that no page waits on a run.
 - **Held through a dark wake, woken from one only where it may be.** A Mac that slept anyway wakes for maintenance
   every few minutes and goes straight back, and holding off idle sleep (`-i`) does not stop that. So a hold also asks
   for no system sleep (`-s`), which macOS honours on AC only; with no gap between holds, that keeps a Mac that is
