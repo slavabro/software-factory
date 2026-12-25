@@ -27,14 +27,14 @@ from __future__ import annotations
 from datetime import timedelta
 
 from temporalio import workflow
-from temporalio.common import RetryPolicy, VersioningBehavior
+from temporalio.common import VersioningBehavior
 from temporalio.exceptions import ActivityError
 
 with workflow.unsafe.imports_passed_through():
+    from factory_runtime.process import STEP_RETRY
     from engine.models import RolloutCheck, RolloutInput, RolloutProgress
 
 YES_WITHIN = timedelta(days=7)  # a wave waiting for a person's yes this long: the rollout stops
-ASK_ONCE = RetryPolicy(maximum_attempts=1)
 FALLEN = ("degraded", "down")  # a debounced health that fails a soak (watch.py WORSE)
 
 
@@ -123,7 +123,7 @@ class RolloutWorkflow:
         try:
             await workflow.execute_activity(
                 "production_done", args=[inp.project, inp.environment, self._p],
-                retry_policy=ASK_ONCE, summary="log how it ended")
+                retry_policy=STEP_RETRY, summary="log how it ended")
         except ActivityError:
             pass  # the action log is a record of it, not part of it: the result says the same
         await workflow.wait_condition(workflow.all_handlers_finished)  # every `recorded` asked is answered
@@ -139,7 +139,7 @@ class RolloutWorkflow:
                 if workflow.patched("rollout-says-it-waits"):  # in the action log; the machine is not held for it
                     await workflow.execute_activity(
                         "production_waits", args=[inp.project, inp.environment, self._p],
-                        retry_policy=ASK_ONCE, summary=f"log that wave {n} waits for a yes")
+                        retry_policy=STEP_RETRY, summary=f"log that wave {n} waits for a yes")
                 if not await self._waited(lambda: self._yes >= n, YES_WITHIN):
                     raise Stop("stopped", f"wave {n} had no yes within {YES_WITHIN.days} days")
             self._doing("asking")
@@ -148,7 +148,7 @@ class RolloutWorkflow:
                 try:
                     asked[key] = await workflow.execute_activity(
                         "production_request", args=[inp.project, key, inp.version, inp.by], result_type=str,
-                        retry_policy=ASK_ONCE,
+                        retry_policy=STEP_RETRY,
                         summary=f"ask {key} for {inp.version[:7]}")
                 except ActivityError as e:
                     raise Stop("stopped", f"wave {n}: {key} couldn't be asked: {_why(e)}") from None

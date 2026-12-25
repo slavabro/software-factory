@@ -1050,13 +1050,6 @@ def _paged(items: list[Any], p: dict[str, str]) -> list[Any]:
     return items[(page - 1) * per:page * per]
 
 
-def _bounded(p: dict[str, str], key: str, default: int, most: int) -> int:
-    try:
-        return max(1, min(int(p.get(key) or default), most))
-    except ValueError:
-        raise Refused(f"{key}: give a number") from None
-
-
 def _window(p: dict[str, str]) -> int | None:
     """The `days` a read is narrowed to: none or `all` is every record (a view's window is the person's, never ours)."""
     raw = (p.get("days") or "").strip()

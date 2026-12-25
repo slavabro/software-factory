@@ -7,13 +7,13 @@ from __future__ import annotations
 
 
 from temporalio import workflow
-from temporalio.common import RetryPolicy, VersioningBehavior
+from temporalio.common import VersioningBehavior
 
 with workflow.unsafe.imports_passed_through():
+    from factory_runtime.process import STEP_RETRY
     from engine.models import SweepResult
 
 
-ONCE = RetryPolicy(maximum_attempts=1)
 
 
 @workflow.defn(name="TestServerSweep", versioning_behavior=VersioningBehavior.PINNED)
@@ -21,9 +21,9 @@ class TestServerSweep:
     @workflow.run
     async def run(self) -> SweepResult:
         sweeping = workflow.start_activity("sweep_test_servers", result_type=SweepResult,
-                                           retry_policy=ONCE, summary="Stop test servers whose test run is gone")
+                                           retry_policy=STEP_RETRY, summary="Stop test servers whose test run is gone")
         sending = workflow.start_activity("send_missed", result_type=list[str],
-                                          retry_policy=ONCE, summary="Send the news and signals that were missed")
+                                          retry_policy=STEP_RETRY, summary="Send the news and signals that were missed")
         try:  # side by side: one failing holds back neither, and the pass fails saying so
             told: list[str] = await sending
         finally:
