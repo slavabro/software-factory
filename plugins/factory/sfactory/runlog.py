@@ -991,14 +991,14 @@ class TriggerRead:
 def read_at_trigger(project: str, process: str, trigger: str, event: str, idle: bool, said: str,
                     run: str = "") -> None:
     """Record a read a flow made at its trigger (flow_start): every one, whether it started a run or not."""
-    with contextlib.closing(_store(stores.path(_state(), "trigger-reads"), READS)) as con, con:
+    with contextlib.closing(store(beside("trigger-reads"), READS)) as con, con:
         con.execute("INSERT INTO reads VALUES(?,?,?,?,?,?,?,?)",
                     (project, process, now(), trigger, event, int(idle), said, run))
 
 
 def trigger_reads(project: str, process: str, since: str = "") -> list[TriggerRead]:
     """The reads a flow made at its trigger since `since` (all when ""), oldest first."""
-    with contextlib.closing(_store(stores.path(_state(), "trigger-reads"), READS)) as con:
+    with contextlib.closing(store(beside("trigger-reads"), READS)) as con:
         rows = con.execute("SELECT at, trigger, event, idle, said, run FROM reads WHERE project=? AND process=? AND at>=? "
                            "ORDER BY at", (project, process, since)).fetchall()
     return [TriggerRead(at, trigger, event, bool(idle), said, run) for at, trigger, event, idle, said, run in rows]
