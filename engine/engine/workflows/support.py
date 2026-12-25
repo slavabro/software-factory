@@ -33,7 +33,8 @@ class SupportSignal:
         until = inp.until or (workflow.now() + BUILD_DEADLINE).isoformat()
         said: str = await workflow.execute_activity(
             "support_take", inp, result_type=str, start_to_close_timeout=TRY, schedule_to_close_timeout=KEEP_TRYING,
-            retry_policy=RetryPolicy(maximum_interval=timedelta(minutes=5)), summary="write the signal into the case log")
+            retry_policy=RetryPolicy(), summary="write the signal into the case log")  # Temporal's own backoff: nothing
+        # else sends the signal again, and its write is once per signal id
         if said == BEHIND:
             if workflow.now() >= dt.datetime.fromisoformat(until):
                 raise ApplicationError(f"the repo stayed ahead of this engine build until {until}", non_retryable=True)
@@ -44,7 +45,7 @@ class SupportSignal:
         try:
             await workflow.execute_activity(
                 "support_sweep", SweepInput(repo=inp.repo), result_type=list[str], start_to_close_timeout=TRY,
-                retry_policy=RetryPolicy(maximum_attempts=3), summary="wake the cases that are due")
+                retry_policy=RetryPolicy(maximum_attempts=1), summary="wake the cases that are due")
         except ActivityError as e:
             if isinstance(e.cause, CancelledError):
                 raise
