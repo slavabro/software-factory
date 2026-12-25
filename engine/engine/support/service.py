@@ -68,7 +68,7 @@ def _run_says(settings: EngineSettings, run_id: str, lines: int) -> str:
         tail = log.read_text(errors="replace").splitlines()[-lines:]
     except OSError:
         tail = ["(it left no engine log)"]
-    return "\n".join([f"run {run_id}: {runlog.why(run) or run.result or 'open'}", *tail])
+    return "\n".join([f"run {run_id}: {runlog.why(run) or run.result or 'open'} (its whole log: {log})", *tail])
 
 
 def _log_text(settings: EngineSettings, root: Path, cfg: Any, case: model.Case, attempts: list[model.Attempt]) -> str:

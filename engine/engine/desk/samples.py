@@ -146,7 +146,9 @@ def setup() -> str:
     """Setting up a new flow from the repo's own skills: the form, then what it can use."""
     skills = {"design-task": "Designs a task by key.", "implement-feature": "Builds an approved design.",
               "review-code": "Reviews a branch's diff."}
-    return pages.setup_page(settings(), PROJECT, skills, TOKEN)
+    scripts = {"factory:skillcheck": "Lints the repo's skills, commands, subagents and CLAUDE.md files.",
+               "factory:verify": "Runs the project's [verify] commands."}
+    return pages.setup_page(settings(), PROJECT, skills, scripts, TOKEN)
 
 
 def templates() -> str:
@@ -579,6 +581,29 @@ def confirm_settings() -> str:
                                           {"order": "Now,Next"}, TOKEN)
 
 
+PROJECT_TOML = """[verify]
+commands = ["make test"]
+
+[limits]
+window = 30
+
+[landing]
+unasked = ["quick-change", "fix"]
+"""
+
+
+def project_settings() -> str:
+    """A project's Settings tab: every setting of its .factory.toml, three set by the project, the rest defaults."""
+    from engine.desk import settings_pages
+    from engine.factory import config, settingskinds
+
+    root = Path("/sample/acme-shop")
+    cfg = config.parse(root, PROJECT_TOML, root / config.CONFIG_NAME, project=PROJECT)
+    rows = [r | {"writable": settingskinds.writable(r["name"])} for r in config.settings_shown(cfg, PROJECT_TOML)]
+    view = {"project": PROJECT, "ref": "origin/main", "settings": rows}
+    return settings_pages.settings_page(settings(), PROJECT, view, "", TOKEN, "")
+
+
 def decide() -> str:
     """A merge approval with the report's page, a form's answers and its one box to tick before Approve."""
     b = {"run": "feature-delivery-20261201-085000-1a2b", "project": PROJECT, "process": "feature-delivery",
@@ -605,7 +630,8 @@ PAGES: dict[str, Callable[[], str]] = {"run": run, "run-going": run_going, "flow
                                        "production-list": production_list, "costs": costs, "confirm": confirm,
                                        "message": message, "error": error,
                                        "act": act, "new-task": new_task, "settings": tasks_settings_page,
-                                       "confirm-settings": confirm_settings, "decide": decide}
+                                       "confirm-settings": confirm_settings, "decide": decide,
+                                       "project-settings": project_settings}
 
 ROUTES: dict[str, str] = {"/": "overview", "/flows": "flows", "/engine": "engine", "/fleet": "fleet",
                           "/costs": "costs", "/production": "production-list"}
@@ -633,6 +659,7 @@ UNSAMPLED: dict[str, str] = {
     "/backlog": "no sample yet: with no ?project the index of every repo's backlog, with one its board",
     "/backlog/new": "needs ?project: under /sample/new-task",
     "/backlog/settings": "needs ?project: under /sample/settings",
+    "/settings": "needs ?project: under /sample/project-settings",
     "/deploy": "answers 404 without ?id=: a sample is of one run, under /sample/deploy",
     "/confirm": "needs ?action: one confirm step, under /sample/confirm",
     "/log": "needs ?run: an engine run's log as text, not a page",

@@ -7,6 +7,7 @@ deterministic commands around its steps. The one record every executor writes (a
     set_subject(run_id, target, subject)        what a run acts on, once it has it (a run that made its task)
     set_workflow(run_id, workflow) / hold(run_id, why)   the engine's workflow running it; what it waits for besides a
                                                 step ("spend": its next agent step waits for the spend switch)
+    of_workflow(workflow) -> Run | None         the run a workflow runs, by its id (a face reads back what it started)
     await_event(run_id, events, match) / waiting(run)   its open script step waits for an event (held "event")
     begin(run_id, step, model) -> StepRow       a step starts (its attempt counted); one step is open at a time
     end(run_id, result) -> StepRow              the open step ends: ok, failed, or a human step's outcome
@@ -69,6 +70,7 @@ CREATE INDEX IF NOT EXISTS runs_recent ON runs(project, started);  -- a project'
 CREATE INDEX IF NOT EXISTS runs_started ON runs(started);  -- the latest runs, runs since (recent, started_since)
 CREATE INDEX IF NOT EXISTS runs_open ON runs(started) WHERE ended IS NULL;  -- the open runs (open_runs: wake, places)
 CREATE INDEX IF NOT EXISTS runs_execution ON runs(execution);  -- a workflow's run (started_by, a start's retry)
+CREATE INDEX IF NOT EXISTS runs_workflow ON runs(workflow);  -- the run a face started (of_workflow)
 CREATE INDEX IF NOT EXISTS hooks_run ON hooks(run, seq);  -- a run's hooks (hooks, waits, woke)
 CREATE INDEX IF NOT EXISTS runs_handover ON runs(json_extract(data, '$.handover'));  -- a handover's run (find data=)
 """
@@ -624,6 +626,18 @@ def started_by(execution: str) -> Run | None:
     con = connect()
     try:
         row = con.execute(f"SELECT {RUN_COLUMNS} FROM runs WHERE execution=?", (execution,)).fetchone()
+        return _load(con, row) if row else None
+    finally:
+        con.close()
+
+
+def of_workflow(workflow: str) -> Run | None:
+    """The run the engine's workflow `workflow` (its id) runs; None while it has not recorded it. By key: it reads
+    one run, however long the log."""
+    con = connect()
+    try:
+        row = con.execute(f"SELECT {RUN_COLUMNS} FROM runs WHERE workflow=? ORDER BY started DESC LIMIT 1",
+                          (workflow,)).fetchone()
         return _load(con, row) if row else None
     finally:
         con.close()

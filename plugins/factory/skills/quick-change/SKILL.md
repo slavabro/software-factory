@@ -14,7 +14,8 @@ The task key is the first word of `$ARGUMENTS` (the `#` is optional). This flow 
 The project's guidance, if given below or in `<sdlc dir>/guidance/quick-change.md`, adds its own rules for building.
 Follow it and the repo's CLAUDE.md files for every folder you touch.
 
-1. `factory task show KEY --json`: the body and its `comments` are the ask and its acceptance criteria. No key: stop.
+1. The task is the task file your step's context names (by hand, `factory task show KEY --json`): the ask and its
+   comments are what to build and its acceptance criteria. No key: stop.
 2. **Is it small?** Before you change anything: if the task needs more than a local change (a second area, stored
    data, an API, a security behaviour, a decision that is the principal's), touch no file and return the step's
    result as blocked, asking "needs the full flow: <why>". The principal starts the full flow. If it turns out big only once you are
