@@ -647,8 +647,10 @@ asks: each sleep is a new one. A run whose every try fails some new way goes on 
 (the ruler shows the machine time spent on repeated steps); when it comes back to an agent step that would read
 exactly what that step's last attempt read (the same tree, by the outputs record, and each of its `inputs` the same:
 an earlier step's kept file such as the author's answer the review gate judges, a source, a template) and nobody has
-answered since, it asks you, once per such return: continue runs the step, stop stops the run. What sent it back is
-not something it reads: a new failure each round on unchanged work is still no progress. Beyond that, the run's cost cap
+answered since, it asks you, once per such return: continue runs the step, stop stops the run. A failure whose
+route (`on_fail`, `exits`) aims at the step is an input it has not read until its first return there, so that return
+runs, as any changed input does; once read, the step has it: a new failure each round on unchanged work is still no
+progress. Beyond that, the run's cost cap
 (`limits.budget_usd`) and your Stop bound it.
 A way back with no agent or human step on the way round (scripts alone; the world failing a script,
 which runs it again) asks you each time round after the first, whatever the failure, and `factory sdlc check` warns of

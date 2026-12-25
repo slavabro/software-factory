@@ -396,7 +396,9 @@ def _no_progress(project: sdlc.Project, run_id: str, entry: dict[str, Any], row:
     (at a human step, or to a question). The way round changed nothing it reads, so going on cannot change what it
     does. A loop that changes the work or what it is told each round is working (the ruler shows its repeated time);
     one that does not is stuck, decided exactly, with no count and no time. A rerun of the same attempt (the world
-    failed it, or the machine slept through it) is no return. Asked once per return, through the step's ask
+    failed it, or the machine slept through it) is no return. A failure whose route (`on_fail`, `exits`) aims at the
+    step is an input it has not read until its first return there (`_aimed_at`), so that return runs, as any changed
+    input does; once read, a new failure each round on unchanged work is no progress. Asked once per return, through the step's ask
     (`AGAIN`): continue runs the step, stop stops the run. "" when what it reads moved, or someone answered since.
     Called once the step's inputs are prepared (`prepare_inputs`), so a source made for it is what it reads."""
     run = _reload(run_id)
@@ -404,6 +406,8 @@ def _no_progress(project: sdlc.Project, run_id: str, entry: dict[str, Any], row:
     if not earlier or earlier[-1].result == "interrupted" or causes.class_of(earlier[-1].cause) == runlog.WORLD:
         return ""
     last = earlier[-1]
+    if _aimed_at(project, run, row) and not any(_aimed_at(project, run, r) for r in earlier):
+        return ""
     bases = {o["seq"]: o.get("base") or "" for o in runlog.outputs(run_id)}
     if not bases.get(last.seq) or bases.get(last.seq) != bases.get(row.seq):
         return ""
@@ -421,6 +425,24 @@ def _no_progress(project: sdlc.Project, run_id: str, entry: dict[str, Any], row:
                                    "attempt": row.attempt, "ends": ""})
     agentsession.ask(run_id, row.step, question, AGAIN)
     return question
+
+
+def _aimed_at(project: sdlc.Project, run: runlog.Run, row: runlog.StepRow) -> bool:
+    """Whether the step row `row` began because a failure or a routed word sent the work to that step: the row ended
+    right before it sent the work back (`_sends_back`, `_routed`) and its route names this step."""
+    prev = next((r for r in reversed(run.steps) if r.seq < row.seq and r.ended), None)
+    if prev is None:
+        return False
+    by = {e["id"]: e for e in plan(project, run.process)}
+    entry = by.get(prev.step) or {}
+    if prev.result == "failed" and _sends_back(prev, by):
+        back = entry.get("on_fail")
+        target = (entry.get("exits") or {}).get(prev.cause) or (back.get("back_to") if isinstance(back, dict) else "")
+    elif _routed(prev, by):
+        target = (entry.get("exits") or {}).get(prev.cause)
+    else:
+        return False
+    return target == row.step
 
 
 def _reads(project: sdlc.Project, run: runlog.Run, entry: dict[str, Any], row: runlog.StepRow) -> dict[str, Any]:
