@@ -57,6 +57,8 @@ class Reading:
     tasks: tuple[str, ...]  # the window's tasks, oldest first
     until: str
     figures: tuple[Figure, ...]
+    machine: float = 0.0  # the window's machine time, seconds
+    lost: tuple[flowstats.Lost, ...] = ()  # the part of it that brought no value (flowstats.lost): shown, no limit
 
     @property
     def over(self) -> tuple[Figure, ...]:
@@ -68,7 +70,9 @@ class Reading:
 
     def as_dict(self) -> dict[str, Any]:
         return {"window": self.window, "tasks": list(self.tasks), "until": self.until,
-                "figures": [f.as_dict() for f in self.figures], "over": [f.key for f in self.over], "says": self.says()}
+                "figures": [f.as_dict() for f in self.figures], "over": [f.key for f in self.over], "says": self.says(),
+                "machine": self.machine, "lost": flowstats.lost_by_class(self.lost),
+                "lost_parts": [p.as_dict() for p in flowstats.parts(self.lost, by_cause=False)]}
 
 
 def fixes(department: str) -> bool:
@@ -82,15 +86,17 @@ def _merged(units: Sequence[flowstats.Elapsed], end: str) -> flowstats.Elapsed:
     started = min(u.started for u in units)
     return flowstats.Elapsed(units[0].unit, tuple(r for u in units for r in u.runs), started, ended,
                              flowstats.seconds(started, ended or end) or 0.0, sum(u.machine for u in units),
-                             sum(u.person for u in units), sum(u.repeated for u in units), any(u.landed for u in units))
+                             sum(u.person for u in units), sum(u.repeated for u in units), any(u.landed for u in units),
+                             tuple(x for u in units for x in u.lost))
 
 
 def judge(runs: Mapping[str, Sequence[runlog.Run]], plans: Mapping[str, Sequence[Mapping[str, Any]]],
           limits: config_mod.Limits, until: dt.datetime, waits: Mapping[tuple[str, int], float] | None = None,
-          lane: Sequence[Any] = ()) -> Reading:
+          lane: Sequence[Any] = (), **found: Any) -> Reading:
     """The reading of the line. `runs`: each delivery flow's runs; `plans`: each one's plan (flow.plan); `waits`: a
-    person's waits inside agent steps (flow.person_waits); `lane`: the lane's record (merge/queue.py). The window is the last `limits.window` tasks the line
-    started before `until`; a run on no task is not the line's."""
+    person's waits inside agent steps (flow.person_waits); `lane`: the lane's record (merge/queue.py); `found`: what
+    flowstats.rule reads to say where time was lost (outputs, keys, reasons). The window is the last `limits.window`
+    tasks the line started before `until`; a run on no task is not the line's."""
     end = until.isoformat(timespec="microseconds")
     live = {pid: [r for r in rs if r.on("task") and r.result != "skipped" and (runlog.parse_ts(r.started) or until) < until]
             for pid, rs in runs.items()}
@@ -99,7 +105,7 @@ def judge(runs: Mapping[str, Sequence[runlog.Run]], plans: Mapping[str, Sequence
         first[r.subject] = min(first.get(r.subject, r.started), r.started)
     window = sorted(first, key=lambda k: (first[k], k))[-limits.window:]
     chosen = set(window)
-    rules = [flowstats.rule([r for r in rs if r.subject in chosen], plans[pid], until, waits, lane)
+    rules = [flowstats.rule([r for r in rs if r.subject in chosen], plans[pid], until, waits, lane, **found)
              for pid, rs in live.items()]
     units: dict[str, list[flowstats.Elapsed]] = {}
     for rule in rules:
@@ -121,7 +127,7 @@ def judge(runs: Mapping[str, Sequence[runlog.Run]], plans: Mapping[str, Sequence
     }
     figures = tuple(Figure(key, words, key.rpartition("_")[2], values[key][0], getattr(limits, key), values[key][1],
                            values[key][2]) for key, words in config_mod.LIMIT_WORDS.items())
-    return Reading(limits.window, tuple(window), end, figures)
+    return Reading(limits.window, tuple(window), end, figures, machine, tuple(x for t in tasks for x in t.lost))
 
 
 def delivery_flows(project: sdlc.Project) -> dict[str, list[dict[str, Any]]]:
@@ -150,5 +156,7 @@ def read(project: sdlc.Project, until: dt.datetime | None = None) -> Reading:
     every: Iterable[runlog.Run] = [r for rs in runs.values() for r in rs]
     from .merge import queue as lane_queue
 
-    return judge(runs, plans, project.cfg.limits, until, flow.person_waits(project.cfg.project, every, None, until),
-                 lane_queue.entries(project.cfg.project))
+    pid = project.cfg.project
+    return judge(runs, plans, project.cfg.limits, until, flow.person_waits(pid, every, None, until),
+                 lane_queue.entries(pid), outputs=runlog.outputs_of(pid), keys=flow.cause_keys(every),
+                 reasons=runlog.reasons(pid))

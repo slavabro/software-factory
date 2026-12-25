@@ -131,6 +131,10 @@ class TheReading(unittest.TestCase):
         self.assertEqual([f.key for f in got.over], ["open_hours", "failed_percent", "rollout_failed_percent"])
         self.assertEqual(got.says().split("; ")[0], "the oldest open change is 12.0 h, over its limit of 10 h")
         self.assertEqual(got.as_dict()["over"], ["open_hours", "failed_percent", "rollout_failed_percent"])
+        said = got.as_dict()  # the window's time lost is shown beside the figures, against no limit
+        self.assertEqual((said["machine"], said["lost"]),
+                         (10 * H, {"failed": 2 * H, "route": 0, "noop": 0, "repeated": 2 * H}))  # b's watch, c1's
+        # build; b's second build and c2's build (a later run builds again)
 
     def test_one_task_in_two_delivery_flows_is_one_task_from_its_first_start_to_its_last_end(self) -> None:
         got = self.judge({"ship": [run("a", "1", 30, 28, "ok", ("build", 30, 28, "ok"))],

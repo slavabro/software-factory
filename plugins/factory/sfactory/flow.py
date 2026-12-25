@@ -341,6 +341,19 @@ def _cause_lines(run_id: str, step: str) -> list[dict[str, Any]]:
     return found
 
 
+def cause_keys(runs: Iterable[runlog.Run]) -> dict[tuple[str, str, int], str]:
+    """The cause each failed attempt of these runs was kept with (`_failed_again`): (run id, step, attempt) → its
+    cause key, as this rule compares two (`cause_key`); what the ruler reads to tell a round that went back for the
+    same cause (flowstats.lost)."""
+    found: dict[tuple[str, str, int], str] = {}
+    for run in runs:
+        for step in {s.step for s in run.steps if s.result == "failed"}:
+            for item in _cause_lines(run.id, step):
+                if isinstance(item.get("cause"), str) and isinstance(item.get("attempt"), int):
+                    found[(run.id, step, item["attempt"])] = item["cause"]
+    return found
+
+
 def _since_go_on(run_id: str, step: str) -> list[dict[str, Any]]:
     """The causes `step` failed with in this run since a person last said it goes on."""
     found: list[dict[str, Any]] = []
@@ -2243,6 +2256,8 @@ def ruler(project: sdlc.Project, repo: Path, since: dt.datetime, until: dt.datet
             if (runlog.parse_ts(r.started) or until) < until]
     waits = person_waits(project.cfg.project, runs, since, until)
     lane = lane_queue.entries(project.cfg.project)
+    found = {"outputs": runlog.outputs_of(project.cfg.project, since), "keys": cause_keys(runs),
+             "reasons": runlog.reasons(project.cfg.project, since)}  # where time was lost (flowstats.lost)
     flows: dict[str, Any] = {}
     for pid in sorted(project.processes):
         if process and pid != process:
@@ -2254,7 +2269,7 @@ def ruler(project: sdlc.Project, repo: Path, since: dt.datetime, until: dt.datet
             flows[pid] = {"name": str(project.processes[pid].get("name", pid)), "runs": len(mine), "error": str(e)}
             continue
         flows[pid] = {"name": str(project.processes[pid].get("name", pid)), "runs": len(mine),
-                      **flowstats.rule(mine, entries, until, waits, lane).as_dict()}
+                      **flowstats.rule(mine, entries, until, waits, lane, **found).as_dict()}
     return {"project": project.cfg.project, "since": since.isoformat(timespec="seconds"),
             "until": until.isoformat(timespec="seconds"), "flows": flows,
             "settings_changes": settings_changes(project, repo, since, until)}

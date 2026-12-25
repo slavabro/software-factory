@@ -685,6 +685,23 @@ def output_end(run_id: str, seq: int, **found: Any) -> None:
         con.close()
 
 
+def outputs_of(project: str, since: dt.datetime | None = None) -> dict[tuple[str, int], dict[str, Any]]:
+    """Every step attempt's outputs in a project's runs of a window: (run id, step seq) → its row, as `outputs` gives
+    it. One query, as `reasons`."""
+    con = connect()
+    try:
+        sql, args = (f"SELECT o.run, {', '.join('o.' + c for c in OUTPUT_COLUMNS)} FROM outputs o JOIN runs r "
+                     "ON r.id = o.run WHERE r.project=?"), [project]
+        if since:
+            sql += " AND r.started >= ?"
+            args.append(since.astimezone(dt.timezone.utc).isoformat(timespec="microseconds"))
+        rows = con.execute(sql, args).fetchall()
+    finally:
+        con.close()
+    return {(row[0], row[1]): {k: json.loads(v or "[]") if k in _JSON_COLUMNS else v
+                               for k, v in zip(OUTPUT_COLUMNS, row[1:])} for row in rows}
+
+
 def outputs(run_id: str) -> list[dict[str, Any]]:
     """Every step attempt's outputs in the run, in order."""
     con = connect()

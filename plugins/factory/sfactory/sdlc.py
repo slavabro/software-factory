@@ -2521,7 +2521,7 @@ def main(argv: list[str], cfg: Config) -> int:
 
 def _ruler_main(args: argparse.Namespace, cfg: Config) -> int:
     """`ruler`: flow.ruler over the flows as merged on the default branch (as the engine reads them), printed."""
-    from . import flow
+    from . import flow, flowstats
     from .ui import fmt
 
     try:
@@ -2546,6 +2546,12 @@ def _ruler_main(args: argparse.Namespace, cfg: Config) -> int:
     def share(value: float | None) -> str:
         return fmt.share(value, 1) if value is not None else fmt.DASH
 
+    def lost_words(of: dict[str, Any], head: str) -> None:
+        """A window's or a task's time lost (flowstats.lost_said), when it had machine time."""
+        said = flowstats.lost_said([flowstats.Part(**p) for p in of["lost_parts"]], of["machine"], fmt.duration)
+        if said:
+            print(head + said)
+
     print(f"{data['project']} · {data['since'][:16]} to {data['until'][:16]}")
     for pid, f in data["flows"].items():
         if not f["runs"]:
@@ -2563,6 +2569,10 @@ def _ruler_main(args: argparse.Namespace, cfg: Config) -> int:
               + (f" · by class: {classes}" if classes else ""))
         print(f"  machine time on repeated steps {share(f['repeated_share'])} · landings {f['landings']}, "
               f"rollout failed {f['rollouts_failed']} ({share(f['rollout_failed_share'])})")
+        lost_words(f, "  time lost: ")
+        for t in f["tasks"]:  # each task that lost time; a run on no task is in the flow's line only
+            if t["unit"].startswith(flowstats.TASK_UNIT) and t["lost_parts"]:
+                lost_words(t, f"    {t['unit']}: ")
         for sid, s in f["steps"].items():
             if not s["attempts"]:
                 continue

@@ -874,10 +874,13 @@ READS: dict[str, Read] = {r.name: r for r in (
     Read("ruler", "/projects/{project}/ruler", "the ruler over a window (since: 7d, 2w or a date, default 7d; until: "
          "a date, default now; process: one flow): per flow, each task's time split into machine, waiting for a "
          "person and in a queue, failed runs by class, the share of machine time on repeated steps, landings and "
-         "failed rollouts, each step's time and failures; and the settings changes that landed in the window", _ruler),
+         "failed rollouts, each step's time and failures, the machine time lost by class (failed, route, noop, "
+         "repeated: `lost`, where it went: `lost_parts`) beside its `value`, per task and per flow; and the settings "
+         "changes that landed in the window", _ruler),
     Read("limits", "/projects/{project}/limits", "which limit the line is over: each of the ruler's numbers over the "
          "last [limits] window tasks of the delivery flows, against its limit, with what it rests on; `over` names the "
-         "crossed ones (dispatch then starts only a fix to the line)",
+         "crossed ones (dispatch then starts only a fix to the line); beside them, against no limit, the window's "
+         "machine time and the part of it lost, by class (`lost`, `lost_parts`)",
          _limits),
     Read("landing", "/projects/{project}/landing", "the lane onto the default branch: whether it holds and why, the "
          "changes in it in their order and the ones that left it last, each with its state and why (landed, put out "
