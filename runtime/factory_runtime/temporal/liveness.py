@@ -37,6 +37,7 @@ from temporalio.worker import (
 )
 
 from factory_runtime.process.steps import UNTIL_IT_ENDS  # an activity's no time of its own, held alive by its beats
+from factory_runtime.temporal.settings import TemporalSettings
 
 # An activity's heartbeats are sent at most every "per-activity heartbeat timeout * 0.8": a beat each such interval is
 # the slowest pace that keeps every window of the throttle holding one, so each reaches the server within the bound.
@@ -90,10 +91,12 @@ class Liveness(Interceptor):
         self.heartbeat_timeout = heartbeat_timeout
 
     @classmethod
-    def of(cls, settings: Any) -> Liveness:
-        """The rule as settings give it (their `heartbeat_timeout_seconds`; the engine's: engine.toml): what every worker
-        that runs the engine's workflows carries, the engine's own and a test's alike."""
-        return cls(timedelta(seconds=settings.heartbeat_timeout_seconds))
+    def of(cls, settings: Any = None) -> Liveness:
+        """The rule as settings give it (their `heartbeat_timeout_seconds`; the engine's: engine.toml; none: the
+        runtime's own, TemporalSettings'): what every worker that runs the runtime's workflows carries, the engine's
+        own, a product's and a test's alike (WorkerDefinition.worker and testing.make_worker add it)."""
+        seconds = (settings or TemporalSettings).heartbeat_timeout_seconds
+        return cls(timedelta(seconds=seconds))
 
     def workflow_interceptor_class(self, input: WorkflowInterceptorClassInput) -> type[WorkflowInboundInterceptor]:
         bound = self.heartbeat_timeout
@@ -120,7 +123,8 @@ class Liveness(Interceptor):
 
         class Inbound(ActivityInboundInterceptor):
             def init(self, outbound: ActivityOutboundInterceptor) -> None:
-                super().init(Outbound(outbound))
+                self.sends = Outbound(outbound)
+                super().init(self.sends)
 
             async def execute_activity(self, input: ExecuteActivityInput) -> Any:
                 info = activity.info()
@@ -129,7 +133,10 @@ class Liveness(Interceptor):
                     return await self.next.execute_activity(input)
                 word = _Word(heard(info.activity_type, at=info.started_time.isoformat(timespec="microseconds")))
                 token = _WORD.set(word)
-                beating = asyncio.create_task(_beat(word, pace))
+                # the beats go through the outbound chain itself, on this loop: for an activity that runs on a thread,
+                # the SDK points `activity.heartbeat` at a hop onto this loop, which a call already on it would wait
+                # on for ever
+                beating = asyncio.create_task(_beat(self.sends.heartbeat, word, pace))
                 try:
                     return await self.next.execute_activity(input)
                 finally:
@@ -139,8 +146,8 @@ class Liveness(Interceptor):
         return Inbound(next)
 
 
-async def _beat(word: _Word, pace: float) -> None:
+async def _beat(send: Callable[..., None], word: _Word, pace: float) -> None:
     """Beat with the activity's last word now, and every `pace` seconds after, until it ends."""
     while True:
-        activity.heartbeat(*word.now())
+        send(*word.now())
         await asyncio.sleep(pace)

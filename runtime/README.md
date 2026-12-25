@@ -14,7 +14,7 @@ login, so it installs in slim Docker images too.
 
 | Piece | Use |
 |-------|-----|
-| `TemporalSettings` | server, namespace, task queue, payload limits; pass your own values or `TemporalSettings.from_env()` |
+| `TemporalSettings` | server, namespace, task queue, payload limits, the liveness bound (`heartbeat_timeout_seconds`); pass your own values or `TemporalSettings.from_env()` |
 | `get_client(settings)`, `cached_client`, `set_client` | the process-wide client for those settings, with the shared data converter |
 | `data_converter(min_bytes, warn_bytes)` | Pydantic JSON + zlib for large payloads; every client, worker and test env uses it |
 | `build_workflow_runner(passthrough=…)` | the sandbox runner; the product names its own pure modules to pass through |
@@ -23,7 +23,12 @@ login, so it installs in slim Docker images too.
 | `signal_with_start(client, …)` | start a workflow or join its run, delivering a signal atomically |
 
 `factory_runtime.testing`: `make_worker` (the production runner with the strict import policy), `time_skipping_env`,
-`local_env`, `query_eventually`. `factory_runtime.testing.golden`: the process engine's golden runs (below).
+`local_env`, `query_eventually`.
+
+**Every worker that runs the runtime's workflows carries `Liveness`** (`temporal/liveness.py`): its activities have no
+time of their own, the worker beats for each while it runs, and one whose worker died goes to its retry policy within
+the bound. `WorkerDefinition.worker`/`replayer` and `make_worker` add it (at `settings.heartbeat_timeout_seconds`)
+unless you pass one; a worker you build with `Worker(...)` yourself must pass `interceptors=[Liveness.of(settings)]`. `factory_runtime.testing.golden`: the process engine's golden runs (below).
 
 **Test servers never outlive their test run.** Start every Temporal test server through `local_env(**kwargs)`
 (`WorkflowEnvironment.start_local`) or `time_skipping_env()`, never the SDK directly: a run killed midway (a timeout,

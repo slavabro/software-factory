@@ -19,7 +19,7 @@
       "schedule_to_close_timeout": 315360000.0,
       "schedule_to_start_timeout": 315360000.0,
       "start_to_close_timeout": 315360000.0,
-      "heartbeat_timeout": 0.0,
+      "heartbeat_timeout": 180.0,
       "retry_policy": {
         "initial_interval": 1.0,
         "backoff_coefficient": 2.0,
@@ -40,7 +40,7 @@
       "schedule_to_close_timeout": 315360000.0,
       "schedule_to_start_timeout": 315360000.0,
       "start_to_close_timeout": 315360000.0,
-      "heartbeat_timeout": 0.0,
+      "heartbeat_timeout": 180.0,
       "retry_policy": {
         "initial_interval": 1.0,
         "backoff_coefficient": 2.0,
@@ -61,7 +61,7 @@
       "schedule_to_close_timeout": 315360000.0,
       "schedule_to_start_timeout": 315360000.0,
       "start_to_close_timeout": 315360000.0,
-      "heartbeat_timeout": 0.0,
+      "heartbeat_timeout": 180.0,
       "retry_policy": {
         "initial_interval": 1.0,
         "backoff_coefficient": 2.0,
@@ -82,7 +82,7 @@
       "schedule_to_close_timeout": 315360000.0,
       "schedule_to_start_timeout": 315360000.0,
       "start_to_close_timeout": 315360000.0,
-      "heartbeat_timeout": 0.0,
+      "heartbeat_timeout": 180.0,
       "retry_policy": {
         "initial_interval": 1.0,
         "backoff_coefficient": 2.0,
@@ -103,7 +103,7 @@
       "schedule_to_close_timeout": 315360000.0,
       "schedule_to_start_timeout": 315360000.0,
       "start_to_close_timeout": 315360000.0,
-      "heartbeat_timeout": 0.0,
+      "heartbeat_timeout": 180.0,
       "retry_policy": {
         "initial_interval": 1.0,
         "backoff_coefficient": 2.0,
@@ -124,7 +124,7 @@
       "schedule_to_close_timeout": 315360000.0,
       "schedule_to_start_timeout": 315360000.0,
       "start_to_close_timeout": 315360000.0,
-      "heartbeat_timeout": 0.0,
+      "heartbeat_timeout": 180.0,
       "retry_policy": {
         "initial_interval": 1.0,
         "backoff_coefficient": 2.0,
@@ -145,7 +145,7 @@
       "schedule_to_close_timeout": 315360000.0,
       "schedule_to_start_timeout": 315360000.0,
       "start_to_close_timeout": 315360000.0,
-      "heartbeat_timeout": 0.0,
+      "heartbeat_timeout": 180.0,
       "retry_policy": {
         "initial_interval": 1.0,
         "backoff_coefficient": 2.0,
@@ -166,7 +166,7 @@
       "schedule_to_close_timeout": 315360000.0,
       "schedule_to_start_timeout": 315360000.0,
       "start_to_close_timeout": 315360000.0,
-      "heartbeat_timeout": 0.0,
+      "heartbeat_timeout": 180.0,
       "retry_policy": {
         "initial_interval": 1.0,
         "backoff_coefficient": 2.0,
@@ -187,7 +187,7 @@
       "schedule_to_close_timeout": 315360000.0,
       "schedule_to_start_timeout": 315360000.0,
       "start_to_close_timeout": 315360000.0,
-      "heartbeat_timeout": 0.0,
+      "heartbeat_timeout": 180.0,
       "retry_policy": {
         "initial_interval": 1.0,
         "backoff_coefficient": 2.0,

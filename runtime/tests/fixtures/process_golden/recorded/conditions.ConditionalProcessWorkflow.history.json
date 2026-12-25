@@ -108,7 +108,7 @@
     "scheduleToCloseTimeout": "315360000s",
     "scheduleToStartTimeout": "315360000s",
     "startToCloseTimeout": "315360000s",
-    "heartbeatTimeout": "0s",
+    "heartbeatTimeout": "180s",
     "workflowTaskCompletedEventId": "3",
     "retryPolicy": {
      "initialInterval": "1s",
@@ -210,7 +210,7 @@
     "scheduleToCloseTimeout": "315360000s",
     "scheduleToStartTimeout": "315360000s",
     "startToCloseTimeout": "315360000s",
-    "heartbeatTimeout": "0s",
+    "heartbeatTimeout": "180s",
     "workflowTaskCompletedEventId": "9",
     "retryPolicy": {
      "initialInterval": "1s",
@@ -312,7 +312,7 @@
     "scheduleToCloseTimeout": "315360000s",
     "scheduleToStartTimeout": "315360000s",
     "startToCloseTimeout": "315360000s",
-    "heartbeatTimeout": "0s",
+    "heartbeatTimeout": "180s",
     "workflowTaskCompletedEventId": "15",
     "retryPolicy": {
      "initialInterval": "1s",
@@ -414,7 +414,7 @@
     "scheduleToCloseTimeout": "315360000s",
     "scheduleToStartTimeout": "315360000s",
     "startToCloseTimeout": "315360000s",
-    "heartbeatTimeout": "0s",
+    "heartbeatTimeout": "180s",
     "workflowTaskCompletedEventId": "21",
     "retryPolicy": {
      "initialInterval": "1s",
@@ -516,7 +516,7 @@
     "scheduleToCloseTimeout": "315360000s",
     "scheduleToStartTimeout": "315360000s",
     "startToCloseTimeout": "315360000s",
-    "heartbeatTimeout": "0s",
+    "heartbeatTimeout": "180s",
     "workflowTaskCompletedEventId": "27",
     "retryPolicy": {
      "initialInterval": "1s",
@@ -618,7 +618,7 @@
     "scheduleToCloseTimeout": "315360000s",
     "scheduleToStartTimeout": "315360000s",
     "startToCloseTimeout": "315360000s",
-    "heartbeatTimeout": "0s",
+    "heartbeatTimeout": "180s",
     "workflowTaskCompletedEventId": "33",
     "retryPolicy": {
      "initialInterval": "1s",
@@ -720,7 +720,7 @@
     "scheduleToCloseTimeout": "315360000s",
     "scheduleToStartTimeout": "315360000s",
     "startToCloseTimeout": "315360000s",
-    "heartbeatTimeout": "0s",
+    "heartbeatTimeout": "180s",
     "workflowTaskCompletedEventId": "39",
     "retryPolicy": {
      "initialInterval": "1s",
@@ -822,7 +822,7 @@
     "scheduleToCloseTimeout": "315360000s",
     "scheduleToStartTimeout": "315360000s",
     "startToCloseTimeout": "315360000s",
-    "heartbeatTimeout": "0s",
+    "heartbeatTimeout": "180s",
     "workflowTaskCompletedEventId": "45",
     "retryPolicy": {
      "initialInterval": "1s",
@@ -924,7 +924,7 @@
     "scheduleToCloseTimeout": "315360000s",
     "scheduleToStartTimeout": "315360000s",
     "startToCloseTimeout": "315360000s",
-    "heartbeatTimeout": "0s",
+    "heartbeatTimeout": "180s",
     "workflowTaskCompletedEventId": "51",
     "retryPolicy": {
      "initialInterval": "1s",
