@@ -69,6 +69,17 @@ class TableTest(unittest.TestCase):
         self.assertEqual(api.encode(ops.Change("t", "desk", "spend", "x", 1, 2))["who"], "desk")
 
 
+class ScheduleNoteTest(unittest.TestCase):
+    def test_a_pause_keeps_the_persons_note_whole(self):
+        """Why a schedule is paused, in the person's words: kept as they wrote it, never cut at a count."""
+        said = "the staging database is being moved, " * 40
+        ctx = api.Ctx(mock.Mock(), "cli", lambda op: op(None))
+        with mock.patch.object(ops, "ci_projects", return_value=[(Path("/r"), "local/web")]), \
+                mock.patch.object(ops, "pause", lambda client, settings, sid, note, who: note):
+            got = api._schedule(True)(ctx, {"schedule": "schedule/local/web/flow-nightly", "note": f"  {said}  "})
+        self.assertEqual(got, said.strip())
+
+
 class JsonFieldsTest(unittest.TestCase):
     def test_a_json_body_becomes_fields_without_guessing(self):
         self.assertEqual(api.fields_of({"box-1": False, "box-2": True, "note": None, "n": 3, "s": "x"}),

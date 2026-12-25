@@ -31,7 +31,7 @@ happens today, so the description is true. Don't design or build the solution.
  "duplicates": [{"task": "12", "why": "…"}], "conflicts": [{"pr": 7, "why": "…"}], "questions": ["…"]}
 ```
 
-- `title`: one line, at most 120 characters, the outcome rather than the person's sentence.
+- `title`: one line, the outcome rather than the person's sentence; the detail goes in the body.
 - `kind`, `bucket`, `priority`, `size`: only values the file lists; empty when nothing fits.
 - `body`: Markdown with **Problem.**, **Outcome.** and **Done when** (checkable lines). Keep every requirement the
   person stated and add none; what you inferred goes in `questions`.
