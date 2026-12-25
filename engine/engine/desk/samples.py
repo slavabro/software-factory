@@ -17,6 +17,7 @@ from engine.desk import act_pages, backlog_pages, ci_pages, flows_pages, inbox_p
 from engine.desk import overview as overview_page
 from engine.desk.repos import CI, PR, RepoGitHub
 from engine.factory import ci_model, ci_settings, ci_view, ci_write, flowlib, runlog
+from engine.factory import config as factory_config
 from engine.factory import flow as factory_flow
 from engine.factory import report_layout, report_page
 from engine.factory import templates as factory_templates
@@ -628,7 +629,7 @@ def review() -> str:
                rules=[{"id": "llm.gateway", "rule": "One gateway for every model call.", "fixed": False,
                        "waived": ""}])
     practices = {"project": PROJECT, "ref": "origin/main", "practices": [testing, llm], "problems": [],
-                 "addendum_lines": 40}
+                 "addendum_lines": factory_config.Practices().addendum_lines}
     return review_pages.review_page(settings(), PROJECT, practices, lenses, "", TOKEN, "", "")
 
 
