@@ -557,10 +557,6 @@ class TrendsTest(unittest.TestCase):
         self.assertIn("a usual run", three)
 
 
-if __name__ == "__main__":
-    unittest.main()
-
-
 class FoldTest(unittest.TestCase):
     """Values E: what needs the person always shows, however many; `glance` (the one display setting) of the rest."""
 
@@ -584,3 +580,7 @@ class FoldTest(unittest.TestCase):
         self.assertFalse(hasattr(overview, "STEPS_SHOWN") or hasattr(overview, "COMING_SHOWN")
                          or hasattr(overview, "RUNS_SHOWN") or hasattr(overview, "WAITING_SHOWN")
                          or hasattr(overview, "CI_SHOWN"))  # one display setting, no count per list
+
+
+if __name__ == "__main__":
+    unittest.main()
