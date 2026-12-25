@@ -251,21 +251,20 @@ def read_actions(settings: EngineSettings) -> list[Change]:
 
 @dataclass(frozen=True)
 class TestServerSweeps:
-    """What the engine's sweeps of leftover test servers did in a window (activities/upkeep.py logs each)."""
+    """What the engine's sweeps of leftover test servers did (activities/upkeep.py logs each that did something)."""
 
-    stopped: int = 0
-    failed: tuple[str, ...] = ()
+    stopped: int = 0  # every one stopped
+    failed: tuple[str, ...] = ()  # those the latest sweep that did something could not stop: a later one supersedes
     last: str | None = None  # when the latest sweep that did something ran (ISO time)
 
 
-def test_server_sweeps(settings: EngineSettings, hours: int = 24) -> TestServerSweeps:
-    since = (datetime.now(timezone.utc) - timedelta(hours=hours)).isoformat(timespec="seconds")
+def test_server_sweeps(settings: EngineSettings) -> TestServerSweeps:
     stopped, failed, last = 0, [], None
     for c in read_actions(settings):
-        if c.action != upkeep_acts.ACTION or c.time < since or not isinstance(c.after, dict):
+        if c.action != upkeep_acts.ACTION or not isinstance(c.after, dict):
             continue
         stopped += len(c.after.get("stopped", []))
-        failed += c.after.get("failed", [])
+        failed = list(c.after.get("failed", []))
         last = c.time
     return TestServerSweeps(stopped, tuple(failed), last)
 
@@ -2486,13 +2485,11 @@ def flow_step_names(settings: EngineSettings, project: str) -> dict[str, dict[st
     return out
 
 
-ANSWERED_DAYS = 7  # how far back the Inbox lists what was answered
-
-
-def answered(settings: EngineSettings, days: int = ANSWERED_DAYS) -> list[dict[str, Any]]:
-    """The decisions answered through ops (the Desk, the CLI, the API) in the last `days`, newest first, from the
-    action log: when, who, the run and step, and the answer. A run in a developer's session is answered there."""
-    since = datetime.now(timezone.utc) - timedelta(days=days)
+def answered(settings: EngineSettings, days: int | None = None) -> list[dict[str, Any]]:
+    """The decisions answered through ops (the Desk, the CLI, the API), every one or those in the last `days`, newest
+    first, from the action log: when, who, the run and step, and the answer. A run in a developer's session is answered
+    there."""
+    since = None if days is None else datetime.now(timezone.utc) - timedelta(days=days)
     out = []
     for c in reversed(read_actions(settings)):
         if c.action != "flow-answer":
@@ -2501,7 +2498,7 @@ def answered(settings: EngineSettings, days: int = ANSWERED_DAYS) -> list[dict[s
             at = datetime.fromisoformat(c.time)
         except ValueError:
             continue
-        if at < since:
+        if since and at < since:
             break  # the log is oldest first
         where, _, step = str(c.target).rpartition(".")  # <project>/<process>/<run>.<step>, as answer_flow logs it
         parts = where.rsplit("/", 2)  # a project id holds a slash of its own
@@ -2723,7 +2720,7 @@ async def emit_event(client: Client, settings: EngineSettings, event: str, repo:
 
 @dataclass(frozen=True)
 class CostsView:
-    days: int
+    days: int | None  # the window counted back from today; None: every day since the first spend
     total: dict[str, Any]
     today: float
     by_day: list[tuple[str, float]]  # (YYYY-MM-DD, cost), oldest first, every day of the window
@@ -2736,17 +2733,25 @@ class CostsView:
     weeks: dict[str, tuple[float, float]] = field(default_factory=dict)  # project → (last 7×24 h, the 7×24 h before)
 
 
-def costs_view(settings: EngineSettings, days: int = 30) -> CostsView:
-    """Agent spend over the last `days`, as the costs page counts it, with this month's budget meters."""
+def costs_view(settings: EngineSettings, days: int | None = None) -> CostsView:
+    """Agent spend, every day since the first or over the last `days`, as the costs page counts it, with this month's
+    budget meters."""
     cost = factory_cost
     now = datetime.now(settings.zone)  # a day is the engine's day, as everywhere on its pages
-    since = (now - timedelta(days=days - 1)).replace(hour=0, minute=0, second=0, microsecond=0)
+    midnight = now.replace(hour=0, minute=0, second=0, microsecond=0)
     cs = cost.load()
     week = timedelta(seconds=ui_fmt.WEEK)
-    read = [r for r in cost.session_records(cs, since=min(since, now - 2 * week)) if r.source == "session"]
+    if days is None:
+        read = [r for r in cost.session_records(cs) if r.source == "session"]
+        since = min((r.ts.astimezone(now.tzinfo) for r in read), default=now).replace(
+            hour=0, minute=0, second=0, microsecond=0)
+    else:
+        since = midnight - timedelta(days=days - 1)
+        read = [r for r in cost.session_records(cs, since=min(since, now - 2 * week)) if r.source == "session"]
     records = [r for r in read if r.ts >= since]
     _, found = cost.evaluate(cs, now)
-    per_day: dict[str, float] = {(since + timedelta(days=i)).strftime("%Y-%m-%d"): 0.0 for i in range(days)}
+    per_day: dict[str, float] = {(since.date() + timedelta(days=i)).isoformat(): 0.0
+                                 for i in range((midnight.date() - since.date()).days + 1)}  # by date: a DST day too
     for r in records:
         day = r.ts.astimezone(now.tzinfo).strftime("%Y-%m-%d")
         if day in per_day:

@@ -130,7 +130,7 @@ def of_project(project: sdlc.Project, open_runs: list[runlog.Run], waiting: Coll
                machine_max: int) -> Queue:
     """The queue of a project as merged, from its board, the run log and the line's limits (the stop rule).
     board.BoardError with no task settings."""
-    built, settings, bindings = board_mod.load(project, board_mod.Filters(days=3650))
+    built, settings, bindings = board_mod.load(project, board_mod.Filters(days=None))
     default = str(project.catalog.actions["task.start"]["flow"])
     cards = [c for lane in built.lanes for c in lane.cards.get(board_mod.APPROVED, [])]
     name, cfg = project.cfg.project, project.cfg.dispatch

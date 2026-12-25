@@ -104,11 +104,12 @@ async def cmd_status(client: Client, settings: EngineSettings, a: argparse.Names
 
 
 def sweep_lines(sweeps: ops.TestServerSweeps) -> list[str]:
-    """The engine's sweeps of leftover test servers in the last day; nothing when there was nothing to stop."""
+    """The engine's sweeps of leftover test servers: every one stopped, and what the latest could not stop; nothing
+    when there was nothing to stop."""
     out = []
     if sweeps.stopped:
         last = datetime.fromisoformat(sweeps.last) if sweeps.last else None
-        out.append(f"test servers: stopped {sweeps.stopped} left behind by test runs that ended, in the last day"
+        out.append(f"test servers: stopped {sweeps.stopped} left behind by test runs that ended"
                    f" (latest {_minutes(last)})")
     for why in sweeps.failed:
         out.append(f"test servers: {status.text('failed', 'Could not stop')} {why}")
