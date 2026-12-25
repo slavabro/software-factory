@@ -136,8 +136,9 @@ class EngineRecordTest(unittest.TestCase):
         self.deploy("rrr", None, pid=alive.pid)
         started: list[str] = []
         with mock.patch.object(enginedeploy, "_start", lambda state, commit: started.append(commit) or commit):
-            with self.assertRaises(enginedeploy.DeployError):  # a person's: refused, not queued
-                enginedeploy.start(self.state, "ccc")
+            enginedeploy.start(self.state, "ppp")  # a person's goes straight to the check, which refuses it
+            self.assertEqual(started, ["ppp"])
+            started.clear()
             asked = threading.Thread(target=lambda: enginedeploy.start(self.state, "ccc", wait=True))
             asked.start()
             asked.join(0.5)
@@ -156,9 +157,13 @@ class EngineRecordTest(unittest.TestCase):
         self.deploy("aaa", "0")
         read = enginedeploy.recent
 
+        alive = subprocess.Popen(["sh", "-c", "read line"], stdin=subprocess.PIPE)
+        self.addCleanup(alive.wait)
+        self.addCleanup(alive.kill)
+
         def starts_meanwhile(state, limit=5):  # the deploys are read, then a deploy starts and makes its build
             runs = read(state, limit)
-            self.deploy("bbb", None, age=-995)
+            self.deploy("bbb", None, pid=alive.pid)
             self.build("b2", "bbb")
             return runs
 

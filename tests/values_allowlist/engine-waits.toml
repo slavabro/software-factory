@@ -22,6 +22,4 @@ entries = [
   "engine/engine/workflows/rollout.py | const READ_TIME",
   "engine/engine/workflows/support.py | const KEEP_TRYING",
   "engine/engine/workflows/support.py | const TRY",
-  "plugins/factory/sfactory/enginedeploy.py | const BUSY_POLL",
-  "plugins/factory/sfactory/enginedeploy.py | const SPAWN_GRACE",
 ]

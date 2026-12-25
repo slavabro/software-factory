@@ -10,6 +10,7 @@ import shutil
 import signal
 import sys
 import tempfile
+import threading
 import time
 import unittest
 from pathlib import Path
@@ -59,7 +60,7 @@ class EveryOsTest(unittest.TestCase):
         self.assertGreater(hostos.boot_time(), 0)
         log = self.tmp / "d.log"
         with mock.patch.object(hostos, "manager", lambda: None):  # a session of its own
-            spawned = hostos.spawn_detached("x", ["sh", "-c", "read line"], self.tmp, log, {}, )
+            spawned = hostos.spawn_detached("x", ["sh", "-c", "exec sleep 60"], self.tmp, log, {})
         self.assertTrue(spawned.how.startswith("its own session"))
         self.assertEqual(hostos.Spawned.from_json(spawned.to_json()), spawned)
         self.assertEqual(hostos.spawned_pid(spawned), spawned.pid)

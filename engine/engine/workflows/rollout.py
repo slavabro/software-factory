@@ -23,6 +23,7 @@ from temporalio.exceptions import ActivityError
 
 with workflow.unsafe.imports_passed_through():
     from engine.models import RolloutCheck, RolloutInput, RolloutPlan, RolloutProgress
+    from engine.workflows.flow import HEARTBEAT_TIMEOUT, UNTIL_IT_ENDS
 
 POLL = timedelta(seconds=30)
 DEPLOY_WITHIN = timedelta(hours=2)  # an instance that hasn't run the release by then: the rollout stops
@@ -118,7 +119,7 @@ class RolloutWorkflow:
                 try:
                     asked[key] = await workflow.execute_activity(
                         "production_request", args=[inp.project, key, inp.version, inp.by], result_type=str,
-                        start_to_close_timeout=READ_TIME, retry_policy=ASK_ONCE,
+                        start_to_close_timeout=UNTIL_IT_ENDS, heartbeat_timeout=HEARTBEAT_TIMEOUT, retry_policy=ASK_ONCE,
                         summary=f"ask {key} for {inp.version[:7]}")
                 except ActivityError as e:
                     raise Stop("stopped", f"wave {n}: {key} couldn't be asked: {_why(e)}") from None

@@ -724,7 +724,7 @@ def stop_desk() -> None:
     hostos.remove(DESK_LABEL, _ran)
 
 
-def spawn_detached(name: str, argv: list[str], cwd: Path, log: Path) -> str:
+def spawn_detached(name: str, argv: list[str], cwd: Path, log: Path) -> hostos.Spawned:
     """Run `argv` so that it outlives whoever started it, even when that is a service being restarted (the desk
     starts the upgrade that restarts the desk), with the services' environment (hostos.spawn_detached). It runs the
     code `argv` names, so the starter's pin to its own build (CODE_VAR) does not go with it."""
@@ -864,20 +864,23 @@ def deploy_lock(what: str) -> Iterator[None]:
     """One change to the engine's builds and services at a time on this machine (install, upgrade, start, stop; the
     desk runs upgrade): a second is refused, not queued. The lock goes with its process, so one that crashed never
     blocks the next. While held, the lock file names the holder (`deploy_running` reads it). It is tried once, inside
-    the gate (DEPLOY_GATE), where no one asking about it can be: so it is refused only when a deploy holds it."""
-    with ExitStack() as held:
-        with locks.held(DEPLOY_GATE):  # an instant: whoever is in it only tries or probes the lock
-            try:
-                fd = held.enter_context(locks.held(DEPLOY_LOCK, blocking=False))
-            except BlockingIOError:
-                raise SystemExit(f"factory engine: {_holder() or 'another engine change'} is running; "
-                                 "try again when it has finished") from None
+    the gate (DEPLOY_GATE), where no one asking about it can be: so it is refused only when a deploy holds it. The
+    holder line is written and cleared inside the gate too: there, the lock is held exactly while it names someone."""
+    taken = locks.held(DEPLOY_LOCK, blocking=False)
+    with locks.held(DEPLOY_GATE):  # an instant: whoever is in it only tries or probes the lock
+        try:
+            fd = taken.__enter__()
+        except BlockingIOError:
+            raise SystemExit(f"factory engine: {_holder() or 'another engine change'} is running; "
+                             "try again when it has finished") from None
         os.ftruncate(fd, 0)
         os.write(fd, f"{what} (pid {os.getpid()}) since {time.strftime('%Y-%m-%d %H:%M:%S')}\n".encode())
-        try:
-            yield
-        finally:
-            os.ftruncate(fd, 0)  # cleared before the lock is let go, so a reader never sees a holder that left
+    try:
+        yield
+    finally:
+        with locks.held(DEPLOY_GATE):
+            os.ftruncate(fd, 0)
+            taken.__exit__(None, None, None)
 
 
 def deploy_running() -> str | None:
@@ -887,6 +890,22 @@ def deploy_running() -> str | None:
     started still takes the lock itself."""
     with locks.held(DEPLOY_GATE):
         return _holder()
+
+
+def holder_exit() -> hostos.Exit | None:
+    """The exit of whoever holds the deploy lock, watched; None when no one does. Registered while it held the lock
+    (asked again after), so the process watched is the holder: a pid is only reused once its process is gone."""
+    while True:
+        line = deploy_running()
+        found = re.search(r"\(pid (\d+)\)", line or "")
+        if not found:
+            return None
+        watch = hostos.watch_exit(int(found.group(1)))
+        if watch is not None:
+            if deploy_running() == line:
+                return watch
+            watch.close()
+        # it let go meanwhile: ask again who holds it now
 
 
 def _holder() -> str | None:
