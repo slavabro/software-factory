@@ -603,7 +603,7 @@ def project_settings() -> str:
     cfg = config.parse(root, PROJECT_TOML, root / config.CONFIG_NAME, project=PROJECT)
     rows = [r | {"writable": settingskinds.writable(r["name"])} for r in config.settings_shown(cfg, PROJECT_TOML)]
     view = {"project": PROJECT, "ref": "origin/main", "settings": rows}
-    return settings_pages.settings_page(settings(), PROJECT, view, "", TOKEN, "", "")
+    return settings_pages.settings_page(settings(), PROJECT, view, "", TOKEN, "")
 
 
 def _figure(key: str, words: str, value: float | None, backing: int, unit: str = "hours") -> dict[str, Any]:
