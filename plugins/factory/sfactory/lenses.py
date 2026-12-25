@@ -214,6 +214,7 @@ def judging_skills(cfg: config_mod.Config) -> list[str]:
 
 # ---- the review gate's report: the data the factory reads, and the block it renders for people --------------------
 
+BAR_BLOCK = "factory:review-bar"  # the step that holds the gate's report to the bar
 REPORT = "review.json"  # what the review gate keeps (review-code, "The report"): each lens it chose and its findings
 SEVERITIES = ("blocking", "major", "minor")
 
@@ -224,6 +225,41 @@ def chosen(cfg: config_mod.Config, root: Path) -> list[str]:
     found = diff(root, cfg.default_branch)
     paths, added = found if found is not None else (None, None)
     return [lens["name"] for lens in calls_for(cfg, "code", paths=paths, added=added)["lenses"]]
+
+
+def plan_review(chosen: list[dict[str, Any]], *, earlier: dict[str, Any] | None, asked_full: bool,
+                moved: list[str] | None, moved_calls: set[str], rules_moved: bool,
+                bar: tuple[str, ...]) -> dict[str, Any]:
+    """What a review gate that runs again reviews, decided from state, never by the reviewer: {review: full or
+    incremental, why, lenses: each chosen lens with `rerun` and why}. Full when no earlier review ended ok (`earlier`:
+    its report), the person asked for one (`asked_full`), or what moved since cannot be told (`moved` None). Otherwise
+    incremental: nothing moved carries every lens forward; else a lens runs again when it was not in the earlier
+    report, had a finding at the bar there (`bar`: what goes back to the build; one below it was filed, not fixed),
+    covers what moved (`moved_calls`: the lenses the branch's own move calls for), or the move changes the project's
+    rules (`rules_moved`); every other lens is carried forward as the earlier report has it."""
+    full = ("no earlier review ended ok" if earlier is None else
+            "the person asked for a full review" if asked_full else
+            "what moved since the last review cannot be told" if moved is None else "")
+    if full:
+        return {"review": "full", "why": full,
+                "lenses": [{"name": c["name"], "rerun": True, "why": c.get("why", "")} for c in chosen]}
+    assert earlier is not None and moved is not None
+    if not moved:
+        return {"review": "incremental", "why": "nothing moved since the last review",
+                "lenses": [{"name": c["name"], "rerun": False, "why": "nothing moved since the last review"}
+                           for c in chosen]}
+    reported = {e.get("name") for e in earlier.get("lenses", []) if isinstance(e, dict) and e.get("reported") is True}
+    planned = []
+    for c in chosen:
+        name = c["name"]
+        found = sum(name in f.get("lenses", []) for f in at_bar(earlier, bar))
+        why = ("it was not in the last review" if name not in reported else
+               f"it had {found} finding{'s' if found != 1 else ''} at the bar at the last review" if found else
+               "the move changes the project's rules" if rules_moved else
+               f"what moved is in its area ({c.get('why', '')})" if name in moved_calls else "")
+        planned.append({"name": name, "rerun": bool(why),
+                        "why": why or "no finding at the last review, and nothing it covers moved"})
+    return {"review": "incremental", "why": "an earlier review ended ok and the branch moved since", "lenses": planned}
 
 
 def read_report(path: Path) -> tuple[dict[str, Any] | None, str]:
@@ -414,6 +450,8 @@ def main(argv: list[str], cfg: config_mod.Config, out: Callable[[str], None] = p
         got = diff(cfg.root, args.base)
         found = (calls_for(cfg, "code", paths=got[0], added=got[1], guidance=guidance) if got
                  else calls_for(cfg, "code", guidance=guidance))
+        if plan := _rereview(cfg, found["lenses"]):  # a gate that runs again: what it reviews, decided here
+            found["plan"] = plan
     if args.json:
         out(json.dumps(found, indent=2))
         return 0
@@ -423,4 +461,22 @@ def main(argv: list[str], cfg: config_mod.Config, out: Callable[[str], None] = p
         out(f"skipped  {lens['name']}: {lens['why']}")
     if not found["complete"]:
         out("incomplete: what the change touches could not be fully known, so the reviewers that need it run")
+    if plan := found.get("plan"):
+        out(f"{plan['review']}: {plan['why']}")
+        for lens in plan["lenses"]:
+            out(f"{'again' if lens['rerun'] else 'carried'}  {lens['name']}: {lens['why']}")
     return 0
+
+
+def _rereview(cfg: config_mod.Config, chosen: list[dict[str, Any]]) -> dict[str, Any] | None:
+    """In a flow's step that ran before (FACTORY_RUN, FACTORY_STEP): what it reviews again (`flow.review_plan`)."""
+    import os
+
+    from . import flow, runlog
+
+    run = runlog.get(os.environ.get("FACTORY_RUN", ""))
+    step = os.environ.get("FACTORY_STEP", "")
+    if run is None or not step:
+        return None
+    with flow.at_ref(cfg.root, config_mod.governing_ref(cfg.root, cfg.default_branch, run.id)) as project:
+        return flow.review_plan(project, run, step, cfg.root, chosen)
