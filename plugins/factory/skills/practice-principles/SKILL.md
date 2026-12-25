@@ -27,6 +27,7 @@ restate them.
 - principles.one-pattern: What a person sees is drawn from the design system's parts; a problem with how something looks is fixed as a pattern there, never as a patch to one page.
 - principles.decision-first: What a person reads to decide shows the ask, the main considerations and the data behind them first, in few words; method and mechanics sit behind it.
 - principles.no-magic-values: Behaviour follows state and events; for a value that decides behaviour, try in order state, status or event (not a poll, timer or timeout), a probe that asks the system, a value derived from facts it holds (one retry per distinct cause, the view choosing how much to show), and only then a chosen value with a written reason why none of those works, settings included; never a default or tuned guess nor the same value twice, and tests drive time with events or a controlled clock (engineering rules §6 holds the rule).
+- principles.code-over-agent: Whatever code can decide or do from state and typed outputs (a choice from state, a branch, a count, a parse, a page or message rendered from outputs, filing, formatting, a commit, which files or lenses apply) is code, and an agent gets only judgment and the result code computed; in a flow, shipped or made for a project, such a step is a script step or a before or after action, never an agent step (engineering rules §7 holds the rule).
 
 ## Why and how
 
@@ -56,6 +57,11 @@ nobody can trace. Each such number stands in for a signal: the step that finishe
 that changed, the cause already tried. The design names the signal, the probe or the derivation it uses; a chosen value
 stays only with its reason why none of them works, and a setting does not excuse it (`principles.a-setting` comes
 after), declared once (`principles.one-owner`).
+
+**Code over agent.** The rule is engineering rules §7; the design answers it. Work an agent does by following steps
+costs tokens on every run and goes wrong some of the time; the same work in code costs nothing, is the same every time
+and is tested once. The design says, for each agent step or skill it adds or changes, what judgment the agent keeps and
+what code computes for it; a flow it adds or edits has an agent step only where judgment is needed.
 
 **The decision first.** `factory:data-presentation` owns how a page or report reads; this rule holds a design to it
 wherever a person decides from what the design shows.

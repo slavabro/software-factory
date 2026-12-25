@@ -408,8 +408,9 @@ class FlowActivities:
         return sleeps.Record(self.settings.state).slept(_wall(begun), _wall(ended))
 
     def _slept_through(self, inp: FlowStepInput) -> tuple[bool, int]:
-        """Whether the machine slept through this step's open attempt while its budget, counted awake across all its
-        attempts in the run (flow.budget_left), is not used up: without the sleep it would not have run out of time.
+        """Whether the machine slept through this step's open attempt, from its start until the server gave its session
+        up (`gave_up`), while its budget, counted awake across all its attempts in the run (flow.budget_left), is not
+        used up: without the sleep it would not have run out of time. A sleep after the loss is not why it was lost.
         By the machine's record (engine/sleeps.py); where the OS keeps none, it did not, as far as anyone can say. And
         the step's budget in minutes."""
         with merged(inp.ref, inp.run_id) as project:
@@ -420,7 +421,7 @@ class FlowActivities:
         row = run.open_step if run is not None else None
         if run is None or row is None or row.step != inp.step:
             return False, minutes
-        slept = self._asleep(row.begun, runlog.now()) > 0
+        slept = self._asleep(row.begun, inp.gave_up or runlog.now()) > 0
         return slept and factory_flow.budget_left(run, entry, process, self._asleep) > 0, minutes
 
     def _slept_since(self, begun: str) -> bool:
