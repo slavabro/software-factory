@@ -36,9 +36,6 @@ if TYPE_CHECKING:
 # path. A step that sets `retry:` decides its own retries instead: its file's choice, not a count the engine guesses.
 STEP_RETRY = RetryPolicy(maximum_attempts=1)
 
-# start_to_close for an activity step that sets no `timeout:` (seconds)
-DEFAULT_ACTIVITY_TIMEOUT_SECONDS = 60
-
 # Keys every top-level step may have; a `for_each` inner step may have `type` and `description` only of these.
 COMMON_STEP_KEYS = frozenset({"id", "type", "condition", "on_error", "description"})
 INNER_STEP_KEYS = frozenset({"type", "description"})
@@ -128,6 +125,11 @@ def build_step_retry_policy(retry: dict[str, Any] | None) -> RetryPolicy:
 
 # The longest duration a file may give (seconds): beyond it a value is a mistake, and timedelta overflows.
 MAX_DURATION_SECONDS = 10 * 365 * 24 * 3600
+# source: Temporal requires every activity to have a start_to_close or a schedule_to_close timeout (temporalio,
+# worker/_workflow_instance.py `_outbound_schedule_activity`). An activity that names no time of its own (a step with
+# no `timeout:`, the runtime's own housekeeping) takes the longest duration there is and runs until it ends; a worker
+# that died is noticed by the worker's liveness bound (temporal/liveness.py), never by a time the step guesses.
+UNTIL_IT_ENDS = timedelta(seconds=MAX_DURATION_SECONDS)
 
 
 def _is_seconds(value: Any) -> bool:
@@ -227,19 +229,18 @@ async def activity_step(wf: ProcessWorkflowBase, step: dict[str, Any], ctx: Step
     """Run the activity named `activity:` with `args:` resolved as its one argument (a one-element list gives its
     element; a dict or other value is passed whole; absent or [] passes none), once for each cause or the step's own
     retry policy (`retry:`),
-    `timeout:` (start_to_close seconds, default 60), `heartbeat_timeout_seconds:`, and `options:` (execute_activity
+    `timeout:` (start_to_close seconds; none: UNTIL_IT_ENDS), `heartbeat_timeout_seconds:`, and `options:` (execute_activity
     options: summary, activity_id, task_queue, schedule_to_close_timeout and schedule_to_start_timeout in seconds)."""
     activity_name = step.get("activity")
     if not activity_name:
         raise definition_error(f"Activity step '{ctx.base_id}' missing 'activity' key")
 
-    timeout_seconds = step.get("timeout", DEFAULT_ACTIVITY_TIMEOUT_SECONDS)
     args = _one_argument(step, ctx, absent=[])
 
     # Explicit, bounded retries on every step (never the SDK's unlimited default), optional heartbeat deadline.
     activity_options: dict[str, Any] = {
         **_activity_options(step, ctx),
-        "start_to_close_timeout": timedelta(seconds=timeout_seconds),
+        "start_to_close_timeout": timedelta(seconds=step["timeout"]) if "timeout" in step else UNTIL_IT_ENDS,
         "retry_policy": build_step_retry_policy(step.get("retry")),
     }
     heartbeat_timeout_seconds = step.get("heartbeat_timeout_seconds")

@@ -28,9 +28,6 @@ entries = [
   "plugins/factory/sfactory/tasks/providers/commands.py | const TIMEOUT",
   "plugins/factory/sfactory/tasks/providers/jira.py | const TIMEOUT",
   "plugins/factory/sfactory/usage.py | param timeout=120",
-  "runtime/factory_runtime/decisions/bindings/temporal/step.py | const PROCESS_DEFAULTS_TIMEOUT",
-  "runtime/factory_runtime/decisions/bindings/temporal/step.py | const SUPERSEDE_TOPIC_TIMEOUT",
-  "runtime/factory_runtime/process/steps.py | const DEFAULT_ACTIVITY_TIMEOUT_SECONDS",
   "runtime/factory_runtime/process/steps.py | const MAX_DURATION_SECONDS",
   "runtime/factory_runtime/support/bindings/command/operator.py | param timeout=600",
 ]

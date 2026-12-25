@@ -15,6 +15,8 @@ from concurrent.futures import ThreadPoolExecutor
 
 from datetime import timedelta
 
+from factory_runtime.process.steps import UNTIL_IT_ENDS
+
 from temporalio import activity
 from temporalio.api.enums.v1 import EventType
 from temporalio.client import WorkflowFailureError, WorkflowUpdateFailedError
@@ -54,7 +56,7 @@ OPTIONS = {  # one try each (`STEP_RETRY`): Temporal's own interval and backoff,
     "persist_decision_activity": (45, 0, 1, 1, 2.0),
     "process_bulk_external_executions_activity": (90, 45, 1, 1, 2.0),
     "process_external_execution_activity": (45, 0, 1, 1, 2.0),
-    "resolve_decision_defaults_activity": (10, 0, 1, 1, 2.0),
+    "resolve_decision_defaults_activity": (UNTIL_IT_ENDS.total_seconds(), 0, 1, 1, 2.0),  # no time of its own
     "send_notification_activity": (45, 0, 1, 1, 2.0),
     "update_decision_status_activity": (45, 0, 1, 1, 2.0),
 }

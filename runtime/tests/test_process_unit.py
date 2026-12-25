@@ -10,6 +10,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 from temporalio.common import RetryPolicy
 from temporalio.exceptions import ApplicationError
 
+from factory_runtime.process.steps import UNTIL_IT_ENDS
 from factory_runtime.process import (
     BUILTIN_STEP_TYPES,
     PROCESS_DEFINITION_ERROR,
@@ -309,11 +310,12 @@ class ActivityStepTest(unittest.IsolatedAsyncioTestCase):
             retry_policy=RetryPolicy(maximum_attempts=1),
         )
 
-    async def test_default_timeout_60s(self):
+    async def test_a_step_that_gives_no_timeout_runs_until_it_ends(self):
+        """No time of its own: the worker's liveness bound (temporal/liveness.py) notices a worker that died."""
         with mock_workflow() as mock_wf:
             mock_wf.execute_activity = AsyncMock(return_value=None)
             await activity_step(ProcessWorkflowBase(), {"activity": "my_activity", "args": []}, ctx())
-        self.assertEqual(mock_wf.execute_activity.call_args.kwargs["start_to_close_timeout"], timedelta(seconds=60))
+        self.assertEqual(mock_wf.execute_activity.call_args.kwargs["start_to_close_timeout"], UNTIL_IT_ENDS)
 
     async def test_custom_timeout(self):
         with mock_workflow() as mock_wf:

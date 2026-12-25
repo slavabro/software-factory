@@ -320,7 +320,7 @@
     },
     "scheduleToCloseTimeout": "315360000s",
     "scheduleToStartTimeout": "315360000s",
-    "startToCloseTimeout": "60s",
+    "startToCloseTimeout": "315360000s",
     "heartbeatTimeout": "0s",
     "workflowTaskCompletedEventId": "15",
     "retryPolicy": {
@@ -422,7 +422,7 @@
     },
     "scheduleToCloseTimeout": "315360000s",
     "scheduleToStartTimeout": "315360000s",
-    "startToCloseTimeout": "60s",
+    "startToCloseTimeout": "315360000s",
     "heartbeatTimeout": "0s",
     "workflowTaskCompletedEventId": "21",
     "retryPolicy": {
@@ -1040,7 +1040,7 @@
     },
     "scheduleToCloseTimeout": "315360000s",
     "scheduleToStartTimeout": "315360000s",
-    "startToCloseTimeout": "60s",
+    "startToCloseTimeout": "315360000s",
     "heartbeatTimeout": "0s",
     "workflowTaskCompletedEventId": "57",
     "retryPolicy": {
@@ -1142,7 +1142,7 @@
     },
     "scheduleToCloseTimeout": "315360000s",
     "scheduleToStartTimeout": "315360000s",
-    "startToCloseTimeout": "60s",
+    "startToCloseTimeout": "315360000s",
     "heartbeatTimeout": "0s",
     "workflowTaskCompletedEventId": "63",
     "retryPolicy": {
@@ -1244,7 +1244,7 @@
     },
     "scheduleToCloseTimeout": "315360000s",
     "scheduleToStartTimeout": "315360000s",
-    "startToCloseTimeout": "60s",
+    "startToCloseTimeout": "315360000s",
     "heartbeatTimeout": "0s",
     "workflowTaskCompletedEventId": "69",
     "retryPolicy": {
@@ -1346,7 +1346,7 @@
     },
     "scheduleToCloseTimeout": "315360000s",
     "scheduleToStartTimeout": "315360000s",
-    "startToCloseTimeout": "60s",
+    "startToCloseTimeout": "315360000s",
     "heartbeatTimeout": "0s",
     "workflowTaskCompletedEventId": "75",
     "retryPolicy": {
@@ -1448,7 +1448,7 @@
     },
     "scheduleToCloseTimeout": "315360000s",
     "scheduleToStartTimeout": "315360000s",
-    "startToCloseTimeout": "60s",
+    "startToCloseTimeout": "315360000s",
     "heartbeatTimeout": "0s",
     "workflowTaskCompletedEventId": "81",
     "retryPolicy": {
@@ -1548,7 +1548,7 @@
     },
     "scheduleToCloseTimeout": "315360000s",
     "scheduleToStartTimeout": "315360000s",
-    "startToCloseTimeout": "60s",
+    "startToCloseTimeout": "315360000s",
     "heartbeatTimeout": "0s",
     "workflowTaskCompletedEventId": "87",
     "retryPolicy": {

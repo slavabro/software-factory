@@ -135,7 +135,8 @@ honours it), `on_error: continue` (a failure stores None and the run goes on) an
 
 - `activity`: `activity:` (required), `args:` (its one argument: a one-element list gives its element, a dict or
   other value is passed whole, absent or `[]` passes none; more than one element is an error), `timeout:`
-  (start_to_close seconds, default 60),
+  (start_to_close seconds; none: it runs until it ends, `UNTIL_IT_ENDS`, and a worker that died is noticed by the
+  worker's liveness bound, `temporal/liveness.py`),
   `heartbeat_timeout_seconds:`, `retry: {max_attempts, initial_interval_seconds, non_retryable_error_types}`
   (default: Temporal tries it once, `STEP_RETRY`, and the workflow runs it again once for each cause, `once_per_cause`: the same cause twice takes the step's failed path; a step that wants other retries says so), `options:` (execute_activity options: `summary`, `activity_id`, `task_queue`,
   `schedule_to_close_timeout` and `schedule_to_start_timeout` in seconds);

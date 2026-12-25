@@ -38,6 +38,7 @@ from temporalio.exceptions import ApplicationError, is_cancelled_exception
 
 from factory_runtime.process import STEP_RETRY
 from factory_runtime.process.once import once_per_cause
+from factory_runtime.process.steps import UNTIL_IT_ENDS
 from datetime import timedelta
 from typing import Callable, Optional, Dict, Any, List, Set
 from dataclasses import asdict
@@ -281,7 +282,7 @@ class DecisionWorkflow:
         # history, so replay is deterministic and workflow code never reads settings
         defaults = await self._call(
             "resolve_decision_defaults_activity",
-            start_to_close_timeout=timedelta(seconds=10),
+            start_to_close_timeout=UNTIL_IT_ENDS,  # no time of its own: the worker's liveness bound notices a lost one
             retry_policy=STEP_RETRY,
             summary="Resolve decision defaults",
         )

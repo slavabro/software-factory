@@ -7,5 +7,4 @@ name = "Crash and stop bounds"
 mechanism = "The process's end: pipe EOF, the pid's exit, the process group gone, the browser's own lifecycle and load events; Temporal's worker liveness from heartbeats the work itself sends. A stop waits on the exit it asked for, with the kill taking the group; nothing waits a chosen grace."
 entries = [
   "plugins/factory/sfactory/hostos.py | sleep(0.5)",
-  "runtime/factory_runtime/decisions/bindings/temporal/workflow.py | start_to_close_timeout=timedelta(seconds=10)",
 ]
