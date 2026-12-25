@@ -130,9 +130,10 @@ schedules pause with a note; a person looks, then resumes them (the Desk's Needs
 now…** on the Desk). The factory's templates `efficiency` and `skills-review` are such one-step flows, and `upgrade` adds the steps that prove and open its change
 (`factory sdlc new P --from upgrade`): standing teams became such flows (D-10).
 
-**Events from GitHub.** While some flow listens for `pr.opened`, `pr.merged`, `ci.failed`, `ci.passed`,
-`issue.opened` or `issue.labeled`, the engine reads them every two minutes with `gh` (the schedule `events/poll`;
-`sfactory/events.py`): each event once (`pr.merged:#12`), the first read of a repo only taking stock, and only names,
+**Events from GitHub.** While some flow listens for `pr.opened`, `pr.merged`, `pr.closed`, `ci.failed`,
+`ci.passed`, `issue.opened` or `issue.labeled`, the engine reads them every two minutes with `gh` (the schedule
+`events/poll`; `sfactory/events.py`), and a pull request a step waits on as it changes (its own event stream,
+[merge-gate.md](designs/merge-gate.md) "Heard, not polled"): each event once (`pr.merged:#12`), the first read of a repo only taking stock, and only names,
 numbers, branches, titles and links read. Each starts every flow listening for it in that repo, with its data
 (`pr`, `branch`, `title`, `url`; `workflow`, `commit` for CI; `issue`, `label`). `ci.branch_failed`,
 `ci.branch_passed`, `pr.conflicted`, `pr.behind` and `pr.clean` are about `factory/…` branches only, and are read the
@@ -1010,9 +1011,10 @@ step (on the Desk, or with `patch.skip`).
   the step's output, twice at most (`on_fail`); then the run fails, and a failed run is a support case that asks you. A
   job the world ended is re-run once, then the step exits 75 and runs again, never the work before it; red checks run
   again `[landing] reruns` times first. Until CI has a verdict the step waits for the next CI run on the branch to
-  finish (the event reader's `ci.branch_*`), holding no run place and no machine. The build's flows wait for the checks again (`checks-again`) once the review
-  gate's fixes or a resolved conflict are pushed, so you are asked to merge only a head whose checks passed; its
-  `checks.md` names that commit for the report. The lane later tests the change on the default branch as it is, on
+  finish (`ci.branch_*`, heard on the pull request's own event stream within seconds, the event reader's poll the
+  net), or for the pull request to close, holding no run place and no machine. The build's flows wait for the checks
+  again (`checks-again`) once the review gate's fixes or a resolved conflict are pushed, so you are asked to merge
+  only a head whose checks passed; its `checks.md` names that commit for the report. The lane later tests the change on the default branch as it is, on
   the exact commit it lands.
 - `factory:changed-since` asks whether the run's branch differs from the default branch, which is how an upgrade with
   nothing to land ends; with the input `step`, whether that step changed files since the flow's tests last passed (for

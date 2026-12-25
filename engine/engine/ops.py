@@ -2388,6 +2388,10 @@ async def stop_run(client: Client, settings: EngineSettings, run_id: str, who: W
         factory_runlog.end(run.id, "stopped")
     factory_runlog.hold(run.id, "")
     factory_runlog.finish(run.id, "stopped")
+    if (wait := factory_runlog.waiting(run)) and wait.about:  # it waited on a pull request: its stream may go
+        from engine import prlisten
+
+        await prlisten.look(client, run.project)
     if run.root:
         with contextlib.suppress(OSError):
             factory_flow.unpin_run(flow_root(settings, run.project), run.id)  # a stopped run keeps no pin

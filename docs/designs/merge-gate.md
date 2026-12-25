@@ -80,6 +80,16 @@ the lane with each reason.
 - **Seen and measured.** `factory engine get /projects/{project}/landing` (and `factory pr queued`) is the lane with
   each reason. The ruler counts each landing from the lane's record: its rollout, and whether a later revert (a
   revert's pull request names the one it reverts) undid it.
+- **Heard, not polled.** A step waiting on a pull request (the checks, and the lane when the candidate is the change's
+  own head) names it (its result's `about`); while any run of a project waits on one, one upkeep workflow per project
+  (`pr-listen/<project>`, `engine/engine/prlisten.py`) holds the forge's own stream on each such pull request (on
+  GitHub `gh event listen`; another forge has none). Each attach and each event is a read of the pull request that
+  sends the event reader's events for it under the same ids, so the step wakes within seconds and nothing starts
+  twice. The set is the run log's: a step that begins or stops waiting tells the workflow, which ends when none is
+  left; a stream that expired attaches again while it is wanted; one the forge refused (its limit on subscriptions)
+  is logged and left to the poll until the set changes. It holds no run place and no awake hold: on wake each attach
+  reads what stands. The two-minute poll stays the net for what no stream covers: CI on `lane/` candidates (no pull
+  request to stream) and the default branch, issues, and a stream that could not attach or dropped events.
 - **The landing flow** (`plugins/factory/sdlc/flows/landing.json`, block `factory:lane`) runs `factory pr lane`, one
   run at a time per project, with no agent and no human step; its schedule is its switch. Its first step
   (`factory:lane-look`, `factory pr queued`) needs no checkout and ends the run when the lane has nothing to do

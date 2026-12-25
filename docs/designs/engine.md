@@ -200,8 +200,9 @@ itself, is trust (D-7, D-8: [factory-sdlc.md](../factory-sdlc.md)).
 
 An `event:` trigger starts a flow when its event is emitted: by hand (`factory engine emit EVENT [--repo R]`), by
 an event step of another run, or by the GitHub event reader, the schedule `events/poll` running `EventPoll` every
-two minutes while some flow listens for a GitHub event (and deleted when none does). Every listening flow in the repo
-starts with the event's data; a chain of flows starting each other stops at the catalog's `chain_depth`. The events
+two minutes while some flow listens for a GitHub event (and deleted when none does), and by a pull request's own
+event stream while a step waits on it (`PrListen`, [merge-gate.md](merge-gate.md) "Heard, not polled"). Every
+listening flow in the repo starts with the event's data; a chain of flows starting each other stops at the catalog's `chain_depth`. The events
 and their data: [factory-sdlc.md](../factory-sdlc.md).
 
 **Production events** come from delivery control (below and [deployments.md](deployments.md) §4): each minute it
@@ -330,9 +331,9 @@ breaks a run in flight and needs no patching. A run that waits for a person has 
   re-checked yet; that one is kept and goes at a later upgrade, so a build retired now leaves the server at the next.
   Upgrade's output names the versions deleted.
 - **Upkeep moves to the new build.** The engine's own upkeep is never a person's run nor a flow's, so it never keeps
-  an old build alive. `engine/workflows/__init__.py` owns the list (`UPKEEP`): the feeds (`FeedWorkflow`) and the
-  scheduled passes (`CiControl`, `EventPoll`, `TestServerSweep`). An entity that runs on (a
-  feed) takes the `move` signal from reconcile (`ops.move_upkeep`, on every deploy and every `reconcile`) and
+  an old build alive. `engine/workflows/__init__.py` owns the list (`UPKEEP`): the feeds (`FeedWorkflow`), each
+  project's pull request streams (`PrListen`) and the scheduled passes (`CiControl`, `EventPoll`, `TestServerSweep`).
+  An entity that runs on (a feed, the streams) takes the `move` signal from reconcile (`ops.move_upkeep`, on every deploy and every `reconcile`) and
   continues as new after the read in flight; its next run's first task goes to the Current build and is pinned there,
   so its history is never replayed by other code and nothing is lost (it carries its intervals and its last full
   read). A scheduled pass ends within minutes on its build and the next one starts on the new build. A flow's run

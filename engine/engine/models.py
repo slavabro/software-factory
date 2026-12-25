@@ -243,6 +243,16 @@ class FeedResult(BaseModel):
     message: str = ""
 
 
+class PrListenInput(BaseModel):
+    """The pull requests of one project that runs wait on, to stream (engine/prlisten.py)."""
+    project: str
+    urls: list[str] = Field(default_factory=list)
+
+
+class PrListenResult(BaseModel):
+    refused: dict[str, str] = Field(default_factory=dict)  # url → why the forge gave it no stream (the poll hears it)
+
+
 class EmitResult(BaseModel):
     started: list[str] = Field(default_factory=list)  # workflow ids
     stopped: str = ""  # why nothing started past the chain depth
