@@ -101,14 +101,15 @@ class ServiceManager(Protocol):
     def main_pid(self, unit: str, run: Runner) -> int: ...  # the process of a unit `detached` started; 0: none runs
 
 
-def until(deadline: float | None, done: Callable[[], bool]) -> bool:
-    """Ask `done` until it says yes or `deadline` (time.monotonic; None: none) passes: whether it said yes. For an
-    answer no event gives (a service manager's, Temporal's registering a worker): looks again every half second, the
-    one pace of those asynchronous answers."""
+def until(deadline: float | None, done: Callable[[], bool], clock: Callable[[], float] = time.monotonic,
+          sleep: Callable[[float], None] = time.sleep) -> bool:
+    """Ask `done` until it says yes or `deadline` (`clock`'s; None: none) passes: whether it said yes. For an answer
+    no event gives (a service manager's, Temporal's registering a worker, an app starting to listen on its port): looks
+    again every half second, the one pace of those asynchronous answers."""
     while not done():
-        if deadline is not None and time.monotonic() >= deadline:
+        if deadline is not None and clock() >= deadline:
             return False
-        time.sleep(0.5)
+        sleep(0.5)
     return True
 
 

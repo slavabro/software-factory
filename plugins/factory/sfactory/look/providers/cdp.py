@@ -1,5 +1,8 @@
 """The DevTools Protocol over a WebSocket, standard library only. `Transport` is the port: a socket in production
-(`WebSocket`), a recording in tests. `Cdp` is one command at a time with the events it saw on the way kept for `event`."""
+(`WebSocket`), a recording in tests. `Cdp` is one command at a time with the events it saw on the way kept for `event`.
+
+Every wait is for the browser's own answer or event. A browser that stays alive and never sends it is taken as gone
+once unheard for `timeout`: the factory's one liveness bound (engine.toml `heartbeat_timeout_seconds`, runner.liveness_bound)."""
 
 from __future__ import annotations
 
@@ -27,6 +30,10 @@ class CdpError(DriverError):
     """The browser refused a command, closed, or did not answer in time."""
 
 
+class Unheard(CdpError):
+    """The browser, alive, sent no answer to a command within the liveness bound."""
+
+
 class Transport(Protocol):
     def send(self, text: str) -> None: ...
     def recv(self, timeout: float) -> str | None: ...  # one message, None when none came within `timeout`
@@ -36,7 +43,7 @@ class Transport(Protocol):
 class WebSocket:
     """A client of RFC 6455: the handshake, masked text frames out, text frames (continued ones joined) in, ping answered."""
 
-    def __init__(self, url: str, timeout: float = 30):
+    def __init__(self, url: str, timeout: float):
         parts = urllib.parse.urlsplit(url)
         self.timeout = timeout
         self.buffer = b""
@@ -122,8 +129,8 @@ class WebSocket:
 
 
 class Cdp:
-    def __init__(self, transport: Transport):
-        self.transport = transport
+    def __init__(self, transport: Transport, timeout: float):
+        self.transport, self.timeout = transport, timeout  # the liveness bound on each answer and event waited for
         self.last = 0
         self.events: deque[dict[str, Any]] = deque()
 
@@ -131,15 +138,16 @@ class Cdp:
         text = self.transport.recv(max(deadline - time.monotonic(), 0))
         return None if text is None else json.loads(text)
 
-    def call(self, method: str, params: dict[str, Any] | None = None, timeout: float = 30) -> dict[str, Any]:
-        """Send one command and return its result; events that arrive first are kept."""
+    def call(self, method: str, params: dict[str, Any] | None = None) -> dict[str, Any]:
+        """Send one command and return its result; events that arrive first are kept. Unheard when the browser sends
+        no answer within the liveness bound."""
         self.last += 1
         self.transport.send(json.dumps({"id": self.last, "method": method, "params": params or {}}))
-        deadline = time.monotonic() + timeout
+        deadline = time.monotonic() + self.timeout
         while True:
             message = self._read(deadline)
             if message is None:
-                raise CdpError(f"{method}: no answer in {timeout:g} s")
+                raise Unheard(f"{method}: no answer in {self.timeout:g} s (heartbeat_timeout_seconds)")
             if message.get("id") == self.last:
                 if "error" in message:
                     raise CdpError(f"{method}: {message['error'].get('message', message['error'])}")
@@ -147,9 +155,10 @@ class Cdp:
             if "method" in message:
                 self.events.append(message)
 
-    def event(self, name: str, timeout: float = 30) -> dict[str, Any] | None:
-        """The params of the next event called `name` (one already kept counts), None when it does not come in `timeout`."""
-        deadline = time.monotonic() + timeout
+    def event(self, name: str) -> dict[str, Any] | None:
+        """The params of the next event called `name` (one already kept counts), None when it does not come within the
+        liveness bound."""
+        deadline = time.monotonic() + self.timeout
         while True:
             for kept in self.events:
                 if kept["method"] == name:

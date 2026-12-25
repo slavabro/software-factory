@@ -187,33 +187,35 @@ class CdpTest(unittest.TestCase):
     def test_a_result_is_matched_by_id_and_events_before_it_are_kept(self):
         fake = Fake({"method": "Page.loadEventFired", "params": {"timestamp": 1}}, {"id": 99, "result": {"no": 1}},
                     {"id": 1, "result": {"frameId": "F"}})
-        client = cdp.Cdp(fake)
+        client = cdp.Cdp(fake, 0)
         self.assertEqual(client.call("Page.navigate", {"url": "http://x/"}), {"frameId": "F"})
         self.assertEqual(fake.sent, [{"id": 1, "method": "Page.navigate", "params": {"url": "http://x/"}}])
-        self.assertEqual(client.event("Page.loadEventFired", 0), {"timestamp": 1})
-        self.assertIsNone(client.event("Page.loadEventFired", 0))
+        self.assertEqual(client.event("Page.loadEventFired"), {"timestamp": 1})
+        self.assertIsNone(client.event("Page.loadEventFired"))
 
     def test_an_error_reply_raises_with_the_browsers_message(self):
-        client = cdp.Cdp(Fake({"id": 1, "error": {"code": -32000, "message": "Cannot navigate"}}))
+        client = cdp.Cdp(Fake({"id": 1, "error": {"code": -32000, "message": "Cannot navigate"}}), 0)
         with self.assertRaises(cdp.CdpError) as caught:
             client.call("Page.navigate")
         self.assertIn("Page.navigate: Cannot navigate", str(caught.exception))
 
-    def test_no_answer_raises_on_timeout(self):
-        with self.assertRaises(cdp.CdpError) as caught:
-            cdp.Cdp(Fake()).call("Page.enable", timeout=0)
-        self.assertIn("no answer", str(caught.exception))
+    def test_a_browser_unheard_for_the_liveness_bound_is_taken_as_gone(self):
+        """A browser alive that never answers: the call ends once it has been unheard for the bound it was given (the
+        factory's one liveness bound, runner.liveness_bound), and says which setting that is."""
+        with self.assertRaises(cdp.Unheard) as caught:
+            cdp.Cdp(Fake(), 0).call("Page.enable")
+        self.assertIn("no answer in 0 s (heartbeat_timeout_seconds)", str(caught.exception))
 
     def test_seen_drains_pending_events_and_forget_clears_them(self):
         client = cdp.Cdp(Fake({"method": "Log.entryAdded", "params": {"entry": {"level": "error"}}},
-                              {"method": "Log.entryAdded", "params": {"entry": {"level": "info"}}}))
+                              {"method": "Log.entryAdded", "params": {"entry": {"level": "info"}}}), 0)
         self.assertEqual(len(client.seen("Log.entryAdded")), 2)
         client.forget()
         self.assertEqual(client.seen("Log.entryAdded"), [])
 
     def test_close_closes_the_transport(self):
         fake = Fake()
-        cdp.Cdp(fake).close()
+        cdp.Cdp(fake, 0).close()
         self.assertTrue(fake.closed)
 
 

@@ -135,11 +135,9 @@ class EngineSettings:
     # and so how far back a reader of history may look; 30 days is what the namespace kept before it was a setting
     # chosen: how long Temporal keeps what it ran is the operator's policy, its disk against how far back it reads
     retention_days: int = 30
-    # how long a running activity's worker may go unheard before Temporal takes it as lost and its run goes on without
-    # it (engine/liveness.py: the one bound on any activity; what a step takes is its own). A person weighs a lost
-    # worker noticed sooner against a busy machine's pause taken for one.
-    # chosen: a worker's death has no event Temporal hears, only its silence
-    heartbeat_timeout_seconds: int = 180
+    # the one liveness bound: how long anything waited on may go unheard (a worker, the engine, a browser) before it is
+    # taken as gone (sfactory/engine.py Shared, engine/liveness.py)
+    heartbeat_timeout_seconds: int = install.Shared.heartbeat_timeout_seconds
     time_zone: str = field(default_factory=local_time_zone)  # what flows' cron schedules mean
     machine: str = field(default_factory=install.default_machine)
     listen: str = "127.0.0.1:8245"

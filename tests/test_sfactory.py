@@ -53,6 +53,18 @@ class StopGraceTests(unittest.TestCase):
                 toml.write_text("stop_grace = 3\n")
                 self.assertEqual(runner.stop_grace(), 3)
 
+    def test_the_liveness_bound_is_engine_tomls_one_setting_for_every_wait(self):
+        """How long anything the factory waits on (a browser, an app's page, a worker) may go unheard:
+        heartbeat_timeout_seconds, read by the factory's own processes as by the engine."""
+        from sfactory import engine as install
+
+        with tempfile.TemporaryDirectory() as tmp:
+            toml = Path(tmp) / "engine.toml"
+            with mock.patch.object(install, "SETTINGS", toml):
+                self.assertEqual(runner.liveness_bound(), install.Shared().heartbeat_timeout_seconds)
+                toml.write_text("heartbeat_timeout_seconds = 7\n")
+                self.assertEqual(runner.liveness_bound(), 7)
+
     def test_a_group_that_ignores_term_is_killed_once_the_grace_has_passed(self):
         child = subprocess.Popen(["sh", "-c", "trap '' TERM; sleep 60"], start_new_session=True)
         self.addCleanup(lambda: child.poll() is None and child.kill())

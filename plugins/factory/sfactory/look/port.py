@@ -71,7 +71,7 @@ UNMEASURED = "the page could not be measured (its width, height and colour-schem
 
 def not_loaded(seconds: float) -> str:
     """The page's load event did not fire within `seconds`, the driver's own bound."""
-    return f"the page did not finish loading in {seconds} s"
+    return f"the page did not finish loading in {seconds:g} s"
 
 
 def answered(status: int) -> str:

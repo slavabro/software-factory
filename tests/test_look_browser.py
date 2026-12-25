@@ -23,7 +23,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import isolation  # noqa: F401,E402 — the user's state is never touched (tests/isolation.py)
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "plugins" / "factory"))
-from sfactory import config, hostos  # noqa: E402
+from sfactory import config, hostos, runner  # noqa: E402
 from sfactory.look import run  # noqa: E402
 from sfactory.look.port import DriverError  # noqa: E402
 from sfactory.look.providers import browser as browser_mod  # noqa: E402
@@ -204,9 +204,10 @@ class RealBrowserTest(unittest.TestCase):
         process = browser_mod.launch(hostos.find_browser(cfg.look.browser) or "")
         self.ports.append(process.port)
         try:
-            recorder = Recorder(cdp_mod.WebSocket(process.page))
+            unheard = runner.liveness_bound()
+            recorder = Recorder(cdp_mod.WebSocket(process.page, unheard))
             self.recorders.append(recorder)
-            return chrome.ChromeDriver(cdp_mod.Cdp(recorder), process)
+            return chrome.ChromeDriver(cdp_mod.Cdp(recorder, unheard), process)
         except BaseException:
             process.stop()
             raise

@@ -6,7 +6,6 @@ from __future__ import annotations
 
 import base64
 import copy
-import itertools
 import json
 import shutil
 import sys
@@ -274,8 +273,7 @@ class ChromeDriverTest(Conformance, unittest.TestCase):
         session = copy.deepcopy(SESSION)
         edit(scenario, session)
         self.replay = Replay(self, session, closes_at="Page.navigate" if scenario == "browser_closes" else "")
-        ticks = itertools.count(0, 100)  # each read of the clock is 100 s on: a wait that does not succeed at once ends
-        return chrome.ChromeDriver(cdp.Cdp(self.replay), sleep=lambda s: None, clock=lambda: next(ticks))
+        return chrome.ChromeDriver(cdp.Cdp(self.replay, 0), sleep=lambda s: None)
 
     def test_shoot_sends_the_recorded_sequence_and_writes_the_recorded_image(self):
         shot, dest = self.shoot("ok")
@@ -285,6 +283,24 @@ class ChromeDriverTest(Conformance, unittest.TestCase):
         self.assertEqual(dest.read_bytes(), base64.b64decode(SESSION[-1]["result"]["data"]))
         self.assertEqual(shot.height, 1200)
         self.assertTrue(self.replay.closed)
+
+    def test_a_wait_selector_the_browser_never_reports_ends_at_the_liveness_bound(self):
+        """A look's `wait` is the page's own change that adds it (a promise the browser settles); a browser that never
+        settles it, alive, is unheard for the bound and the selector never appeared."""
+        session = copy.deepcopy(SESSION)
+        replay = Replay(self, session)
+        answer = replay.send
+
+        def send(text: str) -> None:
+            answer(text)
+            if json.loads(text)["params"].get("awaitPromise"):
+                replay.queue = [m for m in replay.queue if m.get("id") != json.loads(text)["id"]]
+        replay.send = send  # type: ignore[method-assign]
+        self.replay = replay
+        self.driver = chrome.ChromeDriver(cdp.Cdp(replay, 0), sleep=lambda s: None)
+        shot = self.driver.shoot(BASE, Look("home", "/", (390,), ("dark",), ".panel", 0), 390, "dark",
+                                 Path(tempfile.mkdtemp()) / "home.png")
+        self.assertEqual(shot.why, port.never_appeared(".panel"))
 
     def test_a_frame_inside_the_page_that_answers_404_does_not_fail_the_page(self):
         shot, _ = self.shoot("frame_404")

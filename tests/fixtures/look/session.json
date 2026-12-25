@@ -38,7 +38,7 @@
   "method": "Emulation.setDeviceMetricsOverride",
   "params": {
    "width": 390,
-   "height": 900,
+   "height": 0,
    "deviceScaleFactor": 1,
    "mobile": false
   },
@@ -121,8 +121,9 @@
  {
   "method": "Runtime.evaluate",
   "params": {
-   "expression": "!!document.querySelector(\".panel\")",
-   "returnByValue": true
+   "expression": "new Promise(done => { const sel = \".panel\"; if (document.querySelector(sel)) return done(true); new MutationObserver((_, seen) => { if (document.querySelector(sel)) { seen.disconnect(); done(true); } }).observe(document, {subtree: true, childList: true, attributes: true}); })",
+   "returnByValue": true,
+   "awaitPromise": true
   },
   "result": {
    "result": {
