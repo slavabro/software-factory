@@ -1057,6 +1057,36 @@ class KeptReadsTest(unittest.TestCase, Isolated, Served):
         self.look("/", "/projects", "/engine")
         self.assertEqual(self.reads, ["engine"])
 
+    def test_a_page_whose_transcript_read_is_under_way_says_so_and_comes_back_when_it_ends(self):
+        """No page waits for the transcripts: a costs page whose first read has not come back says what is read, and
+        that the usage store is being rebuilt while it is (once, after an update); its region asks again when a read
+        ends and brings the page back. Each read after the first is handed what the last one kept (usage.Kept)."""
+        from engine.readings import Unanswered
+        from sfactory import usage as factory_usage
+
+        with mock.patch.object(ops, "costs_view", side_effect=Unanswered()), \
+                mock.patch.object(factory_usage, "rebuilding", return_value=True):
+            status, _, body = self.get("/costs")
+        self.assertEqual(status, 200, body[-600:])
+        self.assertIn("being rebuilt from the session transcripts", body)
+        self.assertIn('data-every="0" data-reload', body)
+        with mock.patch.object(ops, "costs_view", side_effect=Unanswered()), \
+                mock.patch.object(factory_usage, "rebuilding", return_value=False):
+            body = self.get("/costs?days=7")[2]
+        self.assertIn("the session transcripts: its first read is under way", body)
+        handed: list[Any] = []
+
+        def view(settings, days=None, kept=None):
+            handed.append(kept)
+            raise Unanswered()
+        with mock.patch.object(ops, "costs_view", view):
+            self.get("/costs?days=30")
+            self.desk.readings.of("costs").fresh = 0
+            self.get("/costs?days=30")
+        self.assertEqual(len(handed), 2)
+        self.assertIs(handed[0], handed[1])
+        self.assertIsInstance(handed[0], factory_usage.Kept)
+
     def test_a_change_makes_the_next_look_read_the_engine_again(self):
         self.engine(pages.Live(snapshot(settings=self.settings)))
         self.look("/engine")

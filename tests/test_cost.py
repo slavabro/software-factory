@@ -209,6 +209,120 @@ class StoreTests(Sandbox):
         self.assertEqual((row["department"], row["agent"], row["process"]), ("direct", "interactive", ""))
 
 
+class IncrementalTests(Sandbox):
+    """A reader that keeps what it read (usage.Kept) reads only what changed, and has what a whole read has."""
+
+    O = an_org(skills={"design-task": "design", "review-code": "quality"})
+
+    def read(self, kept, **kw):
+        return [self.shown(r) for r in usage.records(org=self.O, kept=kept, inputs=("o", kw.pop("inputs", 1)), **kw)]
+
+    def whole(self, **kw):
+        return sorted((self.shown(r) for r in usage.records(org=self.O, **kw)), key=lambda x: (x[1], x[0]))
+
+    @staticmethod
+    def shown(r):
+        return (r.message_id, r.ts, r.department, r.process, r.output_tokens, r.tool_names)
+
+    def test_what_changed_is_read_and_the_result_is_a_whole_reads(self):
+        self.session([turn("a", at(0), self.work), turn("b", at(1), self.work, skill="design-task"),
+                      turn("c", at(2), self.work)])
+        kept = usage.Kept()
+        self.assertEqual(self.read(kept), self.whole())
+        self.assertEqual(kept.built, 3)
+        self.read(kept)
+        self.assertEqual(kept.built, 0)  # nothing changed: nothing read
+        path = self.projects / "p" / "s1.jsonl"
+        write_jsonl(path, [turn("c", at(2), self.work, tools=["Bash"], out=500),  # the same message, streamed on
+                           typed(at(3), self.work, "review-code"), turn("d", at(4), self.work)], append=True)
+        write_jsonl(self.projects / "p" / "s2.jsonl", [turn("e", at(5), self.work, sid="s2")])
+        self.assertEqual(self.read(kept), self.whole())
+        self.assertEqual(dict((m, (d, o, t)) for m, _, d, _, o, t in self.read(kept))["c"],
+                         ("design", 500, ("Bash",)))
+        write_jsonl(path, [turn("f", at(9), self.work)])  # rewritten: rows cut, read whole again
+        self.assertEqual(self.read(kept), self.whole())
+        self.assertEqual([m for m, *_ in self.read(kept)], ["e", "f"])
+
+    def test_an_event_read_later_restages_its_sessions_turns(self):
+        sub = self.projects / "p" / "s1" / "subagents" / "agent-x1.jsonl"
+        self.session([turn("a", at(0), self.work), turn("b", at(2), self.work)])
+        write_jsonl(sub, [turn("x", at(3), self.work, side=True)])
+        kept = usage.Kept()
+        self.read(kept)
+        # the skill's call is read with an older time (another file of the session): the turns after it change stage
+        write_jsonl(self.projects / "p" / "s1-more.jsonl", [typed(at(1), self.work, "design-task")])
+        self.assertEqual(self.read(kept), self.whole())
+        self.assertEqual({m: d for m, _, d, *_ in self.read(kept)}, {"a": "direct", "b": "design", "x": "design"})
+
+    def test_other_settings_a_rebuilt_store_or_an_older_window_read_whole(self):
+        self.session([turn("a", at(0, day=1), self.work), turn("b", at(0), self.work)])
+        kept = usage.Kept()
+        self.read(kept)
+        self.read(kept, inputs=2)
+        self.assertEqual(kept.built, 2)
+        self.read(kept, inputs=2)
+        self.assertEqual(kept.built, 0)
+        later, earlier = dt.datetime(2026, 11, 10, tzinfo=UTC), dt.datetime(2026, 10, 1, tzinfo=UTC)
+        self.assertEqual(self.read(kept, inputs=2, since=later), self.whole(since=later))  # a new window: whole
+        self.assertEqual(self.read(kept, inputs=2, since=earlier), self.whole(since=earlier))
+        self.assertEqual(kept.built, 2)
+        store = self.base / "usage.db"
+        con = usage.connect()
+        con.execute("UPDATE meta SET value='4' WHERE key='schema'")  # an older build's store
+        con.commit()
+        con.close()
+        self.assertEqual(self.read(kept, inputs=2, since=earlier), self.whole(since=earlier))  # dropped, rebuilt
+        self.assertEqual(kept.built, 2)
+        self.assertTrue(store.exists())
+
+    def test_a_folder_named_otherwise_once_its_repository_is_known_reads_whole(self):
+        """A gone worktree's folder is named after its repository; once a session in that repository is read, its id
+        names the folder's turns too (identity.canonical), the kept ones included."""
+        self.session([turn("a", at(0), "/gone/app")], name="s1")
+        kept = usage.Kept()
+        named = {"/gone/app": "app", "/live/app": "github.com/o/app"}
+        with mock.patch.object(usage, "resolve_repo", lambda c: usage.Where(named[c], "", c)):
+            self.assertEqual({r.message_id: r.project for r in usage.records(org=self.O, kept=kept, inputs=1)},
+                             {"a": "app"})
+            self.session([turn("b", at(1), "/live/app", sid="s2")], name="s2")
+            got = {r.message_id: r.project for r in usage.records(org=self.O, kept=kept, inputs=1)}
+        self.assertEqual(got, {"a": "github.com/o/app", "b": "github.com/o/app"})
+
+    def test_a_reader_of_some_projects_keeps_only_theirs(self):
+        self.session([turn("a", at(0), "/w/one"), turn("b", at(1), "/w/two")])
+        named = {"/w/one": "github.com/o/one", "/w/two": "github.com/o/two"}
+        kept = usage.Kept()
+        with mock.patch.object(usage, "resolve_repo", lambda c: usage.Where(named[c], "", c)):
+            got = usage.records(org=self.O, kept=kept, inputs=1, among=frozenset({"github.com/o/one"}))
+        self.assertEqual([r.message_id for r in got], ["a"])
+        self.assertEqual(list(kept.records), ["a"])
+
+    def test_the_read_grows_with_what_changed_not_with_history(self):
+        for n in range(30):
+            self.session([turn(f"m{n}-{k}", at(k), self.work, sid=f"s{n}") for k in range(10)], name=f"s{n}")
+        kept = usage.Kept()
+        self.read(kept)
+        self.assertEqual(kept.built, 300)
+        write_jsonl(self.projects / "p" / "s7.jsonl", [turn("new", at(30), self.work, sid="s7")], append=True)
+        self.assertEqual(len(self.read(kept)), 301)
+        self.assertEqual(kept.built, 1)
+
+    def test_a_dropped_store_says_it_is_being_rebuilt_until_a_scan_fills_it(self):
+        self.session([turn("a", at(0), self.work)])
+        self.assertTrue(usage.rebuilding())
+        usage.scan()
+        self.assertFalse(usage.rebuilding())
+        con = usage.connect()
+        con.execute("UPDATE meta SET value='4' WHERE key='schema'")
+        con.commit()
+        con.close()
+        self.assertTrue(usage.rebuilding())  # dropped for the new schema: empty until the next scan
+        self.assertEqual(usage.records(rescan=False), [])
+        usage.scan()
+        self.assertFalse(usage.rebuilding())
+        self.assertEqual([r.message_id for r in usage.records(rescan=False)], ["a"])
+
+
 class StageTests(Sandbox):
     def depts(self, o):
         return [(r.message_id, r.department, r.process) for r in self.recs(org=o)]
