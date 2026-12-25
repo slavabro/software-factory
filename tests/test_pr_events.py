@@ -87,6 +87,20 @@ class ReadOnePullRequest(Base):
                 self.assertEqual([(e.id, e.data) for e in heard],
                                  [(e.id, e.data) for e in events.read(self.base, "main", wanted, gh=gh)])
 
+    def test_a_pull_request_a_run_waits_on_is_heard_by_the_poll_however_far_back_it_is(self):
+        # the lists hold only the newest; #4 is past them, and a run waits on it: the poll reads it by its number
+        gh = self.gh({"pr view": a_pr("MERGED"), "pr list": []})
+        wanted = {"pr.merged", "pr.closed"}
+        self.assertEqual(events.read(self.base, "main", wanted, gh=gh), [])  # the lists alone miss it
+        heard = events.read(self.base, "main", wanted, gh=gh, waited=[4])
+        self.assertEqual([e.id for e in heard], ["pr.merged:#4"])
+        self.assertEqual([(e.id, e.data) for e in heard], [(e.id, e.data) for e in events.read_pr(self.base, 4, wanted, gh=gh)])
+        self.assertEqual(heard, events.read(self.base, "main", wanted, gh=gh, waited=[4, 4]))  # each once
+
+    def test_the_pull_requests_runs_wait_on_are_known_by_their_number(self):
+        self.assertEqual(events.pr_numbers([URL, "https://github.com/acme/app/pull/12/", "https://x/issues/3", ""]),
+                         sorted({int(URL.rsplit("/", 1)[1]), 12}))
+
     def test_an_open_pull_request_says_nothing_of_its_state(self):
         gh = self.gh({"pr view": a_pr(), "pr list": [a_pr()]})
         self.assertEqual(events.read_pr(self.base, 4, {"pr.merged", "pr.closed"}, gh=gh), [])
