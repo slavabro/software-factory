@@ -41,7 +41,7 @@ class World:
         self.plan: list[FlowNext] = []  # what flow_next answers, in order; asks for the worktree as each one says
         self.prepare: StepResult | None = StepResult(ok=True)  # what making the worktree answers; None: it fails
         self.calls: list[str] = []  # the worktree's and the run's end's activities, in order
-        self.problem = ""  # why the run failed, as flow_fail was told
+        self.problem = ""  # why the run failed, as flow_close was told
         self.free = True  # a run place is free
         self.places: list[str] = []  # the step before which each read of the run places came
         self.waits: list[FlowStepResult] = []  # what flow_wait answers, in order (then ok)
@@ -118,15 +118,10 @@ class World:
                 raise ApplicationError("the setup exited 1")
             return self.prepare
 
-        @activity.defn(name="flow_fail")
-        async def fail(inp: FlowStepInput) -> FlowStepResult:
-            self.calls.append("flow_fail")
-            self.problem = inp.problem
-            return FlowStepResult(ok=True)
-
         @activity.defn(name="flow_close")
         async def close(inp: FlowStepInput) -> FlowStepResult:
             self.calls.append("flow_close")
+            self.problem = inp.problem or self.problem
             return FlowStepResult(ok=True)
 
         @activity.defn(name="flow_wait")
@@ -139,7 +134,7 @@ class World:
             self.calls.append(inp.step)
             return FlowStepResult(ok=True)
 
-        return [start, nxt, hold, place, agent, ok("flow_begin"), check, end, close, prepare, fail,
+        return [start, nxt, hold, place, agent, ok("flow_begin"), check, end, close, prepare,
                 wait, ok("flow_answer"), step_ok("deliver_report"), step_ok("remove_worktree"), execute]
 
 
@@ -325,7 +320,7 @@ class FlowHoldTest(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual((got.state, got.run_id, world.agents), ("failed", "run-1", []))
                 self.assertIn(why, got.summary)
                 self.assertIn(why, world.problem)
-                self.assertEqual(world.calls, ["prepare_worktree", "flow_fail", "remove_worktree", "flow_close"])
+                self.assertEqual(world.calls, ["prepare_worktree", "remove_worktree", "flow_close"])  # one end
 
     async def test_a_start_the_engines_age_refuses_waits_for_the_new_build_with_no_timer_and_goes_on_when_told(self):
         world = World(on=True)

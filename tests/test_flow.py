@@ -244,7 +244,7 @@ class RunTests(Base):
             (self.repo / "built").write_text("yes\n")
             flow.end(p, run.id, "build", "ok")
             self.assertTrue(flow.execute(p, run.id, "verify")["ok"])
-            self.assertEqual(flow.advance(p, runlog.get(run.id)), {"state": "done", "result": "ok", "run": run.id})
+            self.assertEqual(flow.advance(p, runlog.get(run.id)), {"state": "done", "result": "ok", "run": run.id, "events": []})
         done = runlog.get(run.id)
         self.assertEqual(done.result, "ok")
         self.assertEqual([(s.step, s.attempt, s.result, s.model) for s in done.steps], [
@@ -1296,10 +1296,6 @@ class EventTests(Base):
         self.assertIn("belongs only to a step that asks until-trusted", errors)
 
 
-if __name__ == "__main__":
-    unittest.main()
-
-
 class PreapprovedTests(Base):
     """A human step a run was started to pass (its data says so) and an earlier step agreed to (it kept a file): through
     `flow.advance` on the shipped flows' own plans and a real run log; nothing runs."""
@@ -1791,3 +1787,7 @@ class RunPathTest(unittest.TestCase):
     def test_a_broken_config_leaves_the_step_its_environment(self):
         (self.root / ".factory.toml").write_text("[nonsense\n")
         self.assertEqual(flow._env(self.run_, "verify", "run", 1)["PATH"], os.environ["PATH"])
+
+
+if __name__ == "__main__":
+    unittest.main()
