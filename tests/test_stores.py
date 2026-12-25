@@ -125,10 +125,6 @@ class StoresTest(unittest.TestCase):
         self.assertEqual([p.name for p in stores.prune(self.state, set(), {})], [f"runs.v{runs - 1}.db-wal"])
 
 
-if __name__ == "__main__":
-    unittest.main()
-
-
 class IndexesTest(unittest.TestCase):
     """A store's tables are its format (part of its version); its indexes are access aids, made in place when it opens,
     with no new version: an older file gains them and keeps every row, and an older build neither sees nor needs them.
@@ -233,3 +229,7 @@ class TriggerReadCountsTest(unittest.TestCase):
             for sql in runlog.TRIGGER_COUNTS:
                 plan = " ".join(r[-1] for r in con.execute("EXPLAIN QUERY PLAN " + sql, ("p", "f", "")))
                 self.assertIn("reads_flow", plan)
+
+
+if __name__ == "__main__":
+    unittest.main()
