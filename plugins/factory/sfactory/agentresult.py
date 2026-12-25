@@ -328,7 +328,11 @@ class Doing:
 class Heard:
     """A session's record, read as it grows: what it is doing now (`doing`). A tool call in flight is bounded by what
     it declares (DECLARED_TIMEOUTS); a model response streaming, a retry's wait, or a call that declares nothing has
-    no bound here: the client bounds those itself. A format with no events read hears nothing."""
+    no bound here: the client bounds those itself. A format with no events read hears nothing.
+
+    Not a bound: an `api_retry`'s `retry_delay_ms`. It bounds only the wait before the next request; that request is
+    then a model response streaming, which prints nothing until the whole message is done, so a retry that succeeds
+    with a long answer would be taken for overdue. The client's own stream watchdogs and API_TIMEOUT_MS bound it."""
 
     def __init__(self, fmt: str, env: Mapping[str, str]) -> None:
         self.reads = fmt == "claude-stream"
