@@ -38,6 +38,7 @@ PRODUCTION_EVENTS = ("production.down", "production.degraded", "production.recov
                      "rollout.succeeded", "release.paused")
 FIRST_READ = "__read__:"  # + an event's name: it has been read once, so its later reads fire what is new
 SINCE = "__since__:"  # + a list's name, "=", and where its last read reached (GitHub's own time): read from there on
+OPEN = "pr.open"  # what the open pull requests' list, read whole, last showed: the factory's ones, "#<n>,…"
 
 
 CI_FIELDS = "databaseId,status,conclusion,workflowName,headSha,headBranch,url,attempt,updatedAt,createdAt"
@@ -261,15 +262,19 @@ def read(root: Path, default_branch: str, wanted: set[str], gh: str = "gh",
         since["ci.branch"] = _runs_reached(runs, since.get("ci.branch", ""))
         since["ci.branch.ended"] = _ended_reached(runs, since.get("ci.branch.ended", ""))
     if wanted & set(PR_STATES):
+        open_ = []
         for pr in gh_mod.every(lambda n: _gh(root, gh, "pr", "list", "--state", "open", "--limit", str(n), "--json",
                                              "number,url,headRefName,headRefOid,baseRefOid,mergeable,mergeStateStatus")):
             name, branch, head = _pr_state(pr), str(pr.get("headRefName", "")), str(pr.get("headRefOid", ""))
+            if branch.startswith(FACTORY_HEADS):
+                open_.append(f"#{pr['number']}")
             if name == "pr.conflicted" and branch.startswith(FACTORY_HEADS):
                 said = (conflicts or git_conflicts(root))(str(pr.get("baseRefOid", "")), head)
                 name = "" if said is None else name if said else "pr.behind"
             if name in wanted and branch.startswith(FACTORY_HEADS):
                 out.append(Event(name, f"{name}:#{pr['number']}:{head}:{pr.get('baseRefOid', '')}", {
                     "pr": str(pr["number"]), "branch": branch, "head": head, "url": str(pr.get("url", ""))}, read_at))
+        since[OPEN] = ",".join(open_) or "-"  # "-": none open (an empty value is not kept)
     if wanted & {"issue.opened", "issue.labeled"}:
         issues = [i for i in _rest(root, gh, "repos/{owner}/{repo}/issues?state=open&sort=updated&direction=desc",
                                    since.get("issue", ""), "updated_at") if "pull_request" not in i]
@@ -318,7 +323,11 @@ def new(events: list[Event], seen: list[str], wanted: set[str],
     read_before = names | {i.removeprefix(FIRST_READ) for i in seen if i.startswith(FIRST_READ)}
     before = {i for i in seen if ":" in i and not i.startswith(FIRST_READ)}
     last = {pr: i for i in before if (pr := _stands(i)[0])}  # how each open pull request stood when last read
-    ids: dict[str, None] = {}
+    still_open = set(reached.get(OPEN, "").split(","))
+    told = {_stands(ev.id)[0] for ev in events}
+    # one still open whose stand GitHub has not worked out this read (no event) keeps how it stood: the same stand
+    # once worked out is not news again; one no longer open is forgotten
+    ids: dict[str, None] = {i: None for pr, i in last.items() if pr in still_open and pr not in told}
     fresh = []
     for ev in events:
         pr, says = _stands(ev.id)

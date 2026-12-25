@@ -919,15 +919,16 @@ def owe(settings: EngineSettings, event: EmitInput) -> None:
     (folder / f"{hashlib.sha256(event.id.encode()).hexdigest()[:32]}.json").write_text(event.model_dump_json())
 
 
-async def send_owed(client: Client, settings: EngineSettings) -> list[str]:
-    """Send the news owed, oldest first, each under its own id (sent twice, it starts nothing twice): the ids sent.
-    What still can't be sent stays owed; news for a repo the engine no longer serves, or a file that can't be read,
-    has no one to go to and goes, said in the log."""
+async def send_owed(client: Client, settings: EngineSettings) -> dict[str, EmitResult | str]:
+    """Send the news owed, oldest first, each under its own id (sent twice, it starts nothing twice). By id, what each
+    send did: what it started (EmitResult), or why it could not be sent yet. What still can't be sent stays owed; news
+    for a repo the engine no longer serves, or a file that can't be read, has no one to go to and goes, said in the
+    log."""
     folder = owed_folder(settings)
     if not folder.is_dir():
-        return []
+        return {}
     served = set(settings.repo_paths())
-    sent = []
+    sent: dict[str, EmitResult | str] = {}
     for path in sorted(folder.glob("*.json"), key=lambda f: f.stat().st_mtime_ns):
         try:
             event = EmitInput.model_validate_json(path.read_text())
@@ -941,12 +942,13 @@ async def send_owed(client: Client, settings: EngineSettings) -> list[str]:
             path.unlink(missing_ok=True)
             continue
         try:
-            await emit(client, settings, event)
+            started = await emit(client, settings, event)
         except Exception as e:  # noqa: BLE001 — still owed: the next pass sends it
             activity.logger.warning("owed news %s still not sent: %s", event.event, str(e)[:200])
+            sent[event.id] = str(e)[:200]
             continue
         path.unlink(missing_ok=True)
-        sent.append(event.id)
+        sent[event.id] = started
     return sent
 
 

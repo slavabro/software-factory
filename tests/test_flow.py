@@ -1417,6 +1417,25 @@ class EventTests(Base):
                          + [f"pr.merged:#{n}" for n in range(22, 42)])  # each once: #1 and bug never again
         self.assertEqual(sizes[-1], sizes[5])  # 35 more merged since, and what is kept is still one read's worth
 
+    def test_a_stand_github_has_not_worked_out_yet_forgets_nothing_and_a_closed_pr_is_forgotten(self):
+        from sfactory import events
+        wanted = set(events.PR_STATES)
+
+        def pr(mergeable, number=4, state="DIRTY"):
+            return {"number": number, "headRefName": "factory/fix", "headRefOid": "h1", "baseRefOid": "b1",
+                    "url": "u", "mergeable": mergeable, "mergeStateStatus": state}
+        seen: list[str] = []
+        fired = []
+        for prs in ([], [pr("CONFLICTING")], [pr("UNKNOWN", state="UNKNOWN")], [pr("CONFLICTING")],
+                    [pr("CONFLICTING"), pr("CONFLICTING", 5)], [pr("CONFLICTING", 5)]):
+            since = events.since_of(seen)
+            got = events.read(self.base, "main", wanted, gh=self.gh({"pr list": prs}), since=since,
+                              conflicts=lambda base, head: True)
+            fresh, seen = events.new(got, seen, wanted, since)
+            fired += [e.id for e in fresh]
+        self.assertEqual(fired, ["pr.conflicted:#4:h1:b1", "pr.conflicted:#5:h1:b1"])  # #4 once, across the gap
+        self.assertFalse(any(i.startswith("pr.conflicted:#4") for i in seen))  # #4 is no longer open: forgotten
+
     def test_a_ci_run_read_again_while_an_older_one_goes_on_is_told_once(self):
         from sfactory import events
         going = self.run_of(20, "main", None, status="in_progress", createdAt="2026-12-25T10:00:00Z")

@@ -257,7 +257,7 @@ async def watch(client: Any, settings: EngineSettings, readings: Readings) -> li
     is held of it), read, its changes kept, then every event owed, sent, and every look. One product's failure
     is said and never stops the others."""
     from engine.activities import flows as flow_acts
-    from engine.models import EmitInput
+    from engine.models import EmitInput, EmitResult
 
     def wanted() -> dict[str, tuple[Path, bool]]:
         out = {}
@@ -294,7 +294,7 @@ async def watch(client: Any, settings: EngineSettings, readings: Readings) -> li
                 await asyncio.to_thread(flow_acts.owe, settings, EmitInput(
                     event=ev["event"], repo=str(root), data=ev["data"], id=ev["id"], at=ev.get("at", ""),
                     listeners=ev.get("flows", True)))  # kept before what was seen moves: sent at least once
-                owed.append((ev["id"], f"{where}: {ev['event']}"))
+                owed.append((ev["id"], f"{where}: {ev['event']}"))  # said as before: what it started, or why not
             _write(path, state)
             waiting = []
             for environment in state["looks"]:
@@ -309,8 +309,9 @@ async def watch(client: Any, settings: EngineSettings, readings: Readings) -> li
             said.append(f"{p.project}: production events not read: {str(e)[:300]}")
     # Every product's news through the one outbox (flows.owed_folder), this turn's and what an earlier turn could not
     # send: each under its own id, so a second send starts nothing twice; what fails stays owed for the next turn.
-    sent = set(await flow_acts.send_owed(client, settings))
-    if owed:
-        said += [f"{what}: {'sent' if event_id in sent else 'not sent yet, owed: sent at the next pass'}"
-                 for event_id, what in owed]
+    sent = await flow_acts.send_owed(client, settings)
+    for event_id, what in owed:
+        done = sent.get(event_id, "still owed: sent at the next pass")
+        said.append(f"{what}, started {len(done.started)}" + (f" ({done.stopped})" if done.stopped else "")
+                    if isinstance(done, EmitResult) else f"{what} not sent yet: {done}")
     return said

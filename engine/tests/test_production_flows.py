@@ -301,7 +301,7 @@ class WatchTest(WithRecord):
         sent: list[Any] = []
         self.assertEqual(self.turn(settings, sent), [])  # taking stock
         self.record.kept["production/us"] = [failed("51")]
-        self.assertEqual(self.turn(settings, sent), ["local/demo/production/us: rollout.failed: sent"])
+        self.assertEqual(self.turn(settings, sent), ["local/demo/production/us: rollout.failed, started 1"])
         self.assertEqual(sent[0][2]["environment"], "production")  # `on: environment` runs on it
         self.assertEqual(self.turn(settings, sent), [])
         self.assertEqual(len(sent), 1)
@@ -315,7 +315,7 @@ class WatchTest(WithRecord):
         self.turn(settings, sent)
         self.record.kept["production/us"] = [failed("51")]
         said = self.turn(settings, sent, fail=True)
-        self.assertIn("rollout.failed: not sent yet", said[0])
+        self.assertIn("rollout.failed not sent yet: the engine isn't answering", said[0])
         self.assertEqual(len(list(flow_acts.owed_folder(settings).glob("*.json"))), 1)  # the one outbox keeps it
         self.assertNotIn("unsent", json.loads(watch.state_path(settings, PROJECT).read_text()))
         self.turn(settings, sent)
