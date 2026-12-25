@@ -41,7 +41,7 @@ from typing import Any
 
 from ..causes import TEMPFAIL
 from .. import config as config_mod
-from .. import runlog
+from .. import gh as gh_mod, runlog
 from ..events import LANE_HEADS, commit_of
 from . import queue
 from . import rollouts as rollouts_mod
@@ -60,7 +60,6 @@ FIRST = "landing:first"  # marked to go first: it jumps the line, and may pass a
 BRANCH = LANE_HEADS  # the lane's own branches, lane/<number>: a candidate's checks run there
 OUT_MARKER = "<!-- lane:out -->"
 OUTCOMES = ("conflict", "checks", "rules")  # why a change was put out: its resolve step, its build, a person
-LOG_SHOWN = 120  # lines of the failed jobs' log written on the pull request
 REVERTS = re.compile(r"^Reverts\s+(?:[\w.-]+/[\w.-]+)?#(\d+)\b", re.M)  # the body the forge writes for a revert
 
 
@@ -345,9 +344,12 @@ class Lane:
                   base=entry.base if against is None else against)
         self.say(f"PUT OUT #{entry.pr}: {reason}")
         body = f"{OUT_MARKER}\n**Put out of the lane:** {reason}."
-        if log:
-            tail = "\n".join(log.splitlines()[-LOG_SHOWN:])
-            body += f"\n\n<details><summary>The failed jobs' log</summary>\n\n```\n{tail}\n```\n</details>"
+        if log:  # kept as its excerpt ([logs] excerpt_lines); its end, when longer than the forge takes
+            fold = ("<details><summary>The failed jobs' log</summary>\n\n```\n", "\n```\n</details>")
+            cut = "(cut to what a comment may hold: the lane's record has all of it)\n"
+            room = gh_mod.BODY_CHARS - len(body) - len("\n\n") - sum(map(len, fold))
+            shown = log if len(log) <= room else cut + log[-(room - len(cut)):]
+            body += f"\n\n{fold[0]}{shown}{fold[1]}"
         try:
             self.forge.comment(entry.pr, body)
             self.forge.set_label(entry.pr, LABEL, False)

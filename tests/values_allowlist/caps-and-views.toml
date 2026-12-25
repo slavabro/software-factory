@@ -75,7 +75,6 @@ entries = [
   "plugins/factory/sfactory/keptpage.py | const LIMIT",
   "plugins/factory/sfactory/look/port.py | const MAX_HEIGHT",
   "plugins/factory/sfactory/merge/github.py | const BASE_COMMITS_LOOKED_AT",
-  "plugins/factory/sfactory/merge/lane.py | const LOG_SHOWN",
   "plugins/factory/sfactory/outputs.py | const MAX_LINKS",
   "plugins/factory/sfactory/outputs.py | const MAX_STARTS",
   "plugins/factory/sfactory/practices.py | const MAX_CONTENT_FILES",
