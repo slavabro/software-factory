@@ -74,9 +74,9 @@ class ReadingsTest(unittest.TestCase):
 
         kept: Kept[str] = Kept(Reader("slow", "a slow source", fresh=60, stale=600))
         kept.get("k", broken)
-        soon = kept.ask("k", lambda: self.fail("read again inside its retry window"))
+        soon = kept.ask("k", lambda: self.fail("read again before `fresh`, with nobody asking to try again"))
         self.assertEqual((soon.value, soon.error), (None, "the store is locked"))
-        kept.fresh = kept.retry = 0  # the window is over
+        kept.fresh = 0  # `fresh` is over
         started, go = threading.Event(), threading.Event()
 
         def slow() -> str:
@@ -152,6 +152,55 @@ class ReadingsTest(unittest.TestCase):
             self.assertEqual(got[0].value, "value", key)
             self.assertEqual(readings.of("t").peek(key).value, "value")  # kept for the pages too
 
+    def test_no_reader_keeps_a_retry_of_its_own_a_person_asks_to_try_again(self):
+        """A failed read is tried again at its `fresh`, as any read, or at once when a person asks (`again`, the
+        reading-again action), never on a retry window of its own."""
+        self.assertNotIn("retry", Reader.__dataclass_fields__)
+        reads: list[int] = []
+
+        def broken() -> str:
+            reads.append(1)
+            raise OSError("offline")
+        readings = Readings(readers={"t": Reader("t", "a source", fresh=60, stale=600),
+                                     "u": Reader("u", "a source", fresh=60, stale=600)})
+        readings.of("t").reread("bad", broken)
+        readings.of("t").reread("good", lambda: "v")
+        readings.of("u").reread("bad", broken)
+        self.assertEqual(readings.get("t", "bad", broken).error, "offline")
+        self.assertEqual(len(reads), 2)  # inside `fresh`: not read again
+        self.assertEqual(readings.again("t"), 1)  # only the failed key, only its kind
+        self.assertEqual(readings.get("t", "bad", lambda: "back").value, "back")  # read before it is shown
+        self.assertEqual(readings.get("u", "bad", broken).error, "offline")
+        self.assertEqual(readings.again(), 1)  # every kind: what is still failed
+        self.assertEqual(readings.get("u", "bad", lambda: "back").value, "back")
+
+    def test_how_fresh_a_reading_is_kept_is_the_engines_setting_when_given(self):
+        readings = Readings(readers={"t": Reader("t", "a source", fresh=60, stale=600)})
+        readings.tune({"t": {"fresh_seconds": 5}})
+        self.assertEqual((readings.of("t").reader.fresh, readings.of("t").fresh), (5, 5))
+        self.assertEqual(every(readings.of("t").reread("k", lambda: "v")), 5)  # a page asks again at it
+        [row] = readings.overview()
+        self.assertEqual((row["kind"], row["fresh_seconds"], row["declared_fresh_seconds"], row["stale_seconds"],
+                          row["kept"], row["failed"]), ("t", 5, 60, 600, 1, 0))
+        readings.tune({})  # the setting removed: the reader's own
+        self.assertEqual(readings.of("t").reader.fresh, 60)
+
+    def test_engine_toml_sets_a_readers_fresh_below_its_stale_and_refuses_anything_else(self):
+        import tempfile
+        from pathlib import Path
+
+        from engine import settings as settings_mod
+        stale = int(READERS["github.ci"].stale)
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "engine.toml"
+            path.write_text('[readings."github.ci"]\nfresh_seconds = 120\n')
+            self.assertEqual(settings_mod.load(path).readings, {"github.ci": {"fresh_seconds": 120}})
+            for bad in ('[readings."nothing"]\nfresh_seconds = 30\n', '[readings."github.ci"]\nfresh_seconds = 0\n',
+                        f'[readings."github.ci"]\nfresh_seconds = {stale}\n', '[readings."github.ci"]\nretry = 5\n'):
+                path.write_text(bad)
+                with self.assertRaises(ValueError, msg=bad):
+                    settings_mod.load(path)
+
     def test_settle_returns_when_a_read_ends_and_at_once_when_none_is_under_way(self):
         readings = Readings(readers={"t": Reader("t", "a source", fresh=60, stale=600)})
         readings.settle()  # nothing under way: at once
@@ -172,7 +221,7 @@ class ReadingsTest(unittest.TestCase):
             reads.append(1)
             raise OSError("the store is locked")
 
-        kept: Kept[str] = Kept(Reader("t", "a source", fresh=60, stale=600, retry=0), background=False)
+        kept: Kept[str] = Kept(Reader("t", "a source", fresh=60, stale=600), background=False)
         for _ in range(5):
             got = kept.get("k", broken)
         self.assertEqual((got.value, got.error, len(reads)), (None, "the store is locked", 1))
@@ -319,17 +368,12 @@ class ShownTest(unittest.TestCase):
             self.assertIn(words, re.sub(r"<[^>]+>", "", said))
             self.assertIn("data-state", said)  # a shape with the words
 
-    def test_every_asks_a_failed_reading_again_at_its_retry(self):
-        reader, never_retry = (Reader("t", "a source", fresh=60, stale=600, retry=15),
-                               Reader("t", "a source", fresh=60, stale=600))
+    def test_a_failed_reading_is_asked_again_at_its_fresh_like_any_other(self):
+        reader = Reader("t", "a source", fresh=60, stale=600)
         under_way, failed = Reading(reader=reader), Reading(error="offline", tried_at=1.0, reader=reader)
         good, failed_since = Reading("v", 1.0, reader=reader), Reading("v", 1.0, "offline", 2.0, reader)
         self.assertEqual([x.under_way for x in (under_way, failed, good, failed_since)], [True, False, False, False])
-        self.assertEqual(every(failed), 15)  # its retry, never `fresh`
-        self.assertEqual(every(failed_since), 15)  # a later refresh that failed too
-        self.assertEqual(every(Reading(error="offline", reader=never_retry)), 60)  # no retry: `fresh`
-        self.assertEqual(every(under_way), 0)
-        self.assertEqual(every(good), 60)
+        self.assertEqual([every(failed), every(failed_since), every(good), every(under_way)], [60, 60, 60, 0])
 
     def test_a_live_region_says_how_often_it_is_read_again(self):
         html = str(ui.live("ci", 30, "<p>x</p>"))
