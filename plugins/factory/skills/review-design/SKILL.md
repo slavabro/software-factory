@@ -69,8 +69,8 @@ problem, the carried lenses' findings as the earlier report has them, each findi
    every checklist item unless a finding says to remove it, and then say why. Where two findings touch the same part,
    reconcile them as you apply them.
 2. Mark each finding in `review.json`, by its `id`: `applied` true, or false with `why` (you disagree, or only the
-   task's owner can decide). Change nothing else in the file: the step's `after` builds the report again from the
-   answers and keeps only these marks, by id.
+   task's owner can decide). Change nothing else in the file: the step's check builds the report again from the
+   answers, keeping only these marks by id, and sends you back when yours differs.
 3. A question only the task's owner can answer goes in the design under `## Open Questions` as `- [ ]`.
 4. Keep `flags.json` beside it: the red flags of the `factory:triage-tasks` table the design has as it now reads,
    each with why, `{"flags": [{"flag": "interface", "why": "<how the design has it>"}]}` (`[]` when none). The step

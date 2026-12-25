@@ -16,6 +16,7 @@ sys.path.insert(0, str(ROOT / "plugins" / "factory"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from sfactory import config, flow, lenses  # noqa: E402
+from sfactory.tasks import steps  # noqa: E402
 from test_designcheck import whole  # noqa: E402
 from test_flow import git, make_project  # noqa: E402
 
@@ -218,6 +219,24 @@ class DesignReview(Repo):
         (self.out / lenses.REPORT).write_text(json.dumps(report))
         self.assertNotIn("applied", lenses.build_report(self.cfg(), self.out)["findings"][0])  # no id, no mark
 
+    def test_the_step_check_holds_the_kept_report_to_codes_with_only_the_marks_added(self):
+        plan = self.plan()
+        names = sum(plan["batches"], [])
+        for name in names:
+            self.answer(plan, name, [CODE] if name == names[0] else [])
+        report = lenses.build_report(self.cfg(), self.out)  # the agent's one run, to apply what it found
+        (self.out / "flags.json").write_text('{"flags": []}')
+        env = {"FACTORY_OUT": str(self.out)}
+        with self.assertRaisesRegex(steps.StepError, "set `applied`"):
+            steps.review_kept(env, self.repo)  # a finding left unmarked
+        report["findings"][0].update(applied=True, why="")
+        (self.out / lenses.REPORT).write_text(json.dumps(report))
+        self.assertEqual(steps.review_kept(env, self.repo), "1 findings, 0 red flags kept")
+        report["findings"][0]["severity"] = "minor"  # the agent's own judgment of a lens's finding
+        (self.out / lenses.REPORT).write_text(json.dumps(report))
+        with self.assertRaisesRegex(steps.StepError, "is not the report `factory lenses --report"):
+            steps.review_kept(env, self.repo)
+
     def test_the_agent_only_launches_and_applies(self):
         text = DESIGN_SKILL.read_text()
         for gone in ("review-findings.md", "## 2b.", "half of its lines", "factory lenses --design FILE --json"):
@@ -237,8 +256,9 @@ class DesignReview(Repo):
             with self.subTest(flow=name, step=e["id"]):
                 self.assertEqual([a["run"] for a in e["before"]], ['factory lenses --plan "$FACTORY_OUT" --design "$(factory task design-path "$FACTORY_SUBJECT")"'])
                 runs = [a["run"] for a in e["after"]]
-                self.assertEqual(runs[1:3], ['factory lenses --check-lens "$FACTORY_OUT"',
-                                             'factory lenses --report "$FACTORY_OUT"'])
+                self.assertIn('factory lenses --check-lens "$FACTORY_OUT"', runs)
+                self.assertIn("factory task step review-kept", runs)  # the report is code's: compared, not run again
+                self.assertNotIn('factory lenses --report "$FACTORY_OUT"', runs)  # the agent ran it, once
                 self.assertIn(lenses.REPORT, e["makes"])
 
 

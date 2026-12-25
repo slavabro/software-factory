@@ -565,8 +565,9 @@ Then `factory lenses --report` builds `review.json` from the answers, each findi
 lenses, place and problem). The design review is the same code in design mode, by its block for every flow that has
 it: `factory lenses --plan "$FACTORY_OUT" --design <the task's design>` plans the lenses the design's Files table calls
 for, with the design file as their input; the agent launches them, runs `--report`, applies each finding to the design
-with no research of its own, and marks it in `review.json` by its id (`applied`, and `why` when not); the after
-`--report` builds the report again from the answers and keeps only those marks. `--check-lens` does not hold a design
+with no research of its own, and marks it in `review.json` by its id (`applied`, and `why` when not). The report runs
+once, the agent's: the after check (`factory task step review-kept`) builds it again in memory, keeping only those
+marks, and fails when the kept one differs. `--check-lens` does not hold a design
 review to an unmoved worktree, since it edits the design. In both modes what moved since the last review is counted
 from the commit its last ok attempt left (the run's record), so a design review's own applied findings are not a move.
 The merge question's Tests and CI view says, from the report, how

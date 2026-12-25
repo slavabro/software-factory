@@ -676,13 +676,14 @@ def merged(findings: list[dict[str, Any]], order: list[str]) -> list[dict[str, A
     return sorted(by.values(), key=lambda f: SEVERITIES.index(f["severity"]))
 
 
-def build_report(cfg: config_mod.Config, out: Path) -> dict[str, Any]:
-    """`factory lenses --report`: the review's report (REPORT) from the plan and the answers, saved in `out`. A lens
+def build_report(cfg: config_mod.Config, out: Path, save: bool = True) -> dict[str, Any]:
+    """`factory lenses --report`: the review's report (REPORT) from the plan and the answers, saved in `out` (unless
+    not `save`: what a check compares the kept report with). A lens
     the plan carries stands with its findings as the earlier report has them; in code mode, a requirement whose cited
     test the change edits while it leaves the requirement alone is the gate's own finding (SPECS_CHECK). Each finding
     has its `id` (`finding_id`); the marks the earlier report and a report already in `out` hold on an id (MARKS: a
-    design review's `applied` and `why`) are kept, and nothing else of it: the findings are the answers'. Raises ValueError while
-    `check_lenses` finds the run not done."""
+    design review's `applied` and `why`) are kept, and nothing else of it: the findings are the answers'. Raises
+    ValueError while `check_lenses` finds the run not done."""
     if problems := check_lenses(out):
         raise ValueError("; ".join(problems))
     plan = read_plan(out)[0]
@@ -720,7 +721,8 @@ def build_report(cfg: config_mod.Config, out: Path) -> dict[str, Any]:
               "complete": plan["complete"], "summary": summary or str((earlier or {}).get("summary") or ""),
               "lenses": entries, "skipped": [{"name": s["name"], "why": s["why"]} for s in plan["skipped"]],
               "findings": [{**f, **marks.get(f["id"], {})} for f in found]}
-    (out / REPORT).write_text(json.dumps(report, indent=2) + "\n")
+    if save:
+        (out / REPORT).write_text(json.dumps(report, indent=2) + "\n")
     return report
 
 

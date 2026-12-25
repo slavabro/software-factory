@@ -18,7 +18,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "plugins" / "factory"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from sfactory import flow, lenses, outputs, runlog  # noqa: E402
+from sfactory import config, flow, lenses, outputs, runlog  # noqa: E402
 from test_flow import FEATURE, SHOP, Base, git, make_project  # noqa: E402
 
 # design → review (an agent that edits the design) → approve, whose `changes` goes back to design
@@ -424,6 +424,7 @@ class DesignReview(Shipped):
         for e in plan["lenses"]:
             if e["rerun"] and not e.get("answered_before"):
                 Path(e["answer"]).write_text(json.dumps({"findings": [], "looked_at": "the design"}))
+        lenses.build_report(config.load(self.repo), out)  # the agent's one run of `factory lenses --report`
         if applied:
             (self.repo / "design.md").write_text(applied)
         (out / "flags.json").write_text('{"flags": []}')

@@ -292,10 +292,23 @@ def _review_kept(review: Path, flags: Path) -> tuple[list[dict[str, Any]], list[
 
 
 def review_kept(env: Mapping[str, str], cwd: Path) -> str:
-    """The design review's check: what it keeps for the rule after it (`design-unasked`) is there and in shape. Writes
-    no result."""
+    """The design review's check: what it keeps for the rule after it (`design-unasked`) is there and in shape, and
+    its report is the one code builds from the lenses' answers with only the review's marks added (the agent ran
+    `factory lenses --report` once, to apply what it found; this compares, so nothing runs it twice). Writes no
+    result."""
+    from .. import lenses
+
     out = Path(env.get("FACTORY_OUT", "."))
-    findings, flags = _review_kept(*(out / name for name in REVIEW_KEPT))
+    review, flags_file = (out / name for name in REVIEW_KEPT)
+    if (out / lenses.PLAN).is_file():
+        try:
+            built = lenses.build_report(config_mod.load(cwd), out, save=False)
+        except ValueError as e:
+            raise StepError(f"the review is not done: {e}") from None
+        if lenses.read_report(review)[0] != built:
+            raise StepError(f"{review.name} is not the report `factory lenses --report {out}` builds from the lenses' "
+                            "answers: build it again, then mark each finding by its id (`applied`, and `why` when not)")
+    findings, flags = _review_kept(review, flags_file)
     return f"{len(findings)} findings, {len(flags)} red flags kept"
 
 
