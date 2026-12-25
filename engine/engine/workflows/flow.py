@@ -45,7 +45,7 @@ from typing import Any
 
 from temporalio import workflow
 from temporalio.common import RetryPolicy, VersioningBehavior
-from temporalio.exceptions import ActivityError, ApplicationError, CancelledError, TimeoutError, TimeoutType
+from temporalio.exceptions import ActivityError, ApplicationError, CancelledError, TimeoutError
 
 with workflow.unsafe.imports_passed_through():
     from factory_runtime.process.steps import MAX_DURATION_SECONDS
@@ -68,38 +68,14 @@ with workflow.unsafe.imports_passed_through():
 # once for each cause, sfactory/flow.py `_failed_again`; one outside a step ends the run failed by the world, `_fail`)
 ONCE = RetryPolicy(maximum_attempts=1)
 HEARTBEAT_TIMEOUT = timedelta(minutes=3)
-SETTLE_GRACE = timedelta(minutes=2)  # past a step's budget, for the activity to stop the agent and keep what it did
 
 
 WORLD = "world"  # the failure class the workflow sets (sfactory/causes.py; a test keeps them equal); `budget` is a person's
 
 
-def agent_options(budget: timedelta) -> dict[str, Any]:
-    """How an agent step is scheduled, from its budget alone: the one place the numbers meet. The activity stops the agent at
-    `budget`; Temporal's own timeout is one grace later, the backstop for a worker that died. Temporal tries a session
-    once: whatever ends it otherwise (the agent crashed or a signal stopped it, its worker died) ends the step failed
-    with the world's class, and the flow's rule runs it again once for each cause, in its own session (sfactory/flow.py
-    `_failed_again`, `world_retry`). Past its budget is the person's to decide."""
-    return {
-        "start_to_close_timeout": budget + SETTLE_GRACE,
-        "heartbeat_timeout": HEARTBEAT_TIMEOUT,
-        "retry_policy": ONCE,
-        "cancellation_type": workflow.ActivityCancellationType.WAIT_CANCELLATION_COMPLETED,
-    }
-
-
-def over_budget(e: ActivityError) -> bool:
-    """The agent step ran past its budget: stopped by its own activity (`AgentOverBudget`), or, with no worker left to
-    do it, by Temporal's own timeout one grace later. One test, so a step has one route to `timed_out`. A heartbeat that
-    stopped (a worker that died) or a retry window spent is the world's, unless the machine slept (flow_end)."""
-    cause = e.cause
-    return isinstance(cause, TimeoutError) and cause.type == TimeoutType.START_TO_CLOSE or \
-        isinstance(cause, ApplicationError) and cause.type == "AgentOverBudget"
-
-
 def is_lost(e: ActivityError) -> bool:
-    """The session was lost to a timeout that is not its budget (a heartbeat that stopped, a retry window spent)."""
-    return not over_budget(e) and isinstance(e.cause, TimeoutError)
+    """The session was lost to a timeout: its heartbeat stopped (a worker that died, or a machine that slept)."""
+    return isinstance(e.cause, TimeoutError)
 
 
 STATE = timedelta(minutes=2)  # a state activity: git reads and the run log
@@ -108,6 +84,17 @@ WAIT = timedelta(minutes=8)  # a decision opens: its brief, with its one cheap a
 # workflow.execute_activity). A script step's commands have no time of their own: the activity takes the longest
 # duration there is (factory_runtime's MAX_DURATION_SECONDS) and is held alive by its heartbeats alone.
 UNTIL_IT_ENDS = timedelta(seconds=MAX_DURATION_SECONDS)
+# How an agent step is scheduled. No wall time bounds a session: the client bounds its own requests, a call past the
+# timeout it declared asks the person (activities/agent.py), and a person can stop the run. Temporal's own bound is the
+# heartbeat alone (a worker that died). Temporal tries a session once: whatever ends it otherwise (the agent crashed or
+# a signal stopped it, its worker died) ends the step failed with the world's class, and the flow's rule runs it again
+# once for each cause, in its own session (sfactory/flow.py `_failed_again`, `world_retry`).
+AGENT_OPTIONS: dict[str, Any] = {
+    "start_to_close_timeout": UNTIL_IT_ENDS,
+    "heartbeat_timeout": HEARTBEAT_TIMEOUT,
+    "retry_policy": ONCE,
+    "cancellation_type": workflow.ActivityCancellationType.WAIT_CANCELLATION_COMPLETED,
+}
 
 
 def turn_ended(activity: str, result: object) -> bool:
@@ -380,32 +367,26 @@ class FlowWorkflow:
                 continue  # a blocking action failed (the step is recorded failed) or the cost cap ended the run
             this = this.model_copy(update={"discussed": began.discussed})  # flow_check and flow_end read it too
             assert paths is not None
-            budget = timedelta(minutes=nxt.budget_minutes)
             agents += 1
-            timed_out, problem, cause, asks = False, "", "", ""
+            problem, cause, asks = "", "", ""
             lost = False
             prompt, resume, fallback = nxt.prompt, nxt.resume, nxt.fallback_prompt  # a person's answer continues its session
             done = began.discussed  # a person's own session did this step's work
-            began_at, turns, asked_again = workflow.now(), 0, False
+            turns, asked_again = 0, False
             # one rule for going again: a check that fails some new way goes back to the agent, one that fails the
-            # same way again asks the person (flow.check), and the step's budget, which covers all its attempts in the
-            # run, bounds the rest: once it is spent the person says continue or stop
+            # same way again asks the person (flow.check)
             once = workflow.patched("once-per-cause")
             while True:  # the agent works; its `after` checks run; a failing one goes back to it, within its bounds
-                left = budget - (workflow.now() - began_at)
                 result = "ok"
-                if once and not done and left <= timedelta(0):  # nothing left of its budget in this run: ask first
-                    timed_out = True
-                elif not done:  # a discussion already did this step's first turn
+                if not done:  # a discussion already did this step's first turn
                     try:
                         session = await workflow.execute_activity(
                             "run_agent_session",
                             StepInput(repo=ref.repo, paths=paths, prompt=prompt, model=nxt.model,
                                       edits_rules=nxt.edits_rules, read_only=nxt.read_only, run_id=self.run_id,
                                       step=nxt.step, resume_from="" if resume else nxt.resume_from,
-                                      fallback_prompt=fallback,
-                                      budget_minutes=max(1, int(left.total_seconds() // 60)), resume=resume),
-                            result_type=StepResult, **agent_options(left),
+                                      fallback_prompt=fallback, resume=resume),
+                            result_type=StepResult, **AGENT_OPTIONS,
                             summary=f"agent: {prompt.splitlines()[0][:80]}")
                         if not session.ok and session.feedback and not asked_again:  # no result: once more, same session
                             asked_again = True
@@ -414,19 +395,10 @@ class FlowWorkflow:
                         result = "ok" if session.ok else "failed"  # not ok: the agent ran but could not do its work
                         problem, cause = ("", "") if session.ok else (session.message, session.cause)
                         asks = session.question if session.status == "blocked" else ""
-                    except ActivityError as e:  # every try failed: past its budget, or the world's (not the change's)
-                        result, timed_out = "failed", over_budget(e)
-                        lost = is_lost(e)  # a timeout that is not the budget: the machine may have slept through it
+                    except ActivityError as e:  # the world's (not the change's)
+                        result = "failed"
+                        lost = is_lost(e)  # a heartbeat that stopped: the machine may have slept through it
                         problem, cause = str(e.cause or e)[:500], WORLD
-                if timed_out:  # stopped where it was, its session kept: the person says continue or stop
-                    asked = await self._state("flow_wait", this.model_copy(update={"timed_out": True}),
-                                              FlowStepResult, WAIT)
-                    assert isinstance(asked, FlowStepResult)
-                    if asked.ok:
-                        self.state = f"waiting: {nxt.step} ran past its budget"
-                        return FlowResult(state="waiting", run_id=self.run_id,
-                                          summary=f"{nxt.step} ran past its budget: continue or stop?")
-                    break  # the machine slept through it: no verdict, it ended interrupted and runs again
                 done = False
                 if result != "ok" or asks:
                     break
@@ -444,10 +416,8 @@ class FlowWorkflow:
                     prompt, fallback, resume = checked.feedback, f"{nxt.prompt}\n\n{checked.feedback}", True
                     continue
                 turns += 1
-                spent_out = budget - (workflow.now() - began_at) < timedelta(minutes=1)
-                if turns > checked.retries or checked.capped or spent_out:
+                if turns > checked.retries or checked.capped:
                     stopped = ("the run's cost cap is reached" if checked.capped else
-                               "the step's time budget is spent" if spent_out else
                                f"{checked.retries} sends back did not satisfy it")
                     result, problem = "failed", f"{checked.why}\n({stopped})"
                     break
@@ -459,8 +429,6 @@ class FlowWorkflow:
                     continue  # nothing waits: it was answered first, and the next read says where the run went
                 self.state = f"waiting for an answer to {nxt.step}"
                 return FlowResult(state="waiting", run_id=self.run_id, summary=f"{nxt.step} asks: {asks[:300]}")
-            if timed_out:
-                continue  # it ended interrupted in flow_wait: flow_next runs it again
             ended = await self._state("flow_end", this.model_copy(update={
                 "result": result, "problem": problem, "cause": cause, "lost": lost,
                 "checked": result == "ok" or bool(problem)}),

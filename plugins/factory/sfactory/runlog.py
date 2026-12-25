@@ -624,7 +624,6 @@ def hook(run_id: str, seq: int, phase: str, name: str, kind: str, code: int, sec
 
 
 WAITED = "waited"  # a hook phase: inside an agent step, a person's answer to its question was waited for (`seconds`)
-GRANTED = "granted"  # a hook phase: a person gave the step one more time budget in this run (flow.budget_left)
 
 
 def waits(project: str, since: dt.datetime | None = None) -> dict[tuple[str, int], float]:

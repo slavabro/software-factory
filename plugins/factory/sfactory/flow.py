@@ -22,7 +22,6 @@ import copy
 import datetime as dt
 import io
 import json
-import math
 import os
 import re
 import shutil
@@ -238,9 +237,7 @@ def _after(run: runlog.Run, by: dict[str, dict[str, Any]], order: list[str]) -> 
     """The step after the run's last ended step, or ("end", result). One table (`exits`) routes a person's answer, an
     agent's `ok` and a script's `ok` or the word its block reports, passed or failed; `on_fail` routes any other failure
     of a script. Nothing here counts tries: a failure whose cause the step already had in this run went to a person
-    before its row ended (`_failed_again`), and an agent step on the way back has one budget for all its attempts in
-    the run (`budget_left`): a run whose every try fails some new way stops at that step's budget question
-    (`sdlc.back_notes` says when a way back has none)."""
+    before its row ended (`_failed_again`) (`sdlc.back_notes` says when a way back has none)."""
     last = run.steps[-1]
     entry = by.get(last.step)
     if entry is None and (runlog.resumed(last.cause) or last.cause == runlog.ENGINE
@@ -577,34 +574,6 @@ def start_ref(project: sdlc.Project, process: str, data: dict[str, str]) -> str 
 def plan_kind(project: sdlc.Project, process: str, step: str) -> str:
     """The kind of a step of the flow as planned ("" when it has none)."""
     return next((str(e["kind"]) for e in plan(project, process) if e["id"] == step), "")
-
-
-def step_minutes(entry: dict[str, Any], process: dict[str, Any]) -> int:
-    """An agent step's time budget: its own, else the process's `limits.budget_minutes` (its author's choice for every
-    step), else its block's default, else the catalog's."""
-    own = entry["settings"].get("budget_minutes", {})
-    if own.get("from") == "step":
-        return int(own["value"])
-    return int(process.get("limits", {}).get("budget_minutes") or own.get("value") or 30)
-
-
-def budget_left(run: runlog.Run, entry: dict[str, Any], process: dict[str, Any],
-                asleep: Callable[[str, str], float] = lambda begun, ended: 0.0) -> int:
-    """What is left of an agent step's budget in this run: a step's budget covers all of its attempts in the run, the
-    one open now included, less the time each waited for a person and the time the machine slept in it (`asleep`:
-    seconds slept between two run log times, by the machine's record), and each time a person said it goes on past it
-    gives one more (`runlog.GRANTED`). A way back that runs the step again spends from the same budget, so a run whose
-    every try fails some new way comes to the step's budget question (the engine asks it when nothing is left). In the
-    unit of `step_minutes`, the one place that names it."""
-    rows = [r for r in run.steps if r.step == entry["id"]]
-    seqs = {r.seq for r in rows}
-    hooks = [h for h in runlog.hooks(run.id) if h["seq"] in seqs]
-    granted = sum(h["phase"] == runlog.GRANTED for h in hooks)
-    waited = sum(float(h["seconds"] or 0) for h in hooks if h["phase"] == runlog.WAITED)
-    now = runlog.now()
-    worked = sum((flowstats.seconds(r.begun, r.ended or now) or 0.0) - asleep(r.begun, r.ended or now)
-                 for r in rows) - waited
-    return math.floor(step_minutes(entry, process) * (1 + granted) - max(0.0, worked) / 60)
 
 
 def passes(entry: dict[str, Any]) -> bool:
@@ -1491,7 +1460,7 @@ def end(project: sdlc.Project, run_id: str, step: str, result: str, problem: str
     `after` actions already ran (`check`), so they do not run again: the step ends on `result`. `cause`: the failure's
     class where it happened (causes.py: `world`, `budget`, `contract`); none is the change's (`change`)."""
     if result not in ("ok", "failed", "interrupted"):
-        raise FlowError("an agent step ends ok, failed or interrupted (the machine slept through its time budget)")
+        raise FlowError("an agent step ends ok, failed or interrupted (the machine slept through its session)")
     with _one(run_id, step, attempt):
         if row := _ended(_reload(run_id), step, attempt):
             return _recorded(_reload(run_id), row)
@@ -1805,16 +1774,9 @@ def takes_note(entry: dict[str, Any]) -> bool:
 
 
 ANSWERED = "answered"  # the one answer an agent step that is blocked takes: the person's words, back to its session
-CONTINUE, STOP = "continue", "stop"  # the answers to a step past its time budget: on in its session, or failed `budget`
-
-
-def over_budget_question(minutes: int) -> str:
-    """What a step past its time budget asks the person (its session is kept, stopped where it was). The budget covers
-    all of the step's tries in the run (`budget_left`)."""
-    return (f"This step used its {minutes}-minute time budget across its tries in this run and was stopped where it "
-            "was; its session is kept. "
-            f"Continue (it goes on in the same session, with a fresh {minutes} minutes), or stop (the step fails, "
-            "class budget)?")
+# the answers to a step that failed the same way again, to an overdue session, and to a step past its time budget asked
+# before builds dropped the budget (agentsession.OVER_BUDGET): go on in its session, or stop
+CONTINUE, STOP = "continue", "stop"
 
 
 def answer_refusal(outcomes: Sequence[str], approve_note: bool, outcome: str, person: bool, note: str) -> str:
@@ -1885,8 +1847,6 @@ def _answer_asked(project: sdlc.Project, run: runlog.Run, step: str, outcome: st
     if (row := run.open_step) is not None:
         waited = flowstats.seconds(kept["asked"], kept["answered"]) or 0.0
         runlog.hook(run.id, row.seq, runlog.WAITED, "a person's answer to its question", "person", 0, waited)
-        if kind == agentsession.OVER_BUDGET and outcome == CONTINUE:  # one more budget for the step in this run
-            runlog.hook(run.id, row.seq, runlog.GRANTED, "a person gave it a fresh budget", "person", 0, 0.0)
     if kind == AGAIN:
         return _answer_again(project, run, step, outcome, who, note.strip()[:NOTE_LIMIT])
     if outcome == STOP:
@@ -1925,8 +1885,8 @@ def answer_prompt(run_id: str, step: str) -> str:
                 "are done." + (f"\n\nThey added:\n\n{said}" if said != CONTINUE else ""))
     if found[-1]["kind"] == agentsession.OVER_BUDGET:
         said = found[-1]["answer"]
-        return ("You ran past this step's time budget and were stopped. The person says go on: continue the step from "
-                "where you stopped, with a fresh budget." + (f"\n\nThey added:\n\n{said}" if said != CONTINUE else ""))
+        return ("You were stopped where you were. The person says go on: continue the step from where you stopped."
+                + (f"\n\nThey added:\n\n{said}" if said != CONTINUE else ""))
     return (f"You stopped to ask: {found[-1]['question']}\n\nThe person answered:\n\n{found[-1]['answer']}\n\n"
             "Go on with the step from where you stopped.")
 
@@ -2323,7 +2283,7 @@ class Change:
     value: Any
 
 
-PROCESS_SETTINGS = ("limits.budget_usd", "limits.budget_minutes", "runs_in")  # and schedule.<n> (schedule_triggers)
+PROCESS_SETTINGS = ("limits.budget_usd", "runs_in")  # and schedule.<n> (schedule_triggers)
 
 
 def _get(process: dict[str, Any], change: Change) -> Any:
@@ -3162,15 +3122,14 @@ def waiting(project: sdlc.Project, run: runlog.Run) -> dict[str, Any] | None:
 
 
 def wait_for_person(run_id: str, step: str, project: sdlc.Project | None = None, *, write_views: bool = False,
-                    unwritten: str = "", question: str = "", over_budget: bool = False, workflow: str = "") -> str:
+                    unwritten: str = "", question: str = "", workflow: str = "") -> str:
     """The one place a run comes to wait for a person, in either executor: its human step opens first (an open human
     step is the record of the wait), then its brief is kept, so the decision is in `factory inbox` and the Desk whether
     or not the conversation or worker that reached it is still there. Asking again changes nothing. `project` None
     (the merged project could not be read): the step still opens, with no brief. Returns a note for the run's message;
     a brief that can't be made never stops the run from waiting. `write_views`: the written views are an agent pass
     (the engine's, with the spend switch on); a session leaves them to `factory brief`. `question`: an agent step is
-    blocked on it; its own open step is the wait, and the question what it asks; `over_budget`: the question is whether
-    a step past its time budget goes on (`over_budget_question`), answered continue or stop. `workflow`: the engine's
+    blocked on it; its own open step is the wait, and the question what it asks. `workflow`: the engine's
     workflow waiting, which records nothing once an answer took the run over (Moved)."""
     from . import brief
 
@@ -3178,7 +3137,7 @@ def wait_for_person(run_id: str, step: str, project: sdlc.Project | None = None,
         if question:
             if fresh.open_step is None or fresh.open_step.step != step:
                 raise FlowError(f"step `{step}` is not the open step of run `{run_id}`: it cannot ask")
-            agentsession.ask(run_id, step, question, agentsession.OVER_BUDGET if over_budget else "")
+            agentsession.ask(run_id, step, question)
         elif fresh.open_step is None:
             runlog.begin(run_id, step)
             fresh = _reload(run_id)

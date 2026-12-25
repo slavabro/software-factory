@@ -1281,9 +1281,7 @@ def step_sentence(view: ops.FlowView, entry: dict[str, Any], names: dict[str, st
         own = entry.get("runs") == "subagent" or not view.session
         where = (f"on {e(model_word(entry['model']))} in its own context" if own and entry.get("model")
                  else "in its own context" if own else "in your conversation, on its model")
-        budget = entry["settings"].get("budget_minutes", {}).get("value")
-        limit = f", up to {e(budget)} min" if view.engine and budget else ""
-        return f'Runs <code>/{e(entry.get("skill", ""))}</code> {where}{limit}.'
+        return f'Runs <code>/{e(entry.get("skill", ""))}</code> {where}.'
     if kind == "human":
         exits = {"approved": "next", **(entry.get("exits") or {})}
         routes = ", ".join(f'{OUTCOME_WORDS.get(o, o).lower()} → '
