@@ -279,6 +279,11 @@ def _scope(rec: dict[str, Any], run: runlog.Run, root: Path, project: sdlc.Proje
     if rules:
         lines += ["", "The project's rules among them: approving lets the build change these, and no other rule:"]
         lines += [f"- {f}" for f in rules]
+    before = designscope.approved(project, run, root)  # what a person approved earlier in this run, if anything
+    if wider := [f for f in rules if before is not None and f not in designscope.rules(project.cfg, before.files)]:
+        lines += ["", "New since the design was approved: the build found it needs these, and the approval asked for "
+                      "now is for them:"]
+        lines += [f"- {f}" for f in wider]
     prs, unread = designscope.open_prs(root)
     overlap = designscope.in_flight(run, found.files, prs)
     if overlap:

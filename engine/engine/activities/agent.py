@@ -220,10 +220,10 @@ async def run_agent_session(inp: StepInput) -> StepResult:
             log.write(f"\nfactory engine: {said}\n")
         return StepResult(ok=False, message=said, cause=runlog.CHANGE)
     if result.denials:
-        said = agentresult.blocked(result.denials, wcfg.agent_allowed_tools)
         worked = await asyncio.to_thread(runner.did_work, worktree, before, [folder], started)
+        said = agentresult.blocked(result.denials, *runner.session_rules(wcfg, inp.read_only), runner.FLOW_DENIED, worked)
         with open(inp.paths.log, "a") as log:
-            log.write(f"\nfactory engine: {said}" + ("; the step produced its work another way, so it goes on" if worked else "") + "\n")
+            log.write(f"\nfactory engine: {said}\n")
         if wcfg.agent_on_denied == "fail" and not worked:
             # nothing produced: failed naming what was refused. The step's setup refused it (its allowed tools), not
             # the world: a retry changes nothing, so it is the contract's and goes to a person at once

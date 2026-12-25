@@ -63,11 +63,16 @@ def simple_commands(command: str) -> list[str]:
 
 
 def covered(command: str, allowed: tuple[str, ...] | list[str]) -> bool:
-    """Whether an allow list (`Bash(pattern)` rules) already permits this simple command."""
-    for rule in allowed:
-        if rule.startswith("Bash(") and rule.endswith(")") and fnmatch.fnmatchcase(command, rule[5:-1]):
-            return True
-    return False
+    """Whether a list of rules (`Bash(pattern)`, or `Bash` for the whole shell) matches this simple command."""
+    return matching(command, allowed) is not None
+
+
+def matching(command: str, rules: tuple[str, ...] | list[str]) -> str | None:
+    """The first rule of `rules` that matches this simple command, or None."""
+    for rule in rules:
+        if rule == "Bash" or (rule.startswith("Bash(") and rule.endswith(")") and fnmatch.fnmatchcase(command, rule[5:-1])):
+            return rule
+    return None
 
 
 @dataclass(frozen=True)
@@ -450,26 +455,47 @@ def read(fmt: str, raw: str) -> AgentResult:
         return AgentResult(message=raw)
 
 
-def blocked(denials: tuple[Denial, ...], allowed: tuple[str, ...] | list[str] = ()) -> str:
-    """Why a step that was refused commands did not do its work, and the line that fixes it. With the allow list, only
-    the parts of a command it does not permit are named; when it permits every part, the refusal was about where the
-    command reached (a folder the agent was not given), and saying so is the fix."""
+def blocked(denials: tuple[Denial, ...], allowed: tuple[str, ...] | list[str] = (),
+            denied: tuple[str, ...] | list[str] = (), fixed: tuple[str, ...] | list[str] = (), worked: bool = False,
+            what: str = "step") -> str:
+    """What the agent was refused and why, read against the rules its session was given (runner.given): `allowed`,
+    `denied` (all its deny rules) and `fixed` (those the factory denies every flow agent, which no setting lifts). A
+    part a deny rule matches is named with its rule's owner; one the allow list misses gets the rule that allows it; a
+    refusal no rule explains reached where the agent was not given. "Needed" only when the `what` (a step, a run)
+    failed for it: with `worked` it produced its work another way and goes on."""
     count = f"{len(denials)} command{'s' if len(denials) != 1 else ''}"
+    ours: list[str] = []
+    theirs: list[str] = []
     rules: list[str] = []
     for denial in denials:
         if denial.tool != "Bash" or not denial.what.strip():
             rules.append(denial.tool)
             continue
-        parts = [part for part in simple_commands(denial.what) if not covered(part, allowed)]
-        rules += [Denial("Bash", part).rule() for part in parts]
-    rules = list(dict.fromkeys(rules))
-    if not rules:
-        return (f"the agent was refused {count} although the allow list permits every command in them, so they reached "
-                "a folder the agent was not given (its worktree and the run's folders are given); grant the folder "
-                "with `[agent] dir_args`, or keep the command inside the worktree")
-    shown = ", ".join(rules[:8]) + (f" and {len(rules) - 8} more" if len(rules) > 8 else "")
-    return (f"the agent was refused {count} it needed, so the step cannot have done its work; "
-            f"to allow them add to `[agent] extra_allowed_tools`: {shown}")
+        for part in simple_commands(denial.what):
+            shown = f"`{part[:80]}`"
+            if matching(part, fixed):
+                ours.append(shown)
+            elif matching(part, denied):
+                theirs.append(shown)
+            elif not allowed or not covered(part, allowed):
+                rules.append(Denial("Bash", part).rule())
+    reasons = []
+    if ours := list(dict.fromkeys(ours)):
+        reasons.append(f"{', '.join(ours)} denied to every flow agent (it shows or clears the variable that marks a "
+                       "flow step, or acts for a person), which no setting allows")
+    if theirs := list(dict.fromkeys(theirs)):
+        reasons.append(f"{', '.join(theirs)} denied by `[agent] disallowed_tools`")
+    if rules := list(dict.fromkeys(rules)):
+        shown = ", ".join(rules[:8]) + (f" and {len(rules) - 8} more" if len(rules) > 8 else "")
+        reasons.append(f"to allow them add to `[agent] extra_allowed_tools`: {shown}")
+    if not reasons:
+        reasons.append("the allow list permits every command in them, so they reached a folder the agent was not "
+                       "given (its worktree and the run's folders are given); grant the folder with `[agent] dir_args`, "
+                       "or keep the command inside the worktree")
+    why = "; ".join(reasons)
+    if worked:
+        return f"the agent was refused {count} ({why}); the {what} produced its work another way, so it goes on"
+    return f"the agent was refused {count} it needed, so the {what} cannot have done its work: {why}"
 
 
 def boxed_note(boxed: tuple[Boxed, ...]) -> str:

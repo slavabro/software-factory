@@ -135,6 +135,9 @@ class FlowStepInput(BaseModel):
     # an agent step's session was lost to a timeout (a heartbeat that stopped): flow_end ends it interrupted when the
     # machine's record shows it slept during it, else it is the world's
     lost: bool = False
+    # with `lost`: when the server gave the session up (the workflow's clock at its failure). Only a sleep
+    # before it can be why; one after it, before the step ends, is not ("" from an older build: until the step ends)
+    gave_up: str = ""
     problem: str = ""  # why an agent step failed, in words: kept with the step's outputs, where a person reads it
     cause: str = ""  # the failure's class where it happened (causes.py: world, contract); none is the change's
     checked: bool = False  # the step's `after` checks already ran (`flow_check`): end it on their result

@@ -295,6 +295,9 @@ class FlowActivities:
                     prompt, fallback = answered, f"{prompt}\n\n{answered}"
                 elif after_world:  # the world failed its last try, not the work: its own session goes on from there
                     prompt, fallback = factory_flow.WORLD_GO_ON, prompt
+                elif not nxt["open"] and (going_on := factory_flow.goes_on(project, run, entry)):
+                    # back with nothing sent back (a wider scope a person approved): its session does what is left
+                    prompt, fallback = going_on, prompt
             return FlowNext(state="step", step=entry["id"], kind=entry["kind"], how=nxt["how"], prompt=prompt,
                             resume=bool(fallback), fallback_prompt=fallback,
                             world_pause=world_pause(self.settings, factory_flow.world_retry_after(run, entry["id"]),
@@ -406,13 +409,14 @@ class FlowActivities:
         return sleeps.Record(self.settings.state).slept(_wall(begun), _wall(ended))
 
     def _slept_through(self, inp: FlowStepInput) -> bool:
-        """Whether the machine slept during this step's open attempt, by its record (engine/sleeps.py); where the OS
-        keeps none, it did not, as far as anyone can say."""
+        """Whether the machine slept through this step's open attempt, from its start until the server gave its session
+        up (`gave_up`): a sleep after the loss is not why it was lost. By the machine's record (engine/sleeps.py); where
+        the OS keeps none, it did not, as far as anyone can say."""
         run = runlog.get(inp.run_id)
         row = run.open_step if run is not None else None
         if run is None or row is None or row.step != inp.step:
             return False
-        return self._asleep(row.begun, runlog.now()) > 0
+        return self._asleep(row.begun, inp.gave_up or runlog.now()) > 0
 
     def _slept_since(self, begun: str) -> bool:
         """Whether the machine slept since `begun` (a step's start in the run log), by its record."""

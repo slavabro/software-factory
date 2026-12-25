@@ -710,6 +710,38 @@ class FlowEngineTest(EngineCase):
         assert run is not None
         return run
 
+    async def test_a_build_that_widened_the_approved_scope_is_asked_about_then_goes_on_in_its_own_session(self):
+        """The build lists a rules file the approved plan did not; the step after it reports `widened` and the run goes
+        back to the approval, asked again; once approved, the build's own session goes on to do what is left."""
+        once = self.base / "widened-once"
+        report = ("test -e " + str(once) + " || { touch " + str(once) + "; printf '%s' '{\"summary\": \"the "
+                  "Scope now lists `.factory.toml`, which the approved design did not\", \"outcome\": \"widened\"}' "
+                  "> \"$FACTORY_RESULT\"; }")
+        self.commit({".factory/blocks/scope.toml": 'kind = "script"\nname = "Scope"\ndoes = "Says what widened."\n'
+                                                  f'run = [{json.dumps(report)}]\nruns_in = ["engine"]\n'
+                                                  'outcomes = ["widened"]\n',
+                     ".factory/processes/widen.json": json.dumps({
+                         "name": "Widen", "runs_in": ["engine"], "triggers": [{"manual": True, "on": "task"}],
+                         "steps": [{"id": "approve", "block": "factory:approve"},
+                                   {"id": "build", "block": "repo:build"},
+                                   {"id": "scope", "block": "repo:scope", "exits": {"widened": "approve"}}]})})
+        async with self.worker:
+            await self.current()
+            first = await self.result(await ops.run_flow(self.client, self.settings, str(self.repo), "widen", "task", "T-1"))
+            run_id = first["run_id"]
+            again = await self.result(await ops.answer_flow(self.client, self.settings, run_id, "approve", "approved"))
+            self.assertEqual((again["state"], [i["step"] for i in ops.inbox(self.settings)]), ("waiting", ["approve"]))
+            done = await self.result(await ops.answer_flow(self.client, self.settings, run_id, "approve", "approved"))
+            self.assertEqual(done["state"], "ok")
+        run = runlog.get(run_id)
+        self.assertEqual([(s.step, s.result, s.cause) for s in run.steps],
+                         [("approve", "approved", ""), ("build", "ok", ""), ("scope", "ok", "widened"),
+                          ("approve", "approved", ""), ("build", "ok", ""), ("scope", "ok", "")])
+        built, going_on = self.prompts()
+        self.assertEqual(self.session(going_on), ("resume", self.session(built)[1]))  # its own session, by its ID
+        self.assertIn("Scope reported widened: the Scope now lists `.factory.toml`", going_on)
+        self.assertNotIn("/build-note", going_on)  # what is left, not the whole step again
+
     def step_note(self, run: runlog.Run, step: str) -> str:
         return next(o["note"] for o in runlog.outputs(run.id) if o["step"] == step)
 
@@ -991,6 +1023,20 @@ class SleptTimeoutTest(EngineCase):
         run = await self.ran()
         self.assertEqual([(s.step, s.result, s.cause) for s in run.steps][0], ("look", "failed", runlog.WORLD))
         self.assertIsNone(ops.run_slept(self.settings, run.id))
+
+    async def test_a_sleep_that_began_after_the_session_was_lost_is_not_why_it_was_lost(self):
+        self.nap = None  # a hang: the machine stayed awake until the server gave the session up
+        real, slept = flow_acts.FlowActivities._slept_through, []
+
+        def then_asleep(acts, inp):  # noqa: ANN001 — the machine sleeps after the loss, before the step's end reads it
+            if not slept:  # half a second, over before the rerun (the world's one-second pause here)
+                slept.append(time.time())
+                isolation.slept(slept[0], slept[0] + 0.5)
+            return real(acts, inp)
+
+        self.enterContext(mock.patch.object(flow_acts.FlowActivities, "_slept_through", then_asleep))
+        run = await self.ran()
+        self.assertEqual([(s.step, s.result, s.cause) for s in run.steps][0], ("look", "failed", runlog.WORLD))
 
 
 WATCHER = {"name": "Watcher", "runs_in": ["engine"], "coalesce": True,

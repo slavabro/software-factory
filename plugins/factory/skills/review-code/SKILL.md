@@ -56,23 +56,15 @@ Whether a change needs the review gate at all (for example a documentation-only 
 ## 2b. When this step runs again: review what changed
 
 Your prompt has the paragraph "This step runs again" and names the folder that holds `feedback.md` (that paragraph),
-`previous.md` and `changes.md`: read all three first. Review in full (sections 3 to 7 as written) when any of these
-holds, and say which:
+`previous.md` and `changes.md`: read all three first. What to review is decided by the factory from the run's
+record, not by you: `factory lenses --changed --json` (section 3) then carries a `plan`. It has `review`, which is `full`
+or `incremental`, with `why`. For each lens it has `rerun`, true or false, with `why`. The plan is full when no earlier
+review ended ok, when the person's words say "full review", or when what moved cannot be told. Follow the plan, and
+write its `review` and `why` into the report as given.
 
-- `previous.md` lists no `review.json` among its kept files, or says the last attempt did not end ok;
-- the person's words in `feedback.md` contain "full review" (in any case), or, when they gave no words, what they wrote
-  where the paragraph points (the task's and the pull request's comments) does;
-- `changes.md` says the change could not be told;
-- `changes.md` shows more changed lines (added plus removed) than half of the branch's own diff.
-
-Otherwise review incrementally: read the earlier `review.json` (in the folder `previous.md` names), the patch
-`changes.md`'s command shows, and, when your input `author` is given, the author's account of the change (the build's
-`build.md`): it answers the earlier findings, each fixed or with why it stands. Choose the lenses as in section 3, and
-run again only a lens that was not in the earlier report, that had a finding, or whose area the patch or the person's
-words touch (its skill's description says what it judges), or when the patch changes a `CLAUDE.md` or a file of the
-project's rules or SDLC folder; when unsure, run it. Carry every other lens forward: it had no finding, and it stands
-as the earlier report has it. Say which lenses run and which are carried forward, each with why, and add to each
-prompt of section 5:
+A full plan runs sections 3 to 7 as written. In an incremental plan, run only the lenses with `rerun`. Each lens with
+`rerun` false is carried forward: it stands, with its findings, as the earlier `review.json` (in the folder
+`previous.md` names) has it. Add to the prompt of each lens that runs again (section 5):
 
 > This is a re-review. Since the last review the change moved as `<the command changes.md gives>` shows, and the person
 > said: <their words, or "nothing">. Your earlier findings: <the lens's findings from the earlier report>. The author
@@ -80,10 +72,8 @@ prompt of section 5:
 > the author's reason holds; report again, at its severity, each that neither does. Then review what moved, and report
 > on an untouched part only what the move breaks.
 
-The author's account goes to a lens only here, beside its own earlier findings: a first review never sees it.
-
-When `changes.md` says nothing in the work changed and `feedback.md` holds neither the person's words nor a pointer to
-their comments, no lens runs: every lens is carried forward with its findings as they stood.
+The author's account is the build's `build.md`, given as your input `author`. It goes to a lens only here, beside the
+lens's own earlier findings: a first review never sees it.
 
 In both, the person's reasons are a lesson for the bar: record each as the `principles` practice's habit says
 (`factory practices show principles`, "The habit"), so a reason given twice is filed or raised as a `The bar:` task.
@@ -173,8 +163,8 @@ section 3, run or carried forward, and one per consolidated finding of section 6
   "head": "<head.txt>", "base": "<base.txt>", "review": "full | incremental", "why": "<the reason>",
   "complete": true, "summary": "<what it changes, two or three sentences, as the reviewers understood it>",
   "lenses": [
-    {"name": "code", "reported": true, "attempt": 2, "looked_at": "<its Looked at>"},
-    {"name": "architect", "reported": true, "attempt": 1, "carried": true},
+    {"name": "code", "reported": true, "looked_at": "<its Looked at>"},
+    {"name": "architect", "reported": true, "carried": true},
     {"name": "designer", "reported": false, "why": "<why it gave no report>"}
   ],
   "skipped": [{"name": "workflows", "why": "<why factory lenses skipped it>"}],
