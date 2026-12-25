@@ -9,7 +9,7 @@ import uuid
 from pathlib import Path
 from unittest import mock
 
-from temporalio import activity
+from temporalio import activity, workflow
 from temporalio.client import WorkflowUpdateFailedError
 from temporalio.service import RPCError, RPCStatusCode
 from temporalio.worker import Worker
@@ -118,8 +118,8 @@ class RecordedTest(unittest.IsolatedAsyncioTestCase):
                           and getattr(getattr(recorded, n), "__module__", "") == recorded.__name__],
                          ["confirmed", "serving"])
         for wf in (FeedWorkflow, RolloutWorkflow):
-            self.assertIn("recorded", {getattr(getattr(wf, n), "__temporal_update_definition", None) and
-                                       getattr(wf, n).__temporal_update_definition.name for n in dir(wf)}, wf.__name__)
+            self.assertIn("recorded", {d.name for n in dir(wf) if (d := getattr(getattr(wf, n), "_defn", None))
+                                       and isinstance(d, workflow._UpdateDefinition)}, wf.__name__)
 
 
 class UpdatesTest(unittest.IsolatedAsyncioTestCase):

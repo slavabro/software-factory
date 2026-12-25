@@ -11,7 +11,8 @@ control plane going down stalls the rollout in a safe state (nothing new is aske
 is asked once: a retried POST could ask twice.
 
 One rollout per environment at a time: its workflow id is `rollout/<project>/<environment>`. `progress` (a query)
-says where it is; its result is the same, ended."""
+says where it is; its result is the same, ended. `recorded` (an Update, engine/recorded.py) answers once it has acted
+on what it was told: its plan is read, and a yes to the wave it waits at has moved it on."""
 
 from __future__ import annotations
 
@@ -70,6 +71,13 @@ class RolloutWorkflow:
         if wave == self._p.wave and self._p.doing == "waiting":
             self._yes = max(self._yes, wave)
 
+    @workflow.update(name="recorded")
+    async def recorded(self) -> None:
+        """Answers once the start and every yes are acted on: no longer planning, and not at a wave whose yes it has.
+        Its own state decides it, never a time."""
+        await workflow.wait_condition(lambda: self._p.doing != "planning"
+                                      and not (self._p.doing == "waiting" and self._yes >= self._p.wave))
+
     def _doing(self, what: str, says: str = "") -> None:
         self._p.doing, self._p.since, self._p.says = what, workflow.now().isoformat(), says
 
@@ -91,6 +99,7 @@ class RolloutWorkflow:
                 retry_policy=ASK_ONCE, summary="log how it ended")
         except ActivityError:
             pass  # the action log is a record of it, not part of it: the result says the same
+        await workflow.wait_condition(workflow.all_handlers_finished)  # every `recorded` asked is answered
         return self._p
 
     async def _roll(self, inp: RolloutInput) -> None:

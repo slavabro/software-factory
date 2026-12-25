@@ -531,11 +531,12 @@ class ProductionActionsTest(unittest.TestCase, Isolated, Served):
         from engine.models import RolloutProgress
         client = mock.AsyncMock()
 
-        async def none(c, project, env):  # none until it is started; then it has read its plan (production.deploy waits)
+        async def none(c, project, env):  # none until it is started
             return RolloutProgress(version="", by="", doing="asking") if client.start_workflow.called else None
 
         decide = delivery.decide
-        with mock.patch.object(production, "rollout_run", none):
+        with mock.patch.object(production, "rollout_run", none), \
+                mock.patch.object(production, "confirmed", mock.AsyncMock(return_value=True)):  # its own Update
             self.assertEqual(asyncio.run(delivery.deliver(client, self.settings, Readings(background=False))), [])
             client.start_workflow.assert_not_called()  # gate ask: nothing ships by itself
             with mock.patch.object(delivery, "decide", lambda p: decide(self.product("auto"))), \
