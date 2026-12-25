@@ -18,6 +18,7 @@ import subprocess
 import sys
 import uuid
 import tempfile
+import threading
 import time
 import types
 import unittest
@@ -878,6 +879,34 @@ class FailureClassTest(EngineCase):
                          [("build", "ok", ""), ("landed", "failed", runlog.WORLD), ("landed", "ok", "")])
         self.assertEqual(run.failures("landed"), 0)
 
+    async def test_a_step_waiting_on_a_pull_request_starts_its_projects_listener_which_ends_when_it_goes_on(self):
+        from engine import prlisten
+
+        url = "https://forge.example/pull/7"  # a forge with no event stream: the listener says so, the poll hears it
+        wait = json.dumps({"summary": "#7 is open", "waits": {"pr": "7"}, "about": url})
+        script = f"test -e {self.base}/merged || echo '{wait}' > \"$FACTORY_RESULT\""
+        self.commit({".factory/blocks/pr.toml": light(script) + 'waits = ["pr.merged"]\n',
+                     ".factory/processes/pr.json": json.dumps({
+                         "name": "Pr", "runs_in": ["engine"], "triggers": [{"manual": True}],
+                         "steps": [{"id": "merged", "block": "repo:pr"}]})})
+        async with self.worker:
+            await self.current()
+            started = await ops.run_flow(self.client, self.settings, str(self.repo), "pr")
+            listener = self.client.get_workflow_handle(prlisten.workflow_id(factory_config.load(self.repo).project))
+
+            async def serves() -> bool:
+                try:
+                    return (await listener.query("status"))["serving"] == [url]
+                except Exception:  # noqa: BLE001 — not started yet
+                    return False
+            await self.until(serves, "the listener serves the pull request the step waits on")
+            (self.base / "merged").touch()
+            await flow_acts.emit(self.client, self.settings, EmitInput(event="pr.merged", repo=str(self.repo),
+                                                                       data={"pr": "7"}, id="pr.merged:#7"))
+            res = await self.result(started)
+            await asyncio.wait_for(listener.result(), timeout=60)  # no run waits on a pull request: it ended
+        self.assertEqual(res["state"], "ok")
+
     async def test_a_failure_of_the_change_counts_against_its_tries(self):
         self.commit({".factory/blocks/broken.toml": light("exit 1"),
                      ".factory/processes/broken.json": json.dumps({
@@ -1380,6 +1409,17 @@ class Dispatching(EngineCase):
         """Two run places a project (the default): three starts by a person, as the Desk and the command line make
         them. The third is recorded and waits, saying who holds the places, and goes on once one is given back: told
         by the `place_free` signal, long before its recheck."""
+        turned = threading.Event()  # a run the count sends to wait reaches its workflow only once the test says
+        self.addCleanup(turned.set)
+        take = runlog.take
+
+        def held_back(run_id: str, slots: runlog.Slots) -> runlog.Place:
+            place = take(run_id, slots)
+            if not place.go:
+                turned.wait()
+            return place
+
+        self.enterContext(mock.patch.object(runlog, "take", held_back))
         async with self.worker:
             await self.current()
             keys = [await self.task(title) for title in ("One", "Two", "Three")]
@@ -1390,9 +1430,17 @@ class Dispatching(EngineCase):
                              and all(r.open_step for r in self.runs("deliver")[:2]), "two work and the third waits")
             one, two, three = self.runs("deliver")
             self.assertEqual(three.steps, [])
-            state = await self.client.get_workflow_handle(three.workflow).query("status")
-            self.assertIn(f"this project's 2 held by deliver on task {keys[0]} ({one.id}); "
-                          f"deliver on task {keys[1]} ({two.id})", state["state"])
+            held = (f"this project's 2 held by deliver on task {keys[0]} ({one.id}); "
+                    f"deliver on task {keys[1]} ({two.id})")
+            status = self.client.get_workflow_handle(three.workflow).query
+            # the run log says it waits as the count is made; its workflow says so once the count reaches it
+            self.assertNotIn(held, (await status("status"))["state"])
+            turned.set()
+
+            async def named() -> bool:
+                return held in (await status("status"))["state"]
+
+            await self.until(named, "the third's workflow names who holds the places")
             places = ops.places(self.settings)
             [demo] = [x for x in places.projects if x.project == "local/demo"]
             self.assertEqual((demo.limit, [h.run for h in demo.holders], [w.run for w in demo.waiting], places.used),

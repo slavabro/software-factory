@@ -109,9 +109,11 @@ a note (`--note`, the Desk's “What to change”): the step that runs again is 
 files (`flow.REENTRY_FILES`, named in its prompt: that paragraph, its last attempt, and what changed in the work since;
 `flow.reentry_files` owns them). The design review (`factory:review-design`) and the review gate (`factory:review-code`)
 use them to re-check only what changed and carry the other lenses forward; the words “full review” in the note ask for
-a full pass. The gate fixes the findings at its bar, the step input `fix` (the block's default `blocking major`), in two
-rounds at most, the second reading only the fixes, then a check in which the lens that raised each of round 2's
-fixes re-reads only that fix, so no fix lands unread, and files what is left as one task its block names. Every design is
+a full pass. The gate only reports, and changes nothing in the work: the bar step after it (`factory:review-bar`)
+holds its report to the bar, the step input `fix` (the block's default `blocking major`). Findings at the bar go back
+to the build through the bar's `on_fail`, and the build fixes each or says in `build.md` why it stands; the next
+review reads that answer. The same findings at the bar after a build (a cause the bar already failed with) are not
+sent back again: the run goes on to the merge question with them shown first, open, and you decide. What is below the bar is filed as one task by the naming step. Every design is
 also read against the `principles` practice, the principal's standing principles, which the design answers. A process with `"parallel": true` may start while another
 run of it is open (several drafts waiting for you); a task still takes one run at a time. `limits.budget_usd` caps what a run may spend
 (a failing `after` check goes back to the agent once for each cause, below); the
@@ -137,9 +139,10 @@ with a note; a person looks, then resumes them (the Desk's Needs you, or `factor
 now…** on the Desk). The factory's templates `efficiency` and `skills-review` are such one-step flows, and `upgrade` adds the steps that prove and open its change
 (`factory sdlc new P --from upgrade`): standing teams became such flows (D-10).
 
-**Events from GitHub.** While some flow listens for `pr.opened`, `pr.merged`, `ci.failed`, `ci.passed`,
-`issue.opened` or `issue.labeled`, the engine reads them every two minutes with `gh` (the schedule `events/poll`;
-`sfactory/events.py`): each event once (`pr.merged:#12`), the first read of a repo only taking stock, and only names,
+**Events from GitHub.** While some flow listens for `pr.opened`, `pr.merged`, `pr.closed`, `ci.failed`,
+`ci.passed`, `issue.opened` or `issue.labeled`, the engine reads them every two minutes with `gh` (the schedule
+`events/poll`; `sfactory/events.py`), and a pull request a step waits on as it changes (its own event stream,
+[merge-gate.md](designs/merge-gate.md) "Heard, not polled"): each event once (`pr.merged:#12`), the first read of a repo only taking stock, and only names,
 numbers, branches, titles and links read. Each starts every flow listening for it in that repo, with its data
 (`pr`, `branch`, `title`, `url`; `workflow`, `commit` for CI; `issue`, `label`). `ci.branch_failed`,
 `ci.branch_passed`, `pr.conflicted`, `pr.behind` and `pr.clean` are about `factory/…` branches only, and are read the
@@ -240,8 +243,9 @@ factory's.
 `quick-change` is listed under Engineering on the Desk but is no kind's default: it is a flow of its own for a small, local task (a colour, a touch-up, a copy
 fix) that a person picks for that task, on the Desk's Run ▸ or `factory task run KEY --flow quick-change`. It has no
 design step and no report: its one agent build is the `quick-change` skill (a plan of a few lines, the change and its tests, the
-docs the change made false; it reports blocked, "needs the full flow", when the task is not small). Then the PR held for you and CI on it (red
-checks go back to the build with the log, twice at most), a review gate on `sonnet`, the reviewed work pushed and its checks waited for again, your approval of the merge (shown the change, its checks and its review),
+docs the change made false; it reports blocked, "needs the full flow", when the task is not small). Then a review gate on `sonnet` and its bar
+(findings at it go back to the build once for each cause), the PR held for you and CI on that head (red checks go back
+to the build with the log, once for each cause), your approval of the merge (shown the review first, then the change and its checks),
 and the main flow's tail: the lane lands it and the run waits for its rollout (with the main flow's conflict path). A
 project binds a kind to it in `.factory/actions.toml`. It runs no looks step.
 
@@ -249,7 +253,7 @@ One flow, and only a change you approved that landed closes a task, once the rol
 landing wait's `factory task step close`; the PR only names the task, it never closes it on merge): an approval moves it
 to the next step, and Drop is the explicit way out. What the review gate leaves below its bar is filed the same way, by a task step:
 the gate is an agent step whose box cannot write the task store, so it keeps its report (`review.json`) and the PR's
-`name-in-pr` step, outside the box, files the findings it neither fixed nor rebutted as one task, kept current across rounds, and names it in
+`name-in-pr` step, outside the box, files what the bar step left (below the bar, or at it and still open) as one task, kept current across rounds, and names it in
 the PR; filing that fails fails that step, so the run stops there, saying where the findings are kept. Any other agent step that wants tasks made (the upgrade's, the efficiency review's) keeps them as `## <title>` sections in `tasks.md`, and the `file-tasks` step after it (`factory:task-file`) files each once, skipping a title already open, and fails naming the file when it cannot. A variant is a patch (`extends` + `patch`) of the project's main flow, so a step or stage a project adds there
 is in every variant; a step a variant skips may be gone already, and a variant that no longer fits (the project's main
 flow lacks a step it changes, or a step refers to one it leaves out) runs the main flow, with a warning from
@@ -428,11 +432,12 @@ leaves its decision.
   `{"summary": "…", "links": [{"label": "PR #12", "url": "https://…"}]}`.
 - **Repo changes:** the factory snapshots the working tree when the step starts and when it ends. It records each
   changed path with its kind (code, tests, docs, config or stored data: `.factory.toml` `[files]` globs first, then
-  the factory's defaults) and its added and removed lines. It then commits what the step left uncommitted as one
+  the factory's defaults) and its added and removed lines. It then commits what the step left as one
   commit. Its subject names the run's subject and the step (`#12 Build: Export to CSV`), its body the files it
   changed, the run and step it came from, and last the subject's reference as the PR gives it (`Part of #12`, where
-  a trailer is read): the lane fast-forwards main, so this is what main keeps. Only the paths the step touched go in, so a developer's own edits stay out. An agent that commits
-  by itself (the review gate's fixes, the complete step) is told the same subject start and `Part of` line in its prompt.
+  a trailer is read): the lane fast-forwards main, so this is what main keeps. Only the paths the step touched go in, so a developer's own edits stay out. This
+  is every commit of a run: an agent never commits. The git commands that move HEAD are denied to it, and an agent
+  step during which HEAD moved anyway fails with the cause `contract`.
 - **Kept files:** whatever the step saved in its output folder, `$FACTORY_OUT`
   (`<state>/outputs/<run>/<step>-<attempt>/`, beside the run log, never in the repo). An agent is told the folder
   in its prompt; `begin` prints it as `context`. A step's `makes` names files it must keep, and ending ok without
@@ -531,11 +536,11 @@ ID (a client that cannot resume starts fresh with the step's whole prompt and th
 asked and was told. No result, or one that is not the schema's, is the contract's failure: the same session is asked
 once more, then the step fails with the cause `contract` (`causes.CONTRACT`), which no block may report as an outcome.
 A review gate's contract is its report, `review.json`: the block's `after` check, `factory lenses --check-report`,
-fails while a lens `factory lenses --changed` chooses, or one a finding names, has not reported, or a fixed finding at
-the bar was not read again by a lens that raised it (`reread: resolved`; a fix the re-read finds wrong is unresolved,
-filed with what is left). Like any failing check it goes back to the same session, once for each cause. The merge
-question's Tests and CI view says, from the report, how many of the gate's lenses reported and that the fixes were
-re-read; the block in the PR (`review-gate.md`) is for people, and no step parses it. A step's session runs its subagents in the foreground, so its turn, and with it the step,
+fails while a lens `factory lenses --changed` chooses, or one a finding names, has not reported, or while the work is
+not as the report reviewed it (its `head` is not HEAD, or the worktree holds a change). Like any failing check it goes
+back to the same session, once for each cause. The merge question's Tests and CI view says, from the report, how
+many of the gate's lenses reported and its findings by severity; the bar step renders the PR's block
+(`review-gate.md`, `factory lenses --render`) from the report, for people, and no step parses it. A step's session runs its subagents in the foreground, so its turn, and with it the step,
 cannot end while a lens still runs.
 A step past its time budget (`budget_minutes`) is never killed silently: the engine stops the agent where it is, keeps
 its session and asks the same way, "continue or stop" (`factory engine flow answer RUN STEP continue`). Continue goes
@@ -562,7 +567,7 @@ resumed step keeps checking clean, without Revise there. The shipped flows' revi
 | Flow | Decision → revise step | resumes | goes on from |
 |---|---|---|---|
 | feature-delivery | approve → `revise-design` | design | report |
-| feature-delivery, quick-change | approve-merge → `revise-merge` | build | verify (the checks, looks and review gate run again, and the approval binds the new head) |
+| feature-delivery, quick-change | approve-merge → `revise-merge` | build | gate (the review, the checks and the looks run again, and the approval binds the new head) |
 | design-to-main | approve-merge → `revise-merge` | design | complete |
 | quality-fix | approve → `revise-design` | design | report |
 | incident | approve → `revise-write` | write | approve |
@@ -760,9 +765,9 @@ serve` are exit 0: `looks.md` opens with "Not taken: no [look] serve" and lists 
 unverified; no image is taken, and only `looks.json` names the commit. How a page looks is evidence for the person, not
 a failure: sideways overflow, console errors and whether the browser applied the colour scheme are facts on each line,
 and whether the page reads is judged from its image. Feature delivery (and the flows that extend it) looks once, as
-`look` after the review gate, so it sees the head the merge approval binds: the merge report states its `looks.md` and
-shows the pictures, and the approval shows the file (except after a conflict the lane found: the sync path does not look
-again, so that approval shows the looks from before the merge, at the commit `looks.md` names). Complete reads no look:
+`look` after the review gate and the checks, so it sees the head the merge approval binds: the merge report states its `looks.md` and
+shows the pictures, and the approval shows the file (after a conflict the lane found, the sync path reviews, checks and
+looks again, so that approval shows the looks of the merged head). Complete reads no look:
 it leaves a criterion citing `look:ID` unticked for the principal to judge at the merge approval. The design step's `after` runs `factory look --check`, which
 judges the block and its citations only, nothing about the project or the machine. After the design review `look-plan`
 (`factory look --plan`) takes nothing and writes a `looks.md` saying which looks are planned, or that none can be taken
@@ -927,8 +932,8 @@ then changes like any flow of its own:
 | `efficiency` · `skills-review` | the factory's own capabilities, as flows |
 
 Flows the factory ships to every project (no copy needed; patch them as above): `doctor`, `test-suite` and `deprecation-check` (Quality's, called by the others, below), `feature-delivery` (start → design →
-design review → **you approve the design** → build → docs → PR opened held → wait for the checks (red: back to build with the log, twice, then the run fails and support asks you) → complete → review gate → the project's `evals` tier when the change touches its paths (tests that never run in CI; red: back to build with the log, once) → the reviewed work pushed
-→ wait for the checks on that head (red: back to build with the log, twice) → name the task → **you approve the merge** → put it in the lane → wait for the landing (the `landing` flow lands it, tested on the default branch as it is, then its rollout); put out of the lane, a conflict takes sync → the PR pushed, its checks waited for and named again → **you approve the merge again** (unless the `[landing]` rules say your yes stands: the repair stayed within the conflicting lines), and Build and what follows it, the looks included, do not run again; red checks on its candidate go back to the build with the log; its stage skills, reviewers and
+design review → **you approve the design** → build → docs → complete → review gate → its bar (findings at it: back to build, once for each cause; the same findings again go on, open, to your merge approval) → PR opened held → wait for the checks (red: back to build with the log, once for each cause; the same cause again asks you) → the looks → the project's `evals` tier when the change touches its paths (tests that never run in CI; red: back to build with the log, once)
+→ name the task → **you approve the merge** → put it in the lane → wait for the landing (the `landing` flow lands it, tested on the default branch as it is, then its rollout); put out of the lane, a conflict takes sync → reviewed, pushed, its checks waited for and named again → **you approve the merge again** (unless the `[landing]` rules say your yes stands: the repair stayed within the conflicting lines), and Build, docs and complete do not run again; red checks on its candidate go back to the build with the log; its stage skills, reviewers and
 hold are the factory's, a project adds guidance and `[[lens]]`), `quality-fix`, `design-to-main`, `quick-change`, `incident`, `task-apply`, `move-tasks`, `settings-change`, and
 `dispatch` (off until turned on from the Backlog: read the approved queue, which ends the run when nothing can start or nothing
 changed → an agent judges the top tasks and chooses each one's flow, `factory:triage-tasks` → check that and start; woken by an
@@ -1043,14 +1048,15 @@ step with its time and result, a project changes them once for every caller, and
 step (on the Desk, or with `patch.skip`).
 
 - **CI is the one full test run.** No delivery flow runs the suite on the machine: `feature-delivery`, `quick-change`
-  and `upgrade` open their pull request held once the work is built and wait for the checks on its head
+  and `upgrade` open their pull request held once the work is built and reviewed, and wait for the checks on its head
   (`factory:ci-checks`, `factory pr checks`). Red checks go back to the build with the failed jobs' log at the end of
-  the step's output, twice at most (`on_fail`); then the run fails, and a failed run is a support case that asks you. A
+  the step's output, once for each cause (`on_fail`); the same red again asks you on the step. A
   job the world ended is re-run once, then the step exits 75 and runs again, never the work before it; red checks run
-  again once first, and count when they fail on their own re-run. Until CI has a verdict the step waits for the next CI run on the branch to
-  finish (the event reader's `ci.branch_*`), holding no run place and no machine. The build's flows wait for the checks again (`checks-again`) once the review
-  gate's fixes or a resolved conflict are pushed, so you are asked to merge only a head whose checks passed; its
-  `checks.md` names that commit for the report. The lane later tests the change on the default branch as it is, on
+  again once first, and count when they fail on their own re-run. Until CI has a verdict the step waits for the next
+  CI run on the branch to finish (`ci.branch_*`, heard on the pull request's own event stream within seconds, the event
+  reader's poll the net), or for the pull request to close, holding no run place and no machine. In the build's flows
+  every step that writes the work comes before the review and the checks, and a resolved conflict goes through both
+  again, so you are asked to merge only a head that passed review and CI as it is; `checks.md` names that commit for the report. The lane later tests the change on the default branch as it is, on
   the exact commit it lands.
 - `factory:changed-since` asks whether the run's branch differs from the default branch, which is how an upgrade with
   nothing to land ends; with the input `step`, whether that step changed files since the flow's tests last passed (for

@@ -18,7 +18,7 @@
         "preapproved": null
       },
       "complete": {
-        "instructions": "Commit the design and its files: this flow has no build, and its next steps open the PR and land it.",
+        "instructions": "Check the design and its files: this flow has no build; the factory commits them, and its next steps open the PR and land it.",
         "inputs": {
           "design_decision": {
             "decision": "approve"

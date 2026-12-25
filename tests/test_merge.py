@@ -226,8 +226,8 @@ def run_checks(forge, reads=None, log=lambda head: "FAILED tests/test_x.py::test
     said, n, code = [], 0, None
     reads = reads or len(forge.states)
     while code is None and n < reads:
-        code, _ = checks.check_once(forge, 7, kw.get("policy", POLICY), said.append, log, kw.get("hold", lambda h: None),
-                                    out=out, configured=kw.get("configured", lambda: True))
+        code, _, _ = checks.check_once(forge, 7, kw.get("policy", POLICY), said.append, log, kw.get("hold", lambda h: None),
+                                       out=out, configured=kw.get("configured", lambda: True))
         n += 1
     return code, "\n".join(said)
 

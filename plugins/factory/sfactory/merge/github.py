@@ -16,6 +16,10 @@ from .model import FAILED_CONCLUSIONS, WORLD_CONCLUSIONS, BaseCi, Check, PullReq
 
 PR_FIELDS = ("number,title,url,state,isDraft,isCrossRepository,headRefName,headRefOid,baseRefName,body,author,labels,"
              "statusCheckRollup,updatedAt,mergeCommit")
+# source: `gh event listen --help`: pull requests on github.com only, not GitHub Enterprise Server or GHE.com
+LISTENED = "https://github.com/"
+PR_EVENTS = tuple(f"com.github.pull_request.{change}.v1"  # its checks finishing, merged or closed, pushed to
+                  for change in ("check_suite.status.changed", "state.changed", "head.changed"))
 READ, WRITE = 60, 120  # seconds a read, and a write (a label, a comment, a branch deleted), may take (gh.run's default is for small reads)
 BASE_COMMITS_LOOKED_AT = 5  # the base's newest commits searched for one CI has a verdict on
 REPO = "repos/{owner}/{repo}"  # gh fills it in from the checkout's remote
@@ -136,6 +140,11 @@ class GitHubForge:
 
     def rerun_failed(self, head: str) -> bool:
         return self._rerun(head, FAILED_CONCLUSIONS)
+
+    def listen(self, url: str) -> list[str] | None:
+        if not url.startswith(LISTENED):
+            return None
+        return ["gh", "event", "listen", "--resource", url, "--follow", "--event", ",".join(PR_EVENTS)]
 
     def commit_checks(self, sha: str) -> tuple[Check, ...]:
         found = self._api(f"{REPO}/commits/{sha}/check-runs?per_page=100") or {}  # each run's latest attempt

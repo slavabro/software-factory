@@ -1,6 +1,6 @@
 """The full test suite as a flow other flows may call (`test-suite`, `deprecation-check`): no shipped delivery flow
 runs it (CI is the one full run), and a flow of a project's own that calls it gets where a call's failure and pass go,
-the condition after a review gate, the deprecation step, removing a call, and the log of a failed command. Every repo
+the condition after a step that changed files, the deprecation step, removing a call, and the log of a failed command. Every repo
 and `gh` here is local and synthetic. Run: python3 -m unittest discover -s tests"""
 
 import contextlib
@@ -19,7 +19,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "plugins" / "factory"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))  # test_flow's fixtures
 
-from sfactory import callflow, cli, config, flow, lenses, outputs, runlog, sdlc, upgrade  # noqa: E402
+from sfactory import callflow, cli, config, flow, outputs, runlog, sdlc, upgrade  # noqa: E402
 from sfactory.ui import flowgraph  # noqa: E402
 from test_flow import SHOP, Base, git, make_project  # noqa: E402
 
@@ -37,14 +37,14 @@ def call(sid, target, **over):
     return {"id": sid, "block": "factory:flow", "flow": target, **over}
 
 
-# a project's own flow that proves its change with the full suite, and again after a review gate that changed files
+# a project's own flow that proves its change with the full suite, and again after a later step that changed files
 PROVED = flow_of(
     {"id": "build", "block": "factory:implement-feature", "description": "Build"},
     call("verify", "test-suite", description="Tests on the finished work", on_fail={"back_to": "build"}),
-    {"id": "gate", "block": "factory:review-code", "description": "Review gate"},
-    {"id": "gate-changed", "block": "factory:changed-since", "description": "Did the gate change files?",
-     "inputs": {"step": "gate"}, "exits": {"changed": "tests-after-gate"}},
-    call("tests-after-gate", "test-suite", description="Tests after the review gate", side=True,
+    {"id": "docs", "block": "factory:sync-docs", "description": "Docs"},
+    {"id": "docs-changed", "block": "factory:changed-since", "description": "Did the docs change files?",
+     "inputs": {"step": "docs"}, "exits": {"changed": "tests-after-docs"}},
+    call("tests-after-docs", "test-suite", description="Tests after the docs", side=True,
          exits={"ok": "open-pr"}, on_fail={"back_to": "build"}),
     {"id": "open-pr", "block": "factory:open-pr", "description": "Open the PR"})
 
@@ -86,13 +86,8 @@ class Suite(Base):
             (self.repo / name).write_text(text)
         for name, text in (keep or {}).items():
             (Path(began["out"]) / name).write_text(text)
-        if began["step"].rpartition(".")[2] == "gate":  # the review gate's block and report: every lens chosen reported
-            chose = lenses.chosen(self.p.cfg, self.repo)
-            (Path(began["out"]) / "review-gate.md").write_text("## Review gate\n\nNothing at the bar.\n")
-            (Path(began["out"]) / lenses.REPORT).write_text(json.dumps(
-                {"lenses": [{"name": n, "reported": True} for n in chose], "findings": []}))
         with mock.patch.dict(os.environ, {"PATH": f"{ROOT / 'home' / 'bin'}{os.pathsep}{os.environ['PATH']}"}):
-            self.assertTrue(flow.end(self.p, self.run_id, step, "ok")["ok"])  # its check is `factory lenses`, from here
+            self.assertTrue(flow.end(self.p, self.run_id, step, "ok")["ok"])  # a check runs `factory`, from here
         return began
 
     def script(self, step: str) -> dict:
@@ -165,8 +160,8 @@ class CallRoutes(Suite):
         self.make({"proved": PROVED, "outer": flow_of(call("ship", "proved"))})
         by = {s["id"]: s for s in callflow.expand(self.project(), "outer").steps}
         self.assertEqual(by["ship.verify.run"]["on_fail"]["back_to"], "ship.build")
-        self.assertEqual(by["ship.tests-after-gate.run"]["exits"], {"ok": "ship.open-pr"})
-        self.assertEqual(by["ship.gate-changed"]["exits"], {"changed": "ship.tests-after-gate.run"})
+        self.assertEqual(by["ship.tests-after-docs.run"]["exits"], {"ok": "ship.open-pr"})
+        self.assertEqual(by["ship.docs-changed"]["exits"], {"changed": "ship.tests-after-docs.run"})
 
     def test_what_a_call_may_not_say_is_refused(self):
         human = flow_of({"id": "ask", "block": "factory:approve"})
@@ -187,87 +182,87 @@ class Condition(Suite):
     def summary(self, step: str) -> str:
         return [o["summary"] for o in runlog.outputs(self.run_id) if o["step"] == step][-1]
 
-    def to_the_gate(self, **gate: str) -> None:
+    def to_the_docs(self, **docs: str) -> None:
         self.agent("build", **{"a.txt": "work\n"})
         self.assertTrue(self.script("verify.run")["ok"])
-        self.agent("gate", **gate)
+        self.agent("docs", **docs)
 
-    def test_an_unchanged_gate_runs_no_tests_and_says_so(self):
+    def test_an_unchanged_step_runs_no_tests_and_says_so(self):
         self.make({"proved": PROVED})
         self.start("proved")
-        self.to_the_gate()
-        self.assertTrue(self.script("gate-changed")["ok"])
+        self.to_the_docs()
+        self.assertTrue(self.script("docs-changed")["ok"])
         self.assertEqual(self.next(), "open-pr")
-        self.assertNotIn("tests-after-gate.run", self.ran())
-        self.assertEqual(self.summary("gate-changed"), "Review gate changed no files since the tests last passed")
+        self.assertNotIn("tests-after-docs.run", self.ran())
+        self.assertEqual(self.summary("docs-changed"), "Docs changed no files since the tests last passed")
 
-    def test_a_changed_gate_runs_them_and_a_loop_back_that_proves_the_tree_skips_them(self):
+    def test_a_changed_step_runs_them_and_a_loop_back_that_proves_the_tree_skips_them(self):
         self.make({"proved": PROVED})
         self.start("proved")
-        self.to_the_gate(broken="the gate's fix breaks the tests\n")
-        self.script("gate-changed")
-        self.assertEqual(self.summary("gate-changed"), "Review gate changed files since the tests last passed")
-        self.assertFalse(self.script("tests-after-gate.run")["ok"])
+        self.to_the_docs(broken="the docs step breaks the tests\n")
+        self.script("docs-changed")
+        self.assertEqual(self.summary("docs-changed"), "Docs changed files since the tests last passed")
+        self.assertFalse(self.script("tests-after-docs.run")["ok"])
         self.assertEqual(self.next(), "build")
         flow.begin(self.p, self.run_id, "build")
         (self.repo / "broken").unlink()
         flow.end(self.p, self.run_id, "build", "ok")
         self.assertTrue(self.script("verify.run")["ok"])
-        self.agent("gate")
-        self.script("gate-changed")
-        self.assertEqual(self.next(), "open-pr")  # `verify` proved the tree the first gate left
-        self.assertEqual(self.ran().count("tests-after-gate.run"), 1)
+        self.agent("docs")
+        self.script("docs-changed")
+        self.assertEqual(self.next(), "open-pr")  # `verify` proved the tree the first docs step left
+        self.assertEqual(self.ran().count("tests-after-docs.run"), 1)
 
-    def test_a_changed_gate_whose_tests_pass_goes_on_to_the_pr(self):
+    def test_a_changed_step_whose_tests_pass_goes_on_to_the_pr(self):
         self.make({"proved": PROVED})
         self.start("proved")
-        self.to_the_gate(**{"b.txt": "a fix\n"})
-        self.script("gate-changed")
-        self.assertTrue(self.script("tests-after-gate.run")["ok"])
+        self.to_the_docs(**{"b.txt": "a fix\n"})
+        self.script("docs-changed")
+        self.assertTrue(self.script("tests-after-docs.run")["ok"])
         self.assertEqual(self.next(), "open-pr")
 
-    def test_inside_a_calling_flow_the_prefixed_gate_is_read(self):
+    def test_inside_a_calling_flow_the_prefixed_step_is_read(self):
         self.make({"proved": PROVED, "outer": flow_of(call("ship", "proved"))})
         self.start("outer")
         self.agent("ship.build", **{"a.txt": "work\n"})
         self.script("ship.verify.run")
-        self.agent("ship.gate", **{"b.txt": "a fix\n"})
-        self.assertTrue(self.script("ship.gate-changed")["ok"])
-        self.assertEqual(self.next(), "ship.tests-after-gate.run")
+        self.agent("ship.docs", **{"b.txt": "a fix\n"})
+        self.assertTrue(self.script("ship.docs-changed")["ok"])
+        self.assertEqual(self.next(), "ship.tests-after-docs.run")
 
-    def test_a_gate_whose_tree_could_not_be_read_counts_as_a_change(self):
+    def test_a_step_whose_tree_could_not_be_read_counts_as_a_change(self):
         self.make({"proved": PROVED})
         self.start("proved")
         self.agent("build", **{"a.txt": "work\n"})
         self.script("verify.run")
         with mock.patch.object(outputs, "snapshot", side_effect=OSError("no git")):
-            flow.begin(self.p, self.run_id, "gate")
-            flow.end(self.p, self.run_id, "gate", "ok")
+            flow.begin(self.p, self.run_id, "docs")
+            flow.end(self.p, self.run_id, "docs", "ok")
         run = runlog.get(self.run_id)
-        self.assertEqual(flow.changed_since_tests(self.p, run, "gate", "gate-changed"), (True, "Review gate"))
+        self.assertEqual(flow.changed_since_tests(self.p, run, "docs", "docs-changed"), (True, "Docs"))
 
     def test_a_step_that_is_not_an_earlier_one_is_refused_by_check_and_fails_when_it_runs(self):
         self.make({"proved": PROVED})
         for step in ("nothing", "open-pr"):
             bad = json.loads(json.dumps(PROVED))
-            next(x for x in bad["steps"] if x["id"] == "gate-changed")["inputs"] = {"step": step}
+            next(x for x in bad["steps"] if x["id"] == "docs-changed")["inputs"] = {"step": step}
             (self.repo / ".factory/processes/proved.json").write_text(json.dumps(bad))
             errors = sdlc.check(config.load(self.repo)).errors
-            self.assertTrue(any(f"step `gate-changed`: inputs.step: `{step}` is not an earlier step" in e
+            self.assertTrue(any(f"step `docs-changed`: inputs.step: `{step}` is not an earlier step" in e
                                 for e in errors), errors)
         gone = json.loads(json.dumps(PROVED))
-        gone["steps"] = [x for x in gone["steps"] if x["id"] != "gate"]  # a removed step is found the same way
+        gone["steps"] = [x for x in gone["steps"] if x["id"] != "docs"]  # a removed step is found the same way
         (self.repo / ".factory/processes/proved.json").write_text(json.dumps(gone))
-        self.assertTrue(any("`gate` is not an earlier step" in e for e in sdlc.check(config.load(self.repo)).errors))
+        self.assertTrue(any("`docs` is not an earlier step" in e for e in sdlc.check(config.load(self.repo)).errors))
         run = runlog.start(SHOP, str(self.repo), "proved")
         with self.assertRaisesRegex(flow.FlowError, "no step `nothing` in this flow"):
-            flow.changed_since_tests(self.project(), run, "nothing", "gate-changed")
+            flow.changed_since_tests(self.project(), run, "nothing", "docs-changed")
 
     def test_the_command_fails_on_a_step_the_flow_does_not_have(self):
         self.make({"proved": PROVED})
         self.start("proved")
-        self.to_the_gate()
-        entry = next(e for e in flow.plan(self.p, "proved") if e["id"] == "gate-changed")
+        self.to_the_docs()
+        entry = next(e for e in flow.plan(self.p, "proved") if e["id"] == "docs-changed")
         result = flow.run_action(self.repo, {"run": "factory step changed"}, flow.step_env(
             runlog.get(self.run_id), entry["id"], "run", 1, {"step": "gone"}))
         self.assertEqual(result["code"], 1)
@@ -277,13 +272,13 @@ class Condition(Suite):
         self.make({"proved": PROVED})
         self.start("proved")
         flow.pin_run(self.repo, self.run_id, "origin/main")
-        self.to_the_gate(**{"b.txt": "a fix\n"})
+        self.to_the_docs(**{"b.txt": "a fix\n"})
         gone = json.loads(json.dumps(PROVED))
-        gone["steps"] = [x for x in gone["steps"] if x["id"] not in ("gate", "gate-changed", "tests-after-gate")]
+        gone["steps"] = [x for x in gone["steps"] if x["id"] not in ("docs", "docs-changed", "tests-after-docs")]
         (self.repo / ".factory/processes/proved.json").write_text(json.dumps(gone))
-        self.push(self.repo, "the flow without the gate")
-        self.assertTrue(self.script("gate-changed")["ok"])
-        self.assertEqual(self.next(), "tests-after-gate.run")
+        self.push(self.repo, "the flow without the docs step")
+        self.assertTrue(self.script("docs-changed")["ok"])
+        self.assertEqual(self.next(), "tests-after-docs.run")
 
     def test_git_that_cannot_tell_is_an_error(self):
         self.make({"proved": PROVED})
@@ -401,13 +396,13 @@ class Removal(Suite):
 
     def test_every_test_run_of_a_flow_leaves_in_one_pr(self):
         self.make({"proved": PROVED})
-        done, after = self.published("proved", ["verify", "tests-after-gate"])
+        done, after = self.published("proved", ["verify", "tests-after-docs"])
         self.assertFalse([e["id"] for e in flow.plan(after, "proved") if e.get("run_from") == "verify"])
         self.assertEqual(sdlc.check(config.load(self.repo)).errors, [])
         rows = {d.op.step: d.after for d in done}
         self.assertEqual(rows["verify"], "removed")
-        self.assertIn('"changed" from Did the gate change files? no longer changes where the run goes',
-                      rows["tests-after-gate"])
+        self.assertIn('"changed" from Did the docs change files? no longer changes where the run goes',
+                      rows["tests-after-docs"])
 
     def test_the_upgrades_check_leaves_in_one_pr(self):
         self.make({"upgrade": {"extends": "factory:upgrade"}})

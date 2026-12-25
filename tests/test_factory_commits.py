@@ -1,0 +1,136 @@
+"""The factory owns every commit: an agent step leaves its changes in the worktree, and the factory commits them after
+the step, named by `flow.commit_message`, the one naming path. A step during which HEAD moved (a commit, a rebase, a
+reset) fails with the step's contract as its class, whatever it was told, and the commands are denied to the agent
+(`runner.FLOW_DENIED`). The review gate changes nothing in the worktree: its report names the head it read, and its
+check holds the work to it.
+Run: python3 -m unittest discover -s tests -p 'test_factory_commits.py'"""
+
+import json
+import os
+import re
+import subprocess
+import sys
+import unittest
+from pathlib import Path
+from unittest import mock
+
+import isolation  # noqa: F401,E402 — the user's state is never touched (tests/isolation.py)
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "plugins" / "factory"))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+from sfactory import flow, lenses, runlog, runner, sdlc  # noqa: E402
+from test_reentry import Session  # noqa: E402
+
+SKILLS = ROOT / "plugins" / "factory" / "skills"
+
+
+def git(root: Path, *args: str) -> str:
+    return subprocess.run(["git", *args], cwd=root, check=True, capture_output=True, text=True).stdout.strip()
+
+
+class NoAgentStepCommits(Session):
+    def test_what_an_agent_step_leaves_is_committed_once_by_the_factory(self):
+        run_id = self.start("gate")
+        before = git(self.repo, "rev-parse", "HEAD")
+        done = self.agent(run_id, "build", **{"code.py": "x = 1\n"})
+        self.assertTrue(done["ok"], done)
+        self.assertEqual(git(self.repo, "rev-parse", "HEAD~1"), before)  # one commit, the factory's
+        self.assertEqual(git(self.repo, "rev-parse", "HEAD"), done["outputs"]["commit"])
+        self.assertEqual(git(self.repo, "log", "-1", "--format=%B").strip(),
+                         flow.commit_message(self.p, runlog.get(run_id), runlog.get(run_id).steps[-1],
+                                             {e["id"]: e for e in flow.plan(self.p, "gate")}["build"], True,
+                                             done["outputs"]["files"]).strip())
+
+    def test_an_agent_step_during_which_head_moved_fails_as_its_contract(self):
+        moves = {"commit": [["add", "-A"], ["commit", "-qm", "my own"]],
+                 "reset": [["reset", "-q", "--hard", "HEAD~1"]]}  # back past the commit the step began on
+        for name, commands in moves.items():
+            with self.subTest(move=name):
+                run_id = self.start("gate", subject=f"T-{name}")
+                self.agent(run_id, "build", **{"code.py": f"x = {name!r}\n"})  # a commit of the factory's own
+                runlog.finish(run_id, "ok")
+                run_id = self.start("gate", subject=f"T-{name}-2")
+                self.assertTrue(flow.begin(self.p, run_id, "build")["ok"])
+                (self.repo / "code.py").write_text(f"x = {name!r} again\n")
+                for command in commands:
+                    git(self.repo, *command)
+                done = flow.end(self.p, run_id, "build", "ok")
+                self.assertFalse(done["ok"])
+                row = runlog.get(run_id).steps[-1]
+                self.assertEqual((row.result, row.cause), ("failed", runlog.CONTRACT))
+                self.assertIn("HEAD moved during the step", done["outputs"]["note"])
+                runlog.finish(run_id, "failed")
+
+    def test_an_agent_is_denied_the_commands_that_move_head(self):
+        for command in ("git commit -m x", "git commit --amend", "git reset --hard HEAD~1", "git rebase main"):
+            self.assertTrue(any(re.fullmatch(d.removeprefix("Bash(").removesuffix(")").replace("*", ".*"), command)
+                                for d in runner.FLOW_DENIED if d.startswith("Bash(")), command)
+
+    def test_no_agent_step_is_told_to_commit(self):
+        """No prompt the factory writes, no step's instructions and no skill an agent step runs says to commit: the
+        factory commits what is left."""
+        project = sdlc.load(self.p.cfg)
+        tells = re.compile(r"(?i)\bgit commit\b|^#+ .*\bcommit\b|\bcommit (the|it|your|them|this|everything)\b|"
+                           r"\ba commit you make\b|\bstop after the commit\b", re.M)
+        skills = set()
+        with flow.at_library() as library:
+            for pid in library.processes:
+                for e in flow.plan(library, pid):
+                    if e["kind"] != "agent":
+                        continue
+                    with self.subTest(flow=pid, step=e["id"]):
+                        self.assertIsNone(tells.search(e.get("instructions") or ""), e.get("instructions"))
+                    if e.get("skill"):
+                        skills.add(e["skill"].split(":")[-1])
+        run_id = self.start("gate")
+        row = runlog.begin(run_id, "build")
+        entry = {e["id"]: e for e in flow.plan(project, "gate")}["build"]
+        self.assertIsNone(tells.search(flow.context(project, entry, runlog.get(run_id), row.attempt)))
+        for skill in sorted(skills):
+            text = (SKILLS / skill / "SKILL.md").read_text()
+            with self.subTest(skill=skill):
+                self.assertIsNone(tells.search(text), skill)
+
+
+class TheGateChangesNothing(Session):
+    def setUp(self):
+        super().setUp()
+        tools = ROOT / "home" / "bin"  # `factory`, as an installed machine has it, for the gate's check
+        patch = mock.patch.dict(os.environ, {"PATH": f"{tools}{os.pathsep}{os.environ['PATH']}"})
+        patch.start()
+        self.addCleanup(patch.stop)
+
+    def review(self, run_id: str, *, edit: str = "", head: str = "") -> dict:
+        began = flow.begin(self.p, run_id, "gate")
+        self.assertTrue(began["ok"], began)
+        if edit:
+            (self.repo / "code.py").write_text(edit)
+        report = {"head": head or git(self.repo, "rev-parse", "--short", "HEAD"), "lenses": [
+            {"name": n, "reported": True} for n in ("code", "architect")], "findings": []}
+        (Path(began["out"]) / lenses.REPORT).write_text(json.dumps(report))
+        return flow.check(self.p, run_id, "gate")
+
+    def test_a_report_of_the_head_as_it_is_keeps_the_contract(self):
+        run_id = self.start("gate")
+        self.agent(run_id, "build", **{"code.py": "x = 1\n"})
+        self.assertTrue(self.review(run_id)["ok"])
+
+    def test_a_gate_that_changed_the_work_is_sent_back_to_undo_it(self):
+        run_id = self.start("gate")
+        self.agent(run_id, "build", **{"code.py": "x = 1\n"})
+        checked = self.review(run_id, edit="x = 2\n")
+        self.assertFalse(checked["ok"])
+        self.assertIn("the work changed during the review", checked["feedback"])
+        self.assertIn("code.py", checked["feedback"])
+
+    def test_a_report_of_another_head_is_sent_back(self):
+        run_id = self.start("gate")
+        self.agent(run_id, "build", **{"code.py": "x = 1\n"})
+        checked = self.review(run_id, head="0000000")
+        self.assertFalse(checked["ok"])
+        self.assertIn("`head` is 0000000", checked["feedback"])
+
+
+if __name__ == "__main__":
+    unittest.main()
