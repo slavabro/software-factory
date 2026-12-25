@@ -105,7 +105,8 @@ def read(text: str, strict: bool = False) -> tuple[Scope | None, list[str]]:
     A design approved before the table owned the list carries `files` in its Scope block (`carrying_files` finds
     them): read as it was approved, those are its files, so a run in flight keeps what a person approved. `strict`
     (the check of a design written or edited now) refuses the key: the table is the list."""
-    rows, problems = table(text)
+    rows, from_table = table(text)
+    problems: list[str] = []
     keys: list[str] = []
     listed: list[str] | None = None
     if HEADING.search(text):
@@ -132,8 +133,8 @@ def read(text: str, strict: bool = False) -> tuple[Scope | None, list[str]]:
                 blocked = []
             keys = [str(b).strip().lstrip("#") for b in blocked]
             problems += [f"`## Scope`: `{b}` in `blocked_by` is not a task key" for b in keys if not TASK_KEY.fullmatch(b)]
-    if listed is not None:  # as it was approved: the block's list, the table beside it was its copy
-        problems = [p for p in problems if not p.startswith(("the design has no `## Files", "the Files table lists no"))]
+    if listed is None:  # the table is the list; as approved with the block's own list, the table was only its copy
+        problems = from_table + problems
     if problems:
         return None, problems
     return Scope(tuple(dict.fromkeys(listed if listed is not None else (r.path for r in rows))),

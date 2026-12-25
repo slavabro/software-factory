@@ -122,7 +122,7 @@ class Repo(unittest.TestCase):
         or resumed, keeps exactly what was approved."""
         run = runlog.start(self.cfg.project, str(self.repo), "feature", target="task", subject="7")
         old = ("# #7: x\n\n**Design:** approved\n\n## Files to Create/Modify\n\n| # | File | Action | Description |\n"
-               "|---|---|---|---|\n| 1 | `app.py` | Modify | why |\n\n## Scope\n\n```toml\n"
+               "|---|---|---|---|\n| 1 | `src/{a,b}.py` | Modify | a table of its day, with braces |\n\n## Scope\n\n```toml\n"
                'files = ["app.py", ".factory.toml"]\nblocked_by = ["12"]\n```\n')
         self.step(run, "design", "ok", self.commit("", old))
         self.step(run, "approve", "approved")
