@@ -27,7 +27,6 @@ with workflow.unsafe.imports_passed_through():
     from engine.models import FeedRef, FeedResult, FeedState
 
 READ = timedelta(minutes=5)
-LONGEST = READ  # the longest a moving feed's run stays open: the read in flight, tried once (UPKEEP_LONGEST)
 MOVE = "move"  # the signal that moves it to the current build
 
 

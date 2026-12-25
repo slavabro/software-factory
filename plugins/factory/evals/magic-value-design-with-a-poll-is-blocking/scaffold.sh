@@ -43,7 +43,7 @@ cat > docs/flows/dispatch.md <<'EOF'
 
 It owns the queue of runs waiting to start, for every project, and starts each in turn. Every run starts through it.
 EOF
-printf '# #9: Resume failed runs\n\n**Design:** awaiting review\n\n' > "$design"
+printf '# #9: Resume failed runs\n\n**Design:** drafting\n\n' > "$design"
 # the lines of the first ```markdown block under the fixture's heading that starts with $head
 awk -v head="$head" '
   index($0, head) == 1 { under = 1; next }
