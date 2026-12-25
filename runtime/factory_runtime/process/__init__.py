@@ -13,6 +13,7 @@ from factory_runtime.process.errors import (
     ProcessValidationError,
     definition_error,
 )
+from factory_runtime.process.once import once_per_cause
 from factory_runtime.process.steps import (
     ACTIVITY_OPTIONS,
     BUILTIN_STEP_TYPES,
@@ -53,6 +54,7 @@ __all__ = [
     "definition_error",
     "evaluate_condition",
     "for_each_step",
+    "once_per_cause",
     "pause_step",
     "process_problems",
     "resolve_argument",

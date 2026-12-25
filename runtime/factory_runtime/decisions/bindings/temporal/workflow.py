@@ -36,6 +36,8 @@ Key design decisions:
 from temporalio import workflow
 from temporalio.common import RetryPolicy
 from temporalio.exceptions import ApplicationError, is_cancelled_exception
+
+from factory_runtime.process.once import once_per_cause
 from datetime import timedelta
 from typing import Callable, Optional, Dict, Any, List, Set
 from dataclasses import asdict
@@ -84,9 +86,10 @@ _STATE_DESCRIPTIONS = {
     DecisionStatus.WITHHELD: "withheld (you declined this before)",
 }
 
-# Temporal tries each of the decision's activities once: a failure takes the decision's own path (one it can do without
-# is logged; one it cannot, such as the row a topic decision's no-repeat gate reads, fails the decision and the process
-# step that started it, whose own failure decides what next). No count of tries guesses how long a blip lasts.
+# Temporal tries each of the decision's activities once, and `_call` runs a failed one again once for each cause
+# (process/once.py). The same cause twice takes the decision's own path: one it can do without is logged; one it
+# cannot, such as the row a topic decision's no-repeat gate reads, fails the decision and the process step that
+# started it, whose own failure decides what next. No count of tries guesses how long a blip lasts.
 _ONCE = RetryPolicy(maximum_attempts=1)
 
 
@@ -176,7 +179,9 @@ class DecisionWorkflow:
         meets an activity being scheduled or resolved in the same step is refused by the server (`ACTIVITY_UNKNOWN`): the
         run wedged and recorded nothing. Now the activity is not cancelled: the awaiting code is released at once and the
         activity runs to its end, then `run()` writes CANCELLED last, so no write is lost and none lands after it."""
-        task: asyncio.Future[Any] = asyncio.ensure_future(workflow.execute_activity(name, *args, **kwargs))
+        task: asyncio.Future[Any] = asyncio.ensure_future(
+            once_per_cause(lambda: workflow.execute_activity(name, *args, **kwargs))  # again, once for each cause
+        )
         self._inflight.add(task)
         task.add_done_callback(self._inflight.discard)
         task.add_done_callback(lambda done: self._finished.__setitem__(name, done))

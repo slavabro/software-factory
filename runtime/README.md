@@ -137,7 +137,7 @@ honours it), `on_error: continue` (a failure stores None and the run goes on) an
   other value is passed whole, absent or `[]` passes none; more than one element is an error), `timeout:`
   (start_to_close seconds, default 60),
   `heartbeat_timeout_seconds:`, `retry: {max_attempts, initial_interval_seconds, non_retryable_error_types}`
-  (default one try, `STEP_RETRY`: a step that wants retries says so), `options:` (execute_activity options: `summary`, `activity_id`, `task_queue`,
+  (default: Temporal tries it once, `STEP_RETRY`, and the workflow runs it again once for each cause, `once_per_cause`: the same cause twice takes the step's failed path; a step that wants other retries says so), `options:` (execute_activity options: `summary`, `activity_id`, `task_queue`,
   `schedule_to_close_timeout` and `schedule_to_start_timeout` in seconds);
 - `workflow`: `workflow_name:` (required), `args:` (its one argument, by the activity's rule; absent or `[]` passes
   `{}`), `workflow_id:` (placeholders filled in; default `{workflow_name}_{uuid4}`, also when it resolves to
