@@ -307,6 +307,17 @@ class FlowRenderTest(unittest.TestCase):
         self.assertIn("Runs <code>make deploy</code>; a failure stops the flow. It touches production.",
                       pages.step_sentence(v, prod, {}))
 
+    def test_a_session_at_work_says_what_it_was_last_heard_doing_and_whether_it_is_overdue(self):
+        settings = settings_mod.EngineSettings(time_zone="UTC")
+        v = view()
+        run = v.spend["runs"][0]
+        self.assertNotIn("Last heard", pages.run_page(settings, v, run, []))
+        heard = ops.Heard("build", "a Bash call in flight: make all", "2026-12-01T00:00:00+00:00", 2520)
+        self.assertIn("<dt>Last heard</dt><dd>42 min ago: a Bash call in flight: make all</dd>",
+                      pages.run_page(settings, v, run, [], heard=heard))
+        overdue = ops.Heard("build", "a Bash call in flight: make all", "2026-12-01T00:00:00+00:00", 2520, True)
+        self.assertIn("past the bound its own call declared", pages.run_page(settings, v, run, [], heard=overdue))
+
     def test_a_run_sleep_held_up_says_so_beside_how_long_it_took(self):
         settings = settings_mod.EngineSettings(time_zone="UTC")
         v = view()

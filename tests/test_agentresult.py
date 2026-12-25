@@ -193,6 +193,45 @@ class RepeatsTest(unittest.TestCase):
                                    failed("2", "e"), fmt="codex-json"), "")
 
 
+def retry(delay: int) -> str:
+    return json.dumps({"type": "system", "subtype": "api_retry", "attempt": 1, "retry_delay_ms": delay,
+                       "error": "overloaded", "uuid": "r1"})
+
+
+def done(id_: str) -> str:
+    return json.dumps({"type": "user", "message": {"content": [
+        {"type": "tool_result", "tool_use_id": id_, "content": "ok"}]}})
+
+
+class HeardTest(unittest.TestCase):
+    """What a session is doing, as its own record says (agentresult.Heard), and the bound that state itself declares:
+    a tool call that names its own timeout, or the client's cited default for one. Nothing else has a bound."""
+
+    def doing(self, *lines: str, env: dict[str, str] | None = None, fmt: str = "claude-stream") -> agentresult.Doing:
+        heard = agentresult.Heard(fmt, env or {})
+        heard.feed("".join(line + "\n" for line in lines))
+        return heard.doing
+
+    def test_a_shell_call_in_flight_declares_its_own_timeout_or_the_clients_default(self):
+        own = self.doing(use("1", "Bash", command="pytest -x", timeout=300000))
+        self.assertEqual((own.bound_ms, own.key), (300000, "1"))
+        self.assertIn("a Bash call in flight: pytest -x", own.what)
+        self.assertEqual(self.doing(use("1", "Bash", command="make")).bound_ms, 120000)  # the client's cited default
+        self.assertEqual(self.doing(use("1", "Bash", command="make"), env={"BASH_DEFAULT_TIMEOUT_MS": "5000"}).bound_ms,
+                         5000)
+
+    def test_a_call_answered_a_tool_with_no_bound_a_retry_or_a_stream_declare_none(self):
+        for lines in ((use("1", "Bash", command="make"), done("1")), (use("1", "WebFetch", url="https://x"),),
+                      (retry(30000),), ()):
+            with self.subTest(lines=lines):
+                self.assertIsNone(self.doing(*lines).bound_ms)
+        self.assertIn("waiting on the model", self.doing(use("1", "Bash", command="make"), done("1")).what)
+        self.assertIn("retries the model request", self.doing(retry(30000)).what)
+
+    def test_a_format_that_reads_no_events_hears_nothing(self):
+        self.assertEqual(self.doing(use("1", "Bash", command="x"), fmt="codex-json").what, "")
+
+
 class SessionTest(unittest.TestCase):
     """T3: the session a client's output names, from the kept samples (`claude -p --session-id`, then `--resume`;
     `codex exec --json`)."""
