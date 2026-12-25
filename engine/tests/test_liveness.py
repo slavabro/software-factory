@@ -1,4 +1,4 @@
-"""The one liveness rule (engine/liveness.py): every activity is scheduled with no time of its own and the engine's one
+"""The one liveness rule (factory_runtime/temporal/liveness.py): every activity is scheduled with no time of its own and the engine's one
 bound, its worker beats for it while it runs, and a beat carries the activity's own last word, never a new one."""
 
 from __future__ import annotations
@@ -15,7 +15,7 @@ from temporalio import activity, workflow
 from temporalio.api.enums.v1 import EventType
 from temporalio.worker import UnsandboxedWorkflowRunner, Worker
 
-from engine import liveness
+from factory_runtime.temporal import liveness
 from factory_runtime.testing import time_skipping_env
 
 WORKFLOWS = Path(__file__).resolve().parents[1] / "engine" / "workflows"

@@ -16,7 +16,8 @@ from pathlib import Path
 
 from temporalio.testing import ActivityEnvironment
 
-from engine import liveness, process
+from engine import process
+from factory_runtime.temporal import liveness
 from engine.activities import flows as flow_acts
 from engine.factory import outputs, runlog
 from engine.models import FlowRef, FlowStepInput
@@ -64,7 +65,7 @@ class ScriptStepTest(Base):
         return FlowStepInput(ref=ref, run_id=run.id, step="go", attempt=1)
 
     def test_a_running_command_says_what_it_does_and_a_cancel_takes_its_whole_group(self):
-        """While its commands run, the step says so, the word its worker's beats carry (engine/liveness.py, which beats
+        """While its commands run, the step says so, the word its worker's beats carry (factory_runtime/temporal/liveness.py, which beats
         for every activity), and a cancel takes the command's whole group."""
         async def go() -> list[object]:
             env, says = ActivityEnvironment(), []

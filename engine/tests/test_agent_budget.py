@@ -24,7 +24,7 @@ class Scheduling(unittest.TestCase):
         the person, and a person can stop the run. Temporal's own bound is only the heartbeat (a worker that died)."""
         o = flow.AGENT_OPTIONS
         self.assertNotIn("schedule_to_close_timeout", o)  # one try: no window for retries
-        self.assertNotIn("start_to_close_timeout", o)  # every activity's, by the one rule (engine/liveness.py)
+        self.assertNotIn("start_to_close_timeout", o)  # every activity's, by the one rule (factory_runtime/temporal/liveness.py)
         self.assertFalse(any(hasattr(flow, name) for name in ("SETTLE_GRACE", "agent_options", "over_budget")))
 
     def test_temporal_tries_a_session_once_and_the_flow_s_rule_takes_every_failure(self):

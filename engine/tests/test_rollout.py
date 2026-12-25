@@ -18,7 +18,7 @@ from engine import attributes
 from engine.factory import deploy_records, gh
 from engine.models import RolloutCheck, RolloutInput, RolloutPlan, RolloutProgress, RolloutWave
 from engine.workflows.rollout import RolloutWorkflow, rollout_id
-from engine.liveness import Liveness
+from factory_runtime.temporal.liveness import Liveness
 from engine.settings import EngineSettings
 
 

@@ -1,9 +1,11 @@
-"""Liveness: the one rule by which Temporal knows a running activity is still being worked on.
+"""Liveness: the one rule by which Temporal knows a running activity is still being worked on, for any worker that
+carries it (`interceptors=[Liveness(bound)]`; the factory's engine: `Liveness.of(settings)`, engine.toml
+`heartbeat_timeout_seconds`).
 
-Every activity is scheduled with no time of its own (UNTIL_IT_ENDS) and the engine's one chosen liveness bound,
-`heartbeat_timeout_seconds` (engine.toml): what a step takes is its own, a worker that died is noticed within the bound,
-and the activity goes to its retry policy. While any activity runs, its worker beats for it, so a stop (a cancel, which
-Temporal delivers on a heartbeat) reaches every activity, and its children go with it (engine/process.py).
+Every activity is scheduled with no time of its own (UNTIL_IT_ENDS) and the worker's one chosen liveness bound: what a
+step takes is its own, a worker that died is noticed within the bound, and the activity goes to its retry policy.
+While any activity runs, its worker beats for it, so a stop (a cancel, which Temporal delivers on a heartbeat)
+reaches every activity, and its children go with it (the engine's process.py).
 
 A beat proves the worker alive, not the activity progressing. So a beat carries the activity's own last word, never a
 new one: what it says it is doing (`says`, read at each beat: a command's log, whose last write is its `at`), else the
@@ -38,7 +40,7 @@ from factory_runtime.process.steps import MAX_DURATION_SECONDS
 
 # source: Temporal requires every activity to have a start_to_close or a schedule_to_close timeout (temporalio,
 # worker/_workflow_instance.py `_outbound_schedule_activity`). An activity has no time of its own: it takes the longest
-# duration there is (factory_runtime's MAX_DURATION_SECONDS) and is held alive by its heartbeats alone.
+# duration there is (process.steps MAX_DURATION_SECONDS) and is held alive by its heartbeats alone.
 UNTIL_IT_ENDS = timedelta(seconds=MAX_DURATION_SECONDS)
 # An activity's heartbeats are sent at most every "per-activity heartbeat timeout * 0.8": a beat each such interval is
 # the slowest pace that keeps every window of the throttle holding one, so each reaches the server within the bound.
@@ -93,8 +95,8 @@ class Liveness(Interceptor):
 
     @classmethod
     def of(cls, settings: Any) -> Liveness:
-        """The rule as the engine's settings give it (engine.toml `heartbeat_timeout_seconds`): what every worker that
-        runs the engine's workflows carries, the engine's own and a test's alike."""
+        """The rule as settings give it (their `heartbeat_timeout_seconds`; the engine's: engine.toml): what every worker
+        that runs the engine's workflows carries, the engine's own and a test's alike."""
         return cls(timedelta(seconds=settings.heartbeat_timeout_seconds))
 
     def workflow_interceptor_class(self, input: WorkflowInterceptorClassInput) -> type[WorkflowInboundInterceptor]:

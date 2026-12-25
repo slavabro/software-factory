@@ -41,8 +41,8 @@ from temporalio.exceptions import ApplicationError
 
 from engine import process
 from engine.activities.repo import _repo_config, run_env
-from engine import liveness
-from engine.liveness import heard as said_now
+from factory_runtime.temporal import liveness
+from factory_runtime.temporal.liveness import heard as said_now
 from engine.factory import agentresult, agentsession, config, designscope, outputs, rulesguard, runlog, runner
 from engine.factory import flow as factory_flow
 from engine.models import StepInput, StepResult
@@ -97,7 +97,7 @@ async def run_agent_session(inp: StepInput) -> StepResult:
         with open(inp.paths.log, "a") as log:
             log.write(f"\nfactory engine: waiting for the session that holds {worktree} to end\n")
         liveness.says(lambda: said_now("waiting for the worktree's earlier session to end", Path(inp.paths.log)))
-        await lock.held()  # its end is the event; the worker beats for it meanwhile (engine/liveness.py)
+        await lock.held()  # its end is the event; the worker beats for it meanwhile (factory_runtime/temporal/liveness.py)
     out_path = runner.agent_raw_path(Path(inp.paths.log))  # what the client printed; settled into the digest below
     log_path = Path(inp.paths.log)
     folder = outputs.root() / log_path.stem
@@ -153,7 +153,7 @@ async def run_agent_session(inp: StepInput) -> StepResult:
 
             def word(proc: asyncio.subprocess.Process = proc) -> dict[str, Any]:
                 """What its session was last heard doing, and when: each beat carries it, the faces read it there
-                (engine/liveness.py, ops.run_heard)."""
+                (factory_runtime/temporal/liveness.py, ops.run_heard)."""
                 said = said_now(heard.doing.what if heard.reads else "its session at work", out_path,
                                 pid=proc.pid, seconds=int(time.time() - started))
                 return said | {"at": heard_ts, "overdue": overdue} if heard.reads else said

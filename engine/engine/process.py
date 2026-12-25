@@ -123,7 +123,7 @@ class WorktreeLock:
 
     async def held(self) -> None:
         """Take the worktree once the session that holds it ends: its end releases the lock (flock), the event this
-        waits for, with no time of its own. Its activity is beaten for meanwhile (engine/liveness.py), so the server
+        waits for, with no time of its own. Its activity is beaten for meanwhile (factory_runtime/temporal/liveness.py), so the server
         and a person see it alive and can stop it. Stopped while it waits, it never holds it after."""
         if self.acquire():
             return

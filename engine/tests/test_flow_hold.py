@@ -22,7 +22,7 @@ from engine import behind
 from engine.models import (FlowCheck, FlowHold, FlowInput, FlowNext, FlowRef, FlowStart, FlowStepInput, FlowStepResult,
                            RunPaths, StepInput, StepResult)
 from engine.workflows.flow import FlowWorkflow
-from engine.liveness import Liveness
+from factory_runtime.temporal.liveness import Liveness
 from engine.settings import EngineSettings
 
 PATHS = RunPaths(worktree="/w", branch="factory/b", log="/l", report="/r")
