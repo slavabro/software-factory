@@ -389,6 +389,15 @@ class BaseFlowReadTest(unittest.TestCase, Isolated, Served):
             status, out = self.call("/api/v1/flows/mine?home=local/web")
         self.assertEqual((status, out["error"]["message"]), (400, "local/web can't be read"))
 
+    def test_the_blocks_a_step_can_be_made_of_are_read_as_the_add_step_page_lists_them(self):
+        status, out = self.call("/api/v1/projects/local/web/blocks")
+        self.assertEqual(status, 200, out)
+        refs = {b["ref"]: b for b in out["data"]}
+        self.assertIn("factory:approve", refs)
+        verify = refs["factory:verify"]
+        self.assertEqual((verify["kind"], bool(verify["does"])), ("script", True))
+        self.assertTrue({"runs_in", "needs", "outcomes", "defaults"} <= set(verify))
+
 
 class CliTableTest(unittest.TestCase):
     def test_get_and_do_print_what_the_api_answers(self):

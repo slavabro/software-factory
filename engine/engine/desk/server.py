@@ -424,6 +424,19 @@ class Desk:
             kept.forget((project_id, process, days))
         return replace(view, trigger_reads=reads.value)
 
+    def flows_figures(self, settings: EngineSettings, catalogue: ops.FlowsView,
+                      days: int | None = None) -> ops.FlowsFigures:
+        """The catalogue's figures over the window, with what its deciding flows' reads at the trigger found, counted by
+        the engine (`ops.flows_with_reads`); the engine not answering leaves the reads out, and the next read asks
+        again."""
+        figures = ops.flows_figures(settings, catalogue, days=days)
+        if not figures.deciding:
+            return figures
+        try:
+            return self.on_engine(settings, lambda c: ops.flows_with_reads(c, figures), READ_TIMEOUT, "read")
+        except (EngineDown, TimeoutError, RPCError):
+            return figures
+
     def fleet(self, settings: EngineSettings) -> list[Any]:
         """Every machine, kept behind the pages (`fleet`), so a live page's refresh does not read the registry again;
         a change the Desk makes reads it afresh (Readings.changed). OpError says why it couldn't be read."""
@@ -483,7 +496,7 @@ class Desk:
         self.readings.of("fleet").refresh(settings.repos, partial(ops.fleet, settings))
         self.readings.of("overview.plan").refresh(settings.repos, partial(ops.deploy_plan, settings))
         self.readings.ask("flows.figures", None,  # the catalogue read behind the pages too: the start never waits
-                          lambda: ops.flows_figures(settings, self.catalogue(settings)[0]))
+                          lambda: self.flows_figures(settings, self.catalogue(settings)[0]))
         for entry in settings.repos:
             repo = schedules.read_committed(Path(entry))  # a repo that can't be read: its card says why
             if repo.processes:  # one read per project, whatever its number of flows
@@ -766,7 +779,7 @@ class Desk:
                 # never waits: the first read starts behind the page, an old one refreshes (as the Overview's costs)
                 days = ui_list.window(args.get("days"))  # every run until the person picks a window
                 figures = self.readings.ask("flows.figures", days,
-                                            partial(ops.flows_figures, settings, catalogue, days=days))
+                                            partial(self.flows_figures, settings, catalogue, days))
                 return Response(200, flows_pages.flows_page(settings, catalogue, github, args, form, figures, flows_read))
             entry = next((x for x in catalogue.entries if x.id == args.get("id") and x.home == args.get("home", "")), None)
             if entry is None:

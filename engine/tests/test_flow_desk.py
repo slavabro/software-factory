@@ -4,6 +4,7 @@ transcripts and `gh` are local and synthetic; the engine's Temporal is down, whi
 
 from __future__ import annotations
 
+import dataclasses
 import hashlib
 import importlib.util
 import inspect
@@ -136,14 +137,14 @@ def pinned_view() -> ops.FlowView:
 # sha256 of the project page's HTML for pinned_view(), captured before #367 moved a line of it: a change that alters
 # a project's panel or body re-pins here, in the same change, on purpose
 PINNED = {
-    "build/": "e41d1eb9aff1b32ddc4a960f3fb191cc7a352871efde2dc7aaf5df4b2dfc0842",  # #434: on the design system's components; #450: Time and rework; values F: the window is the person's; code hands an agent step on a task its task file
-    "build/tok": "cecb7f8639843e10228ad95830566cf1af4329ef3e2de8b15c3443b5917551d5",  # #434: on the design system's components; #450: Time and rework; values F: the window is the person's; code hands an agent step on a task its task file
-    "approve/": "9d56d1606147f35d0a8ad907e7e36e9331531e4ab0f06758dba977e86ba95890",  # #434: on the design system's components; #456: the Revise section; #450: Time and rework; values F: the window is the person's
-    "approve/tok": "2e2cac615193ea224e9ae04028ad0cc83108a2d29c7e2b9f0651c544a3ff1774",  # #434: on the design system's components; #456; #450: Time and rework; values F: the window is the person's
+    "build/": "a4253fc9c496c402cb16575106018f515d58e7d8531f4a3f451bf63d50965759",  # #434: on the design system's components; #450: Time and rework; values F: the window is the person's; code hands an agent step on a task its task file
+    "build/tok": "aa09804ec1662c9fff4697d4647ff6c345f0694f464758f8210a053fdb4a0ba1",  # #434: on the design system's components; #450: Time and rework; values F: the window is the person's; code hands an agent step on a task its task file
+    "approve/": "0b751d48588dce5479472107eb36224a8fc124ac27d2c46fdecf4d39f1111591",  # #434: on the design system's components; #456: the Revise section; #450: Time and rework; values F: the window is the person's
+    "approve/tok": "5dc4a599f62b03e511109f8fbc65e9972260e0a9169decda60db5e4f4cac9ecd",  # #434: on the design system's components; #456; #450: Time and rework; values F: the window is the person's
     "check/": "d5c6043d8fbdb8be887714620894cee5896681e05e334c0282ed31be4f1efd29",  # #434: on the design system's components; values F: the window is the person's
     "check/tok": "5be4d1cd0e325db27cf4d29320d7d57f5890bd5378da89c642daba12fd018973",  # #434: on the design system's components; values F: the window is the person's
-    "body/": "c114a97cc00a323240e631a8572508350a6cadca713ff1778040c5c3169fba7e",  # #434: on the design system's components; #456; #450: Time and rework; values F: the window is the person's; code hands an agent step on a task its task file
-    "body/tok": "d14b49fa4c0fb057a164a1a4f6413f1329e8612ecab37522b7456c9e9001430f",  # #434: on the design system's components; #456; #450: Time and rework; values F: the window is the person's; code hands an agent step on a task its task file
+    "body/": "0dafd90995fb61c303d4d5a4e46f9660bddc8f31f6115852fb2c66cfc51cf12c",  # #434: on the design system's components; #456; #450: Time and rework; values F: the window is the person's; code hands an agent step on a task its task file
+    "body/tok": "6a7ab5cddbb50b2e0c5db5a1ec947d42f0565c473a54ddab53220f6833929eb6",  # #434: on the design system's components; #456; #450: Time and rework; values F: the window is the person's; code hands an agent step on a task its task file
 }
 
 
@@ -225,6 +226,43 @@ class TriggerReadTest(unittest.TestCase):
         self.assertIn("<strong>Decides at its trigger.</strong> Its step <code>look</code> reads first", html)
         self.assertIn("looked 5 times: 1 started a run, 4 found nothing to do (last ", html)
         self.assertIn(": nothing is approved).", html)
+
+
+class EveryKeyHasAFace(unittest.TestCase):
+    """CLAUDE.md rule 12, for flows: every key a step of each kind takes (sdlc.KIND_SETTINGS, sdlc.COMMON_KEYS) and
+    every key a flow takes (sdlc.PROCESS_KEYS) is a field of its form on the Desk and the API (step_fields,
+    flow_fields), an op of its own (ops.STEP_BY_OP, the structure ops), or says why no face changes it
+    (flow.STEP_FIXED, flow.FLOW_FIXED); a retired one is read by nothing (sdlc.RETIRED_SETTINGS)."""
+
+    def test_every_key_of_every_step_kind_and_of_the_flow_is_changed_by_a_face_or_says_why_not(self):
+        base = view()
+        for kind, keys in factory_sdlc.KIND_SETTINGS.items():
+            with self.subTest(kind):
+                entry = {"id": "x", "kind": kind, "name": "X", "settings": {}, "block": "repo:x"}
+                v = dataclasses.replace(base, plan=[*base.plan, entry], engine=True)
+                faced = ({f.key for f in [*ops.step_fields(v, entry), *ops.more_fields(v, entry)]}
+                         | ops.STEP_BY_OP.keys() | factory_flow.STEP_FIXED.keys() | factory_sdlc.RETIRED_SETTINGS.keys())
+                self.assertEqual((keys | factory_sdlc.COMMON_KEYS) - faced, set())
+        v = dataclasses.replace(base, engine=True)
+        flow_faced = ({f.key.split(".")[0] for f in [*ops.flow_fields(v), *ops.more_fields(v, None)]}
+                      | factory_flow.FLOW_FIXED.keys())
+        self.assertEqual(factory_sdlc.PROCESS_KEYS - flow_faced, set())
+
+    def test_a_route_a_condition_and_the_flows_triggers_are_fields_that_come_back_as_changes(self):
+        v = view()
+        verify = {"id": "verify", "kind": "script", "name": "Verify", "block": "factory:verify", "settings": {
+            "transient_exits": {"value": [75], "from": "catalog"}}}
+        v = dataclasses.replace(v, plan=[*v.plan, verify], raw={
+            "triggers": [{"manual": True}], "steps": [{"id": "verify", "block": "factory:verify", "when": "ready"}]})
+        fields = {f.key: f for f in ops.more_fields(v, verify)}
+        self.assertEqual(ops.field_now(v, verify, fields["when"]), ("ready", ""))  # as the file writes it
+        self.assertEqual(ops.field_now(v, verify, fields["transient_exits"]), ("[75]", "default"))
+        made = ops.form_changes(v, "verify", {"f.exits": '{"red": "build"}', "f.when": "ready", "f.side": "true"})
+        self.assertEqual([(c.key, c.value) for c in made], [("exits", {"red": "build"}), ("side", True)])
+        gone = ops.form_changes(v, "", {"f.triggers": '[{"manual": true}, {"event": "rollout.failed"}]'})
+        self.assertEqual([(c.key, c.value) for c in gone], [("triggers", [{"manual": True},
+                                                                          {"event": "rollout.failed"}])])
+        self.assertIn('name="f.exits"', pages.more_settings(v, verify, "tok"))
 
 
 class ScriptFieldsTest(unittest.TestCase):

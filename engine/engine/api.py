@@ -979,13 +979,26 @@ def _landing(ctx: Ctx, p: dict[str, str]) -> Any:
     return {**read, "recent": _paged(read["recent"], p)}  # every change that left, a page at a time
 
 
+def _flows_figures(ctx: Ctx, view: ops.FlowsView, days: int | None) -> ops.FlowsFigures:
+    """The catalogue's figures, with its deciding flows' reads at the trigger counted by the engine; the engine down
+    leaves the reads out, as `_flow` does."""
+    figures = ops.flows_figures(ctx.settings, view, days=days)
+    if not figures.deciding:
+        return figures
+    try:
+        counted: ops.FlowsFigures = ctx.on_engine(lambda c: ops.flows_with_reads(c, figures))
+    except Exception:  # noqa: BLE001 — the figures are read all the same
+        return figures
+    return counted
+
+
 def _flows(ctx: Ctx, p: dict[str, str]) -> Any:
     """The catalogue, each flow with its runs and spend, every run's or over the `days` asked for, from the kept reading
     (the Desk's own, never waited for; the CLI's waits, readings.background False): None while it has never been read,
     never zeros."""
     view = ops.flows_view(ctx.settings)
     days = _window(p)
-    figures = ctx.readings.ask("flows.figures", days, partial(ops.flows_figures, ctx.settings, view, days=days))
+    figures = ctx.readings.ask("flows.figures", days, partial(_flows_figures, ctx, view, days))
     read = figures.value
     out = encode(view)
     for entry, x in zip(out["entries"], view.entries):
@@ -1104,6 +1117,9 @@ READS: dict[str, Read] = {r.name: r for r in (
          "crossed ones (dispatch then starts only a fix to the line); beside them, against no limit, the window's "
          "machine time and the part of it lost, by class (`lost`, `lost_parts`)",
          _limits, settings=(".factory.toml:limits.*",)),
+    Read("blocks", "/projects/{project}/blocks", "every block a step can be made of: what it is and does, where it "
+         "runs, what it needs and reads, the words it may report, its defaults",
+         lambda ctx, p: ops.blocks(ctx.settings, _project(ctx, p))),
     Read("landing", "/projects/{project}/landing", "the lane onto the default branch: whether it holds and why, the "
          "changes in it in their order and every one that left it, newest first and paged (per, page), each with its "
          "state and why (landed, put out with the reason and the failed log, the rollout that carries it)", _landing),

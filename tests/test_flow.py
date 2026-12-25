@@ -855,6 +855,27 @@ class ScheduleNumberTests(unittest.TestCase):
             flow._set(copy.deepcopy(process), flow.Change("", "schedule.1", "0 7 * * *"), None)  # type: ignore[arg-type]
 
 
+class EveryKeyChanges(Base):
+    """CLAUDE.md rule 12: every key a step or a flow takes is a change a face can ask for (flow.STEP_SETTINGS,
+    flow.FLOW_SETTINGS), checked as `check` checks it before anything is written."""
+
+    def test_a_steps_route_condition_and_side_and_the_flows_triggers_change_and_are_checked(self):
+        repo = make_project(self.base)
+        project = sdlc.load(config.load(repo))
+        C = flow.Change
+        changed, done = flow.preview(project, "feature", [
+            C("build", "when", "design_needed"), C("", "triggers", [{"manual": True}, {"event": "rollout.failed"}]),
+            C("", "description", "Ships a task")])
+        self.assertEqual(flow._find(changed, "build")["when"], "design_needed")
+        self.assertEqual(changed["triggers"], [{"manual": True}, {"event": "rollout.failed"}])
+        self.assertEqual([d.what for d in done], ["Build when", "The flow triggers", "The flow description"])
+        with self.assertRaisesRegex(flow.FlowError, "not a flow setting"):
+            flow.preview(project, "feature", [C("", "steps", [])])  # the structure changes by its own ops
+        for key in sdlc.COMMON_KEYS - flow.STEP_FIXED.keys():
+            self.assertIn(key, flow.STEP_SETTINGS)
+        self.assertEqual(set(flow.FLOW_SETTINGS) | flow.FLOW_FIXED.keys() | {"limits"},
+                         set(sdlc.PROCESS_KEYS))  # limits: limits.<key>
+
 class SettingTests(Base):
     def test_changes_are_previewed_then_applied_through_the_writer(self):
         repo = make_project(self.base)
