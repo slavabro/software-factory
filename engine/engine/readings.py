@@ -45,6 +45,7 @@ ENGINE = Reader("engine.state", "the engine", fresh=60, stale=300, local=True)
 READERS: dict[str, Reader] = {r.kind: r for r in (
     replace(ENGINE, kind="flow.reads", local=False),  # a flow's reads at its trigger, counted: kept as the engine's state
     replace(ENGINE, kind="run.woke", local=False),  # the events that woke a run's waits, from its history: the same
+    replace(ENGINE, kind="run.heard", local=False),  # what a run's running step was last heard doing: the same
     Reader("github.ci", "GitHub", fresh=600, stale=1800),  # main's latest CI run, per project
     Reader("github.prs", "GitHub", fresh=600, stale=1800),  # the factory's open PRs, per project
     Reader("ci.snapshot", "GitHub Actions", fresh=30, stale=300),  # a project's CI: targets, runs, runners
