@@ -54,6 +54,22 @@ class FlowError(ValueError):
     """A step that isn't the run's next, a kind the executor can't run, a setting that can't change."""
 
 
+class Moved(Exception):
+    """The run goes on in another engine workflow (`workflow`) than the one asking: a person's answer took it over
+    (`answer`), so the one that drove it before moves nothing more and ends."""
+
+    def __init__(self, run_id: str, workflow: str) -> None:
+        super().__init__(f"run `{run_id}` goes on in workflow {workflow}")
+        self.workflow = workflow
+
+
+def _drives(run: runlog.Run, workflow: str) -> None:
+    """Moved unless `workflow` is the engine's workflow the run's log names ("" asks for none: a session's run, or a
+    run begun before workflows were named). Read under the run's lock (`_one`), as every take-over is written."""
+    if workflow and run.workflow and run.workflow != workflow:
+        raise Moved(run.id, run.workflow)
+
+
 # ---- the plan ------------------------------------------------------------------------------------------------------
 
 def invoked(block: sdlc.Block) -> str:
@@ -465,12 +481,15 @@ def _recorded(run: runlog.Run, row: runlog.StepRow) -> dict[str, Any]:
             "hooks": [], "outputs": found, "model": row.model}
 
 
-def advance(project: sdlc.Project, run: runlog.Run) -> dict[str, Any]:
+def advance(project: sdlc.Project, run: runlog.Run, workflow: str = "") -> dict[str, Any]:
     """What the run does next. A step still open is returned again (a run resumes where it stopped); a human step
     that asks `never` passes on its own; the end of the process finishes the run. Once the run has a PR, its record
-    there is brought up to date (`delivery.keep_record`): every executor asks this after every step ends."""
+    there is brought up to date (`delivery.keep_record`): every executor asks this after every step ends. `workflow`:
+    the engine's workflow asking, which moves the run only while it is the run's (Moved)."""
     with _one(run.id):
-        nxt = _advance(project, _reload(run.id))
+        fresh = _reload(run.id)
+        _drives(fresh, workflow)
+        nxt = _advance(project, fresh)
     delivery.keep_record(_reload(run.id))
     return nxt
 
@@ -603,7 +622,10 @@ def _reload(run_id: str) -> runlog.Run:
 
 
 def _expect(project: sdlc.Project, run: runlog.Run, step: str, kinds: Iterable[str]) -> dict[str, Any]:
-    nxt = advance(project, run)
+    return _expected(advance(project, run), run, step, kinds)
+
+
+def _expected(nxt: dict[str, Any], run: runlog.Run, step: str, kinds: Iterable[str]) -> dict[str, Any]:
     if nxt["state"] == "done":
         raise FlowError(f"run `{run.id}` has ended ({nxt['result']})")
     entry = nxt["step"]
@@ -1667,20 +1689,31 @@ def answer_refusal(outcomes: Sequence[str], approve_note: bool, outcome: str, pe
 
 
 def answer(project: sdlc.Project, run_id: str, step: str, outcome: str, who: str = "",
-           person: bool = False, note: str = "", again: bool = False) -> dict[str, Any]:
+           person: bool = False, note: str = "", again: bool = False, workflow: str = "") -> dict[str, Any]:
     """A human step's answer: one of the step's outcomes, which picks its exit; recorded with who gave it and whether
     a person did (what a production step relies on). `note`: the person's words, kept with the step. With `approved`
     they go to later agent steps (not at a decision bound to the head: nothing is changed after it); `revise` needs
     them and a person; with the others they are for the step that runs again (`feedback`). `again`: the engine is trying
-    the same answer a second time, so one already recorded stands."""
-    run = _reload(run_id)
+    the same answer a second time, so one already recorded stands. `workflow`: the engine's workflow the run goes on in
+    from here; an answer it takes records it as the run's, under the run's lock with the answer itself, so the one that
+    drove the run before reads it gone on (Moved) whichever comes first: its wait, or the answer."""
+    with _one(run_id):
+        done = _answer(project, _reload(run_id), step, outcome, who, person, note, again)
+        if workflow:  # taken: the run goes on in this workflow now (a refused answer takes nothing over)
+            runlog.set_workflow(run_id, workflow)
+        return done
+
+
+def _answer(project: sdlc.Project, run: runlog.Run, step: str, outcome: str, who: str, person: bool, note: str,
+            again: bool) -> dict[str, Any]:
+    run_id = run.id
     if again and run.steps and (last := run.steps[-1]).ended and (last.step, last.result, last.who) == (step, outcome, who):
         _keep_words(run_id, last, step, note)
         return {"step": step, "ok": True, "result": outcome}
     if again and outcome == STOP and run.steps and (last := run.steps[-1]).ended and last.step == step \
             and last.cause == runlog.BUDGET:  # a stop already ended the step
         return {"step": step, "ok": True, "result": outcome}
-    entry = _expect(project, run, step, ("human", "agent", "script"))
+    entry = _expected(_advance(project, run), run, step, ("human", "agent", "script"))
     if entry["kind"] != "human":
         return _answer_asked(project, run, step, outcome, who, person, note, again)
     if said := answer_refusal(entry["outcomes"], takes_note(entry), outcome, person, note):
@@ -3009,7 +3042,7 @@ def waiting(project: sdlc.Project, run: runlog.Run) -> dict[str, Any] | None:
 
 
 def wait_for_person(run_id: str, step: str, project: sdlc.Project | None = None, *, write_views: bool = False,
-                    unwritten: str = "", question: str = "", over_budget: bool = False) -> str:
+                    unwritten: str = "", question: str = "", over_budget: bool = False, workflow: str = "") -> str:
     """The one place a run comes to wait for a person, in either executor: its human step opens first (an open human
     step is the record of the wait), then its brief is kept, so the decision is in `factory inbox` and the Desk whether
     or not the conversation or worker that reached it is still there. Asking again changes nothing. `project` None
@@ -3017,11 +3050,13 @@ def wait_for_person(run_id: str, step: str, project: sdlc.Project | None = None,
     a brief that can't be made never stops the run from waiting. `write_views`: the written views are an agent pass
     (the engine's, with the spend switch on); a session leaves them to `factory brief`. `question`: an agent step is
     blocked on it; its own open step is the wait, and the question what it asks; `over_budget`: the question is whether
-    a step past its time budget goes on (`over_budget_question`), answered continue or stop."""
+    a step past its time budget goes on (`over_budget_question`), answered continue or stop. `workflow`: the engine's
+    workflow waiting, which records nothing once an answer took the run over (Moved)."""
     from . import brief
 
-    with _one(run_id, step):  # an engine retry of flow_wait and a second `next` meet here, and the second opens nothing
+    with _one(run_id):  # a second `next` waits here and opens nothing; so does an answer (`answer`), whichever is first
         fresh = _reload(run_id)
+        _drives(fresh, workflow)
         if question:
             if fresh.open_step is None or fresh.open_step.step != step:
                 raise FlowError(f"step `{step}` is not the open step of run `{run_id}`: it cannot ask")
