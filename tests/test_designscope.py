@@ -132,14 +132,6 @@ class Repo(unittest.TestCase):
         self.assertIsNone(found)
         self.assertIn("`files`: move these to the Files table: app.py, .factory.toml", "; ".join(problems))
 
-    def test_sdlc_check_lists_the_designs_that_still_carry_scope_files(self):
-        path = self.repo / DESIGN.format(key="7")
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(design('"app.py"', 'files = ["app.py"]'))
-        self.assertEqual(designscope.carrying_files(self.cfg), [DESIGN.format(key="7")])
-        path.write_text(design('"app.py"'))
-        self.assertEqual(designscope.carrying_files(self.cfg), [])
-
     def test_the_brief_names_the_rules_a_build_added_since_the_design_was_approved(self):
         run = runlog.start(self.cfg.project, str(self.repo), "feature", target="task", subject="7")
         self.step(run, "design", "ok", self.commit('"app.py", ".factory/tasks.toml"'))

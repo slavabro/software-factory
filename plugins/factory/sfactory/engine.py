@@ -765,10 +765,9 @@ def deploy() -> list[str]:
     said = reconcile.stdout.strip() or reconcile.stderr.strip()
     if said:  # an unchanged schedule says nothing
         out.append(said)
-    moved = reconcile.returncode == 0
-    if not moved:
-        out.append("reconcile failed, so the engine's upkeep was not moved: old builds it holds are kept, not waited for")
-    out += retire(python, keep=build, wait=moved)
+    if reconcile.returncode != 0:
+        out.append("reconcile failed, so the engine's upkeep was not moved: old builds it holds are kept")
+    out += retire(python, keep=build)
     forget = engine_cli(python, "forget-versions", capture=True)  # the server's records of the builds gone
     if said := (forget.stdout.strip() or (forget.stderr.strip() if forget.returncode else "")):
         out.append(said)
@@ -780,16 +779,15 @@ def _service_present(build: str) -> bool:
     return hostos.running(service_label(build), _ran)
 
 
-def retire(python: Path, keep: str, wait: bool = True) -> list[str]:
-    """Stop and delete builds other than `keep` that nothing open is pinned to any more, with their worker logs. All
-    are asked at once (`drained`, one shared deadline); with `wait`, a build only the engine's upkeep holds, or one
-    replaced moments ago (the server's visibility lags), is waited for, at most the engine's upkeep_patience()
-    (engine/ops.py); one a person's or a flow's run holds is kept until that run ends."""
+def retire(python: Path, keep: str) -> list[str]:
+    """Stop and delete builds other than `keep` that the server calls drained and nothing open is pinned to, with their
+    worker logs. Each is read once (`drained`): one not drained yet stays, idle, until an upgrade that finds it
+    drained (`factory engine status` and the System page say which are kept)."""
     old = [b for b in installed_builds() if b != keep]
     if not old:
         return []
     args = [a for b in old for a in ("--build-id", b)]
-    asked = engine_cli(python, "drained", *args, *(["--wait"] if wait else []), "--json", capture=True)
+    asked = engine_cli(python, "drained", *args, "--json", capture=True)
     try:
         verdicts = json.loads(asked.stdout)
     except ValueError:

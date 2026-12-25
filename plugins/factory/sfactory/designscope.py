@@ -106,9 +106,9 @@ def read(text: str, strict: bool = False) -> tuple[Scope | None, list[str]]:
     """(the scope, the problems) of a design's text. Its files are the Files table's (`table`, their one owner); its
     `## Scope` block, when it has one, holds only `blocked_by`: the tasks that must be done first.
 
-    A design approved before the table owned the list carries `files` in its Scope block (`carrying_files` finds
-    them): read as it was approved, those are its files, so a run in flight keeps what a person approved. `strict`
-    (the check of a design written or edited now) refuses the key: the table is the list."""
+    A design approved before the table owned the list carries `files` in its Scope block: read as it was approved,
+    those are its files, so a run in flight keeps what a person approved. `strict` (the check of a design written or
+    edited now, per run) refuses the key: the table is the list, and nothing scans past designs for it."""
     rows, from_table = table(text)
     problems: list[str] = []
     keys: list[str] = []
@@ -174,19 +174,6 @@ def with_lists(review: str, lists: str) -> str:
     at = min((i for h in AFTER_LISTS if (i := text.find(h)) >= 0), default=len(text))
     head, tail = text[:at].rstrip("\n"), text[at:]
     return f"{head}\n\n{lists}" + (f"\n{tail}" if tail else "")
-
-
-def carrying_files(cfg: config_mod.Config) -> list[str]:
-    """The project's designs whose Scope block still lists `files` (written before the Files table owned the list),
-    for `factory sdlc check` to name: each is read as approved, and moves its list to the table when next edited."""
-    found = []
-    pattern = designs_pattern(cfg).replace("{key}", "*").replace("{slug}", "*")
-    for path in sorted(cfg.root.glob(pattern)):
-        text = path.read_text(errors="replace")
-        blocks = BLOCK.findall(section(text, HEADING)) if HEADING.search(text) else []
-        if blocks and re.search(r"^\s*files\s*=", blocks[0], re.M):
-            found.append(path.relative_to(cfg.root).as_posix())
-    return found
 
 
 def rules(cfg: config_mod.Config, files: Iterable[str]) -> list[str]:

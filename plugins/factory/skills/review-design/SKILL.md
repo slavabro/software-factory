@@ -28,8 +28,8 @@ the design files named above.
 ## 1. Find the design
 
 - A path (contains `/` or ends `.md`): use it.
-- A task key (`212` or `#212`): `factory task design-path KEY` prints the file. Print it, never build the path
-  yourself. `REVIEW.md` and `mockup.html` live in the same folder.
+- A task key (`212` or `#212`): the design file is in the task file your step's context names (a flow run: code wrote it; by hand, `factory task show KEY --json` and `factory task design-path KEY`). Never build the path yourself. `REVIEW.md`
+  and `mockup.html` live in the same folder.
 
 If there is no such file, say so and stop. A parent overview (a sub-task table and no checklist of its own) gets the
 architect lens only; say which sub-task designs remain to be reviewed.

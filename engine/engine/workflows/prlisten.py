@@ -25,7 +25,6 @@ LOOK = "look"  # a step of the project began or stopped waiting on a pull reques
 MOVE = "move"  # the signal that moves it to the current build
 READ = STATE  # pr_wanted's and pr_poke's time: a run-log read, a poke in the worker
 ONCE = RetryPolicy(maximum_attempts=1)  # a failed pass waits for the next look, never a retry on a clock
-LONGEST = HEARTBEAT_TIMEOUT + READ  # the longest a moving listener's run stays open: its streams stopping (UPKEEP_LONGEST)
 
 
 @workflow.defn(name="PrListen", versioning_behavior=VersioningBehavior.PINNED)
