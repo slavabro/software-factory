@@ -202,6 +202,43 @@ class Inputs(unittest.TestCase):
         values, problem = flow.prepare_inputs(project, run, entry, 1)
         self.assertEqual(set(values), set(self.SAMPLES))
 
+    def test_an_agent_step_on_a_task_is_handed_the_task_and_its_design_file_by_code(self):
+        """Engineering rules §7: where the task's ask and its design live is code's to find, once, for every agent step
+        of a run on a task; no skill looks them up again."""
+        from sfactory.tasks import model
+        from sfactory.tasks.providers import memory
+        memory.BOARDS.clear()
+        self.addCleanup(memory.BOARDS.clear)
+        memory.board("inputs").tasks["7"] = model.Task(
+            key="7", title="Export a Table", kind="feature", parent="3", body="Export any table to CSV.",
+            comments=({"author": "ann", "at": "2026-12-01T10:00:00Z", "body": "Excel opens it too."},))
+        (self.repo / ".factory" / "tasks.toml").write_text(
+            'designs = "docs/designs/{key}-{slug}/design.md"\n[tracker]\nkind = "memory"\nboard = "inputs"\n'
+            '[buckets]\norder = ["Now"]\n[[kinds]]\nid = "feature"\ndepartment = "engineering"\n')
+        run = runlog.start("shop", str(self.repo), "notes", target="task", subject="7")
+        made = sources.make("task", self.repo, run, self.base / "task.md").read_text()
+        for said in ("- Task: 7 Export a Table", "- Kind: feature", "- Parent: 3",
+                     "- Design file: docs/designs/7-export-a-table/design.md (not written yet: write it there)",
+                     "Export any table to CSV.", "ann, 2026-12-01 10:00", "Excel opens it too."):
+            self.assertIn(said, made)
+        design = self.repo / "docs/designs/7-export-a-table/design.md"
+        design.parent.mkdir(parents=True)
+        design.write_text("# Export\n")
+        made = sources.make("task", self.repo, run, self.base / "task.md").read_text()
+        self.assertIn("- Design file: docs/designs/7-export-a-table/design.md (it exists)", made)
+        entry = {"id": "write", "kind": "agent", "inputs": {}}
+        folder = flow.inputs_folder(run.id, "write", 1)
+        self.assertIn(f"The task this run works on: {folder / 'task.md'}", flow.context(
+            sdlc.load(config.load(self.repo)), entry, run, 1))
+        with flow.at_ref(self.repo, "origin/main") as p:
+            began = flow.begin(p, run.id, "write")
+        self.assertIn(f"The task this run works on: {folder / 'task.md'}", began["context"])
+        self.assertIn("Excel opens it too.", (folder / "task.md").read_text())  # written by code before the agent starts
+        project_run = runlog.Run(id="r", project="x", root=str(self.repo), process="notes", target="project",
+                                 subject="", who="", session="", executor="engine", billing="plan", started="t")
+        self.assertNotIn("The task this run works on", flow.context(sdlc.load(config.load(self.repo)), entry,
+                                                                    project_run, 1))
+
     def test_a_missing_kept_file_or_source_stops_the_step_with_the_reason(self):
         run = runlog.start("shop", str(self.repo), "notes")
         with flow.at_ref(self.repo, "origin/main") as p:
