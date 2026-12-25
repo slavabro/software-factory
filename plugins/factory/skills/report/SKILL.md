@@ -9,8 +9,8 @@ metadata:
 # Show the principal
 
 Turn what the earlier steps made (design, review, checks, pull request, data) into **one page a person understands at a
-glance**. They remember nothing about the task. The subject is `$FACTORY_SUBJECT`; facts come from `factory task show KEY`
-and `gh pr view`. Present it as you would to a colleague at a whiteboard, in two minutes.
+glance**. They remember nothing about the task. The subject is `$FACTORY_SUBJECT`; the task's facts are in the task file
+your step's context names, the pull request's in `gh pr view`. Present it as you would to a colleague at a whiteboard, in two minutes.
 
 In `$FACTORY_OUT` write:
 
