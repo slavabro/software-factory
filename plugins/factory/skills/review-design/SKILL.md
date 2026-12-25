@@ -186,7 +186,8 @@ Re-read the whole design and make it consistent end to end:
 
 ## 6. Finish
 
-Change the design line to `**Design:** reviewed`. Report:
+Leave the status line as it is: the approval writes it. Run `factory task design-check DESIGN` and fix what it
+reports. Report:
 
 1. Full or incremental, and why; the lenses run and carried forward.
 2. The folder reviewed.

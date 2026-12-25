@@ -220,7 +220,7 @@ one in four ways, from the smallest, and none of them is a fork that stops follo
 default branch, never the branch it works on; and the project's rules (its skills folders, `.factory.toml`, the SDLC folder)
 are not writable by an agent step, in the Edit tool and in the shell, except by a block that declares `edits_rules = true`
 (`sync-docs`, `skills-review`: keeping skills true to the code is their job), and except the rules files a design names
-in its `## Scope` block once a person has approved it: the run's steps may change exactly those, as the design stood
+in its Files table once a person has approved it: the run's steps may change exactly those, as the design stood
 when it was approved, and the brief before that approval lists them. The agent check (`factory agent check`)
 proves the settings say so; a change to those paths is never docs-only to the merge gate.
 
@@ -895,7 +895,7 @@ file must be one an earlier step `makes`, and a form must resolve.
 
 | Group | Views (made from) |
 |---|---|
-| The change | Summary (written), Mockup (kept pages and pictures), Scope (the files the design's `## Scope` block declares: the project's rules among them, and those an open run or pull request also changes), Architecture (written), Stored data (schema files and their diff) |
+| The change | Summary (written), Mockup (kept pages and pictures), Scope (the files of the design's Files table: the project's rules among them, and those an open run or pull request also changes), Architecture (written), Stored data (schema files and their diff) |
 | The code | Blast radius (files by kind and folder), Code diff (stat when short, the patch when everything), Tests and CI (tests changed, every check the run ran) |
 | Judgement and money | Risks (written), Choices made (written), Cost (the run's tokens and cost per step) |
 
