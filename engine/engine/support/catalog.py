@@ -17,7 +17,6 @@ from engine.factory import flow as flow_mod, supportsettings
 
 # run causes that say the world failed, not the change: its class (sfactory/causes.py), or the machine slept
 WORLD_RUN = frozenset({"world", "interrupted"})
-OWN_FLOWS = supportsettings.OWN_FLOWS  # their signals are ignored: no loops
 
 
 def _need(data: Mapping[str, str], *names: str) -> str:
@@ -62,7 +61,7 @@ KINDS: tuple[Kind, ...] = tuple(
 
 OPERATIONS: tuple[Operation, ...] = tuple(
     Operation(o["id"], o["says"], tuple(o["kinds"]), known=o["known"], needs=tuple(o.get("needs", ())),
-              events=tuple(o.get("events", ())), when=dict(o.get("when", {})))
+              events=tuple(o.get("events", ())), when=dict(o.get("when", {})), flow=o.get("flow", ""))
     for o in supportsettings.OWN["operation"])
 
 

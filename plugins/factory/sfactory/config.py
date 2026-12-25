@@ -217,7 +217,8 @@ class Dispatch:
     max_parallel: int | None = None  # run places: task runs working at once in this project, however started
     # (runlog.Slots); none: only the machine's own (engine.toml max_parallel) bounds it
     kinds: list[str] = field(default_factory=list)  # the task kinds it takes; empty: every kind
-    flows: list[str] = field(default_factory=lambda: ["quick-change"])  # besides the kind's own, for a simple task
+    flows: list[str] = field(default_factory=list)  # besides the kind's own, for a simple task; not given: the flows
+    # whose file says `simple` (dispatch.simple_flows)
     auto_approve: str = "standard"  # the highest triage level that may skip the design approval; "": always ask
     ask_kinds: list[str] = field(default_factory=list)  # kinds that always ask, whatever their level
 

@@ -106,7 +106,7 @@ PRODUCTION_ACTS = {"pause": "pauses releases into the run's environment",
                    "request": "asks the deploy record to roll a release out through the run's environment"}
 PRODUCTION = "production"  # the resource a production block touches: no other block may name it
 PROCESS_KEYS = frozenset({"name", "description", "department", "runs_in", "triggers", "limits", "steps", "copied_from", "parallel",
-                          "starts_at", "coalesce"})
+                          "starts_at", "coalesce", "simple"})
 PATCH_FLOW_KEYS = frozenset({"extends", "patch", "name", "description", "department", "runs_in", "triggers", "limits"})
 # A factory block or flow that was renamed keeps its old id here for a release, so a project's flow that names it still runs and
 # `check` says what to change: {"factory:old-id": "factory:new-id"}. Step ids and block ids of the shipped flows are a contract.
@@ -1544,6 +1544,8 @@ def process_problems(process: Any, project: Project, known_events: set[str], pid
         problems.append("`parallel` is true or false: whether a run may start while another of this flow is open")
     if "starts_at" in process and not (isinstance(process["starts_at"], str) and INPUT.fullmatch(process["starts_at"])):
         problems.append("`starts_at` names the run data that holds the branch its worktree starts at, e.g. \"branch\"")
+    if not isinstance(process.get("simple", False), bool):
+        problems.append("`simple` is true or false: whether a simple task may take this flow besides its kind's own")
     coalesce = process.get("coalesce", False)
     triggers = [t for t in process.get("triggers") or [] if isinstance(t, dict)]
     if not isinstance(coalesce, bool):
@@ -2504,7 +2506,8 @@ def main(argv: list[str], cfg: Config) -> int:
     ip.add_argument("--steps", default="", help="in order, e.g. design-task,review-design:opus,approve,"
                     "implement-feature:opus,factory:skillcheck,verify (skill:model = its own context on that model; "
                     "factory:<id> or repo:<id> = a script block: what code can do is a script, never an agent)")
-    ip.add_argument("--process", default="feature-delivery", help="the flow's id (default feature-delivery)")
+    ip.add_argument("--process", default="", help="the flow's id (default: the flow the project starts a task with, its "
+                    "`task.start` binding or the catalog's)")
     ip.add_argument("--name", default="", help="its name (default from the id)")
     ip.add_argument("--pr", action="store_true", help="branch off origin's default branch and open a PR")
     rp = sub.add_parser("run", help="run a process in this session, step by step (the /factory:run skill drives it)")
@@ -2893,12 +2896,16 @@ def _flow_main(args: argparse.Namespace, cfg: Config, project: Project) -> int:
                 print("e.g. --steps design-task,review-design:opus,approve,implement-feature:opus,verify", file=sys.stderr)
                 return 1
             steps = flow.parse_steps(args.steps)
-            name = args.name or args.process.replace("-", " ").capitalize()
+            from . import bindings
+
+            start = load_catalog().actions.get("task.start", {})
+            process = args.process or bindings.load(cfg).flow("task.start", bindings.ANY, str(start.get("flow", "")))
+            name = args.name or process.replace("-", " ").capitalize()
             if args.pr:
-                made = flow.publish_init(cfg, args.process, name, steps)
+                made = flow.publish_init(cfg, process, name, steps)
                 print(f"opened {made['url']} ({made['title']})")
             else:
-                for path in flow.init_flow(cfg.root, args.process, name, steps):
+                for path in flow.init_flow(cfg.root, process, name, steps):
                     print(f"wrote {path}")
             return 0
         if args.action == "set":

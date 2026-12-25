@@ -3,6 +3,7 @@ slots, and the guard on the agent's triage. A read model: it starts nothing (the
 
 from __future__ import annotations
 
+import dataclasses
 import datetime as dt
 import json
 from collections.abc import Callable, Collection, Iterable, Mapping
@@ -123,6 +124,14 @@ def queue(cards: Iterable[board_mod.Card], flow_of: Callable[[str], str], main: 
                  tuple(cfg.flows), stop=stop)
 
 
+def simple_flows(project: sdlc.Project) -> list[str]:
+    """The flows a simple task may take besides its kind's own: the project's [dispatch] flows when it gives them, else
+    every flow whose file says `simple` (fit for a small, plain change), whatever it is called."""
+    if "dispatch.flows" in project.cfg.explicit:
+        return list(project.cfg.dispatch.flows)
+    return sorted(pid for pid, proc in project.processes.items() if isinstance(proc, dict) and proc.get("simple") is True)
+
+
 def of_project(project: sdlc.Project, open_runs: list[runlog.Run], waiting: Collection[str],
                machine_max: int, runs: list[runlog.Run] | None = None) -> Queue:
     """The queue of a project as merged, from its board, the run log and the line's limits (the stop rule); `runs`:
@@ -130,7 +139,7 @@ def of_project(project: sdlc.Project, open_runs: list[runlog.Run], waiting: Coll
     built, settings, bindings = board_mod.load(project, board_mod.Filters(days=None), runs=runs)
     default = str(project.catalog.actions["task.start"]["flow"])
     cards = [c for lane in built.lanes for c in lane.cards.get(board_mod.APPROVED, [])]
-    name, cfg = project.cfg.project, project.cfg.dispatch
+    name, cfg = project.cfg.project, dataclasses.replace(project.cfg.dispatch, flows=simple_flows(project))
     slots = runlog.Slots(cfg.max_parallel, machine_max, frozenset(waiting))
     return queue(cards, lambda kind: bindings.flow("task.start", kind, default), default, settings.kind_ids, cfg,
                  lambda pid, key: pid in project.processes

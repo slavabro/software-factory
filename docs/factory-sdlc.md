@@ -41,7 +41,7 @@ factory skillcheck . --strict            # lint the repo's skills, commands, sub
 factory sdlc templates                   # document templates: the factory's, overridden here, or the project's
 factory sdlc template show|override NAME [--pr]   # print one, or copy the factory's into <dir>/templates/
 factory sdlc sources                     # the sources a step can be given as an input
-factory sdlc init --steps a,b:opus,approve,factory:skillcheck,verify [--process ID] [--name N] [--pr]   # a flow from the repo's own skills and scripts, ending in open-pr
+factory sdlc init --steps a,b:opus,approve,factory:skillcheck,verify [--process ID] [--name N] [--pr]   # a flow from the repo's own skills and scripts, ending in open-pr (ID: default the flow task.start runs)
 factory step open-pr | publish-release | add-to-file | production-facts | settings-change   # the delivery Scripts, as a step runs them (below)
 factory sdlc diff BASE [HEAD] [--json] [--require settings]   # settings only, or what runs (exit 1 past --require)
 factory sdlc plan PROCESS [--json]       # the steps in the order they run, and how each runs (conversation, subagent, exec, ask)
@@ -519,7 +519,7 @@ check goes on after a failure and the last step ends failed when any did, so the
 A project adds a check or removes one in a flow of its own (`factory sdlc new doctor --from doctor`, then edit the steps:
 a script block for "the database answers", or one of the factory's checks no shipped flow runs: `factory:skillcheck`
 (`factory skillcheck . --strict`), `factory:specs` (`factory spec check`) and `factory:tasks` (`factory task check`)), and runs it on a schedule by a trigger of its own. `factory doctor` runs the
-project's `doctor` flow in a scratch worktree prepared as a run is (`--ref` checks a branch before it merges,
+flow the project's `project.doctor` action runs (its binding in `actions.toml`, else the catalog's `doctor`) in a scratch worktree prepared as a run is (`--ref` checks a branch before it merges,
 `--no-agent` leaves the sandbox probe out): the same steps the engine runs, one at a time, with a table in words at the end.
 
 **A person's decision is the run's record.** When a human step is answered, the engine writes the outcome, who gave it
@@ -728,6 +728,10 @@ shows as why it started). Only the engine starts them, once the step is ok, thro
 code takes a **run place**, as every start does: with the project's `[dispatch] max_parallel` or the machine's `max_parallel` used up
 it waits its turn (a run that waits for a person, or for an event such as its landing, holds none; a step that merely needs no code keeps the place, so no run takes it halfway). One refused start leaves the others started and the step ok; its note says what happened to each.
 A step run twice starts nothing twice. Nothing is handed over once the flow's schedule is paused, unless a person started the run.
+
+**Fit for a simple task (`"simple": true`).** A flow that makes a small, plain change says so in its file, and dispatch may
+offer it to a simple task besides the task kind's own flow, unless the project names the flows itself (`[dispatch] flows`).
+The factory's `quick-change` says it; no flow is chosen by its name.
 
 **One run at a time (`"coalesce": true`).** A flow that reads the state and acts on it, whatever started it, has one open run in a
 project: any number of starts while it is open (events, its schedule, a person's) make it run once more when it ends. It needs a
@@ -1070,7 +1074,9 @@ and `factory sdlc check` and a settings change check a project's `[support]` aga
 - **A run that fails the same way again** waits on whether it goes on (above) and raises `run.again`, the case a
   failed run raises: "resume the run" answers its step `continue`, and your "leave it" (or the case closing any other
   way) answers `stop`. While support takes the run, the Inbox lists the case's question, not the step's; with support
-  off, or for support's own flows, the step's question is yours.
+  off, or for support's own flows, the step's question is yours. Support's own flows are the ones it names: its case
+  flows (`support.toml` `[flows]`, a project's `[support.flows]`), every flow an operation starts (an operation's `flow`)
+  and every `support.*` action's flow in the catalog; it takes no signal or question of any of them.
 - **How far it goes** (D-61): the known operation once a round (the case is the cause: its coming back is the next
   rung), one diagnosis, then you. A clear signal closes a case; an
   operation that ran never does by itself. The same cause within `reopen_hours` is the same case, with what was tried.

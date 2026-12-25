@@ -90,7 +90,16 @@ class DoctorTest(unittest.TestCase):
         cfg = self.repo('[repo]\ndefault_branch = "main"\n[verify]\ncommands = ["true"]\n')
         code, lines = self.diagnose(cfg)
         self.assertEqual(code, 0, "\n".join(lines))
-        self.assertEqual([(r.process, r.executor) for r in runlog.recent()], [(doctor.PROCESS, "session")])
+        self.assertEqual([(r.process, r.executor) for r in runlog.recent()], [("doctor", "session")])
+
+    def test_the_self_test_runs_the_flow_the_project_binds_to_its_action(self):
+        """The doctor is the catalog's `project.doctor` action: a project's binding names the flow it runs."""
+        cfg = self.repo('[repo]\ndefault_branch = "main"\n[verify]\ncommands = ["true"]\n',
+                        {".factory/processes/p.json": self.FLOW.replace('["engine"]', '["engine", "session"]') % "",
+                         ".factory/actions.toml": '["project.doctor"]\n"*" = "p"\n'})
+        code, lines = self.diagnose(cfg)
+        self.assertEqual(code, 0, "\n".join(lines))
+        self.assertEqual([r.process for r in runlog.recent()], ["p"])
 
     def test_a_valid_flow_passes_the_flows_check(self):
         cfg = self.repo('[repo]\ndefault_branch = "main"\n[verify]\ncommands = ["true"]\n',
