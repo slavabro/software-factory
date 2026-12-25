@@ -83,3 +83,39 @@ chosen with that care, never as a default guess. The only numbers left are the p
 with that reason, and cited facts of the outside world, such as an API limit or an exit code. Never a tuned or measured
 guess, and never the same value twice. Tests drive time with events or a controlled clock, never sleeps. Designs
 answer it as `principles.no-magic-values`.
+
+## 7. Code over agent
+
+Whatever deterministic code can decide or do belongs in code, never in an agent. An agent is for judgment: designing,
+writing code, finding what is wrong in a review, prose that needs to understand what it says. Everything mechanical is
+code: deciding from state, choosing a branch, counting, parsing, rendering a page or a message from typed outputs,
+filing, formatting, committing, picking which files, checks or lenses apply. The system computes it and hands the agent
+the result, or does it with no agent at all.
+
+The test: **could code decide or do this from state and typed outputs?** If yes, code does it. An instruction to an
+agent that reads "run X, then if Y do Z" is code written in prose: paid for on every run, slower, and right only most of
+the time.
+
+It holds for flows as much as for skills, in every flow the system ships and every flow it creates or edits for a
+project: a step that code can do is a script step, or a before or after action of the step it serves, never an agent
+step. An agent step exists only for judgment and says which judgment it leaves. A step that mixes both is split: code
+computes, and the agent judges what code handed it. What code cannot tell without guessing (whether a finding is real,
+whether a document still says what is true) stays with the agent, and code checks the shape of its answer. Designs
+answer it as `principles.code-over-agent`.
+
+## 8. Seen, measured and changed in every face
+
+Everything the system has is visible, measured and manageable, in every face. That is its settings and configuration,
+the number of things it runs at once, its processes and their steps and routes, the parts processes are built from,
+its rules, its limits, its failures with their causes and what was retried, the measures it keeps, its schedules, and
+who holds what. A person sees each one, sees it measured where it is a number, and changes it, in the UI, the API and
+the CLI alike.
+
+The faces translate only (§3): each calls the one service entry for the thing, which checks and previews the change,
+and the change is a workflow run (§4). No face has a capability the others lack, and nothing is reachable only by
+editing a file by hand or by reading a log. What must not change from a face (a secret, an identity another system
+keys by) is still shown, and says why it is fixed.
+
+A check holds it: every setting the system declares, taken from its readers' own lists of keys, names the read that
+shows it and the action that changes it, and a new setting without them fails the build. A new step, flow construct
+or measure ships with its faces in the same change.

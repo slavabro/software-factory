@@ -172,6 +172,30 @@ def open_heads(root: Path, gh: str) -> tuple[tuple[str, int], ...]:
     return tuple((str(p["headRefName"]), int(p["number"])) for p in found)
 
 
+# Conventional Commits 1.0.0 (https://www.conventionalcommits.org/en/v1.0.0/): `feat` is a commit that adds a feature,
+# `fix` one that patches a bug, and other types may be used. A task's kind names the type; one the spec has no word
+# for is its own type.
+CONVENTIONAL_TYPES = {"feature": "feat", "bug": "fix"}
+
+
+def headline(cfg: Config, run: runlog.Run, step: str = "") -> str:
+    """The one line that names a run's work, in the project's style (`[commits] style`), from what is known: the run's
+    subject as shown ("#12") and its task's title and kind (`targets`). With `step` it is a commit's subject: plain,
+    "#12 Build: Export to CSV"; conventional, the type its task's kind names (the flow when it has no task), the
+    subject as its scope and the title ("fix(#12): Export to CSV"). Without, the PR's title: the same with no step;
+    "" when the subject's title cannot be read (the PR then takes its last commit's subject)."""
+    shown, _ = targets.naming(cfg, run.target, run.subject)
+    found = targets.found(cfg, run.target, run.subject) if shown else None
+    title = found.title if found else ""
+    if not (title or step):
+        return ""
+    if cfg.commits.style == "conventional":
+        kind = found.value if found and run.target == targets.TASK.key else ""
+        return (f"{CONVENTIONAL_TYPES.get(kind, kind) or run.process}" + (f"({shown})" if shown else "")
+                + f": {title or step}")
+    return " ".join(p for p in (shown, f"{step}: {title}" if step and title else step or title) if p)
+
+
 def open_pr(cfg: Config, run: runlog.Run | None, *, title: str = "", body: str = "", extra: str = "",
             branch: str = "", draft: bool = False, gh: str = "gh", hold: str = "") -> dict[str, Any]:
     """Push the branch (the checkout's own by default) and open its PR on the default branch, or update the body of
@@ -197,9 +221,8 @@ def open_pr(cfg: Config, run: runlog.Run | None, *, title: str = "", body: str =
             _gh_must(gh, root, "pr", "edit", str(found["number"]), "--body-file", str(body_file),
                    *(["--title", title] if title else []))
             return {"number": found["number"], "url": found["url"], "branch": branch, "updated": True}
-        if not title:
-            title = (f"{run.process}: {run.subject}" if run and run.subject
-                     else _must(["git", "log", "-1", "--format=%s", branch], root).strip())
+        if not title:  # the work's own name, as its commits name it (`headline`), else its last commit's subject
+            title = (headline(cfg, run) if run else "") or _must(["git", "log", "-1", "--format=%s", branch], root).strip()
         made = _gh_must(gh, root, "pr", "create", "--base", cfg.default_branch, "--head", branch, "--title", title,
                       "--body-file", str(body_file), *(["--draft"] if draft else []), *(["--label", hold] if hold else []))
     finally:

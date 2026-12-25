@@ -6,6 +6,7 @@
   "patch": {
     "skip": [
       "build",
+      "scope",
       "docs",
       "look",
       "gate",

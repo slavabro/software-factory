@@ -1,0 +1,6 @@
+kind = "script"
+name = "Check the build stayed in the approved scope"
+does = "Reports `widened`, naming them, when the design's Files table now lists rules files the approved design did not (the build found it needs them): the flow takes the run back to the design approval, where the person approves the wider scope. Writes nothing."
+run = ["factory task step widened"]
+runs_in = ["session", "engine"]
+outcomes = ["widened"]

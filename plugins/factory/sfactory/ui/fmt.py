@@ -11,6 +11,16 @@ import statistics
 
 DASH = "—"
 SLOWER = 1.5  # a duration this many times its usual (and a minute more) is called out, with ▲ and the word
+# The units a figure is written in.
+MINUTE = 60  # source: seconds in a minute
+HOUR = 60 * MINUTE  # minutes in an hour
+DAY = 24 * HOUR  # hours in a day
+WEEK = 7 * DAY  # days in a week
+KIB = 1024  # source: IEC 80000-13, bytes in a kibibyte (what "KB" says here, as in the OS's own file sizes)
+CENT = 0.01  # source: the smallest part of a dollar
+# The precision a decision needs, the data-presentation rule (plugins/factory/skills/data-presentation/SKILL.md).
+WHOLE_DOLLARS = 10  # source: data-presentation, "whole dollars above $10, cents below"
+FIGURES = 3  # source: data-presentation, "counts in K, M, B to three figures"
 
 
 def usd(amount: float | None) -> str:
@@ -19,9 +29,9 @@ def usd(amount: float | None) -> str:
         return DASH
     if amount == 0:
         return "$0"
-    if abs(amount) < 0.01:
-        return "<$0.01"
-    return f"${amount:,.2f}" if abs(amount) < 10 else f"${amount:,.0f}"
+    if abs(amount) < CENT:
+        return f"<${CENT}"
+    return f"${amount:,.2f}" if abs(amount) < WHOLE_DOLLARS else f"${amount:,.0f}"
 
 
 def usd_exact(amount: float, decimals: int | None = None) -> str:
@@ -30,30 +40,42 @@ def usd_exact(amount: float, decimals: int | None = None) -> str:
     return f"${amount:,.{places}f}"
 
 
+def figures(v: float, n: int = FIGURES) -> str:
+    """`v` to `n` figures, the digits before the point counted (`1.23`, `12.3`, `123`; below 1, `0.50`)."""
+    return f"{v:.{max(0, n - len(str(int(abs(v)))))}f}"
+
+
+def size(n: int) -> str:
+    """Bytes as people read a file's size: `512 B`, `300 KB`, `5.0 MB`."""
+    if n < KIB:
+        return f"{n} B"
+    return f"{n / KIB:.0f} KB" if n < KIB * KIB else f"{n / KIB / KIB:.1f} MB"
+
+
 def tokens(n: float | None) -> str:
     """A count in K, M or B to three figures, so columns of very different sizes stay readable."""
     if n is None:
         return DASH
     for size, suffix in ((1e9, "B"), (1e6, "M"), (1e3, "K")):
         if abs(n) >= size:
-            v = n / size
-            out = f"{v:.2f}" if abs(v) < 10 else f"{v:.1f}" if abs(v) < 100 else f"{v:.0f}"
+            out = figures(n / size)
             return (out.rstrip("0").rstrip(".") if "." in out else out) + suffix  # never "310" cut to "31"
     return f"{n:,.0f}"
 
 
 def duration(seconds: float | None) -> str:
-    """`<1 s`, `45 s`, `1 min 58 s`, `2 h 05 min`: whole units, the second unit only while it matters."""
+    """`<1 s`, `45 s`, `1 min 58 s`, `2 h 05 min`: whole units, the second unit only while the first is one digit
+    (minutes) and always beside hours."""
     if seconds is None:
         return DASH
     s = int(round(seconds))
     if seconds < 1:
         return "<1 s"
-    if s < 60:
+    if s < MINUTE:
         return f"{s} s"
-    if s < 3600:
-        return f"{s // 60} min" + (f" {s % 60:02d} s" if s < 600 and s % 60 else "")
-    return f"{s // 3600} h {s % 3600 // 60:02d} min"
+    if s < HOUR:
+        return f"{s // MINUTE} min" + (f" {s % MINUTE:02d} s" if len(str(s // MINUTE)) == 1 and s % MINUTE else "")
+    return f"{s // HOUR} h {s % HOUR // MINUTE:02d} min"
 
 
 def age(seconds: float | None) -> str:
@@ -61,23 +83,19 @@ def age(seconds: float | None) -> str:
     if seconds is None:
         return DASH
     s = max(0, int(seconds))
-    if s < 60:
+    if s < MINUTE:
         return f"{s} s"
-    if s < 3600:
-        return f"{s // 60} min"
-    return f"{s // 3600} h" if s < 48 * 3600 else f"{s // 86400} days"
+    if s < HOUR:
+        return f"{s // MINUTE} min"
+    return f"{s // HOUR} h" if s < DAY else plural(s // DAY, "day")
 
 
 def ago(seconds: float | None) -> str:
     if seconds is None:
         return "never"
-    minutes = int(seconds // 60)
-    if minutes < 1:
+    if seconds < MINUTE:
         return "just now"
-    if minutes < 60:
-        return f"{minutes} min ago"
-    hours = minutes // 60
-    return f"{hours} h ago" if hours < 48 else f"{hours // 24} days ago"
+    return f"{age(seconds)} ago"
 
 
 def plural(n: int, word: str, many: str | None = None) -> str:

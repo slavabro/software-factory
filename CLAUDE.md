@@ -28,6 +28,15 @@ never name a project's domain, paths or people (docs may cite a consumer as an e
    status or event; a probe that asks the system; a value derived from facts it holds; only then a chosen value, with
    a written reason why none of those works. Settings too: never a default guess, a tuned guess or the same value
    twice; tests never sleep (engineering rules §6).
+11. **Code over agent.** Whatever code can decide or do from state and typed outputs is code, never an agent's work:
+   agents are for judgment (designing, writing code, review findings, prose that needs understanding). In flows too, a
+   step code can do is a script step or a before/after action, never an agent step (engineering rules §7).
+12. **Seen, measured and changed in every face.** Everything the system has (settings and configs, concurrency
+   counts, flows, steps and their routes, blocks, rules and practices, limits, causes and the retry record, measures,
+   schedules, places and holds) is shown, measured where it is a number, and changed in the Desk, the API and the CLI
+   alike, through the one table of reads and actions (`engine/api.py`) and the one service behind it; no face has
+   logic or a capability of its own. What must not change from a face says why, and is still shown. Every declared
+   setting is held to it by `engine/tests/test_every_face.py` (engineering rules §8).
 
 ## Check before you push
 
@@ -51,7 +60,8 @@ claude plugin validate --strict . && claude plugin validate --strict plugins/fac
 
 - **A runtime module or a framework binding:** the shape in `docs/designs/modules.md` (framework-free core, ports,
   bindings with their conformance suite); the factory supplies it, the product runs it (D-15).
-- **A setting a face saves:** a kind in `plugins/factory/sfactory/settingskinds.py`, saved by the `settings.change` action (`docs/factory-sdlc.md`, "A settings change is a flow run").
+- **A setting a face saves:** a kind in `plugins/factory/sfactory/settingskinds.py`, saved by the `settings.change` action (`docs/factory-sdlc.md`, "A settings change is a flow run"),
+  and named on the read that shows it and the action that changes it (`settings=` in `engine/api.py`; rule 12).
 - **A check:** a `RULES` entry + method in `plugins/factory/skillcheck/checks.py`, a test in `tests/test_skillcheck.py`,
   a row in the rules reference with its source.
 - **A skill for every repo:** `plugins/factory/skills/<name>/SKILL.md` (invoked as `/factory:<name>`).

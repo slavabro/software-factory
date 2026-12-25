@@ -140,6 +140,22 @@ class Repo(unittest.TestCase):
         path.write_text(design('"app.py"'))
         self.assertEqual(designscope.carrying_files(self.cfg), [])
 
+    def test_the_brief_names_the_rules_a_build_added_since_the_design_was_approved(self):
+        run = runlog.start(self.cfg.project, str(self.repo), "feature", target="task", subject="7")
+        self.step(run, "design", "ok", self.commit('"app.py", ".factory/tasks.toml"'))
+
+        def scope() -> str:
+            with mock.patch.object(designscope, "open_prs", return_value=([], "")), \
+                    flow.at_ref(self.repo, "HEAD") as project:
+                return brief._scope(rec=brief.record(runlog.get(run.id)), run=runlog.get(run.id), root=self.repo,
+                                    project=project)["text"]
+
+        self.assertNotIn("New since", scope())  # the first approval: everything is new to the person
+        self.step(run, "approve", "approved")
+        self.step(run, "build", "ok", self.commit('"app.py", ".factory/tasks.toml", ".factory.toml", "lib.py"'))
+        self.assertIn("New since the design was approved: the build found it needs these, and the approval asked for "
+                      "now is for them:\n- .factory.toml\n", scope())
+
     def test_a_run_with_no_task_opens_nothing(self):
         run = runlog.start(self.cfg.project, str(self.repo), "feature")
         self.assertEqual(designscope.allowed(run.id, self.repo), ())

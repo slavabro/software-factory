@@ -123,7 +123,9 @@ Mandatory sections, in this order:
    Delete), `Description`. Every file the build touches is here, once, one row per file (no `{a,b}` or `*`), and each maps to at least one checklist item:
    it is the one list of what the build changes. The person approving sees which of the files hold the project's
    rules and which a change in flight also changes; the build may change exactly the rules files listed here, and no
-   other. A file the design only reads is named in the prose, not here.
+   other. What the plan needs that only a rules file grants (a tool an agent tier runs, a setting, a permission, a
+   lens) is that file's change: list the file and say what it grants. A file the design only reads is named in the
+   prose, not here.
 3. **Scope**, only when other tasks must be done first. One fenced `toml` block with `blocked_by`, their keys
    (`blocked_by = ["482"]`).
 4. **Technical Design.** Architecture, data flow, components; a diagram for a complex flow; decisions as a table

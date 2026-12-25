@@ -67,11 +67,16 @@ Use a file and line (`path:line`) for code, a section heading for a design. Word
   it holds (one retry per distinct cause, the view choosing how much to show). A chosen value, a setting included,
   with no written reason why those cannot work is a finding; so are the same value in two places, a measured or tuned
   guess, and a test that sleeps. A cited outside fact (an API limit, an exit code) is fine.
+- Code over agent (`principles.code-over-agent`, engineering rules §7): skill text, a prompt or a flow's agent step in
+  the change that has an agent decide from state, branch, count, parse, render from outputs the run holds, file, format,
+  commit or pick files or lenses ("run X, then if Y do Z"). Fix: code computes it (a script step, a before or after
+  action, a command the skill calls) and the agent keeps only the judgment.
 - Hygiene the project's rules ask of a change: for example no AI attribution lines in files or in the commit
   messages (`git log BASE..HEAD`), if the rules say so.
 
 **In a design (mode `design`):** the same questions about what the design specifies. Is each code example correct and
 complete? Is every error case handled and named? Is each acceptance criterion checkable, and is there a test for
 each behaviour? Does every value that decides behaviour come from a signal, a probe or a derivation, or else carry its reason, and does each test
-that involves time say which event or clock drives it? Does the checklist cover every file in the Files table? Does a step depend on something a later step
+that involves time say which event or clock drives it? Does an agent step or skill it adds get only judgment, with code
+computing the rest? Does the checklist cover every file in the Files table? Does a step depend on something a later step
 creates?
