@@ -20,24 +20,6 @@ The review gate of #246 left four minor findings in the upgrade scan and its ski
 | 8 | `tests/test_practices.py` | Modify | a `requirements*.lock` marker case; the old forms still match |
 | 9 | `tests/test_sfactory.py` | Modify | a floor beside two pin groups lists its line in both |
 
-## Scope
-
-```toml
-files = [
-  "plugins/factory/sfactory/manifests.py",
-  "plugins/factory/sfactory/practices.py",
-  "plugins/factory/sfactory/upgrade.py",
-  "plugins/factory/skills/upgrade/references/playbook.md",
-  "plugins/factory/skills/upgrade/SKILL.md",
-  "docs/designs/246-upgrade-scan-misses-engine-requirements-lock/design.md",
-  "docs/designs/246-upgrade-scan-misses-engine-requirements-lock/REVIEW.md",
-  "tests/test_practices.py",
-  "tests/test_sfactory.py",
-]
-```
-
-The two skill files are rules files; the build may change exactly them.
-
 ## Technical Design
 
 Decisions:

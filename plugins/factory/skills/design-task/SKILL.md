@@ -39,7 +39,8 @@ change the task's status, labels or milestone: a flow moves a task, and the flow
    paragraph that says only "Nothing sent it back" or that your last attempt was "interrupted" is no such return:
    carry on from the design as it is. Read the requests in the task's comments (`factory task show KEY`), the pull request's
    comments (`gh pr view --comments`) and the design's `## Open Questions`. Revise the design for each request, answer
-   the open questions you can, and set the status line back to `**Design:** drafting` before you go on to Finish.
+   the open questions you can, and set the status line back to `**Design:** drafting` (a person sent it back, so it
+   is no longer approved) before you go on to Finish.
 
 ## 2. Design for the end state
 
@@ -110,7 +111,7 @@ approaches in a line or two each (minimal, clean, pragmatic) with the trade-off 
 let the person choose (unattended: take the recommendation and record it).
 
 Write everything into the design file; use no separate plan file. Start from the title line `# #KEY: Task name` and a
-`**Design:** drafting` line, and keep both. A design has no front matter and never repeats the task's fields (status,
+`**Design:** drafting` line, and keep both: the approval writes `approved` on it, and nothing else changes it. A design has no front matter and never repeats the task's fields (status,
 priority, dates): the task is their record. Tasks that must be done first are links, never prose: their keys go in
 the `## Scope` block's `blocked_by`, and the check after the design step adds them to the task's own. A long design
 may split by layer into `design-backend.md` and `design-frontend.md` beside the overview.
@@ -118,13 +119,15 @@ may split by layer into `design-backend.md` and `design-frontend.md` beside the 
 Mandatory sections, in this order:
 
 1. **Description.** Two or three sentences: the problem, why it matters, what changes.
-2. **Files to Create/Modify.** A table: `#`, `File`, `Action` (Create, Modify, Delete), `Description`. Every file the
-   build touches is here, and each maps to at least one checklist item.
-3. **Scope.** One fenced `toml` block: `files`, the same paths as the table, from the repo's root; and, when other
-   tasks must be done first, `blocked_by`, their keys (`blocked_by = ["482"]`). The person approving sees which of
-   the files hold the project's rules and which a change in flight also changes; the build may change exactly the
-   rules files listed here, and no other. What the plan needs that only a rules file grants (a tool an agent tier
-   runs, a setting, a permission, a lens) is that file's change: list the file and say what it grants.
+2. **Files to Create/Modify.** A table: `#`, `File` (its path from the repo's root), `Action` (Create, Modify,
+   Delete), `Description`. Every file the build touches is here, once, one row per file (no `{a,b}` or `*`), and each maps to at least one checklist item:
+   it is the one list of what the build changes. The person approving sees which of the files hold the project's
+   rules and which a change in flight also changes; the build may change exactly the rules files listed here, and no
+   other. What the plan needs that only a rules file grants (a tool an agent tier runs, a setting, a permission, a
+   lens) is that file's change: list the file and say what it grants. A file the design only reads is named in the
+   prose, not here.
+3. **Scope**, only when other tasks must be done first. One fenced `toml` block with `blocked_by`, their keys
+   (`blocked_by = ["482"]`).
 4. **Technical Design.** Architecture, data flow, components; a diagram for a complex flow; decisions as a table
    `Decision | Choice | Rationale`; for a refactor, before and after with exact import paths.
 5. **Code Examples**, inside Technical Design. These are specifications the build agent uses as written: each block
@@ -180,11 +183,13 @@ does not, do nothing about specs and do not mention them in your output.
 
 ## 8. Finish
 
-1. Check every design section is in the design file and follows the format; fix what does not.
-2. Change the design line from `**Design:** drafting` to `**Design:** awaiting review`.
-3. Report: the design folder and the path of `REVIEW.md` (and the mockup), the key decisions, the checklist overview,
+1. Run `factory task design-check DESIGN`: it checks the sections and their order, the status line, the Principles
+   answers and that every file the checklist and code examples change is in the Files table, and lists what the prose
+   names but the table does not. Fix each problem; for each path it lists, add the file to the table if the build
+   changes it. The check after this step runs the same.
+2. Report: the design folder and the path of `REVIEW.md` (and the mockup), the key decisions, the checklist overview,
    the open questions, and for a split the sub-task table and order.
-4. Recommend the next step: the design review (`/factory:review-design KEY`). Interactively, wait for feedback; apply
+3. Recommend the next step: the design review (`/factory:review-design KEY`). Interactively, wait for feedback; apply
    it to the design and `REVIEW.md`, and ask for approval again.
 
 Do not start implementing: building happens in a later step, after the design is approved.

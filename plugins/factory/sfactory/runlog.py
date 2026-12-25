@@ -786,6 +786,19 @@ def output_end(run_id: str, seq: int, **found: Any) -> None:
         con.close()
 
 
+def outputs_of(run_ids: Iterable[str]) -> dict[tuple[str, int], dict[str, Any]]:
+    """Every step attempt's outputs in these runs: (run id, step seq) → its row, as `outputs` gives it. One query
+    for the lot, whatever their number (the ids go in as one JSON value)."""
+    con = connect()
+    try:
+        rows = con.execute(f"SELECT run, {', '.join(OUTPUT_COLUMNS)} FROM outputs WHERE run IN "
+                           "(SELECT value FROM json_each(?))", (json.dumps(list(run_ids)),)).fetchall()
+    finally:
+        con.close()
+    return {(row[0], row[1]): {k: json.loads(v or "[]") if k in _JSON_COLUMNS else v
+                               for k, v in zip(OUTPUT_COLUMNS, row[1:])} for row in rows}
+
+
 def outputs(run_id: str) -> list[dict[str, Any]]:
     """Every step attempt's outputs in the run, in order."""
     con = connect()
@@ -993,6 +1006,17 @@ def started_since(when: dt.datetime) -> list[Run]:
 
 def runs(project: str, process: str | None = None, since: dt.datetime | None = None) -> list[Run]:
     return find(project, since=since, **({"process": process} if process else {}))
+
+
+def reasons_of(run_ids: Iterable[str]) -> dict[tuple[str, int], str]:
+    """The words kept with each step attempt of these runs, as `reasons` gives them; one query for the lot."""
+    con = connect()
+    try:
+        return {(run, seq): note for run, seq, note in con.execute(
+            "SELECT run, seq, note FROM outputs WHERE note != '' AND run IN (SELECT value FROM json_each(?))",
+            (json.dumps(list(run_ids)),)).fetchall()}
+    finally:
+        con.close()
 
 
 def reasons(project: str, since: dt.datetime | None = None) -> dict[tuple[str, int], str]:
