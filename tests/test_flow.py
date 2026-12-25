@@ -22,7 +22,7 @@ import isolation  # noqa: F401,E402 — the user's state is never touched (tests
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "plugins" / "factory"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))  # test_cost's fixtures
 
-from sfactory import agentsession, config, cost, flow, flowstats, identity, runlog, runner, sdlc, usage  # noqa: E402
+from sfactory import agentsession, config, cost, flow, flowstats, identity, outputs, runlog, runner, sdlc, usage  # noqa: E402
 
 SHOP = "local/shop"  # make_project's id: its origin is a local path, so the checkout's folder names it
 from test_cost import Sandbox, at, turn, typed  # noqa: E402
@@ -406,15 +406,33 @@ class RunTests(Base):
             nxt = flow.advance(p, runlog.get(run.id))
             self.assertEqual((nxt["step"]["id"], nxt["how"], nxt["outcomes"]), ("design", "ask", ["continue", "stop"]))
 
-    def test_a_failed_checks_reason_keeps_its_output_bounded(self):
-        tail = [f"line {n}" for n in range(1, flow.TAIL_LINES + 1)]  # what an action's record keeps of its output
-        why = flow._why([{"name": "gate", "code": 2, "blocking": True, "tail": tail}])
-        self.assertTrue(why.startswith("`gate` failed (exit 2):\nline 1\n"), why)  # the kept tail, not cut again
-        self.assertTrue(why.endswith(f"line {flow.TAIL_LINES}"))
-        long = flow._why([{"name": "gate", "code": 2, "blocking": True, "tail": ["x" * 200] * 30}])
-        self.assertEqual(len(long), len("`gate` failed (exit 2)") + 1500)  # its output at most 1500 characters
-        self.assertEqual(flow._why([{"name": "gate", "code": 2, "blocking": True, "tail": []}]), "`gate` failed (exit 2)")
-        self.assertEqual(flow._why([{"name": "soft", "code": 2, "blocking": False, "tail": ["x"]}]), "")
+    def test_a_failed_checks_reason_is_its_excerpt_and_says_where_the_whole_is(self):
+        log = self.base / "log.txt"
+        log.write_text("$ gate\n" + "".join(f"line {n}\n" for n in range(1, 301)))
+        failed = {"name": "gate", "code": 2, "blocking": True, "tail": ["line 300"], "log": str(log)}
+        why = flow._why([failed], 10)
+        self.assertEqual(why.splitlines()[:2], ["`gate` failed (exit 2):", f"(last 10 of 300 lines; whole: {log})"])
+        self.assertTrue(why.endswith("line 291\nline 292\nline 293\nline 294\nline 295\nline 296\nline 297\n"
+                                     "line 298\nline 299\nline 300"))
+        self.assertEqual(flow._why([{**failed, "log": str(self.base / "gone.txt")}], 10),
+                         "`gate` failed (exit 2):\nline 300")  # no whole to read: the kept tail
+        self.assertEqual(flow._why([{"name": "gate", "code": 2, "blocking": True, "tail": []}], 10), "`gate` failed (exit 2)")
+        self.assertEqual(flow._why([{"name": "soft", "code": 2, "blocking": False, "tail": ["x"]}], 10), "")
+
+    def test_a_check_that_fails_is_told_with_the_lines_that_name_the_failure_first(self):
+        strict = json.loads(json.dumps(FEATURE))
+        strict["steps"][0]["after"] = [{"name": "gate", "run": "echo 'FAIL: test_total (t.T)'; seq 1 400; exit 3"}]
+        repo = make_project(self.base / "strict", {"feature": strict}, toml="[logs]\nexcerpt_lines = 5\n")
+        run = runlog.start(SHOP, str(repo), "feature")
+        with flow.at_ref(repo, "origin/main") as p:
+            flow.begin(p, run.id, "design")
+            first = flow.check(p, run.id, "design", attempt=1)
+        log = outputs.folder(run.id, "design", 1) / "after-log.txt"
+        self.assertIn(f"(5 of 401 lines: the 1 that name a failure, then the last 4; whole: {log})", first["feedback"])
+        self.assertIn("FAIL: test_total (t.T)\n…\n397\n398\n399\n400", first["feedback"])
+        self.assertEqual(first["why"].splitlines()[1:3], [f"(5 of 401 lines: the 1 that name a failure, then the "
+                                                          f"last 4; whole: {log})", "FAIL: test_total (t.T)"])
+        self.assertTrue(log.read_text().startswith("$ gate\nFAIL: test_total"))
 
     def test_a_reason_the_caller_knows_is_kept_as_the_failed_steps_note(self):
         run = runlog.start(SHOP, str(self.repo), "feature")

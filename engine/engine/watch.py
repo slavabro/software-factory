@@ -49,7 +49,6 @@ from engine.support import catalog
 EVENTS = factory_events.PRODUCTION_EVENTS
 WORSE = {"degraded": 1, "down": 2}  # health, by how bad: an event fires on getting worse into one of these
 AGREE = 2  # reads in a row that must agree on a worse health before it counts
-FAILED_KEPT = 20  # rollouts of each outcome remembered per instance (a record lists its newest 8)
 HEALTHY = ("deployed", "superseded")  # the outcomes of a rollout that went out healthy (merge/rollouts.py OUTCOMES)
 
 
@@ -130,10 +129,8 @@ def changes(views: Iterable[Any], state: dict[str, Any], now: datetime,
                     if _key(r) not in mine["healthy"]:
                         send(inst.key, "rollout.succeeded", _key(r),
                              {**base, "release": r.release, "version": r.version, "url": r.url})
-            keys = [_key(r) for r in failed]
-            mine["failed"] = (keys + [k for k in mine.get("failed", []) if k not in keys])[:FAILED_KEPT]
-            keys = [_key(r) for r in healthy]
-            mine["healthy"] = (keys + [k for k in mine.get("healthy", []) if k not in keys])[:FAILED_KEPT]
+            mine["failed"] = [_key(r) for r in failed]  # what the record shows: one gone from it isn't read again
+            mine["healthy"] = [_key(r) for r in healthy]
             mine.pop("succeeded", None)  # the old "first after a failure" mark: every healthy rollout is told now
         seen[inst.key] = mine
     return out, {"seen": seen, "unsent": list(state.get("unsent", []))}

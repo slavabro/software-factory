@@ -506,7 +506,7 @@ class FlowsReadTest(Fixture, unittest.TestCase):
         self.assertEqual((read["held"], [e["pr"] for e in read["queue"]], [e["pr"] for e in read["recent"]]),
                          ("main's checks are red", [4], [5]))
         self.assertEqual((read["queue"][0]["reason"], read["recent"][0]["reason"]), ("waiting its turn", "checks failed"))
-        self.assertEqual(len(read["recent"][0]["log"].splitlines()), 40)
+        self.assertEqual(read["recent"][0]["log"], "x\n" * 100)  # kept as the excerpt it was made: told as kept
 
 
 if __name__ == "__main__":

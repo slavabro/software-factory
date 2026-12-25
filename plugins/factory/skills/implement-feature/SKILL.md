@@ -27,8 +27,8 @@ for building (its test layout, its conventions). Follow it as you follow the rep
 If your prompt has the paragraph "This step runs again. What sent it back: ...", or the checklist is already fully
 ticked, do not report done on paper. Read what failed or what the person asked for: the paragraph, the task's comments
 (in the task file), the pull request's comments (`gh pr view --comments`) and the design's `## Open Questions`.
-When the checks on the pull request failed, read the `Full output` file the paragraph names (the failed jobs' log is at
-its end) and run each failing test by name.
+When the checks on the pull request failed, read what the paragraph quotes (the lines that name a failure first); when it
+was cut, its note names the whole after `whole:` (the failed jobs' log is at its end). Run each failing test by name.
 When the review's bar sent it back, the paragraph lists the findings at the bar: fix each, or, when you hold it stands, say so in `build.md` under `## Answers to the review`, one line per finding (its place, then why, with the file and line or the test that shows it). The next review reads your answers; the lens that raised a finding judges it.
 Fix that, tick or add nothing the design does not list, and run the named tests again.
 

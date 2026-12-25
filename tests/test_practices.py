@@ -349,6 +349,8 @@ class TheWorkInHand(unittest.TestCase):
         paths, added = lenses.diff(cfg.root, "main", work_tree=True)
         self.assertIn("src/widgets/new.py", paths)
         self.assertIn("create(id=1)", added)
+        (cfg.root / "src/widgets/long.py").write_text("pass\n" * 6000 + "create(id=2)\n")  # however long a new file
+        self.assertIn("create(id=2)", lenses.diff(cfg.root, "main", work_tree=True)[1])
         out = io.StringIO()
         with redirect_stdout(out):
             practices.main(["--applicable", "--changed", "--base", "main", "--digest"], cfg)

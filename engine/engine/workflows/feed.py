@@ -4,7 +4,7 @@ schedules; what it reads is its kind's (engine/feedkinds.py):
 
     loop: feed_read (what changed since the cursor; everything when a reconcile is due) → wait for the earlier of
           a push (the `poke` signal: the webhook route (hooks.py), a task step's own write, `factory task sync`) or the pull
-          interval → … ; continue as new every TURNS reads, so its history stays small
+          interval → … ; continue as new when Temporal suggests it (the history grows long), so it stays small
 
 `configure` brings new intervals to a running feed; `reconcile` asks for a full read now. A read that fails is said
 (`status`) and the next turn tries again: the feed never ends on its own. `recorded` (an Update, engine/recorded.py)
@@ -27,7 +27,6 @@ from temporalio.exceptions import ActivityError
 with workflow.unsafe.imports_passed_through():
     from engine.models import FeedRef, FeedResult, FeedState
 
-TURNS = 300  # reads before it continues as new
 READ = timedelta(minutes=5)
 MOVE = "move"  # the signal that moves it to the current build
 
@@ -87,7 +86,7 @@ class FeedWorkflow:
     @workflow.run
     async def run(self, state: FeedState) -> None:
         reconciled = state.reconciled_at
-        for _ in range(TURNS):
+        while not workflow.info().is_continue_as_new_suggested():
             now = workflow.time()
             full = self.full or not reconciled or now - reconciled >= self.ref.reconcile_seconds
             self.poked = self.full = False

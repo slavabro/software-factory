@@ -236,6 +236,20 @@ class WatchTest(WithRecord):
                           ["rollout.succeeded"]])
         self.assertEqual(self.turns([view(eu, rollouts=[good[0]])]), [[]])  # the first read takes stock
 
+    def test_what_it_remembers_is_what_the_record_shows_however_many_rollouts_go_by(self):
+        # Each failed rollout is told once, however many come; what is kept to tell that is what the last read showed
+        # (one gone from the record can't be read again), not a count.
+        eu = "production/eu"
+        many = [failed(str(n)) for n in range(1, 61)]
+        state: dict[str, Any] = {}
+        told = []
+        for n in range(len(many) + 1):
+            shown = many[:n][::-1][:8]  # the record's newest few
+            events, state = watch.changes([view(eu, rollouts=shown)], state, minutes(n), lambda e, env: False)
+            told += [e["event"] for e in events]
+        self.assertEqual(told, ["rollout.failed"] * 60)
+        self.assertEqual(sorted(state["seen"][eu]["failed"]), sorted(watch._key(r) for r in many[::-1][:8]))
+
     def test_no_new_event_while_the_last_ones_run_is_open_there(self):
         eu = "production/eu"
         self.assertEqual(self.turns([view(eu, "healthy", "", [])], [view(eu, "healthy", "", [failed("41")])],

@@ -297,6 +297,11 @@ class StreakTest(unittest.TestCase):
         self.answer("approved")
         self.answer("approved")
         self.assertEqual(runlog.streak("p", "feature", "approve"), 2)  # back to the one with a note
+
+    def test_a_long_streak_is_counted_whole(self) -> None:
+        for _ in range(600):  # a step trusted only after hundreds of answers as is still counts every one
+            self.answer("approved")
+        self.assertEqual(runlog.streak("p", "feature", "approve"), 600)
         self.answer("changes", "rename it")
         self.assertEqual(runlog.streak("p", "feature", "approve"), 0)
 

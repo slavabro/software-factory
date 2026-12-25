@@ -130,7 +130,8 @@ def _one(p: production.ProductView, env: Any, before: Any, now: float) -> Next:
     if before is None:  # the first environment: the newest release that passed CI
         passed = [r for r in releases if r.ci == deploy_releases.PASSED]
         if not passed:
-            return Next(name, NOTHING, f"none of the last {len(releases)} releases has passed CI yet")
+            return Next(name, NOTHING, f"none of the {len(releases)} releases it may take has passed CI yet "
+                                       "(none older than what runs)")
         version = passed[0].version
     else:  # a later one: what the environment before runs, healthy past its bake time
         version, why = _baked(p, before, releases, now)

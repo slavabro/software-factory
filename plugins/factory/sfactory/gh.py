@@ -8,11 +8,12 @@ message) gets what broke and not advice for a terminal."""
 
 from __future__ import annotations
 
+import itertools
 import json
 import os
 import re
 import subprocess
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from pathlib import Path
 from typing import Any
 
@@ -22,6 +23,8 @@ Run = Callable[..., subprocess.CompletedProcess[str]]
 HINT = re.compile(r"^hint: [^\n]*(?:\n[ \t]+[^\n]*)+\n?", re.M)
 # The most characters an issue's or a pull request's body may have.
 BODY_CHARS = 65_536  # source: GitHub, which refuses a longer one: "body is too long (maximum is 65536 characters)"
+PER_PAGE = 100  # source: GitHub's REST API, the most a list endpoint gives in one page (`per_page` "max 100")
+SEARCH_RESULTS = 1000  # source: GitHub's search API, "up to 1,000 results for each search"
 ENV = {"GH_PROMPT_DISABLED": "1", "NO_COLOR": "1"}  # never a prompt, never a colour code in captured text
 
 
@@ -77,6 +80,41 @@ def api(root: Path, *args: str, method: str = "GET", fields: dict[str, str] | No
         extra += ["--input", "-"]
     return run(root, "api", "-X", method, *args, *extra, runner=run_, timeout=timeout,
                stdin=json.dumps(body) if body is not None else None)
+
+
+def every(read: Callable[[int], list[Any]]) -> list[Any]:
+    """All of a list a `gh … list --limit N` reads (`read(N)`): asked again for twice as many while it comes back full,
+    so nothing is left out however long the list is."""
+    limit = PER_PAGE
+    while len(got := read(limit)) >= limit:
+        limit *= 2
+    return got
+
+
+def pages(root: Path, path: str, key: str = "", run_: Run | None = None, timeout: int = TIMEOUT,
+          get: Callable[[str], Any] | None = None) -> Iterator[list[Any]]:
+    """A REST list (`path`, its items under `key` when the answer is an object), a page at a time to the last: the
+    reader stops when it has what it wants, and nothing past that is asked for. `get`: a reader of its own (a path in,
+    the JSON out) for one that calls GitHub another way; by default `api` in the checkout at `root`."""
+    read = get or (lambda asked: api(root, asked, run_=run_, timeout=timeout))
+    for page in itertools.count(1):
+        got = read(f"{path}{'&' if '?' in path else '?'}per_page={PER_PAGE}&page={page}") or []
+        items = list(got.get(key, []) if key else got)
+        yield items
+        if len(items) < PER_PAGE:
+            return
+
+
+def api_all(root: Path, path: str, key: str = "", until: Callable[[list[Any]], bool] | None = None,
+            run_: Run | None = None, timeout: int = TIMEOUT, get: Callable[[str], Any] | None = None) -> list[Any]:
+    """Every item of a REST list (`pages`); with `until`, up to the first page `until` says is past what is wanted
+    (a list sorted newest first)."""
+    out: list[Any] = []
+    for items in pages(root, path, key, run_=run_, timeout=timeout, get=get):
+        out += items
+        if until is not None and until(items):
+            break
+    return out
 
 
 def missing(e: GhError) -> bool:
