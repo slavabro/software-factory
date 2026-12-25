@@ -618,12 +618,12 @@ class StepPolicyTest(ProcessServerCase):
         self.assertIsNone(result["flaky"])
         self.assertEqual(result["after"], "fast")
 
-    async def test_default_is_three_attempts(self):
+    async def test_default_is_one_attempt_and_the_failure_takes_the_steps_own_path(self):
         attempts: list[int] = []
         process_def = {"steps": [activity_step("flaky", "always_fails_activity", timeout=5, on_error="continue")]}
         async with self.worker([always_fails(attempts)]):
             result = await self.run_process(LinearProcessWorkflow.run, process_def)
-        self.assertEqual(attempts, [1, 2, 3])
+        self.assertEqual(attempts, [1])
         self.assertIsNone(result["flaky"])
 
     async def test_exhausted_retries_fail_workflow_without_on_error(self):

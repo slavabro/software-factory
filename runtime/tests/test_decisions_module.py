@@ -44,16 +44,16 @@ DEFAULTS = DecisionDefaults(timeout_days=7, completion_mode="auto", activity_tim
 
 # What the workflow schedules and with which options: (start_to_close, heartbeat,
 # maximum_attempts, initial_interval, backoff) in seconds, pinned so a retry or a timeout does not drift unnoticed.
-OPTIONS = {
-    "emit_changes_activity": (30, 0, 2, 1, 2.0),
-    "execute_batch_internal_actions_activity": (None, 30, 3, 1, 2.0),  # start_to_close is 30 s per action
-    "find_refusal_activity": (30, 0, 5, 2, 2.0),
-    "persist_decision_activity": (30, 0, 5, 2, 2.0),
-    "process_bulk_external_executions_activity": (60, 30, 3, 1, 2.0),
-    "process_external_execution_activity": (30, 0, 3, 1, 2.0),
-    "resolve_decision_defaults_activity": (10, 0, 3, 1, 2.0),
-    "send_notification_activity": (30, 0, 2, 5, 2.0),
-    "update_decision_status_activity": (30, 0, 3, 1, 2.0),
+OPTIONS = {  # one try each (`_ONCE`): Temporal's own interval and backoff, which a single try never uses
+    "emit_changes_activity": (30, 0, 1, 1, 2.0),
+    "execute_batch_internal_actions_activity": (None, 30, 1, 1, 2.0),  # start_to_close is 30 s per action
+    "find_refusal_activity": (30, 0, 1, 1, 2.0),
+    "persist_decision_activity": (30, 0, 1, 1, 2.0),
+    "process_bulk_external_executions_activity": (60, 30, 1, 1, 2.0),
+    "process_external_execution_activity": (30, 0, 1, 1, 2.0),
+    "resolve_decision_defaults_activity": (10, 0, 1, 1, 2.0),
+    "send_notification_activity": (30, 0, 1, 1, 2.0),
+    "update_decision_status_activity": (30, 0, 1, 1, 2.0),
 }
 DAY, WEEK = 86400, 604800
 

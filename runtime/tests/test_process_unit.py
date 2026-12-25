@@ -306,7 +306,7 @@ class ActivityStepTest(unittest.IsolatedAsyncioTestCase):
             "my_activity",
             "arg1",
             start_to_close_timeout=timedelta(seconds=30),
-            retry_policy=RetryPolicy(maximum_attempts=3),
+            retry_policy=RetryPolicy(maximum_attempts=1),
         )
 
     async def test_default_timeout_60s(self):
