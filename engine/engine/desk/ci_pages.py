@@ -20,7 +20,7 @@ from engine.readings import Reading
 from engine.desk.pages import shown as with_age
 from engine.desk.pages import (Col, actions, ago, alert, as_of, change_started, live_region, project_label, project_url, tab_back, confirm_button, confirm_page, details, e, empty, info, layout, lede,
                                link, mark, mechanics, notice, part, plural, post_form, table)
-from engine.factory import ci_model, ci_view, ci_words, flowgraph, ui, ui_detail, ui_fmt, ui_form, ui_frame
+from engine.factory import ci, ci_model, ci_view, ci_words, flowgraph, install, ui, ui_detail, ui_fmt, ui_form, ui_frame
 from engine.settings import EngineSettings
 
 State = ci_model.State
@@ -31,8 +31,6 @@ Snapshot: TypeAlias = Any
 Stuck: TypeAlias = Any
 View: TypeAlias = Any
 STATE_KEY = ci_words.STATE_KEY
-SHOWN = 12  # pipelines on a project's page
-ALL_SHOWN = 20  # across projects
 PIPELINES_INFO = ("The newest runs across projects. Each row is one workflow run on one commit; the shapes are its "
                   "stages left to right, ◆ the gate merge and deploy wait for. Plumbing (the router, a retry) is left "
                   "out.")
@@ -137,7 +135,7 @@ def ci_page(settings: EngineSettings, rows: list[tuple[str, Reading[Snapshot]]],
     body = lede(e(said)) + as_of(*(read for _, read in rows)) + table(
         [Col("Project", phone=False), Col("Runs on"), Col("Order"), Col("Stuck"), Col("Own runners online", num=True)],
         projects)
-    body += part("Runs", pipelines_table(pipes[:ALL_SHOWN], now, with_project=True), info(PIPELINES_INFO))
+    body += part("Runs", pipelines_table(pipes, now, with_project=True), info(PIPELINES_INFO))
     return layout("CI", "/ci", settings, None, live_region("ci", readings.every(*(r for _, r in rows)), body))
 
 
@@ -178,7 +176,7 @@ def ci_project_page(settings: EngineSettings, name: str, read: Reading[Snapshot]
     body += settings_section(snap, name, form)  # forms are never in a live region: nothing moves under a click
     if snap.stuck:
         body += stuck_section(snap, name, form)
-    rest = part("Runs", pipelines_table([(name, snap, p) for p in shown(snap)[:SHOWN]], now))
+    rest = part("Runs", pipelines_table([(name, snap, p) for p in shown(snap)], now))
     if snap.runners:
         rest += part("Own runners", table(
             [Col("Runner", phone=False), Col("State"), Col("Now"), Col("Labels")],
@@ -187,7 +185,8 @@ def ci_project_page(settings: EngineSettings, name: str, read: Reading[Snapshot]
     if snap.moves:
         rest += part("Changes", ui_detail.plain_list(
             f"<span class=\"note\">{e(m.get('at', ''))} · {e(m.get('who', ''))}</span> {e(ci_words.move_words(m))}"
-            for m in snap.moves))
+            for m in snap.moves)
+            + f'<p class="note">The latest; every change is in <code>{e(install.home_form(ci.moves_path(name)))}</code>.</p>')
     rest += mechanics([("CI system", e(snap.provider)),
                        ("Gate", e(snap.gate) if snap.gate else "none named ([ci] gate)"),
                        ("Order from", "the Desk (live)" if snap.order_source == "live" else ".factory.toml")])

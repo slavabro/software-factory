@@ -30,9 +30,9 @@ from engine.factory import deploy_policy, enginesource, flowgraph, flowlib, flow
 from engine.factory import flow as factory_flow
 from engine.factory import targets as factory_targets
 from engine.factory import ui_list
+from engine.factory import display as display_mod
 from engine.settings import NAMESPACE, EngineSettings, config_path
 
-RECENT_RUNS = 20  # on the runs page
 TEXT_CHARS = 512 * 1024  # a deploy's log shows its last this many characters
 NAV = (
     ui_frame.NavSection((ui_frame.NavItem("/", "Overview", "overview"), ui_frame.NavItem("/inbox", "Inbox", "inbox"))),
@@ -231,13 +231,13 @@ def pins_html(pins: tuple[str, ...] | None) -> str:
 ACTIONS = ("production-deploy", "production-approve", "production-rollback", "production-pause", "production-resume",
            "production-retire",
            "production-settings",
-           "fleet-code", "fleet-set", "fleet-remove", "spend-on", "spend-off", "deploy-source-set", "pause", "resume", "add-repo",
+           "fleet-code", "fleet-set", "fleet-remove", "spend-on", "spend-off", "deploy-source-set", "glance-set", "pause", "resume", "add-repo",
            "remove-repo", "deploy", "flow-change",
            "draft-add", "draft-undo", "draft-discard", "draft-publish",
            "sdlc-init", "answer", "discuss", "trust-stop", "flow-run", "flow-stop", "flow-resume", "template-override", "ci-use", "ci-tick", "ci-settings",
            "act", "flow-projects", "task-sync", "tasks-settings")
 CONFIRM = ("production-deploy", "production-approve", "production-rollback", "production-pause", "production-retire",
-           "production-resume", "production-settings", "deploy-source-set", "fleet-remove", "spend-on", "remove-repo", "deploy", "flow-change", "sdlc-init", "flow-run", "flow-stop", "flow-resume",
+           "production-resume", "production-settings", "deploy-source-set", "glance-set", "fleet-remove", "spend-on", "remove-repo", "deploy", "flow-change", "sdlc-init", "flow-run", "flow-stop", "flow-resume",
            "draft-publish", "template-override", "ci-use", "ci-settings", "act", "flow-projects", "tasks-settings")
 
 
@@ -937,10 +937,10 @@ def runs_page(settings: EngineSettings, flow_runs: list[Any], project: str = "",
         body += part("Runs", flow_runs_html(flow_runs, settings, project, None, step, reasons,
                                             "No run counts in this figure.", True))
         return layout(f"Runs behind {metric.label.lower()}", "/runs", settings, None, body, project=project, tab="runs")
-    older = info(f"The latest {RECENT_RUNS}, newest first. Each run's steps, spend and log are on its page.")
+    older = info("Every run, newest first, a page at a time. Each run's steps, spend and log are on its page.")
     said = tally_words(run_tally(flow_runs))
-    finding = ((f"{plural(len(flow_runs), 'recent run')}: " + ", ".join(said) if said
-                else f"{plural(len(flow_runs), 'recent run')}, all finished well") if flow_runs else "")
+    finding = ((f"{plural(len(flow_runs), 'run')}: " + ", ".join(said) if said
+                else f"{plural(len(flow_runs), 'run')}, all finished well") if flow_runs else "")
     body = ((lede(e(finding.rstrip(": ")) + ".") if finding else "")
             + part("Flow runs", flow_runs_html(flow_runs, settings, project, args), older))
     return layout(f"{project_label(project)} runs" if project else "Runs", "/runs", settings, None, body,
@@ -1102,7 +1102,8 @@ def engine_page(settings: EngineSettings, live: Live, plan: ops.DeployPlan | Non
         feeds_part = ""
     body = (system_tabs("/engine") + lede(finding) + (as_of(*kept) if kept else "") + part("Builds", build_rows(live)) + part("Deploying new code", source_section(plan, deploys, form))
             + feeds_part
-            + part("Upkeep", upkeep) + part("Settings", settings_facts + plumbing))
+            + part("Upkeep", upkeep) + part("How lists show", display_html(ops.display(settings), form), anchor="display")
+            + part("Settings", settings_facts + plumbing))
     return layout("System", "/engine", settings, live, body)
 
 
@@ -3473,9 +3474,10 @@ CONFIRM_TITLES = {  # the question a confirm page asks, from its fields; the act
     "production-resume": "Resume releases into {where}?",
     "production-settings": "Open a PR for this change?",
     "deploy-source-set": "Change where the engine deploys from?",
+    "glance-set": "Change how many items a list shows?",
     "flow-projects": "Change which projects have {flow_name}?",
 }
-CONFIRM_LABELS = {"production-settings": "Open the PR", "deploy-source-set": "Change it",
+CONFIRM_LABELS = {"production-settings": "Open the PR", "deploy-source-set": "Change it", "glance-set": "Change it",
                   "flow-projects": "Open the PRs"}  # the yes button, when "Yes, do it" says too little
 
 
@@ -3600,6 +3602,24 @@ def releases_html(p: Any, form: str) -> str:
     change = (policy_form(p.project, setting_input(s, "release", p.deploy.release))
               if form and len(s.options) > 1 else "")
     return facts([(e(s.label), said_html)]) + change
+
+
+def display_html(shown: Any, form: str) -> str:
+    """How a list shows (sfactory/display.py): what needs you always, then `glance` of the rest; with `form`, a change
+    reviewed before it is made. The same setting is `factory engine display` and the API's `glance-set`."""
+    said = f"<strong>{shown.value}</strong>" + ("" if shown.set else ' <span class="note">the default</span>')
+    rows = [(e(display_mod.LABEL), said), ("Default", f"{shown.default} <span class=\"note\">{e(shown.source)}</span>"),
+            ("Always shown", "what needs you: waiting on you, failing, held, overdue, however many")]
+    change = ""
+    if form:
+        control = (f'<input type="number" min="1" step="1" name="{display_mod.KEY}" id="display-glance" '
+                   f'value="{shown.value if shown.set else ""}" placeholder="{shown.default}">')
+        change = details("Change…", (
+            '<form method="get" action="/confirm" class="settings-form">'
+            f'{hidden({"action": "glance-set"})}<div class="settings">'
+            f'{ui_form.field(display_mod.LABEL, control, help="Empty: the default", for_id="display-glance")}</div>'
+            '<div class="actions"><button type="submit" class="secondary">Review the change…</button></div></form>'))
+    return facts(rows) + change
 
 
 def deploy_source_html(cfg: Any, form: str) -> str:

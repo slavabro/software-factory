@@ -7,6 +7,7 @@ server_port = 7243        # host port of the engine's own Temporal server (conta
 ui_port = 8243
 unattended = true         # false: no flow starts an agent session (the spend switch)
 max_parallel = 2          # task runs working at once on this machine, over every project ([dispatch] max_parallel: per project)
+glance = 4                # items a list shows besides what needs you (always shown); default 4 (sfactory/display.py)
 world_pause_seconds = 60  # how long a step the outside world failed waits before its one rerun (its own Retry-After wins)
 time_zone = "Asia/Jerusalem"  # the company's zone: flows' cron schedules, "today" on the Desk; default: the system's
 machine = "home-mbp"      # this machine's fleet id (docs/designs/fleet.md); default: from its host name
@@ -42,7 +43,7 @@ from pathlib import Path
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from factory_runtime.temporal import TemporalSettings
-from engine.factory import install, terminals
+from engine.factory import display, install, terminals, ui_tokens
 
 
 
@@ -64,7 +65,7 @@ TASK_QUEUE = "factory"
 DEPLOYMENT = "factory-engine"
 KEYS = {
     "repos", "server_host", "server_port", "ui_port", "unattended", "time_zone", "machine", "listen", "public_url",
-    "network_encrypts", "feeds", "control_plane_url", "max_parallel", "discuss_in", "world_pause_seconds",
+    "network_encrypts", "feeds", "control_plane_url", "max_parallel", "discuss_in", "world_pause_seconds", "glance",
 }
 FEED_KEYS = {"pull_seconds", "reconcile_seconds"}
 MACHINE_ID = re.compile(r"[a-z0-9](?:[a-z0-9-]{0,38}[a-z0-9])?")
@@ -99,6 +100,7 @@ class EngineSettings:
     ui_port: int = 8243
     unattended: bool = True
     max_parallel: int = 2  # task runs working at once on this machine, over every project
+    glance: int = ui_tokens.GLANCE  # items a list shows besides what needs the person (sfactory/display.py)
     # how long a step the outside world failed waits before its one rerun, when its failure gives no later Retry-After
     # chosen: how soon a service, a network or a tool outside the factory comes back can't be seen from here
     world_pause_seconds: int = 60
@@ -205,6 +207,11 @@ def load(path: Path | None = None) -> EngineSettings:
         raise ValueError(f"{path}: discuss_in = {raw['discuss_in']!r}: one of {', '.join(terminals.OPENERS)}")
     if "max_parallel" in raw and (type(raw["max_parallel"]) is not int or raw["max_parallel"] < 1):
         raise ValueError(f"{path}: max_parallel is a whole number of at least 1")
+    if display.KEY in raw:
+        try:
+            display.changed({}, str(raw[display.KEY]) if type(raw[display.KEY]) is int else "-")
+        except ValueError as e:
+            raise ValueError(f"{path}: {e}") from None
     if "world_pause_seconds" in raw and (type(raw["world_pause_seconds"]) is not int or raw["world_pause_seconds"] < 0):
         raise ValueError(f"{path}: world_pause_seconds is a whole number of seconds, 0 or more")
     return EngineSettings(**raw)

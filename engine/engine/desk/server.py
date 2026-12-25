@@ -491,6 +491,7 @@ class Desk:
         inbox = self.inbox_reading(settings)
         return overview.Reads(  # the queue not read yet is `inbox`'s to say (overview.waits_unknown), never none
             live=live, github=github, waiting=list(inbox.value[0]) if inbox.value is not None else [], inbox=inbox,
+            glance=settings.glance,
             runs_read=runs, machines_read=machines, plan_read=plan, answered=answered,
             answered_today=overview.answered_today(answered.value or [], settings),
             runs=runs.value or [],
@@ -846,7 +847,7 @@ class Desk:
             project = args.get("project", "")
             if "figure" in args:  # the runs behind one figure: a read, it changes nothing
                 return self.runs_behind_page(settings, args)
-            return Response(200, pages.runs_page(settings, runlog.recent(pages.RECENT_RUNS, project), project, args))
+            return Response(200, pages.runs_page(settings, runlog.recent(project=project), project, args))
         if path == "/engine":
             live = self.live(settings)
             running = self.feeds(settings)  # its value None: the page says why the feeds couldn't be read
@@ -1073,10 +1074,11 @@ class Desk:
                 return Response(409, pages.error_page(settings, "Not possible", str(e), back))
             return Response(200, pages.confirm_preview(settings, api.ACTIONS[action].says, action, shown, fields,
                                                        form, back))
-        if action.startswith("production-") or action == "deploy-source-set":  # its own preview, shown first
+        if action.startswith("production-") or action in ("deploy-source-set", "glance-set"):  # its own preview, first
             prod_action = api.ACTIONS[action]
             fields = {k: v for k, v in args.items() if k not in ("action", "form", "confirmed")}
-            back = pages.production_url(fields["project"]) if fields.get("project") else "/production"
+            back = ("/engine#display" if action == "glance-set" else pages.production_url(fields["project"])
+                    if fields.get("project") else "/production")
             try:
                 shown = api.perform(prod_action, api.Ctx(settings, "desk", lambda op: self.on_engine(settings, op),
                                                  None, self.readings), fields, preview=True)
@@ -1200,6 +1202,8 @@ class Desk:
             return "/?done=spend"
         if action == "deploy-source-set":
             return "/production?" + urlencode({"done": "deploy-source"})
+        if action == "glance-set":
+            return "/engine?done=display#display"
         if action in ("pause", "resume"):
             sid = f.get("schedule", "")
             owner = _schedule_owner(settings, sid)

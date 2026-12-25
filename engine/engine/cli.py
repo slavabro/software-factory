@@ -18,6 +18,7 @@ from factory_runtime.temporal import get_client
 from engine import actions, api, discuss, ops, registry, settings as settings_mod, tokens
 from engine.desk import server as desk
 from engine.factory import flow as factory_flow, hostos as install_hostos, install, runlog, status, targets
+from engine.factory import display as factory_display
 from engine.readings import Readings
 from engine.settings import DEPLOYMENT, EngineSettings
 from engine.support import cli as support_cli
@@ -185,6 +186,23 @@ async def cmd_repo(client: Client, settings: EngineSettings, a: argparse.Namespa
         print(line)
     for run in res.open_runs:
         print(f"{run.id} ({run.process}): still open; it finishes, nothing new starts")
+    return 0
+
+
+def cmd_display(settings: EngineSettings, a: argparse.Namespace) -> int:
+    """Show how a list shows (engine.toml glance), or set it: `display set glance=N` (empty: its default)."""
+    pairs = [p for p in (a.set or []) if p != "set"]
+    if pairs:
+        key, sep, value = pairs[0].partition("=")
+        if not sep or key.strip() != factory_display.KEY or len(pairs) > 1:
+            raise ops.OpError(f"say `display set {factory_display.KEY}=N` (empty for its default)")
+        ops.set_display(settings, value.strip())
+        print(f"{factory_display.KEY} set: {factory_display.glance()}")
+        return 0
+    shown = ops.display(settings)
+    print(f"{factory_display.LABEL}: {shown.value}" + ("" if shown.set else " (the default)"))
+    print(f"default {shown.default}: {shown.source}")
+    print("what needs you (waiting on you, failing, held, overdue) is always shown, however many")
     return 0
 
 
@@ -514,6 +532,8 @@ def parser() -> argparse.ArgumentParser:
     hk.add_argument("action", nargs="?", choices=["new-secret"])
     ds = sub.add_parser("deploy-source", help="where the engine's code comes from, and when it ships by itself")
     ds.add_argument("set", nargs="*", metavar="set KEY=VALUE", help="`set` then the keys to change; none: show it")
+    dp = sub.add_parser("display", help="how a list shows: the items it shows besides what needs you (glance)")
+    dp.add_argument("set", nargs="*", metavar="set glance=N", help="`set glance=N` (empty: its default); none: show it")
     dk = sub.add_parser("desk", help="print the link that signs a browser in to the Solo Desk")
     dk.add_argument("--open", action="store_true", help="open it in the browser instead of printing it")
     rp = sub.add_parser("repo", help="add or remove a repo the engine runs flows for")
@@ -627,6 +647,8 @@ async def run(argv: list[str]) -> int:
             return cmd_feeds_set(settings, a)
         if a.command == "hooks":  # the secret file and the settings: no server needed
             return cmd_hooks(settings, a)
+        if a.command == "display":  # a file change: works while the server is down
+            return cmd_display(settings, a)
         if a.command == "deploy-source":  # a file change too
             if a.set and a.set[0] == "set":
                 a.set = a.set[1:]

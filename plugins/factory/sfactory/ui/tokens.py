@@ -55,6 +55,10 @@ CONTROL = "32px"  # a toolbar control under a mouse; TAP under a finger (ui.CSS)
 SIDE_WIDTH = "208px"  # the sidebar
 TOP_HEIGHT = "48px"  # the top bar
 PANEL_WIDTH = "720px"  # the panel beside a list, at most
+GLANCE_SOURCE = ("Cowan (2001), “The magical number 4 in short-term memory”, Behavioral and Brain Sciences 24(1): "
+                 "about four chunks are held at once")
+# source: GLANCE_SOURCE — how many items a person takes in at a glance; the default of engine.toml `glance` (display.py)
+GLANCE = 4
 
 
 def css_vars() -> str:

@@ -19,6 +19,23 @@ RESERVED = ("view", "group", "sort", "q", "per", "page", "hide")
 PAGE_SIZES = (25, 50, 100)
 
 
+def fold(items: Sequence[T], needs: Callable[[T], bool], glance: int) -> tuple[list[T], list[T]]:
+    """(shown, folded): every item that needs the person (waiting on them, failing, held, overdue) is shown however
+    many there are, and `glance` of the rest, in the items' order; the others fold behind "N more"."""
+    shown: list[T] = []
+    rest: list[T] = []
+    others = 0
+    for x in items:
+        if needs(x):
+            shown.append(x)
+        elif others < glance:
+            shown.append(x)
+            others += 1
+        else:
+            rest.append(x)
+    return shown, rest
+
+
 @dataclass(frozen=True)
 class Choice:
     key: str

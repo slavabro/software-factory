@@ -26,6 +26,7 @@ from engine import actions, backlog, discuss, feeds, ops, production, registry, 
 from engine.factory import board as factory_board
 from engine.factory import config as factory_config
 from engine.factory import deploy_policy
+from engine.factory import display as factory_display
 from engine.factory import flow as factory_flow
 from engine.factory import gh as factory_gh
 from engine.readings import Readings
@@ -34,6 +35,7 @@ from engine.factory import install
 from engine.factory import targets as factory_targets
 from engine.factory import terminals as factory_terminals
 from engine.factory import runlog as factory_runlog
+from engine.factory import ui_list
 from engine.readings import Reading
 from engine.settings import MACHINE_ID
 from engine.settings import EngineSettings
@@ -574,6 +576,22 @@ def _deploy_source_preview(ctx: Ctx, f: dict[str, str]) -> Any:
     return {"deploy source": {"now": before.words(), "after": after.words()}}
 
 
+def _glance(f: dict[str, str]) -> str:
+    if "glance" not in f:
+        raise Refused("give glance: a whole number of at least 1, or empty for its default")
+    return f["glance"]
+
+
+def _glance_preview(ctx: Ctx, f: dict[str, str]) -> Any:
+    raw = install.settings()
+    try:
+        after = factory_display.changed(raw, _glance(f))
+    except ValueError as e:
+        raise Refused(str(e)) from None
+    return {"items a list shows besides what needs you": {"now": factory_display.glance(raw),
+                                                          "after": factory_display.glance(after)}}
+
+
 P = Field("project", "the project's repository id, e.g. owner/repo")
 FLOW = Field("process", "the flow's id, e.g. feature-delivery")
 STEP = Field("step", "the step's id in the flow")
@@ -597,6 +615,11 @@ ACTIONS: dict[str, Action] = {a.name: a for a in (
            "back to its default)",
            lambda ctx, f: ops.set_deploy_source(ctx.settings, _deploy_source_keys(f), who=ctx.who),
            tuple(Field(k, DEPLOY_SOURCE_KEYS[k], False) for k in DEPLOY_SOURCE_KEYS), preview=_deploy_source_preview),
+    Action("glance-set", "/engine/display",
+           "set how many items a list shows besides what needs you (engine.toml glance; empty: its default)",
+           lambda ctx, f: ops.set_display(ctx.settings, _glance(f), who=ctx.who),
+           (Field("glance", "a whole number of at least 1, or empty for the default", False),),
+           preview=lambda ctx, f: _glance_preview(ctx, f)),
     Action("pause", "/schedules/pause", "pause a flow's schedule", _schedule(True),
            (Field("schedule", "the schedule's id"), Field("note", "why, for whoever resumes it", False))),
     Action("resume", "/schedules/resume", "resume a flow's schedule", _schedule(False),
@@ -834,6 +857,19 @@ def _run(ctx: Ctx, p: dict[str, str]) -> Any:
     return {"run": run, "actions": ops.run_actions(run.id), "outputs": ops.run_outputs(run.id)}
 
 
+def _paged(items: list[Any], p: dict[str, str]) -> list[Any]:
+    """One page of a list (`per` items, page `page` from 1): every item is reachable, none cut. `per` defaults to a list
+    page's largest size (listview.PAGE_SIZES), as the Desk's lists do."""
+    try:
+        per = int(p.get("per") or ui_list.PAGE_SIZES[-1])
+        page = int(p.get("page") or 1)
+    except ValueError:
+        raise Refused("per and page: whole numbers") from None
+    if per < 1 or page < 1:
+        raise Refused("per and page: whole numbers of at least 1")
+    return items[(page - 1) * per:page * per]
+
+
 def _bounded(p: dict[str, str], key: str, default: int, most: int) -> int:
     try:
         return max(1, min(int(p.get(key) or default), most))
@@ -858,6 +894,9 @@ READS: dict[str, Read] = {r.name: r for r in (
     Read("engine", "/engine", "the engine: builds, workers, schedules, settings",
          lambda ctx, p: ctx.on_engine(lambda c: ops.snapshot(c, ctx.settings))),
     Read("machines", "/machines", "the fleet: every machine and its roles", lambda ctx, p: ops.fleet(ctx.settings)),
+    Read("display", "/engine/display", "how a list shows: glance, the items it shows besides what needs you (always "
+         "shown), whether it was set, its default and what the default comes from",
+         lambda ctx, p: ops.display(ctx.settings)),
     Read("feeds", "/engine/feeds", "every feed: what it keeps current, how it learns of change (push or pull only, and "
          "why), its intervals and what it last read",
          lambda ctx, p: ctx.on_engine(lambda c: ops.feed_views(c, ctx.settings))),
@@ -885,8 +924,8 @@ READS: dict[str, Read] = {r.name: r for r in (
     Read("ci", "/projects/{project}/ci", "a project's CI: where it runs, targets, runs, what is stuck",
          lambda ctx, p: ops.ci_snapshot(ctx.settings, _project(ctx, p))),
     Read("pipeline", "/projects/{project}/ci/pipelines/{id}", "one CI run, as its stages", _pipeline),
-    Read("runs", "/runs", "the latest flow runs (limit, up to 200)",
-         lambda ctx, p: factory_runlog.recent(_bounded(p, "limit", 20, 200))),
+    Read("runs", "/runs", "every flow run, newest first, a page at a time (per, page)",
+         lambda ctx, p: _paged(factory_runlog.recent(), p)),
     Read("run", "/runs/{id}", "one run: its steps and what each did", _run),
     Read("deploy", "/engine/deploys/{id}", "an engine deploy: its log and whether it has ended", _deploy),
     Read("templates", "/projects/{project}/templates", "every document template the project's flows can use",
@@ -904,7 +943,8 @@ READS: dict[str, Read] = {r.name: r for r in (
     Read("decisions", "/decisions", "every decision a run waits for", lambda ctx, p: ops.inbox(ctx.settings)),
     Read("costs", "/costs", "agent spend over the last days (days, up to 366)",
          lambda ctx, p: ops.costs_view(ctx.settings, _bounded(p, "days", 30, 366))),
-    Read("actions", "/actions", "every change made, by whom", lambda ctx, p: ops.read_actions(ctx.settings)[-200:]),
+    Read("actions", "/actions", "every change made, by whom, newest first, a page at a time (per, page)",
+         lambda ctx, p: _paged(ops.read_actions(ctx.settings)[::-1], p)),
     Read("support", "/projects/{project}/support",
          "a project's open support cases, what support may do there and how each is set, and why it is not working",
          _support),

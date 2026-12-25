@@ -89,7 +89,7 @@ def status_text(snap: Snapshot, now: float) -> str:
                          f"{span(p.took()):>11}  {mini(snap.views.get(p.id))}")
     if snap.moves:
         lines.append("")
-        for m in snap.moves[:5]:
+        for m in snap.moves:  # the latest, as the snapshot keeps them (control.moves)
             lines.append(f"{m.get('at', '')}  {m.get('who', '')}: " + move_words(m))
     return "\n".join(lines)
 

@@ -881,13 +881,15 @@ def open_runs() -> list[Run]:
         con.close()
 
 
-def recent(limit: int = 20, project: str = "") -> list[Run]:
-    """The latest runs of every process on this machine, newest first; of one project when named."""
+def recent(limit: int | None = None, project: str = "") -> list[Run]:
+    """The runs of every process on this machine, newest first (the latest `limit` when given); of one project when
+    named."""
     where, args = ("WHERE project = ? ", (project,)) if project else ("", ())
+    cut, more = ("LIMIT ?", (limit,)) if limit is not None else ("", ())
     con = connect()
     try:
         return [_load(con, row) for row in con.execute(
-            f"SELECT {RUN_COLUMNS} FROM runs {where}ORDER BY started DESC LIMIT ?", (*args, limit)).fetchall()]
+            f"SELECT {RUN_COLUMNS} FROM runs {where}ORDER BY started DESC {cut}", (*args, *more)).fetchall()]
     finally:
         con.close()
 

@@ -76,6 +76,16 @@ class JsonFieldsTest(unittest.TestCase):
         with self.assertRaises(api.Refused):
             api.fields_of({"order": ["pool", "hosted"]})
 
+    def test_a_long_list_is_paged_never_cut(self):
+        """Values E: a read pages through every item, newest first (`per` and `page`); none is out of reach."""
+        items = list(range(1, 451))
+        self.assertEqual(api._paged(items, {}), items[:100])  # the list's default page (listview.Spec.per)
+        self.assertEqual(api._paged(items, {"per": "200", "page": "3"}), items[400:])
+        self.assertEqual(api._paged(items, {"per": "200", "page": "4"}), [])
+        for wrong in ({"per": "0"}, {"page": "-1"}, {"per": "many"}):
+            with self.assertRaises(api.Refused):
+                api._paged(items, wrong)
+
     def test_a_setting_typed_in_the_flow_picker_reaches_its_project_even_when_both_hold_dots(self):
         _, _, _, _, said = api._ticks({"flow_id": "land-pr", "set.git.example.com/team/app.ci.gate": "build",
                                        "set.local/api.verify": "make test", "set.local/api.nope": "x"})
@@ -102,6 +112,26 @@ class ServedApiTest(unittest.TestCase, Isolated, Served):
         status, got, text = self.get(path, method=method, cookie="", headers=headers,
                                      body=json.dumps(body).encode() if body is not None else b"")
         return status, got, json.loads(text) if text else None
+
+    def test_how_many_a_list_shows_is_read_and_changed_in_every_face(self):
+        """Values area 10, group E: `glance` is one display setting, visible and changeable from the API, the CLI and
+        the Desk through ops.set_display; a wrong value is refused and nothing is written."""
+        status, _, out = self.call("GET", "/api/v1/engine/display", self.read)
+        self.assertEqual((status, out["data"]["value"], out["data"]["set"]), (200, 4, False))
+        self.assertIn("Cowan", out["data"]["source"])
+        status, _, out = self.call("POST", "/api/v1/engine/display", self.act, {"glance": "0"})
+        self.assertEqual(status, 400)
+        status, _, out = self.call("POST", "/api/v1/engine/display", self.act, {"glance": "6"})
+        self.assertEqual(status, 200, out)
+        self.assertEqual(settings_mod.load().glance, 6)
+        said = io.StringIO()
+        with contextlib.redirect_stdout(said):
+            cli.cmd_display(self.settings, cli.parser().parse_args(["display", "set", "glance="]))
+        self.assertIn("glance set: 4", said.getvalue())
+        self.assertNotIn("glance", install.settings())  # empty: back to its default
+        page = pages.display_html(ops.display(self.settings), "tok")
+        self.assertIn('name="action" value="glance-set"', page)
+        self.assertIn("Cowan", page)
 
     def test_a_token_is_needed_and_its_scope_decides(self):
         status, headers, out = self.call("GET", "/api/v1/machines", None)

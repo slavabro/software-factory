@@ -12,7 +12,7 @@ from typing import Any
 from urllib.parse import urlencode
 
 from engine import ops
-from engine.factory import flowstats, goals, ui, ui_fmt
+from engine.factory import display, flowstats, goals, ui, ui_fmt
 
 KIND_WORDS = {"agent": "an agent step", "script": "a script step", "human": "a person's step",
               "flow": "a step that runs another flow"}
@@ -102,9 +102,10 @@ def step_section(entry: dict[str, Any], times: flowstats.StepTimes, fields: Sequ
     fact = " · ".join(f"{m.label.lower()} {number(m, m.value(times))}" for m in lead)
     body = str(ui.facts(rows))
     if times.whys:
-        items = "".join(reason_html(w, run_href) for w in times.whys[:flowstats.SHOWN_REASONS])
-        more = (f'<p class="note">The latest {flowstats.SHOWN_REASONS} of {len(times.whys)}.</p>'
-                if len(times.whys) > flowstats.SHOWN_REASONS else "")
+        glance = display.glance()  # a reason is history, not a wait on you: a glance, the rest one click away
+        items = "".join(reason_html(w, run_href) for w in times.whys[:glance])
+        rest = "".join(reason_html(w, run_href) for w in times.whys[glance:])
+        more = str(ui.details(f"{len(times.whys) - glance} more", f'<ul class="plain">{rest}</ul>')) if rest else ""
         body += f'<h3>Why</h3><ul class="plain">{items}</ul>{more}'
     keys = {k for m in shown for k in m.moves}
     labels = [f.label.lower() for f in fields if f.key in keys]

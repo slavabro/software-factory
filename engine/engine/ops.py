@@ -55,6 +55,7 @@ from engine.activities import upkeep as upkeep_acts
 from engine.factory import agentsession as factory_agentsession
 from engine.factory import callflow as factory_callflow
 from engine.factory import ci as factory_ci
+from engine.factory import display as factory_display
 from engine.factory import ci_model as factory_ci_model
 from engine.factory import ci_providers as factory_ci_providers
 from engine.factory import ci_settings as factory_ci_settings
@@ -291,6 +292,28 @@ def set_feed(settings: EngineSettings, feed: str, values: dict[str, int], who: W
         data.setdefault("feeds", {}).setdefault(feed, {}).update(values)
     before, after = install.edit_settings(change)
     return log_action(settings, who, "feed-setting", feed, before.get("feeds", {}).get(feed), after["feeds"][feed])
+
+
+def display(settings: EngineSettings) -> Any:
+    """How a list shows (sfactory/display.py): `glance` in effect, whether the person set it, its cited default."""
+    return factory_display.shown(install.settings())
+
+
+def set_display(settings: EngineSettings, value: str, who: Who = "cli") -> Change:
+    """Set how many items a list shows besides what needs the person (engine.toml `glance`): a whole number of at
+    least 1, or "" for its default. A page shows it from its next read."""
+    try:
+        factory_display.changed(install.settings(), value)
+    except ValueError as e:
+        raise OpError(str(e)) from None
+
+    def change(data: dict[str, Any]) -> None:
+        new = factory_display.changed(data, value)
+        data.clear()
+        data.update(new)
+    before, after = install.edit_settings(change)
+    return log_action(settings, who, "display-setting", "engine", factory_display.glance(before),
+                      factory_display.glance(after))
 
 
 def set_deploy_source(settings: EngineSettings, changes: dict[str, str], who: Who = "cli") -> Change:

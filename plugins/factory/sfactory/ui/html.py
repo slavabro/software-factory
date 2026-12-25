@@ -24,7 +24,7 @@ from dataclasses import dataclass
 from typing import Generic, TypeVar
 from urllib.parse import parse_qsl
 
-from .. import status
+from .. import display, status
 from . import flowgraph, fmt, listview, tokens
 
 T = TypeVar("T")
@@ -359,13 +359,10 @@ class ProjectLink:
     note: str = ""  # plain text: "changed here"
 
 
-PROJECTS_INLINE = 3  # more than this is a count that opens the list
-
-
 def projects(links: Sequence[ProjectLink], key: str, what: str, total: int | None = None,
              search_from: int = 8) -> str:
-    """The projects a flow or step is connected to, the one way: none said in words; a few by name, in the line of
-    text they sit in; more as a count that opens a list which scrolls, with a box to search it from `search_from`.
+    """The projects a flow or step is connected to, the one way: none said in words; a glance of them (display.glance)
+    by name, in the line of text they sit in; more as a count that opens a list which scrolls, with a box to search it from `search_from`.
     `total`: how many projects there are, so the count says "3 of 9" or "All 9". `key` names this one on its page;
     `what` is what they are connected to, said to a screen reader after the count."""
     if not links:
@@ -375,7 +372,7 @@ def projects(links: Sequence[ProjectLink], key: str, what: str, total: int | Non
         note = f' <span class="note">({e(x.note)})</span>' if x.note else ""
         return f'<a href="{e(x.href)}">{e(x.name)}</a>{note}'
 
-    if len(links) <= PROJECTS_INLINE:
+    if len(links) <= display.glance():
         dot = ' <span aria-hidden="true">·</span> '
         return f'<span class="projects">{dot.join(f"<span>{one(x)}</span>" for x in links)}</span>'
     n = len(links)
@@ -1182,7 +1179,6 @@ CSS += "".join(f".kind-{kind}{{--tint:var(--{token})}}\n" for kind, token in NOD
 
 # ---- a list page (its model: listview.py) --------------------------------------------------------------------------
 
-FACET_FOLD = 7  # a dimension with more values than this ("more than a handful") is folded and gets a box to find one
 ARROWS = {"ascending": "↑", "descending": "↓"}
 
 
@@ -1270,7 +1266,7 @@ def _facet(state: listview.State[T], facet: listview.Facet[T], items: Sequence[T
                                             len(state.shown(items, skip=facet.key)))
     rows += "".join(_option(v.label, state.url(**{facet.key: v.key}), v.key == chosen, counts.get(v.key, 0))
                     for v in found)
-    long = len(found) > FACET_FOLD
+    long = len(found) > display.glance()  # more than a glance: folded, with a box to find one
     find = (f'<input type="search" class="filter" data-filter="[data-facet={e(facet.key)}] li" placeholder="Find" '
             f'aria-label="Find in {e(facet.label)}" hidden>' if long else "")
     said = e(facet.word(chosen)) if chosen else "All"

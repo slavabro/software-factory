@@ -408,6 +408,9 @@ The levels (`simple`, `standard`, `complex`) and the red flags that make any tas
 skipped only when the level allows it **and** the design review kept `auto-ok.md`; the merge approval is never skipped. Save it
 through a pull request with the `settings.change` action, kind `dispatch` (numbers as they are, lists space-separated).
 
+How many items a short list shows besides what needs you is `glance` in `engine.toml`, a display setting
+([design-system.md](designs/design-system.md), "What a short list shows").
+
 A machine has a limit of its own over every project on it: `max_parallel` in `engine.toml` (default 2). These are the
 **run places**, and they hold for every run on a task that needs the code, however it started (dispatch, a hand-over,
 the Desk, the command line) and when it goes on after a person's answer or a resume. Before a step that needs the code
