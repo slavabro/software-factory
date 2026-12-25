@@ -576,12 +576,9 @@ class ProductionActionsTest(unittest.TestCase, Isolated, Served):
         with mock.patch.object(flow, "publish_change", publish):
             done = self.follow("production-settings", project="local/demo", confirmed="yes",
                                **{"production.gate": "auto"})
-        self.assertIn("https://example/pull/7; the change applies once you merge it", done)
-        self.assertNotIn("Done", done)  # a PR to merge, not a finished change
-        going = self.get("/production/project?" + urlencode({"project": "local/demo", "done": "production-settings"}))[2]
-        self.assertIn("its PR is opened in a moment", going)  # its run still going when the page came back: started,
-        self.assertIn('<a href="/runs">Runs</a> shows its run', going)  # with where to see it,
-        self.assertNotIn("Done", going)  # and not done
+        self.assertIn("its PR is opened in a moment", done)  # started: the page never waits on its run,
+        self.assertIn('<a href="/runs">Runs</a> shows its run', done)  # says where to see it,
+        self.assertNotIn("Done", done)  # and not done
         self.assertEqual((made["paths"], made["title"]), ([".factory.toml"], "deploy(production): release gate → "
                                                                               "ships by itself"))
         self.assertIn('gate = "auto"', made["text"])
