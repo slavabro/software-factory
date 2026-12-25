@@ -389,7 +389,7 @@ class Routing(Outcomes):
         self.step(run_id, "check")
         self.asks(run_id, "check")  # the world's, the same as before: a person decides
         run = runlog.get(run_id)
-        self.assertEqual((run.transients("check"), run.caused("check", "conflict"), run.failures("check")), (1, 1, 0))
+        self.assertEqual((run.caused("check", runlog.WORLD), run.caused("check", "conflict"), run.failures("check")), (1, 1, 0))
 
     def test_cause_names_only_a_word_the_block_declares_and_the_step_routes(self):
         entry = {"outcomes": ["conflict"], "exits": {"conflict": "sync"}, "transient_exits": [75]}
@@ -1031,13 +1031,13 @@ class ReadOutcome(unittest.TestCase):
 
 
 class Caused(Base):
-    def test_caused_counts_a_steps_failures_with_one_cause_and_transients_is_one_of_them(self):
+    def test_caused_counts_a_steps_failures_with_one_cause_and_the_worlds_is_one_of_them(self):
         run = runlog.start("p", str(self.base), "f")
         for step, cause in (("g", "conflict"), ("g", runlog.WORLD), ("g", "conflict"), ("g", runlog.CHANGE), ("h", "conflict")):
             runlog.begin(run.id, step)
             runlog.end(run.id, "failed", cause=cause)
         got = runlog.get(run.id)
-        self.assertEqual((got.caused("g", "conflict"), got.transients("g"), got.failures("g")), (2, 1, 1))
+        self.assertEqual((got.caused("g", "conflict"), got.caused("g", runlog.WORLD), got.failures("g")), (2, 1, 1))
 
 
 if __name__ == "__main__":
