@@ -12,7 +12,14 @@ from unittest import mock
 import isolation  # noqa: F401,E402 — the user's state is never touched (tests/isolation.py)
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "plugins" / "factory"))
 
-from sfactory import config, envcache, runner  # noqa: E402
+from sfactory import config, envcache, hostos, runner  # noqa: E402
+
+
+def running(pid: int) -> bool:
+    """Whether `pid` runs, as the process table says: a zombie (exited, waiting for its parent to reap it) runs
+    nothing, though a signal 0 still finds it."""
+    state = subprocess.run(["ps", "-o", "stat=", "-p", str(pid)], capture_output=True, text=True).stdout.strip()
+    return bool(state) and not state.startswith("Z")
 
 
 class EnvCacheTest(unittest.TestCase):
@@ -129,8 +136,13 @@ class EnvCacheTest(unittest.TestCase):
         self.assertFalse(ok)
         self.assertIn("env_build_minutes", log)
         child = int(pids.read_text())
-        with self.assertRaises(ProcessLookupError):
-            os.kill(child, 0)  # the build's own child went with it: nothing of it is left running
+        # The build's own child went with it. The stop sent the group its KILL before it returned; the child's exit is
+        # the OS's event (hostos.watch_exit, None: gone already), and a zombie its new parent hasn't reaped yet has
+        # exited all the same
+        watch = hostos.watch_exit(child)
+        # chosen: a broken stop fails the test rather than hangs it; a KILL already sent ends a process at once
+        self.assertTrue(watch is None or watch.wait(10), "the build's child is still running")
+        self.assertFalse(running(child))
         self.assertFalse(any(self.store.rglob(envcache.READY)))
         self.assertFalse((tree / ".venv").exists())
 
