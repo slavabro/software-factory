@@ -48,6 +48,7 @@ TRACKER_OPS = ("tasks", "get", "create", "update", "changes", "buckets", "setup"
 #   skill  the build changes a skill (skills/<task>.md), a path the project's `evals` tier covers
 #   review the review gate reports a major finding once: the bar sends it back to the build
 #   same   sent back, the build changes nothing
+#   answer sent back, the build changes no code and answers in its build.md why the finding stands
 # Every build writes work/<task>.txt, and a build sent back adds a line to work/<task>.rounds: it acts on what sent
 # it back (the run asks a person when a step comes back to the work unchanged: flow._no_progress); the sync resolves a
 # merge by keeping both sides.
@@ -99,6 +100,9 @@ if "wait" in does:
         time.sleep(0.1)
 Path("work").mkdir(exist_ok=True)
 Path("work", f"{task}.txt").write_text(f"the work of {task}\n")
+if "answer" in does and "the work is unnamed" in prompt:
+    (out / "build.md").write_text("Built T-1. The finding stands: the work is named by its task.\n")
+    done()
 if not once("build") and "The person answered" not in prompt and "same" not in does:  # sent back: it acts on what it was told, as a build does
     with open(Path("work", f"{task}.rounds"), "a") as f:
         f.write("acted on what sent it back\n")
@@ -436,6 +440,21 @@ class Scenario(EngineCase):
             self.assertEqual(len(self.calls_of("T-1", "review-code")), 1)  # the same tree is not reviewed again
             await self.result(await ops.answer_flow(self.client, self.settings, run_id, "gate", factory_flow.STOP))
             await self.ended(run_id)
+
+    async def test_a_build_that_answers_a_finding_in_its_build_md_has_the_review_judge_the_answer(self):
+        """No code changed, but what the gate reads did (the author's answer): it reviews again, and nobody is asked."""
+        self.behave(T_1=["review", "answer"])
+        async with self.worker:
+            await self.current()
+            run_id = await self.start("T-1")
+            await self.answer(run_id, "approve-merge")
+            await self.land(run_id)
+            await self.ended(run_id)
+        self.assert_landed(run_id, "T-1")
+        self.assertEqual(self.ran(run_id)[:7], ["start", "build", "gate", "bar", "build", "gate", "bar"])
+        self.assertEqual(len(self.calls_of("T-1", "review-code")), 2)
+        self.assertIn("The finding stands", (outputs.folder(run_id, "build", 2) / "build.md").read_text())
+        self.assertIn(str(outputs.folder(run_id, "build", 2) / "build.md"), self.calls_of("T-1", "review-code")[1])
 
     async def test_a_flaky_check_passes_on_its_re_run_with_no_lap_through_the_build(self):
         self.behave(T_1=["flaky"])

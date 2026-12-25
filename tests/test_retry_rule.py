@@ -357,6 +357,45 @@ class WayBack(Base):
         self.assertFalse(any("goes back" in w for w in good.warnings), good.warnings)
 
 
+class Reads(Base):
+    """What a step reads is the tree and its `inputs`: a build sent back that answers in its kept build.md and changes
+    no code gives the step that judges that answer something new, so it runs; the same answer again is no progress."""
+
+    def judged_after(self, answer: str) -> dict:
+        """The first build changes the code and says so; the check sends it back; the second build changes no code
+        and leaves `answer` in its build.md. What the judge's second begin says."""
+        flows = {"feature": {**FEATURE, "steps": [
+            *FEATURE["steps"][:2],
+            {"id": "build", "block": "repo:build", "stage": "Build", "makes": ["build.md"]},
+            {"id": "judge", "block": "repo:design", "inputs": {"author": {"from": "build", "file": "build.md"}}},
+            {"id": "verify", "block": "factory:verify", "on_fail": {"back_to": "build"}}]}}
+        repo = make_project(self.base, flows, '[verify]\ncommands = ["exit 1"]\n')
+        run = runlog.start(SHOP, str(repo), "feature")
+        with flow.at_ref(repo, "origin/main") as p:
+            flow.begin(p, run.id, "design")
+            flow.end(p, run.id, "design", "ok")
+            flow.answer(p, run.id, "approve", "approved")
+            for said, code in (("Built it.\n", True), (answer, False)):
+                began = flow.begin(p, run.id, "build")
+                self.assertTrue(began["ok"])
+                if code:
+                    (Path(run.root) / "work.txt").write_text("the work\n")
+                (Path(began["out"]) / "build.md").write_text(said)
+                flow.end(p, run.id, "build", "ok")
+                judged = flow.begin(p, run.id, "judge")
+                if code:
+                    flow.end(p, run.id, "judge", "ok")
+                    flow.execute(p, run.id, "verify")
+        return judged
+
+    def test_a_new_answer_on_the_same_tree_is_judged(self):
+        self.assertTrue(self.judged_after("The finding stands: the name is the domain's.\n")["ok"])
+
+    def test_the_same_answer_on_the_same_tree_asks(self):
+        judged = self.judged_after("Built it.\n")
+        self.assertIn("Came back to `judge` with nothing changed since its last attempt", judged["asks"])
+
+
 class NoCountLeft(unittest.TestCase):
     """No flow, catalog or code sets how many times work runs again: the rule decides."""
 
