@@ -950,7 +950,8 @@ design review → **you approve the design** → build → docs → complete →
 → name the task → **you approve the merge** → put it in the lane → wait for the landing (the `landing` flow lands it, tested on the default branch as it is, then its rollout); put out of the lane, a conflict takes sync → reviewed, pushed, its checks waited for and named again → **you approve the merge again** (unless the `[landing]` rules say your yes stands: the repair stayed within the conflicting lines), and Build, docs and complete do not run again; red checks on its candidate go back to the build with the log; its stage skills, reviewers and
 hold are the factory's, a project adds guidance and `[[lens]]`), `quality-fix`, `design-to-main`, `quick-change`, `incident`, `task-apply`, `move-tasks`, `settings-change`, and
 `dispatch` (off until turned on from the Backlog: read the approved queue, which ends the run when nothing can start or nothing
-changed → an agent judges the top tasks and chooses each one's flow, `factory:triage-tasks` → check that and start; woken by an
+changed → an agent judges the top tasks (level, red flags, and a simple task's quick flow), `factory:triage-tasks` →
+check that, route the rest by their level (`dispatch.route`) and start; woken by an
 approval, a task done and a run that ended or waits, with a check every 30 minutes behind them; settings:
 [`[dispatch]`](factory-toml.md#dispatch)).
 
