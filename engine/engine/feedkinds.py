@@ -23,9 +23,6 @@ from engine.models import MACHINE, EmitInput, FeedRef, FeedResult, FlowRef
 from engine.settings import EngineSettings
 from engine.support import service as support_service
 
-MAX_EVENTS = 50  # events one read fires; more is a bulk change (a move job), which flows don't follow one by one
-
-
 def _served(settings: EngineSettings) -> dict[str, str]:
     """Each repo the engine serves by its project id, lowercased (a webhook names its repo as GitHub does)."""
     return {name.lower(): name for _, name in repo_refs(settings)}
@@ -69,7 +66,7 @@ async def _tasks_read(ctx: Context, ref: FeedRef, full_read: bool) -> tuple[Feed
         except tasks_port.TrackerError as e:
             store.failed(ref.project_id, where, str(e))
             return FeedResult(ok=False, message=str(e)), []
-        events = [] if first else [(m.event, m.task.key) for m in moved if m.event][:MAX_EVENTS]
+        events = [] if first else [(m.event, m.task.key) for m in moved if m.event]  # every one: a flow follows each
         return FeedResult(ok=True, changed=len(moved), events=[e for e, _ in events],
                           message=f"{len(found)} read, {len(moved)} changed"), events
 
@@ -99,9 +96,6 @@ async def _delivery_subjects(settings: EngineSettings) -> list[Subject]:
     return [Subject(MACHINE)] if want.delivery or want.unreadable else []
 
 
-LOOK_BACK = 10  # merges looked at for the newest that passed CI when the engine is behind
-
-
 def rescue(settings: EngineSettings) -> list[str]:
     """A repo merged ahead of the engine is one delivery can't read: this build refuses its config (a key it predates), so
     it can't tell what to ship, though the deploy source's code can. That is the one thing delivery can't do alone, and
@@ -126,8 +120,8 @@ def rescue(settings: EngineSettings) -> list[str]:
         return []
     try:
         passed = next((r.version for r in deploy_releases.merges(source.root, source.branch(), deploy_releases.Policy(),
-                                                                    LOOK_BACK)
-                       if r.ci == deploy_releases.PASSED), None)
+                                                                    running=(running,) if running else ())
+                       if r.ci == deploy_releases.PASSED), None)  # down to what runs: never back
     except Exception:  # noqa: BLE001 — GitHub unreachable or `gh` missing: the next read tries again
         return []
     if passed is None or passed == running or any(d.commit == passed for d in enginedeploy.recent(settings.state, 50)):

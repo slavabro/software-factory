@@ -19,13 +19,11 @@ billing in the last hour; a pool is down while none of its runners is online.
 from __future__ import annotations
 
 import json
-import itertools
 import os
 import re
 import subprocess
 import threading
 import time
-from collections import OrderedDict
 from collections.abc import Callable
 from datetime import datetime, timezone
 from pathlib import Path
@@ -54,9 +52,9 @@ RUNS_ON = re.compile(r"^\s*runs-on:\s*(\S.*)$")
 
 Run = Callable[..., subprocess.CompletedProcess[str]]
 _status_cache: dict[str, tuple[float, str]] = {}
-# A finished pipeline's jobs never change: kept across reads (by checkout, run and attempt), the oldest dropped first.
-FINISHED_KEPT = 2000
-_finished: OrderedDict[tuple[str, str, int], tuple[Job, ...]] = OrderedDict()
+# A finished pipeline's jobs never change: kept across reads (by checkout, run and attempt) while the newest list read
+# (`pipelines`) still shows the run.
+_finished: dict[tuple[str, str, int], tuple[Job, ...]] = {}
 _finished_lock = threading.Lock()
 
 
@@ -137,6 +135,13 @@ class GitHubActions(Provider):
         except gh_mod.GhError as e:
             raise ProviderError(str(e)) from None
 
+    def every(self, path: str, key: str) -> list[Any]:
+        """Every item of a REST list (sfactory/gh.py `api_all`), its refusal as a ProviderError."""
+        try:
+            return gh_mod.api_all(self.root, path, key, run_=self._run)
+        except gh_mod.GhError as e:
+            raise ProviderError(str(e)) from None
+
     # ---- reads -------------------------------------------------------------------------------------------------
 
     def pipelines(self, limit: int) -> list[Pipeline]:
@@ -145,6 +150,10 @@ class GitHubActions(Provider):
         data = self.gh(f"repos/{{owner}}/{{repo}}/actions/runs?per_page={min(gh_mod.PER_PAGE, max(1, limit))}") or {}
         out = [_pipeline(r) for r in data.get("workflow_runs", [])]
         self._pipelines = out
+        shown = {p.id for p in out}
+        with _finished_lock:  # what the list shows is what is worth keeping: a run gone from it is not read again
+            for key in [k for k in _finished if k[0] == str(self.root) and k[1] not in shown]:
+                del _finished[key]
         return out[:limit]
 
     def pipeline(self, pipeline_id: str) -> Pipeline | None:
@@ -162,12 +171,14 @@ class GitHubActions(Provider):
             query.append(("created", ">=" + datetime.fromtimestamp(since, timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")))
         asked = "&".join(f"{k}={quote(v, safe='')}" for k, v in query if v)
         out: list[Pipeline] = []
-        for page in itertools.count(1):  # to the last page: one shorter than a full one
-            got = (self.gh(f"repos/{{owner}}/{{repo}}/actions/runs?{asked}&per_page={gh_mod.PER_PAGE}&page={page}") or {}
-                   ).get("workflow_runs", [])
-            out += [_pipeline(r) for r in got]
-            if len(got) < gh_mod.PER_PAGE or (enough is not None and enough(out)):
-                return out
+        try:
+            for page in gh_mod.pages(self.root, f"repos/{{owner}}/{{repo}}/actions/runs?{asked}", "workflow_runs",
+                                     run_=self._run):
+                out += [_pipeline(r) for r in page]
+                if enough is not None and enough(out):
+                    break
+        except gh_mod.GhError as e:
+            raise ProviderError(str(e)) from None
         return out
 
     def jobs(self, pipeline: Pipeline) -> tuple[Job, ...]:
@@ -179,14 +190,12 @@ class GitHubActions(Provider):
             kept = _finished.get(done) if pipeline.state.finished else None
         if kept is not None:
             return kept
-        data = self.gh(f"repos/{{owner}}/{{repo}}/actions/runs/{pipeline.id}/jobs?per_page=100&filter=latest") or {}
-        jobs = tuple(self._job(j) for j in data.get("jobs", []))
+        jobs = tuple(self._job(j) for j in self.every(f"repos/{{owner}}/{{repo}}/actions/runs/{pipeline.id}/jobs"
+                                                      "?filter=latest", "jobs"))
         self._jobs[key] = jobs
         if pipeline.state.finished and all(j.state.finished for j in jobs):
             with _finished_lock:
                 _finished[done] = jobs
-                while len(_finished) > FINISHED_KEPT:
-                    _finished.popitem(last=False)
         return jobs
 
     def failed_log(self, pipeline_id: str) -> str:
@@ -215,14 +224,12 @@ class GitHubActions(Provider):
                    url=str(j.get("html_url") or ""), refused=refused)
 
     def configured(self) -> bool:
-        data = self.gh("repos/{owner}/{repo}/actions/workflows?per_page=100") or {}
-        return any(w.get("state") == "active" for w in data.get("workflows", []))
+        return any(w.get("state") == "active" for w in self.every("repos/{owner}/{repo}/actions/workflows", "workflows"))
 
     def runners(self) -> list[Runner]:
-        data = self.gh("repos/{owner}/{repo}/actions/runners?per_page=100") or {}
         return [Runner(name=str(r.get("name") or ""), online=r.get("status") == "online", busy=bool(r.get("busy")),
                        labels=tuple(str(lb.get("name")) for lb in r.get("labels") or ()))
-                for r in data.get("runners", [])]
+                for r in self.every("repos/{owner}/{repo}/actions/runners", "runners")]
 
     def health(self, target: Target, runners: list[Runner], now: float) -> Health:
         if target.kind is Kind.POOL:
@@ -261,8 +268,8 @@ class GitHubActions(Provider):
                 and live.get("heavy") == runs_on_json(target, "heavy"))
 
     def live(self) -> dict[str, str]:
-        data = self.gh("repos/{owner}/{repo}/actions/variables?per_page=30") or {}
-        found = {str(v.get("name")): str(v.get("value", "")) for v in data.get("variables", [])}
+        found = {str(v.get("name")): str(v.get("value", ""))
+                 for v in self.every("repos/{owner}/{repo}/actions/variables", "variables")}
         return {"order": found.get(VAR_ORDER, ""), "target": found.get(VAR_TARGET, ""),
                 "light": found.get(VAR_LIGHT, ""), "heavy": found.get(VAR_HEAVY, "")}
 

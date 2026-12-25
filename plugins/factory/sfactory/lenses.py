@@ -203,7 +203,7 @@ def diff(root: Path, base: str, work_tree: bool = False) -> tuple[list[str], lis
             for rel in (p for p in fresh.split("\0") if p):
                 paths.append(rel)
                 try:
-                    added += (root / rel).read_text(errors="replace").splitlines()[:5000]
+                    added += (root / rel).read_text(errors="replace").splitlines()  # a new file is added whole
                 except OSError:
                     pass
             return paths, added

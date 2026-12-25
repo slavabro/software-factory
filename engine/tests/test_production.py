@@ -62,7 +62,7 @@ class ProductionTest(unittest.TestCase, Isolated, Served):
         from dataclasses import replace
         from engine import delivery
         from engine.factory import deploy_releases
-        with mock.patch.dict(deploy_releases.SOURCES, {"merges": lambda root, branch, ci_gate: releases}):
+        with mock.patch.dict(deploy_releases.SOURCES, {"merges": lambda root, branch, ci_gate, running=(): releases}):
             [p] = production.read(self.settings, Readings(background=False), None, lambda project, d: True, False).products
         [n] = delivery.decide(replace(p, rollouts={}))
         return n
@@ -85,7 +85,7 @@ class ProductionTest(unittest.TestCase, Isolated, Served):
         from engine.factory import deploy_releases as r
 
         def coming(releases, gate="auto"):
-            with mock.patch.dict(r.SOURCES, {"merges": lambda root, branch, ci_gate: releases}):
+            with mock.patch.dict(r.SOURCES, {"merges": lambda root, branch, ci_gate, running=(): releases}):
                 [p] = production.read(self.settings, Readings(background=False), None, lambda project, d: True,
                                       False).products
             envs = tuple(replace(e, gate=gate) for e in p.deploy.environments)
@@ -231,7 +231,7 @@ class ProductionActionsTest(unittest.TestCase, Isolated, Served):
         self.addCleanup(patched.stop)
         from engine.factory import deploy_releases
         self.releases = releases("4444444", "3333333", running="5555555")
-        source = mock.patch.dict(deploy_releases.SOURCES, {"merges": lambda root, branch, gate: self.releases})
+        source = mock.patch.dict(deploy_releases.SOURCES, {"merges": lambda root, branch, gate, running=(): self.releases})
         source.start()
         self.addCleanup(source.stop)
         no_transcripts(self)
@@ -619,7 +619,7 @@ class ConsoleTest(unittest.TestCase, Isolated):
         self.addCleanup(patch.stop)
         from engine.factory import deploy_releases
         self.releases = releases("4444444", "3333333", running="5555555")
-        source = mock.patch.dict(deploy_releases.SOURCES, {"merges": lambda root, branch, gate: self.releases})
+        source = mock.patch.dict(deploy_releases.SOURCES, {"merges": lambda root, branch, gate, running=(): self.releases})
         source.start()
         self.addCleanup(source.stop)
         self.now = time.time()

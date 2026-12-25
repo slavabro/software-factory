@@ -301,7 +301,7 @@ class RescueTest(unittest.TestCase):
             mock.patch.object(feedkinds.install, "deploy_source", lambda cfg=None: Source()),
             mock.patch.object(feedkinds.install, "current_build", lambda: "b1"),
             mock.patch.object(feedkinds.install, "build_commit", lambda build: case.RUNNING),
-            mock.patch.object(feedkinds.deploy_releases, "merges", lambda root, branch, gate, limit: case.ci),
+            mock.patch.object(feedkinds.deploy_releases, "merges", lambda root, branch, gate, running=(): case.ci),
             mock.patch.object(feedkinds.enginedeploy, "recent", lambda state, limit=5: case.tried),
             mock.patch.object(feedkinds.enginedeploy, "start", start),
             mock.patch.object(feedkinds.ops, "log_action", lambda *a: case.logged.append(a)),
@@ -400,3 +400,39 @@ class DeliveryKindTest(unittest.IsolatedAsyncioTestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TasksReadTest(unittest.TestCase):
+    def test_every_change_a_read_finds_is_told_however_many(self):
+        import contextlib
+        from types import SimpleNamespace
+
+        moved = [SimpleNamespace(event="task.approved", task=SimpleNamespace(key=f"T-{n}")) for n in range(120)]
+
+        class Store:
+            def feed(self, project):
+                return SimpleNamespace(read_at="2026-12-01", source="here", cursor="c")
+
+            def apply(self, *a, **k):
+                return moved
+
+        class Tracker:
+            can = frozenset({"changes"})
+
+            def where(self):
+                return "here"
+
+            def changes(self, cursor):
+                return [m.task for m in moved], "d"
+
+        @contextlib.contextmanager
+        def merged(ref):
+            yield SimpleNamespace(cfg=SimpleNamespace(root=Path("/r")))
+        with mock.patch.object(feedkinds, "merged", merged), \
+                mock.patch.object(feedkinds.tasks_settings, "load", lambda cfg: SimpleNamespace(tracker_kind="x")), \
+                mock.patch.object(feedkinds.tasks_port, "open_tracker", lambda *a: Tracker()), \
+                mock.patch.object(feedkinds.tasks_store, "TaskStore", Store):
+            result, emits = asyncio.run(feedkinds._tasks_read(None, FeedRef(repo="/r", project_id="o/r", kind="tasks"),
+                                                              False))
+        self.assertEqual([e.data["task"] for e in emits], [f"T-{n}" for n in range(120)])
+        self.assertEqual(len(result.events), 120)

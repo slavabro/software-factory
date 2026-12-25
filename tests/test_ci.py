@@ -401,6 +401,27 @@ class GitHubTest(unittest.TestCase):
         again.jobs(run)
         self.assertFalse(any("runs/7/jobs" in c[1] for c in fake2.calls))
 
+    def test_lists_are_read_to_the_last_page_routing_runners_and_jobs_alike(self):
+        many = [{"name": f"OTHER_{n}", "value": "x"} for n in range(100)]
+        pages = {1: many, 2: [{"name": github.VAR_TARGET, "value": "pool"}]}
+        runner = RUNNERS["runners"][0]
+        runners = {1: [{**runner, "name": f"r{n}"} for n in range(100)], 2: [{**runner, "name": "last"}]}
+
+        def page(of, key):
+            return lambda path: {key: of[int(path.rsplit("page=", 1)[1])]}
+        p, _ = self.provider(gh_routes({("GET", "repos/{owner}/{repo}/actions/variables"): page(pages, "variables"),
+                                        ("GET", "repos/{owner}/{repo}/actions/runners"): page(runners, "runners")}))
+        self.assertEqual(p.live()["target"], "pool")  # past GitHub's first page of variables
+        self.assertEqual(len(p.runners()), 101)
+
+    def test_kept_jobs_are_those_of_the_runs_the_last_list_read_shows(self):
+        p, _ = self.provider()
+        run = p.pipelines(10)[0]
+        p.jobs(run)
+        github._finished[(".", "gone", 1)] = ()  # a run no list shows any more
+        self.provider()[0].pipelines(10)  # the next list read: what it shows is what is worth keeping
+        self.assertEqual(sorted(k[1] for k in github._finished), ["7"])
+
     def test_a_pool_is_healthy_while_a_runner_of_its_label_is_online(self):
         p, _ = self.provider()
         s = settings()

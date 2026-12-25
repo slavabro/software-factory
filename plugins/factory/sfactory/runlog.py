@@ -814,19 +814,19 @@ def streak(project: str, process: str, step: str) -> int:
     record): one that carried a note ends the count, as a change does. Self-approvals don't count, and the count starts again after the step last lost its trust (D-8)."""
     lost = trust_lost(project, process, step)
     con = connect()
+    count = 0
     try:
-        rows = con.execute(
+        rows = con.execute(  # read newest first, a row at a time, up to the first answer that ends the count
             "SELECT s.result, COALESCE(o.note, '') FROM steps s JOIN runs r ON r.id = s.run "
             "LEFT JOIN outputs o ON o.run = s.run AND o.seq = s.seq WHERE r.project=? AND r.process=? AND s.step=? "
-            "AND s.ended IS NOT NULL AND s.auto = 0 AND s.ended > ? ORDER BY s.ended DESC LIMIT 500",
-            (project, process, step, lost["at"] if lost else "")).fetchall()
+            "AND s.ended IS NOT NULL AND s.auto = 0 AND s.ended > ? ORDER BY s.ended DESC",
+            (project, process, step, lost["at"] if lost else ""))
+        for result, note in rows:
+            if result != "approved" or note.strip():
+                break
+            count += 1
     finally:
         con.close()
-    count = 0
-    for result, note in rows:
-        if result != "approved" or note.strip():
-            break
-        count += 1
     return count
 
 

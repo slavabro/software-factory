@@ -199,8 +199,11 @@ def read(settings: EngineSettings, readings: Readings, runs: Callable[[str, str]
             views.append(InstanceView(inst, rollouts, health, paused))
         runs_of = ({env.name: readings.get("rollout.run", (project, env.name), partial(runs, project, env.name))
                     for env in deploy.environments} if runs and "request" in record.can else {})
+        on_now = tuple(sorted({r.version for v in views if v.rollouts.value  # read down to these: never back past one
+                               and (r := deploy_model.running(v.rollouts.value))}))
         releases = (readings.get("deploy.releases", project, partial(deploy_releases.SOURCES[deploy.release], root,
-                                                                     repo.cfg.default_branch, merge_settings.policy(repo.cfg)))
+                                                                     repo.cfg.default_branch, merge_settings.policy(repo.cfg),
+                                                                     running=on_now))
                     if "request" in record.can else None)
         on = ({env.name: environment_flows(settings, readings, root, project, env.name) for env in deploy.environments}
               if flows else {})
