@@ -52,6 +52,11 @@ class TheFilesTable(unittest.TestCase):
         self.assertIsNone(found)
         self.assertIn("`files`: move these to the Files table: app.py", "; ".join(problems))
 
+    def test_a_row_for_several_files_is_refused_for_one_row_per_file(self):
+        found, problems = designscope.read(whole(("src/{a,b}.py",)), strict=True)
+        self.assertIsNone(found)
+        self.assertIn("`src/{a,b}.py` names several files: write one row per file", "; ".join(problems))
+
     def test_a_design_with_no_table_or_a_bad_row_says_what_to_fix(self):
         self.assertIn("no `## Files to Create/Modify` table", designscope.read("# x\n\n## Description\n\nx\n")[1][0])
         bad = whole().replace("| Modify |", "| Rewrite |", 1)

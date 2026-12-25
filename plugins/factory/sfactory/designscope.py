@@ -50,6 +50,8 @@ class Scope:
 def _path_problem(path: object) -> str:
     if not isinstance(path, str) or not path.strip():
         return "is not a path"
+    if "{" in path or "}" in path:
+        return "names several files: write one row per file"
     if path.startswith("/") or path.endswith("/") or ".." in path.split("/") or any(c in path for c in "*?["):
         return "is a file's path from the repo's root: no leading or trailing /, no .., no wildcard"
     return ""
