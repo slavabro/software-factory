@@ -32,7 +32,8 @@ from pathlib import Path
 from typing import Any
 
 from .. import config as config_mod
-from .. import board, designscope, outputs, runlog, targets
+from .. import board, designcheck, designscope, outputs, runlog, targets
+from .. import practices as practices_mod
 from ..engine import checkout_of
 from ..look import spec as look_spec
 from ..merge import queue as lane_queue
@@ -196,14 +197,23 @@ def start(env: Mapping[str, str], cwd: Path) -> str:
 
 
 NO_TASK_DESIGN = "not a task's design: nothing to check"
+DESIGN_CHECK = "design-check.md"  # what the design's check found, kept with the step that wrote the design
+
+
+def principle_ids(cfg: config_mod.Config) -> list[str]:
+    """The rules every design answers under `## Principles`: the `principles` practice's digest ids."""
+    found = practices_mod.all_practices(cfg)[0].get("principles")
+    return [rule for rule, _ in found.digest] if found else []
 
 
 def scope(env: Mapping[str, str], cwd: Path) -> str:
     """The task's design holds, after every step that writes it (the design blocks' `after`): it is there, its looks
-    are declared and cited right (look/spec.py, in the words `factory look` gives), its `## Scope` holds
-    (designscope.read), a design whose files make a page (designscope.pages) declares a look, and the tasks it is
+    are declared and cited right (look/spec.py, in the words `factory look` gives), its Files table and `## Scope` hold
+    (designscope.read), its shape holds (designcheck: sections, status line, principles, the files the checklist and
+    code examples change), a design whose files make a page (designscope.pages) declares a look, and the tasks it is
     blocked by are links on the task: added to its `blocked_by` through the tracker, none taken away. A run on no
-    task, or in a project whose tasks live in no tracker, has no task's design: nothing to check. Writes no result."""
+    task, or in a project whose tasks live in no tracker, has no task's design: nothing to check. Writes no result;
+    keeps what the shape check found (`design-check.md`, with the paths named but not in scope) in the step's folder."""
     run_id = env.get("FACTORY_RUN", "")
     found_run = runlog.get(run_id) if run_id else None
     if found_run is not None and not found_run.on("task"):
@@ -222,9 +232,14 @@ def scope(env: Mapping[str, str], cwd: Path) -> str:
     looks, problems = look_spec.read(text, cfg.look)
     if problems:
         raise StepError(f"{path}: " + "; ".join(problems))
-    found, problems = designscope.read(text)
+    found, problems = designscope.read(text, strict=True)  # a design written now: the table owns its files
     if found is None:
         raise StepError(f"{path}: " + "; ".join(problems))
+    shape = designcheck.check(text, found.files, principle_ids(cfg))
+    if out := env.get("FACTORY_OUT"):  # kept beside the step's work: the run's page, its API and CLI show it
+        (Path(out) / DESIGN_CHECK).write_text(designcheck.said(shape, len(found.files)))
+    if shape.problems:
+        raise StepError(f"{path}: " + "; ".join(shape.problems))
     if (shown := designscope.pages(cfg, found.files)) and not looks:
         raise StepError(f"{path}: `## Scope` changes page code ({', '.join(shown)}) and the design declares no look: "
                         "add a `## Looks` section with a [[look]] for each page it changes (`id`, `page` on the served "
@@ -233,7 +248,8 @@ def scope(env: Mapping[str, str], cwd: Path) -> str:
     new = [b for b in found.blocked_by if b not in task.blocked_by]
     if key in new:
         raise StepError(f"{path}: `## Scope` names {key} in `blocked_by`, the task itself")
-    said = f"{len(found.files)} files declared"
+    said = f"{len(found.files)} files declared" + (
+        f"; named, not in scope: {', '.join(shape.named)}" if shape.named else "")
     if new:
         task = tracker.update(key, Change({"blocked_by": (*task.blocked_by, *new)}))
         TaskStore().apply(run.project, tracker.where(), [task])
@@ -302,7 +318,7 @@ def design_unasked(env: Mapping[str, str], cwd: Path) -> str:
 
 
 def widened(env: Mapping[str, str], cwd: Path) -> str:
-    """After the build: the rules files the design's `## Scope` lists now and the approved design did not (the build
+    """After the build: the rules files the design's Files table lists now and the approved design did not (the build
     found it needs them, and the guard holds them until a person approves). Reports `widened`, naming them: the flow
     takes the run back to the design approval, and the build goes on once the person approves the wider scope. A
     file that is no rule needs no approval, so it is not named."""
@@ -324,7 +340,7 @@ def widened(env: Mapping[str, str], cwd: Path) -> str:
         _result(env, {"summary": said})
         return said
     named = ", ".join(f"`{f}`" for f in new)
-    said = (f"the design's Scope now lists {named}, which the approved design did not: the person approves the wider "
+    said = (f"the design's Files table now lists {named}, which the approved design did not: the person approves the wider "
             "scope, then the build writes " + ("it" if len(new) == 1 else "them") + " and what depends on "
             + ("it" if len(new) == 1 else "them") + "; the rest of its last attempt stands")
     _result(env, {"summary": said, "outcome": "widened"})

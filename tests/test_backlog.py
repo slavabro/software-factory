@@ -29,6 +29,7 @@ from sfactory.tasks.model import Change, Draft, Task, applied, change_problems, 
 from sfactory.tasks.port import Bucket, Refused, open_tracker  # noqa: E402
 from sfactory.tasks.providers import memory  # noqa: E402
 from sfactory.tasks.store import TaskStore  # noqa: E402
+from test_designcheck import whole  # noqa: E402
 from test_flow import git, make_project  # noqa: E402
 
 KNOWN = frozenset({"cos", "product", "design", "engineering", "quality", "release", "upkeep"})  # the org's departments
@@ -404,10 +405,15 @@ class Steps(unittest.TestCase):
         self.tracker.update(first, Change({"status": "done"}))
         self.assertIn("in progress", steps.start(self.env(run), self.repo))
 
-    def design(self, key: str, scope: str) -> None:
+    def design(self, key: str, files: tuple[str, ...] = ("app.py",), blocked: str = "", status: str = "drafting",
+               looks: str = "", criteria: str = "- [ ] it holds") -> None:
+        """The task's design in design-task's format: these files in its table, `blocked` in its Scope block."""
         path = self.repo / f"docs/designs/{key}-x/design.md"
         path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(f"# #{key}: x\n\n## Scope\n\n```toml\n{scope}\n```\n\n## Technical Design\n")
+        path.write_text(whole(files, blocked=blocked, status=status, title=f"# #{key}: x", looks=looks, criteria=criteria,
+                              example=f"# {files[0]}\n" if files else "",
+                              checklist="\n".join(f"{n}. Change `{f}`." for n, f in enumerate(files, 1)),
+                              ids=tuple(steps.principle_ids(config.load(self.repo)))))
 
     def judged(self, findings: list[dict], flags: list[dict]) -> tuple[str, Path, dict[str, str]]:
         """`design-unasked` on a review that kept these findings and flags: what it said, its folder, its env."""
@@ -444,7 +450,7 @@ class Steps(unittest.TestCase):
         first, second = (self.tracker.create(Draft(title=t)).key for t in ("One", "Two"))
         key = self.tracker.create(Draft(title="Three", blocked_by=(first,))).key
         run = runlog.start(self.project, str(self.repo), "feature-delivery", target="task", subject=key)
-        self.design(key, f'files = ["app.py"]\nblocked_by = ["#{second}"]')
+        self.design(key, blocked=f'blocked_by = ["#{second}"]')
         env = self.env(run)
         self.assertIn(f"now blocked by {first}, {second}", steps.scope(env, self.repo))
         self.assertEqual(self.tracker.get(key).blocked_by, (first, second))  # added; none taken away
@@ -452,12 +458,26 @@ class Steps(unittest.TestCase):
         self.assertFalse(Path(env["FACTORY_RESULT"]).exists())  # the design step's result is its agent's
         self.assertEqual(steps.scope(env, self.repo), "1 files declared")  # a rerun changes nothing
 
+    def test_scope_keeps_what_the_shape_check_found_where_the_runs_page_shows_it(self):
+        key = self.tracker.create(Draft(title="Eight")).key
+        run = runlog.start(self.project, str(self.repo), "feature-delivery", target="task", subject=key)
+        self.design(key, criteria="- [ ] it reads `engine/desk/server.py` as it is")
+        out = Path(tempfile.mkdtemp(dir=self.base))
+        said = steps.scope({**self.env(run), "FACTORY_OUT": str(out)}, self.repo)
+        self.assertEqual(said, "1 files declared; named, not in scope: engine/desk/server.py")
+        kept = (out / steps.DESIGN_CHECK).read_text()
+        self.assertIn("The design holds", kept)
+        self.assertIn("Named, not in scope: `engine/desk/server.py`", kept)
+        path = next((self.repo / "docs/designs").glob(f"{key}-*/design.md"))
+        path.write_text(path.read_text().replace("## Principles", "## Principle"))
+        with self.assertRaisesRegex(steps.StepError, "no `## Principles` section"):
+            steps.scope({**self.env(run), "FACTORY_OUT": str(out)}, self.repo)
+        self.assertIn("- no `## Principles` section", (out / steps.DESIGN_CHECK).read_text())  # kept when it fails too
+
     def test_scope_refuses_a_cited_look_with_no_looks_section_in_look_plans_own_words(self):
         key = self.tracker.create(Draft(title="Six")).key
         run = runlog.start(self.project, str(self.repo), "feature-delivery", target="task", subject=key)
-        self.design(key, 'files = ["app.py"]')
-        path = next((self.repo / "docs/designs").glob(f"{key}-*/design.md"))
-        path.write_text(path.read_text() + "\n## Acceptance Criteria\n\n- [ ] the home page reads (look:home)\n")
+        self.design(key, criteria="- [ ] the home page reads (look:home)")
         with self.assertRaisesRegex(steps.StepError, "`look:home` is cited but the design has no `## Looks` section"):
             steps.scope(self.env(run), self.repo)
 
@@ -475,10 +495,10 @@ class Steps(unittest.TestCase):
         run = runlog.start(self.project, str(self.repo), "feature-delivery", target="task", subject=key)
         with self.assertRaisesRegex(steps.StepError, "has no design file"):
             steps.scope(self.env(run), self.repo)
-        self.design(key, 'blocked_by = ["prose, not a key"]')
-        with self.assertRaisesRegex(steps.StepError, "`files` lists every file.*not a task key"):
+        self.design(key, (), blocked='blocked_by = ["prose, not a key"]')
+        with self.assertRaisesRegex(steps.StepError, "the Files table lists no file.*not a task key"):
             steps.scope(self.env(run), self.repo)
-        self.design(key, f'files = ["a.py"]\nblocked_by = ["{key}"]')
+        self.design(key, ("a.py",), blocked=f'blocked_by = ["{key}"]')
         with self.assertRaisesRegex(steps.StepError, "the task itself"):
             steps.scope(self.env(run), self.repo)
 
@@ -490,17 +510,16 @@ class Steps(unittest.TestCase):
         git("push", "-q", "origin", "main", cwd=self.repo)
         key = self.tracker.create(Draft(title="Five")).key
         run = runlog.start(self.project, str(self.repo), "feature-delivery", target="task", subject=key)
-        self.design(key, 'files = ["desk/pages.py", "app.py"]')
+        self.design(key, ("desk/pages.py", "app.py"))
         with self.assertRaisesRegex(steps.StepError, r"changes page code \(desk/pages\.py\).*add a `## Looks` section"):
             steps.scope(self.env(run), self.repo)
-        self.design(key, 'files = ["app.py", "styles/site.css"]')  # the factory's own globs for a page
+        self.design(key, ("app.py", "styles/site.css"))  # the factory's own globs for a page
         with self.assertRaisesRegex(steps.StepError, r"styles/site\.css"):
             steps.scope(self.env(run), self.repo)
-        self.design(key, 'files = ["app.py"]')
+        self.design(key)
         self.assertEqual(steps.scope(self.env(run), self.repo), "1 files declared")
-        path = next((self.repo / "docs/designs").glob(f"{key}-*/design.md"))
-        path.write_text(path.read_text().replace('"app.py"', '"desk/pages.py"')
-                        + '\n## Looks\n\n```toml\n[[look]]\nid = "home"\npage = "/"\n```\n')
+        self.design(key, ("desk/pages.py",), looks='```toml\n[[look]]\nid = "home"\npage = "/"\n```',
+                    criteria="- [ ] the home page reads (look:home)")
         self.assertEqual(steps.scope(self.env(run), self.repo), "1 files declared")
 
     def at(self, run: runlog.Run, step: str, result: str, cause: str = "") -> None:
@@ -515,7 +534,7 @@ class Steps(unittest.TestCase):
     def test_widened_names_the_rules_files_the_build_added_to_the_approved_scope(self):
         key = self.tracker.create(Draft(title="Cases")).key
         run = runlog.start(self.project, str(self.repo), "feature-delivery", target="task", subject=key)
-        self.design(key, 'files = ["app.py", ".factory/tasks.toml"]')
+        self.design(key, ("app.py", ".factory/tasks.toml"))
         self.at(run, "design", "ok")
         self.at(run, "approve", "approved")
         env = self.env(run) | {"FACTORY_OUT": str(self.base / "out")}
@@ -523,7 +542,7 @@ class Steps(unittest.TestCase):
         self.assertNotIn("outcome", json.loads(Path(env["FACTORY_RESULT"]).read_text()))  # nothing new: it goes on
         self.assertIn("within the approved scope", said)
         # the build found it needs the project's settings, and a plain file: only the rule needs a person's yes
-        self.design(key, 'files = ["app.py", ".factory/tasks.toml", ".factory.toml", "lib.py"]')
+        self.design(key, ("app.py", ".factory/tasks.toml", ".factory.toml", "lib.py"))
         self.at(run, "build", "ok")
         said = steps.widened(env, self.repo)
         self.assertEqual(json.loads(Path(env["FACTORY_RESULT"]).read_text()),
@@ -541,26 +560,25 @@ class Steps(unittest.TestCase):
         run = runlog.start(self.project, str(self.repo), "feature-delivery", target="task", subject=key)
         with self.assertRaisesRegex(steps.StepError, "has no design file"):
             steps.approved({**self.env(run), "FACTORY_IN_DESIGN_DECISION": "approved"}, self.repo)
-        self.design(key, 'files = ["app.py"]')
+        self.design(key, status="awaiting review")  # a status from before the approval
         path = next((self.repo / "docs/designs").glob(f"{key}-*/design.md"))
-        path.write_text(path.read_text().replace("\n\n## Scope", "\n\n**Design:** awaiting review\n\n## Scope", 1))
         with self.assertRaisesRegex(steps.StepError, "not approved"):  # the build's input is the person's answer
             steps.approved(self.env(run), self.repo)
         env = {**self.env(run), "FACTORY_IN_DESIGN_DECISION": "approved"}
         self.assertIn("approved", steps.approved(env, self.repo))
         text = path.read_text()
-        self.assertTrue(text.startswith(f"# #{key}: x\n\n**Design:** approved\n\n## Scope"), text)
+        self.assertTrue(text.startswith(f"# #{key}: x\n\n**Design:** approved\n\n## Description"), text)
         self.assertNotIn("awaiting review", text)
         steps.approved(env, self.repo)
         self.assertEqual(path.read_text(), text)  # a rerun changes nothing
         path.write_text(text.replace("**Design:** approved\n\n", "", 1))  # no status line: one is added under the title
         steps.approved(env, self.repo)
-        self.assertTrue(path.read_text().startswith(f"# #{key}: x\n\n**Design:** approved\n\n## Scope"))
+        self.assertTrue(path.read_text().startswith(f"# #{key}: x\n\n**Design:** approved\n\n## Description"))
 
     def test_a_project_with_nothing_to_look_at_is_not_asked_for_looks(self):
         key = self.tracker.create(Draft(title="Six")).key
         run = runlog.start(self.project, str(self.repo), "feature-delivery", target="task", subject=key)
-        self.design(key, 'files = ["site/index.html"]')  # no `[look] serve`: no look can be taken
+        self.design(key, ("site/index.html",))  # no `[look] serve`: no look can be taken
         self.assertEqual(steps.scope(self.env(run), self.repo), "1 files declared")
 
     def test_only_a_landed_change_with_a_healthy_rollout_closes_the_task(self):
