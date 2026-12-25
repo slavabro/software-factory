@@ -76,8 +76,6 @@ ACTION_TIMEOUT = 300.0  # seconds a change may take (adding a repo fetches it an
 # says who sent it (a Desk form or the API's JSON is far smaller).
 BODY_LIMIT = max(p.payload_bytes for p in hooks.PROVIDERS.values())
 REQUEST_TIMEOUT = 30  # seconds a client may take to send its request
-TEXT_LIMIT = 512 * 1024  # a log or notebook shows its last this many bytes
-KEPT_LIMIT = keptpage.LIMIT  # a kept file shows at most this many bytes
 # Kept files served as they are (in a sandbox); every other kept file shows as text.
 KEPT_TYPES = {**dict.fromkeys(keptpage.PAGES, "text/html; charset=utf-8"), **keptpage.PICTURES, ".pdf": "application/pdf"}
 COOKIE_MAX_AGE = 30 * 24 * 3600
@@ -1425,12 +1423,10 @@ class Desk:
         kind = KEPT_TYPES.get(suffix)
         if kind and kept is not None and suffix in keptpage.PAGES:
             return Response(200, keptpage.shown(kept), kind, dict(keptpage.HEADERS))
-        data = whole[:KEPT_LIMIT]
         if kind:
-            return Response(200, data, kind, dict(keptpage.STRICT))
-        note = f"The first {KEPT_LIMIT // 1024} KB." if len(whole) > KEPT_LIMIT else ""
-        return Response(200, pages.text_page(settings, f"{run.process} · {name}", back, data.decode(errors="replace"),
-                                             note, markdown=suffix == ".md"))
+            return Response(200, whole, kind, dict(keptpage.STRICT))
+        return Response(200, pages.text_page(settings, f"{run.process} · {name}", back, whole.decode(errors="replace"),
+                                             "", markdown=suffix == ".md"))
 
     def log(self, run_id: str, settings: EngineSettings) -> Response:
         """An engine flow run's agent log, found from its run in the run log, never from a client path."""
@@ -1445,12 +1441,7 @@ class Desk:
         if not file.is_file() or not file.resolve().is_relative_to(within.resolve()):
             return Response(200, pages.text_page(settings, heading, back, "", "This run wrote no log: a run that "
                                                  "stops before its first agent session writes none."))
-        size = file.stat().st_size
-        with open(file, "rb") as f:
-            f.seek(max(0, size - TEXT_LIMIT))
-            text = f.read().decode(errors="replace")
-        note = f"The last {TEXT_LIMIT // 1024} KB of {size // 1024} KB." if size > TEXT_LIMIT else ""
-        return Response(200, pages.text_page(settings, heading, back, text, note))
+        return Response(200, pages.text_page(settings, heading, back, file.read_bytes().decode(errors="replace"), ""))
 
 
 class Handler(BaseHTTPRequestHandler):

@@ -20,7 +20,6 @@ from .. import overlay, status
 FACTORY_REPORTS = Path(__file__).resolve().parents[2] / "reports"
 KIND = overlay.register(overlay.Kind("report template", FACTORY_REPORTS, "reports", (".html",), "<!-- factory report template: {name} sha256:{hash} -->"))
 STAGES = ("idea", "design", "build", "review", "merge", "live")  # the starter's stage names: a report's own `stages.items` are the rest
-MAX_BYTES = 400_000
 
 # What a template may not contain. The box refuses all of it; saying so here saves an author a blank page.
 REFUSED = [
@@ -41,8 +40,6 @@ REFUSED = [
 def lint(text: str) -> list[str]:
     """What is wrong with a template file, by what it holds; [] when it is fine."""
     problems = []
-    if len(text.encode()) > MAX_BYTES:
-        problems.append(f"it is over {MAX_BYTES // 1000} KB")
     if "REPORT" not in text:
         problems.append("it never reads the report: a template draws itself from `window.REPORT`")
     for pattern, said in REFUSED:

@@ -258,7 +258,7 @@ class Choosing(Folder):
                 problems = layout.lint(f"REPORT {snippet}")
                 self.assertTrue(any(said in p for p in problems), problems)
         self.assertTrue(any("never reads the report" in p for p in layout.lint("<p>hi</p>")))
-        self.assertTrue(any("KB" in p for p in layout.lint("REPORT" + "x" * layout.MAX_BYTES)))
+        self.assertEqual(layout.lint("REPORT" + "x" * 1_000_000), [])  # however long a template, no size refuses it
 
     def test_ordinary_text_is_not_refused(self):
         for snippet in ("it is at the top. Then more", "the parent. Each", "Function (the heading)",

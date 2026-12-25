@@ -33,7 +33,6 @@ from engine.factory import ui_list
 from engine.factory import display as display_mod
 from engine.settings import NAMESPACE, EngineSettings, config_path
 
-TEXT_CHARS = 512 * 1024  # a deploy's log shows its last this many characters
 NAV = (
     ui_frame.NavSection((ui_frame.NavItem("/", "Overview", "overview"), ui_frame.NavItem("/inbox", "Inbox", "inbox"))),
     ui_frame.NavSection((ui_frame.NavItem("/backlog", "Backlog", "backlog"),
@@ -2717,9 +2716,7 @@ def deploy_page(settings: EngineSettings, run: ops.DeployRun) -> str:
                 "reload may fail for a few seconds.</p>")
     elif run.state == "unknown":
         note = '<p class="note">The upgrade is gone without its exit status: it was stopped. Its log is below.</p>'
-    text = run.log[-TEXT_CHARS:]
-    cut = f'<p class="note">The last {TEXT_CHARS // 1024} K characters.</p>' if len(run.log) > TEXT_CHARS else ""
-    body = f'{facts(rows)}{note}{cut}{ui_detail.codeblock(text)}<p>{link("/engine", "Back to the engine")}</p>'
+    body = f'{facts(rows)}{note}{ui_detail.codeblock(run.log)}<p>{link("/engine", "Back to the engine")}</p>'
     return layout(f"Deploy {run.deploy_id}", "/engine", settings, None, body, back=("Engine", "/engine"))
 
 

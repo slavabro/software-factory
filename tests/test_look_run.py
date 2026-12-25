@@ -100,7 +100,7 @@ class EvidenceTest(Base):
 
     def test_take_then_write_keeps_the_images_the_facts_and_the_commit(self):
         cfg = cfg_for(self.root, f"serve = '{SERVE}'")
-        driver = browser({"/": memory.Page(selectors=PANEL, min_width=1000, height=7200)})
+        driver = browser({"/": memory.Page(selectors=PANEL, min_width=1000, height=9000)})
         records = run.take(cfg, self.looks(), self.out, lambda c: driver)
         self.assertTrue(driver.closed)
         self.assertEqual(len(records), 5)
@@ -117,7 +117,7 @@ class EvidenceTest(Base):
         shots = [line for line in md if line.startswith("- look:")]
         self.assertEqual(len(shots), 5)
         self.assertIn("- look:home at 390 px, dark (/): taken; status 200; page wider than the screen: yes", shots[3])
-        self.assertIn("image cut at 6000 of 7200 px; [image](looks/home-390-dark.png)", shots[3])
+        self.assertIn("image cut at 8000 of 9000 px; [image](looks/home-390-dark.png)", shots[3])
         self.assertIn("page wider than the screen: no", shots[0])
         self.assertEqual(shots[4], "- look:gone at 390 px, dark (/gone): FAILED: the page answered 404; no image")
 
@@ -135,9 +135,9 @@ class EvidenceTest(Base):
         self.assertIn("The design has no `## Looks` section.", md)
 
     def test_the_verdict_and_lines_over_hand_built_records(self):
-        records = [record("a", ok=False, why="the page answered 404"), record("b", wide=True), record("c", height=7200)]
+        records = [record("a", ok=False, why="the page answered 404"), record("b", wide=True), record("c", height=9000)]
         self.assertEqual(run.summary(records), "2 of 3 looks taken; failed: a; 1 wider than the screen")
-        self.assertIn("image cut at 6000 of 7200 px", run.line(records[2]))
+        self.assertIn("image cut at 8000 of 9000 px", run.line(records[2]))
         self.assertNotIn("cut", run.line(records[1]))
         self.assertEqual(run.summary([record("b")]), "1 of 1 looks taken")
 

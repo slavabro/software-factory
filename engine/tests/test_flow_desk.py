@@ -1007,7 +1007,7 @@ class InboxRenderTest(unittest.TestCase):
         said = "<p>Revised as you asked: Shortened the summary.</p>"
         panel = self.page([dict(self.item, case=revised)], "demo-1.approve")
         self.assertEqual(panel.count(said), 1)
-        self.assertLess(panel.index(said), panel.index('<p class="finding">Adds a CSV export button'))
+        self.assertLess(panel.index(said), panel.index('<p class="finding"><span class="clamp" title="Adds a CSV export button'))
         before, inside, _ = fold(self.drawn(revised="Shortened the summary."))
         self.assertIn(said, before)  # beside a report page: above the ask
         self.assertLess(before.index(said), before.index('<p class="finding">Approve the CSV export.'))

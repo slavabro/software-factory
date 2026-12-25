@@ -20,7 +20,6 @@ from .settings import HealthProbe
 GOOD = {"healthy", "ok", "up", "pass", "passing", "connected", "ready", "true"}
 SOSO = {"degraded", "warn", "warning", "partial", "slow"}
 BAD = {"unhealthy", "down", "fail", "failing", "disconnected", "unavailable", "error", "false"}
-LIMIT = 512 * 1024  # bytes of an answer read
 
 
 def _state(value: Any) -> tuple[str, str]:
@@ -38,9 +37,9 @@ def probe(p: HealthProbe) -> Health:
     try:
         with urllib.request.urlopen(urllib.request.Request(p.url, headers={"Accept": "application/json"}),
                                     timeout=p.timeout_seconds, context=tls.context()) as resp:
-            status, body, kind = resp.status, resp.read(LIMIT + 1), resp.headers.get("Content-Type", "")
+            status, body, kind = resp.status, resp.read(), resp.headers.get("Content-Type", "")
     except urllib.error.HTTPError as e:
-        status, body, kind = e.code, e.read(LIMIT + 1), e.headers.get("Content-Type", "") if e.headers else ""
+        status, body, kind = e.code, e.read(), e.headers.get("Content-Type", "") if e.headers else ""
     except urllib.error.URLError as e:
         if isinstance(e.reason, ssl.SSLCertVerificationError):
             return Health("down", "its certificate isn't trusted "
@@ -51,7 +50,7 @@ def probe(p: HealthProbe) -> Health:
     if status != p.expect:
         return Health("down", f"answered {status} (expected {p.expect})")
     try:
-        data = json.loads(body) if body and len(body) <= LIMIT else None
+        data = json.loads(body) if body else None
     except ValueError:
         data = None
     if not isinstance(data, dict):

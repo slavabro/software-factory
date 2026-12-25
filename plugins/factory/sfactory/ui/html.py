@@ -268,7 +268,7 @@ def queue(rows: Sequence[QueueRow], search: str = "", search_from: int = 8) -> s
         here = ' aria-current="true"' if r.current else ""
         under = " · ".join(e(m) for m in [*r.meta, r.age] if m)
         items += (f'<li{here}><a class="queue-row" href="{e(r.href)}"><span class="q-title">{e(r.title)}</span>'
-                  f'<span class="q-lead">{e(r.lead)}</span><span class="q-meta">{under}</span></a>'
+                  f'<span class="q-lead" title="{e(r.lead)}">{e(r.lead)}</span><span class="q-meta">{under}</span></a>'
                   + (f'<div class="q-acts">{r.actions}</div>' if r.actions else "") + "</li>")
     box = (f'<input type="search" class="filter" data-filter=".queue li" placeholder="{e(search)}" '
            f'aria-label="{e(search)}" hidden>' if search and len(rows) >= search_from else "")
