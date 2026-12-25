@@ -174,6 +174,19 @@ class WhatALensCallsFor(unittest.TestCase):
         self.assertNotIn("designer", self.names(design))
         self.assertIn("designer", self.names(lenses.calls_for(cfg, "design", paths=["src/a.py"], text="a new screen for it")))
 
+    def test_a_design_with_a_scope_is_matched_by_its_files_and_not_its_words(self):
+        """The design's `## Scope` is what it touches, checked and approved: words that only mention a page (a sample
+        page a test draws) call no designer. Words decide only for a design that declares no Scope."""
+        cfg = repo_with(self, self.CFG)
+        scoped = ("# A design\n\nThe look step draws the sample page.\n\n## Scope\n\n```toml\n"
+                  'files = ["plugins/look/cli.py", "db/schema.sql"]\n```\n')
+        found = lenses.for_design(cfg, scoped)
+        self.assertNotIn("designer", self.names(found))
+        self.assertEqual(next(x["why"] for x in found["lenses"] if x["name"] == "data"), "covers db/schema.sql")
+        self.assertTrue(found["complete"])
+        unscoped = lenses.for_design(cfg, "# A design\n\nWe change the Schema in `other/x.py`.\n")
+        self.assertIn("data", self.names(unscoped))  # no Scope: its words still decide
+
     def test_a_design_is_matched_by_its_words_too(self):
         cfg = repo_with(self, self.CFG)
         found = lenses.calls_for(cfg, "design", paths=["other/x.py"], text="We change the Schema of the ledger.")
@@ -1083,13 +1096,25 @@ class TheShippedStageSkills(unittest.TestCase):
 
 
 class TheShippedFlow(unittest.TestCase):
-    IDS = ["start", "design", "review", "look-plan", "report", "approve", "revise-design", "build", "docs", "complete",
+    IDS = ["start", "design", "review", "look-plan", "report", "approve", "revise-design", "build", "scope", "docs",
+           "complete",
            "gate", "bar", "open-pr", "checks", "look", "evals", "name-in-pr", "sync", "unasked", "report-merge",
            "approve-merge", "revise-merge", "queue", "landed"]
     PLAN = IDS  # it calls no other flow: CI on the pull request is the one full test run
 
     def project(self, text='[verify]\ncommands = ["true"]\n[ci]\ngate = "Tests"\n', **kw):
         return sdlc.load(repo_with(self, text, **kw))
+
+    def test_a_build_that_needs_a_rules_file_goes_back_to_the_design_approval_before_anything_else(self):
+        """The approval opens the rules files the design lists, and no other (designscope.allowed). A build that finds
+        it needs another lists it in the design's Scope; the step right after it reports `widened`, and the run goes
+        to the person's approval of the wider scope before docs, completion or the gate spend anything on it."""
+        steps = {s["id"]: s for s in sdlc.shipped("feature-delivery")["steps"]}
+        order = [s["id"] for s in sdlc.shipped("feature-delivery")["steps"]]
+        self.assertEqual(order[order.index("build") + 1], "scope")
+        self.assertEqual((steps["scope"]["block"], steps["scope"]["exits"]), ("factory:scope", {"widened": "approve"}))
+        self.assertEqual(sdlc.factory_blocks()["factory:scope"].outcomes, ["widened"])
+        self.assertNotIn("scope", [s["id"] for s in sdlc.shipped("design-to-main")["steps"]])  # it builds nothing
 
     def test_the_step_ids_are_the_public_contract_a_patch_relies_on(self):
         steps = json.loads((ROOT / "plugins/factory/sdlc/flows/feature-delivery.json").read_text())["steps"]

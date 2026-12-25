@@ -103,6 +103,14 @@ class SettingsTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             policy.SOAK.check(-1)
 
+    def test_how_long_a_check_may_take_and_when_an_instance_is_silent_are_the_persons(self):
+        env = '[deploy.environments.production]\n'
+        d = parse(FO.replace('parts = "services"', 'parts = "services", timeout_seconds = 90')
+                  .replace(env, env + 'silent_after_minutes = 1\n'))
+        self.assertEqual((d.environments[0].health.timeout_seconds, d.environments[0].silent_after_minutes), (90.0, 1))
+        with self.assertRaises(settings.DeploySettingsError):
+            parse(FO.replace(env, env + 'silent_after_minutes = 0\n'))
+
     def test_every_name_is_checked(self):
         env = '[deploy.environments.production]\n'
         for broken, words in ((FO.replace('order = ["production"]', 'order = ["staging"]'), "order"),
