@@ -30,6 +30,9 @@ class Pages(unittest.TestCase):
         return lambda key: made.get(key, "")
 
 
+SHOWN = [("looks", "Looks at its pages"), ("evals", "Evals"), ("review", "Review gate")]  # as a step gives them
+
+
 class MergeBrief(Pages):
 
     def test_the_page_says_what_each_step_recorded_and_the_sentence_leads_with_the_checks(self):
@@ -45,7 +48,7 @@ class MergeBrief(Pages):
             {"id": "home", "page": "/", "width": 390, "scheme": "dark", "ok": True, "file": "home-390-dark.png",
              "overflow_x": False, "scheme_applied": True}]}))
         files = {"looks": str(looks / "looks.md")}
-        summary = approvalpage.merge(lambda k: files.get(k) or given(k), self.out)
+        summary = approvalpage.merge(lambda k: files.get(k) or given(k), self.out, SHOWN)
         finding = (self.out / "finding.txt").read_text()
         self.assertEqual(finding.strip(), "CI on pull request #576 passed on commit 0c9ce4a9fb61: passed (11/11).")
         page = (self.out / "brief.html").read_text()
@@ -58,7 +61,7 @@ class MergeBrief(Pages):
 
     def test_a_step_that_left_nothing_is_said_so_never_left_out(self):
         summary = approvalpage.merge(self.given(checks="CI on pull request #9 failed on commit abc: failed (1/3).\n"),
-                                   self.out)
+                                     self.out, SHOWN)
         page = (self.out / "brief.html").read_text()
         self.assertIn("Not recorded by this run", page)  # looks, evals, review: missing is said, never blank
         self.assertEqual(keptpage.problems(self.out / "brief.html"), [])
@@ -66,7 +69,17 @@ class MergeBrief(Pages):
 
     def test_without_checks_there_is_nothing_to_ask(self):
         with self.assertRaises(approvalpage.PageError):
-            approvalpage.merge(self.given(), self.out)
+            approvalpage.merge(self.given(), self.out, SHOWN)
+
+    def test_the_sections_are_what_the_step_is_given_in_its_order_under_its_words(self):
+        """A record the flow adds to its merge step is shown, under the name of the step that made it; nothing is
+        shown that the step was not given."""
+        given = self.given(checks="CI on pull request #9 passed on commit abc: passed (3/3).\n", perf="p95 210 ms\n")
+        approvalpage.merge(given, self.out, [("perf", "Load test"), ("evals", "Evals")])
+        page = (self.out / "brief.html").read_text()
+        self.assertLess(page.index("Load test"), page.index("Evals"))
+        self.assertIn("p95 210 ms", page)
+        self.assertNotIn("Review gate", page)
 
 
 REVIEW = """# Review: #7 — Export a table

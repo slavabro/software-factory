@@ -126,6 +126,23 @@ class Serve(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(served.stopped, [B, A])  # each when its run stopped waiting, not before
         self.assertEqual(self.reads, [A, B])
 
+    async def test_streams_past_the_machines_count_are_left_to_the_poll_until_one_ends(self):
+        self.plays(a=[{"hold": True}], b=[{"hold": True}])
+        self.waiting = {A, B}
+        poked = asyncio.Event()
+        task = asyncio.ensure_future(prlisten.serve({A, B}, self.argv, self.read, self.wanted, poked, at_once=1))
+        await self.reads_of(A, 1)
+        self.assertEqual(self.reads, [A])  # one stream at once: B is not started
+        self.assertFalse((self.base / "script.json.2").exists())
+        self.waiting = {B}
+        poked.set()  # A's step went on: its stream stops, and B's takes its place
+        await self.reads_of(B, 1)
+        self.waiting = set()
+        poked.set()
+        served = await asyncio.wait_for(task, timeout=30)
+        self.assertEqual(served.polled, [B])  # said: left to the poll while the streams were full
+        self.assertEqual(served.stopped, [A, B])
+
     async def test_cancelled_it_stops_every_stream(self):
         self.plays(a=[{"hold": True}])
         task = asyncio.ensure_future(prlisten.serve({A}, self.argv, self.read, self.wanted))

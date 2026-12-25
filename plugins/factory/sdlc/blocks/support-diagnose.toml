@@ -5,4 +5,3 @@ read_only = true
 
 [defaults]
 model = "sonnet"
-budget_minutes = 30

@@ -38,6 +38,8 @@ from temporalio.client import Client, WorkflowExecutionStatus
 from temporalio.service import RPCError, RPCStatusCode
 from temporalio.worker import ActivityInboundInterceptor, ActivityOutboundInterceptor, ExecuteActivityInput, Interceptor
 
+from factory_runtime import fanout
+
 from engine import process, sleeps
 from engine.workflows import UPKEEP, WORKFLOWS
 
@@ -85,8 +87,9 @@ class Awake(Interceptor):
     def __init__(self, is_open: IsOpen, record: sleeps.Record,
                  hold: Callable[[int], Held | None] = process.keep_awake,
                  release: Callable[[Held | None], None] = process.stop,
-                 wake: Callable[[], None] = process.wake_up) -> None:
+                 wake: Callable[[], None] = process.wake_up, at_once: int | None = None) -> None:
         self._is_open, self.record, self._hold, self._release, self._wake = is_open, record, hold, release, wake
+        self._at_once = at_once  # how many runs are asked about at once: the machine's at_once.temporal
         self._noticing: set[asyncio.Future[None]] = set()
         self.running: dict[str, int] = {}  # run -> its activities executing now
         self.flying: set[str] = set()  # runs whose turn has not ended
@@ -134,7 +137,7 @@ class Awake(Interceptor):
 
     async def _drop_closed(self, idle: set[str]) -> None:
         keys = sorted(idle)
-        still = await asyncio.gather(*(self._is_open(k) for k in keys))
+        still = await fanout.gather(self._at_once, (self._is_open(k) for k in keys))
         for key, open_ in zip(keys, still):
             if not open_ and key not in self.running:
                 self.flying.discard(key)
@@ -161,7 +164,7 @@ class Awake(Interceptor):
     async def noticed(self) -> None:
         """Until the readings a heartbeat asked for are done."""
         if self._noticing:
-            await asyncio.gather(*self._noticing)
+            await asyncio.wait(self._noticing)  # already running: a join, not a fan-out
 
     async def settled(self) -> None:
         """Until the reconcile in progress, if any, is done."""

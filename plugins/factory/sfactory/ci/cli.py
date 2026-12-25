@@ -198,7 +198,7 @@ def main(argv: list[str], repo: Path | None = None) -> int:
                 print(f"{'wrote' if changed else 'unchanged'} {path}")
             print("every other job: runs-on: ${{ fromJSON(needs.<router job>.outputs.light) }} (or .heavy); "
                   "`factory ci check` lists any that isn't, and any workflow a pull request starts without the "
-                  "factory's concurrency (a new push cancels the pull request's older runs)")
+                  "factory's concurrency (a new push cancels the pull request's older runs; a branch runs its newest push)")
             return 0
         if args.cmd == "check":
             files = provider.ci_files(None)
