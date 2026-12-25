@@ -20,7 +20,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "plugins" / "factory"))
 sys.path.insert(0, str(ROOT / "tests"))
 
-from sfactory import board, dispatch, dispatch_steps, engine, flow, outputs, runlog, sdlc  # noqa: E402
+from sfactory import board, config, dispatch, dispatch_steps, engine, flow, outputs, runlog, sdlc  # noqa: E402
 from sfactory.config import Dispatch  # noqa: E402
 from sfactory.tasks.model import Task  # noqa: E402
 from sfactory.tasks.providers import memory  # noqa: E402
@@ -28,6 +28,7 @@ from sfactory.tasks.store import TaskStore  # noqa: E402
 from test_flow import SHOP, Base, git, make_project  # noqa: E402
 
 MAIN = "feature-delivery"
+DISPATCH = "dispatch"  # the shipped dispatch flow's id, as these tests run it
 FAKE_GH = """#!/usr/bin/env python3
 import json, os, sys
 from pathlib import Path
@@ -61,7 +62,7 @@ def queue(*cards: board.Card, cfg: Dispatch | None = None, free: int = 9, bound:
           asks: tuple[str, ...] = (MAIN, "quality-fix"), cannot: tuple[str, ...] = (), stop: str = "") -> dispatch.Queue:
     flows = {"bug": "quality-fix", **(bound or {})}
     return dispatch.queue(cards, lambda kind: flows.get(kind, MAIN), MAIN, ["feature", "bug", "chore"],
-                          cfg or Dispatch(), lambda pid, key: pid not in cannot, lambda pid: pid in asks, free, 0, stop)
+                          cfg or Dispatch(), lambda pid, key: pid not in cannot, lambda pid: pid in asks, free, 0, free, stop)
 
 
 def pick(task: str, pid: str = MAIN, level: str = "simple", *flags: str) -> dict[str, Any]:
@@ -255,7 +256,7 @@ class TheSteps(Base):
     def look(self, trigger: str = "schedule", triage: dict[str, Any] | str | None = None,
              result: str = "ok", refused: dict[str, str] | None = None) -> dict[str, Any]:
         """A dispatch run to its end: what `look` reported, with its queue; the triage, when it asked for one."""
-        run = runlog.start(SHOP, "", dispatch.FLOW, executor="engine", trigger=trigger)
+        run = runlog.start(SHOP, "", DISPATCH, executor="engine", trigger=trigger)
         env = self.step(run, "look")
         light = self.base / "light"  # where a light run's steps work: no checkout
         light.mkdir(exist_ok=True)
@@ -312,7 +313,7 @@ class TheSteps(Base):
         def ahead() -> dict[str, Any]:
             out = self.base / "trigger" / "look-1"
             out.mkdir(parents=True, exist_ok=True)
-            env = {"FACTORY_RUN": "", "FACTORY_PROJECT": SHOP, "FACTORY_PROCESS": dispatch.FLOW, "FACTORY_OUT": str(out),
+            env = {"FACTORY_RUN": "", "FACTORY_PROJECT": SHOP, "FACTORY_PROCESS": DISPATCH, "FACTORY_OUT": str(out),
                    "FACTORY_RESULT": str(outputs.result_path(out))}
             dispatch_steps.look(env, self.base)
             return json.loads(Path(env["FACTORY_RESULT"]).read_text())
@@ -322,7 +323,7 @@ class TheSteps(Base):
         read, ran = ahead(), self.look("event")
         self.assertEqual((read["outcome"], read["summary"]), (ran["outcome"], ran["summary"]))
         self.assertEqual(read["outcome"], "idle")  # unchanged since the last triage: no run
-        self.assertEqual(len(runlog.runs(SHOP, dispatch.FLOW)), 2)  # the reads recorded none
+        self.assertEqual(len(runlog.runs(SHOP, DISPATCH)), 2)  # the reads recorded none
 
     def test_a_failed_triage_is_asked_again(self):
         self.look(triage={"starts": []}, result="failed")
@@ -338,7 +339,7 @@ class TheSteps(Base):
         self.assertEqual([self.look(triage=chose)["outcome"] for _ in range(3)], ["", "", "idle"])
 
     def test_start_hands_over_what_holds_and_keeps_why_the_rest_does_not(self):
-        run = runlog.start(SHOP, "", dispatch.FLOW, executor="engine")
+        run = runlog.start(SHOP, "", DISPATCH, executor="engine")
         file = self.base / "triage.json"
         file.write_text(json.dumps({"starts": [pick("1"), pick("2"), pick("7")]}))
         env = self.step(run, "start", FACTORY_IN_TRIAGE=str(file))
@@ -351,7 +352,7 @@ class TheSteps(Base):
                          {"2": "no free slot", "7": "not ready to start"})
 
     def test_a_triage_that_is_not_json_fails_the_step_by_name(self):
-        run = runlog.start(SHOP, "", dispatch.FLOW, executor="engine")
+        run = runlog.start(SHOP, "", DISPATCH, executor="engine")
         bad = self.base / "triage.json"
         bad.write_text("I chose 1")
         with mock.patch.dict(os.environ, self.step(run, "start", FACTORY_IN_TRIAGE=str(bad))), \
@@ -360,7 +361,7 @@ class TheSteps(Base):
         self.assertIn("factory dispatch start: triage.json:", err.write.call_args_list[0].args[0])
 
     def passed_over(self, minutes: int = 0) -> dict[str, str]:
-        return dispatch.passed_over(SHOP, dt.datetime.now(dt.timezone.utc) + dt.timedelta(minutes=minutes))
+        return dispatch.passed_over(SHOP, DISPATCH, dt.datetime.now(dt.timezone.utc) + dt.timedelta(minutes=minutes))
 
     def test_the_last_triage_says_why_a_task_was_left(self):
         self.assertEqual(self.passed_over(), {})  # no triage yet
@@ -381,11 +382,25 @@ class DispatchWakesOnEvents(unittest.TestCase):
     free, and a run ending (its place freed), each start it at once; its schedule is only the net for a missed event."""
 
     def test_an_approval_and_a_freed_place_each_start_dispatch_without_a_tick(self):
-        listened = flow.events_listened({dispatch.FLOW: sdlc.shipped(dispatch.FLOW)})
+        listened = flow.events_listened({DISPATCH: sdlc.shipped(DISPATCH)})
         for event, why in (("task.approved", "a task was approved"), ("run.ended", "a run ended: its place is free"),
                            ("run.waiting", "a run waits on a person: it holds no place")):
             with self.subTest(why):
                 self.assertIn(event, listened)
+
+
+class TheDispatchFlow(Base):
+    """The project's dispatch flow is the one with a step that starts what the dispatch chose (role
+    `dispatch_start`), whatever it is called: a project's own wins over the factory's."""
+
+    def test_it_is_found_by_its_starting_step_not_its_name(self):
+        from test_flow import FEATURE
+
+        repo = make_project(self.base)
+        self.assertEqual(dispatch.flow_id(sdlc.load(config.load(repo))), "dispatch")  # the factory's own
+        pick = {**FEATURE, "name": "Pick", "steps": [{"id": "go", "block": "factory:dispatch-start"}]}
+        (repo / ".factory/processes/pick.json").write_text(json.dumps(pick))
+        self.assertEqual(dispatch.flow_id(sdlc.load(config.load(repo))), "pick")
 
 
 if __name__ == "__main__":

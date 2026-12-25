@@ -171,6 +171,13 @@ class CommandOrderTest(unittest.IsolatedAsyncioTestCase):
             await ParallelProcessWorkflow().run_parallel(process, {}, None)
         self.assertEqual([name for _, (name, _) in commands(wf)], ["a_activity", "b_activity", "c_activity"])
 
+    async def test_a_parallel_process_runs_as_many_at_once_as_it_says_and_still_every_step(self) -> None:
+        process = {"at_once": 1, "steps": [act("a"), act("b"), act("c")]}
+        with recorded_workflow() as wf:
+            results = await ParallelProcessWorkflow().run_parallel(process, {}, None)
+        self.assertEqual([name for _, (name, _) in commands(wf)], ["a_activity", "b_activity", "c_activity"])
+        self.assertEqual(list(results), ["a", "b", "c"])
+
 
 class ContractTest(unittest.IsolatedAsyncioTestCase):
     async def test_a_step_function_gets_the_workflow_its_step_and_the_context(self) -> None:
@@ -350,6 +357,14 @@ class ValidationTest(unittest.TestCase):
                 "step 'r': {{results.r}}: a step can't read its own result",
             ],
         )
+
+    def test_how_many_steps_run_at_once_is_a_whole_number_the_process_may_give(self) -> None:
+        for given in (1, 40):
+            self.assertEqual(process_problems({"at_once": given, "steps": [act("a")]}, BUILTIN_STEP_TYPES), [])
+        for given in (0, "2", True, 1.5):
+            with self.subTest(given=given):
+                self.assertEqual(process_problems({"at_once": given, "steps": [act("a")]}, BUILTIN_STEP_TYPES),
+                                 ["`at_once:` is how many steps run at once: a whole number of at least 1"])
 
     def test_a_parallel_step_cant_read_another_steps_result(self) -> None:
         steps = [act("a"), act("b", args=["{{results.a}}"], condition="{{input.x}} == 1")]

@@ -1,4 +1,5 @@
 kind = "script"
+role = "report"
 name = "Show the design"
 does = "Makes the design approval's page (brief.html) and its one sentence (finding.txt) from the design's own plain-language review (REVIEW.md, beside the design file) and the looks it will get (input `looks`), each in its author's words. Code, not an agent: the review is written once, by the design step, and shown as written."
 run = ["factory step design-brief"]

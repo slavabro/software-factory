@@ -5,4 +5,3 @@ read_only = true
 
 [defaults]
 model = "haiku"
-budget_minutes = 10

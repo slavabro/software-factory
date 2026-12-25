@@ -35,10 +35,20 @@ from sfactory.look.spec import Look  # noqa: E402
 class Targets(http.server.BaseHTTPRequestHandler):
     pages: list[dict] = []
     asked: list[str] = []
+    ready: threading.Event | None = None  # set: the endpoint answers (a browser busy after it said it listens)
 
     def do_GET(self):  # noqa: N802 — the stdlib's name
         self.asked.append(self.path)
-        body = json.dumps(self.pages if self.path == "/json/list" else []).encode()
+        if self.ready is not None:
+            self.ready.wait()
+        self.answer(self.pages if self.path == "/json/list" else [])
+
+    def do_PUT(self):  # noqa: N802 — a new page, as Chrome makes one: its target, at once
+        self.asked.append(f"PUT {self.path}")
+        self.answer({"type": "page", "webSocketDebuggerUrl": "ws://127.0.0.1/devtools/page/NEW"})
+
+    def answer(self, data) -> None:
+        body = json.dumps(data).encode()
         self.send_response(200)
         self.send_header("Content-Type", "application/json")
         self.send_header("Content-Length", str(len(body)))
@@ -58,9 +68,9 @@ class LaunchTest(unittest.TestCase):
         made.start()
         self.addCleanup(made.stop)
 
-    def serve(self, pages: list[dict]) -> int:
+    def serve(self, pages: list[dict], ready: threading.Event | None = None) -> int:
         self.asked: list[str] = []
-        handler = type("T", (Targets,), {"pages": pages, "asked": self.asked})
+        handler = type("T", (Targets,), {"pages": pages, "asked": self.asked, "ready": ready})
         server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), handler)
         threading.Thread(target=server.serve_forever, daemon=True).start()
         self.addCleanup(server.server_close)
@@ -100,34 +110,35 @@ class LaunchTest(unittest.TestCase):
     def test_one_that_exits_at_once_says_so(self):
         with self.assertRaises(browser_mod.BrowserError) as caught:
             browser_mod.launch(self.fake("exit 3"))
-        self.assertIn("exited at once (3)", str(caught.exception))
+        self.assertIn("exited (3) before it opened its debugging port", str(caught.exception))
         self.assertIsInstance(caught.exception, DriverError)
         self.assertFalse(self.profile.exists())
 
-    def test_one_that_stays_silent_past_the_wait_says_so(self):
-        started = time.monotonic()
+    def test_one_that_dies_before_it_listens_says_its_last_words(self):
+        exe = self.fake("echo 'Fontconfig: building the cache' >&2\necho '[12:ERROR:bus.cc] Failed to connect to the bus' >&2\n"
+                        "exit 1")
         with self.assertRaises(browser_mod.BrowserError) as caught:
-            browser_mod.launch(self.fake("exec sleep 30"), wait=20, clock=self.jumping(), sleep=lambda s: None)
-        self.assertIn("did not open its debugging port in 20 s", str(caught.exception))
-        self.assertIn("it printed nothing", str(caught.exception))
-        self.assertLess(time.monotonic() - started, 15)  # the browser was stopped, not waited for
+            browser_mod.launch(exe)
+        self.assertIn("its last words: [12:ERROR:bus.cc] Failed to connect to the bus", str(caught.exception))
         self.assertFalse(self.profile.exists())
 
-    def test_one_past_the_wait_says_the_last_thing_it_printed(self):
-        exe = self.fake("echo 'Fontconfig: building the cache' >&2\necho '[12:ERROR:bus.cc] Failed to connect to the bus' >&2\n"
-                        "exec sleep 30")
-        clock = iter([0] + [0] * 20 + [100] * 1000)  # it has time to print, then the wait is over
-        with self.assertRaises(browser_mod.BrowserError) as caught:
-            browser_mod.launch(exe, wait=20, clock=lambda: next(clock), sleep=lambda s: None)
-        self.assertIn("its last words: [12:ERROR:bus.cc] Failed to connect to the bus", str(caught.exception))
+    def test_one_that_answers_slowly_after_it_listens_is_waited_for_not_timed(self):
+        # a cold first start: the endpoint is up but busy, and answers after longer than any guessed bound
+        ready = threading.Event()
+        port = self.serve([{"type": "page", "webSocketDebuggerUrl": "ws://127.0.0.1/devtools/page/A"}], ready)
+        exe = self.fake(f"echo 'DevTools listening on ws://127.0.0.1:{port}/devtools/browser/B' >&2\nexec sleep 30")
+        threading.Timer(6, ready.set).start()
+        browser = browser_mod.launch(exe)
+        browser.stop()
+        self.assertEqual(browser.page, "ws://127.0.0.1/devtools/page/A")
 
-    def test_one_that_lists_no_page_says_so(self):
+    def test_one_that_lists_no_page_yet_gets_one_made(self):
         port = self.serve([])
         exe = self.fake(f"echo 'DevTools listening on ws://127.0.0.1:{port}/devtools/browser/B' >&2\nexec sleep 30")
-        with self.assertRaises(browser_mod.BrowserError) as caught:  # time passes once the page list is asked for
-            browser_mod.launch(exe, wait=20, clock=lambda: 100 * len(self.asked), sleep=lambda s: None)
-        self.assertIn("opened no page in 20 s", str(caught.exception))
-        self.assertFalse(self.profile.exists())
+        browser = browser_mod.launch(exe)
+        browser.stop()
+        self.assertEqual(browser.page, "ws://127.0.0.1/devtools/page/NEW")
+        self.assertEqual(self.asked, ["/json/list", "PUT /json/new?about:blank"])
 
 
 # A page whose background follows prefers-color-scheme, whose width shows in its text, and whose height is fixed, so the

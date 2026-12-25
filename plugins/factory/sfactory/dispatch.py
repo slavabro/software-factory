@@ -14,7 +14,6 @@ from . import board as board_mod
 from . import flow, limits, outputs, runlog, sdlc, starts, targets
 from .config import Dispatch
 
-FLOW = "dispatch"  # this flow's id
 RETRYABLE = ("failed", "interrupted")
 SEES = ("ready", "free", "prs")  # the parts of queue.json a choice rests on
 PREAPPROVED = "design_preapproved"  # the run data the delivery flows' design approval reads
@@ -53,7 +52,7 @@ class Queue:
     held: tuple[Held, ...]
     free: int
     running: int  # this project's runs holding a slot
-    max_parallel: int
+    max_parallel: int  # the project's run places: its own count, never more than the machine's (runlog.Slots.limit)
     auto_approve: str = ""  # the highest level that may skip the design approval; "": none
     ask_kinds: tuple[str, ...] = ()  # the kinds that always ask, for the page that turns dispatch on
     extra_flows: tuple[str, ...] = ()  # the flows offered to a simple task
@@ -96,10 +95,11 @@ def held_because(card: board_mod.Card, delivery: Collection[str], cfg: Dispatch,
 
 def queue(cards: Iterable[board_mod.Card], flow_of: Callable[[str], str], main: str, kinds: Iterable[str],
           cfg: Dispatch, can: Callable[[str, str], bool], asks: Callable[[str], bool], free: int, running: int,
-          stop: str = "") -> Queue:
+          limit: int, stop: str = "") -> Queue:
     """`cards`: the approved ones in the board's order. `flow_of(kind)`: the kind's bound flow; `main`: the one
     `task.start` runs by default. `can(flow, key)`: the flow may start on the task in the engine. `asks(flow)`: it shows
-    a person the design. `stop`: the limits the line is over (limits.Reading.says), "" when none."""
+    a person the design. `limit`: the project's run places (runlog.Slots.limit). `stop`: the limits the line is over
+    (limits.Reading.says), "" when none."""
     delivery = {flow_of(k) for k in (*kinds, "")} | {main} | set(cfg.flows)
     ready, held = [], []
     for card in cards:
@@ -119,7 +119,7 @@ def queue(cards: Iterable[board_mod.Card], flow_of: Callable[[str], str], main: 
         last = f"{ends[0].flow} {ends[0].result}" if ends else ""
         ready.append(Candidate(task.key, task.title, task.kind, task.size, task.priority, task.body,
                                flows, extra, tuple(f for f in flows if asks(f)), may, last))
-    return Queue(tuple(ready), tuple(held), free, running, cfg.max_parallel, cfg.auto_approve, tuple(cfg.ask_kinds),
+    return Queue(tuple(ready), tuple(held), free, running, limit, cfg.auto_approve, tuple(cfg.ask_kinds),
                  tuple(cfg.flows), stop=stop)
 
 
@@ -127,7 +127,7 @@ def of_project(project: sdlc.Project, open_runs: list[runlog.Run], waiting: Coll
                machine_max: int) -> Queue:
     """The queue of a project as merged, from its board, the run log and the line's limits (the stop rule).
     board.BoardError with no task settings."""
-    built, settings, bindings = board_mod.load(project, board_mod.Filters(days=3650))
+    built, settings, bindings = board_mod.load(project, board_mod.Filters(days=None))
     default = str(project.catalog.actions["task.start"]["flow"])
     cards = [c for lane in built.lanes for c in lane.cards.get(board_mod.APPROVED, [])]
     name, cfg = project.cfg.project, project.cfg.dispatch
@@ -137,7 +137,7 @@ def of_project(project: sdlc.Project, open_runs: list[runlog.Run], waiting: Coll
                  and not starts.check(project, pid, "engine", "task", key),
                  lambda pid: any(e["kind"] == "human" and e["review"].get("set") == "design"
                                  for e in flow.plan(project, pid)),
-                 slots.free(open_runs, name), slots.used(open_runs, name), limits.read(project).says())
+                 slots.free(open_runs, name), slots.used(open_runs, name), slots.limit, limits.read(project).says())
 
 
 def kept(run: runlog.Run, name: str) -> Any:
@@ -152,10 +152,21 @@ def kept(run: runlog.Run, name: str) -> Any:
     return None
 
 
-def passed_over(project: str, at: dt.datetime) -> dict[str, str]:
-    """Task -> why the last triage of the past day left it where it is: skipped by the agent, refused by the guard, or
-    chosen and not started."""
-    for run in reversed(runlog.runs(project, FLOW, at - dt.timedelta(days=1))):
+def flow_id(project: sdlc.Project) -> str:
+    """The project's dispatch flow: the one with a step that starts what the dispatch chose (its block's role
+    `dispatch_start`), whatever it is called; a project's own before the factory's. "" when it has none."""
+    def starts(pid: str, proc: Any) -> bool:
+        return isinstance(proc, dict) and any(
+            (block := project.blocks.get(str(s.get("block", "")))) is not None and block.role == "dispatch_start"
+            for s in sdlc._all_steps(sdlc.process_steps(project, pid, proc)))
+    found = sorted((pid in project.factory_flows, pid) for pid, proc in project.processes.items() if starts(pid, proc))
+    return found[0][1] if found else ""
+
+
+def passed_over(project: str, flow_id: str, at: dt.datetime) -> dict[str, str]:
+    """Task -> why the last triage of the past day (by the dispatch flow `flow_id`) left it where it is: skipped by the
+    agent, refused by the guard, or chosen and not started."""
+    for run in reversed(runlog.runs(project, flow_id, at - dt.timedelta(days=1))):
         if run.ended and (triage := kept(run, "triage.json")) is not None:
             if run.result != "ok":
                 return {}
