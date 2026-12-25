@@ -68,6 +68,7 @@ class EveryOsTest(unittest.TestCase):
         self.assertEqual(hostos.spawned_pid(hostos.Spawned("")), 0)  # nothing recorded: nothing runs
         watch = hostos.watch_exit(spawned.pid)
         assert watch is not None
+        self.assertFalse(hostos.watch_exit(spawned.pid).wait(0.2))  # type: ignore[union-attr]  # not yet, within that
         ended = threading.Thread(target=watch.wait)
         ended.start()
         ended.join(0.3)

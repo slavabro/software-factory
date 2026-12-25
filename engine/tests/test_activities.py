@@ -25,7 +25,7 @@ from engine.activities.flows import flow_paths
 from engine.models import FlowRef, RunPaths, StepInput
 from engine.settings import EngineSettings
 from engine.worker import build_id
-from engine.factory import agentresult, agentsession, runlog
+from engine.factory import agentresult, agentsession, install, runlog
 from tests.repo_fixture import make_repo
 
 DONE = '{"status": "done"}'  # a flow step's result, as a text client gives it on its last line
@@ -508,11 +508,77 @@ class ProcessTest(unittest.TestCase):
     def test_one_session_per_worktree(self):
         with tempfile.TemporaryDirectory() as tmp:
             first, second = process.WorktreeLock(Path(tmp)), process.WorktreeLock(Path(tmp))
-            self.assertTrue(first.acquire(timeout=1))
-            self.assertFalse(second.acquire(timeout=0.5))
+            self.assertTrue(first.acquire())
+            self.assertFalse(second.acquire(block=False))  # a person's session asks once, and is told
             first.release()
-            self.assertTrue(second.acquire(timeout=1))
+            self.assertTrue(second.acquire(block=False))
             second.release()
+
+    def test_a_session_waits_for_the_worktree_until_its_holder_lets_go_however_long(self):
+        """The holder's release is the event: no time is waited out, and none runs out."""
+        with tempfile.TemporaryDirectory() as tmp:
+            first, second = process.WorktreeLock(Path(tmp)), process.WorktreeLock(Path(tmp))
+            self.assertTrue(first.acquire())
+            got = threading.Thread(target=second.acquire)
+            got.start()
+            got.join(0.5)
+            self.assertTrue(got.is_alive())  # held: it waits
+            first.release()
+            got.join(10)
+            self.assertFalse(got.is_alive())
+            self.assertFalse(first.acquire(block=False))  # the second has it now
+            second.release()
+
+    def test_a_wait_given_up_lets_go_of_the_worktree_the_moment_it_gets_it(self):
+        """A cancelled activity cannot take back a thread blocked on the lock: once given up, the lock is let go as
+        soon as it comes, so nothing holds the worktree for a session that is gone."""
+        with tempfile.TemporaryDirectory() as tmp:
+            first, second = process.WorktreeLock(Path(tmp)), process.WorktreeLock(Path(tmp))
+            self.assertTrue(first.acquire())
+            got = threading.Thread(target=second.acquire)
+            got.start()
+            got.join(0.3)
+            second.abandon()
+            first.release()
+            got.join(10)
+            self.assertFalse(got.is_alive())
+            third = process.WorktreeLock(Path(tmp))
+            self.assertTrue(third.acquire(block=False))
+            third.release()
+
+    def test_a_stop_gives_the_engines_stop_grace_and_no_more(self):
+        """engine.toml's stop_grace is the one chosen time stopped work gets to save; a group that ignores TERM is
+        killed once it has passed."""
+        with tempfile.TemporaryDirectory() as tmp:
+            toml = Path(tmp) / "engine.toml"
+            toml.write_text("stop_grace = 1\n")
+            leader = subprocess.Popen(["sh", "-c", "trap '' TERM; sleep 60 & wait"], start_new_session=True)
+            self.addCleanup(lambda: process.group_alive(leader.pid) and os.killpg(leader.pid, signal.SIGKILL))
+            threading.Thread(target=leader.wait, daemon=True).start()
+            time.sleep(0.3)
+            began = time.monotonic()
+            with mock.patch.object(install, "SETTINGS", toml):
+                process.kill_group(leader.pid)
+            self.assertLess(time.monotonic() - began, 10)
+            self.assertFalse(process.group_alive(leader.pid))
+
+    def test_a_group_that_ends_on_term_is_not_waited_for_past_its_end(self):
+        leader = subprocess.Popen(["sh", "-c", "sleep 60 & wait"], start_new_session=True)
+        self.addCleanup(lambda: process.group_alive(leader.pid) and os.killpg(leader.pid, signal.SIGKILL))
+        threading.Thread(target=leader.wait, daemon=True).start()
+        time.sleep(0.3)
+        began = time.monotonic()
+        process.kill_group(leader.pid, grace=60)
+        self.assertLess(time.monotonic() - began, 10)
+        self.assertFalse(process.group_alive(leader.pid))
+
+    def test_a_killed_member_not_yet_reaped_is_not_alive(self):
+        """An exited process its parent has not reaped yet runs nothing: the group is gone, on every OS."""
+        leader = subprocess.Popen(["sh", "-c", "exec sleep 60"], start_new_session=True)
+        self.addCleanup(leader.wait)
+        os.killpg(leader.pid, signal.SIGKILL)
+        time.sleep(0.5)  # dead, and not reaped: nothing here waits on it
+        self.assertFalse(process.group_alive(leader.pid))
 
 class BuildIdTest(unittest.TestCase):
     def test_stable_and_blind_to_tests_and_caches(self):

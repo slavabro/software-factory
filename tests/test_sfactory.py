@@ -41,6 +41,32 @@ class Repo(unittest.TestCase):
         subprocess.run(["git", "add", "-A"], cwd=self.root, check=True)
 
 
+class StopGraceTests(unittest.TestCase):
+    """How long stopped work gets to save: engine.toml's stop_grace, one value for every stop the factory makes."""
+
+    def test_it_is_read_from_engine_toml_and_has_a_chosen_default(self):
+        from sfactory import engine as install
+
+        with tempfile.TemporaryDirectory() as tmp:
+            toml = Path(tmp) / "engine.toml"
+            with mock.patch.object(install, "SETTINGS", toml):
+                self.assertEqual(runner.stop_grace(), runner.STOP_GRACE)  # no file: the default
+                toml.write_text("stop_grace = 3\n")
+                self.assertEqual(runner.stop_grace(), 3)
+
+    def test_a_group_that_ignores_term_is_killed_once_the_grace_has_passed(self):
+        child = subprocess.Popen(["sh", "-c", "trap '' TERM; sleep 60"], start_new_session=True)
+        self.addCleanup(lambda: child.poll() is None and child.kill())
+        import time
+
+        time.sleep(0.3)
+        began = time.monotonic()
+        with mock.patch.object(runner, "stop_grace", lambda: 0.5):
+            runner.stop_group(child)
+        child.wait(timeout=10)
+        self.assertLess(time.monotonic() - began, 10)
+
+
 class VersionTests(unittest.TestCase):
     def test_releases_and_prereleases_per_ecosystem(self):
         cases = {
