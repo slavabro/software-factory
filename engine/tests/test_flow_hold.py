@@ -47,10 +47,14 @@ class World:
         self.waits: list[FlowStepResult] = []  # what flow_wait answers, in order (then ok)
         self.waited: list[str] = []  # the step of each flow_wait
         self.cleaned: list[tuple[str, str]] = []  # each clean-up of the worktree and report, and the run it names
+        self.gate: asyncio.Event | None = None  # set: flow_start, or the agent session, waits for it
+        self.gated = "flow_start"  # which of the two waits for the gate
 
     def activities(self) -> list:
         @activity.defn(name="flow_start")
         async def start(inp: FlowInput) -> FlowStart:
+            if self.gate is not None and self.gated == "flow_start":
+                await self.gate.wait()
             self.starts += 1
             if self.starts <= self.behind:
                 return FlowStart(ok=False, behind=True, reason="the repo is ahead of this engine build")
@@ -85,6 +89,8 @@ class World:
 
         @activity.defn(name="run_agent_session")
         async def agent(inp: StepInput) -> StepResult:
+            if self.gate is not None and self.gated == "agent":
+                await self.gate.wait()
             self.agents.append(inp.prompt)
             return self.session
 
@@ -337,6 +343,42 @@ class FlowHoldTest(unittest.IsolatedAsyncioTestCase):
         await handle.signal(behind.SIGNAL)  # the deploy made a new build current (engine/behind.py)
         got = await handle.result()  # on as new, on the build now current
         self.assertEqual((got.state, world.starts, world.agents), ("ok", 2, ["/write-plan T-1"]))
+
+
+    async def test_recorded_answers_once_the_start_is_in_the_run_log(self):
+        """A face reads its own write: `recorded` returns once the workflow has written what it was told, and the
+        workflow's own state decides when, not a face's timer (engine/recorded.py `confirmed`)."""
+        world = World(on=True)
+        world.gate = asyncio.Event()
+        handle = await self.start(world)
+        asked = asyncio.ensure_future(handle.execute_update(FlowWorkflow.recorded))
+        await asyncio.sleep(1)
+        self.assertEqual((asked.done(), world.starts), (False, 0))  # the start is not written yet: no answer
+        world.gate.set()
+        await asked
+        self.assertEqual(world.starts, 1)
+        await handle.result()
+
+    async def test_recorded_answers_once_a_signal_the_run_waits_on_is_read(self):
+        world = World(on=False)
+        handle = await self.start(world)
+        await self.held(handle, world)
+        await handle.execute_update(FlowWorkflow.recorded)  # held, nothing told: written already
+        self.assertEqual(world.holds, 1)
+        world.on = True
+        await handle.signal(FlowWorkflow.spend_switch_on)
+        await handle.execute_update(FlowWorkflow.recorded)
+        self.assertEqual(world.holds, 2)  # the switch was read again before the answer
+        self.assertEqual((await handle.result()).state, "ok")
+
+    async def test_recorded_does_not_wait_for_a_step_at_work(self):
+        world = World(on=True)
+        world.gate, world.gated = asyncio.Event(), "agent"
+        handle = await self.start(world)
+        await handle.execute_update(FlowWorkflow.recorded)  # the run is written; its agent works on: no wait for it
+        self.assertEqual(world.agents, [])
+        world.gate.set()
+        self.assertEqual((await handle.result()).state, "ok")
 
 
 if __name__ == "__main__":
