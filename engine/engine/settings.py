@@ -16,7 +16,7 @@ env_build_minutes = 30    # how long a shared environment's build ([worktree.env
 retention_days = 30       # how long Temporal keeps a closed run's history (the namespace's retention): how far back
                           # a read of it (a flow's trigger figure) can look
 heartbeat_timeout_seconds = 180  # how long a running step's worker may go unheard before Temporal takes it as lost
-                          # (engine/liveness.py): the one bound on any activity. A step itself takes what it takes.
+                          # (factory_runtime/temporal/liveness.py): the one bound on any activity. A step itself takes what it takes.
 time_zone = "Asia/Jerusalem"  # the company's zone: flows' cron schedules, "today" on the Desk; default: the system's
 machine = "home-mbp"      # this machine's fleet id (docs/designs/fleet.md); default: from its host name
 listen = "127.0.0.1:8245" # where the Desk and its API listen; loopback by default (only this machine)
@@ -136,7 +136,7 @@ class EngineSettings:
     # chosen: how long Temporal keeps what it ran is the operator's policy, its disk against how far back it reads
     retention_days: int = 30
     # the one liveness bound: how long anything waited on may go unheard (a worker, the engine, a browser) before it is
-    # taken as gone (sfactory/engine.py Shared, engine/liveness.py)
+    # taken as gone (sfactory/engine.py Shared, factory_runtime/temporal/liveness.py)
     heartbeat_timeout_seconds: int = install.Shared.heartbeat_timeout_seconds
     time_zone: str = field(default_factory=local_time_zone)  # what flows' cron schedules mean
     machine: str = field(default_factory=install.default_machine)

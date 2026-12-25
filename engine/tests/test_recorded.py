@@ -22,7 +22,7 @@ from engine.readings import Readings
 from engine.workflows.feed import FeedWorkflow
 from engine.workflows.rollout import RolloutWorkflow
 from engine.recorded import confirmed
-from engine.liveness import Liveness
+from factory_runtime.temporal.liveness import Liveness
 from engine.settings import EngineSettings
 from tests.test_rollout import World
 

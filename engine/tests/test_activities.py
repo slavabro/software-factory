@@ -20,7 +20,8 @@ from temporalio.exceptions import ApplicationError
 from temporalio import activity as temporal_activity, workflow as temporal_workflow
 from temporalio.testing import ActivityEnvironment
 
-from engine import liveness, process
+from engine import process
+from factory_runtime.temporal import liveness
 from engine import settings as settings_mod
 from engine.activities import agent, repo as repo_acts
 from engine.activities.flows import flow_paths
@@ -81,7 +82,7 @@ class RepoActivitiesTest(unittest.IsolatedAsyncioTestCase):
         self.assertTrue((await self.env.run(repo_acts.remove_worktree, step)).ok)  # repeat: nothing left is fine
 
     async def test_the_report_command_runs_until_it_ends_said_as_it_runs_and_a_stop_takes_its_group(self):
-        """`[report] with` has no time of its own: its worker beats for it saying what it does (engine/liveness.py),
+        """`[report] with` has no time of its own: its worker beats for it saying what it does (factory_runtime/temporal/liveness.py),
         and a stop takes its whole process group."""
         out = Path(tempfile.mkdtemp())
         self.addCleanup(lambda: __import__("shutil").rmtree(out, ignore_errors=True))
@@ -118,7 +119,7 @@ class PrepareTest(unittest.IsolatedAsyncioTestCase):
         repo, _, tmp = make_repo(self, "true", extra_toml=f'\n[worktree]\nsetup = ["trap \\"\\" TERM; echo $$ > {marker}; sleep 60"]\n')
         self.addCleanup(tmp.cleanup)
         env = ActivityEnvironment()
-        says: list[Callable[[], dict]] = []  # what it says it does, each beat's word (engine/liveness.py)
+        says: list[Callable[[], dict]] = []  # what it says it does, each beat's word (factory_runtime/temporal/liveness.py)
         plan = Plan(repo, "cafe1234")
         step = StepInput(repo=str(repo), paths=plan.paths, prompt=plan.prompt)
         toml = marker.parent / "engine.toml"  # the stop grace the prepare process reads, as every stop does
@@ -308,7 +309,7 @@ result = "claude-stream"
 
     async def test_says_what_it_does_while_running_and_cancel_kills_the_whole_group(self):
         worktree = await self.setup_repo("sleep 60 & sleep 60; wait")
-        beats: list[Callable[[], dict]] = []  # its word, which its worker's beats carry (engine/liveness.py)
+        beats: list[Callable[[], dict]] = []  # its word, which its worker's beats carry (factory_runtime/temporal/liveness.py)
         with mock.patch.object(runner, "stop_grace", lambda: 2.0), mock.patch.object(liveness, "says", beats.append):
             task = asyncio.create_task(self.env.run(agent.run_agent_session, self.step))
             for _ in range(50):
@@ -425,7 +426,7 @@ result = "claude-stream"
             while not check():
                 await asyncio.sleep(0.05)
 
-        says: list[Callable[[], dict]] = []  # its word, which its worker's beats carry (engine/liveness.py)
+        says: list[Callable[[], dict]] = []  # its word, which its worker's beats carry (factory_runtime/temporal/liveness.py)
         self.enterContext(mock.patch.object(liveness, "says", says.append))
         beats = [lambda: says[-1]() if says else {"overdue": False, "what": ""}]
         task = asyncio.create_task(self.env.run(agent.run_agent_session, step))
@@ -485,7 +486,7 @@ result = "claude-stream"
 @temporal_activity.defn(name="busy")
 async def _busy(words: bool) -> None:
     """Says it runs (a heartbeat with what it does, or a bare one), then waits to be let go."""
-    from engine.liveness import heard
+    from factory_runtime.temporal.liveness import heard
 
     temporal_activity.heartbeat(heard("running the repo's setup", _Busy.log)) if words else temporal_activity.heartbeat()
     _Busy.beaten.set()
@@ -604,7 +605,7 @@ class ProcessTest(unittest.TestCase):
 
     def test_a_session_waits_for_the_one_holding_its_worktree_until_that_one_ends_with_no_time_of_its_own(self):
         """The earlier session's end releases the lock (flock): that event, not a number of seconds, lets the next
-        one in; meanwhile its worker beats for it (engine/liveness.py), so the server and a person see it is alive and can
+        one in; meanwhile its worker beats for it (factory_runtime/temporal/liveness.py), so the server and a person see it is alive and can
         stop it."""
         import asyncio
         import inspect

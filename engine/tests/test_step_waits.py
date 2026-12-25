@@ -21,7 +21,7 @@ from engine.activities import flows as flow_acts
 from engine.factory import runlog
 from engine.models import EmitInput, FlowInput, FlowNext, FlowRef, FlowStepInput, FlowStepResult
 from engine.workflows.flow import FlowWorkflow, turn_ended
-from engine.liveness import Liveness
+from factory_runtime.temporal.liveness import Liveness
 from engine.settings import EngineSettings
 from tests.test_actions import PROJECT, Base, Engine
 from tests.test_flow_hold import PATHS, World

@@ -16,8 +16,8 @@ from temporalio import activity
 from temporalio.exceptions import ApplicationError
 
 from engine import process, steps
-from engine import liveness
-from engine.liveness import heard
+from factory_runtime.temporal import liveness
+from factory_runtime.temporal.liveness import heard
 from engine.factory import config, runner
 from engine.factory import flow as factory_flow
 from engine.models import RunPaths, StepInput, StepResult
@@ -69,7 +69,7 @@ async def prepare_worktree(inp: StepInput) -> StepResult:
     liveness.says(lambda: heard("making the worktree and running the repo's setup", Path(inp.paths.log)))
     task = asyncio.ensure_future(proc.communicate(inp.model_dump_json().encode()))
     try:
-        out, err = await task  # until it ends: its worker beats for it meanwhile (engine/liveness.py)
+        out, err = await task  # until it ends: its worker beats for it meanwhile (factory_runtime/temporal/liveness.py)
     except asyncio.CancelledError:
         await asyncio.to_thread(process.kill_group, proc.pid)
         task.cancel()
@@ -89,7 +89,7 @@ async def prepare_worktree(inp: StepInput) -> StepResult:
 async def deliver_report(inp: StepInput) -> StepResult:
     """The agent's digest (its report file, else its last message), sent with the repo's `[report] with`, which runs
     until it ends in its own process group: its worker beats for it meanwhile, saying so with its log's age
-    (engine/liveness.py), and a stop takes the group. Not once another workflow took the run over (`gone_on`): that
+    (factory_runtime/temporal/liveness.py), and a stop takes the group. Not once another workflow took the run over (`gone_on`): that
     one sends it at its end."""
     log, report, worktree = Path(inp.paths.log), Path(inp.paths.report), Path(inp.paths.worktree)
 
