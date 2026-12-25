@@ -137,7 +137,10 @@ class StaticRule(Repo):
         incident = project.processes["incident"]
         self.assertEqual(incident["triggers"], [ON_ENV])  # bound to no event by default
         entries = {e["id"]: e for e in flow.plan(project, "incident")}
-        self.assertEqual(list(entries), ["facts", "write", "approve", "revise-write", "hold", "add", "open-pr"])
+        self.assertEqual(list(entries), ["facts", "write", "check", "approve", "revise-write", "hold", "add", "open-pr"])
+        # code checks every section of the template is answered before a person reads it (engineering rules §7)
+        self.assertEqual((entries["check"]["block"], entries["check"]["inputs"]["template"]),
+                         ("factory:check-doc", {"template": "incident-report"}))
         self.assertEqual((entries["hold"]["face"], entries["hold"]["when"]), ("production", "hold_releases"))
         self.assertEqual(project.catalog.actions["environment.incident"]["flow"], "incident")
         # a project binds it to production's events in its own copy: a decision comes before the hold
@@ -284,7 +287,7 @@ class RuntimeRule(Repo):
         run = self.run_of("hold", trigger="manual", person=True)  # no hold_it in its data
         with flow.at_ref(self.root, "origin/main") as p:
             flow.answer(p, run.id, "approve", "approved")
-            self.assertEqual(flow.advance(p, runlog.get(run.id)), {"state": "done", "result": "ok", "run": run.id})
+            self.assertEqual(flow.advance(p, runlog.get(run.id)), {"state": "done", "result": "ok", "run": run.id, "events": []})
         self.assertEqual([(s.step, s.result) for s in runlog.get(run.id).steps],
                          [("approve", "approved"), ("hold", "skipped")])
         self.assertEqual(self.acted, [])

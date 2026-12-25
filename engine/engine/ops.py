@@ -83,7 +83,7 @@ from engine.factory import tasks_store as factory_tasks_store
 from engine.factory import sources as factory_sources
 from engine.factory import starts as factory_starts
 from engine.factory import templates as factory_templates
-from engine.factory import install
+from engine.factory import install, ui_fmt
 from engine.models import MACHINE, EmitInput, EmitResult, FlowInput, FlowRef, schedule_of
 from engine.settings import DEPLOYMENT, NAMESPACE, TASK_QUEUE, EngineSettings
 
@@ -280,12 +280,12 @@ def feed_id(raw: str) -> tuple[str, str]:
 
 
 def set_feed(settings: EngineSettings, feed: str, values: dict[str, int], who: Who = "cli") -> Change:
-    """Set a feed's intervals (engine.toml `[feeds."<subject>/<kind>"]`), whole seconds, at least 10; a running feed is told
-    on the next reconcile (every deploy), or at once by `factory engine reconcile`."""
+    """Set a feed's intervals (engine.toml `[feeds."<subject>/<kind>"]`), whole seconds, at least 1; a running feed is
+    told on the next reconcile (every deploy), or at once by `factory engine reconcile`."""
     feed_id(feed)
     bad = set(values) - settings_mod.FEED_KEYS
-    if bad or not values or not all(isinstance(v, int) and not isinstance(v, bool) and v >= 10 for v in values.values()):
-        raise OpError("give pull_seconds and/or reconcile_seconds, whole seconds of at least 10")
+    if bad or not values or not all(isinstance(v, int) and not isinstance(v, bool) and v >= 1 for v in values.values()):
+        raise OpError("give pull_seconds and/or reconcile_seconds, whole seconds of at least 1")
 
     def change(data: dict[str, Any]) -> None:
         data.setdefault("feeds", {}).setdefault(feed, {}).update(values)
@@ -912,6 +912,26 @@ FIGURES_DAYS = FLOW_WINDOW_DAYS  # the Flows page's figures: the same window as 
 
 
 @dataclass(frozen=True)
+class TriggerReads:
+    """A flow that decides at its trigger, over a window: how often it read, how many reads started a run, how many
+    found nothing to do (the rest were refused at the start), and the last that found nothing."""
+    looked: int = 0
+    started: int = 0
+    idle: int = 0
+    last_at: str = ""
+    last_said: str = ""
+
+
+def trigger_reads_figure(project_id: str, process: str, days: int = FLOW_WINDOW_DAYS) -> TriggerReads:
+    """The window's reads at the trigger (runlog.trigger_reads), counted: what the flow page shows."""
+    since = (datetime.now(timezone.utc) - timedelta(days=days)).isoformat()
+    reads = factory_runlog.trigger_reads(project_id, process, since)
+    idle = [r for r in reads if r.idle]
+    return TriggerReads(len(reads), sum(1 for r in reads if r.run), len(idle),
+                        idle[-1].at if idle else "", idle[-1].said if idle else "")
+
+
+@dataclass(frozen=True)
 class FlowView:
     project_id: str
     root: str
@@ -944,6 +964,8 @@ class FlowView:
     editable: bool = True  # the service's answer: may this scope be changed here (false for the base, for now)
     runs_in_own: bool = True  # the flow names its own runs_in; False: it runs where [sdlc] runs_in says
     default_runs_in: tuple[str, ...] = ()  # the project's [sdlc] runs_in: where a flow that does not say may run
+    trigger_read: str = ""  # the step a flow that decides at its trigger reads first (sdlc.trigger_read), "" none
+    trigger_reads: TriggerReads | None = None  # what those reads found over the window; None: it reads none
 
     def title_of(self, flow_id: str) -> str:
         return self.calls.get(flow_id, flow_id)
@@ -1087,6 +1109,7 @@ def flow_view(settings: EngineSettings, project_id: str, process: str, with_draf
             review_sets = tuple((sid, r["name"], tuple(r["views"]), r["detail"])
                                 for sid, r in project.catalog.review_sets.items())
             review = {k: v for k, v in vars(project.cfg.review).items() if v}
+            trigger_read = str((factory_sdlc.trigger_read(project, process) or {}).get("id", ""))
     except factory_flow.FlowError as e:
         raise OpError(str(e)) from e
     marks: dict[str, str] = {}
@@ -1100,7 +1123,9 @@ def flow_view(settings: EngineSettings, project_id: str, process: str, with_draf
     return FlowView("" if base else project_id, str(root), process, name, ref, plan, spend, models, stages, triggers,
                     engine_ok, session_ok, limits, tools, settings.time_zone, draft_done, draft_error, marks, templates,
                     tuple((n, src.does) for n, src in factory_sources.SOURCES.items()), views, review_sets, review,
-                    calls, department, editable=not base, runs_in_own=runs_in_own, default_runs_in=default_runs_in)
+                    calls, department, editable=not base, runs_in_own=runs_in_own, default_runs_in=default_runs_in,
+                    trigger_read=trigger_read,
+                    trigger_reads=trigger_reads_figure(project_id, process) if trigger_read and not base else None)
 
 
 def base_flow_view(settings: EngineSettings, view: FlowsView, entry: factory_flowlib.Entry) -> FlowView:
@@ -2406,10 +2431,11 @@ async def resume_run(client: Client, settings: EngineSettings, run_id: str, who:
 
 async def stop_run(client: Client, settings: EngineSettings, run_id: str, who: Who = "cli") -> dict[str, Any]:
     """End an open run where it is (`factory engine flow stop`, the run page's Stop…): its workflow ends, an agent
-    still in its worktree is stopped, its open step and the run end `stopped`, and its worktree goes unless a commit
-    would be lost; logged."""
+    still in its worktree is stopped, the run ends `stopped` by the one end of every run (sfactory/flow.py `close`:
+    its open step too) and the engine does what it owes an end (`after_end`: its end told, its place freed), and its
+    worktree goes unless a commit would be lost; logged."""
     from engine.activities import repo as repo_acts
-    from engine.models import StepInput
+    from engine.models import FlowStepInput, StepInput
 
     said = stop_preview(settings, run_id)
     run = factory_runlog.get(run_id)
@@ -2420,33 +2446,22 @@ async def stop_run(client: Client, settings: EngineSettings, run_id: str, who: W
         except RPCError as e:
             if e.status != RPCStatusCode.NOT_FOUND:  # a run that waits for a person has no workflow running
                 raise
-    if (row := run.open_step) is not None:
-        factory_agentsession.settle(run.id, row.step, row.seq)  # a question it still waited on was the person's wait
-        factory_runlog.end(run.id, "stopped")
-    factory_runlog.hold(run.id, "")
-    factory_runlog.finish(run.id, "stopped")
-    if run.data.get(factory_runlog.SLOT):  # it held a place, or waited for one: the runs waiting for one are told
-        await flow_acts.place_free(client)
+    try:
+        repo = str(flow_root(settings, run.project))
+    except OpError:
+        repo = ""  # its repo left the engine: the run ends read at its own root, and its worktree stays where it is
+    ref = FlowRef(repo=repo or run.root, project_id=run.project, process=run.process)
+    with flow_acts.merged(ref, run.id) as project:
+        await asyncio.to_thread(factory_flow.close, project, run.id, "stopped", who=who)
+    await flow_acts.FlowActivities(client, settings).after_end(FlowStepInput(ref=ref, run_id=run.id))
     if (wait := factory_runlog.waiting(run)) and wait.about:  # it waited on a pull request: its stream may go
         from engine import prlisten
 
         await prlisten.look(client, run.project)
-    if run.root:
-        with contextlib.suppress(OSError):
-            factory_flow.unpin_run(flow_root(settings, run.project), run.id)  # a stopped run keeps no pin
-    try:
-        repo_root_of = str(flow_root(settings, run.project)) if run.executor == "engine" and run.root else ""
-    except OpError:
-        repo_root_of = ""  # its repo left the engine: its worktree stays where it is
-    if repo_root_of:
-        ref = FlowRef(repo=repo_root_of, project_id=run.project, process=run.process)
+    if repo and run.executor == "engine" and run.root:
         paths = flow_acts.flow_paths(settings, ref, run.id)
-        root = Path(paths.worktree)
-        if (root / ".git").exists():
+        if (Path(paths.worktree) / ".git").exists():
             await repo_acts.remove_worktree(StepInput(repo=ref.repo, paths=paths))
-        elif root.is_dir() and not any(root.iterdir()):
-            root.rmdir()  # a light run's own folder, left empty
-    factory_agentsession.forget(run.id)  # a stopped run is never resumed: its sessions' records go
     log_action(settings, who, "flow-stop", f"{run.project}/{run.process}/{run.id}", said["at"], "stopped")
     return said
 
@@ -2542,7 +2557,7 @@ def costs_view(settings: EngineSettings, days: int = 30) -> CostsView:
     now = datetime.now(settings.zone)  # a day is the engine's day, as everywhere on its pages
     since = (now - timedelta(days=days - 1)).replace(hour=0, minute=0, second=0, microsecond=0)
     cs = cost.load()
-    week = timedelta(days=7)
+    week = timedelta(seconds=ui_fmt.WEEK)
     read = [r for r in cost.session_records(cs, since=min(since, now - 2 * week)) if r.source == "session"]
     records = [r for r in read if r.ts >= since]
     _, found = cost.evaluate(cs, now)

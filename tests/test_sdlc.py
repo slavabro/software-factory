@@ -173,7 +173,20 @@ class FactoryLayer(unittest.TestCase):
         self.assertNotIn("inputs", steps["complete"])
         self.assertEqual(steps["report-merge"]["inputs"]["looks"], {"from": "look", "file": "looks.md"})
         self.assertIn({"from": "look", "file": "looks.md"}, steps["approve-merge"]["review"]["files"])
-        self.assertTrue(any("factory look --check" in h["run"] for h in steps["design"]["after"]))
+
+    def test_every_step_that_writes_the_design_is_followed_by_the_design_checks(self):
+        """The design's rules belong to the blocks that write it (design, its revision, its review), so a review that
+        breaks the looks is re-asked in its own session, never caught later by look-plan after a second design."""
+        catalog, blocks = sdlc.load_catalog(), sdlc.factory_blocks()
+        for ref in ("factory:design-task", "factory:review-design"):
+            with self.subTest(ref):  # one check that judges from the run: there, its looks, its scope
+                self.assertEqual([h["run"] for h in blocks[ref].defaults.get("after", [])], ["factory task step scope"])
+        for name in sdlc.starters():
+            for step in sdlc.shipped(name).get("steps", []):
+                if step.get("block") in ("factory:design-task", "factory:review-design"):
+                    with self.subTest(flow=name, step=step["id"]):
+                        after, where = sdlc.resolve(step, blocks[step["block"]], catalog)["after"]
+                        self.assertEqual(where, "block")  # never a flow's own copy that drifts
 
     def test_feature_delivery_says_before_the_design_approval_what_will_be_looked_at(self):
         self.assertEqual(sdlc.factory_blocks()["factory:look-plan"].kind, "script")
@@ -644,7 +657,7 @@ class Revisions(Project):
             ("feature-delivery", "approve"): ("design", "report"),
             ("feature-delivery", "approve-merge"): ("build", "gate"),  # reviewed, pushed, and CI runs on it
             ("quick-change", "approve-merge"): ("build", "gate"),
-            ("incident", "approve"): ("write", "approve"),
+            ("incident", "approve"): ("write", "check"),  # a revision is checked against the template like the first
             ("architecture-doc", "approve"): ("write", "check"),
             ("release-notes", "approve"): ("write", "check"),
             ("task-intake", "approve"): ("draft", "check"),

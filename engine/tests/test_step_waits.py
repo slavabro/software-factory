@@ -9,7 +9,7 @@ from __future__ import annotations
 import asyncio
 import unittest
 import uuid
-from datetime import timedelta
+from datetime import datetime, timedelta, timezone
 from typing import Any
 
 from temporalio import activity
@@ -170,6 +170,21 @@ class WakeTest(Base):
         asyncio.run(flow_acts.wake(client, settings, EmitInput(event="lane.queued", data={"pr": "8"})))  # type: ignore[arg-type]
         self.assertEqual(len(client.signals), 1)  # not an event the wait is for
 
+    def test_a_wake_keeps_the_events_own_time_on_the_waiting_step(self):
+        """The `woke` hook: when the event happened (its source's time), on the step that waited, and how long after it
+        the engine heard it. The same event sent again adds nothing; an event the wait is not for adds nothing."""
+        settings = self.settings()
+        run = self.waiting_run("7")
+        seq = runlog.get(run).open_step.seq
+        happened = (datetime.now(timezone.utc) - timedelta(minutes=5)).isoformat(timespec="microseconds")
+        landed = EmitInput(event="lane.landed", repo=settings.repos[0], data={"pr": "7"}, at=happened)
+        asyncio.run(flow_acts.wake(Signals(), settings, landed))  # type: ignore[arg-type]
+        asyncio.run(flow_acts.wake(Signals(), settings, landed))  # type: ignore[arg-type]
+        asyncio.run(flow_acts.wake(Signals(), settings, EmitInput(event="lane.queued", data={"pr": "7"})))  # type: ignore[arg-type]
+        [woke] = [h for h in runlog.hooks(run) if h["phase"] == runlog.WOKE]
+        self.assertEqual((woke["seq"], woke["name"], woke["kind"], woke["ts"]), (seq, "lane.landed", "event", happened))
+        self.assertGreaterEqual(woke["seconds"], 300)  # heard five minutes after it happened
+
     def test_a_run_whose_step_ended_is_no_longer_woken(self):
         settings = self.settings()
         run = self.waiting_run("7")
@@ -177,10 +192,6 @@ class WakeTest(Base):
         client = Signals()
         asyncio.run(flow_acts.wake(client, settings, EmitInput(event="lane.landed", data={"pr": "7"})))  # type: ignore[arg-type]
         self.assertEqual(client.signals, [])
-
-
-if __name__ == "__main__":
-    unittest.main()
 
 
 class LaneCiIsTheLanes(unittest.TestCase):
@@ -200,3 +211,7 @@ class LaneCiIsTheLanes(unittest.TestCase):
         self.assertIsNone(service.signal_of(on, "ci.branch_failed", data, "ci.branch_failed:9", at))
         self.assertIsNotNone(service.signal_of(on, "ci.branch_failed", {**data, "branch": "factory/run-1"},
                                                "ci.branch_failed:10", at))  # a run's own branch still does
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -20,6 +20,7 @@ COST_KEYS = {"task_pattern", "plan_monthly_usd", "stale_hours", "web_search_usd"
 SCOPES = ("department", "project", "agent", "task", "capability")
 LIMITS = ("daily_spend_usd", "monthly_spend_usd", "monthly_call_count", "daily_tokens", "monthly_tokens", "run_spend_usd")
 BUDGET_KEYS = {"name", "warn", "danger", "hard", "runtime", *SCOPES, *LIMITS}
+REPO_ORG_KEYS = org_mod.MAP_KEYS  # a repo's [org] only maps its own skills; the org itself is the user file's
 SECTIONS = ("cost", "org", "budgets")  # [efficiency] belongs to config.Efficiency, which checks its keys; we read runtime_usage
 
 
@@ -187,7 +188,7 @@ def _budget(body, where: str, source: str, owner_repo: str | None) -> Budget:
     for key in ("warn", "danger"):
         if key in body:
             setattr(b, key, _num(body[key], f"{where}.{key}"))
-    if not 0 < b.warn < b.danger <= 100:
+    if not 0 < b.warn < b.danger <= 100:  # source: a percent's whole is 100
         raise CostConfigError(f"{where}: needs 0 < warn < danger ≤ 100 (percent of the limit)")
     if "hard" in body:
         if not isinstance(body["hard"], bool):

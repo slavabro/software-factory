@@ -58,6 +58,8 @@ class VersionTests(unittest.TestCase):
         self.assertEqual(versions.newer("5.9.0", ["6.0.0-insiders.1", "6.0.0"], "npm"), ["6.0.0"])
         self.assertEqual(versions.bump("2025.8.3", "2026.10.23"), "minor")
         self.assertEqual(versions.bump("2025.8.3", "2025.10.1"), "patch")
+        self.assertEqual([versions.is_calver(v) for v in ("2025.8.3", "1990.1", "250.1.0", "12.0")],
+                         [True, True, False, False])
 
     def test_bump_classes(self):
         self.assertEqual(versions.bump("1.2.3", "1.2.4"), "patch")
@@ -493,6 +495,14 @@ class RunnerAndScheduleTests(Repo):
         self.assertTrue(runner.acquire(lock))
         self.assertFalse(runner.acquire(lock))  # held by us, alive
         lock.unlink()
+
+    def test_the_runners_own_ends_are_never_a_code_a_command_ends_with(self):
+        # a command that exits 124 or 125 itself did not time out and was not stopped at the spend cap
+        log = (self.root / "c.log").open("w")
+        for code in (124, 125, 126):
+            got = runner._sh([sys.executable, "-c", f"raise SystemExit({code})"], self.root, dict(os.environ), log)
+            self.assertEqual(got, code)
+            self.assertNotIn(got, (runner._TIMED_OUT, runner._OVER_BUDGET, runner._BLOCKED))
 
     def test_timeout_kills_the_agent(self):
         log = (self.root / "t.log").open("w")

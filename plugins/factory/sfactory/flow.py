@@ -5,6 +5,7 @@
                                         the run's record in its PR kept up to date
     begin / end / execute / answer      record a step; the deterministic parts run here: an agent step's `before`
                                         and `after` actions, a script's commands
+    close(project, run_id, result)      end the run: the one way every run ends, each part of an end done once
     spend(project, pid, records, runs)  tokens and cost per step: by recorded run first, by stage otherwise
     preview(project, pid, changes)      the process with settings changed (validated, nothing written), and each
                                         change with its old value
@@ -323,7 +324,7 @@ def failure_text(results: list[dict[str, Any]], problem: str = "", declared: str
         return declared.strip()
     failed = next((r for r in reversed(results) if r["code"] != 0 and r["blocking"]), None)
     if failed is not None:
-        return f"`{failed['name']}` failed (exit {failed['code']}):\n" + "\n".join(failed["tail"][-WHY_LINES:])
+        return f"`{failed['name']}` failed ({causes.said(failed['code'])}):\n" + "\n".join(failed["tail"][-WHY_LINES:])
     return problem
 
 
@@ -537,8 +538,8 @@ def _advance(project: sdlc.Project, run: runlog.Run) -> dict[str, Any]:
     entries = plan(project, run.process)
     by, order = {e["id"]: e for e in entries}, [e["id"] for e in entries]
     while True:
-        if run.ended:
-            return {"state": "done", "result": run.result, "run": run.id}
+        if run.ended:  # ended before: what its end filed was told then
+            return {"state": "done", "result": run.result, "run": run.id, "events": []}
         if (open_step := run.open_step) is not None:
             view = _view(instructions(by[open_step.step], run, open_step.attempt), open_step.attempt, True)
             if agentsession.waiting_kind(run.id, open_step.step) == AGAIN:  # failed the same way again: a person decides
@@ -546,10 +547,9 @@ def _advance(project: sdlc.Project, run: runlog.Run) -> dict[str, Any]:
                         "outcomes": [CONTINUE, STOP]}
             return view
         target = _first(by, order) if not run.steps else _after(run, by, order)
-        if isinstance(target, tuple):
-            run = runlog.finish(run.id, target[1])
-            miss(run, by)
-            continue
+        if isinstance(target, tuple):  # the end: what it filed goes with it, for the executor to send (once)
+            closed = _close(project, run, target[1])
+            return {"state": "done", "result": closed["result"], "run": run.id, "events": closed["events"]}
         entry = by[target]
         if entry.get("when") and not run.data.get(entry["when"]):  # not asked for in this run: passed over
             runlog.begin(run.id, target)
@@ -620,14 +620,16 @@ def preapproved(project: sdlc.Project, run: runlog.Run, entry: dict[str, Any]) -
     step that read the work agreed), or there is no `data` and that step is a script (a rule the project set, applied
     by a command, says it may). No file, no pass: the person is asked. Once somebody has answered the step in this run,
     it always asks (who sent work back sees it again), unless the rule is a script's and the last answer was a yes:
-    that script then says whether the yes still stands for the work as it is now."""
+    that script then says whether the yes still stands for the work as it is now. A `data` rule passes the step once
+    in a run: a run that comes back to it (a build that widened the approved scope) asks, for what the step that
+    agreed never saw."""
     rule = entry.get("preapproved") or {}
     if not rule:
         return False
     need = rule["if_kept"]
     answers = [s.result for s in run.steps if s.step == entry["id"] and not s.auto]
     if "data" in rule:
-        if not run.data.get(rule["data"]) or answers:
+        if not run.data.get(rule["data"]) or any(s.step == entry["id"] for s in run.steps):
             return False
     elif plan_kind(project, run.process, need["from"]) != "script" or answers[-1:] not in ([], ["approved"]):
         return False
@@ -636,6 +638,59 @@ def preapproved(project: sdlc.Project, run: runlog.Run, entry: dict[str, Any]) -
 
 
 NOT_A_MISS = ("ok", "stopped", "budget", "interrupted")  # a person stopping a run, or its cost cap, says nothing about a checkpoint
+
+
+def close(project: sdlc.Project, run_id: str, result: str, *, workflow: str = "", says: str = "", cause: str = "",
+          who: str = "") -> dict[str, Any]:
+    """End the run: the one way every run ends (a routed end or failure, a person's stop, a place that cannot be made,
+    the cost cap, the engine failing it). Only the run's own workflow ends it (`driving`: Moved for another); a run
+    that has ended already is left as it is (`already`), so every part of an end is done once. `_close` says what."""
+    with driving(run_id, workflow) as run:
+        return _close(project, run, result, says=says, cause=cause, who=who)
+
+
+def _close(project: sdlc.Project, run: runlog.Run, result: str, *, says: str = "", cause: str = "",
+           who: str = "") -> dict[str, Any]:
+    """`close`, under the run's lock. Its open step ends as the run does (its session settled), nothing holds it, the
+    tasks its steps kept and did not file yet are filed (a filing that fails is said, never fails the end), the run
+    ends with why, a trusted step that let it fail loses its trust (`miss`) and its work's report is written.
+    Returns the end and the events of what it filed, for the executor to send."""
+    if run.ended:
+        return {"run": run.id, "result": run.result, "already": True, "events": []}
+    if (row := run.open_step) is not None:
+        agentsession.settle(run.id, row.step, row.seq)  # a question it still waited on was the person's wait
+        runlog.end(run.id, result, who=who, cause=cause)
+    runlog.hold(run.id, "")
+    filed, events = _file_kept(run)
+    ended = runlog.finish(run.id, result, says="\n".join(x for x in (says, filed) if x))
+    try:
+        by = {e["id"]: e for e in plan(project, run.process)}
+    except FlowError:
+        by = {}
+    miss(ended, by)
+    _report(project, ended)
+    return {"run": run.id, "result": ended.result, "already": False, "events": events}
+
+
+def _file_kept(run: runlog.Run) -> tuple[str, list[dict[str, Any]]]:
+    """The tasks the run's steps kept and no step filed yet, filed now (`tasks.steps.file_kept`): what failed to
+    file, said, and the events of what was filed."""
+    from .tasks import steps as task_steps
+
+    try:
+        return "", task_steps.file_kept(run, Path(run.root))
+    except task_steps.StepError as e:
+        return str(e), []
+
+
+def _report(project: sdlc.Project, run: runlog.Run) -> None:
+    """The run's work's report, from its end (reports/fill.py). Never fails the end: a report is read, the run is over."""
+    from .reports import fill
+
+    try:
+        fill.refresh(project, run)
+    except Exception as e:  # noqa: BLE001
+        print(f"factory: the report of run {run.id} was not written: {str(e)[:200]}", file=sys.stderr)
 
 
 def miss(run: runlog.Run, by: dict[str, dict[str, Any]]) -> list[str]:
@@ -751,13 +806,13 @@ def open_place(project: sdlc.Project, run: runlog.Run) -> runlog.Run:
     if ref is None:
         said = (f"{run.process} starts at the branch in `{project.processes[run.process]['starts_at']}`, "
                 "and it was given none")
-        runlog.finish(run.id, "failed", says=said)
+        close(project, run.id, "failed", says=said)
         raise FlowError(said)
     cfg = config_mod.load_committed(repo, run.id)
     env = {**runenv.start(cfg, place.worktree, run.id, place.branch), IN_FLOW: run.id}
     code, said = runner.prepare_run(cfg, place, env, process=run.process, ref=ref)
     if code:
-        runlog.finish(run.id, "failed", says=said)
+        close(project, run.id, "failed", says=said)
         raise FlowError(f"the run's worktree: {said}")
     runlog.set_root(run.id, str(place.worktree))
     return _reload(run.id)
@@ -1007,10 +1062,12 @@ def _reasons(project: sdlc.Project, run: runlog.Run, entry: dict[str, Any]) -> l
         said = next((str(o.get("note") or "").strip() for o in runlog.outputs(run.id) if o["seq"] == prev.seq), "")
         return [f"- {by[prev.step]['name']} failed" + (f": {_clip(said)}" if said else "") + "."]
     by = {e["id"]: e for e in plan(project, run.process)}
-    notes = {o["seq"]: str(o.get("note") or "").strip() for o in runlog.outputs(run.id)}
+    written = runlog.outputs(run.id)
+    notes = {o["seq"]: str(o.get("note") or "").strip() for o in written}
+    summaries = {o["seq"]: str(o.get("summary") or "").strip() for o in written}
     why = []
     for r in rows[mine[-1]:]:
-        if not _sends_back(r, by):
+        if not _sends_back(r, by) and not _routed(r, by):
             continue
         name, said = (by.get(r.step) or {}).get("name", r.step), notes.get(r.seq, "")
         if r.result in ("changes", "revise") and said:
@@ -1021,7 +1078,31 @@ def _reasons(project: sdlc.Project, run: runlog.Run, entry: dict[str, Any]) -> l
                        "Questions, then do that.")
         elif r.result in ("failed", "rejected"):
             why.append(f"- {name} {r.result}" + (f": {_clip(said)}" if said else "") + ".")
+        elif _routed(r, by):  # a passing word: what its command said is its summary
+            said = summaries.get(r.seq) or said
+            why.append(f"- {name} reported {r.cause}" + (f": {_clip(said)}" if said else "") + ".")
     return why[:REASONS_SHOWN]
+
+
+def _routed(row: runlog.StepRow, by: dict[str, dict[str, Any]]) -> bool:
+    """A step that passed reporting a word its `exits` routed (the build's wider scope, sent to the approval)."""
+    return row.result == "ok" and bool(row.cause) and row.cause in ((by.get(row.step) or {}).get("exits") or {})
+
+
+def goes_on(project: sdlc.Project, run: runlog.Run, entry: dict[str, Any]) -> str:
+    """What the step's own session is told when the run comes back to it with nothing sent back: its last attempt
+    ended done, a later step routed a word (and a person said yes to what it asked), and no failure, rejection or
+    request for changes came between. The session goes on from where it was, so only what is left is done; ""
+    when the step starts afresh."""
+    rows = [r for r in run.steps if r.ended]
+    mine = [i for i, r in enumerate(rows) if r.step in _mine(entry)]
+    if not mine or rows[mine[-1]].result != "ok":
+        return ""
+    by = {e["id"]: e for e in plan(project, run.process)}
+    since = rows[mine[-1] + 1:]
+    if any(_sends_back(r, by) for r in since) or not any(_routed(r, by) for r in since):
+        return ""
+    return feedback(project, run, entry)
 
 
 def _sends_back(row: runlog.StepRow, by: dict[str, dict[str, Any]]) -> bool:
@@ -1090,24 +1171,36 @@ def _previous_text(run: runlog.Run, last: runlog.StepRow, record: dict[str, Any]
     ]) + "\n"
 
 
-def _changes_text(project: sdlc.Project, root: Path, base: str, now: str) -> str:
-    """changes.md: each path that differs between the work as the step's last attempt left it (`base`) and the work
-    as this attempt began (`now`, the tree `_open_outputs` recorded), with the command that shows one path's patch:
-    the agent reads a diff only where it needs one. Git gets `REENTRY_GIT_TIMEOUT` per read: a hung git is "could not
-    be told", never a step that fails."""
+def _changes_text(project: sdlc.Project, root: Path, base: str, now: str, now_head: str = "") -> str:
+    """changes.md: each path of the branch's own that differs between the work as the step's last attempt left it
+    (`base`, its commit) and the work as this attempt began (`now`, the tree `_open_outputs` recorded, on the commit
+    `now_head`), with the command that shows one path's patch: the agent reads a diff only where it needs one. A path
+    only the catch-up merge of the default branch changed is the default branch's, not the branch's: it is counted in
+    one line, never listed (`outputs.branch_paths`; when that cannot be told every path is listed). Git gets
+    `REENTRY_GIT_TIMEOUT` per read: a hung git is "could not be told", never a step that fails."""
     title = "# What changed since your last attempt\n\n"
     files = None
+    theirs: list[dict[str, Any]] = []
     if base and now:
         try:
             files = outputs.changes(root, base, now, outputs.sort_rules(project.cfg), timeout=REENTRY_GIT_TIMEOUT)
+            branch = project.cfg.default_branch
+            mine = (outputs.branch_paths(root, base, base, branch, timeout=REENTRY_GIT_TIMEOUT) if now_head else None)
+            ours = outputs.branch_paths(root, now_head, now, branch, timeout=REENTRY_GIT_TIMEOUT) if mine is not None else None
+            if mine is not None and ours is not None:
+                theirs = [f for f in files if f["path"] not in mine | ours]
+                files = [f for f in files if f["path"] in mine | ours]
         except (OSError, subprocess.SubprocessError):  # a pruned base, no repo, a hung git: unknown, never a failure
             files = None
     if files is None:
         return title + "It could not be told: read the work as it is.\n"
+    merged = ([f"The merge of origin/{project.cfg.default_branch} brought in {len(theirs)} path(s) besides: not this "
+               "branch's change."] if theirs else [])
     if not files:
-        return title + "Nothing in the work changed.\n"
+        return title + "\n".join(["Nothing of the branch's own changed." if theirs else "Nothing in the work changed.",
+                                  *merged]) + "\n"
     lines = [f"{len(files)} path(s) changed. The patch of one: `git diff {base} -- <path>` (a path added since and "
-             "not committed shows no patch there: read the file itself).", ""]
+             "not committed shows no patch there: read the file itself).", *merged, ""]
     lines += [f"- {f['path']}: {f['change']}" + (f" (+{f['added']} -{f['removed']})" if f["added"] is not None else "")
               for f in files[:FILES_SHOWN]]
     if len(files) > FILES_SHOWN:
@@ -1115,11 +1208,63 @@ def _changes_text(project: sdlc.Project, root: Path, base: str, now: str) -> str
     return title + "\n".join(lines) + "\n"
 
 
+FULL_REVIEW = "full review"  # the person's words that ask a review gate to review in full (any case)
+
+
+def review_plan(project: sdlc.Project, run: runlog.Run, step: str, root: Path,
+                chosen: list[dict[str, Any]]) -> dict[str, Any] | None:
+    """What the review gate `step` of the run reviews when it runs again (`lenses.plan_review`), from state alone: its
+    latest attempt that ended ok and kept a report (`lenses.REPORT`), the person's words since (FULL_REVIEW asks for a
+    full one), the bar the step after it holds the report to (`factory:review-bar`'s `fix`), and the branch's own change
+    since that report's head (a path only the default branch's catch-up merge changed is not the branch's:
+    `outputs.branch_paths`). None when the step has not ended before in the run."""
+    rows = [r for r in run.steps if r.step == step and r.ended]
+    if not rows:
+        return None
+    records = {o["seq"]: o for o in runlog.outputs(run.id)}
+    earlier, since = None, rows[-1].seq
+    for r in reversed(rows):
+        if r.result == "ok" and any(k.get("name") == lenses.REPORT for k in records.get(r.seq, {}).get("kept") or []):
+            earlier, _ = lenses.read_report(outputs.folder(run.id, step, r.attempt) / lenses.REPORT)
+            since = r.seq
+            break
+    words = " ".join(str(records.get(r.seq, {}).get("note") or "") for r in run.steps
+                     if r.seq > since and r.result in ("changes", "revise"))
+    entries = plan(project, run.process)
+    order = [e["id"] for e in entries]
+    bars = [e for e in entries[order.index(step) + 1:] if e["block"] == lenses.BAR_BLOCK] if step in order else []
+    bar = lenses.bar_of(input_values(project, run, bars[0], 1).get("fix", "")) if bars else lenses.bar_of("")
+    moved: list[str] | None = None
+    added: list[str] = []
+    head = str((earlier or {}).get("head") or "")
+    if earlier is not None and head:
+        branch = project.cfg.default_branch
+        try:
+            names = outputs._git(root, "diff", "--name-only", "-z", "--no-renames", head, "HEAD",
+                                 timeout=REENTRY_GIT_TIMEOUT)
+            mine = outputs.branch_paths(root, head, head, branch, timeout=REENTRY_GIT_TIMEOUT)
+            ours = outputs.branch_paths(root, "HEAD", "HEAD", branch, timeout=REENTRY_GIT_TIMEOUT)
+            if mine is not None and ours is not None:
+                moved = [n for n in names.split("\0") if n and n in mine | ours]
+                if moved:
+                    added = lenses.added_lines(outputs._git(root, "diff", "-U0", "--no-renames", head, "HEAD", "--",
+                                                            *moved, timeout=REENTRY_GIT_TIMEOUT))
+        except (OSError, subprocess.SubprocessError):  # a head git no longer has, a hung git: unknown, so full
+            moved = None
+    calls = ({c["name"] for c in lenses.calls_for(project.cfg, "code", paths=moved, added=added)["lenses"]}
+             if moved else set())
+    rules = config_mod.protected_paths(project.cfg)
+    rules_moved = bool(moved and lenses.matching([*rules, *(f"{r}/**" for r in rules), "CLAUDE.md", "**/CLAUDE.md"],
+                                                 moved))
+    return lenses.plan_review(chosen, earlier=earlier, asked_full=FULL_REVIEW in words.lower(), moved=moved,
+                              moved_calls=calls, rules_moved=rules_moved, bar=bar)
+
+
 def _write_reentry(project: sdlc.Project, run: runlog.Run, entry: dict[str, Any], row: runlog.StepRow) -> None:
     """Write the files `reentry_files` names that are missing: once per attempt, so a begin tried again changes
     nothing and one cut off before it wrote them writes the rest. Called after `_open_outputs`, which recorded the tree
-    this attempt begins from (after the catch-up merge), so changes.md holds what the merge brought in and never the
-    attempt's own work. Each file is written whole (a temporary file, then a rename). A file that cannot be written
+    this attempt begins from (after the catch-up merge), so changes.md never holds the attempt's own work, and counts
+    what the merge brought in apart from the branch's own change. Each file is written whole (a temporary file, then a rename). A file that cannot be written
     (`OSError`, a folder it may not look in among them) is left unwritten: the step begins as usual."""
     try:
         missing = [p for p in reentry_files(run, entry, row.attempt) if not p.exists()]
@@ -1133,7 +1278,8 @@ def _write_reentry(project: sdlc.Project, run: runlog.Run, entry: dict[str, Any]
             "previous.md": lambda: _previous_text(run, last, record),
             "changes.md": lambda: _changes_text(project, Path(run.root),
                                                 record.get("head") or record.get("after") or "",
-                                                records.get(row.seq, {}).get("base") or ""),
+                                                records.get(row.seq, {}).get("base") or "",
+                                                records.get(row.seq, {}).get("head") or ""),
         }
         missing[0].parent.mkdir(parents=True, exist_ok=True)
         for path in missing:
@@ -1178,32 +1324,19 @@ def head_moved(run: runlog.Run, row: runlog.StepRow) -> str:
 
 COMMIT_FILES = 8  # paths a step's commit message names; the rest are counted
 COMMIT_SUBJECT = 100  # characters of a step commit's subject line, at most
-# Conventional Commits 1.0.0 (https://www.conventionalcommits.org/en/v1.0.0/): `feat` is a commit that adds a feature,
-# `fix` one that patches a bug, and other types may be used. A task's kind names the type; one the spec has no word
-# for is its own type.
-CONVENTIONAL_TYPES = {"feature": "feat", "bug": "fix"}
 UNREAD = targets.UNREAD
 
 
 def commit_message(project: sdlc.Project, run: runlog.Run, row: runlog.StepRow, entry: dict[str, Any], ok: bool,
                    files: list[dict[str, Any]]) -> str:
     """The message of the commit a step's changes land as, on main too (the lane fast-forwards), and the only way a
-    commit of a run is named (an agent makes none: `head_moved`), in the project's style (`[commits] style`): plain,
-    its subject names the run's subject ("#12") and what it is ("Build: Export to CSV"); conventional, the type its
-    task's kind names (CONVENTIONAL_TYPES; the flow when it has no task), the subject as its scope and the task's
-    title ("fix(#12): Export to CSV"). The body: the files it changed, the step, run and attempt it came from, then the
+    commit of a run is named (an agent makes none: `head_moved`). Its subject is the work's name with the step, in the
+    project's style (`delivery.headline`, which names the PR too). The body: the files it changed, the step, run and attempt it came from, then the
     subject's reference as a PR names it ("Part of #12", `targets` `mention`), last, where a trailer is read. What
     cannot be read (a task not in the board's copy, a tracker that cannot be opened) is left out: the commit is never
     refused."""
-    shown, mention = targets.naming(project.cfg, run.target, run.subject)
-    found = targets.found(project.cfg, run.target, run.subject) if shown else None
-    title = found.title if found else ""
-    if project.cfg.commits.style == "conventional":
-        kind = found.value if found and run.target == targets.TASK.key else ""
-        subject = (f"{CONVENTIONAL_TYPES.get(kind, kind) or run.process}" + (f"({shown})" if shown else "")
-                   + f": {title or entry['name']}")
-    else:
-        subject = " ".join(p for p in (shown, f"{entry['name']}: {title}" if title else entry["name"]) if p)
+    _, mention = targets.naming(project.cfg, run.target, run.subject)
+    subject = delivery.headline(project.cfg, run, entry["name"])
     if len(subject) > COMMIT_SUBJECT:
         subject = subject[:COMMIT_SUBJECT - 1].rstrip() + "…"
     paths = [f["path"] for f in files]
@@ -1309,7 +1442,7 @@ def run_action(root: Path, action: dict[str, Any], env: dict[str, str], log: Pat
         except subprocess.TimeoutExpired:
             runner.stop_group(proc)
             wrote = gh_mod.without_hints(proc.communicate()[0] or "")
-            code, output = 124, wrote + ("\n" if wrote and not wrote.endswith("\n") else "") + f"timed out after {timeout} s"
+            code, output = causes.TIMED_OUT, wrote + ("\n" if wrote and not wrote.endswith("\n") else "") + f"timed out after {timeout} s"
         except BaseException:
             runner.stop_group(proc)  # the step stopped under it: the command goes, with all it started
             raise
@@ -1350,7 +1483,7 @@ def _why(results: list[dict[str, Any]]) -> str:
     if failed is None:
         return ""
     said = "\n".join(failed["tail"][-WHY_LINES:]).strip()
-    head = f"`{failed['name']}` failed (exit {failed['code']})"
+    head = f"`{failed['name']}` failed ({causes.said(failed['code'])})"
     if failed.get("log"):
         head += f"\nFull output: {failed['log']}"
     return head + (f":\n{said}" if said else "")[:1500]
@@ -1512,13 +1645,34 @@ def check(project: sdlc.Project, run_id: str, step: str, attempt: int = 0,
         return {"ok": ok, "hooks": results, "why": why, "feedback": said, "asks": asks}
 
 
+def stuck(run_id: str, step: str, fact: str) -> str:
+    """The open agent step's session made a failing call again, failing the same way, with nothing changed between
+    (agentresult.Repeats; `fact` says which): a cause under the one rule, as a failing check is. The first time "",
+    and the session goes on told so (`stuck_feedback`); the same again in this run, the question its open step now
+    waits on, whose `continue` gives the session the answer (`answer_prompt`)."""
+    with _one(run_id, step):
+        run = _reload(run_id)
+        row = run.open_step
+        if row is None or row.step != step:
+            return ""
+        asks = _failed_again(run_id, row, runlog.CHANGE, fact, fact, ends="")
+        if asks:
+            agentsession.ask(run_id, step, asks, AGAIN)
+        return asks
+
+
+def stuck_feedback(fact: str) -> str:
+    """What a session that repeated a failing call is told as it goes on."""
+    return f"{fact}. Change something before trying it again, or ask."
+
+
 def check_feedback(results: list[dict[str, Any]]) -> str:
     """The next prompt to the agent when a check failed: which check, and what it printed."""
     failed = next((r for r in reversed(results) if r["code"] != 0 and r["blocking"]), None)
     if failed is None:
         return ""
     shown = "\n".join(failed["tail"][-WHY_LINES:])
-    return (f"The check `{failed['name']}` ran after you said you were done and failed (exit {failed['code']}). "
+    return (f"The check `{failed['name']}` ran after you said you were done and failed ({causes.said(failed['code'])}). "
             f"Its output:\n\n{shown}\n\nFix what it names, then say you are done; the check runs again.")
 
 
@@ -1616,6 +1770,43 @@ def _execute(project: sdlc.Project, run_id: str, step: str, act: Act | None,
             "announce": entry.get("announce", "") if ok else "",
             "events": outputs.read_events(out) if ok else [],
             "starts": outputs.read_starts(out) if ok else [], "hands_over": entry.get("hands_over", [])}
+
+
+@dataclass(frozen=True)
+class TriggerAnswer:
+    """What a flow that decides at its trigger found, read before a run of it is recorded."""
+
+    idle: bool  # every command passed and its word is `idle`: no run starts
+    said: str  # its summary; for a read that failed, which command and its exit
+
+
+def read_at_trigger(project: sdlc.Project, pid: str, *, executor: str = "engine", target: str = targets.PROJECT.key,
+                    subject: str = "", data: dict[str, str] | None = None, who: str = "factory",
+                    trigger: str = "event", event: str = "") -> TriggerAnswer | None:
+    """The answer of a flow that decides at its trigger (sdlc.trigger_read), read before a run of it is recorded: its
+    first step's own commands, run as the step runs them (run_action, the step's environment for the run that would
+    start, a folder of their own for what they leave), with nothing recorded here. None for a flow that does not
+    decide at its trigger. Only `idle` from commands that all passed starts no run: work, another word or a read that
+    failed records the run as any start, and the step runs in it and says what it found."""
+    read = sdlc.trigger_read(project, pid)
+    if read is None:
+        return None
+    entry = {e["id"]: e for e in plan(project, pid)}[read["id"]]
+    with tempfile.TemporaryDirectory(prefix="factory-trigger-") as tmp:
+        probe = runlog.Run(id="", project=project.cfg.project, root=tmp, process=pid, target=target, subject=subject,
+                           who=who, session="", executor=executor, billing="plan", started="", event=event,
+                           data=dict(data or {}), trigger=trigger)
+        out = Path(tmp) / f"{entry['id']}-1"
+        out.mkdir()
+        env = {**_env(probe, entry["id"], "run", 1), "FACTORY_OUT": str(out),
+               "FACTORY_RESULT": str(outputs.result_path(out))}
+        for command in step_commands(project, probe, entry):
+            got = run_action(Path(tmp), {"run": command, "name": command}, env)
+            if got["code"] != 0:
+                return TriggerAnswer(False, f"the read failed: `{command}` exited {got['code']}")
+        said = outputs.read_result(out)[0] or ""
+        idle = outputs.read_outcome(out) == sdlc.IDLE
+        return TriggerAnswer(idle, said or ("nothing to do" if idle else "work to do"))
 
 
 def changed_paths(root: str, default_branch: str) -> list[str]:
@@ -1832,9 +2023,7 @@ def _answer_again(project: sdlc.Project, run: runlog.Run, step: str, outcome: st
     if row is None or row.step != step:
         return {"step": step, "ok": True, "result": outcome}
     if outcome == STOP:
-        agentsession.settle(run.id, step, row.seq)
-        runlog.end(run.id, "stopped", who=who)
-        runlog.finish(run.id, "stopped", says=note)
+        _close(project, _reload(run.id), "stopped", says=note, who=who)
     elif asked is not None and asked.get("ends"):
         agentsession.settle(run.id, step, row.seq)
         runlog.end(run.id, str(asked["ends"]), cause=str(asked.get("class") or runlog.CHANGE))
@@ -2005,27 +2194,16 @@ def run_timelines(runs: Iterable[runlog.Run], records: list[Any]) -> list[dict[s
     return out
 
 
-def model_id(alias: str) -> str:
-    """A catalog alias (opus, sonnet, haiku) as the newest model id the price table knows, e.g. claude-opus-5-5."""
-    from .usage import DEFAULT_PRICES
-
-    def version(name: str) -> tuple[int, ...]:
-        return tuple(int(x) for x in name.split("-")[2:] if x.isdigit())
-
-    known = [m for m in DEFAULT_PRICES.models if m.startswith(f"claude-{alias}-")]
-    return max(known, key=version) if known else alias
-
-
 def estimate(spend: dict[str, Any], models: Iterable[str]) -> dict[str, Any]:
     """What one session of a step would cost on each model, from the step's own token mix over the window."""
-    from .usage import DEFAULT_PRICES
+    from .usage import DEFAULT_PRICES, newest
 
     sessions = max(spend.get("sessions") or 0, 1)
     if not spend.get("tokens"):
         return {"tokens": 0, "per_model": {}}
     per = {k: spend[k] / sessions for k in ("input", "output", "cache_write", "cache_read")}
     return {"tokens": int(spend["tokens"] / sessions), "per_model": {
-        m: round(DEFAULT_PRICES.cost(model_id(m), int(per["input"]), int(per["output"]), int(per["cache_write"]), 0,
+        m: round(DEFAULT_PRICES.cost(newest(m), int(per["input"]), int(per["output"]), int(per["cache_write"]), 0,
                                      int(per["cache_read"]))[0], 2) for m in models}}
 
 

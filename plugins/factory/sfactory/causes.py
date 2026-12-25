@@ -21,6 +21,21 @@ ENGINE = "engine"  # a step failure cause, of the world's class: the engine fail
 RESUMED = "resumed"  # a step cause's mark: it ended interrupted or failed and a person resumed the run: it runs again.
 # The class it failed with stays after the mark ("resumed:change", `resume`), so the ruler still reads it.
 
+# A step that ends with it says the world kept it from its work, not the change: the catalog's reader gives it to every
+# script step as its `transient_exits` (sdlc.load_catalog), and merge and look end with it.
+TEMPFAIL = 75  # source: sysexits.h, EX_TEMPFAIL ("temporary failure, indicating something that is not really an error")
+
+# The end the factory gives a command it stopped at its time limit, told apart from every code a command ends with: an
+# exit status is 0 to 255, and a command a signal ended is minus the signal's number, so it is below minus every
+# signal's (the runner's own ends follow it down).
+TIMED_OUT = -signal.NSIG - 1
+
+
+def said(code: int) -> str:
+    """How a command ended, in words: `timed out` when the factory stopped it at its limit, else `exit N`."""
+    return "timed out" if code == TIMED_OUT else f"exit {code}"
+
+
 _WORLD_ROWS = (ENGINE, "transient")  # "transient": the world's class in rows written before it had its name
 
 
@@ -32,7 +47,8 @@ STOPPING = frozenset({signal.SIGHUP, signal.SIGINT, signal.SIGKILL, signal.SIGTE
 def stopped(code: int) -> bool:
     """An exit code that says a signal from outside ended the command: negative, as Python reports a process a signal
     ended, or 128 plus the signal's number, as a shell reports its child's. Not the change's failure: the world's."""
-    number = -code if code < 0 else code - 128 if code > 128 else 0
+    number = -code if code < 0 else code - 128 if code > 128 else 0  # source: POSIX sh, 2.8.2: a command a signal
+    # ended exits with 128 plus the signal's number
     return number in STOPPING
 
 

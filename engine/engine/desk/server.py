@@ -40,6 +40,7 @@ from concurrent.futures import Future, ThreadPoolExecutor
 from concurrent.futures import TimeoutError as FutureTimeout
 from dataclasses import dataclass, field, replace
 from functools import partial
+from http import HTTPStatus
 from datetime import timedelta
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -71,7 +72,9 @@ T = TypeVar("T")
 CONNECT_TIMEOUT = 5.0  # seconds to reach the engine's Temporal server
 READ_TIMEOUT = 60.0  # seconds a page's reads may take
 ACTION_TIMEOUT = 300.0  # seconds a change may take (adding a repo fetches it and every other repo)
-BODY_LIMIT = 512 * 1024  # bytes a form may have (a task's description, url-encoded, with what it was)
+# The most a request's body may hold: the largest a provider's webhook sends, the one body that comes before anything
+# says who sent it (a Desk form or the API's JSON is far smaller).
+BODY_LIMIT = max(p.payload_bytes for p in hooks.PROVIDERS.values())
 REQUEST_TIMEOUT = 30  # seconds a client may take to send its request
 TEXT_LIMIT = 512 * 1024  # a log or notebook shows its last this many bytes
 KEPT_LIMIT = keptpage.LIMIT  # a kept file shows at most this many bytes
@@ -1438,13 +1441,14 @@ class Handler(BaseHTTPRequestHandler):
             except Exception as e:  # noqa: BLE001 — a bug in a page: a short error, never a dead server
                 resp = refused(500, f"Solo Desk: this page failed: {_short(e)}\n")
         body = resp.body if isinstance(resp.body, bytes) else resp.body.encode()
-        if self.command == "GET" and resp.status == 200 and resp.content_type.startswith("text/html"):
+        if self.command == "GET" and resp.status == HTTPStatus.OK and resp.content_type.startswith("text/html"):
             tag = '"' + hashlib.sha256(body).hexdigest()[:20] + '"'  # a live region asks again: unchanged costs nothing
             resp.headers["ETag"] = tag
             if self.headers.get("If-None-Match") == tag:
                 resp, body = Response(304, b"", resp.content_type, {"ETag": tag}), b""
         self.send_response(resp.status)
-        sized = {} if resp.status == 304 else {"Content-Type": resp.content_type, "Content-Length": str(len(body))}
+        sized = {} if resp.status == HTTPStatus.NOT_MODIFIED else {"Content-Type": resp.content_type,
+                                                                   "Content-Length": str(len(body))}
         for key, value in {**HEADERS, **resp.headers, **sized}.items():
             self.send_header(key, value)
         self.end_headers()
@@ -1457,7 +1461,7 @@ class Handler(BaseHTTPRequestHandler):
 
     def log_request(self, code: int | str = "-", size: int | str = "-") -> None:
         """Only failures, and never the query (a first visit carries the token)."""
-        if str(code).isdigit() and int(code) >= 500:
+        if str(code).isdigit() and int(code) >= HTTPStatus.INTERNAL_SERVER_ERROR:
             sys.stderr.write(f"factory desk: {self.command} {urlsplit(self.path).path} {code}\n")
 
     def log_message(self, format: str, *args: Any) -> None:

@@ -25,6 +25,7 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
+from http import HTTPStatus
 from pathlib import Path
 from typing import Any
 
@@ -101,7 +102,7 @@ def _call(url: str, path: str, body: dict[str, Any] | None, token: str | None = 
             why = json.loads(e.read())["error"]["message"]
         except (ValueError, KeyError, TypeError):
             why = f"HTTP {e.code}"
-        raise (Rejected if e.code == 401 and token else AgentError)(why) from None
+        raise (Rejected if e.code == HTTPStatus.UNAUTHORIZED and token else AgentError)(why) from None
     except (ValueError, KeyError, TypeError):
         raise AgentError(f"the control plane at {url} answered something that isn't its API") from None
     except (urllib.error.URLError, TimeoutError, OSError) as e:

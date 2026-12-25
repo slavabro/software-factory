@@ -14,13 +14,14 @@ Project and department: every finding carries the project (the repo, worktrees f
 that owns the work, resolved per session as `department_of` says, so fixes are grouped by who owns them.
 
 Usage and pricing: `usage.py` (F-31) owns per-message usage records and the price table. This module reads the
-richer event stream it needs (tool calls, their inputs and result sizes, errors, prompts) itself; once usage.py
-lands, `Turn` should come from its records and `price` from its table, so the two never disagree on a dollar.
+richer event stream it needs (tool calls, their inputs and result sizes, errors, prompts) itself, and prices it from
+usage's table (`price`), so the two never disagree on a dollar.
 """
 
 from __future__ import annotations
 
 import datetime as dt
+import functools
 import hashlib
 import json
 import os
@@ -37,7 +38,9 @@ from pathlib import Path
 
 from . import identity
 from . import runner
+from . import sdlc, usage
 from .config import Config, Efficiency
+from .ui import fmt as ui_fmt
 
 # Where unattended runs keep their worktrees: `factory run` (runner.HOME) and the engine (engine/engine/settings.py).
 ENGINE_STATE = Path(os.environ.get("FACTORY_ENGINE_STATE", "~/.local/state/solo")).expanduser()
@@ -71,28 +74,12 @@ DEFAULT_CORRECTIONS = {
     "why": r"^why (did|do|are|is|would|didn'?t|not|does|should)\b",
 }
 
-# $ per million tokens: (input, output, 5-minute cache write, 1-hour cache write, cache read), first match wins.
-# TODO(F-33, PR #26): usage.py owns the price table. These rows mirror its values for the models in use so both
-# report the same dollar; when #26 lands, `price` reads usage.py's table and this list goes.
+# $ per million tokens: (input, output, 5-minute cache write, 1-hour cache write, cache read), from usage's price table
 Price = tuple[float, float, float, float, float]
-PRICES: list[tuple[str, Price]] = [
-    (r"<synthetic>", (0, 0, 0, 0, 0)),
-    (r"opus-5-5", (4, 20, 5, 8, 0.20)),
-    (r"opus-4(-1)?(-\d{8})?$|opus-4-1|claude-3-opus", (15, 75, 18.75, 30, 1.50)),
-    (r"opus", (5, 25, 6.25, 10, 0.50)),
-    (r"sonnet-5-5", (2, 10, 2.5, 4, 0.10)),
-    (r"sonnet-5", (2, 10, 2.5, 4, 0.20)),
-    (r"sonnet", (3, 15, 3.75, 6, 0.30)),
-    (r"haiku-5", (0.10, 0.50, 0.125, 0.20, 0.01)),
-    (r"haiku-4", (1, 5, 1.25, 2, 0.10)),
-    (r"haiku", (0.8, 4, 1.0, 1.6, 0.08)),
-]
-DEFAULT_PRICE: Price = (3, 15, 3.75, 6, 0.30)
-CHEAPER_TIER_SAVING = 0.6  # share of cost a move one tier down saves (top tier to mid tier at list prices)
 
 # Runtime usage, one JSON object per line. Required: ts, model. Everything else defaults as shown; a call that names
 # no department is unassigned. A line of a schema newer than this reader is refused.
-RUNTIME_SCHEMA = 2
+RUNTIME_SCHEMA = 2  # source: the runtime usage format, RUNTIME_FIELDS below and docs/tasks/F-32-efficiency-scout.md
 RUNTIME_FIELDS = {
     "v": "schema version, 2 (optional)",
     "ts": "ISO 8601 time of the call",
@@ -216,11 +203,34 @@ class Session:
         return any(a < c <= b for c in self.compactions)
 
 
+@functools.cache
+def tiers() -> tuple[str, ...]:
+    """The model tiers, the dearest first: the catalog's aliases (opus, sonnet, haiku)."""
+    return tuple(sdlc.load_catalog().models)
+
+
 def price(model: str) -> Price:
-    for pattern, row in PRICES:
-        if re.search(pattern, model or ""):
-            return row
-    return DEFAULT_PRICE
+    """A model's list price from the one price table (usage.DEFAULT_PRICES); a name that only says its tier ("sonnet")
+    is that tier's newest model. A model the table does not know is unpriced: 0, never another model's price."""
+    known = usage.DEFAULT_PRICES.price(model)
+    if known is None and (tier := next((t for t in tiers() if t in (model or "").lower()), "")):
+        known = usage.DEFAULT_PRICES.price(usage.newest(tier))
+    if known is None:
+        return (0, 0, 0, 0, 0)
+    return known.input, known.output, known.cache_write_5m, known.cache_write_1h, known.cache_read
+
+
+def tier_down_saving(r: dict) -> float:
+    """What a runtime call would have cost less one tier down: what it cost, times the share its own tokens save at the
+    next tier's newest model's list prices. 0 for a model with no tier below it, or with no price."""
+    name, order = usage.canonical_model(r["model"]), tiers()
+    tier = next((i for i, t in enumerate(order) if name.startswith(f"claude-{t}-")), None)
+    if tier is None or tier + 1 >= len(order):
+        return 0.0
+    tokens = (r["input_tokens"], r["output_tokens"], r["cache_write_tokens"], 0, r["cache_read_tokens"])
+    own = usage.DEFAULT_PRICES.cost(r["model"], *tokens)[0]
+    down = usage.DEFAULT_PRICES.cost(usage.newest(order[tier + 1]), *tokens)[0]
+    return r["cost_usd"] * (1 - down / own) if own else 0.0
 
 
 def _ts(value) -> float:
@@ -614,7 +624,7 @@ def _sum(s: Session, calls: list[Call]) -> tuple[int, float]:
 
 
 def _top(counter: Counter, n: int = 5, unit: str = "") -> list[str]:
-    return [f"{k} ({_tok(v)} {unit})" if unit else f"{k} ×{v}" for k, v in counter.most_common(n)]
+    return [f"{k} ({ui_fmt.tokens(v)} {unit})" if unit else f"{k} ×{v}" for k, v in counter.most_common(n)]
 
 
 class Scout:
@@ -755,8 +765,8 @@ class Scout:
         if over:
             usd = sum((t.context - limit) * price(t.model)[4] / 1e6 for t in over)
             self.add(s, "long-context", (sum(t.context - limit for t in over), usd), len(over),
-                     f"{len(over)} requests carried over {int(limit // 1000)}k tokens of context "
-                     f"(peak {max(t.context for t in over) // 1000}k, {len(s.compactions)} compactions)")
+                     f"{len(over)} requests carried over {ui_fmt.tokens(limit)} tokens of context "
+                     f"(peak {ui_fmt.tokens(max(t.context for t in over))}, {len(s.compactions)} compactions)")
 
     def people(self, s: Session) -> None:
         prompted = [c for c in s.calls if c.prompted and c.name not in ASK_TOOLS]
@@ -818,7 +828,7 @@ class Scout:
             usd = sum(extra * price(s.turns[0].model)[4] * len(s.turns) / 1e6 for s in group)
             skills = sum((s.skills for s in group), Counter())
             self.add(None, "base-context", (int(extra * sum(len(s.turns) for s in group)), usd), len(group),
-                     f"sessions start at {int(base) // 1000}k tokens of context (budget {int(limit) // 1000}k), "
+                     f"sessions start at {ui_fmt.tokens(base)} tokens of context (budget {ui_fmt.tokens(limit)}), "
                      f"carried by every request; skills and commands used over {len(group)} sessions listed",
                      _top(skills, 8) or ["no skill invoked"], repo=repo, department=owner)
 
@@ -906,7 +916,8 @@ class Scout:
             top = [r for r in rs if any(fnmatch(r["model"], g) for g in self.eff.expensive_models)]
             if len(top) >= 5 and statistics.median(r["output_tokens"] for r in top) <= self.lim("runtime_trivial_output_tokens"):
                 cost = sum(r["cost_usd"] for r in top)
-                self.add(None, "runtime-expensive-model", (sum(_rt_tokens(r) for r in top), cost * CHEAPER_TIER_SAVING),
+                self.add(None, "runtime-expensive-model", (sum(_rt_tokens(r) for r in top),
+                                                           sum(tier_down_saving(r) for r in top)),
                          len(top), f"{label} runs a top-tier model for short answers "
                          f"(median {int(statistics.median(r['output_tokens'] for r in top))} output tokens, ${cost:.2f})",
                          sorted({r["model"] for r in top})[:3], repo=repo, department=dept)
@@ -1137,10 +1148,6 @@ def scan(cfg: Config, since: str | None = None, all_repos: bool | None = None, p
 PER_DETECTOR = 3
 
 
-def _tok(n: float) -> str:
-    return f"{n / 1e6:.1f}M" if n >= 1e6 else (f"{n / 1e3:.0f}k" if n >= 1e3 else str(int(n)))
-
-
 def _cell(text: str) -> str:
     return text.replace("|", "/").replace("\n", " ")
 
@@ -1150,7 +1157,7 @@ def markdown(report: Report, top: int = 20) -> str:
         f"# Efficiency scan: {report.scope}, since {report.since} UTC",
         "",
         f"{report.sessions} sessions ({report.factory_runs} factory runs) and {report.subagents} subagents · "
-        f"${report.usd:,.2f} estimated · {_tok(report.tokens)} tokens · cache reads {report.cache_read_share:.0%} of input",
+        f"${report.usd:,.2f} estimated · {ui_fmt.tokens(report.tokens)} tokens · cache reads {report.cache_read_share:.0%} of input",
     ]
     if report.runtime_calls:
         out.append(f"Runtime: {report.runtime_calls} model calls, ${report.runtime_usd:,.2f}")
@@ -1167,7 +1174,7 @@ def markdown(report: Report, top: int = 20) -> str:
             "|---|---|---|---|---|---|---|---|---|---|"]
     for i, f in enumerate(priced[:top], 1):
         sess = short_id(f.session) if f.session else (", ".join(short_id(x) for x in f.sessions[:3]) or "all")
-        out.append(f"| {i} | {f.detector} | ${f.usd:,.2f} | {_tok(f.tokens)} | {f.project} | {f.department} | {sess} ({f.source}) | "
+        out.append(f"| {i} | {f.detector} | ${f.usd:,.2f} | {ui_fmt.tokens(f.tokens)} | {f.project} | {f.department} | {sess} ({f.source}) | "
                    f"{f.when} | {_cell(f.what)} | {_cell('; '.join(f.items[:4]))} |")
     if not priced:
         out.append("| — | nothing above the thresholds | | | | | | | | |")
@@ -1239,7 +1246,7 @@ def show_text(s: Session) -> str:
     lines = [head, f"{'turn':>5}  {'when':16}  {'tool':12}  {'result':>7}  {'$':>7}  flags  target"]
     for r in timeline(s):
         flags = ("E" if r["error"] else "-") + ("P" if r["prompted"] else "-") + ("S" if r["sleep"] else "-")
-        lines.append(f"{r['turn']:>5}  {r['when']:16}  {r['tool'][:12]:12}  {_tok(r['result_tokens']):>7}  "
+        lines.append(f"{r['turn']:>5}  {r['when']:16}  {r['tool'][:12]:12}  {ui_fmt.tokens(r['result_tokens']):>7}  "
                      f"{r['usd']:>7.3f}  {flags:5}  {r['target']}{' [' + r['span'] + ']' if r['span'] else ''}")
     lines.append("flags: E = error, P = waited for approval, S = slept")
     return "\n".join(lines)

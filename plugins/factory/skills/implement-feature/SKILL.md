@@ -17,7 +17,7 @@ for building (its test layout, its conventions). Follow it as you follow the rep
 ## 1. Find the design and the task
 
 - No key: stop. Interactive runs ask for one; list the open tasks with `factory task board`.
-- `factory task show KEY --json` gives the task (fields, parent, the ask). `factory task design-path KEY` prints where
+- `factory task show KEY --json` gives the task (fields, parent, the ask: its body and `comments`). `factory task design-path KEY` prints where
   its design lives: use what it prints, never build the path yourself. A design split into parts (a backend file, a
   frontend file) sits beside the main file: read them all.
 - No design: say the task has none yet and stop. It needs the design stage first.
@@ -151,5 +151,8 @@ commit.
 Say: task key and name, the design's path, files created and changed, checklist items done out of total, the status of
 each acceptance criterion, the named tests' result, and what comes next (docs, then completion).
 
-Boundaries: never edit the project's rules (its skills folders, `.factory.toml`, the SDLC folder `.factory/`); a build
-that seems to need one stops and asks, or records it as an open question.
+Boundaries: never edit the project's rules (its skills folders, `.factory.toml`, the SDLC folder `.factory/`) beyond
+the rules files the approved design's `## Scope` lists; the guard holds every other. A build that needs one more adds
+it to the design's `## Scope` `files`, says in its Open Questions what the file must grant and why, does the rest of
+the work, and returns done without touching that file: the step after it takes the run back to the person, who
+approves the wider scope, and this same session goes on to write it and what depends on it.

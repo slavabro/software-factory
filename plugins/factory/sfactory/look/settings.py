@@ -20,8 +20,6 @@ from pathlib import Path
 
 SCHEMES = ("light", "dark")
 KEYS = ("serve", "ready", "start_seconds", "widths", "schemes", "settle_ms", "browser")
-WIDTHS = (200, 4000)  # the narrowest and widest viewport a look may take, in CSS pixels
-SETTLE_MS = (0, 10000)
 
 
 class LookSettingsError(ValueError):
@@ -39,14 +37,14 @@ class LookSettings:
     browser: str = ""
 
 
-def _whole(value: object, low: int, high: int) -> bool:
-    return isinstance(value, int) and not isinstance(value, bool) and low <= value <= high
+def _whole(value: object, low: int) -> bool:
+    return isinstance(value, int) and not isinstance(value, bool) and value >= low
 
 
 def widths_problem(widths: object) -> str:
     """"" when `widths` is a non-empty list of whole pixels in range, else what is wrong."""
-    if not isinstance(widths, (list, tuple)) or not widths or not all(_whole(w, *WIDTHS) for w in widths):
-        return f"`widths` are whole pixels from {WIDTHS[0]} to {WIDTHS[1]}"
+    if not isinstance(widths, (list, tuple)) or not widths or not all(_whole(w, 1) for w in widths):
+        return "`widths` are whole pixels, at least 1"
     return ""
 
 
@@ -57,7 +55,7 @@ def schemes_problem(schemes: object) -> str:
 
 
 def settle_problem(settle: object) -> str:
-    return "" if _whole(settle, *SETTLE_MS) else f"`settle_ms` is {SETTLE_MS[0]} to {SETTLE_MS[1]}"
+    return "" if _whole(settle, 0) else "`settle_ms` is whole milliseconds, 0 or more"
 
 
 def parse(raw: object, where: Path | str) -> LookSettings:
@@ -80,6 +78,6 @@ def parse(raw: object, where: Path | str) -> LookSettings:
     if not ready.startswith("/"):
         raise LookSettingsError(f"{where}: look.ready is a path starting with /")
     start = raw.get("start_seconds", d.start_seconds)
-    if not _whole(start, 1, 600):
-        raise LookSettingsError(f"{where}: look.start_seconds is 1 to 600")
+    if not _whole(start, 1):
+        raise LookSettingsError(f"{where}: look.start_seconds is whole seconds, at least 1")
     return LookSettings(serve.strip(), ready, start, tuple(widths), tuple(schemes), settle, browser.strip())

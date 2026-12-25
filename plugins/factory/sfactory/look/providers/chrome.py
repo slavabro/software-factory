@@ -7,6 +7,7 @@ import base64
 import json
 import time
 from collections.abc import Callable
+from http import HTTPStatus
 from pathlib import Path
 from typing import Any
 
@@ -57,7 +58,7 @@ class ChromeDriver:
         if shot.status is None:
             shot.why = NO_RESPONSE
             return shot
-        if shot.status >= 400:
+        if shot.status >= HTTPStatus.BAD_REQUEST:
             shot.why = answered(shot.status)
             return shot
         href = self._value("location.href")

@@ -23,7 +23,8 @@ from sfactory.merge import cli as merge_cli  # noqa: E402
 from sfactory.merge import decide as d  # noqa: E402
 from sfactory.merge import checks, github, settings  # noqa: E402
 from sfactory.merge.forge import ForgeError  # noqa: E402
-from sfactory.merge.model import TEMPFAIL, BaseCi, Check, PullRequest, Verdict  # noqa: E402
+from sfactory.causes import TEMPFAIL  # noqa: E402
+from sfactory.merge.model import BaseCi, Check, PullRequest, Verdict  # noqa: E402
 
 HEAD = "a" * 40
 NOW = 2_000_000_000.0
@@ -105,6 +106,26 @@ class WorldTests(unittest.TestCase):
                                ((red("CI OK", "failure"),), False),  # the gate alone says nothing
                                (GREEN, False)):
             self.assertEqual(d.world_failed(checks_, POLICY), world, checks_)
+
+
+class CancelledTests(unittest.TestCase):
+    """A pull request's run that a newer push cancelled (CI's concurrency) is never red for the head that superseded
+    it: the head is judged on its own commit's checks, and on one commit a run that goes or passed after the cancel
+    stands for it (`decide.standing`). A cancelled run makes no CI event either, so nothing is told it failed."""
+
+    def test_a_cancelled_run_is_never_red_for_the_head_after_it(self):
+        old, new = "a" * 40, "b" * 40
+        superseded = Check("Tests", True, "cancelled", "t1")
+        head = pr(checks=GREEN)  # the head's own commit: its checks only, the cancelled run is the old head's
+        self.assertEqual(checks.read(replace(head, head=new), new, ("src/a.py",), POLICY).state, checks.State.PASSED)
+        going = (superseded, Check("Tests", False, "", "t2"), ok("Skills"), Check("CI OK", False, "", "t2"))
+        self.assertEqual(checks.judge(going, POLICY).state, checks.State.WAIT)  # the same commit run again: it goes
+        passed = (superseded, Check("Tests", True, "success", "t2"), ok("Skills"), ok("CI OK"))
+        self.assertEqual(checks.judge(passed, POLICY).state, checks.State.PASSED)
+        from sfactory import events
+        run = {"status": "completed", "conclusion": "cancelled", "headBranch": "lane/7", "databaseId": 1,
+               "headSha": old, "workflowName": "CI"}
+        self.assertEqual(events._ci([run], events.CI_BRANCH, "", set(events.CI_BRANCH), "t"), [])
 
 
 class FakeForge:

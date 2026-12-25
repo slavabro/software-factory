@@ -12,6 +12,7 @@ import time
 import urllib.error
 import urllib.request
 from collections.abc import Callable, Iterator
+from http import HTTPStatus
 from pathlib import Path
 from typing import Any, NamedTuple
 
@@ -68,7 +69,7 @@ def serving(cfg: config_mod.Config, log: Path, clock: Callable[[], float] = time
             if process.poll() is not None:
                 raise NotLooked(f"the app exited ({process.returncode}) before it answered; its output is in {log.name}")
             try:
-                if request(base + cfg.look.ready).status < 500:
+                if request(base + cfg.look.ready).status < HTTPStatus.INTERNAL_SERVER_ERROR:
                     break
             except OSError:
                 pass
@@ -95,7 +96,7 @@ def unservable(cfg: config_mod.Config, looks: list[Look], log: Path, fetch: Call
             except OSError:
                 found.append(f"look:{look.id} page {look.page} did not answer in {PAGE_SECONDS} s; {RULE}")
                 continue
-            if not 200 <= reply.status < 300:
+            if not HTTPStatus.OK <= reply.status < HTTPStatus.MULTIPLE_CHOICES:
                 found.append(f"look:{look.id} page {look.page} answered {reply.status}; {RULE}")
             elif fault := landing_fault(reply.url, look):
                 found.append(f"look:{look.id} page {look.page}: {fault}; {RULE}")

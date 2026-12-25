@@ -30,20 +30,6 @@
           "name": "the task is on the board",
           "run": "factory task design-path \"$FACTORY_SUBJECT\" > /dev/null"
         }
-      ],
-      "after": [
-        {
-          "name": "the design is there",
-          "run": "factory task design-path --exists \"$FACTORY_SUBJECT\" > /dev/null"
-        },
-        {
-          "name": "the looks are declared and cited right",
-          "run": "factory look --check \"$(factory task design-path \"$FACTORY_SUBJECT\")\""
-        },
-        {
-          "name": "the scope is declared, and the task's blockers are links on it",
-          "run": "factory task step scope"
-        }
       ]
     },
     {
@@ -67,11 +53,8 @@
     },
     {
       "id": "report",
-      "block": "factory:report",
-      "description": "Write the report",
-      "model": "sonnet",
-      "budget_minutes": 30,
-      "instructions": "Show the principal what they are approving: the design. The subject is task-$FACTORY_SUBJECT. Say briefly what the looks will cover (input `looks`): when they are not taken, say why and what stays unverified, in plain words.",
+      "block": "factory:design-brief",
+      "description": "Show the design",
       "inputs": {
         "looks": {
           "from": "look-plan",
@@ -146,6 +129,14 @@
       "makes": [
         "build.md"
       ]
+    },
+    {
+      "id": "scope",
+      "block": "factory:scope",
+      "description": "Check the build stayed in the approved scope",
+      "exits": {
+        "widened": "approve"
+      }
     },
     {
       "id": "docs",
@@ -274,23 +265,24 @@
     },
     {
       "id": "report-merge",
-      "block": "factory:report",
-      "description": "Write the report",
-      "model": "sonnet",
-      "budget_minutes": 15,
-      "instructions": "Show the principal what they are approving: the merge. The subject is task-$FACTORY_SUBJECT. Say what the looks found (input `looks`) and show the pictures they judge by: one for each acceptance criterion citing `look:ID`, and any page wider than the screen or in a colour scheme the browser did not apply. When they were not taken, say why and what stays unverified, in plain words. Say what the checks found on the commit they ran on, naming it (input `checks`): that commit is the one the principal is asked about. Say whether the evals ran and how they ended, or that this change selected none (input `evals`).",
+      "block": "factory:merge-brief",
+      "description": "Show the merge",
       "inputs": {
-        "looks": {
-          "from": "look",
-          "file": "looks.md"
-        },
         "checks": {
           "from": "checks",
           "file": "checks.md"
         },
+        "looks": {
+          "from": "look",
+          "file": "looks.md"
+        },
         "evals": {
           "from": "evals",
           "file": "tiers.md"
+        },
+        "review": {
+          "from": "bar",
+          "file": "review-gate.md"
         }
       }
     },

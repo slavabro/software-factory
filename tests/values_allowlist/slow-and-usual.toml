@@ -14,7 +14,6 @@ entries = [
   "plugins/factory/sfactory/ci/shards.py | const UNKNOWN_SECONDS",
   "plugins/factory/sfactory/ci/suites.py | budget_seconds = 90",
   "plugins/factory/sfactory/ci/suites.py | max_shards = 6",
-  "plugins/factory/sfactory/efficiency.py | const CHEAPER_TIER_SAVING",
   "plugins/factory/sfactory/flowstats.py | const MIN_RUNS",
   "plugins/factory/sfactory/reports/fill.py | const SLOW_MARGIN",
   "plugins/factory/sfactory/reports/fill.py | const SLOW_RATIO",

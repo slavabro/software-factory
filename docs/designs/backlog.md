@@ -142,6 +142,7 @@ The factory has one task model, the same for every tracker:
 | `parent`, `blocked_by` | the task it is part of; the tasks that must be done first |
 | `design` | the repo path of its design, once one exists |
 | `url`, `created`, `updated`, `closed` | from the tracker |
+| `comments` | what people added to the ask, oldest first: author, time and text; every adapter reads them all |
 | `extra` | every other field the tracker returned, by its own name and type: shown by the drawer, never interpreted |
 
 **Where a card sits, one rule, in order:**
@@ -240,6 +241,7 @@ planned, milestones; issue types need an organization, so a personal account's k
 | kind, priority, size | labels `kind:feature`, `priority:P1`, `size:M` |
 | bucket | the milestone; none = the inbox |
 | parent, blocked_by | sub-issues; blocked-by links |
+| comments | the issue's comments, every page |
 | changes | issues updated since the cursor: one GraphQL query ordered by update, with parent, blocked-by and the PRs that close it (reads); writes are REST through `gh` |
 | closes on merge | yes: "Closes #12" in the PR body |
 

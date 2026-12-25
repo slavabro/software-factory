@@ -25,10 +25,11 @@ agent.py), under `flow-<process>` in the state's worktrees and logs.
                  the safety rule lets it
     flow_wait    a human step opens: the run waits for an answer from the inbox, and the workflow ends
     flow_answer  the answer, when a new workflow continues the run; a run that takes a place waits for one again
-    flow_close   the run has ended: a run of failures pauses the flow's schedules, and its end is told as events; its
-                 agent session records go, unless it failed (a failed run can be resumed)
+    flow_close   the run has ended (sfactory/flow.py `close`, the one end of every run), or the workflow failed
+                 outside a step (an unreadable configuration, a lost repo) and it ends failed here, with why: a run of
+                 failures pauses the flow's schedules, and its end is told as events; its agent session records go,
+                 unless it failed (a failed run can be resumed). A person's stop (ops.stop_run) owes the same
     flow_resume  a run the engine failed between steps opens again and goes on
-    flow_fail    the workflow failed outside a step (an unreadable configuration, a lost repo): the run's record ends failed, with why
     flow_wake    a schedule's tick of a coalesced flow: its one run is asked to look
     emit_event   an event: every flow listening for it starts (to the catalog's chain depth)
 """
@@ -210,6 +211,14 @@ class FlowActivities:
                 # need: a schedule's or an event's start too, before any spend
                 if said := factory_starts.check(project, ref.process, "engine", inp.target, inp.subject, kinds):
                     return FlowStart(ok=False, reason=said)
+                # a flow that decides at its trigger (sdlc.trigger_read): an event's or a schedule's start that its first
+                # step's own read finds idle records no run; any other answer, or a failed read, records it as before
+                if inp.trigger in ("event", "schedule") and (answer := factory_flow.read_at_trigger(
+                        project, ref.process, target=inp.target, subject=inp.subject, data=inp.data, who=inp.who,
+                        trigger=inp.trigger, event=inp.event)) is not None:
+                    read.append(answer)
+                    if answer.idle:
+                        return FlowStart(ok=False, idle=True, reason=f"nothing to do: {answer.said}")
                 light = not factory_flow.needs_checkout(project, ref.process)
                 if factory_flow.start_ref(project, ref.process, inp.data) is None:
                     named = project.processes[ref.process]["starts_at"]
@@ -248,10 +257,23 @@ class FlowActivities:
             report_current(ref, run.id)
             return FlowStart(ok=True, run_id=run.id, paths=paths)
 
-        return await asyncio.to_thread(go)
+        read: list[factory_flow.TriggerAnswer] = []  # the read at the trigger, when the flow decides there
+
+        def recorded() -> FlowStart:
+            """The start, and the trigger's read with how it ended: every read is recorded (runlog.read_at_trigger)."""
+            started = go()
+            if read:
+                said = read[0].said if started.ok or read[0].idle else f"{read[0].said}; not started: {started.reason}"
+                runlog.read_at_trigger(inp.ref.project_id, inp.ref.process, inp.trigger, inp.event, read[0].idle, said,
+                                       started.run_id)
+            return started
+
+        return await asyncio.to_thread(recorded)
 
     @activity.defn(name="flow_next")
     async def flow_next(self, inp: FlowStepInput) -> FlowNext:
+        filed: list[dict[str, Any]] = []  # what the run's end filed (flow.close), told once the activity is out of it
+
         def go() -> FlowNext:
             run = runlog.get(inp.run_id)
             if run is None:
@@ -272,6 +294,7 @@ class FlowActivities:
                     checkout = not (used and (Path(paths.worktree) / ".git").exists())
                     start_ref = factory_flow.start_ref(project, run.process, run.data) or ""
             if nxt["state"] == "done":
+                filed.extend(nxt.get("events") or [])
                 return FlowNext(state="done", result=str(nxt.get("result") or ""), paths=paths)
             entry = nxt["step"]
             after_world = not nxt["open"] and factory_flow.world_retry(run, entry["id"])
@@ -293,6 +316,9 @@ class FlowActivities:
                     prompt, fallback = answered, f"{prompt}\n\n{answered}"
                 elif after_world:  # the world failed its last try, not the work: its own session goes on from there
                     prompt, fallback = factory_flow.WORLD_GO_ON, prompt
+                elif not nxt["open"] and (going_on := factory_flow.goes_on(project, run, entry)):
+                    # back with nothing sent back (a wider scope a person approved): its session does what is left
+                    prompt, fallback = going_on, prompt
             return FlowNext(state="step", step=entry["id"], kind=entry["kind"], how=nxt["how"], prompt=prompt,
                             resume=bool(fallback), fallback_prompt=fallback,
                             world_pause=world_pause(self.settings, factory_flow.world_retry_after(run, entry["id"]),
@@ -303,7 +329,13 @@ class FlowActivities:
                             read_only=bool(entry.get("read_only")), budget_minutes=minutes, paths=paths,
                             checkout=checkout, code=code, start_ref=start_ref)
 
-        return await asyncio.to_thread(go)
+        nxt = await asyncio.to_thread(go)
+        run = runlog.get(inp.run_id)
+        for i, ev in enumerate(filed):  # its id: told again, it starts nothing twice
+            await self._tell(None, run, EmitInput(
+                event=ev["event"], repo=inp.ref.repo, data={"run": inp.run_id, **ev["data"]},
+                depth=(run.depth if run else 0) + 1, id=f"{inp.run_id}/end/{i}"))
+        return nxt
 
     @activity.defn(name="flow_hold")
     async def flow_hold(self, inp: FlowStepInput) -> FlowHold:
@@ -357,7 +389,7 @@ class FlowActivities:
                 if cap and run.open_step is None and not base:  # ending the run would lose the discussion's work
                     spent = factory_flow.run_cost(run)
                     if spent >= float(cap):
-                        runlog.finish(run.id, "budget")
+                        factory_flow.close(project, run.id, "budget", workflow=activity.info().workflow_id)
                         return FlowStepResult(ok=False, message=f"the run's cost cap is reached: ${spent:.2f} of ${cap}")
                 try:
                     began = factory_flow.begin(project, run.id, inp.step, own_session=True, attempt=inp.attempt,
@@ -398,8 +430,9 @@ class FlowActivities:
         return sleeps.Record(self.settings.state).slept(_wall(begun), _wall(ended))
 
     def _slept_through(self, inp: FlowStepInput) -> tuple[bool, int]:
-        """Whether the machine slept through this step's open attempt while its budget, counted awake across all its
-        attempts in the run (flow.budget_left), is not used up: without the sleep it would not have run out of time.
+        """Whether the machine slept through this step's open attempt, from its start until the server gave its session
+        up (`gave_up`), while its budget, counted awake across all its attempts in the run (flow.budget_left), is not
+        used up: without the sleep it would not have run out of time. A sleep after the loss is not why it was lost.
         By the machine's record (engine/sleeps.py); where the OS keeps none, it did not, as far as anyone can say. And
         the step's budget in minutes."""
         with merged(inp.ref, inp.run_id) as project:
@@ -410,7 +443,7 @@ class FlowActivities:
         row = run.open_step if run is not None else None
         if run is None or row is None or row.step != inp.step:
             return False, minutes
-        slept = self._asleep(row.begun, runlog.now()) > 0
+        slept = self._asleep(row.begun, inp.gave_up or runlog.now()) > 0
         return slept and factory_flow.budget_left(run, entry, process, self._asleep) > 0, minutes
 
     def _slept_since(self, begun: str) -> bool:
@@ -448,21 +481,41 @@ class FlowActivities:
 
     @activity.defn(name="flow_close")
     async def flow_close(self, inp: FlowStepInput) -> FlowStepResult:
-        """A run has ended: once it failed the way an earlier failed run of the process in a row did (once for each
-        cause, flow.failed_before), pause its schedules with a note (a person looks, then resumes them). Then its end
-        is told, as events. Not once another workflow took the run over (a resume while this one cleaned up): the run,
-        its pin and its sessions are that one's (`gone_on`)."""
+        """A run's end, in the engine. With `problem` the workflow failed outside any step: the run ends `failed` here
+        (flow.close: its open step too, and why, where a person reads it), so it never stays open (the Desk would say
+        Running for ever and refuse a new run on the work). Then what the engine owes an end (`after_end`). Not once
+        another workflow took the run over (a resume or an answer meanwhile): the run goes on there."""
+        if inp.problem:
+            workflow_id = activity.info().workflow_id
+
+            def fail() -> None:
+                if runlog.get(inp.run_id) is None:
+                    return
+                activity.logger.warning("run %s failed outside a step: %s", inp.run_id, inp.problem[:300])
+                with merged(inp.ref, inp.run_id) as project:
+                    factory_flow.close(project, inp.run_id, "failed", workflow=workflow_id, cause=runlog.ENGINE,
+                                       says=f"the engine failed this run: {inp.problem[:500]}")
+
+            try:
+                await asyncio.to_thread(fail)
+            except factory_flow.Moved as e:
+                return FlowStepResult(ok=True, message=f"the run goes on in {e.workflow}")
         async with gone_on(inp.run_id) as other:
             if other:
                 return FlowStepResult(ok=True, message=f"the run goes on in {other}")
-            return await self._closing(inp)
+            return await self.after_end(inp)
 
-    async def _closing(self, inp: FlowStepInput) -> FlowStepResult:
+    async def after_end(self, inp: FlowStepInput) -> FlowStepResult:
+        """What the engine owes a run that ended (flow.close recorded it, filed what it kept and wrote its report), by
+        whatever ended it: once it failed the way an earlier failed run of the process in a row did (once for each
+        cause, flow.failed_before), its schedules pause with a note (a person looks, then resumes them); its end is told,
+        as events, and to the runs waiting for its place; its pin goes, and its sessions' records unless it can be
+        resumed."""
         try:
             closed = await self._close(inp)
             await self._freed(inp.ref, inp.run_id, "run.ended")
             return closed
-        finally:  # the run has ended: its pin goes, and its sessions' records unless it can be resumed
+        finally:
             await asyncio.to_thread(factory_flow.unpin_run, Path(inp.ref.repo), inp.run_id)
             run = runlog.get(inp.run_id)
             if run is None or run.result != "failed":
@@ -470,8 +523,8 @@ class FlowActivities:
 
     async def _close(self, inp: FlowStepInput) -> FlowStepResult:
         run = runlog.get(inp.run_id)
-        assert run is not None
-        await asyncio.to_thread(report_current, inp.ref, inp.run_id)
+        if run is None:
+            return FlowStepResult(ok=True, message=f"no run {inp.run_id}")
         folder = Path(run.root)
         if folder.is_dir() and not (folder / ".git").exists() and not any(folder.iterdir()):
             folder.rmdir()  # a light run's own folder, left empty: its steps wrote nothing there
@@ -557,30 +610,6 @@ class FlowActivities:
         if automatic and await switched_off(self.client, ref):
             return "its schedule was paused meanwhile"
         return ""
-
-    @activity.defn(name="flow_fail")
-    async def flow_fail(self, inp: FlowStepInput) -> FlowStepResult:
-        """The workflow failed outside any step. The run must not stay open (the Desk would say Running for ever and refuse a
-        new run on the work): its open step and the run end `failed`, and the reason is kept where a person reads it.
-        Not once another workflow took the run over (`gone_on`): the run goes on there."""
-        def go() -> None:
-            run = runlog.get(inp.run_id)
-            if run is None or run.ended:
-                return
-            if run.open_step is not None:
-                runlog.end(run.id, "failed", cause=runlog.ENGINE)
-            activity.logger.warning("run %s failed outside a step: %s", run.id, inp.problem[:300])
-            runlog.finish(run.id, "failed", says=f"the engine failed this run: {inp.problem[:500]}")
-            report_current(inp.ref, inp.run_id)
-            factory_flow.unpin_run(Path(inp.ref.repo), inp.run_id)
-
-        async with gone_on(inp.run_id) as other:
-            if other:
-                return FlowStepResult(ok=True, message=f"the run goes on in {other}")
-            await asyncio.to_thread(go)
-        await self.ended(inp)
-        await self._freed(inp.ref, inp.run_id, "run.ended")
-        return FlowStepResult(ok=True, message=inp.problem[:200])
 
     @activity.defn(name="flow_resume")
     async def flow_resume(self, inp: FlowStepInput) -> FlowStepResult:
@@ -1018,7 +1047,8 @@ async def wake(client: Client, settings: EngineSettings, inp: EmitInput) -> list
     """Tell every open run whose script step waits for this event (runlog.waiting: its name, and data that holds the
     wait's match) that it came: its workflow reads the state again (the `event` signal). Of the projects `inp.repo`
     names, or of every repo. A signal that can't be sent raises, so whoever sent the event sends it again: a wait has
-    no time to make up for a lost one. Sent twice, it only makes the step read once more. Returns the runs told."""
+    no time to make up for a lost one. Sent twice, it only makes the step read once more. Each told run's waiting step
+    keeps the event's own time (a `runlog.WOKE` hook), so the wait's dead part is measured. Returns the runs told."""
     def waiting() -> list[Any]:
         projects = {name for _, name in repo_refs(settings, inp.repo)}
         return [r for r in runlog.open_runs() if r.workflow and r.project in projects
@@ -1032,6 +1062,8 @@ async def wake(client: Client, settings: EngineSettings, inp: EmitInput) -> list
             if e.status != RPCStatusCode.NOT_FOUND:  # its workflow is gone: a person stopped it, nothing waits
                 raise
             continue
+        if run.open_step is not None:  # the event's own time on the step that waited (runlog.WOKE)
+            await asyncio.to_thread(runlog.woke, run.id, run.open_step.seq, inp.event, inp.at)
         told.append(run.id)
     return told
 

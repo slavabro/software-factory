@@ -12,6 +12,7 @@ from collections.abc import Callable
 from dataclasses import asdict
 from pathlib import Path
 
+from ..causes import TEMPFAIL
 from .. import config as config_mod
 from .. import engine as install
 from . import checks as head_checks
@@ -22,7 +23,6 @@ from . import unasked as unasked_mod
 from .forge import ForgeError
 from .github import GitHubForge
 from .gitrepo import PlainGit
-from .model import TEMPFAIL
 from .settings import command_hold, policy
 
 trusted_config = config_mod.trusted  # the one reader: a pull request cannot change the rules it is judged by
@@ -147,7 +147,8 @@ def lane_command(args: argparse.Namespace, cfg: config_mod.Config, pol, forge: G
             print(f"   #{e.pr:<6} {e.state:<8} {e.reason}  {e.title}")
         if result := os.environ.get("FACTORY_RESULT"):  # a flow step routes on the word (its `exits`)
             try:
-                work = lane_mod.pending(cfg.project, cfg.default_branch, forge)
+                work = lane_mod.pending(cfg.project, cfg.default_branch, forge, rollouts.reader(cfg),
+                                        PlainGit(cfg.root).contains)
             except ForgeError as e:  # the lane's own run says what it cannot read
                 work = f"the forge could not be read ({e})"
             Path(result).write_text(json.dumps({"summary": work or "nothing to do", "outcome": "" if work else IDLE}))
