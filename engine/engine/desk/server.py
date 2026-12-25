@@ -338,10 +338,10 @@ class Desk:
 
     def live(self, settings: EngineSettings) -> pages.Live:
         """What the engine is now, kept behind the pages (`engine.state`): a look takes the last answer at once and a
-        refresh runs behind it. A down engine is kept too, with why, and asked again after the reader's retry: a look
-        never waits for a connect that is known to fail. One not read yet (its first read is past the reader's
-        `first`) is being read: neither up nor down, and its reading makes the page ask again soon (readings.every).
-        Every answer carries the reading it came from: its age, and its retry when it failed."""
+        refresh runs behind it. A down engine is kept too, with why, and asked again at its `fresh` (or Try again): a look
+        never waits for a connect that is known to fail. One not read yet is being read behind the page: neither up nor
+        down, and the page asks again when a read ends (readings.every, Readings.settle).
+        Every answer carries the reading it came from: its age, and why it failed."""
         kept: Kept[pages.Live] = self.readings.of("engine.state")
         got = kept.get(settings.repos, partial(self._live_read, settings))
         if got.value is None and not got.error:
@@ -596,6 +596,7 @@ class Desk:
             settings = self.load_settings()
         except Exception as e:  # noqa: BLE001 — a broken engine.toml: say so, don't crash
             return refused(500, f"Solo Desk: engine.toml could not be read: {_short(e)}\n")
+        self.readings.tune(settings.readings)  # how fresh each reading is kept: engine.toml's, else its own
         scheme = served_hosts(settings, port).get(host or "")
         if scheme is None:
             return refused(403, "Solo Desk: this host name is not served here; use the link `factory engine "
@@ -638,8 +639,11 @@ class Desk:
         if method == "POST":
             return self.post(parts.path, form, settings, came_from(req.referer, scheme, host), on_this_machine(
                 settings, host or "", port))
+        if parts.path == "/settled":  # a page showing a value being read asks again once a read ends (readings.settle)
+            self.readings.settle()
+            return Response(204, b"")
         args = {k: v[-1] for k, v in query.items()}
-        return self.page(parts.path, args, self.framed(settings), form_token(token))
+        return self.page(parts.path, args, self.framed(settings, form_token(token)), form_token(token))
 
     def _frame_health(self, settings: EngineSettings) -> tuple[str, str]:
         """The engine's health as the top bar shows it: (key, word). While its first read is under way there is no
@@ -649,18 +653,19 @@ class Desk:
             raise Unanswered
         return key, word
 
-    def framed(self, settings: EngineSettings) -> pages.DeskSettings:
+    def framed(self, settings: EngineSettings, form: str = "") -> pages.DeskSettings:
         """The settings with what every page's sidebar and top bar show. A change expires the reading (it is local), so
         an answered decision leaves the count at once. A read that fails keeps the projects last read, so they can still
         be opened, and says the count is not read instead of showing the old one."""
-        read = self.readings.get("frame", settings.repos, partial(ops.frame_state, settings))
+        # no live region keeps the frame current, so a first read of it is waited for (the run log and the repos' files)
+        read = self.readings.of("frame").get(settings.repos, partial(ops.frame_state, settings), until_read=True)
         # never waits: a page that reads the engine itself passes `live`, the others show what was last read
         health = self.readings.ask("frame.health", "engine", partial(self._frame_health, settings))
         reading = (engine_health.READING.key, engine_health.READING.word)  # neither up nor down: never "degraded"
         shell = read.value or ops.FrameState(read=False)
         if read.error:
             shell = replace(shell, waiting=(), read=False)
-        return pages.framed(settings, replace(shell, health=health.value or reading))
+        return pages.framed(settings, replace(shell, health=health.value or reading), form)
 
     def page(self, path: str, args: dict[str, str], settings: pages.DeskSettings, form: str) -> Response:
         done = args.get("done", "")
@@ -872,7 +877,8 @@ class Desk:
                                  "starts its worker and Desk.") if args.get("done") == "at-once" else "")
             return Response(200, pages.engine_page(settings, live, ops.deploy_plan(settings),
                                                    ops.recent_deploys(settings), form, running.value, running,
-                                                   api.ENGINE_SET, said))
+                                                   readers=self.readings.overview(), changeable=api.ENGINE_SET,
+                                                   notice_html=said))
         if path == "/deploy":
             run = ops.read_deploy(settings, args.get("id", ""))
             if run is None:
@@ -1171,6 +1177,8 @@ class Desk:
                             headers={"Cache-Control": "no-store"})
         try:
             location = self.act(action, fields, settings, local)
+            if action == "reading-again":  # tried again where the person was
+                location = back
         except ops.OpError as e:
             if action == "answer" and ("approve_note" in fields or back.startswith("/decide?")):
                 try:
@@ -1210,7 +1218,8 @@ class Desk:
         keep = dict(parse_qsl(given.pop("keep", ""))) if action in ("answer", "discuss") else {}
         if action == "answer":
             given = answer_words(given)
-        ctx = api.Ctx(settings, "desk", lambda op: self.on_engine(settings, op), local=local)
+        ctx = api.Ctx(settings, "desk", lambda op: self.on_engine(settings, op), readings=self.readings.answering(),
+                      local=local)
         try:
             result = api.perform(entry, ctx, given)
         except api.Refused as e:
@@ -1393,7 +1402,7 @@ class Desk:
                 return refused_json(api.Refused(str(e), 409, "conflict"))
             if before is not None:
                 return answer(before[0], before[1], {"Idempotent-Replay": "true"})
-        ctx = api.Ctx(settings, f"token:{who.name}", lambda op: self.on_engine(settings, op), sent, self.readings,
+        ctx = api.Ctx(settings, f"token:{who.name}", lambda op: self.on_engine(settings, op), sent, self.readings.answering(),
                       person=who.person)
         try:
             status, text = 200, api.body_json(api.run(entry, ctx, fields, preview))

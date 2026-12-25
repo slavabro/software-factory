@@ -648,9 +648,9 @@ class FlowsFiguresPageTest(Fixture, unittest.TestCase):
             self.assertNotIn(gone, empty)
 
     def test_the_list_and_its_age_are_live(self):
-        """#398 test 16: both regions asked for again soon during a first read; the toolbar in neither."""
+        """#398 test 16: both regions asked for again when a first read ends; the toolbar in neither."""
         reader = READERS["flows.figures"]
-        for figures, every in ((Reading(reader=reader), 5), (replace(figures_of({}), reader=reader), int(reader.fresh))):
+        for figures, every in ((Reading(reader=reader), 0), (replace(figures_of({}), reader=reader), int(reader.fresh))):
             for view in ("cards", "table"):
                 page = self.page_of({"view": view}, figures)
                 age, bar, flows = (page.index(x) for x in ('<div class="live" id="live-flows-as-of"', '<div class="toolbar">',

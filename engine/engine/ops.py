@@ -331,6 +331,19 @@ def set_feed(settings: EngineSettings, feed: str, values: dict[str, int], who: W
     return log_action(settings, who, "feed-setting", feed, before.get("feeds", {}).get(feed), after["feeds"][feed])
 
 
+def set_reading(settings: EngineSettings, kind: str, fresh_seconds: int, who: Who = "cli") -> Change:
+    """How fresh a reading is kept (engine.toml `[readings."<kind>"] fresh_seconds`): whole seconds, from 1 to below its
+    stale age. The Desk takes it at its next page."""
+    if problem := settings_mod.reading_problem(kind, {"fresh_seconds": fresh_seconds}):
+        raise OpError(f"{kind}: {problem}")
+
+    def change(data: dict[str, Any]) -> None:
+        data.setdefault("readings", {}).setdefault(kind, {})["fresh_seconds"] = fresh_seconds
+    before, after = install.edit_settings(change)
+    return log_action(settings, who, "reading-setting", kind, before.get("readings", {}).get(kind),
+                      after["readings"][kind])
+
+
 def at_once(settings: EngineSettings) -> list[factory_atonce.Shown]:
     """How many of each kind of work run at once on this machine (sfactory/atonce.py): each count in effect, whether
     the person set it, and the default it is derived from."""

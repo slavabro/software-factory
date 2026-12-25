@@ -83,7 +83,9 @@ A **reading** is a value plus where it came from, when it was read, and why the 
 - **A reader is declared once,** in one table (`engine/readings.py` `READERS`):
   - its key pattern (`instance.health:<id>`, `machine.report:<id>`, `ci.snapshot:<project>`, `github.prs:<project>`);
   - its fetch function, or "reported" for facts that machines push;
-  - `fresh` (seconds until it is read again), `retry` (after a failure) and `stale` (when a page must call it stale).
+  - `fresh` (seconds until it is read again, after a failure too; engine.toml `[readings."<kind>"] fresh_seconds`
+    overrides it) and `stale` (when a page must call it stale). A person tries a failed read again at once
+    (`reading-again`).
 
   Freshness lives with the reader, never in a page.
 - **Watched readers** must stay current while nobody looks: instance health, machine silence, CI control. They are
@@ -93,9 +95,10 @@ A **reading** is a value plus where it came from, when it was read, and why the 
 - **On-demand readers** are everything else: read when a face asks, kept for `fresh` seconds, refreshed behind the
   page, as `Kept` does today. `desk/kept.py` becomes this, so there is one mechanism.
 - **What every reading guarantees:**
-  - a face waits at most its reader's `first` (0.5 s unless the reader says otherwise) for any read, whether or not it
-    has read it before: past that it shows what is kept, and the next look shows the new value (the CLI ends with its
-    answer, so it waits for each read: `Readings(background=False)`);
+  - no face waits a set time for a read: a key of the factory's own record (`local`) with no current value is read
+    before the page, to the read's end (a person sees what they did); any other is read behind the page, which says
+    it is being read and asks again when a read ends (`Readings.settle`, the Desk's `/settled`), never on a timer (the
+    CLI ends with its answer, so it waits for each read: `Readings(background=False)`);
   - only one read per key runs at a time, and a change that lands while it runs makes it read again;
   - a failure keeps the last good value with the reason;
   - a value not read yet is shown as being read, or as why it couldn't be: never as none, zero or a healthy state;
