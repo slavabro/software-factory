@@ -308,8 +308,27 @@ class LifecycleTests(TaskRepo):
     def test_set_version_puts_the_task_at_the_end_of_its_new_table(self):
         self.assertEqual(self.run_cmd("set", "1.57", "version=icebox", "reason=No pain yet"), 0)
         t = self.task("1.57")
-        self.assertEqual((t.version, t.order, t.reason), ("icebox", 10, "No pain yet"))
+        self.assertEqual((t.version, t.order, t.reason), ("icebox", 1, "No pain yet"))
         self.assertEqual(self.run_cmd("set", "1.57", "status=done"), 1)  # lifecycle goes through its commands
+
+    def test_set_order_places_the_task_at_n_and_moves_the_ones_from_n_on_down_by_one(self):
+        """Ranks are dense: no gap to run out of, however many tasks land on the same place."""
+        for i in range(30):
+            tk.cmd_new(2, f"Filler {i}", bug=False, version="v0.2", root=self.repo, include_git=False)
+        for i in range(25):  # every new task to place 2: each lands there, the earlier ones move down
+            new = tk.cmd_new(2, f"Placed {i}", bug=False, version="v0.2", root=self.repo, include_git=False)
+            self.assertEqual(self.run_cmd("set", new.id, "order=2"), 0)
+            self.assertEqual(self.task(new.id).order, 2)
+        ranked = sorted((t for t in tk.load_tasks(self.repo) if t.section == "v0.2"), key=lambda t: t.order)
+        orders = [t.order for t in ranked]
+        self.assertEqual(len(set(orders)), len(orders))  # no two share a place
+        self.assertEqual([t.title for t in ranked[:25]], [f"Placed {i}" for i in reversed(range(25))])
+        self.assertEqual(self.run_cmd("check"), 0)
+
+    def test_set_order_to_a_free_place_moves_nobody(self):
+        before = self.task("1.60").order
+        self.assertEqual(self.run_cmd("set", "1.57", f"order={before + 5}"), 0)
+        self.assertEqual((self.task("1.57").order, self.task("1.60").order), (before + 5, before))
 
     def test_lifecycle_output_stays_valid(self):
         self.run_cmd("start", "1.60", "--date", "2026-10-14")

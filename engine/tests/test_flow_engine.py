@@ -1963,6 +1963,31 @@ class StartsAndWaits(unittest.TestCase):
         self.assertEqual(runlog.get(session_id).project, "local/solo")
         self.assertIn(f"--repo {solo}", items[session_id]["answer"])
 
+    def test_an_overdue_session_asks_the_person_without_waiting_on_them_and_keep_waiting_starts_nothing(self):
+        """Its session works on while the person is asked: the inbox lists the question (stop, or keep waiting), no
+        reader takes the run for one that waits on them, every face says what it was last heard doing; keep waiting
+        takes the question away and starts no workflow."""
+        with flow_acts.merged(self.ref()) as project:
+            run = factory_starts.begin(project, "demo", "engine", target="task", subject="T-1", root=str(self.repo),
+                                       who="cli", workflow="first")
+        runlog.begin(run.id, "plan")
+        agentsession.hear(run.id, "plan", "a Bash call in flight: make all", runlog.now(), overdue=True)
+        agentsession.ask(run.id, "plan", "Nothing heard from its session. Stop the run, or keep waiting?",
+                         agentsession.OVERDUE)
+        item = next(i for i in ops.inbox(self.settings) if i["run"] == run.id)
+        self.assertEqual((item["working"], item["outcomes"]), (True, ["continue", "stop"]))
+        self.assertNotIn(run.id, ops.waiting_ids(self.settings))
+        line = run_line(runlog.get(run.id), ops.waits(self.settings))
+        self.assertIn("Running", line)
+        self.assertIn("ago: a Bash call in flight: make all (overdue: asked whether to stop it)", line)
+        heard = ops.run_heard(runlog.get(run.id))
+        self.assertEqual((heard.step, heard.overdue), ("plan", True))
+        no_engine: Any = None  # keep waiting starts no workflow: the engine is never called
+        asyncio.run(ops.answer_flow(no_engine, self.settings, run.id, "plan", "continue"))
+        self.assertEqual(agentsession.asked(run.id, "plan"), "")
+        now = runlog.get(run.id)
+        self.assertEqual((bool(now.ended), now.open_step.step), (False, "plan"))  # its session goes on
+
     def test_every_reader_agrees_in_every_state_of_either_executor(self):
         runs = {"engine": self.started("engine", "T-1"), "session": self.started("session", "T-2")}
 

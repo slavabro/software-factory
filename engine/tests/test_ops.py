@@ -531,18 +531,22 @@ class RunsBehindTest(Fixture, unittest.TestCase):
             {"id": "a1", "project": API, "process": "upgrade", "started": 5000, "ended": 4000, "result": "failed",
              "steps": [{"step": "upgrade", "begun": 5000, "ended": 4000, "result": "failed"}]},
         ], now)
-        metric, runs, times, name = ops.runs_behind(self.settings, "upgrade", "failed", "upgrade", home="", now=now)
+        metric, runs, times, name = ops.runs_behind(self.settings, "upgrade", "failed", "upgrade", home="", now=now,
+                                                  days=30)  # w-old is outside it
         self.assertEqual(metric.key, "failed")
         self.assertEqual([(r.id, r.project) for r in runs], [("a1", API), ("w1", WEB)])  # newest first, each its own
         self.assertEqual((times.failed, times.attempts), (2, 3))
-        row = ops.flows_figures(self.settings, ops.flows_view(self.settings), now).by_flow[("", "upgrade")]
+        row = ops.flows_figures(self.settings, ops.flows_view(self.settings), now, 30).by_flow[("", "upgrade")]
         self.assertEqual(metric.value(row.times.steps["upgrade"]), metric.value(times))  # what the list row shows
         self.assertEqual([(w.project, w.text) for w in times.whys], [(API, ""), (WEB, "web broke")])
         self.assertTrue(name)
-        _, mine, own, _ = ops.runs_behind(self.settings, "upgrade", "failed", "upgrade", project=WEB, now=now)
+        _, mine, own, _ = ops.runs_behind(self.settings, "upgrade", "failed", "upgrade", project=WEB, now=now,
+                                         days=30)
         self.assertEqual(([r.id for r in mine], own.failed), (["w1"], 1))
-        _, unfinished, whole, _ = ops.runs_behind(self.settings, "upgrade", "finish", home="", now=now)
+        _, unfinished, whole, _ = ops.runs_behind(self.settings, "upgrade", "finish", home="", now=now, days=30)
         self.assertEqual(([r.id for r in unfinished], whole.ended, whole.finished), (["a1"], 2, 1))
+        _, every, _, _ = ops.runs_behind(self.settings, "upgrade", "failed", "upgrade", home="", now=now)
+        self.assertEqual([r.id for r in every], ["a1", "w1", "w-old"])  # no window picked: every run
         for why, call in (
                 ("unknown figure", lambda: ops.runs_behind(self.settings, "upgrade", "speed", home="", now=now)),
                 ("both", lambda: ops.runs_behind(self.settings, "upgrade", "finish", project=WEB, home="", now=now)),

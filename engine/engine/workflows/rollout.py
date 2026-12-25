@@ -10,8 +10,9 @@ down). The factory never deploys: it asks, then reads. Reads are retried until a
 control plane going down stalls the rollout in a safe state (nothing new is asked) rather than ending it. A request
 is asked once: a retried POST could ask twice.
 
-One rollout per environment at a time: its workflow id is `rollout/<project>/<environment>`. `progress` (a query)
-says where it is; its result is the same, ended."""
+One rollout per environment at a time: its workflow id is `rollout/<project>/<environment>`. Where it is is kept in
+its memo (`progress`), which the server answers with no worker (production.rollout_run); the `progress` query says
+the same; its result is the same, ended."""
 
 from __future__ import annotations
 
@@ -23,6 +24,7 @@ from temporalio.exceptions import ActivityError
 
 with workflow.unsafe.imports_passed_through():
     from engine.models import RolloutCheck, RolloutInput, RolloutPlan, RolloutProgress
+    from engine.workflows.flow import HEARTBEAT_TIMEOUT, UNTIL_IT_ENDS
 
 POLL = timedelta(seconds=30)
 DEPLOY_WITHIN = timedelta(hours=2)  # an instance that hasn't run the release by then: the rollout stops
@@ -72,6 +74,8 @@ class RolloutWorkflow:
 
     def _doing(self, what: str, says: str = "") -> None:
         self._p.doing, self._p.since, self._p.says = what, workflow.now().isoformat(), says
+        if workflow.patched("rollout-progress-memo"):  # kept by the server: a page reads it with no worker
+            workflow.upsert_memo({"progress": self._p})
 
     @workflow.run
     async def run(self, inp: RolloutInput) -> RolloutProgress:
@@ -118,7 +122,7 @@ class RolloutWorkflow:
                 try:
                     asked[key] = await workflow.execute_activity(
                         "production_request", args=[inp.project, key, inp.version, inp.by], result_type=str,
-                        start_to_close_timeout=READ_TIME, retry_policy=ASK_ONCE,
+                        start_to_close_timeout=UNTIL_IT_ENDS, heartbeat_timeout=HEARTBEAT_TIMEOUT, retry_policy=ASK_ONCE,
                         summary=f"ask {key} for {inp.version[:7]}")
                 except ActivityError as e:
                     raise Stop("stopped", f"wave {n}: {key} couldn't be asked: {_why(e)}") from None
