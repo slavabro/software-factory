@@ -192,12 +192,14 @@ class UpdatesTest(unittest.IsolatedAsyncioTestCase):
         await self.worker([RolloutWorkflow], world.activities())
         handle = await self.env.client.start_workflow(
             RolloutWorkflow.run, RolloutInput(project="acme/app", environment="production", version="v1", by="desk",
-                                              yes=1),
+                                              yes=1, plan=world.plan()),
             id=f"rollout/acme/app/{uuid.uuid4().hex[:6]}", task_queue=self.queue)
         await handle.execute_update("recorded")
-        self.assertNotEqual((await handle.query(RolloutWorkflow.progress)).doing, "planning")  # its plan is read
-        while (await handle.query(RolloutWorkflow.progress)).doing != "waiting":
+        self.assertNotEqual((await handle.query(RolloutWorkflow.progress)).doing, "planning")  # its plan is acted on
+        while (await handle.query(RolloutWorkflow.progress)).doing != "waiting":  # the feed's turns, each a look
             await self.env.sleep(60)
+            world.turn()
+            await handle.signal(RolloutWorkflow.look)
         await handle.signal(RolloutWorkflow.approve, 3)  # a yes to another wave tells it nothing: answered at once
         await handle.execute_update("recorded")
         self.assertEqual((await handle.query(RolloutWorkflow.progress)).doing, "waiting")

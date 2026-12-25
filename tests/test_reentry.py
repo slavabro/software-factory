@@ -320,17 +320,16 @@ class UnknownOrNothing(Session):
                 flow.end(self.p, run_id, "design", "ok")
                 runlog.finish(run_id, "stopped")
 
-    def test_a4_changes_lists_at_most_twenty_paths(self):
+    def test_a4_changes_lists_every_path(self):
         run_id = self.start()
         self.agent(run_id, "design", **{"design.md": "x\n"})
         self.agent(run_id, "review", **{f"r__f{i:02}.md": "x\n" for i in range(21)})
         flow.answer(self.p, run_id, "approve", "changes", note="more")
         flow.begin(self.p, run_id, "design")
         changes = files_of(run_id, "design", 2)["changes.md"]
-        self.assertIn("21 path(s) changed.", changes)
-        self.assertIn("- r/f19.md: added", changes)
-        self.assertNotIn("r/f20.md", changes)
-        self.assertIn("…", changes)
+        self.assertIn("21 path(s) changed.", changes)  # the agent reads the file: every path is in it
+        self.assertIn("- r/f20.md: added", changes)
+        self.assertNotIn("more", changes)
         self.assertIn("not committed shows no patch", changes)  # an untracked path: read the file itself
 
     def test_a4_no_record_of_the_last_attempt(self):
@@ -347,15 +346,15 @@ class UnknownOrNothing(Session):
         self.assertIn("It said: nothing", previous)
         self.assertIn("could not be told", files_of(run_id, "design", 2)["changes.md"])
 
-    def test_a4_previous_lists_at_most_twenty_paths(self):
+    def test_a4_previous_lists_every_path(self):
         run_id = self.start()
         self.agent(run_id, "design", **{f"d__f{i:02}.md": "x\n" for i in range(21)})
         self.agent(run_id, "review")
         flow.answer(self.p, run_id, "approve", "changes", note="more")
         flow.begin(self.p, run_id, "design")
         previous = files_of(run_id, "design", 2)["previous.md"]
-        self.assertIn("d/f19.md …", previous)
-        self.assertNotIn("d/f20.md", previous)
+        self.assertIn("d/f19.md, d/f20.md.", previous)
+        self.assertNotIn("…", previous)
 
 
 class FailedOrInterrupted(Session):

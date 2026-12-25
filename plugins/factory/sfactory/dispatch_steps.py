@@ -67,8 +67,8 @@ def _unchanged(who: For, queue: Mapping[str, Any]) -> bool:
     if who.manual:
         return False
     own = who.run.id if who.run else ""
-    triaged = [p for p in reversed(runlog.runs(who.project, who.process))
-               if p.id != own and p.ended and dispatch.kept(p, "triage.json") is not None]
+    triaged = (p for p in runlog.each(who.project, process=who.process)  # newest first, read as walked
+               if p.id != own and p.ended and dispatch.kept(p, "triage.json") is not None)
     alike = list(takewhile(lambda p: p.result == "ok" and dispatch.same(queue, dispatch.kept(p, "queue.json") or {}), triaged))
     if not alike:
         return False

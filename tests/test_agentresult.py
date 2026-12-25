@@ -134,13 +134,14 @@ class ClaudeStreamTest(unittest.TestCase):
         got = self.read(shell("1", "make build"), event("assistant", {"type": "text", "text": "Running the build now."}),
                         '{"type": "assistant", "message": {"content": [{"type": "tex')  # cut mid-line
         self.assertEqual((got.message, got.trail), ("Running the build now.", ("make build",)))
-        self.assertIn("make build", agentresult.trail_note(got.trail))
+        self.assertIn("make build", agentresult.trail_note(got.trail, 20, ""))
 
-    def test_the_trail_keeps_the_last_commands(self):
-        note = agentresult.trail_note(tuple(f"cmd {n}" for n in range(30)), limit=20)
-        self.assertIn("last 20 commands", note)
+    def test_the_trail_is_an_excerpt_that_says_where_every_command_is(self):
+        note = agentresult.trail_note(tuple(f"cmd {n}" for n in range(30)), 20, "/runs/r/agent.jsonl")
+        self.assertTrue(note.startswith("its commands:\n(last 20 of 30 lines; whole: /runs/r/agent.jsonl)\n"), note)
         self.assertIn("cmd 29", note)
         self.assertNotIn("cmd 9`", note)
+        self.assertEqual(agentresult.trail_note(("make build",), 20, "/x"), "its commands:\n- `make build`")
 
 
 # Written from each client's documented events, trimmed, not captured: a person replaces Claude's with what
@@ -327,8 +328,7 @@ class SettleTest(unittest.TestCase):
         self.log = Path(tmp.name) / "run.log"
         self.raw = self.log.with_suffix(".agent.raw")
         self.digest = self.log.with_suffix(".agent.md")
-        self.cfg = config.Config.__new__(config.Config)
-        self.cfg.agent_result = "claude-stream"
+        self.cfg = config.Config(Path(tmp.name), agent_result="claude-stream")
 
     def settle(self, **kw):
         from sfactory import runner

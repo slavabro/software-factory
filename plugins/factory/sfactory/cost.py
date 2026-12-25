@@ -483,17 +483,19 @@ LANDED, NOT_LANDED, NOT_CHECKED = "landed", "not landed", "not checked"
 
 
 def merged_branches(root: str, refresh_hours: float = LANDED_REFRESH_HOURS, now: dt.datetime | None = None,
-                    gh: Callable[[str], list[dict] | None] | None = None) -> set[str] | None:
-    """Head branches of the repo's merged PRs (cached in the usage store), or None when `gh` can't tell."""
+                    gh: Callable[[str, str], list[dict] | None] | None = None) -> set[str] | None:
+    """Head branches of the repo's merged PRs (kept in the usage store), or None when `gh` can't tell. Each read asks
+    only for what merged at or after the newest merge kept (`gh(root, since)`, GitHub's own time; "" the first time)
+    and adds it to what is kept: the work follows what changed, not the repo's history."""
     now = now or dt.datetime.now(dt.timezone.utc)
     con = usage.connect()
     try:
         row = con.execute("SELECT fetched_at, ok FROM pr_fetch WHERE root=?", (root,)).fetchone()
         fresh = row and (now - dt.datetime.fromisoformat(row[0])).total_seconds() < refresh_hours * 3600
         if not fresh:
-            prs = (gh or _gh_merged)(root)
+            (since,) = con.execute("SELECT COALESCE(MAX(merged_at), '') FROM prs WHERE root=?", (root,)).fetchone()
+            prs = (gh or _gh_merged)(root, since)
             if prs is not None:
-                con.execute("DELETE FROM prs WHERE root=?", (root,))
                 con.executemany("INSERT OR REPLACE INTO prs VALUES(?,?,?,?)",
                                 [(root, p["headRefName"], p.get("number"), p.get("mergedAt")) for p in prs])
             con.execute("INSERT OR REPLACE INTO pr_fetch VALUES(?,?,?)", (root, now.isoformat(), int(prs is not None)))
@@ -506,18 +508,17 @@ def merged_branches(root: str, refresh_hours: float = LANDED_REFRESH_HOURS, now:
         con.close()
 
 
-def _gh_merged(root: str) -> list[dict] | None:
+def _gh_merged(root: str, since: str) -> list[dict] | None:
+    """The pull requests merged at or after `since` (GitHub's ISO time; "": every one), all of them: the closed ones,
+    newest change first, read a page at a time until a page goes past `since` (a merge changes its pull request, so
+    nothing merged since is older than that)."""
     try:
-        out = gh_mod.call(Path(root), "pr", "list", "--state", "merged", "--limit", "1000", "--json",
-                      "number,headRefName,mergedAt", timeout=60)
-    except (OSError, subprocess.TimeoutExpired):
+        closed = gh_mod.api_all(Path(root), "repos/{owner}/{repo}/pulls?state=closed&sort=updated&direction=desc",
+                                until=lambda page: bool(since) and str(page[-1].get("updated_at") or "") < since)
+    except (gh_mod.GhError, OSError, subprocess.TimeoutExpired):
         return None
-    if out.returncode != 0:
-        return None
-    try:
-        return json.loads(out.stdout)
-    except ValueError:
-        return None
+    return [{"headRefName": p["head"]["ref"], "number": p["number"], "mergedAt": p["merged_at"]} for p in closed
+            if p.get("merged_at") and p["merged_at"] >= since]
 
 
 def task_status(records: list[UsageRecord], roots: dict[str, str],

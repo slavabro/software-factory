@@ -45,8 +45,8 @@ factory sdlc init --steps a,b:opus,approve,factory:skillcheck,verify [--process 
 factory step open-pr | publish-release | add-to-file | production-facts | settings-change   # the delivery Scripts, as a step runs them (below)
 factory sdlc diff BASE [HEAD] [--json] [--require settings]   # settings only, or what runs (exit 1 past --require)
 factory sdlc plan PROCESS [--json]       # the steps in the order they run, and how each runs (conversation, subagent, exec, ask)
-factory sdlc show PROCESS --spend [--since 30d] [--json]   # tokens and cost per step (plan vs billed), runs and sessions
-factory sdlc ruler [--process P] [--since 7d] [--until DATE] [--json]   # per flow: each task's time (machine, waiting for a person, in a queue), failed runs by class, rework, failed rollouts, each step's time and failures, and the settings changes that landed; the engine's /projects/{project}/ruler, from the run log
+factory sdlc show PROCESS --spend [--since 30d|all] [--json]   # tokens and cost per step (plan vs billed), runs and sessions
+factory sdlc ruler [--process P] [--since 7d|all] [--until DATE] [--json]   # per flow: each task's time (machine, waiting for a person, in a queue), failed runs by class, rework, failed rollouts, each step's time and failures, and the settings changes that landed; the engine's /projects/{project}/ruler, from the run log
 factory sdlc set PROCESS STEP KEY=VALUE [--pr]             # one setting, through the one writer; --pr: as a PR off the default branch
 factory sdlc run start PROCESS [--task ID] [--data NAME=VALUE …] [--billing plan|billed]   # a run in this session, of the process as merged; --data: what it is given, as an action's inputs
 factory sdlc run next|status|stop RUN                     # what comes next; the run as recorded; end it
@@ -671,9 +671,10 @@ language; the factory reads no output for it.
 **Work runs again once for each cause.** No setting counts tries. A failure that runs work again (the world's, which
 runs the same step; one `on_fail` sends back; a word `exits` routes to a step, failed or passed; a failing `after`
 check, which goes back to the agent) is kept with its cause: its class and its words (the command's result file's
-`cause` when it gives one, else the failed command's exit code and the end of what it printed, else the reason it
-failed), with what differs between two tries of one failure masked (a clock time, a temporary path, a number on its
-own: `flow.normal`), and the facts the step knows about it as they are, never masked (the result file's `facts`:
+`cause` when it gives one, else the failed command, its exit code and the whole of what it printed, never a window
+of its last lines, else the reason it failed), with what differs between two tries of one failure masked by one
+function (a clock time, a temporary path, a random id, a memory address, a number on its own or with its unit:
+`flow.normal`) and kept as a digest of fixed size, and the facts the step knows about it as they are, never masked (the result file's `facts`:
 `{"against": "<commit>"}`). The state a step failed against is a fact, not words: `factory:landed` names the base the
 lane put the change out against, and `factory:ci-checks` the head CI was red on, so a conflict with a main that moved
 is another cause whatever its commit's characters. A cause the step did not
@@ -993,8 +994,10 @@ The catalog owns both lists (`[views]`, `[review_sets]`); a project picks from t
 
 **The brief** is what a decision shows, built by `sfactory/brief.py`:
 - fact views from the run's record;
-- written views and the form's answers from one agent pass on the cheapest model, kept per head commit, so asking
-  again costs nothing;
+- written views and the form's answers from one agent pass on the catalog's `cheap_model`, kept per head commit, so
+  asking again costs nothing. It is given the change's patch and the run's kept files whole when they fit the model's
+  window (the catalog's `[windows]`, one owner of each model's context and output), so it spends no turn reading them;
+  what does not fit is given as its path and size, with the change's stat always inline;
 - a view that doesn't apply says so.
 
 Either executor keeps the brief when a run starts waiting, while its worktree is there (Where a run executes, above). Where it shows:

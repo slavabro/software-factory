@@ -55,8 +55,8 @@ class GitHub(Host):
 
     def open_branches(self) -> set[str]:
         try:
-            rows = gh.run(self.root, "pr", "list", "--state", "open", "--limit", "200", "--json", "headRefName",
-                          runner=self.run_)
+            rows = gh.every(lambda limit: gh.run(self.root, "pr", "list", "--state", "open", "--limit", str(limit),
+                                                 "--json", "headRefName", runner=self.run_) or [])
         except gh.GhError as e:
             raise HostError(str(e)) from None
         return {r["headRefName"] for r in rows or []}
