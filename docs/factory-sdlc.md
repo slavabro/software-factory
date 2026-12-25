@@ -480,7 +480,10 @@ An agent or script step's `inputs` names what it is given, `{name: input}` (a na
 A script sees each as `$FACTORY_IN_<NAME>` (a file's absolute path, or the text). An agent gets the same list in
 its prompt, in a session and in the engine alike. Templates and sources go in `<step>-<attempt>.in/`, beside the
 output folder, never in it. An input that can't be made (a kept file missing, `gh` absent) fails the step at its
-start with the reason. A block's `takes` lists inputs every step of it must give.
+start with the reason. A block's `takes` lists inputs every step of it must give. Every agent step of a run on a task
+is also given the source `task` as `task.md` there, written by code when it starts and named first in its prompt: the
+task's fields, its design file (`board.design_file`, the owner `factory task design-path` prints) and the ask with its
+comments, so no skill looks them up (engineering rules §7). A tracker that cannot be read is said in that file.
 
 **Where a block's configuration comes from, in one place each.** A block's own settings (a script's `inputs` and
 `on_fail`, an agent's model and skill, a human step's `asks`) are on the block and the step, step first, then the
@@ -607,7 +610,7 @@ read from a failure's words). `world`: the sandbox, a network, an agent that cra
 check, a test, a file it had to make). A world failure is tried again after a pause and never goes back to earlier
 work. The engine (Temporal) tries each activity once: an agent session that crashed, was stopped by a signal, hung or
 lost its worker fails the step `world`, which waits the world's pause and runs again, going on in its own session; when
-the machine slept through the lost session (the machine's own record of its sleep shows a sleep during the attempt, before the server gave the session up), the step ends interrupted instead, with no class; a script step the world failed waits the same pause and runs again. Either runs again once for each cause (below). The pause is the failure's own
+the machine slept through the lost session (the machine's own record of its sleep shows a sleep during the attempt, before the server gave the session up), the step ends interrupted instead, with no class, and runs again at once in its own session, going on from where it stopped (a client that cannot resume starts afresh with the step's whole prompt); a script step the world failed waits the same pause and runs again. Either runs again once for each cause (below). The pause is the failure's own
 `retry_after` (an ISO time a step's result file may give, a service's Retry-After) when that is later, else engine.toml
 `world_pause_seconds` (60): how soon something outside the factory comes back can't be seen from here. It is the only
 wait before a rerun; a person's or an event's wait is their own. The ruler counts failed runs by class (`factory sdlc ruler`); a run
@@ -693,7 +696,8 @@ queue and by leaving a task alone once a run of it fails the way an earlier one 
 News about a run is never lost: news the engine can't send now is owed, kept in its state, and sent first by the
 next news it tells or the next event poll, under its own id, so a send that lands twice starts nothing twice.
 
-**Sources:** `task` (what the run acts on and the event that started it), `diff` (what the run changed so far),
+**Sources:** `task` (what the run acts on and the event that started it; for a task, its fields, design file, ask and
+comments), `diff` (what the run changed so far),
 `commits-since-release`, `merged-prs-since-release` (needs `gh`), `repo-map` (folders, file counts by kind).
 
 **Report templates** draw the page of the engine's facts about one piece of work (design: `docs/designs/308-reporting-to-the-principal`,
