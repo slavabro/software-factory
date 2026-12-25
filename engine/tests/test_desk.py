@@ -1855,6 +1855,32 @@ class EngineReadsTest(unittest.TestCase):
         settings = EngineSettings(listen=f"127.0.0.1:{listener.getsockname()[1]}", heartbeat_timeout_seconds=1)
         self.assertIn("unheard for 1 s (heartbeat_timeout_seconds", cli.desk_line(settings))
 
+    def test_an_engine_that_never_answers_ends_at_the_liveness_bound_and_the_page_goes_on(self) -> None:
+        """A server that is up with its worker down or stuck keeps the connection alive and never answers: unheard
+        for heartbeat_timeout_seconds, the call counts as gone, says which setting ended it, and what the page shows
+        says the rest without it (a reading keeps the error, and the next look asks again)."""
+        from types import SimpleNamespace
+
+        settings = EngineSettings(heartbeat_timeout_seconds=1)
+
+        async def connected(_: EngineSettings) -> Any:
+            return object()
+
+        async def never(*_: Any) -> Any:
+            await asyncio.Event().wait()
+
+        with mock.patch.object(self.desk, "_client", connected):
+            with self.assertRaisesRegex(TimeoutError, "heartbeat_timeout_seconds"):
+                self.desk.on_engine(settings, never)
+            with mock.patch.object(self.desk, "_read", never):
+                live = self.desk.live(settings)
+            self.assertIsNone(live.snap)
+            self.assertIn("heartbeat_timeout_seconds", live.error)
+            with mock.patch.object(ops, "run_heard", never):
+                self.assertIsNone(self.desk._heard(settings, SimpleNamespace(id="r-2")))
+            forgotten = self.desk.readings.of("run.heard").peek("r-2")
+            self.assertEqual((forgotten.value, forgotten.error), (None, ""))  # the next look asks again
+
     def test_closing_waits_for_the_engine_loop_to_end(self) -> None:
         self.desk.close()
         self.assertFalse(self.desk._thread.is_alive())

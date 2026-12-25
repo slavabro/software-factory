@@ -36,6 +36,8 @@ import sys
 import threading
 import time
 from collections.abc import Callable, Coroutine
+from concurrent.futures import Future
+from concurrent.futures import TimeoutError as FutureTimeout
 from dataclasses import dataclass, field, replace
 from functools import partial
 from http import HTTPStatus
@@ -283,21 +285,29 @@ class Desk:
 
     # ---- reads on the Temporal loop -----------------------------------------------------------------------------
 
-    def _on_loop(self, coro: Coroutine[Any, Any, T]) -> T:
-        """`coro` on the Temporal loop, to its end. No time of the Desk's own cuts it: a read runs behind the pages
-        (readings.py) and a change is the person's, waited for as they asked; a server that is gone is said by the
-        client itself (a refused connection at once, a silent one by its keep-alive)."""
-        return asyncio.run_coroutine_threadsafe(coro, self.loop).result()
+    def _on_loop(self, settings: EngineSettings, coro: Coroutine[Any, Any, T]) -> T:
+        """`coro` on the Temporal loop, to its end, or TimeoutError once it has gone unheard for the engine's liveness
+        bound (heartbeat_timeout_seconds), as anything the engine waits on: a server that is up with its worker down
+        or stuck keeps the connection alive and never answers an update. A refused connection fails at once, and a
+        server gone silent is closed by the client's keep-alive."""
+        future: Future[T] = asyncio.run_coroutine_threadsafe(coro, self.loop)
+        try:
+            return future.result(settings.heartbeat_timeout_seconds)
+        except FutureTimeout:
+            future.cancel()
+            raise TimeoutError(f"the engine went unheard for {settings.heartbeat_timeout_seconds} s"
+                               " (heartbeat_timeout_seconds, its liveness bound)") from None
 
     def on_engine(self, settings: EngineSettings, op: Callable[[Client], Coroutine[Any, Any, T]]) -> T:
-        """A read or an action on the Temporal loop, to its end; EngineDown when the server can't be reached."""
+        """A read or an action on the Temporal loop, to its end or the liveness bound (`_on_loop`); EngineDown when
+        the server can't be reached."""
         async def run() -> T:
             try:
                 client = await self._client(settings)
             except Exception as e:  # noqa: BLE001 — down or refusing: the error page says so
                 raise EngineDown(f"the engine's Temporal server is not answering ({_short(e)})") from None
             return await op(client)
-        return self._on_loop(run())
+        return self._on_loop(settings, run())
 
     def _heard(self, settings: EngineSettings, run: Any) -> ops.Heard | None:
         """What the run's running activity was last heard doing, kept behind the page (`run.heard`) as every engine
@@ -338,7 +348,10 @@ class Desk:
         return pages.Live(snap, pollers=pollers, pollers_error=pollers_error)
 
     def _live_read(self, settings: EngineSettings) -> Stamped[pages.Live]:
-        live = self._on_loop(self._read(settings))
+        try:
+            live = self._on_loop(settings, self._read(settings))
+        except TimeoutError as e:
+            live = pages.Live(None, _short(e))
         return Stamped(live, time.time(), live.error if live.snap is None else "")
 
     def live(self, settings: EngineSettings) -> pages.Live:
@@ -432,7 +445,7 @@ class Desk:
             return figures
         try:
             return self.on_engine(settings, lambda c: ops.flows_with_reads(c, figures))
-        except (EngineDown, RPCError):
+        except (EngineDown, TimeoutError, RPCError):
             return figures
 
     def fleet(self, settings: EngineSettings) -> list[Any]:
