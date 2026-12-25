@@ -17,7 +17,6 @@ entries = [
   "engine/engine/process.py | const KILLED_WAIT",
   "engine/engine/process.py | const KILL_GRACE",
   "engine/engine/process.py | sleep(0.2)",
-  "engine/engine/process.py | sleep(0.5)",
   "engine/engine/process.py | timeout=5",
   "engine/engine/worker.py | graceful_shutdown_timeout=timedelta(seconds=10)",
   "engine/engine/workflows/flow.py | const HEARTBEAT_TIMEOUT",
