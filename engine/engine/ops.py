@@ -79,6 +79,7 @@ from engine.factory import runlog as factory_runlog
 from engine.factory import closed as factory_closed
 from engine.factory import sdlc as factory_sdlc
 from engine.factory import sdlcdiff as factory_sdlcdiff
+from engine.factory import settingskinds as factory_settingskinds
 from engine.factory import targets as factory_targets
 from engine.factory import tasks_store as factory_tasks_store
 from engine.factory import sources as factory_sources
@@ -2659,6 +2660,51 @@ def ci_tick(settings: EngineSettings, project_id: str, who: Who = "cli") -> list
         return list(factory_ci.tick(ci_root(settings, project_id), who=who))
     except factory_ci_providers.ProviderError as e:
         raise OpError(str(e)) from None
+
+
+def project_settings(settings: EngineSettings, project_id: str) -> dict[str, Any]:
+    """Every setting of the project's `.factory.toml` as its default branch has it (config.settings_shown), each
+    marked whether the project's settings form sets it (settingskinds.writable): what `settings` reads."""
+    root, cfg = _sdlc_repo(settings, project_id)
+    ref = f"origin/{cfg.default_branch}"
+    text = config.text_at(root, ref)
+    try:
+        committed = config.parse(root, text, Path(f"{ref}:{config.CONFIG_NAME}"))
+    except config.ConfigError as e:
+        raise OpError(str(e)) from None
+    rows = [r | {"writable": factory_settingskinds.writable(r["name"])}
+            for r in config.settings_shown(committed, text)]
+    return {"project": project_id, "ref": ref, "settings": rows}
+
+
+def project_settings_preview(settings: EngineSettings, project_id: str,
+                             fields: dict[str, str]) -> list[tuple[str, str, str]]:
+    """What the settings form would change, against the default branch: (setting, before, after), checked by the
+    reader every run uses. Nothing is written."""
+    root, cfg = _sdlc_repo(settings, project_id)
+    ref = f"origin/{cfg.default_branch}"
+    text = config.text_at(root, ref) or ""
+    try:
+        committed = config.parse(root, text, Path(f"{ref}:{config.CONFIG_NAME}"))
+        rows: list[tuple[str, str, str]] = factory_settingskinds.apply(committed, text, fields)[1]
+    except factory_settingskinds.REFUSALS as e:
+        raise OpError(str(e)) from None
+    if not rows:
+        raise OpError("nothing to change: .factory.toml already says that")
+    return rows
+
+
+async def project_settings_save(client: Client, settings: EngineSettings, project_id: str, fields: dict[str, str],
+                                who: Who = "cli", person: bool = True) -> dict[str, str]:
+    """The settings form's change as one PR, checked here as its preview was, then opened by the settings.change flow
+    (engine/settings_change.py); logged with each setting before and after."""
+    from engine import settings_change
+
+    rows = await asyncio.to_thread(project_settings_preview, settings, project_id, fields)
+    made = await settings_change.change(client, settings, project_id, "settings", "", fields, who, person)
+    log_action(settings, who, "settings-set", project_id, [list(r) for r in rows],
+               {"pr": made["url"], "workflow": made["workflow"]})
+    return made
 
 
 def ci_settings_preview(settings: EngineSettings, project_id: str, fields: dict[str, str]) -> list[tuple[str, str, str]]:

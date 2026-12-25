@@ -34,6 +34,7 @@ from engine.factory import install
 from engine.factory import targets as factory_targets
 from engine.factory import terminals as factory_terminals
 from engine.factory import runlog as factory_runlog
+from engine.factory import settingskinds as factory_settingskinds
 from engine.readings import Reading
 from engine.settings import MACHINE_ID
 from engine.settings import EngineSettings
@@ -776,6 +777,16 @@ ACTIONS: dict[str, Action] = {a.name: a for a in (
            lambda ctx, f: ctx.on_engine(lambda c: backlog.poke(c, ctx.settings, _project(ctx, f), bool(f.get("full")),
                                                                who=ctx.who)),
            (P, Field("full", "read everything, not only what changed", False))),
+    Action("settings-set", "/projects/{project}/settings",
+           "change the project's settings in .factory.toml, each <section>.<key>: opens a PR",
+           _saved(lambda ctx, f, c: ops.project_settings_save(c, ctx.settings, _project(ctx, f), _all_but_project(f),
+                                                              who=ctx.who, person=ctx.person)),
+           (P, Field("<section>.<key>", "a setting and its value, e.g. dispatch.max_parallel=3; a list one item per "
+                                        "line; empty: back to its default. GET settings lists them", False)),
+           preview=lambda ctx, f: {"changes": _rows(ops.project_settings_preview(ctx.settings, _project(ctx, f),
+                                                                                  _all_but_project(f)))},
+           settings=tuple(f".factory.toml:{n}" for n in factory_config.declared()
+                          if factory_settingskinds.writable(n))),
     Action("tasks-settings", "/projects/{project}/settings/tasks",
            "change where the project's tasks live and how they map: opens a PR on .factory/tasks.toml",
            _saved(lambda ctx, f, c: backlog.settings_save(c, ctx.settings, _project(ctx, f), _settings_form(f),
@@ -952,6 +963,10 @@ READS: dict[str, Read] = {r.name: r for r in (
                                                                factory_board.Filters.parse(p)).board)),
     Read("task", "/projects/{project}/tasks/{key}", "one task: every field the tracker gave, its links and runs",
          _task),
+    Read("settings", "/projects/{project}/settings", "every setting of the project's .factory.toml as its default "
+         "branch has it: its value in force, what the file says (null: the default holds), its default, whether it is "
+         "a table, and whether the settings form (settings-set) changes it",
+         lambda ctx, p: ops.project_settings(ctx.settings, _project(ctx, p)), settings=(".factory.toml:*",)),
     Read("tasks-settings", "/projects/{project}/settings/tasks",
          "where the project's tasks live, how they map, the check and the feed",
          lambda ctx, p: backlog.settings_view(ctx.settings, _project(ctx, p)), settings=("tasks.toml:*",)),
