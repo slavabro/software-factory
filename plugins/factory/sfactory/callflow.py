@@ -90,6 +90,8 @@ class _Prefixed(Mapping[str, str]):
 
 def _rewrite(step: dict[str, Any], rename: Mapping[str, str]) -> None:
     """Point every reference of `step` that `rename` knows at its new id (in place)."""
+    from . import sdlc
+
     to = lambda ref: rename.get(ref, ref)  # noqa: E731
     on_fail = step.get("on_fail")
     if isinstance(on_fail, dict) and isinstance(on_fail.get("back_to"), str):
@@ -99,7 +101,7 @@ def _rewrite(step: dict[str, Any], rename: Mapping[str, str]) -> None:
     if isinstance(step.get("resume"), str):
         step["resume"] = to(step["resume"])
     if isinstance(step.get("requires"), dict):
-        step["requires"] = {to(k): v for k, v in step["requires"].items()}
+        step["requires"] = sdlc.rename_requirement(step["requires"], to)
     for item in (step.get("inputs") or {}).values() if isinstance(step.get("inputs"), dict) else ():
         for key in ("from", "decision"):
             if isinstance(item, dict) and isinstance(item.get(key), str):
@@ -221,9 +223,9 @@ def _call(project: Any, step: dict[str, Any], caller: Mapping[str, Any], stack: 
         for s in every:
             s["when"] = step["when"]
     if isinstance(step.get("requires"), dict):
-        needed = {rename.get(k, k): v for k, v in step["requires"].items()}
+        needed = sdlc.rename_requirement(step["requires"], lambda k: rename.get(k, k))
         for s in every:
-            s["requires"] = {**s.get("requires", {}), **needed}
+            s["requires"] = sdlc.both_requirements(s.get("requires"), needed)
     for n, s in enumerate(inner):  # the caller's stage holds them; the called flow's stage names are dropped
         s.pop("stage", None)
         if n == 0 and step.get("stage"):

@@ -15,7 +15,7 @@ from .forge import ForgeError
 from .model import FAILED_CONCLUSIONS, WORLD_CONCLUSIONS, BaseCi, Check, PullRequest
 
 PR_FIELDS = ("number,title,url,state,isDraft,isCrossRepository,headRefName,headRefOid,baseRefName,body,author,labels,"
-             "statusCheckRollup,updatedAt")
+             "statusCheckRollup,updatedAt,mergeCommit")
 # source: `gh event listen --help`: pull requests on github.com only, not GitHub Enterprise Server or GHE.com
 LISTENED = "https://github.com/"
 PR_EVENTS = tuple(f"com.github.pull_request.{change}.v1"  # its checks finishing, merged or closed, pushed to
@@ -75,6 +75,7 @@ class GitHubForge:
             body=raw.get("body") or "", author=(raw.get("author") or {}).get("login", ""),
             labels=tuple(label.get("name", "") for label in raw.get("labels") or []),
             cross_repo=bool(raw.get("isCrossRepository")), updated=_epoch(raw.get("updatedAt", "")),
+            merge_commit=(raw.get("mergeCommit") or {}).get("oid", ""),
             checks=tuple(_check(c) for c in raw.get("statusCheckRollup") or [] if c.get("name")))
 
     def files(self, number: int) -> tuple[str, ...]:

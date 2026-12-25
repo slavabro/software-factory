@@ -48,7 +48,7 @@ from .checks import Say, State, judge, newest_failed
 from .decide import Policy, permits, short
 from .forge import Forge, ForgeError
 from .gitrepo import Git, GitError
-from .model import TEMPFAIL
+from .model import MERGED, TEMPFAIL, PullRequest
 
 QUEUED = "lane.queued"  # the event a change entering the lane leaves: the landing flow starts on it
 LANDED_EVENT = "lane.landed"  # the lane's word that a change landed and its rollout is final: a run waiting on it goes on
@@ -117,6 +117,9 @@ class Lane:
         person's release), the lane's label goes on. 0 queued; 1 not open, or the forge refused."""
         try:
             pr = self.forge.pull_request(number)
+            if pr.state == MERGED:  # the person merged it themselves: it has landed, and the run's wait reads so
+                self.merged(queue.queue(self.project, number, pr.head, pr.title, by), pr)
+                return 0
             if pr.state != "OPEN":
                 self.say(f"#{number} is {pr.state.lower()}: nothing to land")
                 return 1
@@ -211,6 +214,9 @@ class Lane:
             else:
                 if self.git.contains(tip, entry.candidate):
                     return self.landed(entry, pr.branch, pr.cross_repo)  # moved before the lane stopped: recorded now
+        if pr.state == MERGED:  # merged outside the lane: the goal, reached by the person's own hand
+            self.merged(entry, pr)
+            return Turn.AGAIN
         if pr.state != "OPEN":
             queue.put(entry, state=queue.GONE, reason=f"{pr.state.lower()} outside the lane")
             return Turn.AGAIN
@@ -324,6 +330,15 @@ class Lane:
         if not fork:
             self.forge.delete_branch(branch)
         return Turn.AGAIN
+
+    def merged(self, entry: queue.Entry, pr: PullRequest) -> None:
+        """A pull request the person merged outside the lane has landed, as the forge merged it (its merge commit,
+        else its head): recorded as the lane records its own landings, so its rollout is followed and its run told."""
+        at = pr.merge_commit or pr.head
+        queue.put(entry, state=queue.LANDED, landed=at, landed_at=queue.now(), candidate="", base="",
+                  rollout_state=rollouts_mod.WAITING if self.rollouts else rollouts_mod.NONE,
+                  reason=f"merged by hand on {self.base} as {short(at)}")
+        self.say(f"LANDED #{entry.pr} as {short(at)}: merged by hand  {entry.title}")
 
     def put_out(self, entry: queue.Entry, outcome: str, reason: str, log: str = "", against: str | None = None) -> Turn:
         """Out of the lane, with the reason (and the log) on the pull request and in the record; its run takes it back.
