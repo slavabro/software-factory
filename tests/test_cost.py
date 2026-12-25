@@ -21,7 +21,7 @@ from unittest import mock
 import isolation  # noqa: F401,E402 — the user's state is never touched (tests/isolation.py)
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "plugins" / "factory"))
 
-from sfactory import cli, config, cost, costconfig, costpage, org, runner, usage  # noqa: E402
+from sfactory import agentresult, cli, config, cost, costconfig, costpage, org, runner, usage  # noqa: E402
 
 UTC = dt.timezone.utc
 NOW = dt.datetime(2026, 11, 17, 12, 0, tzinfo=UTC)
@@ -411,11 +411,15 @@ class GateTests(Sandbox):
         write_jsonl(self.projects / usage.encode_project_dir(wt) / "s.jsonl",
                     [turn("m1", at(0), wt, inp=1_000_000, out=0)])
         self.assertIn("spent $4.00 of its $3.00 per-run cap", watch())
-        with open(self.base / "run.log", "w+") as log:
-            code = runner._sh([sys.executable, "-c", "import time; time.sleep(30)"], self.base, dict(os.environ), log,
-                              timeout=60, watch=watch, every=0.1)
+        # checked as the session reports a reply (its own event), never on a clock: the cap is met at the first one
+        reply = json.dumps({"type": "assistant", "message": {"content": [{"type": "text", "text": "working"}]}})
+        script = f"import sys, time; print({reply!r}, flush=True); time.sleep(30)"
+        with open(self.base / "run.out", "w") as out, open(self.base / "run.log", "w") as log:
+            code = runner.supervise([sys.executable, "-c", script], self.base, dict(os.environ), out, log,
+                                    agentresult.Heard("claude-stream", {}), watch)
         self.assertEqual(code, runner._OVER_BUDGET)
         self.assertIn("stopped — spent $4.00", (self.base / "run.log").read_text())
+        self.assertIn("working", (self.base / "run.out").read_text())  # what it printed is kept as it printed it
         self.assertIsNone(runner.run_budget_watch(config.load(self.git_repo("free")), "upgrade", wt))
 
 
