@@ -50,6 +50,10 @@ class StepError(Exception):
     """The step can't do its work; the message says why (the step fails with it)."""
 
 
+class NoTracker(StepError):
+    """The project keeps its tasks in no tracker: a run's task, if it names one, is no tracker's."""
+
+
 class WorldError(StepError):
     """The world kept the step from its work, not the run's change: it exits 75 and runs again (the catalog's
     `transient_exits`), never going back to the work before it."""
@@ -70,7 +74,7 @@ def context(env: Mapping[str, str], cwd: Path) -> tuple[runlog.Run, Path, TaskSe
     except SettingsError as e:
         raise StepError(str(e)) from None
     if settings is None:
-        raise StepError(f"{run.project} has no {cfg.sdlc.dir}/tasks.toml on {cfg.default_branch}: no tracker")
+        raise NoTracker(f"{run.project} has no {cfg.sdlc.dir}/tasks.toml on {cfg.default_branch}: no tracker")
     return run, root, settings, open_tracker(settings, root, run.project)
 
 
@@ -191,24 +195,37 @@ def start(env: Mapping[str, str], cwd: Path) -> str:
     return f"{task.key} {task.title}: in progress"
 
 
+NO_TASK_DESIGN = "not a task's design: nothing to check"
+
+
 def scope(env: Mapping[str, str], cwd: Path) -> str:
-    """The design's `## Scope` holds (designscope.read), and the tasks it is blocked by are links on the task: added to
-    its `blocked_by` through the tracker, none taken away. A design whose files make a page (designscope.pages) declares
-    a look. Run as the design step's check, so it writes no result."""
-    run, root, settings, tracker = context(env, cwd)
+    """The task's design holds, after every step that writes it (the design blocks' `after`): it is there, its looks
+    are declared and cited right (look/spec.py, in the words `factory look` gives), its `## Scope` holds
+    (designscope.read), a design whose files make a page (designscope.pages) declares a look, and the tasks it is
+    blocked by are links on the task: added to its `blocked_by` through the tracker, none taken away. A run on no
+    task, or in a project whose tasks live in no tracker, has no task's design: nothing to check. Writes no result."""
+    run_id = env.get("FACTORY_RUN", "")
+    found_run = runlog.get(run_id) if run_id else None
+    if found_run is not None and not found_run.on("task"):
+        return NO_TASK_DESIGN
+    try:
+        run, root, settings, tracker = context(env, cwd)
+    except NoTracker:
+        return NO_TASK_DESIGN
     key = run.on("task")
-    if not key:
-        raise StepError("the run has no task")
     task = tracker.get(key)
     path = board.find_design(cwd, settings.designs, task)
     if not path:
         raise StepError(f"task {key} has no design file ({settings.designs})")
     text = (cwd / path).read_text()
+    cfg = config_mod.governing(root, run.project, run.id)
+    looks, problems = look_spec.read(text, cfg.look)
+    if problems:
+        raise StepError(f"{path}: " + "; ".join(problems))
     found, problems = designscope.read(text)
     if found is None:
         raise StepError(f"{path}: " + "; ".join(problems))
-    cfg = config_mod.governing(root, run.project, run.id)
-    if (shown := designscope.pages(cfg, found.files)) and not look_spec.read(text, cfg.look)[0]:
+    if (shown := designscope.pages(cfg, found.files)) and not looks:
         raise StepError(f"{path}: `## Scope` changes page code ({', '.join(shown)}) and the design declares no look: "
                         "add a `## Looks` section with a [[look]] for each page it changes (`id`, `page` on the served "
                         "app), cite each as `look:ID` in an acceptance criterion, and check it with "
