@@ -1,6 +1,8 @@
 """Where rollouts are read from (docs/designs/deployments.md §4): the record a product's deployer reports to.
 
-A record is a provider behind one port: `rollouts(root, record_name, limit) -> list[Rollout]`, newest first; a pause;
+A record is a provider behind one port: `rollouts(root, record_name, until) -> list[Rollout]`, newest first, read
+until `until` says the read has what it needs (model.through_running: down to the one that runs; through_previous: to
+the release before it, what a rollback goes back to); a pause;
 and the live inventory of instances (`entries`, `entry`, `put`: docs/designs/instances.md, inventory.py).
 GitHub Deployments is the first (any deployer can write it, and it keeps history). The factory's own engine is a
 record too (EngineBuilds): its deploys are the factory's releases, and a request starts one.
@@ -17,6 +19,7 @@ superseded (deployed once, replaced since), anything else → running.
 from __future__ import annotations
 
 import urllib.parse
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass, replace
 from datetime import datetime, timezone
 from pathlib import Path
@@ -94,17 +97,25 @@ def landed_as(root: str, sha: str) -> bool:
     return not merged or merged[0][2] == sha
 
 
-def github_deployments(root: Path, record_name: str, limit: int = 8) -> list[Rollout]:
-    """The newest `limit` rollouts of one environment in GitHub Deployments; GhError when GitHub can't be read.
-    Each deployment's statuses and PR are read side by side: a page waits for the slowest, not the sum."""
+Until = Callable[[Sequence[Rollout]], bool] | None  # the rollouts read so far, newest first → whether that is enough
+
+
+def github_deployments(root: Path, record_name: str, until: Until = None) -> list[Rollout]:
+    """One environment's rollouts in GitHub Deployments, newest first, in whole pages until `until` says the read
+    has what it needs (None: every one); GhError when GitHub can't be read. Each deployment's statuses and PR are read
+    side by side: a page waits for the slowest, not the sum."""
     env = urllib.parse.quote(record_name, safe="")
-    deployments = gh.api(root, f"repos/{{owner}}/{{repo}}/deployments?environment={env}&per_page={limit}") or []
 
     def one(d: dict[str, Any]) -> Rollout:
         statuses = gh.api(root, f"repos/{{owner}}/{{repo}}/deployments/{d['id']}/statuses?per_page=100") or []
         return rollout_of(d, statuses, pr_of(str(root), str(d.get("sha", ""))))
 
-    return atonce.run(one, deployments, atonce.machine().remote)
+    out: list[Rollout] = []
+    for page in gh.pages(root, f"repos/{{owner}}/{{repo}}/deployments?environment={env}"):
+        out += atonce.run(one, page, atonce.machine().remote)
+        if until is not None and until(out):
+            break
+    return out
 
 
 CAPABILITIES = {
@@ -125,7 +136,7 @@ class Record(Protocol):
 
     can: frozenset[str]
 
-    def rollouts(self, root: Path, record_name: str, limit: int) -> list[Rollout]: ...
+    def rollouts(self, root: Path, record_name: str, until: Until = None) -> list[Rollout]: ...
 
     def rollout(self, root: Path, record_name: str, rollout_id: str) -> Rollout | None:
         """One rollout of the environment by its id (what `request` returned), however many came after it; None when
@@ -185,8 +196,8 @@ class GitHubDeployments:
     name: str = "github-deployments"
     can: frozenset[str] = frozenset({"request", "pause", "join"})
 
-    def rollouts(self, root: Path, record_name: str, limit: int) -> list[Rollout]:
-        return github_deployments(root, record_name, limit)
+    def rollouts(self, root: Path, record_name: str, until: Until = None) -> list[Rollout]:
+        return github_deployments(root, record_name, until)
 
     def rollout(self, root: Path, record_name: str, rollout_id: str) -> Rollout | None:
         if not rollout_id.isdigit():
@@ -328,7 +339,7 @@ class EngineBuilds:
                        ended=None if outcome == "running" else ended, says=run.says, id=run.deploy_id,
                        pr=pr[0] if pr else None, title=pr[1] if pr else "")
 
-    def rollouts(self, root: Path, record_name: str, limit: int = 8) -> list[Rollout]:
+    def rollouts(self, root: Path, record_name: str, until: Until = None) -> list[Rollout]:
         from .. import engine as install
         from .. import enginedeploy
 
@@ -351,7 +362,14 @@ class EngineBuilds:
         out: list[Rollout] = []
         seen: set[str] = set()
         deployed = False
-        for run in enginedeploy.recent(state, 50):  # newest first
+        stopped = False
+        for deploy_id in enginedeploy.ids(state):  # newest first, each read only when the read still needs it
+            if until is not None and until(out):
+                stopped = True
+                break
+            run = enginedeploy.read(state, deploy_id)
+            if run is None:
+                continue
             seen.add(run.commit)
             if run.state == "done":
                 outcome = "deployed" if not deployed and run.commit == running_commit else "superseded"
@@ -359,14 +377,17 @@ class EngineBuilds:
             else:
                 outcome = "running" if run.state == "running" else "failed"
             out.append(self._rollout(root, state, run, outcome))
+        read_back_to = min((datetime.fromisoformat(r.started) for r in out), default=None) if stopped else None
         for build, commit, made in builds:  # builds no deploy of ours started: still what runs, or ran
             if commit in seen:
                 continue
+            if read_back_to is not None and build != current and datetime.fromisoformat(made) < read_back_to:
+                continue  # older than the deploys read: its deploy may be one not read, so it is not said as none
             outcome = "deployed" if build == current and not deployed else "superseded"
             deployed = deployed or outcome == "deployed"
             out.append(Rollout(version=commit, started=made, ended=made, outcome=outcome,
                                says=f"engine build {build}", id=build))
-        return sorted(out, key=lambda r: r.started, reverse=True)[:limit]
+        return sorted(out, key=lambda r: r.started, reverse=True)
 
 
 RECORDS: dict[str, Record] = {"github-deployments": GitHubDeployments(), "factory-engine": EngineBuilds()}

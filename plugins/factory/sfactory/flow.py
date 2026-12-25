@@ -3078,14 +3078,12 @@ def publish_change(cfg: Config, prefix: str, change: Any, key: str, *, gh: str =
     `<prefix>-<key>`. Safe to run again under the same key (a retried step): an open PR for the branch is returned as it
     is, and a branch pushed without one gets only its PR, from the commit it holds."""
     branch = f"{prefix}-{key}"
-    listed = gh_mod.call(cfg.root, "pr", "list", "--head", branch, "--state", "open", "--json", "url,title",
-                         "--limit", "1", gh=gh, timeout=None)
     try:
-        found = json.loads(listed.stdout) if listed.returncode == 0 and listed.stdout.strip() else []
-    except json.JSONDecodeError:
-        found = []
-    if found and isinstance(found[0], dict) and found[0].get("url"):
-        return {"url": str(found[0]["url"]), "branch": branch, "title": str(found[0].get("title", ""))}
+        found = delivery.pr_for(cfg.root, branch, gh)  # the one lookup of a branch's PR
+    except delivery.DeliveryError as e:  # can't tell whether one is open: no second PR is opened beside it
+        raise FlowError(f"the PR of {branch} could not be read: {e}") from None
+    if found and found.get("url"):
+        return {"url": str(found["url"]), "branch": branch, "title": str(found.get("title", ""))}
     if _git(["ls-remote", "--heads", "origin", branch], cfg.root):
         _git(["fetch", "--quiet", "origin", branch], cfg.root)
         title, _, body = _git(["log", "-1", "--format=%B", "FETCH_HEAD"], cfg.root).partition("\n")

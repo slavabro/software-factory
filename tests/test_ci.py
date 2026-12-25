@@ -356,7 +356,7 @@ class GitHubTest(unittest.TestCase):
 
     def test_runs_jobs_and_runners_read_into_the_model(self):
         p, _ = self.provider()
-        runs = p.pipelines(10)
+        runs = p.pipelines(NOW)
         self.assertEqual([(r.id, r.state) for r in runs], [("7", State.FAILED), ("6", State.QUEUED)])
         jobs = p.jobs(runs[0])
         self.assertEqual([j.state for j in jobs], [State.PASSED, State.FAILED])
@@ -393,9 +393,23 @@ class GitHubTest(unittest.TestCase):
         self.assertEqual(fake.calls[0][1], f"repos/{{owner}}/{{repo}}/actions/runs?branch=main&created=%3E%3D{stamp}"
                                            "&per_page=100&page=1")
 
+    def test_the_runs_now_are_every_unfinished_one_and_every_one_since_the_oldest_of_those(self):
+        old = {**RUNS["workflow_runs"][1], "id": 5, "created_at": "2027-01-01T07:00:00Z"}  # queued for two weeks
+
+        def runs(path):
+            if "status=queued" in path:
+                return {"workflow_runs": [old]}
+            return {"workflow_runs": [] if "status=" in path else RUNS["workflow_runs"]}
+        p, fake = self.provider(gh_routes({("GET", "repos/{owner}/{repo}/actions/runs?"): runs}))
+        got = p.pipelines(NOW)
+        self.assertEqual([r.id for r in got], ["7", "6", "5"])
+        asked = [c[1] for c in fake.calls]
+        self.assertTrue(any("created=%3E%3D2027-01-01T07%3A00%3A00Z" in a for a in asked), asked)  # from the oldest going
+        self.assertTrue(all(any(f"status={s}" in a for a in asked) for s in github.UNFINISHED))
+
     def test_a_finished_runs_jobs_are_read_once(self):
         p, fake = self.provider()
-        run = p.pipelines(10)[0]
+        run = p.pipelines(NOW)[0]
         p.jobs(run)
         again, fake2 = self.provider()
         again.jobs(run)
@@ -416,10 +430,10 @@ class GitHubTest(unittest.TestCase):
 
     def test_kept_jobs_are_those_of_the_runs_the_last_list_read_shows(self):
         p, _ = self.provider()
-        run = p.pipelines(10)[0]
+        run = p.pipelines(NOW)[0]
         p.jobs(run)
         github._finished[(".", "gone", 1)] = ()  # a run no list shows any more
-        self.provider()[0].pipelines(10)  # the next list read: what it shows is what is worth keeping
+        self.provider()[0].pipelines(NOW)  # the next list read: what it shows is what is worth keeping
         self.assertEqual(sorted(k[1] for k in github._finished), ["7"])
 
     def test_a_pool_is_healthy_while_a_runner_of_its_label_is_online(self):
@@ -586,8 +600,10 @@ class FakeProvider(Provider):
         self.reran: list[str] = []
         self.refused: set[str] = set()  # targets the CI system refuses to start jobs on (billing)
 
-    def pipelines(self, limit):
-        return [replace(p, jobs=None) for p in self._pipelines][:limit]
+    def pipelines(self, since):
+        unfinished = [p for p in self._pipelines if not p.state.finished]
+        start = min([since, *(p.created or 0.0 for p in unfinished)])
+        return [replace(p, jobs=None) for p in self._pipelines if not p.state.finished or (p.created or 0.0) >= start]
 
     def pipeline(self, pipeline_id):
         return next((replace(p, jobs=None) for p in self._pipelines if p.id == pipeline_id), None)
@@ -734,6 +750,18 @@ class ControlTest(unittest.TestCase):
         q = FakeProvider(settings(), {"pool": True, "hosted": True}, [stuck], dict(live), problems=["no router"])
         control.tick(Path("."), q, NOW)
         self.assertEqual(q.reran, [])
+
+    def test_a_stuck_run_behind_many_newer_ones_is_still_seen_and_rescued(self):
+        queued = job("Tests", State.QUEUED, created=NOW - 900, started=None, finished=None, labels=POOL)
+        newer = [pipe(f"n{n}", State.PASSED, [job()], workflow=f"Other {n}", created=NOW - n) for n in range(1, 31)]
+        old = pipe("9", State.QUEUED, [queued], created=NOW - 3 * 86400)  # far older than any window, still queued
+        live = {"order": "hosted", "target": "", "light": "", "heavy": ""}
+        p = FakeProvider(settings(), {"pool": True, "hosted": True}, [*newer, old], live)
+        snap = control.snapshot(Path("."), p, NOW)
+        self.assertEqual(len(snap.pipelines), 31)  # every one since the oldest still going, none cut at a count
+        self.assertIsNotNone(next(x for x in snap.pipelines if x.id == "9").jobs)  # its jobs read: what stuck reads
+        control.tick(Path("."), p, NOW)
+        self.assertEqual(p.reran, ["9"])
 
     def test_a_snapshot_marks_rescued_only_what_the_next_tick_re_runs(self):
         refused = job("Tests", State.FAILED, labels=("ubuntu-latest",), refused="spending limit")

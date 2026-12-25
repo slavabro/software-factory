@@ -158,8 +158,9 @@ def pr_body(cfg: Config, run: runlog.Run, extra: str) -> str:
 # ---- Open the PR --------------------------------------------------------------------------------------------------
 
 def pr_for(root: Path, branch: str, gh: str, state: str = "open") -> dict[str, Any] | None:
-    """The PR of a branch (open, or in any `state`), or None: the one lookup of a branch's PR."""
-    found = json.loads(_gh_must(gh, root, "pr", "list", "--head", branch, "--state", state, "--limit", "5",
+    """The PR of a branch (open, or in any `state`), or None: the one lookup of a branch's PR. A branch used again has
+    had several; its PR is the newest, which GitHub lists first: that one is all that is asked for."""
+    found = json.loads(_gh_must(gh, root, "pr", "list", "--head", branch, "--state", state, "--limit", "1",
                               "--json", "number,url,state,mergedAt,title") or "[]")
     return found[0] if found else None
 

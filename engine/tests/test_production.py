@@ -184,7 +184,7 @@ class Record:
         self.asked: list[tuple[str, str, bool]] = []
         self.by_id: dict = {}  # rollouts read by their id, past what `rollouts` lists
 
-    def rollouts(self, root, record_name, limit):
+    def rollouts(self, root, record_name, until=None):
         return self.kept.get(record_name, [])
 
     def rollout(self, root, record_name, rid):

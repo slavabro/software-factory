@@ -91,11 +91,19 @@ def ci_from_runs(runs: list[dict[str, Any]]) -> CI:
 
 
 def read_ci(root: Path) -> CI:
-    rows = run_gh(root, "run", "list", "--branch", default_branch(root), "--limit", "20",
-                  "--json", "headSha,status,conclusion,workflowName,url")
-    if not isinstance(rows, list):
-        raise GhError("gh returned no list of runs")
-    return ci_from_runs(rows)
+    """The default branch's latest commit's CI: its runs, newest first, read until the commit before it shows (every
+    workflow of the latest commit is in, however many it has)."""
+    branch = default_branch(root)
+
+    def read(limit: int) -> list[Any]:
+        rows = run_gh(root, "run", "list", "--branch", branch, "--limit", str(limit),
+                      "--json", "headSha,status,conclusion,workflowName,url")
+        if not isinstance(rows, list):
+            raise GhError("gh returned no list of runs")
+        return rows
+
+    return ci_from_runs(factory_gh.every(read, until=lambda got: any(r.get("headSha") != got[0].get("headSha")
+                                                                         for r in got)))
 
 
 def read_prs(root: Path) -> tuple[PR, ...]:

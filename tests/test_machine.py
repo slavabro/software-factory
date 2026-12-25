@@ -87,7 +87,7 @@ class FakeRecord:
     def put(self, root, entry):
         self.kept[entry.record_name] = entry
 
-    def rollouts(self, root, record_name, limit):
+    def rollouts(self, root, record_name, until=None):
         return []
 
 

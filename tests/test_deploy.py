@@ -314,6 +314,38 @@ class RecordTest(unittest.TestCase):
         running = records.rollout_of(self.DEPLOYMENT, newest_first[1:], None)
         self.assertEqual((running.outcome, running.steps[-1].state), ("running", "running"))
 
+    def test_rollouts_are_read_down_to_the_one_that_runs_however_many_failed_after_it(self):
+        failed = [{"id": n, "sha": f"{n:040d}", "created_at": "2026-12-05T11:40:58Z"} for n in range(1000, 1130)]
+        line = [*failed, {"id": 7, "sha": "7" * 40, "created_at": "2026-12-01T10:00:00Z"},
+                *({"id": n, "sha": "8" * 40, "created_at": "2026-11-01T10:00:00Z"} for n in range(200, 300))]
+        asked = []
+
+        def api(root, path, **kw):
+            asked.append(path)
+            if "/statuses" in path:
+                deployment = int(path.split("/deployments/")[1].split("/")[0])
+                return [status("success" if deployment < 1000 else "failure", "2026-12-05T11:51:45Z")]
+            page = int(path.rsplit("page=", 1)[1])
+            return line[(page - 1) * 100:page * 100]
+        with mock.patch.object(records.gh, "api", api), mock.patch.object(records, "pr_of", lambda root, sha: None):
+            got = records.github_deployments(Path("."), "production", until=model.through_running)
+            self.assertEqual((len(got), model.running(got).id), (200, "7"))  # whole pages, past any count in the code
+            self.assertFalse(any("page=3" in a for a in asked))  # no further than the page with what runs
+            back = records.github_deployments(Path("."), "production", until=model.through_previous)
+            self.assertEqual(model.previous(back).id, "200")  # and what a rollback goes back to
+            self.assertEqual(len(records.github_deployments(Path("."), "production")), 231)  # no `until`: every one
+
+    def test_a_history_read_goes_past_a_release_rolled_back_twice_to_the_one_before(self):
+        def r(version, outcome):
+            return model.Rollout(version * 7, "2026-12-05T10:00:00+00:00", outcome)
+        # newest first: 1 came back by a rollback from 2, which had replaced 1, which had replaced 0
+        line = [r("1", "deployed"), r("2", "superseded"), r("1", "superseded"), r("0", "superseded"),
+                r("9", "superseded")]
+        read = next(line[:n] for n in range(1, len(line) + 1) if model.through_previous(line[:n]))
+        self.assertEqual(model.previous(read).version, "0" * 7)  # back, never forward to what was rolled back
+        self.assertFalse(model.through_previous(line[:2]))  # 2 alone is not yet known to be before 1 came
+        self.assertTrue(model.through_running(line[:1]))
+
     def test_a_replaced_release_keeps_when_it_was_deployed(self):
         r = records.rollout_of(self.DEPLOYMENT, [status("inactive", "2026-12-06T09:00:00Z"),
                                                  status("success", "2026-12-05T11:51:45Z")], None)

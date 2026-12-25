@@ -276,6 +276,23 @@ class GitHubReadTest(unittest.TestCase):
         self.assertEqual((ci.state, ci.failing, ci.url), ("failing", ("Lint",), "u2"))
         self.assertEqual(repos.ci_from_runs([]).state, "none")
 
+    def test_ci_reads_every_run_of_the_latest_commit_however_many_workflows_it_has(self):
+        head = [{"headSha": "b", "workflowName": f"W{n}", "status": "completed", "conclusion": "success", "url": "u"}
+                for n in range(30)]
+        head[-1]["conclusion"] = "failure"  # the 30th workflow of the newest commit failed
+        rows = [*head, *({"headSha": "a", "workflowName": "CI", "status": "completed", "conclusion": "success",
+                          "url": "o"} for _ in range(500))]
+        asked = []
+
+        def run_gh(root, *args):
+            limit = int(args[args.index("--limit") + 1])
+            asked.append(limit)
+            return rows[:limit]
+        with mock.patch.object(repos, "run_gh", run_gh), mock.patch.object(repos, "default_branch", return_value="main"):
+            ci = repos.read_ci(self.root)
+        self.assertEqual((ci.state, ci.failing), ("failing", ("W29",)))
+        self.assertLess(max(asked), len(rows))  # no further than the commit before it
+
     def test_a_failed_read_keeps_the_last_value_and_is_cached(self):
         readers = {k: Reader(k, "GitHub", fresh=60, stale=600) for k in ("github.ci", "github.prs")}
         readings = Readings(background=False, readers=readers)

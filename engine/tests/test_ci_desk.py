@@ -11,7 +11,7 @@ from unittest import mock
 from engine import ops
 from engine.desk import ci_pages
 from engine.readings import Reading
-from engine.factory import ci_model, ci_settings, ci_view, ci_write
+from engine.factory import ci_model, ci_settings, ci_view, ci_write, display
 from engine.settings import EngineSettings
 from tests.repo_fixture import make_repo
 from tests.test_desk import Isolated, Served
@@ -68,6 +68,16 @@ class CiRenderTest(unittest.TestCase):
             job("Tests", M.State.RUNNING, finished=None),)), SETTINGS, ()))
         self.assertIn("<span>Tests running</span>", running)  # a state other than passed is said in a word
         self.assertIn("gh failed", html)  # a project that can't be read says why; the others still show
+
+    def test_a_days_runs_show_what_needs_you_and_a_glance_and_fold_the_rest(self):
+        passed = [pipeline(f"p{n}", title=f"Passed {n}") for n in range(40)]
+        going = [pipeline("q", M.State.QUEUED, title="Still queued"), pipeline("f", M.State.FAILED, title="Broke")]
+        html = self.project(snap(pipelines=(*passed, *going)))
+        top, folded = html.split("<h2>Runs</h2>", 1)[1].split("<details", 1)
+        self.assertIn("Still queued", top)
+        self.assertIn("Broke", top)  # what needs you is always in sight, however many passed
+        self.assertEqual(sum(f"Passed {n}<" in top for n in range(40)), display.glance())
+        self.assertIn(f"{40 - display.glance()} more runs", folded)  # the rest one click away, none cut
 
     def test_the_order_is_offered_only_where_it_can_move_ci(self):
         html = self.project(snap())

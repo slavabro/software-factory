@@ -36,14 +36,8 @@ class InstanceView:
 
     @property
     def previous(self) -> Any:
-        """The release it ran before the current one came: what a rollback goes back to. Found before the current
-        release's first rollout, so a second rollback goes further back, never forward to what was rolled back."""
-        rollouts, current = self.rollouts.value or [], self.running
-        if current is None:
-            return None
-        first = max(i for i, r in enumerate(rollouts) if r.version == current.version)
-        return next((r for r in rollouts[first + 1:] if r.outcome in ("deployed", "superseded")
-                     and r.version != current.version), None)
+        """The release it ran before the current one came: what a rollback goes back to (deploy_model.previous)."""
+        return deploy_model.previous(self.rollouts.value or [])
 
     @property
     def running(self) -> Any:
@@ -191,7 +185,7 @@ def read(settings: EngineSettings, readings: Readings, runs: Callable[[str, str]
                            partial(deploy_inventory.instances, deploy, root, record, with_silent=True))
         views = []
         for inst in [i for i in inv.value or [] if not i.silent]:
-            rollouts = readings.get("deploy.record", (project, inst.record_name), partial(record.rollouts, root, inst.record_name, 8))
+            rollouts = readings.get("deploy.record", (project, inst.record_name), partial(record.rollouts, root, inst.record_name, deploy_model.through_previous))
             health = (readings.get("instance.health", (project, inst.key), partial(deploy_health.probe, inst.health))
                       if inst.health else None)
             paused = (readings.get("deploy.paused", (project, inst.record_name),

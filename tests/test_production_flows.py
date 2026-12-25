@@ -320,7 +320,7 @@ class Facts(Repo):
         class Record:
             can = frozenset({"request", "pause"})
 
-            def rollouts(self, root, name, limit):
+            def rollouts(self, root, name, until=None):
                 return [model.Rollout("b" * 40, "2026-12-06T10:00:00+00:00", "failed", "2026-12-06T10:05:00+00:00",
                                       "migration failed", pr=12, title="Add exports"),
                         model.Rollout("a" * 40, "2026-12-05T10:00:00+00:00", "deployed", "2026-12-05T10:04:00+00:00",
