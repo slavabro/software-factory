@@ -342,6 +342,9 @@ class TierTests(Cases):
         self.assertIn("| missed-case | 0.67 | 0% | 1 | $0.05 |", said)
         self.assertIn("missed-case: names-file: no match for limits", said)
         self.assertIn("13 cases, 12 passed", said)
+        rows = [line for line in said.splitlines() if line.strip().startswith("| ") and "| case |" not in line]
+        self.assertTrue(rows[0].strip().startswith("| missed-case |"))  # what missed leads; every case stays
+        self.assertEqual(len(rows), 13)
 
     def test_a_tier_whose_declared_result_was_not_written_fails_the_step(self):
         tier = '[[verify.tier]]\nname = "slow"\nwhen = ["*.sql"]\nresult = "aggregate-result.json"\ncommands = ["true"]\n'

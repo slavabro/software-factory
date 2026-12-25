@@ -2043,16 +2043,27 @@ def run_outputs(run_id: str) -> list[dict[str, Any]]:
             for o in factory_runlog.outputs(run_id)]
 
 
-def kept_text(run_id: str, seq: int, name: str) -> dict[str, Any] | None:
-    """A file a step attempt kept, as text: found by a name its record lists (outputs.kept_file), never a path. The
-    Desk's /kept shows the same file; a file that isn't text is opened there. None: no such kept file."""
+def kept_text(run_id: str, seq: int, name: str, offset: int = 1, limit: int = 0) -> dict[str, Any] | None:
+    """A file a step attempt kept, as text: found by a name its record lists (outputs.kept_file), never a path. A page
+    of it from line `offset` (1 the first), `limit` lines (0 every line to its end); `next_offset` is where the next
+    page starts, 0 at the end, so a file of any size is read whole a page at a time. The Desk's /kept shows the same
+    file; a file that isn't text is opened there. None: no such kept file."""
     path = factory_outputs.kept_file(run_id, seq, name)
     if path is None:
         return None
+    first = max(offset, 1)
+    page: list[str] = []
+    total = 0
     try:
-        return {"name": name, "bytes": path.stat().st_size, "text": path.read_text(encoding="utf-8")}
+        with path.open(encoding="utf-8") as f:
+            for total, line in enumerate(f, 1):
+                if total >= first and (not limit or len(page) < limit):
+                    page.append(line)
     except UnicodeDecodeError:
         raise OpError(f"{name} is not text: open it on the Desk") from None
+    after = first + len(page)
+    return {"name": name, "bytes": path.stat().st_size, "lines": total, "offset": first, "text": "".join(page),
+            "next_offset": after if after <= total else 0}
 
 
 # ---- flows run by the engine: by hand, the inbox's answers, events ------------------------------------------------

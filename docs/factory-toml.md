@@ -29,7 +29,8 @@ commands = ["make ci"]        # proves the code still works: the full test suite
 # write in the step's folder ($FACTORY_OUT), its typed result, kept whole; `tiers.md` shows every case of it (the shape
 # `claude plugin eval --output-dir` writes, `aggregate-result.json`). A tier that ran without writing it fails the step.
 # Each kept file opens from the run's page on the Desk, and reads as text through the API's `kept` read
-# (`factory engine get /runs/<run>/kept/<seq> name=tiers.md`).
+# (`factory engine get /runs/<run>/kept/<seq> name=tiers.md`; offset= and limit= read it a page at a time). Its
+# case table lists the cases that missed first, and every case.
 [[verify.tier]]
 name = "temporal"
 when = ["common/**", "workflows/**", "tests/temporal/**"]

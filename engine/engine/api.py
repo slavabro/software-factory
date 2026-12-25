@@ -858,7 +858,8 @@ def _run(ctx: Ctx, p: dict[str, str]) -> Any:
 
 def _kept(ctx: Ctx, p: dict[str, str]) -> Any:
     run_id, seq, (name,) = _need(p, "id")[0], p.get("seq", ""), _need(p, "name")
-    got = ops.kept_text(run_id, int(seq), name) if seq.isdigit() else None
+    paging = {k: int(p[k]) for k in ("offset", "limit") if p.get(k, "").isdigit()}
+    got = ops.kept_text(run_id, int(seq), name, **paging) if seq.isdigit() else None
     if got is None:
         raise Refused("no such kept file", 404, "not-found")
     return got
@@ -923,7 +924,8 @@ READS: dict[str, Read] = {r.name: r for r in (
          "row is the event a waiting step's wait was for, ts when it happened and seconds the lag to hear it), with "
          "the files each step attempt kept (by name and size)", _run),
     Read("kept", "/runs/{id}/kept/{seq}", "a file a step attempt kept, as text (name=: one its outputs list), e.g. "
-         "a verify step's tiers.md with its per-case table", _kept),
+         "a verify step's tiers.md with its per-case table; offset= and limit= read it a page of lines at a time "
+         "(next_offset: where the next starts, 0 at the end; no limit: to the end)", _kept),
     Read("deploy", "/engine/deploys/{id}", "an engine deploy: its log and whether it has ended", _deploy),
     Read("templates", "/projects/{project}/templates", "every document template the project's flows can use",
          lambda ctx, p: ops.templates_view(ctx.settings, _project(ctx, p))),

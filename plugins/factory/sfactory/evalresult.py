@@ -54,10 +54,11 @@ def read(path: Path) -> Result | None:
 
 
 def lines(result: Result) -> list[str]:
-    """The record's view of it: the totals, every case as a row, then why each case that missed a grader missed it."""
+    """The record's view of it: the totals, every case as a row (those that missed first, so a long run leads with what
+    needs a look, and none is left out), then why each case that missed a grader missed it."""
     out = [f"{len(result.cases)} cases, {result.passed} passed, ${result.cost:.2f}, {result.seconds:.0f} s"
            + (" (stopped early: the cases it did not reach are not listed)" if result.partial else ""),
            "", "| case | score | passed | runs | cost |", "|---|---|---|---|---|"]
-    out += [f"| {c.name} | {c.score:.2f} | {c.pass_rate:.0%} | {c.runs} | ${c.cost:.2f} |" for c in result.cases]
+    out += [f"| {c.name} | {c.score:.2f} | {c.pass_rate:.0%} | {c.runs} | ${c.cost:.2f} |" for c in sorted(result.cases, key=lambda c: c.pass_rate >= 1)]
     out += [f"- {c.name}: {grader}: {why}" for c in result.cases for grader, why in c.failed]
     return out

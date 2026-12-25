@@ -140,6 +140,11 @@ class ServedApiTest(unittest.TestCase, Isolated, Served):
         self.assertEqual((status, got["data"]["text"]), (200, "| case | result |\n|---|---|\n| a | pass |\n"))
         status, _, got = self.call("GET", f"/api/v1/runs/{run.id}/kept/1?name=evals/aggregate-result.json", self.read)
         self.assertEqual(got["data"]["text"], '{"cases": []}')
+        status, _, got = self.call("GET", f"/api/v1/runs/{run.id}/kept/1?name=tiers.md&offset=2&limit=1", self.read)
+        self.assertEqual((got["data"]["text"], got["data"]["lines"], got["data"]["next_offset"]),
+                         ("|---|---|\n", 3, 3))  # a page of it, and where the next one starts
+        status, _, got = self.call("GET", f"/api/v1/runs/{run.id}/kept/1?name=tiers.md&offset=3", self.read)
+        self.assertEqual((got["data"]["text"], got["data"]["next_offset"]), ("| a | pass |\n", 0))  # 0: no more
         status, _, got = self.call("GET", f"/api/v1/runs/{run.id}/kept/1?name=../../runs.db", self.read)
         self.assertEqual((status, got["error"]["code"]), (404, "not-found"))
 
