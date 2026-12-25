@@ -337,8 +337,9 @@ class EngineInstallTest(unittest.TestCase):
     def test_on_systemd_a_deploy_from_the_desk_is_a_unit_of_its_own(self):
         calls = self.services("linux")
         log = self.tmp / "d.log"
-        how = engine.spawn_detached("factory-deploy-20261118T090000Z", ["sh", "-c", "true"], self.tmp, log)
-        self.assertEqual(how, "systemd unit factory-deploy-20261118T090000Z")
+        spawned = engine.spawn_detached("factory-deploy-20261118T090000Z", ["sh", "-c", "true"], self.tmp, log)
+        self.assertEqual((spawned.how, spawned.unit), ("systemd unit factory-deploy-20261118T090000Z",
+                                                       "factory-deploy-20261118T090000Z"))
         (cmd,) = calls
         self.assertEqual(cmd[:4], ["systemd-run", "--user", "--unit=factory-deploy-20261118T090000Z", "--collect"])
         self.assertIn(f"StandardOutput=append:{log}", cmd)
@@ -350,8 +351,8 @@ class EngineInstallTest(unittest.TestCase):
     def test_elsewhere_a_deploy_from_the_desk_is_a_session_of_its_own(self):
         log = self.tmp / "d.log"
         with mock.patch.object(hostos, "PLATFORM", "darwin"):
-            how = engine.spawn_detached("x", ["sh", "-c", "ps -o pgid= -p $$; echo $$"], self.tmp, log)
-        self.assertIn("its own session", how)
+            spawned = engine.spawn_detached("x", ["sh", "-c", "ps -o pgid= -p $$; echo $$"], self.tmp, log)
+        self.assertIn("its own session", spawned.how)
         for _ in range(100):
             lines = log.read_text().split() if log.is_file() else []
             if len(lines) == 2:
@@ -552,6 +553,30 @@ class EngineInstallTest(unittest.TestCase):
             for t in askers:
                 t.join()
 
+    def test_a_deploy_is_refused_only_by_a_deploy_never_by_one_asking_and_with_no_time_of_its_own(self):
+        """Asking who deploys and taking the deploy lock pass one at a time through the gate, held by either only for
+        an instant: so a refusal means a deploy holds the lock, decided by the lock alone, with no waiting time."""
+        import inspect
+
+        self.assertFalse(hasattr(engine, "LOCK_PATIENCE"))
+        self.assertNotIn("timeout", inspect.signature(engine.newer_reads).parameters)  # its activity bounds it
+        self.assertNotIn("sleep", inspect.getsource(engine.deploy_lock))
+        engine.SHARE.mkdir(parents=True)
+        with engine.deploy_lock("upgrade"):
+            with self.assertRaises(SystemExit):  # the gate is free, the lock is held: refused at once
+                with engine.deploy_lock("upgrade"):
+                    pass
+            with engine.locks.held(engine.DEPLOY_GATE):  # a deploy's check waits out an asker in the gate
+                self.assertIsNotNone(engine.DEPLOY_GATE)
+        got: list[str | None] = []
+        with engine.locks.held(engine.DEPLOY_GATE):  # someone in the gate: the next one waits for them, then checks
+            asker = threading.Thread(target=lambda: got.append(engine.deploy_running()))
+            asker.start()
+            asker.join(0.3)
+            self.assertTrue(asker.is_alive())
+        asker.join()
+        self.assertEqual(got, [None])
+
     def test_start_and_stop_are_refused_while_a_deploy_runs(self):
         with engine.deploy_lock("upgrade"):
             for cmd in ("start", "stop"):
@@ -663,7 +688,7 @@ class EngineInstallTest(unittest.TestCase):
 
     def test_a_check_that_cannot_run_says_nothing(self):
         self.stub_source(reads=True)
-        with mock.patch.object(engine.subprocess, "run", side_effect=subprocess.TimeoutExpired("x", 1)):
+        with mock.patch.object(engine.subprocess, "run", side_effect=OSError("python is gone")):
             self.assertFalse(engine.newer_reads(self.tmp, "origin/main"))
 
     def test_the_build_id_of_a_commit_is_what_deploying_it_would_make(self):

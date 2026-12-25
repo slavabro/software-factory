@@ -31,7 +31,7 @@ happens today, so the description is true. Don't design or build the solution.
  "duplicates": [{"task": "12", "why": "…"}], "conflicts": [{"pr": 7, "why": "…"}], "questions": ["…"]}
 ```
 
-- `title`: one line, at most 120 characters, the outcome rather than the person's sentence.
+- `title`: one line, the outcome rather than the person's sentence; the detail goes in the body.
 - `kind`, `bucket`, `priority`, `size`: only values the file lists; empty when nothing fits.
 - `body`: Markdown with **Problem.**, **Outcome.** and **Done when** (checkable lines). Keep every requirement the
   person stated and add none; what you inferred goes in `questions`.
@@ -39,6 +39,8 @@ happens today, so the description is true. Don't design or build the solution.
 - An ask to make a flow or a step faster, fail less or be sent back less is an optimisation task: put the figure, its
   baseline (from the flow's page in the Desk) and its target in the body's block, as
   [docs/tasks.md#a-task-that-moves-a-figure](../../../../docs/tasks.md#a-task-that-moves-a-figure) says.
+- An ask to add or change a flow or a step: the body says which steps need judgment (an agent) and which code can do
+  (a script or a before or after action, engineering rules §7).
 
 When the step runs again, the prompt says what the person asked you to change: change that, keep the rest.
 
