@@ -112,7 +112,7 @@ start them. Design: `docs/designs/process-engine.md`.
 | `files`: `load_process`, `process_interpreter`, `discover_processes`, `discover_schedules` | process files under `ProcessSettings.project_root`, by its globs; `load_process(path, settings)` validates against `settings.step_types` (and `settings.interpreters`) |
 | `schedules`: `ScheduleDefinition`, `build_schedule`, `ScheduleManager` | Temporal Schedules from the files: a sync that converges (and deletes `retired_schedules:`), list, runs, pause, resume, trigger |
 | `runs`: `start_process_run`, `describe_process_run` | start a process under a workflow id or join its run; how it stands (`RunState`) |
-| `settings.ProcessSettings` | root, the product's `step_types` (required: the map its classes run, so a file never loads against the built-ins alone), the `interpreters` a file may name (None: unchecked), the parallel ones, globs, default interpreter and time zone, cron jitter, overlap, catchup window, runs listed |
+| `settings.ProcessSettings` | root, the product's `step_types` (required: the map its classes run, so a file never loads against the built-ins alone), the `interpreters` a file may name (None: unchecked), the parallel ones, globs, default interpreter and time zone, cron jitter (none by default: a schedule starts when its cron says), overlap, catchup window, runs listed |
 
 A step type is `async def step(wf, step, ctx) -> result`: `wf` is the running workflow (`wf.step_state` is a dict
 for per-run state; `await wf.once(key, fetch)` runs `fetch()` at most once per run, steps asking at the same time

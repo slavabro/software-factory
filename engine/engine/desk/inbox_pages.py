@@ -106,12 +106,15 @@ def _choices(item: dict[str, Any], form: str, then: str = "", keep: str = "", at
         out += ui.reveal(NEEDS_WORDS[outcome], _form(item, form, then, keep, outcome, words, OUTCOME_LABELS[outcome]))
         if outcome == "revise" and item.get("discuss") and not row:
             out += _discuss(item, form, then, keep)
-    if "continue" in outcomes:  # a step past its time budget: on in its own session, with a fresh budget
-        out += _form(item, form, then, keep, "continue", "", OUTCOME_LABELS["continue"], css)
+    if "continue" in outcomes:  # a step past its time budget: on in its own session, with a fresh budget; overdue: wait
+        out += _form(item, form, then, keep, "continue", "", "Keep waiting" if item.get("working")
+                     else OUTCOME_LABELS["continue"], css)
     if row:
         return out + link(row, "More answers")
     if "stop" in outcomes:
-        sure = f'<p>Stop “{e(item["step_name"])}”? The step fails, past its time budget.</p>'
+        name = e(item["step_name"])
+        sure = (f'<p>Stop this run? Its session in “{name}” is stopped and the run ends stopped.</p>'
+                if item.get("working") else f'<p>Stop “{name}”? The step fails, past its time budget.</p>')
         out += ui.reveal("Stop…", _form(item, form, then, keep, "stop", sure, "Yes, stop", " class=danger"))
     if "rejected" in outcomes:
         sure = f'<p>Reject “{e(item["step_name"])}” for this run?</p>'

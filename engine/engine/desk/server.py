@@ -400,7 +400,7 @@ class Desk:
     def flow(self, settings: EngineSettings, project_id: str, process: str) -> ops.FlowView:
         """A process as merged, with its draft, and its spend worked out from its kept usage (only a flow's first page
         waits for its transcripts; a change to the draft never reads them again)."""
-        got = self.readings.get("flow.usage", (project_id, process), lambda: ops.flow_usage(settings, project_id, process))
+        got = self.readings.get("flow.usage", project_id, lambda: ops.flow_usage(settings, project_id))
         if got.value is None:
             raise ops.OpError(got.error)
         return ops.flow_view(settings, project_id, process, usage=got.value)
@@ -460,9 +460,8 @@ class Desk:
                           lambda: ops.flows_figures(settings, self.catalogue(settings)[0]))
         for entry in settings.repos:
             repo = schedules.read_committed(Path(entry))  # a repo that can't be read: its card says why
-            for process in repo.processes:
-                self.readings.of("flow.usage").refresh((repo.project, process),
-                                                       partial(ops.flow_usage, settings, repo.project, process))
+            if repo.processes:  # one read per project, whatever its number of flows
+                self.readings.of("flow.usage").refresh(repo.project, partial(ops.flow_usage, settings, repo.project))
 
 
 
@@ -692,7 +691,7 @@ class Desk:
             except ops.OpError as e:
                 error = str(e)
             return Response(200, settings_pages.settings_page(settings, project, project_read, error, form, done,
-                                                              args.get("pr", "")))
+                                                              args.get("workflow", "")))
         if path in ("/flows", "/flows/one"):
             try:
                 catalogue, flows_read = self.catalogue(settings)
@@ -746,10 +745,11 @@ class Desk:
             project_id = args.get("project", "")
             try:
                 skills = ops.flow_skills(settings, project_id)
+                scripts = ops.flow_scripts(settings, project_id)
             except ops.OpError as e:
                 return Response(404, pages.error_page(settings, "Add a flow", str(e), "/projects"))
             values: dict[str, str] = {k: args[k] for k in ("process", "name", "steps") if k in args}
-            return Response(200, pages.setup_page(settings, project_id, skills, form, values))
+            return Response(200, pages.setup_page(settings, project_id, skills, scripts, form, values))
         if path == "/add-step":
             try:
                 view = self.flow(settings, args.get("project", ""), args.get("process", ""))
@@ -775,7 +775,8 @@ class Desk:
                                                       pages.flow_url(view.project_id, view.process)))
             return Response(200, pages.run_page(settings, view, run, ops.run_actions(run["id"]),
                                                 ops.run_plan(settings, runlog.get(run["id"])),
-                                                ops.run_slept(settings, run["id"])))
+                                                ops.run_slept(settings, run["id"]),
+                                                ops.run_heard(runlog.get(run["id"]))))
         if path == "/flow":
             try:
                 view = self.flow(settings, args.get("project", ""), args.get("process", ""))
@@ -800,7 +801,7 @@ class Desk:
                     refused = self._refused.pop((view.project_id, view.process, args.get("step", "")), "")
                 if refused and not args.get("step"):
                     notice = pages.notice("failed", "Not added", refused)
-            read = self.readings.of("flow.usage").peek((view.project_id, view.process))
+            read = self.readings.of("flow.usage").peek(view.project_id)
             return Response(200, pages.flow_page(settings, view, prs, form, notice, scheduled, just_added,
                                                  (args.get("step", ""), refused) if refused else None, read,
                                                  ops.flow_goals(settings, view)))
@@ -830,7 +831,7 @@ class Desk:
             started = (pages.notice("running", "Started", f"{args.get('what', '')}: {args.get('flow_name', '')} runs "
                                     "now; Running now shows where it is.") if args.get("done") == "act" else "")
             if args.get("done") == "production-settings":  # its settings.change run opens the PR: not Done
-                started = pages.change_started()
+                started = pages.change_started(workflow=args.get("workflow", ""))
             return Response(200, pages.product_production_page(
                 settings, chosen, machines, control, form, pages.notice("done", "Done", said) if said else started,
                 fleet=fleet, spend=costs,
@@ -941,7 +942,7 @@ class Desk:
             return Response(404, pages.message_page(settings, "Not found", "That is not one of the engine's repos."))
         if path == "/ci/project":
             read = self.ci(settings, name)
-            note = ci_pages.ci_notice(args.get("done", ""), read.value)
+            note = ci_pages.ci_notice(args.get("done", ""), read.value, args.get("workflow", ""))
             return Response(200, ci_pages.ci_project_page(settings, name, read, form, note, now))
         try:
             ci_settings, view = ops.ci_pipeline(settings, name, args.get("id", ""))
@@ -1221,9 +1222,10 @@ class Desk:
         if action == "remove-repo":
             return "/projects?" + urlencode({"done": "remove-repo", "entry": result.entry, "about": result.project})
         if action == "settings-set":
-            return settings_pages.settings_url(project, {"done": "settings-set", "pr": result["url"]})
+            return settings_pages.settings_url(project, {"done": "settings-set", "workflow": result["workflow"]})
         if action == "ci-settings":
-            return ci_pages.ci_url(project) + "&" + urlencode({"done": "ci-settings"}) + "#settings"
+            return ci_pages.ci_url(project) + "&" + urlencode({"done": "ci-settings", "workflow": result["workflow"]}) \
+                + "#settings"
         if action in ("ci-use", "ci-tick"):
             self.readings.of("ci.snapshot").reread(project, partial(ops.ci_snapshot, settings, project))
             return ci_pages.ci_url(project) + "&" + urlencode({"done": action})
@@ -1242,7 +1244,8 @@ class Desk:
                                              "pr": result["url"]}) + "#" + pages.anchor(project)
         if action == "template-override":
             self.github.forget(ops.repo_root(settings, project))
-            return pages.templates_url(project) + "&" + urlencode({"done": "template-override", "name": f.get("name", "")})
+            return pages.templates_url(project) + "&" + urlencode({"done": "template-override", "name": f.get("name", ""),
+                                                                   "workflow": result["workflow"]})
         if action == "trust-stop":
             return pages.flow_url(project, process) + "&" + urlencode({"done": "trust-stop", "step": step})
         if action == "flow-projects":
@@ -1272,13 +1275,15 @@ class Desk:
             return back + "&" + urlencode({"done": "task-sync", **read})
         if action == "tasks-settings":
             self.github.forget(ops.repo_root(settings, project))
-            return backlog_pages.settings_url(project) + "&" + urlencode({"done": "tasks-settings"})
+            return backlog_pages.settings_url(project) + "&" + urlencode({"done": "tasks-settings",
+                                                                          "workflow": result["workflow"]})
         if action.startswith("production-"):
             for kind in ("deploy.record", "deploy.paused", "rollout.run"):
                 for key in [k for k in self.readings.of(kind).keys() if isinstance(k, tuple) and k[0] == project]:
                     self.readings.of(kind).forget(key)  # read again: the next page shows what it did
             self.readings.of("production").forget("all")  # the next page composes the view again, from what it changed
-            return pages.production_url(project) + "&" + urlencode({"done": action})
+            done = {"done": action} | ({"workflow": result["workflow"]} if action == "production-settings" else {})
+            return pages.production_url(project) + "&" + urlencode(done)
         if action in ("fleet-set", "fleet-remove"):
             return "/fleet?" + urlencode({"done": action})
         return back
