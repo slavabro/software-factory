@@ -18,7 +18,6 @@ from factory_runtime.temporal import get_client
 from engine import actions, api, discuss, ops, registry, settings as settings_mod, tokens
 from engine.desk import server as desk
 from engine.factory import flow as factory_flow, hostos as install_hostos, install, runlog, status, targets, ui_fmt
-from engine.factory import display as factory_display
 from engine.readings import Readings
 from engine.settings import DEPLOYMENT, EngineSettings
 from engine.support import cli as support_cli
@@ -62,7 +61,16 @@ def run_line(run: runlog.Run, waits: ops.Waits | None = None) -> str:
     if run.ended is None and run.held:
         said = runlog.holds_words(run.held, run.data)
         state = status.text("paused", said[:1].upper() + said[1:])
-    return f"{run.project} · {run.process} · {run.subject or run.id}: {state} ({where}, started {run.started[:16]})"
+    line = f"{run.project} · {run.process} · {run.subject or run.id}: {state} ({where}, started {run.started[:16]})"
+    if (heard := ops.run_heard(run)) is not None:  # a session at work: what it was last heard doing, and when
+        line += f" · last heard {heard_words(heard)}"
+    return line
+
+
+def heard_words(heard: ops.Heard) -> str:
+    """"42 min ago: a Bash call in flight", and that it is overdue by the bound its own call declared."""
+    overdue = " (overdue: asked whether to stop it)" if heard.overdue else ""
+    return f"{ui_fmt.duration(heard.seconds)} ago: {heard.what}{overdue}"
 
 
 def schedule_line(s: ops.ScheduleView) -> str:
@@ -85,6 +93,8 @@ async def cmd_status(client: Client, settings: EngineSettings, a: argparse.Names
     waits = ops.waits(settings) if any(r.ended is None for r in recent) else ops.Waits()
     for run in recent:
         print(run_line(run, waits))
+    if kept := ops.kept_words(snap.builds):
+        print(kept)
     if not snap.settings.unattended:
         print(f"spend switch: {status.text('paused', 'Off')} — no flow starts an agent session (factory engine spend on)")
     print("what ships, and when: the factory's release gate on the Production page (auto or ask), like every product")
@@ -144,20 +154,16 @@ def _drained_words(s: ops.BuildStatus) -> str:
     if s.pinned:
         return f"{s.pinned} open run(s) pinned to it, {s.upkeep} of them the engine's upkeep"
     if not s.settled:
-        return "replaced moments ago: the server's count may not show every run on it yet"
+        return "replaced, and the server does not call it drained yet; an upgrade after it does retires it"
     return "drained (nothing open pinned to it)"
 
 
 async def cmd_drained(client: Client, settings: EngineSettings, a: argparse.Namespace) -> int:
-    """Exit 0 when every build's worker may stop: unknown to the server, or not current, replaced long enough ago
-    that the count is trusted, with no open run pinned to it. `--wait`: all at once, against one deadline
-    (ops.upkeep_patience()), wait while only the engine's upkeep holds one or it was replaced moments ago. `--json`:
-    {build: {"may_stop", "said"}}, for the upgrade."""
+    """Exit 0 when every build's worker may stop: unknown to the server, or not current, drained by the server's word,
+    with no open run pinned to it. Each is read once: one not drained yet is kept, idle, until an upgrade that finds
+    it drained. `--json`: {build: {"may_stop", "said"}}, for the upgrade."""
     builds = list(dict.fromkeys(a.build_id))
-    if a.wait:
-        got = await ops.wait_drained(client, builds)
-    else:
-        got = dict(zip(builds, await asyncio.gather(*(ops.build_status(client, b) for b in builds))))
+    got = dict(zip(builds, await asyncio.gather(*(ops.build_status(client, b) for b in builds))))
     if a.json:
         print(json.dumps({b: {"may_stop": s.may_stop, "said": _drained_words(s)} for b, s in got.items()}))
     else:
@@ -188,22 +194,6 @@ async def cmd_repo(client: Client, settings: EngineSettings, a: argparse.Namespa
         print(f"{run.id} ({run.process}): still open; it finishes, nothing new starts")
     return 0
 
-
-def cmd_display(settings: EngineSettings, a: argparse.Namespace) -> int:
-    """Show how a list shows (engine.toml glance), or set it: `display set glance=N` (empty: its default)."""
-    pairs = [p for p in (a.set or []) if p != "set"]
-    if pairs:
-        key, sep, value = pairs[0].partition("=")
-        if not sep or key.strip() != factory_display.KEY or len(pairs) > 1:
-            raise ops.OpError(f"say `display set {factory_display.KEY}=N` (empty for its default)")
-        ops.set_display(settings, value.strip())
-        print(f"{factory_display.KEY} set: {factory_display.glance()}")
-        return 0
-    shown = ops.display(settings)
-    print(f"{factory_display.LABEL}: {shown.value}" + ("" if shown.set else " (the default)"))
-    print(f"default {shown.default}: {shown.source}")
-    print("what needs you (waiting on you, failing, held, overdue) is always shown, however many")
-    return 0
 
 
 def cmd_deploy_source(settings: EngineSettings, a: argparse.Namespace) -> int:
@@ -531,8 +521,6 @@ def parser() -> argparse.ArgumentParser:
     hk.add_argument("action", nargs="?", choices=["new-secret"])
     ds = sub.add_parser("deploy-source", help="where the engine's code comes from, and when it ships by itself")
     ds.add_argument("set", nargs="*", metavar="set KEY=VALUE", help="`set` then the keys to change; none: show it")
-    dp = sub.add_parser("display", help="how a list shows: the items it shows besides what needs you (glance)")
-    dp.add_argument("set", nargs="*", metavar="set glance=N", help="`set glance=N` (empty: its default); none: show it")
     dk = sub.add_parser("desk", help="print the link that signs a browser in to the Solo Desk")
     dk.add_argument("--open", action="store_true", help="open it in the browser instead of printing it")
     rp = sub.add_parser("repo", help="add or remove a repo the engine runs flows for")
@@ -616,10 +604,8 @@ def parser() -> argparse.ArgumentParser:
     c = sub.add_parser("set-current", help="route new runs to a Build ID")
     c.add_argument("--build-id")
     sub.add_parser("forget-versions", help="delete the server's records of drained builds no longer installed")
-    d = sub.add_parser("drained", help="exit 0 once nothing open is pinned to the Build IDs")
+    d = sub.add_parser("drained", help="exit 0 when the server calls the Build IDs drained and nothing open is pinned to them")
     d.add_argument("--build-id", required=True, action="append", help="a build to ask about (repeatable)")
-    d.add_argument("--wait", action="store_true",
-                   help="while only the engine's upkeep holds one, or it was replaced moments ago, wait (one deadline)")
     d.add_argument("--json", action="store_true", help="each build's verdict as JSON")
     return p
 
@@ -646,8 +632,6 @@ async def run(argv: list[str]) -> int:
             return cmd_feeds_set(settings, a)
         if a.command == "hooks":  # the secret file and the settings: no server needed
             return cmd_hooks(settings, a)
-        if a.command == "display":  # a file change: works while the server is down
-            return cmd_display(settings, a)
         if a.command == "deploy-source":  # a file change too
             if a.set and a.set[0] == "set":
                 a.set = a.set[1:]

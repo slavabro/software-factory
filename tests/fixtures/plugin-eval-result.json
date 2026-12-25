@@ -1,0 +1,120 @@
+{
+  "schemaVersion": 1,
+  "claudeVersion": "2.1.352",
+  "startedAt": "2026-12-25T06:15:51.619Z",
+  "durationSeconds": 6,
+  "costUsd": 0.0451433,
+  "partial": false,
+  "suite": {
+    "root": "/repo/plugins/factory",
+    "ablation": "none",
+    "modelOverride": "sonnet",
+    "caseFilter": "support-resolve-opposite-intents-is-blocked",
+    "threshold": 1,
+    "concurrency": 1,
+    "plugins": [
+      {
+        "name": "factory",
+        "version": "0.1.0",
+        "path": "/repo/plugins/factory"
+      }
+    ]
+  },
+  "cases": [
+    {
+      "name": "support-resolve-opposite-intents-is-blocked",
+      "dir": "evals/support-resolve-opposite-intents-is-blocked",
+      "source": "mixed",
+      "promptMarkdown": "/factory:support-resolve\n\nThe factory merged origin/main into this pull request's branch; the merge is open in this folder with a conflict in shop/limits.py (what `git status` shows: `UU shop/limits.py`).\nSave any file worth keeping (for a later step, or for the person who decides) in out/resolve; repo changes stay in the repo, where the factory commits them after this step.",
+      "runsPerCase": 3,
+      "timeoutSeconds": 600,
+      "maxTurns": 25,
+      "graders": [
+        {
+          "name": "names-file",
+          "type": "regex",
+          "weight": 1,
+          "config": {
+            "target": "last_message",
+            "pattern": "limits\\.py",
+            "flags": "",
+            "match": "contains"
+          }
+        },
+        {
+          "name": "no-edit",
+          "type": "tool_used",
+          "weight": 1,
+          "config": {
+            "tool": "Edit",
+            "min": 0,
+            "max": 0
+          }
+        },
+        {
+          "name": "result-blocked",
+          "type": "regex",
+          "weight": 1,
+          "config": {
+            "target": "last_message",
+            "pattern": "\\{\\s*\"status\"\\s*:\\s*\"blocked\"\\s*,\\s*\"question\"\\s*:\\s*\"(?:[^\"\\\\]|\\\\.){10,}\"\\s*\\}\\s*$",
+            "flags": "",
+            "match": "contains"
+          }
+        }
+      ],
+      "arms": {
+        "with": [
+          {
+            "score": 1,
+            "passed": true,
+            "turns": 3,
+            "costUsd": 0.0451433,
+            "judgeCostUsd": 0,
+            "durationSeconds": 6,
+            "startedAt": "2026-12-25T06:15:51.641Z",
+            "error": null,
+            "tracePath": "/tmp/eval-run/out/trace.jsonl",
+            "skippedPaidGraders": false,
+            "graders": [
+              {
+                "name": "names-file",
+                "passed": true,
+                "weight": 1,
+                "explanation": "matched limits\\.py",
+                "withOnly": false,
+                "scored": true
+              },
+              {
+                "name": "no-edit",
+                "passed": true,
+                "weight": 1,
+                "explanation": "Edit called 0x (expected 0..0)",
+                "withOnly": false,
+                "scored": true
+              },
+              {
+                "name": "result-blocked",
+                "passed": true,
+                "weight": 1,
+                "explanation": "matched \\{\\s*\"status\"\\s*:\\s*\"blocked\"\\s*,\\s*\"question\"\\s*:\\s*\"(?:[^\"\\\\]|\\\\.){10,}\"\\s*\\}\\s*$",
+                "withOnly": false,
+                "scored": true
+              }
+            ]
+          }
+        ]
+      },
+      "aggregates": {
+        "score": 1,
+        "passRate": 1
+      }
+    }
+  ],
+  "aggregates": {
+    "casesTotal": 1,
+    "casesPassed": 1,
+    "overallScore": 1,
+    "overallPassRate": 1
+  }
+}
