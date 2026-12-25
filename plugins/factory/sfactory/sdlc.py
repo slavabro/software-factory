@@ -669,8 +669,9 @@ def _drop_routes_to(steps: list[Any], gone: set[str]) -> list[tuple[Any, str, st
 
 
 def _drop_ways_to(steps: list[Any], gone: set[str]) -> list[tuple[Any, str]]:
-    """Drop, in place, each `requires` alternative that names a step in `gone`: it can never be met. One left is the
-    requirement as a single form; none left is the check's to say. (step, the skipped step) for each dropped."""
+    """Drop, in place, each `requires` alternative that names a step in `gone`: it can never be met. This only narrows
+    the ways: one left is the requirement as a single form, and with none left the requirement stays whole, so the check
+    refuses the patch and the step never runs unguarded. (step, the skipped step) for each dropped."""
     dropped = []
     for group in _step_lists(steps):
         for step in group:
