@@ -82,11 +82,12 @@ def api(root: Path, *args: str, method: str = "GET", fields: dict[str, str] | No
                stdin=json.dumps(body) if body is not None else None)
 
 
-def every(read: Callable[[int], list[Any]]) -> list[Any]:
+def every(read: Callable[[int], list[Any]], until: Callable[[list[Any]], bool] | None = None) -> list[Any]:
     """All of a list a `gh … list --limit N` reads (`read(N)`): asked again for twice as many while it comes back full,
-    so nothing is left out however long the list is."""
+    so nothing is left out however long the list is; with `until`, no further once it says the list reached past what
+    is wanted (a list sorted newest first)."""
     limit = PER_PAGE
-    while len(got := read(limit)) >= limit:
+    while len(got := read(limit)) >= limit and not (until is not None and until(got)):
         limit *= 2
     return got
 

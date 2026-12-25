@@ -1119,7 +1119,7 @@ import json, os, sys
 state = json.load(open(os.environ["FAKE_GH_STATE"]))
 args = sys.argv[1:]
 with open(os.environ["FAKE_GH_STATE"] + ".calls", "a") as f:
-    f.write(" ".join(args[:2]) + "\\n")
+    f.write(" ".join(args) + "\\n")
 print(json.dumps(state.get(" ".join(args[:2]), [])))
 """
 
@@ -1137,8 +1137,9 @@ class EventTests(Base):
 
     def test_the_first_read_takes_stock_and_later_reads_fire_each_new_event_once(self):
         from sfactory import events
-        pr = {"number": 4, "state": "MERGED", "headRefName": "f/x", "title": "x", "url": "u", "mergedAt": "2026-11-30"}
-        gh = self.gh({"pr list": [pr], "run list": [
+        pr = {"number": 4, "state": "closed", "head": {"ref": "f/x"}, "title": "x", "html_url": "u",
+              "merged_at": "2026-11-30", "updated_at": "2026-11-30"}  # as the REST list gives it
+        gh = self.gh({"api -X": [pr], "run list": [
             {"databaseId": 9, "status": "completed", "conclusion": "failure", "workflowName": "CI", "headSha": "abc",
              "url": "r"}, {"databaseId": 10, "status": "in_progress", "conclusion": "", "workflowName": "CI"}]})
         got = events.read(self.base, "main", {"pr.merged", "ci.failed"}, gh=gh)
@@ -1155,6 +1156,39 @@ class EventTests(Base):
         self.assertEqual(events.new(later, seen, wanted)[0], [])
         calls = (self.base / "gh-state.json.calls").read_text().split()
         self.assertNotIn("issue", calls)  # only what some flow listens for is read
+
+    def test_each_list_is_read_from_where_its_last_read_reached_to_its_end(self):
+        from sfactory import events
+        prs = [{"number": 7, "state": "closed", "merged_at": "2026-12-25T12:00:00Z", "updated_at": "2026-12-25T12:00:00Z",
+                "created_at": "2026-12-25T11:00:00Z", "head": {"ref": "f/7"}, "title": "t", "html_url": "u7"},
+               {"number": 5, "state": "open", "updated_at": "2026-12-25T11:30:00Z", "created_at": "2026-12-25T08:00:00Z",
+                "head": {"ref": "f/5"}, "title": "t", "html_url": "u5"},
+               {"number": 6, "state": "closed", "merged_at": "2026-12-25T10:00:00Z", "updated_at": "2026-12-25T10:00:00Z",
+                "created_at": "2026-12-25T09:00:00Z", "head": {"ref": "f/6"}, "title": "t", "html_url": "u6"}]
+        runs = [self.run_of(20, "main", None, status="in_progress", createdAt="2026-12-25T11:00:00Z"),
+                self.run_of(19, "main", createdAt="2026-12-25T10:00:00Z")]
+        gh = self.gh({"api -X": prs, "run list": runs})
+        since = {"pr": "2026-12-25T10:30:00Z", "ci.main": "2026-12-25T09:00:00Z"}
+        got = events.read(self.base, "main", {"pr.opened", "pr.merged", "ci.failed"}, gh=gh, since=since)
+        # #6 changed before the last read reached: not read again; #5 opened before it: changed, not opened since
+        self.assertEqual([e.id for e in got], ["pr.opened:#7", "pr.merged:#7", "ci.failed:19"])
+        # the PRs' newest change; the CI run still going, made at 11:00, is read again until it ends
+        self.assertEqual(since, {"pr": "2026-12-25T12:00:00Z", "ci.main": "2026-12-25T11:00:00Z"})
+        calls = (self.base / "gh-state.json.calls").read_text().splitlines()
+        self.assertTrue(any("sort=updated&direction=desc" in c for c in calls), calls)
+        _, seen = events.new(got, [], {"pr.opened", "pr.merged", "ci.failed"}, since)
+        self.assertEqual(events.since_of(seen), since)  # kept with the seen ids, read back by the next poll
+        self.assertEqual(events.since_of(events.new([], seen, set())[1]), since)  # and kept as it was by a read of none
+
+    def test_a_first_read_takes_its_newest_page_and_where_it_reached(self):
+        from sfactory import events, gh as gh_mod
+        full = [self.run_of(3, "main", createdAt="2026-12-25T07:00:00Z")] * gh_mod.PER_PAGE
+        gh = self.gh({"run list": full})
+        since: dict[str, str] = {}
+        events.read(self.base, "main", {"ci.failed"}, gh=gh, since=since)
+        self.assertEqual(since, {"ci.main": "2026-12-25T07:00:00Z"})
+        [call] = (self.base / "gh-state.json.calls").read_text().splitlines()
+        self.assertIn(f"--limit {gh_mod.PER_PAGE}", call)  # one page, though it came back full
 
     def run_of(self, id_, branch, conclusion="failure", **more):
         return {"databaseId": id_, "status": "completed", "conclusion": conclusion, "workflowName": "CI",

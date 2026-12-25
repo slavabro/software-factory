@@ -1471,14 +1471,15 @@ class Poll(SupportTest):
     """GitHub's events reach what wants them, also when a send fails on the way."""
 
     async def test_an_event_that_could_not_be_sent_is_read_and_sent_again(self) -> None:
-        merged = {"number": 7, "state": "MERGED", "headRefName": "f/x", "title": "x", "url": "u", "mergedAt": "now"}
+        merged = {"number": 7, "state": "closed", "head": {"ref": "f/x"}, "title": "x", "html_url": "u",
+                  "merged_at": "now"}  # as the REST list of pull requests gives it
         self.stand_in("gh", flow_engine.FAKE_GH)
         state = self.base / "gh.json"
         acts = FlowActivities(self.client, self.settings)
         with mock.patch.dict(os.environ, {"FAKE_GH_STATE": str(state)}):
-            state.write_text(json.dumps({"pr list": [merged]}))
+            state.write_text(json.dumps({"api -X": [merged]}))
             self.assertEqual((await acts.poll_events()).started, [])  # the first read takes stock
-            state.write_text(json.dumps({"pr list": [merged, {**merged, "number": 8}]}))
+            state.write_text(json.dumps({"api -X": [merged, {**merged, "number": 8}]}))
             async with self.worker:
                 await self.current()
                 with mock.patch.object(flow_acts, "start_flow", side_effect=OSError("no server")):
