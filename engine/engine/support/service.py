@@ -207,7 +207,7 @@ def signal_of(support: Any, event: str, data: dict[str, str], id: str, at: dt.da
 def _takes(root: Path, inp: EmitInput, at: dt.datetime) -> str | None:
     """The project whose case log takes the event, or None. A config this build cannot read takes it: the signal's
     workflow runs on the current build, and decides there."""
-    if inp.data.get("flow") in catalog.OWN_FLOWS or not root.is_dir():
+    if not root.is_dir():
         return None
     try:
         cfg = config.load_committed(root)
@@ -385,12 +385,12 @@ async def _end_left_asking(client: Client, settings: EngineSettings, cfg: Any, l
     return said
 
 
-def _stuck(settings: EngineSettings, project: str, minutes: int, now: dt.datetime) -> list[EmitInput]:
+def _stuck(settings: EngineSettings, support: Any, project: str, minutes: int, now: dt.datetime) -> list[EmitInput]:
     """The project's open engine runs that stand still: a step no person is asked for that began `minutes` ago or
     more, or one held that long for a spend switch that is on (from its hold: its last step's end, or its start). A
     step that waits for an event is not standing still: the event moves it."""
     open_ = [r for r in runlog.open_runs() if r.project == project and r.executor == "engine"
-             and r.process not in catalog.OWN_FLOWS]
+             and support.takes(r.process)]
     waiting, on = ops.waiting_ids(settings) if open_ else frozenset(), settings_mod.load().unattended
     out = []
     for run in open_:
@@ -476,7 +476,7 @@ async def sweep(client: Client, settings: EngineSettings, repo: Path, now: dt.da
         return said
     if wrong := catalog.problems(cfg.support):
         return [*said, *wrong]
-    for stuck in await asyncio.to_thread(_stuck, settings, cfg.project, cfg.support.stuck_minutes, now):
+    for stuck in await asyncio.to_thread(_stuck, settings, cfg.support, cfg.project, cfg.support.stuck_minutes, now):
         await flow_acts.emit(client, settings, stuck.model_copy(update={"repo": str(repo)}))
     support = compose(client, settings, repo, cfg)
     said += await _end_left_asking(client, settings, cfg, support.log)

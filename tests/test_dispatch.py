@@ -19,7 +19,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "plugins" / "factory"))
 sys.path.insert(0, str(ROOT / "tests"))
 
-from sfactory import board, dispatch, dispatch_steps, engine, flow, outputs, runlog, sdlc  # noqa: E402
+from sfactory import board, config, dispatch, dispatch_steps, engine, flow, outputs, runlog, sdlc  # noqa: E402
 from sfactory.config import Dispatch  # noqa: E402
 from sfactory.tasks.model import Task  # noqa: E402
 from sfactory.tasks.providers import memory  # noqa: E402
@@ -60,7 +60,8 @@ def queue(*cards: board.Card, cfg: Dispatch | None = None, free: int = 9, bound:
           asks: tuple[str, ...] = (MAIN, "quality-fix"), cannot: tuple[str, ...] = (), stop: str = "") -> dispatch.Queue:
     flows = {"bug": "quality-fix", **(bound or {})}
     return dispatch.queue(cards, lambda kind: flows.get(kind, MAIN), MAIN, ["feature", "bug", "chore"],
-                          cfg or Dispatch(), lambda pid, key: pid not in cannot, lambda pid: pid in asks, free, 0, stop)
+                          cfg or Dispatch(flows=["quick-change"]), lambda pid, key: pid not in cannot,
+                          lambda pid: pid in asks, free, 0, stop)
 
 
 def pick(task: str, pid: str = MAIN, level: str = "simple", *flags: str) -> dict[str, Any]:
@@ -376,6 +377,21 @@ class DispatchWakesOnEvents(unittest.TestCase):
                            ("run.waiting", "a run waits on a person: it holds no place")):
             with self.subTest(why):
                 self.assertIn(event, listened)
+
+
+class SimpleFlows(Base):
+    """The flows a simple task may also take are the ones whose file says `simple`, whatever they are called; a
+    project's [dispatch] flows, when it gives them, says instead."""
+
+    def test_they_are_the_flows_marked_simple_unless_the_project_names_them(self):
+        from test_flow import FEATURE
+
+        repo = make_project(self.base, {"feature": FEATURE, "fast": {**FEATURE, "name": "Fast", "simple": True}})
+        project = sdlc.load(config.load(repo))
+        self.assertEqual(sdlc.check(config.load(repo)).errors, [])
+        self.assertEqual(dispatch.simple_flows(project), ["fast", "quick-change"])  # its own, and the factory's
+        (repo / ".factory.toml").write_text((repo / ".factory.toml").read_text() + '\n[dispatch]\nflows = ["feature"]\n')
+        self.assertEqual(dispatch.simple_flows(sdlc.load(config.load(repo))), ["feature"])
 
 
 if __name__ == "__main__":

@@ -12,12 +12,18 @@ from typing import Any
 NUMBERS = ("max_handling", "verify_minutes", "reopen_hours", "stuck_minutes", "log_lines")
 MODES = ("auto", "ask", "off")
 KEYS = ("enabled", "operations", "flows", "signal", "operation", *NUMBERS)  # [support]: every key it takes
-LIGHT_FLOW, AGENT_FLOW = "support", "support-diagnose"  # an operation or a question; a triage and a diagnosis
-# support's own flows: their signals are ignored (no loops), and their questions are a person's
-OWN_FLOWS = frozenset({LIGHT_FLOW, AGENT_FLOW, "support-sync", "support-close"})
 # The factory's own signal kinds and operations (support.toml, the one list): the engine's catalog is built from it, and
 # the config check and a settings change refuse a name nothing has before it is merged.
 OWN: Mapping[str, Any] = tomllib.loads(Path(__file__).with_name("support.toml").read_text())
+LIGHT_FLOW, AGENT_FLOW = OWN["flows"]["light"], OWN["flows"]["agent"]  # a case's flows when its kind names none
+# Support's own flows, read where each is named: its case flows and every flow an operation starts (support.toml), and
+# every `support.*` action's flow (the catalog). Their signals are ignored (no loops), and their questions are a
+# person's; a project's [support.flows] adds its own (SupportSettings.takes).
+_ACTIONS: Mapping[str, Any] = tomllib.loads(
+    (Path(__file__).resolve().parents[1] / "sdlc" / "catalog.toml").read_text()).get("actions", {})
+OWN_FLOWS: frozenset[str] = frozenset({LIGHT_FLOW, AGENT_FLOW, *(o["flow"] for o in OWN["operation"] if o.get("flow")),
+                                       *(a["flow"] for n, a in _ACTIONS.items() if n.startswith("support.")
+                                         and a.get("flow"))})
 OWN_KINDS: tuple[str, ...] = tuple(k["name"] for k in OWN["kind"])
 OWN_OPERATIONS: tuple[str, ...] = tuple(o["id"] for o in OWN["operation"])
 OWN_EVENTS: frozenset[str] = frozenset(e for k in OWN["kind"] for e in (*k["raises"], *k.get("clears", ())))

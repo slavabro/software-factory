@@ -213,7 +213,8 @@ class Dispatch:
     """`[dispatch]`: what the dispatch flow may start (docs/factory-toml.md#dispatch)."""
     max_parallel: int = 2  # run places: task runs working at once in this project, however started (runlog.Slots)
     kinds: list[str] = field(default_factory=list)  # the task kinds it takes; empty: every kind
-    flows: list[str] = field(default_factory=lambda: ["quick-change"])  # besides the kind's own, for a simple task
+    flows: list[str] = field(default_factory=list)  # besides the kind's own, for a simple task; not given: the flows
+    # whose file says `simple` (dispatch.simple_flows)
     auto_approve: str = "standard"  # the highest triage level that may skip the design approval; "": always ask
     ask_kinds: list[str] = field(default_factory=list)  # kinds that always ask, whatever their level
 

@@ -1,6 +1,7 @@
 {
   "name": "Quick change",
   "description": "A small, local task (a colour, a touch-up, a copy fix): one build that plans, changes, tests and syncs the docs, the PR (opened held) and CI on it, a lighter review, and the reviewed work pushed with CI on it again. No design, no design review, no report. Your approval of the merge stays (or the project's [landing] rules); the lane lands it, and the task closes once its rollout is healthy.",
+  "simple": true,
   "department": "engineering",
   "runs_in": [
     "engine",

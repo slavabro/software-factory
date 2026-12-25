@@ -662,7 +662,7 @@ class Guards(Department):
         self.switch(False)
         async with self.worker:
             await self.current()
-            for flow_id in (*sorted(catalog.OWN_FLOWS), "mine", "broken"):
+            for flow_id in (*sorted(supportsettings.OWN_FLOWS), "mine", "broken"):
                 await self.send("run.failed", id=flow_id, flow=flow_id, run="r", cause="work")
             await self.until(lambda: self.log.get(1), "the one case")
             self.assertEqual([c.data["flow"] for c in self.log.cases(PROJECT)], ["broken"])
@@ -1039,10 +1039,13 @@ class Sweeps(Department):
 
     async def test_a_run_that_stands_still_is_signalled_once(self) -> None:
         self.merge({".factory/processes/asks.json": json.dumps(
-            {**WORKS, "name": "Asks", "steps": [{"id": "approve", "block": "factory:approve"}]})})
-        stuck, held, asks = (runlog.start(PROJECT, str(self.repo), p, executor="engine")
-                             for p in ("broken", "flaky", "asks"))
+            {**WORKS, "name": "Asks", "steps": [{"id": "approve", "block": "factory:approve"}]}),
+            ".factory/processes/mine.json": json.dumps({**WORKS, "name": "Mine"}),
+            ".factory.toml": (self.repo / ".factory.toml").read_text() + '\n[support.flows]\nrun = "mine"\n'})
+        stuck, held, asks, mine = (runlog.start(PROJECT, str(self.repo), p, executor="engine")
+                                   for p in ("broken", "flaky", "asks", "mine"))
         runlog.begin(stuck.id, "check")
+        runlog.begin(mine.id, "check")  # support's own flow, by the project's [support.flows]: support takes none of it
         runlog.begin(asks.id, "approve")  # it waits for a person: never stuck, however long
         runlog.hold(held.id, "spend")
         sent: list[EmitInput] = []

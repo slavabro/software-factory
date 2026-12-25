@@ -399,7 +399,8 @@ default, so a project without the section is complete.
 [dispatch]
 max_parallel = 2             # task runs working at once in this project, however started; one waiting for a person holds no place
 kinds = []                   # the task kinds it takes ([[kinds]] ids); empty: every kind
-flows = ["quick-change"]     # besides the kind's own flow and the main one, for a simple task that may skip your approval
+flows = ["quick-change"]     # besides the kind's own flow and the main one, for a simple task that may skip your approval;
+                             # not given: every flow whose file says "simple": true (the factory's quick-change does)
 auto_approve = "standard"    # the highest level that may skip the design approval: "simple", "standard", "" (always ask)
 ask_kinds = []               # kinds that always ask for the design approval, whatever their level
 ```

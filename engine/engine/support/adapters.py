@@ -27,7 +27,6 @@ from engine.models import FlowRef
 from engine.settings import EngineSettings
 
 WHO = "support"
-SYNC_FLOW = "support-sync"
 RUN, PIPELINE = "run/", "pipeline/"  # what an `Outcome.watch` names
 PIPELINES_READ = 50
 T = TypeVar("T")
@@ -198,12 +197,12 @@ class EngineOperator:
 
     def _sync_branch(self, operation: Operation, case: Case) -> Outcome:
         branch, pr = case.data["branch"], case.data["pr"]
-        if going := next((r for r in runlog.open_runs() if r.project == self.cfg.project and r.process == SYNC_FLOW
+        if going := next((r for r in runlog.open_runs() if r.project == self.cfg.project and r.process == operation.flow
                           and r.data.get("branch") == branch), None):
             return self._runs(f"run {going.id} is bringing {branch} up to date already", going.id)
         if said := refused_branch(self.settings, self.repo, branch):
             return Outcome(False, said)
-        run_id = self._start(SYNC_FLOW, "project", "", {"pr": pr, "branch": branch})
+        run_id = self._start(operation.flow, "project", "", {"pr": pr, "branch": branch})
         return self._runs(f"run {run_id} brings {branch} up to date", run_id)
 
 
