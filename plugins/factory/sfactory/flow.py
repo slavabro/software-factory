@@ -2360,11 +2360,10 @@ def run_account(project: sdlc.Project, run: runlog.Run) -> dict[str, Any]:
     its task's earlier runs of the flow ran. What the engine's `/runs/{id}` read carries."""
     now = dt.datetime.now(dt.timezone.utc)
     kinds = {e["id"]: str(e["kind"]) for e in plan(project, run.process)}
-    earlier = [r for r in runlog.runs(project.cfg.project, run.process) if r.started < run.started
-               and r.result != "skipped" and (r.subject == run.subject if run.on("task") else False)]
     pid = project.cfg.project
-    found = {"outputs": {(run.id, o["seq"]): o for o in runlog.outputs(run.id)}, "keys": cause_keys([run]),
-             "reasons": {k: v for k, v in runlog.reasons(pid, runlog.parse_ts(run.started)).items() if k[0] == run.id},
+    earlier = [r for r in runlog.runs_on(pid, run.target, run.subject) if r.process == run.process
+               and r.started < run.started and r.result != "skipped"] if run.on("task") else []  # the task's own
+    found = {"outputs": runlog.outputs_of([run.id]), "keys": cause_keys([run]), "reasons": runlog.reasons_of([run.id]),
              "waits": person_waits(pid, [run], runlog.parse_ts(run.started), now)}
     items = flowstats.lost(run, kinds, now, {s.step for r in earlier for s in r.steps}, **found)
     return flowstats.account(items, flowstats.machine_time(run, kinds, now, found["waits"]))
