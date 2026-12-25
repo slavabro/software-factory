@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import asyncio
 from dataclasses import dataclass, field, replace
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timezone
 from functools import partial
 from pathlib import Path
 from collections.abc import Callable
@@ -452,27 +452,24 @@ async def rollout_run(client: Any, project: str, environment: str) -> Any:
     from engine.models import RolloutProgress
     from engine.workflows.rollout import rollout_id
     handle = client.get_workflow_handle(rollout_id(project, environment), result_type=RolloutProgress)
-    quick = timedelta(seconds=5)  # a page waits on this read: never on an engine that is down or a worker that is away
+    # what the server keeps (its description, the run's memo, its result): answered with no worker, so a worker that
+    # is away holds no page; an engine that is down is the face's connect to say (Desk: on_engine)
     try:
-        desc = await handle.describe(rpc_timeout=quick)
+        desc = await handle.describe()
     except RPCError as e:
         if e.status == RPCStatusCode.NOT_FOUND:
             return None
         raise
+    kept = await desc.memo_value("progress", None, type_hint=RolloutProgress)
     if desc.status == WorkflowExecutionStatus.RUNNING:
-        return await handle.query("progress", result_type=RolloutProgress, rpc_timeout=quick)
+        return kept or RolloutProgress(version="", by="", says="where it is: not kept by its build")
     if desc.status == WorkflowExecutionStatus.COMPLETED:
-        return await handle.result(rpc_timeout=quick)  # typed by its handle: result() takes no result_type
+        return await handle.result()  # typed by its handle: result() takes no result_type
     said = {WorkflowExecutionStatus.TERMINATED: "it was stopped by hand on the engine",
             WorkflowExecutionStatus.CANCELED: "it was cancelled",
             WorkflowExecutionStatus.TIMED_OUT: "it ran out of time",
             WorkflowExecutionStatus.FAILED: "the engine failed running it"}.get(desc.status, "it ended")
-    version = ""
-    try:
-        version = (await handle.query("progress", result_type=RolloutProgress, rpc_timeout=quick)).version
-    except Exception:  # noqa: BLE001 — the release is extra; what happened is said either way
-        pass
-    return RolloutProgress(version=version, by="", outcome="stopped", doing="ended", says=said)
+    return RolloutProgress(version=kept.version if kept else "", by="", outcome="stopped", doing="ended", says=said)
 
 
 async def waits_for_yes(client: Any, project: str, environment: str, wave: int) -> Any:
@@ -542,5 +539,5 @@ async def policy_save(client: Any, settings: EngineSettings, project: str, field
         raise ProductionError(str(e)) from None
     ops.log_action(settings, who, "production-settings", project,
                    [[c["where"], c["setting"], c["before"], c["after"]] for c in shown["changes"]],
-                   {"pr": made["url"], "workflow": made["workflow"]})
+                   {"workflow": made["workflow"]})
     return made

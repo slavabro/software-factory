@@ -24,7 +24,6 @@ entries = [
   "plugins/factory/sfactory/ci/github.py | timeout=15",
   "plugins/factory/sfactory/delivery.py | timeout=300",
   "plugins/factory/sfactory/delivery.py | timeout=300",
-  "plugins/factory/sfactory/deploy/records.py | const REQUEST_WAIT",
   "plugins/factory/sfactory/deploy/settings.py | setting timeout_seconds=5.0 has no `# chosen:` reason",
   "plugins/factory/sfactory/deploy/settings.py | setting timeout_seconds=5.0 has no `# chosen:` reason",
   "plugins/factory/sfactory/designscope.py | timeout=60",

@@ -334,6 +334,9 @@ class GitHubActions(Provider):
     def branch_problems(self, files: dict[str, str], branch: str) -> list[str]:
         return branch_problems(files, branch)
 
+    def concurrency_problems(self, files: dict[str, str]) -> list[str]:
+        return concurrency_problems(files)
+
     def ci_files(self, ref: str | None) -> dict[str, str]:
         if ref is None:
             folder = self.root / WORKFLOWS
@@ -643,6 +646,43 @@ def push_branches(text: str) -> list[str] | None:
     if listed:
         return [b.strip().strip("'\"") for b in listed.strip("[]").split(",") if b.strip()]
     return [line.strip()[1:].strip().strip("'\"") for line in inner[found + 1:] if line.strip().startswith("-")]
+
+
+# What every workflow a pull request starts carries, at its top level: a new push to a pull request cancels that pull
+# request's runs still going (they judge a head nobody reads any more); a push (the default branch, the lane's
+# candidates, whose every verdict is read) is a group of its own, so it is never cancelled nor replaced. A reusable
+# workflow (the router, a suite) sets none: its caller's group covers it.
+CONCURRENCY = """concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+"""
+
+
+def on_events(text: str) -> set[str]:
+    """The events a workflow's `on:` names, in GitHub's short (`on: [push, pull_request]`) or long form."""
+    lines = [line for line in (re.sub(r"(^|\s)#.*$", "", raw).rstrip() for raw in text.splitlines()) if line.strip()]
+    on = next((i for i, line in enumerate(lines) if re.match(r"^(on|\"on\"|'on'):", line)), None)
+    if on is None:
+        return set()
+    short = lines[on].split(":", 1)[1].strip()
+    if short:
+        return set(re.findall(r"[\w-]+", short))
+    block = []
+    for line in lines[on + 1:]:
+        if not line.startswith((" ", "\t")):
+            break
+        block.append(line)
+    depth = min((len(line) - len(line.lstrip()) for line in block), default=0)
+    return {line.strip().split(":", 1)[0] for line in block if len(line) - len(line.lstrip()) == depth}
+
+
+def concurrency_problems(files: dict[str, str]) -> list[str]:
+    """A workflow a pull request starts without the factory's concurrency (CONCURRENCY, word for word): each push to
+    the pull request would leave its older runs going, queueing CI for heads nobody reads."""
+    return [f"{path} runs on pull requests without the factory's concurrency: a new push leaves its older runs going. "
+            f"Add at its top level:\n{CONCURRENCY}"
+            for path, text in sorted(files.items())
+            if "pull_request" in on_events(text) and CONCURRENCY not in text]
 
 
 def branch_problems(files: dict[str, str], branch: str) -> list[str]:
