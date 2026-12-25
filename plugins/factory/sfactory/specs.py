@@ -246,7 +246,8 @@ HISTORY_FIX = "say what the capability promises today; why and when live in the 
 
 def check_spec(
     root: Path, spec: Path, resolve: Callable[[str], str | None], task_id: re.Pattern[str], report: Report
-) -> None:
+) -> list[Requirement]:
+    """Check one spec into `report`; its requirements as read ([] when its front matter cannot be read)."""
     rel = spec.relative_to(root).as_posix()
 
     def fail(slug: str, problem: str, fix: str) -> None:
@@ -256,12 +257,12 @@ def check_spec(
     report.specs += 1
     if not text.startswith("---\n") or (end := text.find("\n---\n", 3)) < 0:
         fail("", "no front matter", f"start the file with `---`, `capability: {spec.stem}`, `owners: [dir, …]`, `---`")
-        return
+        return []
     try:
         meta = frontmatter.load(text[4:end + 1], f"{rel} front matter", sequences=True)
     except frontmatter.FrontMatterError as e:
         fail("", str(e), "write front matter as flat `key: value` lines; `owners: [dir, …]`")
-        return
+        return []
     for key in sorted(set(meta) - FRONT_MATTER_KEYS):
         fail("", f"unknown front matter key `{key}`", f"keep only {', '.join(sorted(FRONT_MATTER_KEYS))}")
     if meta.get("capability") != spec.stem:
@@ -335,6 +336,21 @@ def check_spec(
             if problem := resolve(proof):
                 fail(req.slug, f"line {n}: {problem}",
                      "cite the test that proves this promise now; if none does, write one or change the promise")
+    return requirements
+
+
+def citing(root: Path, specs_dir: str, task_id_pattern: str, files: list[str]) -> list[tuple[str, str, str]]:
+    """(spec, requirement, test ID) for each `Proven by:` entry in the specs folder whose test file is one of `files`
+    (repo-relative), in the specs' order: a change to that test changes what the requirement is proven by."""
+    folder = root / specs_dir
+    if not folder.is_dir():
+        return []
+    changed, task_id, found = set(files), re.compile(task_id_pattern), []
+    for spec in sorted(p for p in folder.glob("*.md") if p.name not in NOT_SPECS):
+        rel = spec.relative_to(root).as_posix()
+        for req in check_spec(root, spec, lambda proof: None, task_id, Report()):
+            found += [(rel, req.slug, proof) for _, proof in req.proofs if proof.partition("::")[0] in changed]
+    return found
 
 
 def check(root: Path, specs_dir: str, resolver: str, task_id_pattern: str) -> Report:
