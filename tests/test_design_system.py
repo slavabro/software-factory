@@ -641,6 +641,21 @@ class DesignSystemTest(unittest.TestCase):
     def test_a_wait_reads_at_the_precision_a_decision_needs(self):
         self.assertEqual([fmt.age(s) for s in (None, 40, 720, 5 * 3600, 3 * 86400)],
                          [fmt.DASH, "40 s", "12 min", "5 h", "3 days"])
+        # each unit gives way at its own boundary: a minute is 60 s, an hour 60 min, a day 24 h
+        self.assertEqual([fmt.age(s) for s in (59, 60, 3599, 3600, 86399, 86400, 2 * 86400)],
+                         ["59 s", "1 min", "59 min", "1 h", "23 h", "1 day", "2 days"])
+        self.assertEqual([fmt.ago(s) for s in (30, 61, 3600, 86399, 86400, 3 * 86400)],
+                         ["just now", "1 min ago", "1 h ago", "23 h ago", "1 day ago", "3 days ago"])
+        # the second unit only while the first is one digit
+        self.assertEqual([fmt.duration(s) for s in (118, 599, 600, 7500)], ["1 min 58 s", "9 min 59 s", "10 min", "2 h 05 min"])
+
+    def test_counts_read_to_three_figures_and_sizes_in_their_binary_units(self):
+        self.assertEqual([fmt.figures(v) for v in (1.234, 12.34, 123.4, 0.5)], ["1.23", "12.3", "123", "0.50"])
+        self.assertEqual([fmt.tokens(n) for n in (950, 1234, 12_340, 123_400, 2_500_000)],
+                         ["950", "1.23K", "12.3K", "123K", "2.5M"])
+        self.assertEqual([fmt.size(n) for n in (512, 1024, 300 * 1024, 5 * 1024 * 1024)],
+                         ["512 B", "1 KB", "300 KB", "5.0 MB"])
+        self.assertEqual([fmt.usd(v) for v in (0.004, 9.99, 10, 1234.5)], ["<$0.01", "$9.99", "$10", "$1,234"])
 
     def test_figures_are_escaped_where_they_meet_a_page(self):
         self.assertEqual(fmt.usd(0.001), "<$0.01")  # plain text; a page escapes it (pages.usd, ci_pages.duration)

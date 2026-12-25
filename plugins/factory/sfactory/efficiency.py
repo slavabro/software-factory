@@ -40,6 +40,7 @@ from . import display, identity
 from . import runner
 from . import sdlc, usage
 from .config import Config, Efficiency
+from .ui import fmt as ui_fmt
 
 # Where unattended runs keep their worktrees: `factory run` (runner.HOME) and the engine (engine/engine/settings.py).
 ENGINE_STATE = Path(os.environ.get("FACTORY_ENGINE_STATE", "~/.local/state/solo")).expanduser()
@@ -623,7 +624,7 @@ def _sum(s: Session, calls: list[Call]) -> tuple[int, float]:
 
 
 def _top(counter: Counter, n: int = 5, unit: str = "") -> list[str]:
-    return [f"{k} ({_tok(v)} {unit})" if unit else f"{k} ×{v}" for k, v in counter.most_common(n)]
+    return [f"{k} ({ui_fmt.tokens(v)} {unit})" if unit else f"{k} ×{v}" for k, v in counter.most_common(n)]
 
 
 class Scout:
@@ -764,8 +765,8 @@ class Scout:
         if over:
             usd = sum((t.context - limit) * price(t.model)[4] / 1e6 for t in over)
             self.add(s, "long-context", (sum(t.context - limit for t in over), usd), len(over),
-                     f"{len(over)} requests carried over {int(limit // 1000)}k tokens of context "
-                     f"(peak {max(t.context for t in over) // 1000}k, {len(s.compactions)} compactions)")
+                     f"{len(over)} requests carried over {ui_fmt.tokens(limit)} tokens of context "
+                     f"(peak {ui_fmt.tokens(max(t.context for t in over))}, {len(s.compactions)} compactions)")
 
     def people(self, s: Session) -> None:
         prompted = [c for c in s.calls if c.prompted and c.name not in ASK_TOOLS]
@@ -827,7 +828,7 @@ class Scout:
             usd = sum(extra * price(s.turns[0].model)[4] * len(s.turns) / 1e6 for s in group)
             skills = sum((s.skills for s in group), Counter())
             self.add(None, "base-context", (int(extra * sum(len(s.turns) for s in group)), usd), len(group),
-                     f"sessions start at {int(base) // 1000}k tokens of context (budget {int(limit) // 1000}k), "
+                     f"sessions start at {ui_fmt.tokens(base)} tokens of context (budget {ui_fmt.tokens(limit)}), "
                      f"carried by every request; skills and commands used over {len(group)} sessions listed",
                      _top(skills, 8) or ["no skill invoked"], repo=repo, department=owner)
 
@@ -1144,8 +1145,6 @@ def scan(cfg: Config, since: str | None = None, all_repos: bool | None = None, p
 # ---------------------------------------------------------------------------------------------------- output
 
 
-def _tok(n: float) -> str:
-    return f"{n / 1e6:.1f}M" if n >= 1e6 else (f"{n / 1e3:.0f}k" if n >= 1e3 else str(int(n)))
 
 
 def _cell(text: str) -> str:
@@ -1157,7 +1156,7 @@ def markdown(report: Report, top: int = 20) -> str:
         f"# Efficiency scan: {report.scope}, since {report.since} UTC",
         "",
         f"{report.sessions} sessions ({report.factory_runs} factory runs) and {report.subagents} subagents · "
-        f"${report.usd:,.2f} estimated · {_tok(report.tokens)} tokens · cache reads {report.cache_read_share:.0%} of input",
+        f"${report.usd:,.2f} estimated · {ui_fmt.tokens(report.tokens)} tokens · cache reads {report.cache_read_share:.0%} of input",
     ]
     if report.runtime_calls:
         out.append(f"Runtime: {report.runtime_calls} model calls, ${report.runtime_usd:,.2f}")
@@ -1175,7 +1174,7 @@ def markdown(report: Report, top: int = 20) -> str:
             "|---|---|---|---|---|---|---|---|---|---|"]
     for i, f in enumerate(priced[:top], 1):
         sess = short_id(f.session) if f.session else (", ".join(short_id(x) for x in f.sessions[:3]) or "all")
-        out.append(f"| {i} | {f.detector} | ${f.usd:,.2f} | {_tok(f.tokens)} | {f.project} | {f.department} | {sess} ({f.source}) | "
+        out.append(f"| {i} | {f.detector} | ${f.usd:,.2f} | {ui_fmt.tokens(f.tokens)} | {f.project} | {f.department} | {sess} ({f.source}) | "
                    f"{f.when} | {_cell(f.what)} | {_cell('; '.join(f.items[:4]))} |")
     if not priced:
         out.append("| — | nothing above the thresholds | | | | | | | | |")
@@ -1247,7 +1246,7 @@ def show_text(s: Session) -> str:
     lines = [head, f"{'turn':>5}  {'when':16}  {'tool':12}  {'result':>7}  {'$':>7}  flags  target"]
     for r in timeline(s):
         flags = ("E" if r["error"] else "-") + ("P" if r["prompted"] else "-") + ("S" if r["sleep"] else "-")
-        lines.append(f"{r['turn']:>5}  {r['when']:16}  {r['tool'][:12]:12}  {_tok(r['result_tokens']):>7}  "
+        lines.append(f"{r['turn']:>5}  {r['when']:16}  {r['tool'][:12]:12}  {ui_fmt.tokens(r['result_tokens']):>7}  "
                      f"{r['usd']:>7.3f}  {flags:5}  {r['target']}{' [' + r['span'] + ']' if r['span'] else ''}")
     lines.append("flags: E = error, P = waited for approval, S = slept")
     return "\n".join(lines)

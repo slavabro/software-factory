@@ -119,6 +119,7 @@ class Action:
     preview: Callable[[Ctx, dict[str, str]], Any] | None = None  # what it would change; None: it says itself
     scope: Scope = "act"
     keeps_answer: bool = True  # False: its answer is a secret shown once (a join code), never kept for a retry
+    settings: tuple[str, ...] = ()  # the settings it changes, by name (above P: CLAUDE.md rule 12)
 
 
 @dataclass(frozen=True)
@@ -128,6 +129,7 @@ class Read:
     says: str
     run: Callable[[Ctx, dict[str, str]], Any]
     scope: Scope = "read"
+    settings: tuple[str, ...] = ()  # the settings it shows with their values, by name (above P)
 
 
 def _work_report(ctx: Ctx, p: dict[str, str]) -> Any:
@@ -592,6 +594,21 @@ def _glance_preview(ctx: Ctx, f: dict[str, str]) -> Any:
                                                           "after": factory_display.glance(after)}}
 
 
+# Every setting is seen and changed in all three faces through this table (CLAUDE.md rule 12): a read names the
+# settings it shows with their values, an action the ones it changes, and the Desk offers that action
+# (engine/tests/test_every_face.py holds every declared setting to it). A setting is named `<file>:<section>.<key>`,
+# the file by its name (.factory.toml, tasks.toml, engine.toml, deploy-source.toml, the user's factory.toml), and `*`
+# stands for every key of a file or a table.
+CI_FORM = tuple(f".factory.toml:ci.{k}" for k in ("order", "gate", "fail_over_minutes", "stall_minutes", "plumbing",
+                                                  "targets", "stages", "checks"))  # sfactory/ci/write.py's fields
+# A setting no face may change, shown all the same, with why it is fixed.
+SHOWN_ONLY = {
+    "engine.toml:machine": "the machine's fleet id: the fleet's registry and the machine's token are keyed by it, so "
+                           "it is set when the machine joins (`factory fleet join --as`), never alone",
+    "engine.toml:control_plane_url": "where a joined machine reaches the control plane: set with the machine's token "
+                                     "when it joins (`factory fleet join`), never alone",
+}
+
 P = Field("project", "the project's repository id, e.g. owner/repo")
 FLOW = Field("process", "the flow's id, e.g. feature-delivery")
 STEP = Field("step", "the step's id in the flow")
@@ -599,27 +616,30 @@ STEP = Field("step", "the step's id in the flow")
 ACTIONS: dict[str, Action] = {a.name: a for a in (
     Action("spend-on", "/engine/spend/on",
            "turn unattended agent runs on: flows may start agent sessions; runs held for it go on",
-           _spend(True), preview=lambda ctx, f: {"unattended": {"now": ctx.settings.unattended, "after": True}}),
+           _spend(True), preview=lambda ctx, f: {"unattended": {"now": ctx.settings.unattended, "after": True}},
+           settings=("engine.toml:unattended",)),
     Action("spend-off", "/engine/spend/off",
            "turn unattended agent runs off: runs wait at their next agent step until it is on",
-           _spend(False)),
+           _spend(False), settings=("engine.toml:unattended",)),
     Action("feed-set", "/engine/feeds/set", "set a feed's intervals: how often it pulls, and how often it reads everything",
            lambda ctx, f: ops.set_feed(ctx.settings, _need(f, "feed")[0], _feed_values(f), who=ctx.who),
            (Field("feed", "its name: <subject>/<kind>, e.g. machine/delivery or owner/repo/tasks"),
             Field("pull_seconds", "seconds between reads (at least 1)", False),
-            Field("reconcile_seconds", "seconds between full reads (at least 1)", False)), preview=_feed_set_preview),
+            Field("reconcile_seconds", "seconds between full reads (at least 1)", False)), preview=_feed_set_preview,
+           settings=("engine.toml:feeds",)),
     Action("feed-read", "/engine/feeds/read", "read a feed now (everything with full)", _feed_read,
            (Field("feed", "its name: <subject>/<kind>"), Field("full", "read everything, not only what changed", False))),
     Action("deploy-source-set", "/engine/deploy-source",
            "set where the engine's code comes from and what ships by itself (deploy-source.toml; a key left empty goes "
            "back to its default)",
            lambda ctx, f: ops.set_deploy_source(ctx.settings, _deploy_source_keys(f), who=ctx.who),
-           tuple(Field(k, DEPLOY_SOURCE_KEYS[k], False) for k in DEPLOY_SOURCE_KEYS), preview=_deploy_source_preview),
+           tuple(Field(k, DEPLOY_SOURCE_KEYS[k], False) for k in DEPLOY_SOURCE_KEYS), preview=_deploy_source_preview,
+           settings=("deploy-source.toml:*",)),
     Action("glance-set", "/engine/display",
            "set how many items a list shows besides what needs you (engine.toml glance; empty: its default)",
            lambda ctx, f: ops.set_display(ctx.settings, _glance(f), who=ctx.who),
            (Field("glance", "a whole number of at least 1, or empty for the default", False),),
-           preview=lambda ctx, f: _glance_preview(ctx, f)),
+           preview=lambda ctx, f: _glance_preview(ctx, f), settings=("engine.toml:glance",)),
     Action("pause", "/schedules/pause", "pause a flow's schedule", _schedule(True),
            (Field("schedule", "the schedule's id"), Field("note", "why, for whoever resumes it", False))),
     Action("resume", "/schedules/resume", "resume a flow's schedule", _schedule(False),
@@ -648,9 +668,10 @@ ACTIONS: dict[str, Action] = {a.name: a for a in (
                                             _need(f, "step")[0], who=ctx.who),
            (P, FLOW, STEP)),
     Action("add-repo", "/projects/add", "add a checkout on this machine to the engine's projects", _add_repo,
-           (Field("path", "the checkout's path on the control plane"),)),
+           (Field("path", "the checkout's path on the control plane"),), settings=("engine.toml:repos",)),
     Action("remove-repo", "/projects/remove", "remove a checkout from the engine's projects (history stays)",
-           _remove_repo, (Field("entry", "the checkout as engine.toml lists it"),), preview=_remove_preview),
+           _remove_repo, (Field("entry", "the checkout as engine.toml lists it"),), preview=_remove_preview,
+           settings=("engine.toml:repos",)),
     Action("ci-use", "/projects/{project}/ci/use", "set where CI runs, now (a live order), or back to the file's",
            _ci_use, (P, Field("order", "targets in order, comma-separated, or default")),
            preview=lambda ctx, f: {"order": {"now": list(ops.ci_snapshot(ctx.settings, _project(ctx, f)).order),
@@ -661,7 +682,7 @@ ACTIONS: dict[str, Action] = {a.name: a for a in (
            _saved(lambda ctx, f, c: ops.ci_settings_save(c, ctx.settings, _project(ctx, f), _all_but_project(f),
                                                          who=ctx.who, person=ctx.person)),
            (P,), preview=lambda ctx, f: {"changes": _rows(ops.ci_settings_preview(
-               ctx.settings, _project(ctx, f), _all_but_project(f)))}),
+               ctx.settings, _project(ctx, f), _all_but_project(f)))}, settings=CI_FORM),
     Action("flow-change", "/projects/{project}/flows/change", "change one step's settings: opens a PR",
            lambda ctx, f: ops.change_flow(ctx.settings, _project(ctx, f), _need(f, "process")[0], _need(f, "step")[0],
                                           f, who=ctx.who), (P, FLOW, STEP), preview=_flow_change_preview),
@@ -742,7 +763,8 @@ ACTIONS: dict[str, Action] = {a.name: a for a in (
            (P, Field("<where>.<setting>", "e.g. production.gate=ask, production/eu.gate= (follows its environment "
                                           "again), release=main; GET /production/policy lists them", False)),
            preview=_prod(lambda ctx, f: production.policy_preview(ctx.settings, _project(ctx, f),
-                                                                  _all_but_project(f)))),
+                                                                  _all_but_project(f))),
+           settings=tuple(f".factory.toml:deploy.{s.key}" for s in deploy_policy.at(deploy_policy.PROJECT))),
     Action("reconcile", "/engine/reconcile", "make the schedules match every project's flows, as merged",
            lambda ctx, f: {"report": ctx.on_engine(lambda c: ops.reconcile(c, ctx.settings, who=ctx.who))}),
     Action("emit", "/events/emit", "send an event: every flow listening for it starts", _emit,
@@ -781,7 +803,7 @@ ACTIONS: dict[str, Action] = {a.name: a for a in (
            "change where the project's tasks live and how they map: opens a PR on .factory/tasks.toml",
            _saved(lambda ctx, f, c: backlog.settings_save(c, ctx.settings, _project(ctx, f), _settings_form(f),
                                                           who=ctx.who, person=ctx.person)),
-           (P,), preview=_tasks_settings_preview),
+           (P,), preview=_tasks_settings_preview, settings=("tasks.toml:*",)),
     Action("fleet-code", "/machines/code", f"a one-time code a new machine joins with ({tokens.JOIN_MINUTES} min)",
            _fleet_code, keeps_answer=False),
     Action("fleet-remove", "/machines/remove", "a machine leaves the fleet; its token stops working", _fleet_remove,
@@ -892,14 +914,14 @@ def _projects(ctx: Ctx, p: dict[str, str]) -> Any:
 
 READS: dict[str, Read] = {r.name: r for r in (
     Read("engine", "/engine", "the engine: builds, workers, schedules, settings",
-         lambda ctx, p: ctx.on_engine(lambda c: ops.snapshot(c, ctx.settings))),
+         lambda ctx, p: ctx.on_engine(lambda c: ops.snapshot(c, ctx.settings)), settings=("engine.toml:*",)),
     Read("machines", "/machines", "the fleet: every machine and its roles", lambda ctx, p: ops.fleet(ctx.settings)),
     Read("display", "/engine/display", "how a list shows: glance, the items it shows besides what needs you (always "
          "shown), whether it was set, its default and what the default comes from",
-         lambda ctx, p: ops.display(ctx.settings)),
+         lambda ctx, p: ops.display(ctx.settings), settings=("engine.toml:glance",)),
     Read("feeds", "/engine/feeds", "every feed: what it keeps current, how it learns of change (push or pull only, and "
          "why), its intervals and what it last read",
-         lambda ctx, p: ctx.on_engine(lambda c: ops.feed_views(c, ctx.settings))),
+         lambda ctx, p: ctx.on_engine(lambda c: ops.feed_views(c, ctx.settings)), settings=("engine.toml:feeds",)),
     Read("projects", "/projects", "every project, its flows and schedules", _projects),
     Read("flows", "/flows", "every flow, by department, with the projects that have it; each entry's figures (runs, "
          "tokens, plan and billed cost over 30 days, and times: each timing figure's value and backing; null until "
@@ -909,7 +931,9 @@ READS: dict[str, Read] = {r.name: r for r in (
     Read("report", "/projects/{project}/reports/{subject}", "the engine's facts about one piece of work: its state, stage, step times against their usual and proof counts",
          lambda ctx, p: _work_report(ctx, p)),
     Read("flow", "/projects/{project}/flows/{process}", "one flow: its steps, spend and runs; spend.times and each step's times "
-         "hold each timing figure's value and backing, and a step's latest reasons", _flow),
+         "hold each timing figure's value and backing, and a step's latest reasons; trigger_read: the step a flow that "
+         "decides at its trigger reads first (\"\" none), and trigger_reads: what those reads found over the window "
+         "(looked, started, idle, last_at, last_said)", _flow),
     Read("ruler", "/projects/{project}/ruler", "the ruler over a window (since: 7d, 2w or a date, default 7d; until: "
          "a date, default now; process: one flow): per flow, each task's time split into machine, waiting for a "
          "person and in a queue, failed runs by class, the share of machine time on repeated steps, landings and "
@@ -917,12 +941,12 @@ READS: dict[str, Read] = {r.name: r for r in (
     Read("limits", "/projects/{project}/limits", "which limit the line is over: each of the ruler's numbers over the "
          "last [limits] window tasks of the delivery flows, against its limit, with what it rests on; `over` names the "
          "crossed ones (dispatch then starts only a fix to the line)",
-         _limits),
+         _limits, settings=(".factory.toml:limits.*",)),
     Read("landing", "/projects/{project}/landing", "the lane onto the default branch: whether it holds and why, the "
          "changes in it in their order and the ones that left it last, each with its state and why (landed, put out "
          "with the reason and the failed log, the rollout that carries it)", _landing),
     Read("ci", "/projects/{project}/ci", "a project's CI: where it runs, targets, runs, what is stuck",
-         lambda ctx, p: ops.ci_snapshot(ctx.settings, _project(ctx, p))),
+         lambda ctx, p: ops.ci_snapshot(ctx.settings, _project(ctx, p)), settings=(*CI_FORM, ".factory.toml:ci.provider")),
     Read("pipeline", "/projects/{project}/ci/pipelines/{id}", "one CI run, as its stages", _pipeline),
     Read("runs", "/runs", "every flow run, newest first, a page at a time (per, page)",
          lambda ctx, p: _paged(factory_runlog.recent(), p)),
@@ -956,7 +980,7 @@ READS: dict[str, Read] = {r.name: r for r in (
          _task),
     Read("tasks-settings", "/projects/{project}/settings/tasks",
          "where the project's tasks live, how they map, the check and the feed",
-         lambda ctx, p: backlog.settings_view(ctx.settings, _project(ctx, p))),
+         lambda ctx, p: backlog.settings_view(ctx.settings, _project(ctx, p)), settings=("tasks.toml:*",)),
     Read("routes", "/", "this table: every read and action", lambda ctx, p: describe()),
 )}
 
