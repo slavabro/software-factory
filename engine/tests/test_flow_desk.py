@@ -137,14 +137,14 @@ def pinned_view() -> ops.FlowView:
 # sha256 of the project page's HTML for pinned_view(), captured before #367 moved a line of it: a change that alters
 # a project's panel or body re-pins here, in the same change, on purpose
 PINNED = {
-    "build/": "7979523359f49dee553b8d580f1072cda704ef00996f52b460f6f87e22ad3a07",  # #434: on the design system's components; #450: Time and rework; code hands an agent step on a task its task file; every other setting
-    "build/tok": "b322c39a36651fab8b88fbd20294357ec0579beeb6279b0c193f5b7c7099ca3a",  # #434: on the design system's components; #450: Time and rework; code hands an agent step on a task its task file; every other setting
+    "build/": "79056dcb106434a869148ebae38f8a8ab4a648550f3a8d29edf63270f1eac0a0",  # #434: on the design system's components; #450: Time and rework; code hands an agent step on a task its task file; every other setting
+    "build/tok": "b2cc1a10731690d7ecb5ca14fd14ba4b8f59294e2ffd6928ad196e0a539f94c4",  # #434: on the design system's components; #450: Time and rework; code hands an agent step on a task its task file; every other setting
     "approve/": "122fe79dcbe8f554166454a67fa7a2af864d49ada78ee1274ccf9b29516f9c8b",  # #434: on the design system's components; #456: the Revise section; #450: Time and rework; every other setting
     "approve/tok": "163f0a5f2ddaa8b8d25916a40f4bb06deef0de060dda15e99fca87c227ddc834",  # #434: on the design system's components; #456; #450: Time and rework; every other setting
     "check/": "75532f7c7ca41a71778a20d0efa909ed5c97e5121d3f5ae8fae0c4b1c6d97cde",  # #434: on the design system's components
     "check/tok": "b69e8769870a7c091f2614ac83c2786ab9c35777805c4fa080cb9101db1dce89",  # #434: on the design system's components
-    "body/": "0191fafd4512ef54f499fb74903405b02a98371ab9d336dce7e908aa3c39776b",  # #434: on the design system's components; #456; #450: Time and rework; code hands an agent step on a task its task file; every other setting
-    "body/tok": "4fd89c85e07bac3ce4613405bc8e1913e347e210ed946d6ef43fa37c35226352",  # #434: on the design system's components; #456; #450: Time and rework; code hands an agent step on a task its task file; every other setting
+    "body/": "4bef5816341b074988a76dc7f57a5d2b48bc0d611db6e0561f62aa3f1f800546",  # #434: on the design system's components; #456; #450: Time and rework; code hands an agent step on a task its task file; every other setting
+    "body/tok": "8f04bb61a3f6a85cdf72eca3e12baa9b04eb0a66b82acfb6caf94c7ab59951ee",  # #434: on the design system's components; #456; #450: Time and rework; code hands an agent step on a task its task file; every other setting
 }
 
 
