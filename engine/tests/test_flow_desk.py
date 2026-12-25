@@ -1620,6 +1620,10 @@ class FlowDeskTest(unittest.TestCase, Isolated, Served):
         self.assertEqual(status, 303)
         status, _, body = self.get(headers["location"])
         self.assertIn("Agent, on its own context · Haiku", body)
+        # each step is named by its block: the PR step every flow ends with is code opening the PR, not a verify check
+        self.assertIn("You decide", body)
+        self.assertIn("Code: Open the PR", body)
+        self.assertNotIn("[verify] commands", body)
         self.assertNotIn('"create"', self.gh_log.read_text())
         body = self.follow("sdlc-init", confirmed="yes", **fields)
         self.assertIn("PR opened", body)  # on the project's Setup, where the flow will show
