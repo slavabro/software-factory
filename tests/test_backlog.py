@@ -599,6 +599,22 @@ class Steps(unittest.TestCase):
         self.assertEqual(ended.result, "stopped")
         self.assertRegex(ended.says, "could not be filed .*the tracker is down.*kept in .*tasks.json")
 
+    def test_a_leftover_of_a_leftover_is_named_after_the_work_it_came_from(self):
+        # #579 was titled "Left by the review of Left by the review of ...": the title comes from the first subject,
+        # found through the run that filed each leftover (its marker), and names the task it was left by
+        made = self.tracker.create(Draft(title="Export to CSV", kind="feature"))
+        TaskStore().apply(self.project, self.tracker.where(), [made])
+        key = made.key
+        first = runlog.start(self.project, str(self.repo), "upgrade", target="task", subject=key)
+        cfg = config.load(self.repo)
+        title = steps.left_title(cfg, first)
+        self.assertEqual(title, f"Left by the review of Export to CSV (#{key})")
+        steps.file_tasks(self.kept(first, "upgrade", [{"title": title, "body": "- one"}]), self.repo)
+        left = next(t for t in self.tracker.tasks() if t.title == title)
+        TaskStore().apply(self.project, self.tracker.where(), [left])
+        second = runlog.start(self.project, str(self.repo), "upgrade", target="task", subject=left.key)
+        self.assertEqual(steps.left_title(cfg, second), f"Left by the review of Export to CSV (#{left.key})")
+
     def test_nothing_kept_files_nothing(self):
         run = runlog.start(self.project, str(self.repo), "efficiency")
         self.assertEqual(steps.file_tasks(self.env(run), self.repo), "nothing to file")  # no step kept any
