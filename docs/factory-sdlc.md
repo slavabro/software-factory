@@ -659,9 +659,10 @@ language; the factory reads no output for it.
 **Work runs again once for each cause.** No setting counts tries. A failure that runs work again (the world's, which
 runs the same step; one `on_fail` sends back; a word `exits` routes to a step, failed or passed; a failing `after`
 check, which goes back to the agent) is kept with its cause: its class and its words (the command's result file's
-`cause` when it gives one, else the failed command's exit code and the end of what it printed, else the reason it
-failed), with what differs between two tries of one failure masked (a clock time, a temporary path, a number on its
-own: `flow.normal`), and the facts the step knows about it as they are, never masked (the result file's `facts`:
+`cause` when it gives one, else the failed command, its exit code and the whole of what it printed, never a window
+of its last lines, else the reason it failed), with what differs between two tries of one failure masked by one
+function (a clock time, a temporary path, a random id, a memory address, a number on its own or with its unit:
+`flow.normal`) and kept as a digest of fixed size, and the facts the step knows about it as they are, never masked (the result file's `facts`:
 `{"against": "<commit>"}`). The state a step failed against is a fact, not words: `factory:landed` names the base the
 lane put the change out against, and `factory:ci-checks` the head CI was red on, so a conflict with a main that moved
 is another cause whatever its commit's characters. A cause the step did not
