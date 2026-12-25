@@ -17,13 +17,12 @@ superseded (deployed once, replaced since), anything else → running.
 from __future__ import annotations
 
 import urllib.parse
-from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, replace
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Protocol
 
-from .. import gh
+from .. import atonce, gh
 from .inventory import Entry
 from .model import Rollout, Step
 from .settings import Place
@@ -105,10 +104,7 @@ def github_deployments(root: Path, record_name: str, limit: int = 8) -> list[Rol
         statuses = gh.api(root, f"repos/{{owner}}/{{repo}}/deployments/{d['id']}/statuses?per_page=100") or []
         return rollout_of(d, statuses, pr_of(str(root), str(d.get("sha", ""))))
 
-    if not deployments:
-        return []
-    with ThreadPoolExecutor(max_workers=min(8, len(deployments))) as pool:
-        return list(pool.map(one, deployments))
+    return atonce.run(one, deployments, atonce.machine().remote)
 
 
 CAPABILITIES = {
@@ -235,10 +231,7 @@ class GitHubDeployments:
             if len(batch) < 100:
                 break
             page += 1
-        if not names:
-            return []
-        with ThreadPoolExecutor(max_workers=min(8, len(names))) as pool:
-            found = list(pool.map(lambda n: self.entry(root, n), names))
+        found = atonce.run(lambda n: self.entry(root, n), names, atonce.machine().remote)
         return [e for e in found if e is not None and e.environment == environment]
 
     def entry(self, root: Path, record_name: str) -> Entry | None:

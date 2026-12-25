@@ -25,7 +25,6 @@ class StepInput(BaseModel):
     edits_rules: bool = False  # the step's block may edit the repo's own rules (skills folders); every other step may not
     read_only: bool = False  # the step's block only looks and reports: its session gets runner.READ_ONLY_TOOLS
     start_ref: str = ""  # what the worktree starts at (the flow's `starts_at`); "" = the default branch
-    budget_minutes: int = 0  # the flow's budget for the step: the activity stops the agent there (0: no deadline of its own)
     resume: bool = False  # the prompt continues the step's session: a failed check sent back
     run_id: str = ""  # the flow run and step the session is for: where its session ID is kept (sfactory/agentsession.py)
     step: str = ""
@@ -111,7 +110,6 @@ class FlowNext(BaseModel):
     attempt: int = 0  # which try of the step this is (a step sent back runs again): names what a retry must not redo
     edits_rules: bool = False  # an agent step whose block may edit the repo's skills folders
     read_only: bool = False  # an agent step whose block only looks and reports
-    budget_minutes: int = 30
     paths: RunPaths | None = None
     checkout: bool = False  # this step needs the run's worktree and it is not there yet
     code: bool = False  # this step needs the run's code (an agent's, or a script block's `checkout`): it holds a run place
@@ -135,13 +133,10 @@ class FlowStepInput(BaseModel):
     note: str = ""  # with an answer: the person's words
     who: str = ""  # with an answer: who gave it, and whether a person did
     person: bool = False
-    # an agent step's session ran out of time: with flow_wait, the person says continue or stop (interrupted when the
-    # machine slept through it)
-    timed_out: bool = False
-    # an agent step's session was lost to a timeout that is not its budget (a heartbeat that stopped, a retry window
-    # spent): flow_end ends it interrupted when the machine's record shows it slept through it, else it is the world's
+    # an agent step's session was lost to a timeout (a heartbeat that stopped): flow_end ends it interrupted when the
+    # machine's record shows it slept during it, else it is the world's
     lost: bool = False
-    # with `lost` or `timed_out`: when the server gave the session up (the workflow's clock at its failure). Only a sleep
+    # with `lost`: when the server gave the session up (the workflow's clock at its failure). Only a sleep
     # before it can be why; one after it, before the step ends, is not ("" from an older build: until the step ends)
     gave_up: str = ""
     problem: str = ""  # why an agent step failed, in words: kept with the step's outputs, where a person reads it

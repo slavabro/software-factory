@@ -6,10 +6,7 @@
 name = "Engine waits that stand for a signal, a build or a write"
 mechanism = "The signal itself: the new build's worker starts (runs behind it and support's wait for a build), a held or waiting run is told when its switch or place changes (one reconciler at most), a write returns through a workflow Update instead of a polled record, the server's own drainage status (DRAINED), the previous attempt's process group exits, the deploy lock is taken at spawn and waited on with flock, a face renders `running` and refreshes on the run's write."
 entries = [
-  "engine/engine/activities/agent.py | const LOCK_WAIT",
-  "engine/engine/activities/flows.py | minutes = 30",
   "engine/engine/readings.py | const FIRST_READ_SECONDS",
-  "engine/engine/workflows/flow.py | timedelta(minutes=1)",
   "engine/engine/workflows/rollout.py | const READ_TIME",
   "engine/engine/workflows/support.py | const KEEP_TRYING",
   "engine/engine/workflows/support.py | const TRY",

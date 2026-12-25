@@ -37,6 +37,7 @@ USUAL_DAYS = 14  # a usual day's spend: the median of this many days before toda
 TREND_DAYS = 14  # the trends' window, and the history a step's usual is taken from
 SLOW = 2.0  # a run is slow in a step past this many times the step's usual
 FEW = 3  # a usual needs this many samples; a chart from fewer says how few
+SPEND_DAYS = max(TREND_DAYS, USUAL_DAYS + 1)  # the spend the Overview reads: its trend's days, and a usual day's
 CI_SHOWN = 20  # CI runs in the trend: the newest across projects
 STEPS_SHOWN = 6  # steps in Time per step: the ones that took the most
 RELEASE_KEYS = ("ships", "waits", "rolling", "held", "paused")  # an environment with something on its way
