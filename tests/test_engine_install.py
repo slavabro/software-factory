@@ -337,8 +337,9 @@ class EngineInstallTest(unittest.TestCase):
     def test_on_systemd_a_deploy_from_the_desk_is_a_unit_of_its_own(self):
         calls = self.services("linux")
         log = self.tmp / "d.log"
-        how = engine.spawn_detached("factory-deploy-20261118T090000Z", ["sh", "-c", "true"], self.tmp, log)
-        self.assertEqual(how, "systemd unit factory-deploy-20261118T090000Z")
+        spawned = engine.spawn_detached("factory-deploy-20261118T090000Z", ["sh", "-c", "true"], self.tmp, log)
+        self.assertEqual((spawned.how, spawned.unit), ("systemd unit factory-deploy-20261118T090000Z",
+                                                       "factory-deploy-20261118T090000Z"))
         (cmd,) = calls
         self.assertEqual(cmd[:4], ["systemd-run", "--user", "--unit=factory-deploy-20261118T090000Z", "--collect"])
         self.assertIn(f"StandardOutput=append:{log}", cmd)
@@ -350,8 +351,8 @@ class EngineInstallTest(unittest.TestCase):
     def test_elsewhere_a_deploy_from_the_desk_is_a_session_of_its_own(self):
         log = self.tmp / "d.log"
         with mock.patch.object(hostos, "PLATFORM", "darwin"):
-            how = engine.spawn_detached("x", ["sh", "-c", "ps -o pgid= -p $$; echo $$"], self.tmp, log)
-        self.assertIn("its own session", how)
+            spawned = engine.spawn_detached("x", ["sh", "-c", "ps -o pgid= -p $$; echo $$"], self.tmp, log)
+        self.assertIn("its own session", spawned.how)
         for _ in range(100):
             lines = log.read_text().split() if log.is_file() else []
             if len(lines) == 2:
@@ -390,17 +391,17 @@ class EngineInstallTest(unittest.TestCase):
         drained = subprocess.CompletedProcess([], 0, json.dumps({"b1": {"may_stop": True, "said": "drained"}}), "")
         with mock.patch.object(engine, "engine_cli", return_value=drained) as cli:
             self.assertEqual(engine.retire(self.tmp / "py", keep="b2"), ["retired build b1 (drained)"])
-        # every old build asked at once, waited for by the engine against one deadline (engine/ops.py, wait_drained)
-        cli.assert_called_once_with(self.tmp / "py", "drained", "--build-id", "b1", "--wait", "--json", capture=True)
+        # every old build asked once, at once: one not drained yet is kept for a later upgrade, never waited for
+        cli.assert_called_once_with(self.tmp / "py", "drained", "--build-id", "b1", "--json", capture=True)
         self.assertFalse(engine.worker_log("b1").exists())  # a retired build leaves no log behind
         self.assertTrue(engine.worker_log("b2").exists())
         (engine.BUILDS / "b3").mkdir(parents=True)
         engine.worker_log("b3").write_text("started\n")
         pinned = subprocess.CompletedProcess([], 1, json.dumps({"b3": {"may_stop": False, "said": "1 open run(s)"}}), "")
         with mock.patch.object(engine, "engine_cli", return_value=pinned) as cli:
-            self.assertEqual(engine.retire(self.tmp / "py", keep="b2", wait=False),
+            self.assertEqual(engine.retire(self.tmp / "py", keep="b2"),
                              ["build b3 kept: 1 open run(s); it is retired at an upgrade after that"])
-        cli.assert_called_once_with(self.tmp / "py", "drained", "--build-id", "b3", "--json", capture=True)  # no wait
+        cli.assert_called_once_with(self.tmp / "py", "drained", "--build-id", "b3", "--json", capture=True)
         unreadable = subprocess.CompletedProcess([], 2, "", "no server")
         with mock.patch.object(engine, "engine_cli", return_value=unreadable):
             self.assertEqual(engine.retire(self.tmp / "py", keep="b2"),
@@ -475,8 +476,8 @@ class EngineInstallTest(unittest.TestCase):
                     self.assertEqual(engine.prune_stores("b2"), ["deleted old store files: api.db"])
         self.assertTrue((state / "runs.db").exists())  # the service's run log, though no longer this one's name
 
-    def test_a_deploy_skips_the_upkeep_wait_when_reconcile_failed_and_says_so(self):
-        waited = []
+    def test_a_deploy_whose_reconcile_failed_says_so_and_still_retires_what_is_drained(self):
+        retired = []
         with mock.patch.object(engine, "snapshot", return_value=("b1", self.tmp / "b1")), \
              mock.patch.object(engine, "ensure_venv", return_value=self.tmp / "py"), \
              mock.patch.object(engine, "_service_present", return_value=True), \
@@ -484,12 +485,11 @@ class EngineInstallTest(unittest.TestCase):
              mock.patch.object(engine, "engine_cli", lambda python, *a, capture=False: subprocess.CompletedProcess(
                                a, 1 if a[0] == "reconcile" else 0, "", "no server" if a[0] == "reconcile" else "")), \
              mock.patch.object(engine, "start_desk", return_value=None), \
-             mock.patch.object(engine, "retire", lambda python, keep, wait=True: waited.append(wait) or []), \
+             mock.patch.object(engine, "retire", lambda python, keep: retired.append(keep) or []), \
              mock.patch.object(engine, "prune_stores", return_value=[]):
             out = engine.deploy()
-        self.assertEqual(waited, [False])
-        self.assertIn("reconcile failed, so the engine's upkeep was not moved: old builds it holds are kept, not "
-                      "waited for", out)
+        self.assertEqual(retired, ["b1"])  # read once either way: nothing is waited for
+        self.assertIn("reconcile failed, so the engine's upkeep was not moved: old builds it holds are kept", out)
 
     def test_a_deploy_ends_by_deleting_old_store_files(self):
         with mock.patch.object(engine, "snapshot", return_value=("b1", self.tmp / "b1")), \
@@ -552,6 +552,30 @@ class EngineInstallTest(unittest.TestCase):
             stop.set()
             for t in askers:
                 t.join()
+
+    def test_a_deploy_is_refused_only_by_a_deploy_never_by_one_asking_and_with_no_time_of_its_own(self):
+        """Asking who deploys and taking the deploy lock pass one at a time through the gate, held by either only for
+        an instant: so a refusal means a deploy holds the lock, decided by the lock alone, with no waiting time."""
+        import inspect
+
+        self.assertFalse(hasattr(engine, "LOCK_PATIENCE"))
+        self.assertNotIn("timeout", inspect.signature(engine.newer_reads).parameters)  # its activity bounds it
+        self.assertNotIn("sleep", inspect.getsource(engine.deploy_lock))
+        engine.SHARE.mkdir(parents=True)
+        with engine.deploy_lock("upgrade"):
+            with self.assertRaises(SystemExit):  # the gate is free, the lock is held: refused at once
+                with engine.deploy_lock("upgrade"):
+                    pass
+            with engine.locks.held(engine.DEPLOY_GATE):  # a deploy's check waits out an asker in the gate
+                self.assertIsNotNone(engine.DEPLOY_GATE)
+        got: list[str | None] = []
+        with engine.locks.held(engine.DEPLOY_GATE):  # someone in the gate: the next one waits for them, then checks
+            asker = threading.Thread(target=lambda: got.append(engine.deploy_running()))
+            asker.start()
+            asker.join(0.3)
+            self.assertTrue(asker.is_alive())
+        asker.join()
+        self.assertEqual(got, [None])
 
     def test_start_and_stop_are_refused_while_a_deploy_runs(self):
         with engine.deploy_lock("upgrade"):
@@ -664,7 +688,7 @@ class EngineInstallTest(unittest.TestCase):
 
     def test_a_check_that_cannot_run_says_nothing(self):
         self.stub_source(reads=True)
-        with mock.patch.object(engine.subprocess, "run", side_effect=subprocess.TimeoutExpired("x", 1)):
+        with mock.patch.object(engine.subprocess, "run", side_effect=OSError("python is gone")):
             self.assertFalse(engine.newer_reads(self.tmp, "origin/main"))
 
     def test_the_build_id_of_a_commit_is_what_deploying_it_would_make(self):

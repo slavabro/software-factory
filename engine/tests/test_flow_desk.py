@@ -134,14 +134,14 @@ def pinned_view() -> ops.FlowView:
 # sha256 of the project page's HTML for pinned_view(), captured before #367 moved a line of it: a change that alters
 # a project's panel or body re-pins here, in the same change, on purpose
 PINNED = {
-    "build/": "ff8cbaabe17cf8f5fb7a56b3ee51be935a157403eb0162b80fe057f04fb29b7c",  # #434: on the design system's components; #450: Time and rework
-    "build/tok": "4ccd74133518fcff93810b485c3af57a86486015d9f8f9736a750b402b809cc3",  # #434: on the design system's components; #450: Time and rework
+    "build/": "5dec8116e6fcad52cb82821ef6eb270255f8bb6f04bf28da6704db971d7116d3",  # #434: on the design system's components; #450: Time and rework; code hands an agent step on a task its task file
+    "build/tok": "02da7fe0852ec29d69f1e10dff4f373e47706e7481f97f3e3cddb97f42edb0ec",  # #434: on the design system's components; #450: Time and rework; code hands an agent step on a task its task file
     "approve/": "fea571eda04f5ec90274bb3c42290956b5532a6de71c648e3dda338bf60a7d21",  # #434: on the design system's components; #456: the Revise section; #450: Time and rework
     "approve/tok": "711c24874aeece83c2645b64247faa02feb6ee3858be3d13592bf1336e1a230b",  # #434: on the design system's components; #456; #450: Time and rework
     "check/": "75532f7c7ca41a71778a20d0efa909ed5c97e5121d3f5ae8fae0c4b1c6d97cde",  # #434: on the design system's components
     "check/tok": "b69e8769870a7c091f2614ac83c2786ab9c35777805c4fa080cb9101db1dce89",  # #434: on the design system's components
-    "body/": "e672eec22f0c486173849c7c3ff686cf8637153e67a6a0b9daa8443d88930971",  # #434: on the design system's components; #456; #450: Time and rework
-    "body/tok": "1b854c39185213ba9d6bc6269928839b7564e1812a1127e8eac97096bbb36b73",  # #434: on the design system's components; #456; #450: Time and rework
+    "body/": "5633654be88212a0448ec44793c5f82845eedcc4dfa6318e1031daae1599e743",  # #434: on the design system's components; #456; #450: Time and rework; code hands an agent step on a task its task file
+    "body/tok": "7dc2cf49fa83085ec4b7bde7ef31709b0d5124f15562cdda70ed81b279496c48",  # #434: on the design system's components; #456; #450: Time and rework; code hands an agent step on a task its task file
 }
 
 
@@ -339,6 +339,17 @@ class FlowRenderTest(unittest.TestCase):
                          .split("<table")[0])  # a run with no account says nothing of it
         flow_html = pages.flow_page(settings, replace(v, spend={**v.spend, "lost": run["lost"]}), None)
         self.assertIn("In the last 30 days: 2 min of 4 min lost: 2 min to a round sent back by bar", flow_html)
+
+    def test_a_session_at_work_says_what_it_was_last_heard_doing_and_whether_it_is_overdue(self):
+        settings = settings_mod.EngineSettings(time_zone="UTC")
+        v = view()
+        run = v.spend["runs"][0]
+        self.assertNotIn("Last heard", pages.run_page(settings, v, run, []))
+        heard = ops.Heard("build", "a Bash call in flight: make all", "2026-12-01T00:00:00+00:00", 2520)
+        self.assertIn("<dt>Last heard</dt><dd>42 min ago: a Bash call in flight: make all</dd>",
+                      pages.run_page(settings, v, run, [], heard=heard))
+        overdue = ops.Heard("build", "a Bash call in flight: make all", "2026-12-01T00:00:00+00:00", 2520, True)
+        self.assertIn("past the bound its own call declared", pages.run_page(settings, v, run, [], heard=overdue))
 
     def test_a_run_sleep_held_up_says_so_beside_how_long_it_took(self):
         settings = settings_mod.EngineSettings(time_zone="UTC")
@@ -1614,6 +1625,23 @@ class FlowDeskTest(unittest.TestCase, Isolated, Served):
         self.assertIn("2 changes not published", page)
         self.assertNotIn('id="step-pair.one"', page)
 
+    def test_the_flow_page_shows_what_sdlc_check_says_of_it(self):
+        """A finding is seen where the flow is managed: the page and the API read it from the one check."""
+        (self.repo / ".claude/skills/tidy").mkdir(parents=True)
+        (self.repo / ".claude/skills/tidy/SKILL.md").write_text(
+            "---\nname: tidy\ndescription: Tidies. Use when asked.\n---\n\nRun `make lint` before you finish.\n")
+        (self.repo / ".factory/processes/tidy.json").write_text(json.dumps({
+            "name": "Tidy", "runs_in": ["session"], "triggers": [{"manual": True}],
+            "steps": [{"id": "tidy", "block": "skill:tidy", "after": [{"name": "lint", "run": "make lint"}]}]}))
+        git("add", "-A", cwd=self.repo)
+        git("commit", "-q", "-m", "tidy", cwd=self.repo)
+        git("push", "-q", "origin", "main", cwd=self.repo)
+        status, _, body = self.get("/flow?project=local/demo&process=tidy")
+        self.assertEqual(status, 200, body)
+        self.assertIn("says of this flow, as merged", body)
+        self.assertIn("which the step&#x27;s after action (lint) already runs", body)
+        self.assertEqual(len(ops.flow_view(settings_mod.load(), "local/demo", "tidy").findings["warnings"]), 1)
+
     def test_add_a_flow_from_the_repos_skills_through_a_preview_and_a_pr(self):
         for skill in ("write-plan", "ship-it"):
             (self.repo / ".claude/skills" / skill).mkdir(parents=True)
@@ -1626,6 +1654,12 @@ class FlowDeskTest(unittest.TestCase, Isolated, Served):
         self.assertEqual(status, 200, body)
         self.assertIn('<code>write-plan</code></td><td data-label="What it does">Does write-plan.</td>', body)
         self.assertIn("<code>approve</code>", body)
+        self.assertIn("<code>factory:skillcheck</code>", body)  # what code can do is a script step (rules §7)
+        status, _, body = self.get("/confirm?" + urlencode({"action": "sdlc-init", "project": "local/demo",
+                                                           "process": "tidy", "name": "T",
+                                                           "steps": "write-plan, factory:skillcheck"}))
+        self.assertEqual(status, 200, body)
+        self.assertIn("Script: code runs factory:skillcheck", body)
         # a step that is no skill of the repo, and a flow that exists, are refused on the preview
         for steps, process in (("write-plan,nope", "quick"), ("write-plan", "feature")):
             status, _, _ = self.get("/confirm?" + urlencode({"action": "sdlc-init", "project": "local/demo", "process": process,
