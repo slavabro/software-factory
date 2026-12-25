@@ -5,6 +5,7 @@ Run: python3 -m unittest discover -s tests"""
 
 import json
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -73,8 +74,7 @@ class ABodyThatFitsTheForge(unittest.TestCase):
     def test_a_short_body_is_the_record_then_the_review_block_unchanged(self):
         self.assertEqual(delivery.fit_body("record\n", "## Review gate\nok"), "record\n\n## Review gate\nok\n")
         self.assertEqual(delivery.fit_body("record\n", ""), "record\n")
-        self.assertEqual(delivery.fit_body("record\n", "gate", marked=True),
-                         f"{delivery.RECORD_START}\nrecord\n{delivery.RECORD_END}\n\ngate\n")
+
 
     def test_a_record_too_long_gives_way_and_the_review_block_stays_whole(self):
         record = "".join(f"| step {i} | ok | kept file {i} |\n" for i in range(20_000))
@@ -84,9 +84,6 @@ class ABodyThatFitsTheForge(unittest.TestCase):
         self.assertIn(gate.strip(), body)  # what a merge bar reads is never the part that is cut
         self.assertIn("the Desk's run page has all of it", body)
         self.assertTrue(body.startswith("| step 0 | ok"))
-        marked = delivery.fit_body(record, gate, limit=60_000, marked=True)
-        self.assertLessEqual(len(marked), 60_000)
-        self.assertIn(f"has all of it)_\n{delivery.RECORD_END}\n\n## Review gate", marked)
 
     def test_a_review_block_that_alone_is_too_long_is_cut_and_says_so(self):
         body = delivery.fit_body("record\n", "## Review gate\n" + "x\n" * 40_000, limit=10_000)
@@ -101,6 +98,29 @@ class ABodyThatFitsTheForge(unittest.TestCase):
             body = delivery.record_body(run)
         self.assertIn("and 194 more", body)
         self.assertLess(len(body), 1_000)
+
+
+class OneWriterOfTheBody(unittest.TestCase):
+    def test_the_body_names_the_subject_and_what_the_run_left_from_its_record(self):
+        run = mock.Mock(id="r", process="p", target="task", subject="7",
+                        steps=[mock.Mock(seq=1, step="start", attempt=1, result="ok"),
+                               mock.Mock(seq=2, step="file", attempt=1, result="ok")])
+        found = [{"seq": 1, "summary": "", "links": [{"label": "Task 7", "url": "https://t/7"}]},
+                 {"seq": 2, "summary": "", "links": [{"label": "Task 9", "url": "https://t/9"}]}]
+        with mock.patch.object(delivery.runlog, "outputs", return_value=found), \
+                mock.patch.object(delivery.targets, "naming", return_value=("#7", "Part of #7")):
+            body = delivery.pr_body(mock.Mock(), run, "## Review gate\nok")
+        self.assertTrue(body.endswith("## Review gate\nok\n\nPart of #7\nLeft for later: https://t/9\n"), body)
+        self.assertNotIn("Left for later: https://t/7", body)  # the run's own subject is named, not left
+
+    def test_only_delivery_writes_a_pull_requests_body(self):
+        # One owner renders the body whole from the run's record: no step patches text in it, so two cannot race.
+        writers = []
+        for path in sorted((ROOT / "plugins" / "factory" / "sfactory").rglob("*.py")):
+            text = path.read_text()
+            if re.search(r'"pr", "edit"[^\n]*"--body', text) and path.name != "delivery.py":
+                writers.append(str(path.relative_to(ROOT)))
+        self.assertEqual(writers, [])
 
 
 class Delivery(unittest.TestCase):
@@ -185,7 +205,7 @@ class Delivery(unittest.TestCase):
         edit = self.calls()[-1]
         self.assertEqual((edit[:3], edit[-2:]), (["pr", "edit", "12"], ["--title", "Better title"]))
 
-    def test_every_step_after_the_pr_is_open_brings_its_record_there_up_to_date(self):
+    def test_every_step_after_the_pr_is_open_renders_its_body_again_from_the_run(self):
         run = runlog.start("shop", str(self.repo), "notes", data={"tag": "v1.2.0"})
         body = Path(str(self.log) + ".body")
         with flow.at_ref(self.repo, "origin/main") as p:
@@ -197,19 +217,22 @@ class Delivery(unittest.TestCase):
             flow.execute(p, run.id, "add")
             flow.execute(p, run.id, "open-pr")
             self.assertIn("| open-pr | open | — |", body.read_text())  # written while the step that opens it runs
-            body.write_text(body.read_text() + "\nCloses nothing: T-7\n")  # a later step's line under the record
+            body.write_text(body.read_text() + "\nA line written by hand\n")  # the body is the run's: not kept
             flow.advance(p, runlog.get(run.id))
             self.assertIn("| open-pr | ok | Opened PR #12 from notes-1.2 |", body.read_text())
+            self.assertNotIn("A line written by hand", body.read_text())
             asked = len(self.calls())
             flow.advance(p, runlog.get(run.id))
-            self.assertEqual(len(self.calls()), asked)  # the record has not changed since: the forge is not asked
+            self.assertEqual(len(self.calls()), asked)  # the run has not changed since: the forge is not asked
             self.answer_prs([[{"number": 12, "url": "u", "state": "MERGED", "mergedAt": "2026-12-02T10:00:00Z"}]])
             flow.execute(p, run.id, "release")
             self.assertEqual(flow.advance(p, runlog.get(run.id))["state"], "done")
+            self.assertFalse(flow.keep_pr_body(p, runlog.get(run.id)))  # what the forge holds is the one rendering
         text = body.read_text()
         self.assertIn("| release | ok | Published the release v1.2.0 |", text)  # the run's real state, to its end
         self.assertEqual(text.count("Run `" + run.id), 1)
-        self.assertIn("Reviewed by the notes check.\n\nCloses nothing: T-7", text)  # what was below it stays
+        self.assertTrue(text.rstrip().endswith("Reviewed by the notes check."))  # the open-pr step's `body` input
+        self.assertNotIn(["pr", "view"], [c[:2] for c in self.calls()])  # never read back and patched
 
     def test_the_default_branch_is_never_pushed(self):
         git("checkout", "-q", "main", cwd=self.repo)

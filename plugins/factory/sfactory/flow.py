@@ -25,7 +25,6 @@ import math
 import os
 import re
 import shutil
-import sqlite3
 import string
 import subprocess
 import sys
@@ -509,13 +508,29 @@ def _recorded(run: runlog.Run, row: runlog.StepRow) -> dict[str, Any]:
 
 def advance(project: sdlc.Project, run: runlog.Run, workflow: str = "") -> dict[str, Any]:
     """What the run does next. A step still open is returned again (a run resumes where it stopped); a human step
-    that asks `never` passes on its own; the end of the process finishes the run. Once the run has a PR, its record
-    there is brought up to date (`delivery.keep_record`): every executor asks this after every step ends. `workflow`:
+    that asks `never` passes on its own; the end of the process finishes the run. Once the run has a PR, it is
+    given its body again (`keep_pr_body`): every executor asks this after every step ends. `workflow`:
     the engine's workflow asking, which moves the run only while it is the run's (Moved)."""
     with driving(run.id, workflow) as fresh:
         nxt = _advance(project, fresh)
-    delivery.keep_record(_reload(run.id))
+    keep_pr_body(project, _reload(run.id))
     return nxt
+
+
+def keep_pr_body(project: sdlc.Project, run: runlog.Run) -> bool:
+    """The run's PR, once its Open the PR step opened one, given its body again from what the run recorded
+    (`delivery.pr_body`): that step's `body` input is read as it stands now (a later review round's block replaces the
+    earlier one). True when the forge was given a new body."""
+    try:
+        openers = {e["id"]: e for e in plan(project, run.process) if e["block"] == delivery.OPEN_PR}
+    except (FlowError, sdlc.SdlcError):
+        return False
+    url = delivery.run_pr(run, set(openers))
+    if not url:
+        return False
+    row = next(s for s in reversed(run.steps) if s.step in openers)
+    given = input_values(project, run, openers[row.step], row.attempt).get("body", "")
+    return delivery.keep_body(project.cfg, run, url, delivery.given_text(given))
 
 
 def _advance(project: sdlc.Project, run: runlog.Run) -> dict[str, Any]:
@@ -1163,19 +1178,7 @@ def head_moved(run: runlog.Run, row: runlog.StepRow) -> str:
 
 COMMIT_FILES = 8  # paths a step's commit message names; the rest are counted
 COMMIT_SUBJECT = 100  # characters of a step commit's subject line, at most
-UNREAD = (targets.TargetError, OSError, ValueError, sqlite3.Error)  # what reading a subject for a commit may raise
-
-
-def commit_naming(project: sdlc.Project, run: runlog.Run) -> tuple[str, str]:
-    """How a commit made in the run names its subject: as shown ("#12") and its reference as a PR names it ("Part of
-    #12"), each "" when it cannot be read, for the factory's step commits (`commit_message`): an agent makes none."""
-    target = targets.BY_KEY.get(run.target)
-    if target is None or not run.subject:
-        return "", ""
-    mention = ""
-    with contextlib.suppress(*UNREAD):
-        mention = target.mention(project.cfg, run.subject) if target.mention else ""
-    return target.display(run.subject), mention
+UNREAD = targets.UNREAD
 
 
 def commit_message(project: sdlc.Project, run: runlog.Run, row: runlog.StepRow, entry: dict[str, Any], ok: bool,
@@ -1185,7 +1188,7 @@ def commit_message(project: sdlc.Project, run: runlog.Run, row: runlog.StepRow, 
     it is ("Build: Export to CSV"), its body the files it changed, the run and step it came from, then the subject's
     reference as a PR names it ("Part of #12", `targets` `mention`), last, where a trailer is read. What cannot be read
     (a task not in the board's copy, a tracker that cannot be opened) is left out: the commit is never refused."""
-    shown, mention = commit_naming(project, run)
+    shown, mention = targets.naming(project.cfg, run.target, run.subject)
     target, title = targets.BY_KEY.get(run.target), ""
     if shown and target is not None and target.find:
         with contextlib.suppress(*UNREAD):
