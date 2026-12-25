@@ -14,7 +14,7 @@ from itertools import groupby
 from typing import Any
 from urllib.parse import urlencode
 
-from engine.desk.pages import (alert, change_started, e, empty, info, layout, lede, notice, part, plural,
+from engine.desk.pages import (alert, change_started, e, empty, info, layout, lede, part, plural,
                                project_label)
 from engine.factory import ui_form
 from engine.settings import EngineSettings
@@ -92,16 +92,13 @@ def section(project: str, title: str, rows: list[dict[str, Any]], form: str) -> 
 
 
 def settings_page(settings: EngineSettings, project: str, view: dict[str, Any] | None, error: str, form: str,
-                  done: str, pr: str) -> str:
+                  done: str, workflow: str = "") -> str:
     title = f"{project_label(project)} · Settings"
     if view is None:
         return layout(title, "/projects", settings, None, alert("failed", "Not read", e(error)), project=project,
                       tab="settings")
     rows = view["settings"]
-    note = ""
-    if done == "settings-set":
-        note = notice("running", "PR opened", f"the change is {pr}; it applies once you merge it") if pr \
-            else change_started()
+    note = change_started(workflow=workflow) if done == "settings-set" else ""  # read back from its run
     set_here = sum(1 for r in rows if r["written"] is not None)
     body = note + lede(f"{plural(len(rows), 'setting')} on {view['ref']}: {set_here} set by the project, the rest "
                        f"their defaults.") + info(SETTINGS_INFO)

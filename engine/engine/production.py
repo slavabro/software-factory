@@ -20,7 +20,7 @@ from engine.factory import (config as config_mod, deploy_health, deploy_inventor
                             deploy_records, deploy_releases, deploy_settings, deploy_write, identity,
                             install, merge_settings)
 from engine.readings import Reading, Readings
-from engine.recorded import recorded
+from engine.recorded import confirmed
 from engine.settings import EngineSettings
 
 
@@ -310,7 +310,7 @@ async def deploy(client: Any, settings: EngineSettings, project: str, environmen
         raise ProductionError(f"a rollout is already going through {environment}: one at a time "
                               "(the Production page shows where it is)") from None
     ops.log_action(settings, who, "production-deploy", f"{project}/{environment}", None, version)
-    await recorded(partial(_moved_on, client, project, environment, "planning", 0), client, wid)
+    await confirmed(client, wid)
     return {"rollout": wid}
 
 
@@ -478,16 +478,6 @@ async def waits_for_yes(client: Any, project: str, environment: str, wave: int) 
     return run
 
 
-async def _moved_on(client: Any, project: str, environment: str, doing: str, wave: int) -> bool:
-    """The rollout went on from `doing` (at `wave`, when one is named): the worker took the start or the yes. A read
-    that fails is not yet seen."""
-    try:
-        run = await rollout_run(client, project, environment)
-    except Exception:  # noqa: BLE001 — the engine is slow to answer: the wait looks again, bounded
-        return False
-    return run is not None and (run.outcome != "running" or run.doing != doing or bool(wave) and run.wave != wave)
-
-
 async def approve(client: Any, settings: EngineSettings, project: str, environment: str, wave: int,
                   who: str) -> dict[str, Any]:
     """A person's yes to the wave a rollout waits at; logged."""
@@ -495,8 +485,7 @@ async def approve(client: Any, settings: EngineSettings, project: str, environme
     run = await waits_for_yes(client, project, environment, wave)
     await client.get_workflow_handle(rollout_id(project, environment)).signal("approve", wave)
     ops.log_action(settings, who, "production-approve", f"{project}/{environment}", run.version, f"wave {wave}")
-    await recorded(partial(_moved_on, client, project, environment, "waiting", wave), client,
-                   rollout_id(project, environment))
+    await confirmed(client, rollout_id(project, environment))
     return {"environment": environment, "wave": wave, "release": run.version}
 
 

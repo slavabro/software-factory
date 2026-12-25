@@ -2320,7 +2320,8 @@ def usage_of(projects: Mapping[str, sdlc.Project], since: dt.datetime, current: 
     return {n: Usage(since, tuple(rs)) for n, rs in by_project.items()}
 
 
-def usage(project: sdlc.Project, pid: str, since: dt.datetime) -> Usage:
+def usage(project: sdlc.Project, since: dt.datetime) -> Usage:
+    """One project's `Usage` since `since`, for every flow of it (`project_spend` takes each flow's part)."""
     return usage_of({project.cfg.project: project}, since, project.cfg.root)[project.cfg.project]
 
 
@@ -2330,7 +2331,7 @@ def project_spend(project: sdlc.Project, pid: str, since: dt.datetime, read: Usa
     """`spend` over the usage store and the run log, with `times` (flowstats.measure) for the flow and each step
     (`read`: what `usage` read already, for this process; `runs` and `reasons`: the project's runs since `read.since`,
     any process, and the words kept with their steps, when the caller read them once for many flows)."""
-    read = read or usage(project, pid, since)
+    read = read or usage(project, since)
     runs = (runlog.runs(project.cfg.project, pid, read.since) if runs is None
             else [r for r in runs if r.process == pid])
     reasons = runlog.reasons(project.cfg.project, read.since) if reasons is None else reasons

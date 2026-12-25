@@ -1070,17 +1070,15 @@ def repo_root(settings: EngineSettings, project_id: str) -> Path:
     return _sdlc_repo(settings, project_id)[0]
 
 
-def flow_usage(settings: EngineSettings, project_id: str, process: str) -> factory_flow.Usage:
-    """What a flow's spend is worked out from over the last FLOW_WINDOW_DAYS: the slow read (every transcript), which
-    the Desk keeps and refreshes behind its pages; staged by the flow as merged, since that is what ran."""
+def flow_usage(settings: EngineSettings, project_id: str) -> factory_flow.Usage:
+    """What a project's flows' spend is worked out from over the last FLOW_WINDOW_DAYS: the slow read (the usage
+    store), which the Desk keeps and refreshes behind its pages, one per project, shared by all its flows; staged by
+    the flows as merged, since that is what ran."""
     root, cfg = _sdlc_repo(settings, project_id)
     ref = f"origin/{cfg.default_branch}"
     try:
         with factory_flow.at_ref(root, ref) as project:
-            if process not in project.processes:
-                raise OpError(f"{project_id} has no process {process} on {ref}")
-            return factory_flow.usage(project, process,
-                                      datetime.now(timezone.utc) - timedelta(days=FLOW_WINDOW_DAYS))
+            return factory_flow.usage(project, datetime.now(timezone.utc) - timedelta(days=FLOW_WINDOW_DAYS))
     except factory_flow.FlowError as e:
         raise OpError(str(e)) from e
 
@@ -2831,8 +2829,7 @@ async def project_settings_save(client: Client, settings: EngineSettings, projec
 
     rows = await asyncio.to_thread(project_settings_preview, settings, project_id, fields)
     made = await settings_change.change(client, settings, project_id, "settings", "", fields, who, person)
-    log_action(settings, who, "settings-set", project_id, [list(r) for r in rows],
-               {"pr": made["url"], "workflow": made["workflow"]})
+    log_action(settings, who, "settings-set", project_id, [list(r) for r in rows], {"workflow": made["workflow"]})
     return made
 
 
