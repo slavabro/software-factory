@@ -41,11 +41,11 @@ from temporalio.exceptions import ApplicationError
 
 from engine import process
 from engine.activities.repo import _repo_config, run_env
+from engine import liveness
+from engine.liveness import heard as said_now
 from engine.factory import agentresult, agentsession, config, designscope, outputs, rulesguard, runlog, runner
 from engine.factory import flow as factory_flow
 from engine.models import StepInput, StepResult
-
-HEARTBEAT_EVERY = 30.0
 
 
 @activity.defn(name="run_agent_session")
@@ -96,7 +96,8 @@ async def run_agent_session(inp: StepInput) -> StepResult:
     if not await asyncio.to_thread(lock.acquire):  # a previous attempt still unwinding: its end lets this one in
         with open(inp.paths.log, "a") as log:
             log.write(f"\nfactory engine: waiting for the session that holds {worktree} to end\n")
-        await lock.held(lambda: activity.heartbeat({"waiting": "the worktree's earlier session"}), HEARTBEAT_EVERY)
+        liveness.says(lambda: said_now("waiting for the worktree's earlier session to end", Path(inp.paths.log)))
+        await lock.held()  # its end is the event; the worker beats for it meanwhile (engine/liveness.py)
     out_path = runner.agent_raw_path(Path(inp.paths.log))  # what the client printed; settled into the digest below
     log_path = Path(inp.paths.log)
     folder = outputs.root() / log_path.stem
@@ -130,8 +131,9 @@ async def run_agent_session(inp: StepInput) -> StepResult:
             await asyncio.to_thread(keep, chosen.session)  # named before it starts: a dead worker loses nothing
             await asyncio.to_thread(tell, chosen.said)
             reported = bool(chosen.session)
-            repeats, read_to = agentresult.Repeats(wcfg.agent_result), began_at
+            repeats = agentresult.Repeats(wcfg.agent_result)
             heard, heard_at, heard_ts = agentresult.Heard(wcfg.agent_result, env), time.monotonic(), runlog.now()
+            overdue = False  # the bound the state it was last heard in declared has passed with nothing since
             asked_for: set[str] = set()  # the overdue states asked about, once each in this session
             decode = codecs.getincrementaldecoder("utf-8")(errors="replace").decode  # a character cut between reads
 
@@ -143,35 +145,48 @@ async def run_agent_session(inp: StepInput) -> StepResult:
                 log.write(f"\nfactory engine: attempt {attempt}"
                           + (f", stopped a stale agent (pid {stale})" if stale else "")
                           + f"\n$ {' '.join(argv)}  (output → {out_path})\n")
-            with open(out_path, "a") as out:
-                proc = await asyncio.create_subprocess_exec(
-                    *argv, cwd=worktree, env=env, stdout=out, stderr=subprocess.STDOUT, start_new_session=True
-                )
+            proc = await asyncio.create_subprocess_exec(
+                *argv, cwd=worktree, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, start_new_session=True
+            )
+            assert proc.stdout is not None
             await asyncio.to_thread(process.write_pidfile, worktree, proc.pid)
+
+            def word(proc: asyncio.subprocess.Process = proc) -> dict[str, Any]:
+                """What its session was last heard doing, and when: each beat carries it, the faces read it there
+                (engine/liveness.py, ops.run_heard)."""
+                said = said_now(heard.doing.what if heard.reads else "its session at work", out_path,
+                                pid=proc.pid, seconds=int(time.time() - started))
+                return said | {"at": heard_ts, "overdue": overdue} if heard.reads else said
+            liveness.says(word)
             try:
-                while True:
-                    try:
-                        code = await asyncio.wait_for(proc.wait(), timeout=HEARTBEAT_EVERY)
-                        stop = "signal" if code < 0 else None  # killed from outside: a shutdown, a reboot, a stop
-                        break
-                    except asyncio.TimeoutError:
+                with open(out_path, "ab") as out:
+                    while True:  # what the session prints, read as it prints it: its own events, never a clock
+                        doing = heard.doing  # the bound its state declared, if any and not yet asked about
+                        due = None if not heard.reads or doing.bound_ms is None or doing.key in asked_for else \
+                            max(0.0, heard_at + doing.bound_ms / 1000 - time.monotonic())
+                        try:
+                            chunk = await asyncio.wait_for(proc.stdout.read(65536), timeout=due)
+                        except asyncio.TimeoutError:  # that bound passed with nothing heard: asked once, it works on
+                            asked_for.add(doing.key)
+                            overdue = True
+                            await asyncio.to_thread(_heard, inp.run_id, inp.step, doing, heard_ts, True)
+                            continue
+                        if not chunk:  # it ended
+                            code = await proc.wait()
+                            stop = "signal" if code < 0 else None  # killed from outside: a shutdown, a reboot, a stop
+                            break
+                        out.write(chunk)
+                        out.flush()
                         if kept and not reported:  # the client names its own session: kept once its output says it
                             reported = await asyncio.to_thread(_keep_reported, wcfg.agent_result, out_path, began_at, keep)
                         if heard.reads:
-                            grown, read_to = await asyncio.to_thread(_grown, out_path, read_to)
-                            text = decode(grown)
+                            text = decode(chunk)
                             if heard.feed(text):
-                                heard_at, heard_ts = time.monotonic(), runlog.now()
+                                heard_at, heard_ts, overdue = time.monotonic(), runlog.now(), False
                                 await asyncio.to_thread(_heard, inp.run_id, inp.step, heard.doing, heard_ts, False)
-                            elif heard.doing.bound_ms is not None and heard.doing.key not in asked_for \
-                                    and (time.monotonic() - heard_at) * 1000 > heard.doing.bound_ms:
-                                asked_for.add(heard.doing.key)  # once per session per overdue state
-                                await asyncio.to_thread(_heard, inp.run_id, inp.step, heard.doing, heard_ts, True)
                             if watch and (fact := repeats.feed(text)):
                                 stop = "stuck"
                                 break
-                        size = out_path.stat().st_size if out_path.exists() else 0
-                        activity.heartbeat({"pid": proc.pid, "output_bytes": size, "seconds": int(time.time() - started)})
             except asyncio.CancelledError:
                 stop = "cancelled"  # a person or the engine cancelled
                 raise
@@ -245,10 +260,9 @@ async def run_agent_session(inp: StepInput) -> StepResult:
 
 
 def _heard(run_id: str, step: str, doing: agentresult.Doing, at: str, overdue: bool) -> None:
-    """What the session was last heard doing, kept for the faces. Heard again, an overdue question goes (the state it
-    asked about has moved on); overdue, the bound its own call declared has passed with nothing since: the person is
-    asked to stop the run or keep waiting (its session works on meanwhile)."""
-    agentsession.hear(run_id, step, doing.what, at, overdue)
+    """The session was heard (its heartbeat carries what, for the faces). Heard again, an overdue question goes (the
+    state it asked about has moved on); overdue, the bound its own call declared has passed with nothing since: the
+    person is asked to stop the run or keep waiting (its session works on meanwhile)."""
     if not overdue:
         agentsession.withdraw(run_id, step, agentsession.OVERDUE)
         return
@@ -260,17 +274,6 @@ def overdue_question(doing: agentresult.Doing, at: str) -> str:
     bound = f"{(doing.bound_ms or 0) / 1000:g} s"
     return (f"Nothing heard from its session since {at}: {doing.what}, which declared it would end within {bound}. "
             "Stop the run, or keep waiting?")
-
-
-def _grown(path: Path, since: int) -> tuple[bytes, int]:
-    """What the client printed past `since`, and where it now ends."""
-    try:
-        with open(path, "rb") as f:
-            f.seek(since)
-            data = f.read()
-    except OSError:
-        return b"", since
-    return data, since + len(data)
 
 
 def _keep_reported(fmt: str, out_path: Path, since: int, keep: Callable[[str], None]) -> bool:

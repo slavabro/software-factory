@@ -166,8 +166,17 @@ class TheReading(unittest.TestCase):
         empty = self.judge({})
         self.assertEqual((empty.tasks, empty.over, [f.value for f in empty.figures]), ((), (), [None] * 5))
 
-    def test_a_fix_to_the_line_is_a_task_of_the_release_departments_kind(self) -> None:
-        self.assertEqual([d for d in ("release", "engineering", "quality", "") if limits.fixes(d)], ["release"])
+    def test_a_fix_to_the_line_is_a_task_of_a_department_the_org_says_fixes_it(self) -> None:
+        """Which department's tasks fix the line is the org's word (`fixes_line`), which the user file may change."""
+        from sfactory import org
+
+        self.assertEqual(limits.fixers(), {"release"})
+        self.assertEqual(limits.fixers(org.load({"departments": [{"id": "quality", "fixes_line": True}]})),
+                         {"release", "quality"})
+        with self.assertRaisesRegex(org.OrgError, "fixes_line is true or false"):
+            org.load({"departments": [{"id": "quality", "fixes_line": "yes"}]})
+        self.assertTrue(next(d for d in org.load().as_dict()["organization"]["departments"]
+                             if d["id"] == "release")["fixes_line"])
 
 
 class TheRead(unittest.TestCase):

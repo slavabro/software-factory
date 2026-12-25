@@ -24,7 +24,6 @@ from typing import Any
 from . import config as config_mod
 from . import flowstats, runlog, sdlc
 
-FIX_DEPARTMENT = "release"  # a task of a kind this department owns fixes the line: it still starts over a limit
 CASE_KEY = "limits"  # the key of support's case for a crossing (`support.reported`)
 
 
@@ -117,9 +116,11 @@ def _spent(project: str) -> None:
         con.execute("DELETE FROM ended WHERE project=?", (project,))
 
 
-def fixes(department: str) -> bool:
-    """A task of a kind this department owns fixes the line itself: the stop never holds it."""
-    return department == FIX_DEPARTMENT
+def fixers(org: Any = None) -> frozenset[str]:
+    """The departments whose tasks fix the line itself (the org's `fixes_line`): the stop never holds them."""
+    from . import org as org_mod
+
+    return frozenset(d.id for d in (org or org_mod.load()).departments if d.fixes_line)
 
 
 def _merged(units: Sequence[flowstats.Elapsed], end: str) -> flowstats.Elapsed:

@@ -19,6 +19,7 @@ import time
 from typing import Any, Callable, Iterable
 
 from temporalio.client import Client, WorkflowHandle
+from temporalio.common import SearchAttributeKey
 from temporalio.testing import WorkflowEnvironment
 from temporalio.worker import Worker
 
@@ -44,10 +45,12 @@ def make_worker(client: Client, passthrough: Iterable[str] = (), **kwargs: Any) 
 
 
 async def time_skipping_env(
-    min_bytes: int = DEFAULT_COMPRESS_MIN_BYTES, warn_bytes: int = DEFAULT_WARN_BYTES
+    min_bytes: int = DEFAULT_COMPRESS_MIN_BYTES, warn_bytes: int = DEFAULT_WARN_BYTES,
+    search_attributes: Iterable[SearchAttributeKey[Any]] = (),
 ) -> WorkflowEnvironment:
-    """Start the time-skipping test server (downloaded on first use), guarded; `async with` it, or `shutdown()`."""
-    return await servers.time_skipping_env(data_converter=data_converter(min_bytes, warn_bytes))
+    """Start the time-skipping test server (downloaded on first use), guarded, with `search_attributes` registered;
+    `async with` it, or `shutdown()`."""
+    return await servers.time_skipping_env(search_attributes, data_converter=data_converter(min_bytes, warn_bytes))
 
 
 async def query_eventually(

@@ -3,6 +3,13 @@
 # from it (engine/engine/support/catalog.py), which adds how each kind is read and how each operation is done.
 # A project's own kinds and operations are its `[[support.signal]]` and `[[support.operation]]` (docs/factory-toml.md).
 
+# Support's own flows, by default: a case's light flow (an operation or a question) and its agent flow (a triage and a
+# diagnosis). A project's [support.flows] names its own per kind. Every flow support runs is its own: its signals are
+# ignored (no loops) and its questions are a person's (supportsettings.OWN_FLOWS).
+[flows]
+light = "support"
+agent = "support-diagnose"
+
 # A kind: the events that raise a case and that clear it; `recurs`, when the cause shows again only then.
 [[kind]]
 name = "run"
@@ -73,6 +80,7 @@ needs = ["run"]
 [[operation]]
 id = "sync-branch"
 says = "bring the branch up to date"
+flow = "support-sync"  # an operation that starts a flow names it
 kinds = ["pr"]
 known = "always"
 needs = ["pr", "branch"]

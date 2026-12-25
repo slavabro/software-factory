@@ -23,6 +23,7 @@ from temporalio.worker import Worker
 
 from factory_runtime.temporal import data_converter
 from factory_runtime.testing import local_env
+from engine import attributes
 from engine import ops
 from engine.models import CiControlResult, FeedRef, FeedResult, FeedState
 from engine.settings import DEPLOYMENT, NAMESPACE, TASK_QUEUE, EngineSettings
@@ -40,7 +41,8 @@ async def eventually(check: Callable[[], Awaitable[bool]], what: str, tries: int
 
 class UpkeepMovesTest(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
-        self.env = await local_env(namespace=NAMESPACE, data_converter=data_converter(),
+        self.env = await local_env(search_attributes=attributes.KEYS,
+                                   namespace=NAMESPACE, data_converter=data_converter(),
                                    dev_server_extra_args=["--dynamic-config-value", "frontend.WorkflowPauseEnabled=true"])
         self.addAsyncCleanup(self.env.shutdown)
         self.client: Client = self.env.client
@@ -209,7 +211,8 @@ FAST = [  # the server's drainage re-check and its memory of a stopped worker's 
 
 class ForgetVersionsTest(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
-        self.env = await local_env(namespace=NAMESPACE, data_converter=data_converter(), dev_server_extra_args=FAST)
+        self.env = await local_env(search_attributes=attributes.KEYS,
+                                   namespace=NAMESPACE, data_converter=data_converter(), dev_server_extra_args=FAST)
         self.addAsyncCleanup(self.env.shutdown)
         self.client: Client = self.env.client
         self.settings = EngineSettings()

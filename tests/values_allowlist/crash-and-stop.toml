@@ -6,8 +6,6 @@
 name = "Crash and stop bounds"
 mechanism = "The process's end: pipe EOF, the pid's exit, the process group gone, the browser's own lifecycle and load events; Temporal's worker liveness from heartbeats the work itself sends. A stop waits on the exit it asked for, with the kill taking the group; nothing waits a chosen grace."
 entries = [
-  "engine/engine/activities/agent.py | const HEARTBEAT_EVERY",
-  "engine/engine/activities/repo.py | const HEARTBEAT_EVERY",
   "engine/engine/desk/server.py | const ACTION_TIMEOUT",
   "engine/engine/desk/server.py | const CONNECT_TIMEOUT",
   "engine/engine/desk/server.py | const READ_TIMEOUT",
@@ -15,13 +13,6 @@ entries = [
   "engine/engine/desk/server.py | param timeout=2.0",
   "engine/engine/desk/server.py | timeout=5",
   "engine/engine/process.py | timeout=5",
-  "engine/engine/workflows/flow.py | const HEARTBEAT_TIMEOUT",
-  "engine/engine/workflows/flow.py | const STATE",
-  "engine/engine/workflows/flow.py | const WAIT",
-  "engine/engine/workflows/flow.py | start_to_close_timeout=timedelta(minutes=35)",
-  "engine/engine/workflows/flow.py | start_to_close_timeout=timedelta(minutes=5)",
-  "engine/engine/workflows/flow.py | start_to_close_timeout=timedelta(minutes=5)",
-  "engine/engine/workflows/flow.py | timedelta(minutes=5)",
   "plugins/factory/sfactory/envcache.py | const BUILD_MINUTES",
   "plugins/factory/sfactory/hostos.py | sleep(0.5)",
   "plugins/factory/sfactory/look/providers/cdp.py | param timeout=30",
@@ -34,7 +25,6 @@ entries = [
   "plugins/factory/sfactory/look/run.py | const PAGE_SECONDS",
   "plugins/factory/sfactory/look/run.py | param timeout=2",
   "plugins/factory/sfactory/look/run.py | sleep(0.3)",
-  "plugins/factory/sfactory/runner.py | timeout=1800",
   "runtime/factory_runtime/decisions/bindings/temporal/workflow.py | start_to_close_timeout=timedelta(seconds=10)",
   "runtime/factory_runtime/decisions/bindings/temporal/workflow.py | start_to_close_timeout=timedelta(seconds=30)",
   "runtime/factory_runtime/decisions/bindings/temporal/workflow.py | start_to_close_timeout=timedelta(seconds=30)",

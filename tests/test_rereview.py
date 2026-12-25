@@ -111,7 +111,7 @@ class FromTheRun(test_reentry.GateReview):
     the branch's own move since that report's head; `factory lenses --changed` hands it to the gate."""
 
     def again(self, note: str) -> dict | None:
-        run_id = self.start("gate")
+        run_id = self.run_id = self.start("gate")
         self.agent(run_id, "build", **{"code.py": "x = 1\n"})
         self.gate(run_id)
         flow.answer(self.p, run_id, "approve-merge", "changes", who="p", person=True, note=note)
@@ -124,6 +124,14 @@ class FromTheRun(test_reentry.GateReview):
         plan = self.again("Name the constant")
         self.assertEqual(plan["review"], "incremental")
         self.assertTrue(all(e["rerun"] for e in plan["lenses"]), plan)  # both review every change: the move is theirs
+
+    def test_what_moved_is_counted_from_the_commit_the_last_review_left(self):
+        """The same rule as the design review's, whose own applied findings are not a move: `since` is the head the
+        last ok attempt left (its outputs record), not one a report names."""
+        plan = self.again("Name the constant")
+        left = [o["head"] for o in runlog.outputs(self.run_id) if o["step"] == "gate"]
+        self.assertEqual(plan["since"], left[0])
+        self.assertEqual(len(plan["since"]), 40)  # the full commit, as the record has it
 
     def test_the_persons_words_asking_for_a_full_review_make_it_full(self):
         plan = self.again("Please do a FULL review of it")

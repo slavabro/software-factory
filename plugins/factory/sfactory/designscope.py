@@ -144,6 +144,16 @@ def read(text: str, strict: bool = False) -> tuple[Scope | None, list[str]]:
                  tuple(dict.fromkeys(keys))), []
 
 
+VIEW = "scope"  # the review view this module makes (brief.VIEWS): the design's declared files
+
+
+def approves_design(project: "sdlc.Project", entry: dict[str, Any]) -> bool:
+    """Whether the step is a person approving a design: a human step whose effective review shows the design's scope."""
+    from . import sdlc
+
+    return entry.get("kind") == "human" and VIEW in sdlc.effective_review(project, entry)["views"]
+
+
 LISTS = (("Create", "New Files", "new"), ("Modify", "Modified Files", "modified"), ("Delete", "Deleted Files", "deleted"))
 LIST_HEADINGS = re.compile(r"^## (?:New|Modified|Deleted) Files\s*$", re.M)
 TOTALS = re.compile(r"^Totals:.*\n?", re.M)

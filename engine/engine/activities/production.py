@@ -12,7 +12,6 @@ from temporalio import activity
 from temporalio.exceptions import ApplicationError
 
 from engine import ops, production, watch
-from engine.activities.repo import HEARTBEAT_EVERY
 from engine import settings as settings_mod
 from engine.models import RolloutCheck, RolloutProgress
 from engine.settings import EngineSettings
@@ -56,12 +55,7 @@ class ProductionActivities:
             if not made.get("id"):
                 raise ApplicationError(f"the record made no deployment for {key}: {made}", non_retryable=True)
             return str(made["id"])
-        task = asyncio.ensure_future(asyncio.to_thread(ask))
-        while not task.done():
-            await asyncio.wait({task}, timeout=HEARTBEAT_EVERY)
-            if not task.done():
-                activity.heartbeat()
-        return task.result()
+        return await asyncio.to_thread(ask)  # until the record answers: its worker beats for it (engine/liveness.py)
 
     @activity.defn(name="production_held")
     async def held(self, project: str, key: str, rollout: str) -> RolloutCheck:

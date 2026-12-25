@@ -459,7 +459,7 @@ class Steps(unittest.TestCase):
     def test_design_unasked_refuses_flags_out_of_the_triage_list_and_findings_without_applied(self):
         with self.assertRaisesRegex(steps.StepError, "`risky` is not a red flag \\(data, interface"):
             self.judged([], [{"flag": "risky", "why": "x"}])
-        with self.assertRaisesRegex(steps.StepError, "finding 1: `applied` is true or false"):
+        with self.assertRaisesRegex(steps.StepError, "finding 1 \\(p\\): set `applied` to true or false"):
             self.judged([{"lenses": ["architect"], "severity": "minor", "place": "p", "finding": "f"}], [])
 
     def test_scope_adds_the_designs_blockers_to_the_task_and_writes_no_result(self):

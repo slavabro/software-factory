@@ -13,7 +13,7 @@ from typing import Any
 from engine import ops
 from engine.actions import Input, Plan
 from engine.backlog import SettingsView
-from engine.desk import act_pages, backlog_pages, ci_pages, flows_pages, inbox_pages, pages
+from engine.desk import act_pages, backlog_pages, ci_pages, flows_pages, inbox_pages, pages, review_pages
 from engine.desk import overview as overview_page
 from engine.desk.repos import CI, PR, RepoGitHub
 from engine.factory import ci_model, ci_settings, ci_view, ci_write, flowlib, flowstats, runlog
@@ -224,7 +224,7 @@ def ci_snapshot() -> ci_model.Snapshot:
         (ci_model.Stuck(going, queued, "queued 18 min on hosted, where CI no longer runs",
                         "re-run it on the pool", True),),
         views={p.id: ci_view.build(p, _CI, ("Pick runner",)) for p in pipes},
-        fields=ci_write.to_fields(_CI), gate="CI OK")
+        fields=ci_write.to_fields(_CI), gate="CI OK", default_branch="main")
 
 
 def ci() -> str:
@@ -654,6 +654,41 @@ def line() -> str:
                                                             "places": (places, ""), "ruler": (ruler, "")})
 
 
+def review() -> str:
+    """A project's Review tab: the factory's reviewers, a practice's and the project's own; one practice that applies
+    with a waiver in its addendum, one that does not apply here."""
+    lens = {"skill": "", "mode": "both", "when": [], "when_text": [], "when_added": [], "enabled": True, "practice": ""}
+    lenses = {"project": PROJECT, "ref": "origin/main", "lenses": [
+        dict(lens, name="code", skill="factory:lens-code", **{"from": "the factory"}),
+        dict(lens, name="designer", skill="factory:lens-designer", mode="design", when=["web/**"],
+             **{"from": "the factory, changed by the project ([[lens]])"}),
+        dict(lens, name="testing", skill="factory:lens-practice", practice="testing", when=["**/tests/**"],
+             when_added=["time\\.sleep\\("], **{"from": "practice testing"}),
+        dict(lens, name="payments", skill="payments-review", mode="code", when=["billing/**"], enabled=False,
+             **{"from": "the project ([[lens]])"})]}
+    testing = {"name": "testing", "description": "Best practice for writing tests.", "source": "factory",
+               "version": "1.0", "reviewed": "2026-12-15", "mode": "both", "applies": True,
+               "why": "applies to every project", "file": ".factory/practices/testing.md", "changeable": True,
+               "addendum": "Owners: `tests/CLAUDE.md`.\nwaive: testing.one-tier — the shop has one tier",
+               "rules": [{"id": "testing.one-tier", "rule": "Give every test exactly one tier.", "fixed": False,
+                          "waived": "the shop has one tier"},
+                         {"id": "testing.behaviour", "rule": "Assert behaviour, never what it returns today.",
+                          "fixed": True, "waived": ""}]}
+    llm = dict(testing, name="llm", description="Best practice for code that calls language models.",
+               applies=False, why="none of its markers is in the repository: `dep:pip:anthropic`", addendum="",
+               file=".factory/practices/llm.md",
+               rules=[{"id": "llm.gateway", "rule": "One gateway for every model call.", "fixed": False,
+                       "waived": ""}])
+    practices = {"project": PROJECT, "ref": "origin/main", "practices": [testing, llm], "problems": [],
+                 "addendum_lines": factory_config.Practices().addendum_lines}
+    return review_pages.review_page(settings(), PROJECT, practices, lenses, "", TOKEN, "", "")
+
+
+def rules() -> str:
+    """The factory's rules, as shipped: shown only."""
+    return review_pages.rules_page(settings(), ops.rules_view())
+
+
 def decide() -> str:
     """A merge approval with the report's page, a form's answers and its one box to tick before Approve."""
     b = {"run": "feature-delivery-20261201-085000-1a2b", "project": PROJECT, "process": "feature-delivery",
@@ -681,10 +716,11 @@ PAGES: dict[str, Callable[[], str]] = {"run": run, "run-going": run_going, "flow
                                        "message": message, "error": error,
                                        "act": act, "new-task": new_task, "settings": tasks_settings_page,
                                        "confirm-settings": confirm_settings, "decide": decide,
-                                       "project-settings": project_settings, "line": line}
+                                       "project-settings": project_settings, "review": review, "rules": rules,
+                                       "line": line}
 
 ROUTES: dict[str, str] = {"/": "overview", "/flows": "flows", "/engine": "engine", "/fleet": "fleet",
-                          "/costs": "costs", "/production": "production-list"}
+                          "/costs": "costs", "/production": "production-list", "/rules": "rules"}
 """The Desk's own path of each sample whose real page needs no query: a look names the path the change touched.
 `/production` is the list of products (`production-list`), not the one-product console (`production`): the server
 draws `pages.production_page` there, and the keep-in-step test is what found it."""
@@ -711,6 +747,7 @@ UNSAMPLED: dict[str, str] = {
     "/backlog/settings": "needs ?project: under /sample/settings",
     "/settings": "needs ?project: under /sample/project-settings",
     "/line": "needs ?project: under /sample/line",
+    "/review": "needs ?project: under /sample/review",
     "/deploy": "answers 404 without ?id=: a sample is of one run, under /sample/deploy",
     "/confirm": "needs ?action: one confirm step, under /sample/confirm",
     "/log": "needs ?run: an engine run's log as text, not a page",

@@ -91,16 +91,16 @@ class KeptPage(unittest.TestCase):
 
     def test_no_viewport_a_page_too_big_and_no_page_are_named(self):
         self.assertIn('add <meta name="viewport"', keptpage.problems(self.page("x", head=""))[0])
-        big = self.out / "big.html"
-        big.write_bytes(b" " * (keptpage.LIMIT + 1))
-        self.assertEqual(keptpage.problems(big), ["over 8 MB"])
+        big = self.page("x" * (9 * 1024 * 1024))  # however big: no size of its own refuses it
+        self.assertEqual(keptpage.problems(big), [])
         self.assertEqual(keptpage.problems(self.out / "none.html"), ["no such file"])
 
     def test_a_picture_that_cannot_be_inlined_is_named_and_a_good_one_is_not(self):
         self.link_out()
         self.picture(self.out / "good.png")
-        self.picture(self.out / "huge.png", b"x" * (keptpage.LIMIT * 3 // 4 + 1))  # base64 takes it over
-        for name in ("missing.png", "../x.png", "out.png", "huge.png"):
+        self.picture(self.out / "huge.png", b"x" * (9 * 1024 * 1024))  # however big, it is inlined
+        self.assertEqual(keptpage.problems(self.page('<img src="huge.png">')), [])
+        for name in ("missing.png", "../x.png", "out.png"):
             with self.subTest(name):
                 found = keptpage.problems(self.page(f'<img src="good.png"><img src="{name}">'))
                 self.assertEqual(len(found), 1, found)
@@ -114,9 +114,6 @@ class KeptPage(unittest.TestCase):
         self.assertIn(f'<img alt="a > b" src="{PNG_URL}">', shown)
         self.assertIn('<img src="../x.png"><img src="out.png">', shown)
         self.assertEqual(shown.count("data:"), 1)
-        size = path.stat().st_size
-        self.assertEqual(keptpage.shown(path, size + 5), path.read_bytes())  # it would pass the limit: left as written
-        self.assertEqual(len(keptpage.shown(path, size - 5)), size - 5)
 
     def test_the_command_is_silent_when_sound_and_names_the_page_when_not(self):
         (self.out / "brief.md").write_text("# An older flow's report\n")

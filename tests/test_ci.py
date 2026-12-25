@@ -897,6 +897,17 @@ class WriteTest(unittest.TestCase):
                 write.apply(FO_TOML, "App", fields)
             self.assertIn(words, str(caught.exception))
 
+    def test_the_suites_and_the_provider_survive_and_change_through_the_form(self):
+        """[ci.suites] is no field of the form: a change to the form keeps it as read; the provider is a field."""
+        suite = '[ci.suites.engine]\ncheck = "Engine"\nkind = "unittest"\nworkdir = "engine"\n\n'
+        text = FO_TOML.replace("[upgrade]", suite + "[upgrade]", 1)
+        before = __import__("tomllib").loads(text)["ci"]["suites"]
+        new, _, rows = write.apply(text, "App", {"fail_over_minutes": "30", "provider": "github-actions"})
+        self.assertEqual(__import__("tomllib").loads(new)["ci"]["suites"], before)
+        self.assertEqual([r[0] for r in rows], ["Fail over after (minutes)"])  # the provider was that already
+        with self.assertRaisesRegex(CiSettingsError, "provider: one of github-actions"):
+            write.apply(text, "App", {"provider": "jenkins"})
+
     def test_a_project_without_ci_gets_its_table(self):
         new, after, rows = write.apply('', "x", {"stall_minutes": "15"})
         self.assertIn("[ci]", new)

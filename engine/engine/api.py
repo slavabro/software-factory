@@ -26,6 +26,7 @@ from engine import actions, backlog, discuss, feeds, ops, production, registry, 
 from engine.factory import atonce as factory_atonce
 from engine.factory import board as factory_board
 from engine.factory import causes as factory_causes
+from engine.factory import ci_write as factory_ci_write
 from engine.factory import config as factory_config
 from engine.factory import deploy_policy
 from engine.factory import flow as factory_flow
@@ -39,6 +40,7 @@ from engine.factory import runlog as factory_runlog
 from engine.factory import ui_list
 from engine.factory import settingskinds as factory_settingskinds
 from engine.readings import Reading
+from engine import settings as settings_mod
 from engine.settings import MACHINE_ID
 from engine.settings import EngineSettings
 from engine.support import service as support_service
@@ -629,6 +631,19 @@ def _deploy_source() -> dict[str, Any]:
     return {**{s.key: getattr(source, s.field) for s in install.enginesource.SETTINGS}, "says": source.words()}
 
 
+def _engine_set(ctx: Ctx, values: dict[str, str]) -> Any:
+    """Set engine.toml keys; a key the Temporal namespace carries (its retention) is applied to it at once. With the
+    engine's server out of reach, the worker applies it when it next starts (ops.ensure_namespace)."""
+    change = ops.set_engine_settings(ctx.settings, values, ENGINE_SET, who=ctx.who)
+    if "retention_days" in values:
+        fresh = settings_mod.load()
+        try:
+            ctx.on_engine(lambda c: ops.ensure_namespace(c, fresh))
+        except Exception:  # noqa: BLE001 — written; the worker's start applies it
+            pass
+    return change
+
+
 def _engine_values(f: dict[str, str]) -> dict[str, str]:
     """The engine settings the request gives, each one of ENGINE_SET."""
     values = dict(f)
@@ -654,8 +669,7 @@ def _deploy_source_preview(ctx: Ctx, f: dict[str, str]) -> Any:
 # (engine/tests/test_every_face.py holds every declared setting to it). A setting is named `<file>:<section>.<key>`,
 # the file by its name (.factory.toml, tasks.toml, engine.toml, deploy-source.toml, the user's factory.toml), and `*`
 # stands for every key of a file or a table.
-CI_FORM = tuple(f".factory.toml:ci.{k}" for k in ("order", "gate", "fail_over_minutes", "stall_minutes", "plumbing",
-                                                  "targets", "stages", "checks"))  # sfactory/ci/write.py's fields
+CI_FORM = tuple(f".factory.toml:ci.{k}" for k in factory_ci_write.FORM_KEYS)  # CI's own form's
 # A setting no face may change, shown all the same, with why it is fixed.
 SHOWN_ONLY = {
     "engine.toml:machine": "the machine's fleet id: the fleet's registry and the machine's token are keyed by it, so "
@@ -710,7 +724,7 @@ ACTIONS: dict[str, Action] = {a.name: a for a in (
     Action("engine-set", "/engine/settings",
            "set this machine's engine settings in engine.toml (a key left empty goes back to its default; the "
            "Desk's address and the Temporal server's take hold once the engine restarts)",
-           lambda ctx, f: ops.set_engine_settings(ctx.settings, _engine_values(f), ENGINE_SET, who=ctx.who),
+           lambda ctx, f: _engine_set(ctx, _engine_values(f)),
            tuple(Field(k, f"engine.toml {k}", False) for k in ENGINE_SET),
            preview=lambda ctx, f: {"changes": _rows(ops.engine_settings_preview(ctx.settings, _engine_values(f),
                                                                                 ENGINE_SET))},
@@ -884,6 +898,25 @@ ACTIONS: dict[str, Action] = {a.name: a for a in (
                                                                                   _all_but_project(f)))},
            settings=tuple(f".factory.toml:{n}" for n in factory_config.declared()
                           if factory_settingskinds.writable(n))),
+    Action("practice-set", "/projects/{project}/practices/addendum",
+           "change the project's addendum to a factory practice, its waivers among it: opens a PR",
+           _saved(lambda ctx, f, c: ops.practice_save(c, ctx.settings, _project(ctx, f), _need(f, "name")[0],
+                                                      f.get("addendum", ""), who=ctx.who, person=ctx.person)),
+           (P, Field("name", "the practice's name (GET practices lists them)"),
+            Field("addendum", "the whole addendum: rules and pointers, a waiver one per line as `waive: <rule id> — "
+                              "<reason>`; empty takes it out", False)),
+           preview=lambda ctx, f: {"changes": _rows(ops.practice_preview(ctx.settings, _project(ctx, f),
+                                                                          _need(f, "name")[0],
+                                                                          f.get("addendum", "")))}),
+    Action("user-set", "/user/settings",
+           "change your own settings in ~/.config/solo/factory.toml (spend, budgets, the org, this machine's "
+           "[machine]), each <section>.<key>: written at once and logged",
+           lambda ctx, f: {"changes": _rows(ops.set_user_settings(ctx.settings, dict(f), who=ctx.who))},
+           (Field("<section>.<key>", "a setting and its value, e.g. cost.plan_monthly_usd=100; a table as its TOML "
+                                     "with its header; empty: back to the default. GET user-settings lists them",
+                  False),),
+           preview=lambda ctx, f: {"changes": _rows(ops.user_settings_preview(dict(f)))},
+           settings=("factory.toml:*",)),
     Action("tasks-settings", "/projects/{project}/settings/tasks",
            "change where the project's tasks live and how they map: opens a PR on .factory/tasks.toml",
            _saved(lambda ctx, f, c: backlog.settings_save(c, ctx.settings, _project(ctx, f), _settings_form(f),
@@ -910,7 +943,13 @@ def _index(f: dict[str, str]) -> int:
 
 def _flow(ctx: Ctx, p: dict[str, str]) -> Any:
     project, (process,) = _project(ctx, p), _need(p, "process")
-    return ops.flow_view(ctx.settings, project, process, days=_window(p))
+    view = ops.flow_view(ctx.settings, project, process, days=_window(p))
+    if not view.trigger_read:
+        return view
+    try:  # what its reads at the trigger found, counted by the engine; the engine down leaves it out (null)
+        return ctx.on_engine(lambda c: ops.with_reads(c, view))
+    except Exception:  # noqa: BLE001 — the flow is read all the same
+        return view
 
 
 def _ruler(ctx: Ctx, p: dict[str, str]) -> Any:
@@ -934,9 +973,10 @@ def _limits(ctx: Ctx, p: dict[str, str]) -> Any:
 def _landing(ctx: Ctx, p: dict[str, str]) -> Any:
     project = _project(ctx, p)
     try:
-        return ops.landing(ctx.settings, project)
+        read = ops.landing(ctx.settings, project)
     except ops.OpError as e:
         raise Refused(str(e)) from None
+    return {**read, "recent": _paged(read["recent"], p)}  # every change that left, a page at a time
 
 
 def _flows(ctx: Ctx, p: dict[str, str]) -> Any:
@@ -963,8 +1003,16 @@ def _run(ctx: Ctx, p: dict[str, str]) -> Any:
     run = factory_runlog.get(_need(p, "id")[0])
     if run is None:
         raise Refused("no such run", 404, "not-found")
-    return {"run": run, "actions": ops.run_actions(run.id), "outputs": ops.run_outputs(run.id),
-            "heard": ops.run_heard(run), "lost": ops.run_lost(ctx.settings, run)}
+    try:
+        heard = ctx.on_engine(lambda c: ops.run_heard(c, run))
+    except Exception:  # noqa: BLE001 — the engine not answering: the run is said without it
+        heard = None
+    try:  # the events that woke its waits, from its workflows' history; the engine down leaves them out
+        woke = ctx.on_engine(lambda c: ops.run_woke(c, run.id))
+    except Exception:  # noqa: BLE001 — the run is read all the same
+        woke = []
+    return {"run": run, "actions": ops.run_actions(run.id, woke), "outputs": ops.run_outputs(run.id), "heard": heard,
+            "lost": ops.run_lost(ctx.settings, run)}
 
 
 def _kept(ctx: Ctx, p: dict[str, str]) -> Any:
@@ -974,6 +1022,19 @@ def _kept(ctx: Ctx, p: dict[str, str]) -> Any:
     if got is None:
         raise Refused("no such kept file", 404, "not-found")
     return got
+
+
+def _paged(items: list[Any], p: dict[str, str]) -> list[Any]:
+    """One page of a list (`per` items, page `page` from 1): every item is reachable, none cut. `per` defaults to a list
+    page's largest size (listview.PAGE_SIZES), as the Desk's lists do."""
+    try:
+        per = int(p.get("per") or ui_list.PAGE_SIZES[-1])
+        page = int(p.get("page") or 1)
+    except ValueError:
+        raise Refused("per and page: whole numbers") from None
+    if per < 1 or page < 1:
+        raise Refused("per and page: whole numbers of at least 1")
+    return items[(page - 1) * per:page * per]
 
 
 def _bounded(p: dict[str, str], key: str, default: int, most: int) -> int:
@@ -1044,13 +1105,13 @@ READS: dict[str, Read] = {r.name: r for r in (
          "machine time and the part of it lost, by class (`lost`, `lost_parts`)",
          _limits, settings=(".factory.toml:limits.*",)),
     Read("landing", "/projects/{project}/landing", "the lane onto the default branch: whether it holds and why, the "
-         "changes in it in their order and the ones that left it last, each with its state and why (landed, put out "
-         "with the reason and the failed log, the rollout that carries it)", _landing),
+         "changes in it in their order and every one that left it, newest first and paged (per, page), each with its "
+         "state and why (landed, put out with the reason and the failed log, the rollout that carries it)", _landing),
     Read("ci", "/projects/{project}/ci", "a project's CI: where it runs, targets, runs, what is stuck",
-         lambda ctx, p: ops.ci_snapshot(ctx.settings, _project(ctx, p)), settings=(*CI_FORM, ".factory.toml:ci.provider")),
+         lambda ctx, p: ops.ci_snapshot(ctx.settings, _project(ctx, p)), settings=CI_FORM),
     Read("pipeline", "/projects/{project}/ci/pipelines/{id}", "one CI run, as its stages", _pipeline),
-    Read("runs", "/runs", "the latest flow runs (limit, up to 200)",
-         lambda ctx, p: factory_runlog.recent(_bounded(p, "limit", 20, 200))),
+    Read("runs", "/runs", "every flow run, newest first, a page at a time (per, page)",
+         lambda ctx, p: _paged(factory_runlog.recent(), p)),
     Read("run", "/runs/{id}", "one run: its steps and what each did (actions: each command and its exit; a `woke` "
          "row is the event a waiting step's wait was for, ts when it happened and seconds the lag to hear it), with "
          "the files each step attempt kept (by name and size), and where its machine time was lost (`lost`: each "
@@ -1059,6 +1120,8 @@ READS: dict[str, Read] = {r.name: r for r in (
     Read("kept", "/runs/{id}/kept/{seq}", "a file a step attempt kept, as text (name=: one its outputs list), e.g. "
          "a verify step's tiers.md with its per-case table; offset= and limit= read it a page of lines at a time "
          "(next_offset: where the next starts, 0 at the end; no limit: to the end)", _kept),
+    Read("deploys", "/engine/deploys", "every engine deploy, newest first, a page at a time (per, page): each with its log "
+         "and whether it has ended", lambda ctx, p: _paged(ops.recent_deploys(ctx.settings), p)),
     Read("deploy", "/engine/deploys/{id}", "an engine deploy: its log and whether it has ended", _deploy),
     Read("templates", "/projects/{project}/templates", "every document template the project's flows can use",
          lambda ctx, p: ops.templates_view(ctx.settings, _project(ctx, p))),
@@ -1081,7 +1144,8 @@ READS: dict[str, Read] = {r.name: r for r in (
     Read("decisions", "/decisions", "every decision a run waits for", lambda ctx, p: ops.inbox(ctx.settings)),
     Read("costs", "/costs", "agent spend, every day since the first or over the last `days`",
          lambda ctx, p: ops.costs_view(ctx.settings, days=_window(p))),
-    Read("actions", "/actions", "every change made, by whom", lambda ctx, p: ops.read_actions(ctx.settings)[-200:]),
+    Read("actions", "/actions", "every change made, by whom, newest first, a page at a time (per, page)",
+         lambda ctx, p: _paged(ops.read_actions(ctx.settings)[::-1], p)),
     Read("support", "/projects/{project}/support",
          "a project's open support cases, what support may do there and how each is set, and why it is not working",
          _support),
@@ -1098,6 +1162,18 @@ READS: dict[str, Read] = {r.name: r for r in (
     Read("tasks-settings", "/projects/{project}/settings/tasks",
          "where the project's tasks live, how they map, the check and the feed",
          lambda ctx, p: backlog.settings_view(ctx.settings, _project(ctx, p)), settings=("tasks.toml:*",)),
+    Read("practices", "/projects/{project}/practices", "every practice of the project as its default branch has "
+         "it: whether it applies and why, its rules (fixed by the factory, waived by the project), the project's "
+         "addendum (practice-set changes it) and what is wrong in its files",
+         lambda ctx, p: ops.practices_view(ctx.settings, _project(ctx, p))),
+    Read("lenses", "/projects/{project}/lenses", "each reviewer that applies to the project: its skill, mode, "
+         "triggers, whether it is on, and where it comes from (the factory, a practice, the project's [[lens]])",
+         lambda ctx, p: ops.lenses_view(ctx.settings, _project(ctx, p))),
+    Read("rules", "/rules", "the factory's rules every project follows, each by its number: shown only, they "
+         "change by a PR to the factory", lambda ctx, p: ops.rules_view()),
+    Read("user-settings", "/user/settings", "your own settings in ~/.config/solo/factory.toml: spend, budgets, "
+         "the org and this machine's [machine], each with what the file says (null: the default holds) and a "
+         "table's TOML; user-set changes them", lambda ctx, p: ops.user_settings(), settings=("factory.toml:*",)),
     Read("routes", "/", "this table: every read and action", lambda ctx, p: describe()),
 )}
 

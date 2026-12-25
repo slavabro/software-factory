@@ -83,10 +83,11 @@ class WhenTheOperatorCannotGoOn(OnARepo):
         self.assertFalse((tree / "theirs").exists())
 
     def test_a_sync_of_a_branch_already_being_synced_says_so_and_starts_none(self) -> None:
-        going = runlog.start(PROJECT, str(self.repo), adapters.SYNC_FLOW, executor="engine",
+        sync = next(op for op in catalog.OPERATIONS if op.id == "sync-branch")  # it names the flow it starts
+        going = runlog.start(PROJECT, str(self.repo), sync.flow, executor="engine",
                              data={"pr": "7", "branch": "factory/work"})
         case = model.Case(1, PROJECT, "k", "pr", "s", "", "", data={"pr": "7", "branch": "factory/work"})
-        done = self.operator().run(Operation("sync-branch", "bring the branch up to date", ("pr",)), case)
+        done = self.operator().run(sync, case)
         self.assertEqual((done.done, done.says, done.watch),
                          (True, f"run {going.id} is bringing factory/work up to date already", f"run/{going.id}"))
         self.assertEqual([r.id for r in runlog.open_runs()], [going.id])

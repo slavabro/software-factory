@@ -108,12 +108,15 @@ class ABodyThatFitsTheForge(unittest.TestCase):
         self.assertTrue(body.startswith("## Review gate"))
         self.assertIn("the review block is longer than a pull request body may be", body)
 
-    def test_a_step_that_kept_a_folders_worth_is_counted_not_listed(self):
+    def test_a_step_that_kept_a_folders_worth_names_a_glance_and_counts_the_rest(self):
+        """The PR body is a view of the run's record: a glance of what a step kept (the one display setting), then
+        how many more; the Desk's run page lists every one."""
         run = mock.Mock(id="r", process="p", subject="1", steps=[mock.Mock(seq=1, step="build", attempt=1, result="ok")])
         kept = [{"name": f"base/f{i}"} for i in range(200)]
-        with mock.patch.object(delivery.runlog, "outputs", return_value=[{"seq": 1, "summary": "", "files": [], "kept": kept}]):
+        with mock.patch.object(delivery.runlog, "outputs", return_value=[{"seq": 1, "summary": "", "files": [], "kept": kept}]), \
+                mock.patch.object(delivery.display, "glance", return_value=3):
             body = delivery.record_body(run)
-        self.assertIn("and 194 more", body)
+        self.assertIn("kept base/f0, base/f1, base/f2 and 197 more", body)
         self.assertLess(len(body), 1_000)
 
 

@@ -99,6 +99,20 @@ class Templates(unittest.TestCase):
             "“Changed”: say why it is not applicable"])
         self.assertEqual(templates.check(t, "# Notes\n"), ["“Highlights” is missing", "“New” is missing"])
 
+    def test_doc_show_prints_the_factorys_own_document_by_name(self):
+        """A skill points at the factory's docs by name (`factory doc show`), never by a path into its repo."""
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            subprocess.run(["git", "init", "-q"], cwd=base, check=True)
+            shown = factory_cli("doc", "show", "factory-sdlc", cwd=base)
+            self.assertEqual(shown.returncode, 0, shown.stderr)
+            self.assertIn("## Processes", shown.stdout)
+            self.assertIn("## ", factory_cli("doc", "show", "tasks/F-32-efficiency-scout", cwd=base).stdout)
+            for bad in ("nope", "../README"):
+                missing = factory_cli("doc", "show", bad, cwd=base)
+                self.assertEqual(missing.returncode, 1)
+                self.assertIn("factory-sdlc", missing.stderr)  # says what there is
+
     def test_doc_check_reads_the_steps_inputs_and_writes_its_result(self):
         with tempfile.TemporaryDirectory() as tmp:
             base = Path(tmp)

@@ -36,13 +36,20 @@ from typing import Any, Awaitable, Callable, Iterable
 
 from factory_runtime import host
 
+from temporalio.api.enums.v1 import IndexedValueType
+from temporalio.api.operatorservice.v1 import AddSearchAttributesRequest
+from temporalio.common import SearchAttributeKey
 from temporalio.testing import WorkflowEnvironment
 
 from factory_runtime.temporal.converter import data_converter
 
 SERVER_NAME = re.compile(r"temporal-(?:test-server-)?sdk-[a-z]+-[0-9][0-9A-Za-z.\-]*(?:\.exe)?")
 REAPERS = {"launchd", "systemd", "init"}  # where an orphan is re-parented: its test run is gone
-START_WAIT = timedelta(seconds=60)  # how long a server may take to start: the SDK's 5 s fails on a busy machine
+# how long a server may take to start: the SDK's 5 s fails on a busy machine. A liveness bound on a server that never
+# answers: the SDK's start spawns it and only polls its port until this ends (its one start failure is "ephemeral server
+# at <addr> did not start within <wait>", sdk-core's ephemeral_server), so neither readiness nor the process exiting
+# can end the wait sooner (tests/values_allowlist/test-support.toml keeps it, with that area's mechanism)
+START_WAIT = timedelta(seconds=60)
 STOP_WAIT = 5.0  # seconds a server has to exit on SIGTERM before SIGKILL
 WATCH = """
 owner=$1 server=$2
@@ -251,10 +258,16 @@ async def local_env(**kwargs: Any) -> WorkflowEnvironment:
     return await guarded(lambda: WorkflowEnvironment.start_local(**kwargs))
 
 
-async def time_skipping_env(**kwargs: Any) -> WorkflowEnvironment:
+async def time_skipping_env(search_attributes: Iterable[SearchAttributeKey[Any]] = (),
+                            **kwargs: Any) -> WorkflowEnvironment:
     """`WorkflowEnvironment.start_time_skipping(**kwargs)`, guarded; the shared data converter and START_WAIT unless
-    others are passed."""
+    others are passed. `search_attributes` are registered on it, as `local_env` takes them: a workflow that sets one
+    the server doesn't know fails its task."""
     kwargs.setdefault("data_converter", data_converter())
     kwargs.setdefault("download_dest_dir", _binaries())
     kwargs.setdefault("test_server_startup_timeout", START_WAIT)
-    return await guarded(lambda: WorkflowEnvironment.start_time_skipping(**kwargs))
+    env = await guarded(lambda: WorkflowEnvironment.start_time_skipping(**kwargs))
+    if keys := {k.name: IndexedValueType.ValueType(k.indexed_value_type) for k in search_attributes}:  # the API's enum
+        await env.client.operator_service.add_search_attributes(
+            AddSearchAttributesRequest(namespace=env.client.namespace, search_attributes=keys))
+    return env

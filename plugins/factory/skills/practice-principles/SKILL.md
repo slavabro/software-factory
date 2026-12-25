@@ -68,13 +68,11 @@ wherever a person decides from what the design shows.
 
 **The habit.** A reason the principal gives twice for sending work back becomes a line here (a rule with its id, its
 design check and, where a diff shows it, its sign) or, where a machine can tell, a check whose message carries the fix (a
-test, `factory sdlc check`, skillcheck). Once is a remark; twice is the bar. The review that runs after a send-back
-records it, so the second one is seen:
+test, `factory sdlc check`, skillcheck). Once is a remark; twice is the bar. This practice owns the habit
+(`bar_habit = true`): after a send-back with reasons, the factory runs its lens and hands it the person's words and the
+open `The bar:` tasks. The lens judges each reason in its answer's `lessons`:
 
-- A reason a rule here covers is a miss of that rule: the principles lens runs again and holds the work to it.
-- A reason no rule covers is looked up on the board (`factory task board --q "The bar:" --json`) and kept as a task in
-  `tasks.json` in the folder for kept files (`{"tasks": [{"title", "body", "priority"}]}`): with no open task for it,
-  titled `The bar: <the reason in a few words>`, its body the person's words and the task they were said on, by number
-  and title; with one open, under that task's own title with `"priority": "P1"`, since the reason has now been given
-  twice, and say so in the review's report. The flow files it (an open task under the title is raised, not filed
-  again). That task adds the line or the check, by a pull request like any other change to the factory.
+- A reason a rule here covers is a miss of that rule: name the rule, and hold the work to it as a finding.
+- A reason no rule covers either is the same as an open `The bar:` task (name it: given twice, the factory raises it)
+  or is new (the factory files it). The task adds the line or the check, by a pull request like any other change to
+  the factory.

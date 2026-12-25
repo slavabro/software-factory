@@ -28,7 +28,6 @@ from temporalio.exceptions import ActivityError
 with workflow.unsafe.imports_passed_through():
     from engine.models import FeedRef, FeedResult, FeedState
 
-READ = timedelta(minutes=5)
 MOVE = "move"  # the signal that moves it to the current build
 
 
@@ -102,7 +101,7 @@ class FeedWorkflow:
             try:
                 self.last = await workflow.execute_activity(
                     "feed_read", FeedState(ref=self.ref, reconciled_at=0.0 if full else reconciled, stale=stale),
-                    result_type=FeedResult, start_to_close_timeout=READ,
+                    result_type=FeedResult,
                     retry_policy=RetryPolicy(maximum_attempts=1),
                     summary="read everything" if full else "read what changed")
             except ActivityError as e:  # e.g. a config this build can't read: said, and tried again next turn

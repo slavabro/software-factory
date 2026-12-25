@@ -20,7 +20,7 @@ from engine.readings import Reading
 from engine.desk.pages import shown as with_age
 from engine.desk.pages import (Col, actions, ago, alert, as_of, change_started, live_region, project_label, project_url, tab_back, confirm_button, confirm_page, details, e, empty, info, layout, lede,
                                link, mark, mechanics, notice, part, plural, post_form, table)
-from engine.factory import ci_model, ci_view, ci_words, flowgraph, ui, ui_detail, ui_fmt, ui_form, ui_frame
+from engine.factory import ci_model, ci_providers, ci_view, ci_words, flowgraph, ui, ui_detail, ui_fmt, ui_form, ui_frame, ci, install
 from engine.settings import EngineSettings
 
 State = ci_model.State
@@ -31,8 +31,6 @@ Snapshot: TypeAlias = Any
 Stuck: TypeAlias = Any
 View: TypeAlias = Any
 STATE_KEY = ci_words.STATE_KEY
-SHOWN = 12  # pipelines on a project's page
-ALL_SHOWN = 20  # across projects
 PIPELINES_INFO = ("The newest runs across projects. Each row is one workflow run on one commit; the shapes are its "
                   "stages left to right, ◆ the gate merge and deploy wait for. Plumbing (the router, a retry) is left "
                   "out.")
@@ -84,8 +82,9 @@ def finding(snap: Snapshot) -> str:
     """The page's first sentence: where CI runs, whether that is healthy, and what needs a look."""
     if snap.error and not snap.health:
         return f"{e(snap.project)}'s CI could not be read: {e(snap.error)}"
-    # the newest run that ran: a workflow that skips by design (a retry on green) says nothing about main
-    main = next((p for p in snap.pipelines if p.branch in ("main", "master") and p.state is not State.SKIPPED), None)
+    # the newest run on the default branch that ran: a workflow that skips by design (a retry on green) says nothing
+    main = next((p for p in snap.pipelines if snap.default_branch and p.branch == snap.default_branch
+                 and p.state is not State.SKIPPED), None)
     where = (f"CI runs on {e(snap.current)}" if snap.current else
              "CI control has not chosen a target yet" if snap.steered else "CI runs where its workflows name")
     h = snap.health.get(snap.current)
@@ -137,7 +136,7 @@ def ci_page(settings: EngineSettings, rows: list[tuple[str, Reading[Snapshot]]],
     body = lede(e(said)) + as_of(*(read for _, read in rows)) + table(
         [Col("Project", phone=False), Col("Runs on"), Col("Order"), Col("Stuck"), Col("Own runners online", num=True)],
         projects)
-    body += part("Runs", pipelines_table(pipes[:ALL_SHOWN], now, with_project=True), info(PIPELINES_INFO))
+    body += part("Runs", pipelines_table(pipes, now, with_project=True), info(PIPELINES_INFO))
     return layout("CI", "/ci", settings, None, live_region("ci", readings.every(*(r for _, r in rows)), body))
 
 
@@ -178,7 +177,7 @@ def ci_project_page(settings: EngineSettings, name: str, read: Reading[Snapshot]
     body += settings_section(snap, name, form)  # forms are never in a live region: nothing moves under a click
     if snap.stuck:
         body += stuck_section(snap, name, form)
-    rest = part("Runs", pipelines_table([(name, snap, p) for p in shown(snap)[:SHOWN]], now))
+    rest = part("Runs", pipelines_table([(name, snap, p) for p in shown(snap)], now))
     if snap.runners:
         rest += part("Own runners", table(
             [Col("Runner", phone=False), Col("State"), Col("Now"), Col("Labels")],
@@ -187,7 +186,8 @@ def ci_project_page(settings: EngineSettings, name: str, read: Reading[Snapshot]
     if snap.moves:
         rest += part("Changes", ui_detail.plain_list(
             f"<span class=\"note\">{e(m.get('at', ''))} · {e(m.get('who', ''))}</span> {e(ci_words.move_words(m))}"
-            for m in snap.moves))
+            for m in snap.moves)
+            + f'<p class="note">The latest; every change is in <code>{e(install.home_form(ci.moves_path(name)))}</code>.</p>')
     rest += mechanics([("CI system", e(snap.provider)),
                        ("Gate", e(snap.gate) if snap.gate else "none named ([ci] gate)"),
                        ("Order from", "the Desk (live)" if snap.order_source == "live" else ".factory.toml")])
@@ -267,8 +267,14 @@ def settings_section(snap: Snapshot, name: str, form: str) -> str:
         box = f'<textarea id="ci-{e(key)}" name="{e(key)}" rows="{rows}">{e(f.get(key, ""))}</textarea>'
         return str(ui_form.field(label, box, help=help_, wide=True, for_id=f"ci-{key}"))
 
-    where = (text("order", "Order (from the file)", "targets, first healthy runs CI; the order buttons above override "
-                                                    "it live")
+    options = "".join(f'<option{" selected" if v == f.get("provider") else ""}>{e(v)}</option>'
+                      for v in ci_providers.PROVIDERS)
+    provider = str(ui_form.field("Provider", f'<select id="ci-provider" name="provider">{options}</select>',
+                                 help="where the router workflow runs CI; changing it rewrites that workflow",
+                                 for_id="ci-provider"))
+    where = (provider
+             + text("order", "Order (from the file)", "targets, first healthy runs CI; the order buttons above override "
+                                                      "it live")
              + text("fail_over_minutes", "Fail over after (minutes)", "how long the target in use may be down")
              + text("stall_minutes", "Stuck after (minutes)", "a job queued this long with nothing to take it")
              + text("gate", "Gate", "the job merge and deploy wait for"))
@@ -345,8 +351,7 @@ def stage_graph(view: View) -> str:
     def check(c: Any) -> flowgraph.Node:
         nonlocal number
         number += 1
-        short = c.name if len(c.name) <= flowgraph.TITLE else c.name[:flowgraph.TITLE - 1] + "…"
-        return flowgraph.Node(f"check-{number}", "script", short, number, full="" if short == c.name else c.name)
+        return flowgraph.Node(f"check-{number}", "script", c.name, number)  # whole: the box's width clamps it
 
     level = [flowgraph.Node(f"stage-{i}", "stage", ("◆ " if st.gate else "") + st.name,
                             inside=tuple(check(c) for c in st.checks)) for i, st in enumerate(view.stages)]

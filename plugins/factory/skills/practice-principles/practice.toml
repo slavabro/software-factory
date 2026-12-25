@@ -1,5 +1,6 @@
 markers = []
 mode = "design"
+bar_habit = true  # its lens judges the person's reasons for sending work back ("The habit")
 when = []
 when_text = []
 when_added = []

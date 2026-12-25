@@ -25,7 +25,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from .. import config as config_mod
-from .. import identity
+from .. import display, identity
 from . import policy
 from . import view as view_mod
 from . import write as write_mod
@@ -35,7 +35,6 @@ from .settings import CiSettings, CiSettingsError
 
 PIPELINES = 12  # read per snapshot
 JOBS_FOR = PIPELINES  # finished pipelines whose jobs are read (every unfinished one's are; finished ones are kept)
-MOVES_SHOWN = 10
 REFUSED_LOOKBACK = 24 * 3600.0
 
 
@@ -66,6 +65,11 @@ def _memory_path(project: str) -> Path:
     return state_dir() / f"{identity.slug(project)}.json"
 
 
+def moves_path(project: str) -> Path:
+    """Where every change CI's controller and people made for the project is kept (a moves list shows the latest)."""
+    return _moves_path(project)
+
+
 def _moves_path(project: str) -> Path:
     return state_dir() / f"{identity.slug(project)}.moves.jsonl"
 
@@ -93,8 +97,10 @@ def record_move(name: str, entry: dict) -> None:
         f.write(json.dumps(entry, sort_keys=True) + "\n")
 
 
-def moves(name: str, limit: int = MOVES_SHOWN) -> tuple[dict, ...]:
-    """The controller's and people's changes for this project, newest first."""
+def moves(name: str, limit: int | None = None) -> tuple[dict, ...]:
+    """The controller's and people's changes for this project, newest first: the latest `limit`, else the latest a
+    list shows at a glance (display.glance: none needs the person); the whole log is `moves_path`."""
+    limit = display.glance() if limit is None else limit
     try:
         lines = _moves_path(name).read_text(errors="replace").splitlines()
     except OSError:
@@ -184,7 +190,7 @@ def snapshot(root: Path, provider: Provider | None = None, now: float | None = N
         r = read(proj, provider, now)
     except ProviderError as e:
         return Snapshot(proj.name, s.provider, s.order, "file", "", False, s.declared, (), dict(s.targets),
-                        gate=s.gate, moves=moves(proj.name), error=str(e))
+                        gate=s.gate, moves=moves(proj.name), error=str(e), default_branch=proj.default_branch)
     found = will_rescue(policy.stuck(r.pipelines, s.targets, r.health, r.live.get("target", ""), now,
                                      s.stall_minutes * 60), r.pipelines)
     plumbing = provider.plumbing()
@@ -192,7 +198,7 @@ def snapshot(root: Path, provider: Provider | None = None, now: float | None = N
                     tuple(problems), dict(s.targets), r.health, tuple(r.runners), tuple(r.pipelines), tuple(found),
                     s.gate, moves(proj.name), error=r.note,
                     views={p.id: view_mod.build(p, s, plumbing) for p in r.pipelines if p.jobs is not None},
-                    fields=write_mod.to_fields(s), superseded=tuple(superseded))
+                    fields=write_mod.to_fields(s), superseded=tuple(superseded), default_branch=proj.default_branch)
 
 
 def will_rescue(found: list, pipelines: list[Pipeline]) -> list:
@@ -322,6 +328,7 @@ def summary(snap: Snapshot, now: float) -> dict:
         "project": snap.project, "provider": snap.provider, "order": list(snap.order), "order_source": snap.order_source,
         "current": snap.current, "routable": snap.routable, "steered": snap.steered, "problems": list(snap.problems),
         "superseded": list(snap.superseded), "gate": snap.gate, "error": snap.error,
+        "default_branch": snap.default_branch,
         "health": {k: {"ok": h.ok, "why": h.why, "online": h.online, "busy": h.busy} for k, h in snap.health.items()},
         "runners": [{"name": r.name, "online": r.online, "busy": r.busy, "labels": list(r.labels)} for r in snap.runners],
         "pipelines": [{"id": p.id, "workflow": p.workflow, "state": p.state.value, "branch": p.branch,

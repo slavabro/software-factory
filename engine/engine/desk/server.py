@@ -48,6 +48,7 @@ from typing import Any, Literal, TypeVar, cast
 from urllib.parse import unquote, parse_qs, parse_qsl, urlencode, urlsplit
 
 from temporalio.client import Client
+from temporalio.service import RPCError
 
 from factory_runtime.temporal import get_client
 from engine import actions, api, backlog, hooks, ops, production, registry, reports, schedules, tokens
@@ -56,7 +57,7 @@ from engine import settings as settings_mod
 from engine.activities import flows as flow_acts
 from engine.desk import act_pages, assets, backlog_pages, ci_pages, flows_pages, inbox_pages, overview, pages, repos
 from engine.factory import atonce
-from engine.desk import line_pages, settings_pages
+from engine.desk import line_pages, review_pages, settings_pages, user_pages
 from engine.factory import board as factory_board
 from engine.factory import brief as factory_brief
 from engine.factory import report_page as factory_report_page
@@ -78,8 +79,6 @@ ACTION_TIMEOUT = 300.0  # seconds a change may take (adding a repo fetches it an
 # says who sent it (a Desk form or the API's JSON is far smaller).
 BODY_LIMIT = max(p.payload_bytes for p in hooks.PROVIDERS.values())
 REQUEST_TIMEOUT = 30  # seconds a client may take to send its request
-TEXT_LIMIT = 512 * 1024  # a log or notebook shows its last this many bytes
-KEPT_LIMIT = keptpage.LIMIT  # a kept file shows at most this many bytes
 # Kept files served as they are (in a sandbox); every other kept file shows as text.
 KEPT_TYPES = {**dict.fromkeys(keptpage.PAGES, "text/html; charset=utf-8"), **keptpage.PICTURES, ".pdf": "application/pdf"}
 COOKIE_MAX_AGE = 30 * 24 * 3600
@@ -307,6 +306,14 @@ class Desk:
             return await op(client)
         return self._on_loop(run(), timeout, what)
 
+    def _heard(self, settings: EngineSettings, run: Any) -> ops.Heard | None:
+        """What the run's running activity was last heard doing; None when the engine can't say (the page says the
+        rest without it)."""
+        try:
+            return self.on_engine(settings, lambda c: ops.run_heard(c, run), READ_TIMEOUT, "read")
+        except (EngineDown, TimeoutError, RPCError):
+            return None
+
     async def _client(self, settings: EngineSettings) -> Client:
         client = await asyncio.wait_for(get_client(settings.temporal), CONNECT_TIMEOUT)
         await client.service_client.check_health(timeout=timedelta(seconds=CONNECT_TIMEOUT))
@@ -405,7 +412,17 @@ class Desk:
         got = self.readings.get("flow.usage", (project_id, days), lambda: ops.flow_usage(settings, project_id, days))
         if got.value is None:
             raise ops.OpError(got.error)
-        return ops.flow_view(settings, project_id, process, usage=got.value, days=days)
+        view = ops.flow_view(settings, project_id, process, usage=got.value, days=days)
+        if not view.trigger_read:
+            return view
+        # what its reads at the trigger found, counted by the engine (`flow.reads`): a look within its freshness asks
+        # nothing again; a read that fails leaves the figure out, and the next look asks again
+        kept = self.readings.of("flow.reads")
+        reads = kept.get((project_id, process, days), lambda: self.on_engine(
+            settings, lambda c: ops.trigger_reads_figure(c, project_id, process, days), READ_TIMEOUT, "read"))
+        if reads.error:
+            kept.forget((project_id, process, days))
+        return replace(view, trigger_reads=reads.value)
 
     def costs(self, settings: EngineSettings, days: int | None) -> ops.CostsView:
         """Agent spend, every day or the person's window (`days`), kept and read again behind the pages."""
@@ -493,6 +510,7 @@ class Desk:
         inbox = self.inbox_reading(settings)
         return overview.Reads(  # the queue not read yet is `inbox`'s to say (overview.waits_unknown), never none
             live=live, github=github, waiting=list(inbox.value[0]) if inbox.value is not None else [], inbox=inbox,
+            glance=settings.glance,
             runs_read=runs, machines_read=machines, plan_read=plan, answered=answered,
             answered_today=overview.answered_today(answered.value or [], settings),
             runs=runs.value or [],
@@ -714,6 +732,22 @@ class Desk:
                 error = str(e)
             return Response(200, settings_pages.settings_page(settings, project, project_read, error, form, done,
                                                               args.get("workflow", "")))
+        if path == "/review":
+            project = args.get("project", "")
+            if project not in {n for _, n in ops.ci_projects(settings)}:
+                return Response(404, pages.message_page(settings, "Not found", "That is not one of the engine's repos."))
+            ctx = api.Ctx(settings, "desk", lambda op: self.on_engine(settings, op), None, self.readings)
+            practices_read = lenses_read = None
+            try:
+                practices_read = api.perform(api.READS["practices"], ctx, {"project": project})
+                lenses_read, error = api.perform(api.READS["lenses"], ctx, {"project": project}), ""
+            except (ops.OpError, api.Refused) as e:
+                error = str(e)
+            return Response(200, review_pages.review_page(settings, project, practices_read, lenses_read, error, form,
+                                                          done, args.get("workflow", "")))
+        if path == "/rules":
+            return Response(200, review_pages.rules_page(settings, api.perform(api.READS["rules"], api.Ctx(
+                settings, "desk", lambda op: self.on_engine(settings, op), None, self.readings), {})))
         if path in ("/flows", "/flows/one"):
             try:
                 catalogue, flows_read = self.catalogue(settings)
@@ -797,10 +831,16 @@ class Desk:
             if run is None:
                 return Response(404, pages.error_page(settings, "Run", "no such run of this flow",
                                                       pages.flow_url(view.project_id, view.process)))
-            return Response(200, pages.run_page(settings, view, run, ops.run_actions(run["id"]),
+            # the events that woke its waits, from its workflows' history (`run.woke`): a failed read leaves them out
+            kept, run_id = self.readings.of("run.woke"), str(run["id"])
+            woke = kept.get(run_id, lambda: self.on_engine(
+                settings, lambda c: ops.run_woke(c, run_id), READ_TIMEOUT, "read"))
+            if woke.error:
+                kept.forget(run_id)
+            return Response(200, pages.run_page(settings, view, run, ops.run_actions(run["id"], woke.value or []),
                                                 ops.run_plan(settings, runlog.get(run["id"])),
                                                 ops.run_slept(settings, run["id"]),
-                                                ops.run_heard(runlog.get(run["id"]))))
+                                                self._heard(settings, runlog.get(run["id"]))))
         if path == "/flow":
             try:
                 view = self.flow(settings, args.get("project", ""), args.get("process", ""), ui_list.window(args.get("days")))
@@ -867,14 +907,17 @@ class Desk:
             said = {"fleet-set": "The machine is changed.", "fleet-remove": "The machine left the fleet; its token "
                     "no longer works."}.get(done, "")
             return Response(200, pages.fleet_page(settings, ops.fleet(settings), form, time.time(), None,
-                                                  pages.notice("done", "Done", said) if said else ""))
+                                                  pages.notice("done", "Done", said) if said else "",
+                                                  self.yours(settings, ("machine",), form, "fleet", done)))
         if path == "/costs":
             try:
                 days = ui_list.window(args.get("days"))  # every day until the person picks a window
                 spend = self.costs(settings, days)
             except Exception as e:  # noqa: BLE001 — the reason, never a traceback
                 return Response(500, pages.error_page(settings, "Costs", _short(e)))
-            return Response(200, pages.costs_page(settings, spend, self.readings.of("costs").peek(days), args))
+            return Response(200, pages.costs_page(settings, spend, self.readings.of("costs").peek(days), args,
+                                                  self.yours(settings, ("cost", "budgets", "org"), form, "costs",
+                                                             args.get("done", ""))))
         if path in ("/ci", "/ci/project", "/ci/pipeline"):
             return self.ci_page(path, args, settings, form)
         if path.startswith("/backlog"):
@@ -883,7 +926,7 @@ class Desk:
             project = args.get("project", "")
             if "figure" in args:  # the runs behind one figure: a read, it changes nothing
                 return self.runs_behind_page(settings, args)
-            return Response(200, pages.runs_page(settings, runlog.recent(pages.RECENT_RUNS, project), project, args))
+            return Response(200, pages.runs_page(settings, runlog.recent(project=project), project, args))
         if path == "/engine":
             live = self.live(settings)
             running = self.feeds(settings)  # its value None: the page says why the feeds couldn't be read
@@ -1101,6 +1144,27 @@ class Desk:
                                                       backlog_pages.settings_url(project_id)))
             return Response(200, backlog_pages.confirm_settings(settings, project_id, before, after, changes, fields,
                                                                  form))
+        if action == "practice-set":
+            fields = {k: v for k, v in args.items() if k not in ("action", "form", "confirmed")}
+            back = review_pages.review_url(fields.get("project", ""))
+            try:
+                shown = api.perform(api.ACTIONS[action], api.Ctx(settings, "desk",
+                                    lambda op: self.on_engine(settings, op), None, self.readings), fields, preview=True)
+            except api.Refused as e:
+                return Response(409, pages.error_page(settings, "Practice", str(e), back))
+            return Response(200, pages.confirm_preview(settings, api.ACTIONS[action].says, action, shown, fields,
+                                                       form, back))
+        if action == "user-set":
+            fields = {k: v for k, v in args.items() if k not in ("action", "form", "confirmed")}
+            back = "/fleet#yours" if fields.get("page") == "fleet" else "/costs#yours"
+            try:
+                shown = api.perform(api.ACTIONS[action], api.Ctx(settings, "desk",
+                                    lambda op: self.on_engine(settings, op), None, self.readings),
+                                    {k: v for k, v in fields.items() if k != "page"}, preview=True)
+            except api.Refused as e:
+                return Response(409, pages.error_page(settings, "Your settings", str(e), back))
+            return Response(200, pages.confirm_preview(settings, api.ACTIONS[action].says, action, shown, fields,
+                                                       form, back))
         if action == "at-once-set":
             fields = {k: v for k, v in args.items() if k not in ("action", "form", "confirmed")}
             try:
@@ -1138,7 +1202,7 @@ class Desk:
                 return Response(409, pages.error_page(settings, "Not possible", str(e), back))
             return Response(200, pages.confirm_preview(settings, api.ACTIONS[action].says, action, shown, fields,
                                                        form, back))
-        if action.startswith("production-") or action == "deploy-source-set":  # its own preview, shown first
+        if action.startswith("production-") or action == "deploy-source-set":  # its own preview, first
             prod_action = api.ACTIONS[action]
             fields = {k: v for k, v in args.items() if k not in ("action", "form", "confirmed")}
             back = pages.production_url(fields["project"]) if fields.get("project") else "/production"
@@ -1220,6 +1284,16 @@ class Desk:
             return Response(500, pages.error_page(shown, "Not done", _short(e), back))
         return Response(303, "", headers={"Location": location})
 
+    def yours(self, settings: EngineSettings, sections: tuple[str, ...], form: str, page: str, done: str) -> str:
+        """The person's own settings this page holds, from the `user-settings` read (the API's and the CLI's)."""
+        said = pages.notice("done", "Done", "Your settings are changed.") if done == "user-set" else ""
+        try:
+            read = api.perform(api.READS["user-settings"], api.Ctx(settings, "desk",
+                               lambda op: self.on_engine(settings, op), None, self.readings), {})
+        except (ops.OpError, api.Refused) as e:
+            return pages.part("Your settings", pages.alert("failed", "Not read", pages.e(str(e))))
+        return said + user_pages.user_part(read, sections, form, page)
+
     def act(self, action: str, fields: dict[str, str], settings: EngineSettings, local: bool = False) -> str:
         """Make the change through the one table of actions (engine/api.py, as the API and the CLI do), logged as the
         desk's; where to go next. `local`: the request came from this machine."""
@@ -1229,6 +1303,7 @@ class Desk:
         given = changed_only(fields) if action == "act" else dict(fields)
         then = given.pop("then", "") if action in ("answer", "discuss") else ""
         to = given.pop("to", "") if action in ("pause", "resume") else ""
+        page = given.pop("page", "") if action == "user-set" else ""
         keep = dict(parse_qsl(given.pop("keep", ""))) if action in ("answer", "discuss") else {}
         if action == "answer":
             given = answer_words(given)
@@ -1241,6 +1316,8 @@ class Desk:
         self.readings.changed()
         if to == "backlog":
             return backlog_pages.backlog_url(_schedule_owner(settings, given["schedule"]), {"done": action})
+        if action == "user-set":
+            return ("/fleet" if page == "fleet" else "/costs") + "?" + urlencode({"done": action}) + "#yours"
         where = self.after(action, given, result, settings)
         keep = {k: v for k, v in keep.items() if k in dict(inbox_pages.FILTERS)} | ({"open": then} if then else {})
         return where + "&" + urlencode(keep) if keep else where
@@ -1271,6 +1348,9 @@ class Desk:
             return "/projects?" + urlencode({"done": "remove-repo", "entry": result.entry, "about": result.project})
         if action == "settings-set":
             return settings_pages.settings_url(project, {"done": "settings-set", "workflow": result["workflow"]})
+        if action == "practice-set":
+            return review_pages.review_url(project, {"done": "practice-set", "workflow": result["workflow"]}) + \
+                "#practices"
         if action == "ci-settings":
             return ci_pages.ci_url(project) + "&" + urlencode({"done": "ci-settings", "workflow": result["workflow"]}) \
                 + "#settings"
@@ -1467,12 +1547,10 @@ class Desk:
         kind = KEPT_TYPES.get(suffix)
         if kind and kept is not None and suffix in keptpage.PAGES:
             return Response(200, keptpage.shown(kept), kind, dict(keptpage.HEADERS))
-        data = whole[:KEPT_LIMIT]
         if kind:
-            return Response(200, data, kind, dict(keptpage.STRICT))
-        note = f"The first {KEPT_LIMIT // 1024} KB." if len(whole) > KEPT_LIMIT else ""
-        return Response(200, pages.text_page(settings, f"{run.process} · {name}", back, data.decode(errors="replace"),
-                                             note, markdown=suffix == ".md"))
+            return Response(200, whole, kind, dict(keptpage.STRICT))
+        return Response(200, pages.text_page(settings, f"{run.process} · {name}", back, whole.decode(errors="replace"),
+                                             "", markdown=suffix == ".md"))
 
     def log(self, run_id: str, settings: EngineSettings) -> Response:
         """An engine flow run's agent log, found from its run in the run log, never from a client path."""
@@ -1487,12 +1565,7 @@ class Desk:
         if not file.is_file() or not file.resolve().is_relative_to(within.resolve()):
             return Response(200, pages.text_page(settings, heading, back, "", "This run wrote no log: a run that "
                                                  "stops before its first agent session writes none."))
-        size = file.stat().st_size
-        with open(file, "rb") as f:
-            f.seek(max(0, size - TEXT_LIMIT))
-            text = f.read().decode(errors="replace")
-        note = f"The last {TEXT_LIMIT // 1024} KB of {size // 1024} KB." if size > TEXT_LIMIT else ""
-        return Response(200, pages.text_page(settings, heading, back, text, note))
+        return Response(200, pages.text_page(settings, heading, back, file.read_bytes().decode(errors="replace"), ""))
 
 
 class Handler(BaseHTTPRequestHandler):

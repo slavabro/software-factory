@@ -14,6 +14,7 @@ from temporalio.exceptions import ApplicationError
 from temporalio.worker import Worker
 
 from factory_runtime.testing import time_skipping_env
+from engine import attributes
 from engine.factory import deploy_records, gh
 from engine.models import RolloutCheck, RolloutInput, RolloutPlan, RolloutProgress, RolloutWave
 from engine.workflows.rollout import RolloutWorkflow, rollout_id
@@ -92,7 +93,7 @@ class World:
 
 class RolloutTest(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
-        self.env = await time_skipping_env()  # the shared data converter
+        self.env = await time_skipping_env(search_attributes=attributes.KEYS)  # the shared data converter
         self.addAsyncCleanup(self.env.shutdown)
 
     async def start(self, world: World, version: str = "v1.4", yes: int = 1):

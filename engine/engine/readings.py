@@ -40,7 +40,11 @@ class Reader:
     heavy: bool = False  # parses every transcript: shares the machine's `at_once.local` slots with the others
 
 
+# its builds, schedules and what waits for you
+ENGINE = Reader("engine.state", "the engine", fresh=60, stale=300, local=True)
 READERS: dict[str, Reader] = {r.kind: r for r in (
+    replace(ENGINE, kind="flow.reads", local=False),  # a flow's reads at its trigger, counted: kept as the engine's state
+    replace(ENGINE, kind="run.woke", local=False),  # the events that woke a run's waits, from its history: the same
     Reader("github.ci", "GitHub", fresh=600, stale=1800),  # main's latest CI run, per project
     Reader("github.prs", "GitHub", fresh=600, stale=1800),  # the factory's open PRs, per project
     Reader("ci.snapshot", "GitHub Actions", fresh=30, stale=300),  # a project's CI: targets, runs, runners
@@ -48,7 +52,7 @@ READERS: dict[str, Reader] = {r.kind: r for r in (
     Reader("costs", "the session transcripts", fresh=120, stale=900, heavy=True),  # the costs page
     Reader("flows.figures", "the session transcripts and the run log", fresh=120, stale=900, heavy=True),  # every flow's runs and spend
     Reader("flows.catalogue", "the repos' flows", fresh=30, stale=300, local=True),  # every flow, at its merge
-    Reader("engine.state", "the engine", fresh=60, stale=300, local=True),  # its builds, schedules and what waits for you
+    ENGINE,
     Reader("engine.feeds", "the engine", fresh=60, stale=300, local=True),  # every running feed and what it last read
     Reader("deploy.record", "the deploy record", fresh=120, stale=900, local=True),  # an instance's rollouts
     Reader("rollout.run", "the engine", fresh=15, stale=120, local=True),  # an environment's rollout, as it goes
