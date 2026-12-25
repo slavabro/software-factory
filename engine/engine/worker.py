@@ -63,7 +63,7 @@ def make_worker(
         max_concurrent_local_activities=settings.at_once.local_activities,
         deployment_config=deployment,
         # every activity: the one liveness bound and no time of its own, beaten for while it runs (engine/liveness.py)
-        interceptors=[Liveness(timedelta(seconds=settings.heartbeat_timeout_seconds)),
+        interceptors=[Liveness.of(settings),
                       # the machine is held while a run has work in flight (engine/awake.py)
                       Awake(still_open(client), sleeps.Record(settings.state), at_once=settings.at_once.temporal)],
         # On stop: stop_grace for activities to finish, then they are cancelled and each stops what it started (up to

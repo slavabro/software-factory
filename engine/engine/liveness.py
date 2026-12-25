@@ -91,6 +91,12 @@ class Liveness(Interceptor):
     def __init__(self, heartbeat_timeout: timedelta) -> None:
         self.heartbeat_timeout = heartbeat_timeout
 
+    @classmethod
+    def of(cls, settings: Any) -> Liveness:
+        """The rule as the engine's settings give it (engine.toml `heartbeat_timeout_seconds`): what every worker that
+        runs the engine's workflows carries, the engine's own and a test's alike."""
+        return cls(timedelta(seconds=settings.heartbeat_timeout_seconds))
+
     def workflow_interceptor_class(self, input: WorkflowInterceptorClassInput) -> type[WorkflowInboundInterceptor]:
         bound = self.heartbeat_timeout
 

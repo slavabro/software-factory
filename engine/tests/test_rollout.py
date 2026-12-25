@@ -18,6 +18,8 @@ from engine import attributes
 from engine.factory import deploy_records, gh
 from engine.models import RolloutCheck, RolloutInput, RolloutPlan, RolloutProgress, RolloutWave
 from engine.workflows.rollout import RolloutWorkflow, rollout_id
+from engine.liveness import Liveness
+from engine.settings import EngineSettings
 
 
 class World:
@@ -98,7 +100,9 @@ class RolloutTest(unittest.IsolatedAsyncioTestCase):
 
     async def start(self, world: World, version: str = "v1.4", yes: int = 1):
         queue = f"rollout-{uuid.uuid4().hex[:6]}"
-        worker = Worker(self.env.client, task_queue=queue, workflows=[RolloutWorkflow], activities=world.activities())
+        worker = Worker(self.env.client, task_queue=queue,
+                        interceptors=[Liveness.of(EngineSettings())],  # as engine/worker.py
+                        workflows=[RolloutWorkflow], activities=world.activities())
         await worker.__aenter__()
         self.addAsyncCleanup(worker.__aexit__, None, None, None)
         return await self.env.client.start_workflow(
@@ -160,7 +164,9 @@ class RolloutTest(unittest.IsolatedAsyncioTestCase):
         world = World()
         queue = f"rollout-{uuid.uuid4().hex[:6]}"
         env_name = f"production-{uuid.uuid4().hex[:6]}"
-        worker = Worker(self.env.client, task_queue=queue, workflows=[RolloutWorkflow], activities=world.activities())
+        worker = Worker(self.env.client, task_queue=queue,
+                        interceptors=[Liveness.of(EngineSettings())],  # as engine/worker.py
+                        workflows=[RolloutWorkflow], activities=world.activities())
         await worker.__aenter__()
         self.addAsyncCleanup(worker.__aexit__, None, None, None)
         handle = await self.env.client.start_workflow(

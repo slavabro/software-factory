@@ -19,6 +19,8 @@ from pathlib import Path
 from engine import attributes
 from engine import prlisten
 from engine.models import PrListenInput, PrListenResult
+from engine.liveness import Liveness
+from engine.settings import EngineSettings
 
 A, B = "https://github.com/acme/app/pull/1", "https://github.com/acme/app/pull/2"
 # Each start of the stand-in plays the url's next session: attach (the status line on stderr), then `events` event
@@ -202,7 +204,9 @@ class Listener(unittest.IsolatedAsyncioTestCase):
             return self.reaches
 
         queue = f"listen-{uuid.uuid4().hex[:6]}"
-        worker = Worker(self.env.client, task_queue=queue, workflows=[PrListen],
+        worker = Worker(self.env.client, task_queue=queue,
+                        interceptors=[Liveness.of(EngineSettings())],  # as engine/worker.py
+                        workflows=[PrListen],
                         activities=[pr_wanted, pr_listen, pr_poke],
                         max_heartbeat_throttle_interval=timedelta(milliseconds=50),
                         default_heartbeat_throttle_interval=timedelta(milliseconds=50))

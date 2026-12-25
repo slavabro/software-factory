@@ -22,6 +22,8 @@ from engine.readings import Readings
 from engine.workflows.feed import FeedWorkflow
 from engine.workflows.rollout import RolloutWorkflow
 from engine.recorded import confirmed
+from engine.liveness import Liveness
+from engine.settings import EngineSettings
 from tests.test_rollout import World
 
 
@@ -131,7 +133,9 @@ class UpdatesTest(unittest.IsolatedAsyncioTestCase):
         self.queue = f"recorded-{uuid.uuid4().hex[:6]}"
 
     async def worker(self, workflows: list, activities: list) -> None:
-        worker = Worker(self.env.client, task_queue=self.queue, workflows=workflows, activities=activities)
+        worker = Worker(self.env.client, task_queue=self.queue,
+                        interceptors=[Liveness.of(EngineSettings())],  # as engine/worker.py
+                        workflows=workflows, activities=activities)
         await worker.__aenter__()
         self.addAsyncCleanup(worker.__aexit__, None, None, None)
 

@@ -21,6 +21,8 @@ from engine.activities import flows as flow_acts
 from engine.factory import runlog
 from engine.models import EmitInput, FlowInput, FlowNext, FlowRef, FlowStepInput, FlowStepResult
 from engine.workflows.flow import FlowWorkflow, turn_ended
+from engine.liveness import Liveness
+from engine.settings import EngineSettings
 from tests.test_actions import PROJECT, Base, Engine
 from tests.test_flow_hold import PATHS, World
 
@@ -60,7 +62,9 @@ class StepWaitsTest(unittest.IsolatedAsyncioTestCase):
 
     async def start(self, world: World) -> Any:
         queue = f"flow-{uuid.uuid4().hex[:6]}"
-        worker = Worker(self.env.client, task_queue=queue, workflows=[FlowWorkflow], activities=world.activities())
+        worker = Worker(self.env.client, task_queue=queue,
+                        interceptors=[Liveness.of(EngineSettings())],  # as engine/worker.py
+                        workflows=[FlowWorkflow], activities=world.activities())
         await worker.__aenter__()
         self.addAsyncCleanup(worker.__aexit__, None, None, None)
         ref = FlowRef(repo="/repo", project_id="acme/app", process="demo")

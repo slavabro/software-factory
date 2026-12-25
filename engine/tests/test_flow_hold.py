@@ -22,6 +22,8 @@ from engine import behind
 from engine.models import (FlowCheck, FlowHold, FlowInput, FlowNext, FlowRef, FlowStart, FlowStepInput, FlowStepResult,
                            RunPaths, StepInput, StepResult)
 from engine.workflows.flow import FlowWorkflow
+from engine.liveness import Liveness
+from engine.settings import EngineSettings
 
 PATHS = RunPaths(worktree="/w", branch="factory/b", log="/l", report="/r")
 
@@ -152,7 +154,9 @@ class FlowHoldTest(unittest.IsolatedAsyncioTestCase):
 
     async def start(self, world: World, **given: str):  # noqa: ANN201
         queue = f"flow-{uuid.uuid4().hex[:6]}"
-        worker = Worker(self.env.client, task_queue=queue, workflows=[FlowWorkflow], activities=world.activities())
+        worker = Worker(self.env.client, task_queue=queue,
+                        interceptors=[Liveness.of(EngineSettings())],  # as engine/worker.py
+                        workflows=[FlowWorkflow], activities=world.activities())
         await worker.__aenter__()
         self.addAsyncCleanup(worker.__aexit__, None, None, None)
         ref = FlowRef(repo="/repo", project_id="acme/app", process="demo")
