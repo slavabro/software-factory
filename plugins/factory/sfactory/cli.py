@@ -246,6 +246,14 @@ def step(cfg: config_mod.Config, args: argparse.Namespace) -> int:
             outcome, links = "changed" if moved else "unchanged", []
         elif args.action == "bar":
             summary, links = review_bar(cfg, run, given), []
+        elif args.action == "merge-brief":
+            from . import mergebrief
+
+            try:
+                summary = mergebrief.write(given, Path(os.environ.get("FACTORY_OUT") or Path.cwd()))
+            except mergebrief.MergeBriefError as e:
+                raise delivery.DeliveryError(str(e)) from None
+            links = []
         elif args.action == "deprecations":
             from . import upgrade
 
@@ -552,6 +560,8 @@ def main(argv: list[str] | None = None) -> int:
     st.add_parser("settings-change", help="the run's settings change as one PR (inputs kind, name, values)")
     st.add_parser("changed", help="did a step (input step), or the run's branch, change files: reports `changed` or `unchanged`")
     st.add_parser("bar", help="hold the change to the review's bar (inputs review, fix): findings at it go back to the build")
+    st.add_parser("merge-brief", help="the merge question's page and sentence from the run's records (inputs checks, "
+                  "looks, evals, review)")
     st.add_parser("deprecations", help="run [upgrade] deprecation_check; fails on a deprecation from our code")
     ef = sub.add_parser("efficiency").add_subparsers(dest="action", required=True)
     es = ef.add_parser("scan")

@@ -582,8 +582,7 @@ resumed step keeps checking clean, without Revise there. The shipped flows' revi
 | feature-delivery, quick-change | approve-merge → `revise-merge` | build | gate (the review, the checks and the looks run again, and the approval binds the new head) |
 | design-to-main | approve-merge → `revise-merge` | design | complete |
 | quality-fix | approve → `revise-design` | design | report |
-| incident | approve → `revise-write` | write | approve |
-| architecture-doc, release-notes | approve → `revise-write` | write | check |
+| incident, architecture-doc, release-notes | approve → `revise-write` | write | check |
 | task-intake | approve → `revise-draft` | draft | check |
 
 A human step's panel on the Flow page has a **Revise** section to turn it on or off and pick who revises and where the
@@ -653,7 +652,7 @@ gives its run place back, its turn ends (the machine is not held), and its page 
 for lane.landed or lane.out on pr 12, since …"; a person can stop it. No time ends the wait. The engine reads the state
 once more as soon as the wait is recorded, so an event that came before it is not missed, then waits for the `event`
 signal: every event sent (`emit`: GitHub's, through the event reader; the factory's own, from a step's result) wakes each
-run whose wait it matches, and the step runs again, reading anew; a signal twice only reads once more. Whoever sends an
+run whose wait it matches, and the step runs again, reading anew; a signal twice only reads once more. Each wake keeps the event's own time on the waiting step (a `woke` row of its actions: when the event happened by its source, and how long after it the engine heard it, the wait's dead part), shown on the run's page and in the API's run read. Whoever sends an
 event owes it to the runs that wait: the lane's word on a change is owed by every landing pass until the run waiting on
 it reads it (`lane.owed`), so one lost on its way is sent again. In a session, `exec` says what the step waits for, and
 the session runs it again once it happened.
@@ -720,7 +719,13 @@ agent designs for the task from short guidelines and no template, and `finding.t
 `review.files`: the Inbox draws it in place under the ask, folds everything else and shows small answer buttons; the terminal brief prints the finding and the page's
 path. The page is shown sandboxed (no script, nothing loaded from elsewhere; pictures kept beside it are inlined), and
 `factory page check`, run after the step, sends back what would not draw (`sfactory/keptpage.py`). Any flow that wants to
-present something to a person adds the same step. A step that leaves either file missing or empty fails. A project's
+present something to a person adds the same step. A step that leaves either file missing or empty fails. The merge
+question's page is code's, not an agent's: *Show the merge* (block `factory:merge-brief`, `factory step merge-brief`)
+makes both files from what the run recorded (the checks on the commit asked about, the looks and their pictures, the
+evals, the review gate's block), each in its own step's words, and says a record that is missing. No agent step may
+come between the review and CI and a step that asks about the head (`binds: head`): the factory commits what an agent
+step leaves, so the head asked about would be one nothing judged; `factory sdlc check` refuses such a flow
+(`sdlc.unchecked_heads`, engineering rules §7). A project's
 own copy of feature delivery that still asks for `brief.md` keeps working and shows as text; one with the old `after` hook
 (`factory report check --written`) must delete it: the copy's `copied_from` drift mark says it is behind.
 
@@ -873,7 +878,8 @@ can start it, a human step that always asks comes before the production step.
 
 **The incident flow** (`incident`, the factory's, on `on = "environment"`, offered by the action **Write up an
 incident** on the Production page): Gather the production facts → Write the report (Fill a template
-`incident-report`, from the facts and what started the run) → Approve the report → Hold releases
+`incident-report`, from the facts and what started the run) → Check the report (every section of the template
+answered; back to the writer once) → Approve the report → Hold releases
 (`factory:production-pause`, only when the action's **Hold releases** is ticked: `"when": "hold_releases"`) → Add
 the report to the repo (into the action's **Report folder**, `docs/incidents/` when blank) → Open the PR. It is bound
 to no event. A project that wants it on production's events puts its own `incident` (same id: it replaces the

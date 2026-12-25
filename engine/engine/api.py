@@ -951,7 +951,8 @@ READS: dict[str, Read] = {r.name: r for r in (
     Read("pipeline", "/projects/{project}/ci/pipelines/{id}", "one CI run, as its stages", _pipeline),
     Read("runs", "/runs", "every flow run, newest first, a page at a time (per, page)",
          lambda ctx, p: _paged(factory_runlog.recent(), p)),
-    Read("run", "/runs/{id}", "one run: its steps and what each did", _run),
+    Read("run", "/runs/{id}", "one run: its steps and what each did (actions: each command and its exit; a `woke` "
+         "row is the event a waiting step's wait was for, ts when it happened and seconds the lag to hear it)", _run),
     Read("deploys", "/engine/deploys", "every engine deploy, newest first, a page at a time (per, page): each with its log "
          "and whether it has ended", lambda ctx, p: _paged(ops.recent_deploys(ctx.settings), p)),
     Read("deploy", "/engine/deploys/{id}", "an engine deploy: its log and whether it has ended", _deploy),
