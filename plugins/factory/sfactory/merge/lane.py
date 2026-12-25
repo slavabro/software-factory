@@ -303,11 +303,7 @@ class Lane:
         except Exception as e:  # noqa: BLE001 — the deploy record is the world's: said, and landing goes on
             self.say(f"LANE: the rollouts could not be read ({str(e)[:200]})")
             return None
-        for entry in queue.entries(self.project, (queue.LANDED,)):
-            if entry.rollout_state in rollouts_mod.FINAL:
-                continue
-            carrier = rollouts_mod.carrying(found, entry.landed, self.git.contains)
-            seen, key = rollouts_mod.state(carrier), (carrier.id or carrier.version) if carrier else ""
+        for entry, carrier, seen, key in carried(self.project, found, self.git.contains):
             if (seen, key) != (entry.rollout_state, entry.rollout):
                 queue.put(entry, rollout=key, rollout_state=seen)
                 if carrier:
@@ -371,17 +367,41 @@ def unknown_labelled(project: str, forge: Forge) -> list[int]:
     return [n for n in forge.labelled(LABEL) if known.get(n) not in (*queue.WAITING, queue.LANDED)]
 
 
-def pending(project: str, base: str, forge: Forge) -> str:
-    """What the lane has to do, in words; "" when it has nothing: no change waits, every landed change's rollout is
-    recorded, it holds nothing, the base's checks are not red, and no pull request is labelled for it by hand. Read
-    from the lane's record and the forge, with no checkout: a landing run that has nothing to do ends before its
-    worktree is made. A red base is work: the lane's run records the hold, which shows where a person looks."""
+def carried(project: str, found: list[rollouts_mod.Rollout], contains: rollouts_mod.Contains,
+            ) -> list[tuple[queue.Entry, rollouts_mod.Rollout | None, str, str]]:
+    """What the rollout record says of each landed change whose rollout the lane has not recorded final: (the change,
+    the rollout carrying it or None, its state, the rollout's key). The one reading the lane records (`follow`) and
+    looks for work by (`pending`)."""
+    out = []
+    for entry in queue.entries(project, (queue.LANDED,)):
+        if entry.rollout_state in rollouts_mod.FINAL:
+            continue
+        carrier = rollouts_mod.carrying(found, entry.landed, contains)
+        out.append((entry, carrier, rollouts_mod.state(carrier), (carrier.id or carrier.version) if carrier else ""))
+    return out
+
+
+def pending(project: str, base: str, forge: Forge, rollouts: rollouts_mod.Read | None = None,
+            contains: rollouts_mod.Contains | None = None) -> str:
+    """What the lane has to do, in words; "" when it has nothing: no change waits, no landed change's rollout ended
+    without the lane recording it, it holds nothing, the base's checks are not red, and no pull request is labelled for
+    it by hand. Read from the lane's record, the rollout record (`rollouts`, with `contains` to tell which rollout
+    carries a change) and the forge, with no checkout: a landing that has nothing to do starts no run. A rollout not
+    begun or still going is no work: only its own event (`rollout.succeeded`, `rollout.failed`) can end it, and that
+    starts the landing. A red base is work: the lane's run records the hold, which shows where a person looks."""
     if waiting := queue.waiting(project):
         return "waiting: " + ", ".join(f"#{e.pr}" for e in waiting)
     if words := owed(project):
         return "a run waits for the lane's word on " + ", ".join(f"#{w['data']['pr']}" for w in words)
-    if unrecorded := [e for e in queue.entries(project, (queue.LANDED,)) if e.rollout_state not in rollouts_mod.FINAL]:
-        return "the rollout of " + ", ".join(f"#{e.pr}" for e in unrecorded) + " is not recorded yet"
+    if landed := [e for e in queue.entries(project, (queue.LANDED,)) if e.rollout_state not in rollouts_mod.FINAL]:
+        if rollouts is None or contains is None:  # no record to read it from: the lane's run reads it
+            return "the rollout of " + ", ".join(f"#{e.pr}" for e in landed) + " is not recorded yet"
+        try:
+            ended = [e for e, _, seen, _ in carried(project, rollouts(), contains) if seen in rollouts_mod.FINAL]
+        except Exception as e:  # noqa: BLE001 — the deploy record is the world's: the lane's run reads it and says
+            return f"the rollouts could not be read ({str(e)[:200]}): the lane's run reads them"
+        if ended:
+            return "the rollout of " + ", ".join(f"#{e.pr}" for e in ended) + " ended, and the lane has not recorded it"
     if held := queue.held(project)[0]:
         return f"it holds ({held}): the next look may lift it"
     if (red := forge.base_ci(base)).red:

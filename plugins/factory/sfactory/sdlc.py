@@ -1442,6 +1442,27 @@ def process_steps(project: "Project", pid: str, process: dict[str, Any]) -> dict
     return {**process, "steps": callflow.expand(project, pid, process).steps}
 
 
+IDLE = "idle"  # a step's word that its flow has nothing to do
+
+
+def trigger_read(project: "Project", pid: str) -> dict[str, Any] | None:
+    """The step a flow decides at its trigger with, or None. A flow decides at its trigger when its first step needs
+    no checkout and routes `idle` to the end (a script block that may report it): when an event or a schedule asks for
+    the flow, the engine runs that step's own commands first (flow.trigger_idle), and `idle` starts no run at all, with
+    no record and no worktree. Any other answer (work, another word, a command that failed) records the run as any
+    start does, and the step runs in it again. A person's start always records its run. `factory sdlc check` names
+    each flow it holds for. The one statement of the rule."""
+    process = project.processes.get(pid)
+    steps = process_steps(project, pid, process)["steps"] if process else []
+    first = steps[0] if steps else None
+    if not isinstance(first, dict) or "steps" in first:
+        return None
+    block = project.blocks.get(str(first.get("block", "")))
+    if block is None or block.kind != "script" or block.checkout or IDLE not in block.outcomes:
+        return None
+    return first if (first.get("exits") or {}).get(IDLE) == "end" else None
+
+
 def needed_settings(project: "Project", pid: str) -> tuple[str, ...]:
     """The project settings the blocks of a flow's steps need (its calls included), each once, in step order."""
     steps = _all_steps(process_steps(project, pid, project.processes.get(pid, {})))
@@ -2415,6 +2436,9 @@ def main(argv: list[str], cfg: Config) -> int:
         for line in report.warnings:
             print(f"warning: {line}")
         counts = f"{len(project.processes)} processes, {sum(b.ref.startswith('repo:') for b in project.blocks.values())} own blocks"
+        for pid in sorted(project.processes):
+            if (read := trigger_read(project, pid)) is not None:
+                print(f"decides at its trigger: {pid} (its step `{read['id']}` reads; `{IDLE}` starts no run)")
         if not report.ok:
             print(f"sdlc check FAILED: {len(report.errors)} problems ({counts})", file=sys.stderr)
             return 1

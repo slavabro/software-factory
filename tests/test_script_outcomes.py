@@ -160,6 +160,73 @@ class Outcomes(Base):
         self.step(run_id, "name")
 
 
+# a flow whose first step reads, with no checkout, whether there is anything to do: `idle` ends it
+LOOK_FIRST = flow_of(
+    {"id": "look", "block": "repo:look", "exits": {"idle": "end"}},
+    {"id": "work", "block": "repo:ok"},
+)
+LOOK_ELSEWHERE = flow_of(  # the same step, its `idle` routed elsewhere: the run decides, not the trigger
+    {"id": "look", "block": "repo:look", "exits": {"idle": "work"}},
+    {"id": "work", "block": "repo:ok"},
+)
+
+
+class AtTheTrigger(Base):
+    """A flow decides at its trigger when its first step needs no checkout and routes `idle` to the end
+    (sdlc.trigger_read): the engine runs that step's own commands before a run is recorded, and only their `idle`
+    starts none."""
+
+    def setUp(self):
+        super().setUp()
+        self.repo = make_project(self.base, {"look-first": LOOK_FIRST, "look-elsewhere": LOOK_ELSEWHERE,
+                                             "route": ROUTE})
+        script = self.base / "gate.sh"
+        script.write_text(GATE)
+        blocks = {
+            "ok.toml": 'kind = "script"\nname = "Ok"\ndoes = "Passes."\nrun = ["true"]\nruns_in = ["session"]\n',
+            "look.toml": f'kind = "script"\nname = "Look"\ndoes = "Looks."\nrun = ["sh {script}"]\n'
+                         'runs_in = ["session"]\noutcomes = ["idle"]\ncheckout = false\n',
+            "gate.toml": f'kind = "script"\nname = "Gate"\ndoes = "Gates."\nrun = ["sh {script}"]\n'
+                         'runs_in = ["session"]\noutcomes = ["conflict"]\n',
+        }
+        for name, text in blocks.items():
+            (self.repo / ".factory/blocks" / name).write_text(text)
+        git("add", "-A", cwd=self.repo)
+        git("commit", "-qm", "blocks", cwd=self.repo)
+        self.ctl = self.base / "ctl"
+        self.enterContext(mock.patch.dict(os.environ, {"GATE_CTL": str(self.ctl)}))
+        self.p = sdlc.load(config.load(self.repo))
+        self.assertEqual(sdlc.check(config.load(self.repo)).errors, [])
+
+    def read(self, word: str, code: int) -> str | None:
+        self.ctl.write_text(f"{word} {code}\n")
+        return flow.trigger_idle(self.p, "look-first", executor="session")
+
+    def test_only_a_checkout_free_first_step_that_routes_idle_to_the_end_decides_at_the_trigger(self):
+        self.assertEqual(sdlc.trigger_read(self.p, "look-first")["id"], "look")
+        self.assertEqual(sdlc.trigger_read(self.p, "landing")["id"], "look")  # the factory's own lane
+        for pid in ("look-elsewhere", "route"):
+            self.assertIsNone(sdlc.trigger_read(self.p, pid), pid)
+
+    def test_the_read_is_the_steps_own_command_and_only_its_idle_starts_no_run(self):
+        self.assertEqual(self.read("idle", 0), "the gate says idle")  # nothing to do: no run
+        self.assertIsNone(self.read("-", 0))  # work: the run is recorded as any start
+        self.assertIsNone(self.read("idle", 1))  # a read that failed is never taken for idle: the run says why
+        self.assertIsNone(flow.trigger_idle(self.p, "route", executor="session"))  # the run decides
+        run_id = runlog.start(SHOP, str(self.repo), "look-first").id  # the step in a run gives the same answer
+        self.ctl.write_text("idle 0\n")
+        flow.execute(self.p, run_id, "look")
+        view = flow.advance(self.p, runlog.get(run_id))
+        self.assertEqual((view["state"], view.get("result")), ("done", "ok"))
+
+    def test_check_names_each_flow_that_decides_at_its_trigger(self):
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            self.assertEqual(sdlc.main(["check"], config.load(self.repo)), 0)
+        self.assertIn("decides at its trigger: look-first (its step `look` reads; `idle` starts no run)", out.getvalue())
+        self.assertNotIn("look-elsewhere (", out.getvalue())
+
+
 class Routing(Outcomes):
     def test_an_ok_exit_jumps_and_a_pass_goes_on(self):
         run_id = self.start()

@@ -210,6 +210,12 @@ class FlowActivities:
                 # need: a schedule's or an event's start too, before any spend
                 if said := factory_starts.check(project, ref.process, "engine", inp.target, inp.subject, kinds):
                     return FlowStart(ok=False, reason=said)
+                # a flow that decides at its trigger (sdlc.trigger_read): an event's or a schedule's start that its first
+                # step's own read finds idle records no run; any other answer, or a failed read, records it as before
+                if inp.trigger in ("event", "schedule") and (idle := factory_flow.trigger_idle(
+                        project, ref.process, target=inp.target, subject=inp.subject, data=inp.data, who=inp.who,
+                        trigger=inp.trigger, event=inp.event)) is not None:
+                    return FlowStart(ok=False, idle=True, reason=f"nothing to do: {idle}")
                 light = not factory_flow.needs_checkout(project, ref.process)
                 if factory_flow.start_ref(project, ref.process, inp.data) is None:
                     named = project.processes[ref.process]["starts_at"]
