@@ -106,7 +106,8 @@ class LinearProcessWorkflow(ProcessWorkflowBase):
 ## 4. Configuration is passed in
 
 `ProcessSettings` (frozen dataclass, like `TemporalSettings`): project root, process glob, workflow-schedule glob,
-default interpreter, default timezone, cron jitter, default overlap policy, catchup window, runs-list limit. The task
+default interpreter, default timezone, cron jitter (none by default: a schedule starts when its cron says; a
+product that wants its load spread passes one), default overlap policy, catchup window, runs-list limit. The task
 queue comes from `TemporalSettings` (one owner). FamilyOffice builds it from its settings on every call (its tests
 patch settings), and the runtime never imports product config. Workflow code never sees it.
 
