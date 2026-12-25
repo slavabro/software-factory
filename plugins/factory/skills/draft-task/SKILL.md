@@ -8,8 +8,9 @@ metadata:
 # Draft a task
 
 A person wrote what they want in their own words. You turn it into one task they can approve as it stands. The
-prompt's `backlog` input is a file with their words, the values each field may hold, the open and lately closed
-tasks, the open pull requests with the files they change, and the other drafts waiting.
+prompt's `backlog` input is a file with their words, the values each field may hold, every task (open ones, then
+closed ones newest first, each whole), the open pull requests with the files they change, and the other drafts
+waiting. Read it a part at a time if it is long.
 
 ## 1. Understand the ask
 

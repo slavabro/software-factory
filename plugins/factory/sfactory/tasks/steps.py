@@ -603,14 +603,21 @@ def move(env: Mapping[str, str], cwd: Path) -> str:
 
 
 def _choices(env: Mapping[str, str], cwd: Path) -> tuple[runlog.Run, Tracker, list[Task], list[str], list[str]]:
-    """The run, its tracker, the tracker's tasks, and the kinds and plans a new task may name."""
+    """The run, its tracker, its tasks, and the kinds and plans a new task may name. The tasks are the projection the
+    feed keeps (tasks/store.py), not the whole tracker read again per draft; a project whose feed has not read this
+    tracker yet is read once here, and the projection keeps it: only when the feed's own next read would be its first
+    (engine/feedkinds.py), whose moves are a baseline that fires no event, so no `task.*` event is lost."""
     run, root, _, tracker = context(env, cwd)
     cfg = config_mod.governing(root, run.project, run.id)
     try:
         kinds, buckets = ([v for v, _ in targets.CHOICE_BY_OF[of].options(cfg, "")] for of in ("kinds", "buckets"))
     except targets.TargetError as e:
         raise StepError(str(e)) from None
-    return run, tracker, list(tracker.tasks()), kinds, buckets
+    store = TaskStore()
+    feed = store.feed(run.project)
+    if feed is None or feed.source != tracker.where() or not feed.read_at:
+        store.apply(run.project, tracker.where(), tracker.tasks(), full=True, buckets=tracker.buckets())
+    return run, tracker, store.tasks(run.project), kinds, buckets
 
 
 def _keep(env: Mapping[str, str], files: Mapping[str, str], summary: str) -> str:

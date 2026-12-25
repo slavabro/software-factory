@@ -381,6 +381,22 @@ class Steps(unittest.TestCase):
         return {"FACTORY_RUN": run.id, "FACTORY_RESULT": str(result),
                 **{f"FACTORY_DATA_{k.upper()}": v for k, v in data.items()}}
 
+    def test_intake_compares_with_the_projection_and_fills_it_when_the_feed_has_not_read_the_tracker(self):
+        """§4.9: the drafting step reads the tasks the feed keeps, never the whole tracker per draft; a project whose
+        feed has not read this tracker yet is read once, and the projection keeps it for the next."""
+        self.tracker.create(Draft(title="Search the backlog", kind="feature", bucket="M1"))
+        run = runlog.start(self.project, str(self.repo), "task-intake")
+        env = {**self.env(run, ask="search tasks"), "FACTORY_OUT": str(self.base / "out")}
+        self.assertIsNone(TaskStore().feed(self.project))
+        steps.intake_context(env, self.repo, gh="false")
+        self.assertEqual([t.title for t in TaskStore().tasks(self.project)], ["Search the backlog"])
+        draft = self.base / "draft.json"
+        draft.write_text(json.dumps({"title": "Filter", "body": "No filter.", "kind": "feature"}))
+        with mock.patch.object(type(self.tracker), "tasks", side_effect=AssertionError("read the tracker")):
+            steps.intake_context(env, self.repo, gh="false")
+            steps.intake_check({**env, "FACTORY_IN_DRAFT": str(draft)}, self.repo)
+        self.assertIn("Search the backlog", (self.base / "out" / "backlog.md").read_text())
+
     def test_apply_creates_the_task_names_it_on_the_run_and_leaves_its_event(self):
         run = runlog.start(self.project, str(self.repo), "task-apply")
         env = self.env(run, action="task.create", title="Feeds", kind="feature", bucket="M1", blocked_by="")
