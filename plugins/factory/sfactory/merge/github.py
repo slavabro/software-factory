@@ -8,7 +8,7 @@ import time
 from pathlib import Path
 from urllib.parse import quote
 
-from .. import gh
+from .. import gh, runner
 from .checks import State, judge
 from .decide import Policy, standing
 from .forge import ForgeError
@@ -120,12 +120,14 @@ class GitHubForge:
 
     def delete_branch(self, branch: str) -> str:
         try:
-            self._api(f"{REPO}/git/refs/heads/{quote(branch, safe='/')}", timeout=WRITE, method="DELETE")
+            self._api(f"{REPO}/git/refs/heads/{quote(branch, safe='/')}", method="DELETE")
         except ForgeError as e:
             return f"the remote branch stays ({e})"
         try:  # -d, not -D: commits that never reached the PR stay
-            ok = (self.runner or subprocess.run)(["git", "branch", "-d", branch], cwd=self.root, capture_output=True,
-                                                 text=True, timeout=READ, stdin=subprocess.DEVNULL).returncode == 0
+            argv = ["git", "branch", "-d", branch]
+            done = (self.runner(argv, cwd=self.root, capture_output=True, text=True, stdin=subprocess.DEVNULL)
+                    if self.runner else runner.outside(argv, cwd=self.root))
+            ok = done.returncode == 0
         except (OSError, subprocess.TimeoutExpired):
             ok = False
         return "branch deleted" if ok else "remote branch deleted; local branch kept (held by a worktree or unmerged)"
@@ -152,7 +154,7 @@ class GitHubForge:
 
     def commit_checks(self, sha: str) -> tuple[Check, ...]:
         try:  # each run's latest attempt, every one
-            found = gh.api_all(self.root, f"{REPO}/commits/{sha}/check-runs", "check_runs", run_=self.runner, timeout=READ)
+            found = gh.api_all(self.root, f"{REPO}/commits/{sha}/check-runs", "check_runs", run_=self.runner)
         except gh.GhError as e:
             raise ForgeError(str(e)) from None
         return tuple(_check(r) for r in found if r.get("name"))
