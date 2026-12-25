@@ -346,7 +346,7 @@ class Readings:
         """How fresh each reading is kept: engine.toml's `[readings."<kind>"] fresh_seconds`, else the reader's own."""
         for kind, kept in self._kept.items():
             fresh = (table.get(kind) or {}).get("fresh_seconds", kept.declared.fresh)
-            if fresh != kept.fresh:
+            if fresh != kept.reader.fresh:  # changed since it was last tuned
                 kept.tune(fresh)
 
     def overview(self) -> list[dict[str, Any]]:

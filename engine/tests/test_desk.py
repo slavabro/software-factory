@@ -247,11 +247,14 @@ class GitHubReadTest(unittest.TestCase):
         self.assertEqual(repos.ci_from_runs([]).state, "none")
 
     def test_a_failed_read_keeps_the_last_value_and_is_cached(self):
-        quick = {k: Reader(k, "GitHub", fresh=0, stale=60) for k in ("github.ci", "github.prs")}
-        gh = repos.GitHub(Readings(background=False, readers=quick))
+        readers = {k: Reader(k, "GitHub", fresh=60, stale=600) for k in ("github.ci", "github.prs")}
+        readings = Readings(background=False, readers=readers)
+        gh = repos.GitHub(readings)
         with mock.patch.object(repos, "run_gh", return_value=[]), \
              mock.patch.object(repos, "default_branch", return_value="main"):
             first = gh.repo(self.root)
+        for kind in readers:
+            readings.of(kind).expire(wait=False)  # old: the next look reads again
         self.assertEqual((first.ci.value, first.prs.value, first.ci.error), (repos.CI("none"), (), ""))
         with mock.patch.object(repos, "run_gh", side_effect=repos.GhError("gh failed: offline")) as gh_call, \
              mock.patch.object(repos, "default_branch", return_value="main"):

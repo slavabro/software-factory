@@ -293,6 +293,22 @@ def set_feed(settings: EngineSettings, feed: str, values: dict[str, int], who: W
     return log_action(settings, who, "feed-setting", feed, before.get("feeds", {}).get(feed), after["feeds"][feed])
 
 
+def set_reading(settings: EngineSettings, kind: str, fresh_seconds: int, who: Who = "cli") -> Change:
+    """How fresh a reading is kept (engine.toml `[readings."<kind>"] fresh_seconds`): whole seconds, from 1 to below its
+    stale age. The Desk takes it at its next page."""
+    if problem := settings_mod.reading_problem(kind, {"fresh_seconds": fresh_seconds}):
+        raise OpError(f"{kind}: {problem}")
+
+    def change(data: dict[str, Any]) -> None:
+        data.setdefault("readings", {}).setdefault(kind, {})["fresh_seconds"] = fresh_seconds
+    try:
+        before, after = install.edit_settings(change)
+    except install.SettingsRefused as e:
+        raise OpError(str(e)) from None
+    return log_action(settings, who, "reading-setting", kind, before.get("readings", {}).get(kind),
+                      after["readings"][kind])
+
+
 def set_deploy_source(settings: EngineSettings, changes: dict[str, str], who: Who = "cli") -> Change:
     """Set keys of `deploy-source.toml` (where the engine's code comes from, and when it ships by itself)."""
     try:

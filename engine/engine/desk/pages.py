@@ -117,13 +117,26 @@ def shown(read: Reading[Any], value_html: str, quiet: bool = False) -> str:
     return str(ui.reading(value_html, read.age(), read.error, read.stale(), read.source, quiet))
 
 
+READ_AGAIN = "read-again"  # the page's one form for Try again (layout writes it, with the form token)
+
+
+def try_again(read: Reading[Any]) -> str:
+    """A failed reading's Try again: the reading-again action for its kind, through the page's one form (a person's
+    event; the API's and the CLI's `reading-again` is the same service). "" when it didn't fail."""
+    if not read.error or read.reader is None:
+        return ""
+    return (f' <button type="submit" class="quiet" form="{READ_AGAIN}" name="kind" value="{e(read.reader.kind)}">'
+            "Try again</button>")
+
+
 def as_of(*reads: Reading[Any], now: float | None = None) -> str:
     """When a section's live values were read: the one that says the most (failed, then stale, then oldest), its age
-    taken at `now` (the page's own moment; the clock when None)."""
+    taken at `now` (the page's own moment; the clock when None). A failed one offers to try again now."""
     if not reads:
         return ""
     worst = max(reads, key=lambda r: (r.read_at is None, bool(r.error), r.stale(now), r.age(now) or 0.0))
-    return str(ui.as_of(worst.age(now), worst.source, worst.error, worst.stale(now)))
+    said = str(ui.as_of(worst.age(now), worst.source, worst.error, worst.stale(now)))
+    return said.replace("</p>", try_again(worst) + "</p>", 1) if worst.error else said
 
 
 def read_note(read: Reading[Any] | None, what: str) -> str:
@@ -235,7 +248,7 @@ ACTIONS = ("production-deploy", "production-approve", "production-rollback", "pr
            "remove-repo", "deploy", "flow-change",
            "draft-add", "draft-undo", "draft-discard", "draft-publish",
            "sdlc-init", "answer", "discuss", "trust-stop", "flow-run", "flow-stop", "flow-resume", "template-override", "ci-use", "ci-tick", "ci-settings",
-           "act", "flow-projects", "task-sync", "tasks-settings")
+           "act", "flow-projects", "task-sync", "tasks-settings", "reading-set", "reading-again")
 CONFIRM = ("production-deploy", "production-approve", "production-rollback", "production-pause", "production-retire",
            "production-resume", "production-settings", "deploy-source-set", "fleet-remove", "spend-on", "remove-repo", "deploy", "flow-change", "sdlc-init", "flow-run", "flow-stop", "flow-resume",
            "draft-publish", "template-override", "ci-use", "ci-settings", "act", "flow-projects", "tasks-settings")
@@ -322,10 +335,11 @@ def _s(n: int) -> str:
 class DeskSettings(EngineSettings):
     """The engine's settings with what every page's frame shows, as the server read it (a page reads nothing)."""
     shell: ops.FrameState = ops.FrameState()
+    form: str = ""  # the desk's form token: the page's Try again posts with it (READ_AGAIN)
 
 
-def framed(settings: EngineSettings, shell: ops.FrameState) -> DeskSettings:
-    return DeskSettings(**{f.name: getattr(settings, f.name) for f in fields(EngineSettings)}, shell=shell)
+def framed(settings: EngineSettings, shell: ops.FrameState, form: str = "") -> DeskSettings:
+    return DeskSettings(**{f.name: getattr(settings, f.name) for f in fields(EngineSettings)}, shell=shell, form=form)
 
 
 def project_url(project: str, tab: str = "backlog") -> str:
@@ -401,7 +415,10 @@ def layout(title: str, here: str, settings: EngineSettings, live: Live | None, b
             waits = (f'<a href="{INBOX}?{urlencode({"project": project})}">'
                      f'{mark("waiting", f"{n} wait{_s(n)} for you")}</a>') if n else ""
             top = str(head(project_label(project), pills=waits)) + str(ui.tabs("Project", places))
-    return document(title, here, (top or str(head(title, back=back))) + body, sections(shell), status)
+    again = (f'<form id="{READ_AGAIN}" method="post" action="/act/reading-again" hidden>'
+             f'<input type="hidden" name="form" value="{e(settings.form)}"></form>'
+             if isinstance(settings, DeskSettings) and settings.form else "")
+    return document(title, here, (top or str(head(title, back=back))) + body + again, sections(shell), status)
 
 
 def tab_back(project: str, tab: str) -> tuple[str, str]:
@@ -1057,10 +1074,35 @@ def feeds_html(views: list[Any]) -> str:
               'machine.</p>')
 
 
+def readings_html(readers: list[dict[str, Any]], form: str) -> str:
+    """Every reading the Desk keeps (Readings.overview): where it reads, how fresh it is kept, changed here (the
+    reading-set action; its own when unset), past what age a page calls it stale, and its keys kept and failed, with
+    Try again for those."""
+    rows = []
+    for r in readers:
+        own = "" if r["fresh_seconds"] == r["declared_fresh_seconds"] else \
+            f'<div class="note">its own: {ui_fmt.duration(r["declared_fresh_seconds"])}</div>'
+        fresh = (f'<form class="inline" method="post" action="/act/reading-set"><input type="hidden" name="form" '
+                 f'value="{e(form)}"><input type="hidden" name="kind" value="{e(r["kind"])}">'
+                 f'<input type="number" name="fresh_seconds" min="1" max="{int(r["stale_seconds"]) - 1}" '
+                 f'value="{int(r["fresh_seconds"])}" aria-label="seconds {e(r["kind"])} is kept"> s '
+                 f'<button type="submit" class="quiet">Save</button></form>{own}')
+        failed = (f'{r["failed"]} failed <button type="submit" class="quiet" form="{READ_AGAIN}" name="kind" '
+                  f'value="{e(r["kind"])}">Try again</button>') if r["failed"] else ""
+        rows.append([f'<code>{e(r["kind"])}</code><div class="note">{e(r["source"])}</div>', fresh,
+                     e(ui_fmt.duration(r["stale_seconds"])), f'{r["kept"]}' + (f" · {failed}" if failed else "")])
+    return (table([Col("Reading"), Col("Read again after"), Col("Stale after"), Col("Kept")], rows)
+            + '<p class="note">Each is read again behind the pages once it is this old, and a page shows its answer '
+              'when the read ends; a failed one is tried again then, or now with Try again. The same through the API '
+              'and <code>factory engine do reading-set kind=… fresh_seconds=…</code>.</p>')
+
+
 def engine_page(settings: EngineSettings, live: Live, plan: ops.DeployPlan | None, deploys: list[ops.DeployRun],
-                form: str = "", feeds: list[Any] | None = None, feeds_read: Reading[list[Any]] | None = None) -> str:
+                form: str = "", feeds: list[Any] | None = None, feeds_read: Reading[list[Any]] | None = None,
+                readers: list[dict[str, Any]] | None = None) -> str:
     """`feeds`: every running feed, or None when there is no table; `feeds_read`: the kept read they came from (its age
-    joins the page's "as of"), or the failed one, whose reason the Feeds part says in their place."""
+    joins the page's "as of"), or the failed one, whose reason the Feeds part says in their place. `readers`: every
+    reading the Desk keeps, as it is in force."""
     reachable = (being_read() if live.reading
                  else mark("running", "Reachable") if live.reachable
                  else mark("stopped", "Not answering") + f' <span class="note">{e(live.error)}</span>')
@@ -1101,7 +1143,7 @@ def engine_page(settings: EngineSettings, live: Live, plan: ops.DeployPlan | Non
     else:
         feeds_part = ""
     body = (system_tabs("/engine") + lede(finding) + (as_of(*kept) if kept else "") + part("Builds", build_rows(live)) + part("Deploying new code", source_section(plan, deploys, form))
-            + feeds_part
+            + feeds_part + (part("Readings", readings_html(readers, form)) if readers else "")
             + part("Upkeep", upkeep) + part("Settings", settings_facts + plumbing))
     return layout("System", "/engine", settings, live, body)
 
