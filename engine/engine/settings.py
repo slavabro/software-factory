@@ -10,6 +10,8 @@ max_parallel = 10         # run places: task runs working at once on this machin
                           # cores. Each holds a worktree, an agent session and the project's environment ([dispatch]
                           # max_parallel: a project's own)
 world_pause_seconds = 60  # how long a step the outside world failed waits before its one rerun (its own Retry-After wins)
+heartbeat_timeout_seconds = 180  # how long a running step's worker may go unheard before Temporal takes it as lost
+                          # (engine/liveness.py): the one bound on any activity. A step itself takes what it takes.
 time_zone = "Asia/Jerusalem"  # the company's zone: flows' cron schedules, "today" on the Desk; default: the system's
 machine = "home-mbp"      # this machine's fleet id (docs/designs/fleet.md); default: from its host name
 listen = "127.0.0.1:8245" # where the Desk and its API listen; loopback by default (only this machine)
@@ -71,11 +73,13 @@ DEPLOYMENT = "factory-engine"
 KEYS = {
     "repos", "server_host", "server_port", "ui_port", "unattended", "time_zone", "machine", "listen", "public_url",
     "network_encrypts", "feeds", "control_plane_url", "max_parallel", "discuss_in", "world_pause_seconds", "at_once",
+    "heartbeat_timeout_seconds",
 }
 FEED_KEYS = {"pull_seconds", "reconcile_seconds"}
 OWN_ACTIONS = {"repos": "add-repo and remove-repo", "unattended": "spend-on and spend-off", "feeds": "feed-set",
                "max_parallel": "at-once-set", "at_once": "at-once-set"}
-AT_START = frozenset({"listen", "server_host", "server_port", "ui_port"})  # read once, when the engine's processes start
+# read once, when the engine's processes start
+AT_START = frozenset({"listen", "server_host", "server_port", "ui_port", "heartbeat_timeout_seconds"})
 MACHINE_ID = re.compile(r"[a-z0-9](?:[a-z0-9-]{0,38}[a-z0-9])?")
 
 
@@ -112,6 +116,11 @@ class EngineSettings:
     # how long a step the outside world failed waits before its one rerun, when its failure gives no later Retry-After
     # chosen: how soon a service, a network or a tool outside the factory comes back can't be seen from here
     world_pause_seconds: int = 60
+    # how long a running activity's worker may go unheard before Temporal takes it as lost and its run goes on without
+    # it (engine/liveness.py: the one bound on any activity; what a step takes is its own)
+    # chosen: a worker's death has no event Temporal hears; only its silence. A person weighs a lost worker noticed
+    # sooner against a busy machine's pause taken for one
+    heartbeat_timeout_seconds: int = 180
     time_zone: str = field(default_factory=local_time_zone)  # what flows' cron schedules mean
     machine: str = field(default_factory=install.default_machine)
     listen: str = "127.0.0.1:8245"
@@ -223,4 +232,7 @@ def parse(raw: dict[str, Any], path: Path | str = "engine.toml") -> EngineSettin
     raw["at_once"] = atonce.parse(raw.get("at_once"), str(path))
     if "world_pause_seconds" in raw and (type(raw["world_pause_seconds"]) is not int or raw["world_pause_seconds"] < 0):
         raise ValueError(f"{path}: world_pause_seconds is a whole number of seconds, 0 or more")
+    if "heartbeat_timeout_seconds" in raw and (type(raw["heartbeat_timeout_seconds"]) is not int
+                                               or raw["heartbeat_timeout_seconds"] < 1):
+        raise ValueError(f"{path}: heartbeat_timeout_seconds is a whole number of seconds, at least 1")
     return EngineSettings(**raw)

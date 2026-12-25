@@ -964,7 +964,7 @@ class RequestWaitsTest(unittest.TestCase):
                     if isinstance(n, ast.Call) and n.args and isinstance(n.args[0], ast.Constant)
                     and n.args[0].value == "production_request")
         given = {k.arg: ast.unparse(k.value) for k in call.keywords}
-        self.assertEqual((given["start_to_close_timeout"], given["heartbeat_timeout"]), ("UNTIL_IT_ENDS", "HEARTBEAT_TIMEOUT"))
+        self.assertFalse({"start_to_close_timeout", "heartbeat_timeout"} & set(given))  # the one rule's (engine/liveness.py)
 
 
 if __name__ == "__main__":

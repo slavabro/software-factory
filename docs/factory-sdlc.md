@@ -643,7 +643,7 @@ lost its worker fails the step `world`, which waits the world's pause and runs a
 the machine slept through the lost session (the machine's own record of its sleep shows a sleep during the attempt, before the server gave the session up), the step ends interrupted instead, with no class, and runs again at once in its own session, going on from where it stopped (a client that cannot resume starts afresh with the step's whole prompt); a script step the world failed waits the same pause and runs again. Either runs again once for each cause (below). The pause is the failure's own
 `retry_after` (an ISO time a step's result file may give, a service's Retry-After) when that is later, else engine.toml
 `world_pause_seconds` (60): how soon something outside the factory comes back can't be seen from here. It is the only
-wait before a rerun; a person's or an event's wait is their own. The ruler counts failed runs by class (`factory sdlc ruler`); a run
+wait before a rerun; a person's or an event's wait is their own. A step has no time of its own; the engine knows a lost worker by its silence alone, past engine.toml `heartbeat_timeout_seconds` (180), the one bound on any step, while the run page shows a running step's last word and how long it has been quiet. The ruler counts failed runs by class (`factory sdlc ruler`); a run
 that failed outside any step is the world's, and a step a person resumed keeps its class beside the mark
 (`resumed:change`). The line's limits on the ruler's numbers, and the stop rule, are `[limits]` (docs/factory-toml.md). A script step that fails ends with an exit code. The codes in
 its `transient_exits` (by default `[75]`, sysexits' "temporary failure": `causes.TEMPFAIL`, which the catalog's reader

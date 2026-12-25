@@ -24,7 +24,6 @@ import types
 import unittest
 from typing import Any
 from collections.abc import Callable
-from datetime import timedelta
 from pathlib import Path
 from unittest import mock
 
@@ -185,6 +184,8 @@ def make_flow_repo(base: Path) -> Path:
 class EngineCase(unittest.IsolatedAsyncioTestCase):
     """A real local Temporal server, the real worker and activities, and a repo of flows."""
 
+    engine_settings: dict[str, Any] = {}  # a case's own engine.toml values
+
     def make_repo(self) -> Path:
         return make_flow_repo(self.base)
 
@@ -205,7 +206,8 @@ class EngineCase(unittest.IsolatedAsyncioTestCase):
             patch.start()
             self.addCleanup(patch.stop)
         # the world's pause: a second, not a minute
-        self.settings = EngineSettings(repos=(str(self.repo),), time_zone="UTC", world_pause_seconds=1)
+        self.settings = EngineSettings(repos=(str(self.repo),), time_zone="UTC", world_pause_seconds=1,
+                                       **self.engine_settings)
         tasks_store.TaskStore().apply("local/demo", "memory", [  # the tasks its runs are on (targets.check finds them)
             tasks_model.Task(key=f"T-{n}", title=f"Task {n}", updated="2026-12-01T00:00:00Z") for n in range(1, 5)])
         self.build = f"test-{uuid.uuid4().hex[:8]}"
@@ -948,9 +950,10 @@ class WorldTimeoutTest(EngineCase):
     """An agent step whose session timed out (a hang with no sleep: its heartbeat never reached the server) on
     Temporal's one try failed because of the world. The step runs again by itself after a pause, in its own session, and no person is asked."""
 
+    engine_settings = {"heartbeat_timeout_seconds": 10}  # a lost worker noticed in seconds, not minutes
+
     async def asyncSetUp(self):
-        short = (mock.patch.dict(flow_wf.AGENT_OPTIONS, {"heartbeat_timeout": timedelta(seconds=10)}),
-                 # the workflow's own numbers, read as it runs: outside the sandbox, which imports its own copy
+        short = (  # the workflow's own numbers, read as it runs: outside the sandbox, which imports its own copy
                  mock.patch.object(worker_mod, "build_workflow_runner", lambda *_: UnsandboxedWorkflowRunner()))
         for patch in short:
             patch.start()
@@ -977,6 +980,8 @@ class SleptTimeoutTest(EngineCase):
     `interrupted`: no verdict, no failure counted, and it runs again. The evidence is the machine's own record of its
     sleep (engine/sleeps.py), read when the step ends; the attempt keeps none of its own."""
 
+    engine_settings = {"heartbeat_timeout_seconds": 10}  # a lost worker noticed in seconds, not minutes
+
     async def asyncSetUp(self):
         real = agent_acts.activity.heartbeat
         sent: list[tuple] = []
@@ -995,8 +1000,7 @@ class SleptTimeoutTest(EngineCase):
                 return
             real(*details)
 
-        patches = (mock.patch.dict(flow_wf.AGENT_OPTIONS, {"heartbeat_timeout": timedelta(seconds=10)}),
-                   mock.patch.object(worker_mod, "build_workflow_runner", lambda *_: UnsandboxedWorkflowRunner()),
+        patches = (mock.patch.object(worker_mod, "build_workflow_runner", lambda *_: UnsandboxedWorkflowRunner()),
                    mock.patch.object(agent_acts, "HEARTBEAT_EVERY", 0.5),
                    mock.patch.object(agent_acts.activity, "heartbeat", once))
         for patch in patches:

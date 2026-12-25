@@ -4,7 +4,6 @@ stuck is re-run."""
 
 from __future__ import annotations
 
-from datetime import timedelta
 
 from temporalio import workflow
 from temporalio.common import RetryPolicy, VersioningBehavior

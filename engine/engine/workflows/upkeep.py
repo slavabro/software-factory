@@ -5,7 +5,6 @@ and it is the one net for what could not be sent when it happened: the news owed
 
 from __future__ import annotations
 
-from datetime import timedelta
 
 from temporalio import workflow
 from temporalio.common import RetryPolicy, VersioningBehavior
