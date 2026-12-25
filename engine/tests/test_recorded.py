@@ -55,7 +55,8 @@ class RecordedTest(unittest.IsolatedAsyncioTestCase):
     def test_every_service_change_waits_for_its_record(self):
         """A service function that starts or signals a workflow waits for the record, or says here why it need not:
         the wait is also what holds the machine until the worker holds it (recorded)."""
-        exempt = {"move_upkeep": "the engine's own upkeep: no page waits"}
+        exempt = {"move_upkeep": "the engine's own upkeep: no page waits",
+                  "_tell_held": "the signal alone: release_held waits for its record; the upkeep pass has no page"}
         missing = []
         for name in ("ops.py", "actions.py", "backlog.py", "production.py"):
             tree = ast.parse((Path(__file__).resolve().parents[1] / "engine" / name).read_text())
