@@ -47,7 +47,10 @@ TRACKER_OPS = ("tasks", "get", "create", "update", "changes", "buckets", "setup"
 #   wait   the build waits for the file `go-<task>` beside the repo
 #   skill  the build changes a skill (skills/<task>.md), a path the project's `evals` tier covers
 #   review the review gate reports a major finding once: the bar sends it back to the build
-# Every build writes work/<task>.txt; the sync resolves a merge by keeping both sides.
+#   same   sent back, the build changes nothing
+# Every build writes work/<task>.txt, and a build sent back adds a line to work/<task>.rounds: it acts on what sent
+# it back (the run asks a person when a step comes back to the work unchanged: flow._no_progress); the sync resolves a
+# merge by keeping both sides.
 AGENT = r'''
 import json, os, re, subprocess, sys, time
 from pathlib import Path
@@ -96,6 +99,9 @@ if "wait" in does:
         time.sleep(0.1)
 Path("work").mkdir(exist_ok=True)
 Path("work", f"{task}.txt").write_text(f"the work of {task}\n")
+if not once("build") and "The person answered" not in prompt and "same" not in does:  # sent back: it acts on what it was told, as a build does
+    with open(Path("work", f"{task}.rounds"), "a") as f:
+        f.write("acted on what sent it back\n")
 if "shared" in does:
     with open("shared.txt", "a") as f:
         f.write(f"{task} was here\n")
@@ -419,6 +425,17 @@ class Scenario(EngineCase):
         self.assertEqual(self.ran(run_id)[:7], ["start", "build", "gate", "bar", "build", "gate", "bar"])
         self.assertIn("`work/x.txt`: the work is unnamed. Fix: name it.", self.calls_of("T-1")[1])  # to the build
         self.assertEqual((run.failures("bar"), run.failures("checks")), (1, 0))
+
+    async def test_a_build_sent_back_that_changes_nothing_asks_a_person_before_the_review_runs_again(self):
+        self.behave(T_1=["review", "same"])
+        async with self.worker:
+            await self.current()
+            run_id = await self.start("T-1")
+            await self.watch(lambda: factory_flow.asks_again(runlog.get(run_id)) == "gate", "it asks at the gate", run_id)
+            self.assertEqual(self.ran(run_id)[-4:], ["gate", "bar", "build", "gate"])
+            self.assertEqual(len(self.calls_of("T-1", "review-code")), 1)  # the same tree is not reviewed again
+            await self.result(await ops.answer_flow(self.client, self.settings, run_id, "gate", factory_flow.STOP))
+            await self.ended(run_id)
 
     async def test_a_flaky_check_passes_on_its_re_run_with_no_lap_through_the_build(self):
         self.behave(T_1=["flaky"])
