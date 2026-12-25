@@ -947,14 +947,25 @@ class FailureClassTest(EngineCase):
 
 
 class WorldTimeoutTest(EngineCase):
-    """An agent step whose session timed out (a hang with no sleep: its heartbeat never reached the server) on
-    Temporal's one try failed because of the world. The step runs again by itself after a pause, in its own session, and no person is asked."""
+    """An agent step whose session timed out (its worker lost: its beats stopped reaching the server, with no sleep) on
+    Temporal's one try failed because of the world. The step runs again by itself after a pause, in its own session,
+    and no person is asked."""
 
     engine_settings = {"heartbeat_timeout_seconds": 10}  # a lost worker noticed in seconds, not minutes
 
     async def asyncSetUp(self):
+        real, sent = agent_acts.activity.heartbeat, []
+
+        def lost(*details):  # the session's first beat reaches the server; the rest are lost, as a dead worker's
+            if details and isinstance(details[0], dict) and "pid" in details[0]:  # the session's own word
+                if sent:
+                    return
+                sent.append(details)
+            real(*details)
+
         short = (  # the workflow's own numbers, read as it runs: outside the sandbox, which imports its own copy
-                 mock.patch.object(worker_mod, "build_workflow_runner", lambda *_: UnsandboxedWorkflowRunner()))
+                 mock.patch.object(worker_mod, "build_workflow_runner", lambda *_: UnsandboxedWorkflowRunner()),
+                 mock.patch.object(agent_acts.activity, "heartbeat", lost))
         for patch in short:
             patch.start()
             self.addCleanup(patch.stop)
@@ -989,7 +1000,7 @@ class SleptTimeoutTest(EngineCase):
         self.addCleanup(isolation.SLEPT.clear)
 
         def once(*details):  # the agent's first beat reaches the server, the rest are lost as in a sleep
-            if details and isinstance(details[0], dict) and "output_bytes" in details[0]:
+            if details and isinstance(details[0], dict) and "pid" in details[0]:  # the session's own word
                 if sent:
                     return
                 sent.append(details)
@@ -1001,7 +1012,6 @@ class SleptTimeoutTest(EngineCase):
             real(*details)
 
         patches = (mock.patch.object(worker_mod, "build_workflow_runner", lambda *_: UnsandboxedWorkflowRunner()),
-                   mock.patch.object(agent_acts, "HEARTBEAT_EVERY", 0.5),
                    mock.patch.object(agent_acts.activity, "heartbeat", once))
         for patch in patches:
             patch.start()

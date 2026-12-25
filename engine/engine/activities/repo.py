@@ -16,13 +16,13 @@ from temporalio import activity
 from temporalio.exceptions import ApplicationError
 
 from engine import process, steps
+from engine import liveness
 from engine.liveness import heard
 from engine.factory import config, runner
 from engine.factory import flow as factory_flow
 from engine.models import RunPaths, StepInput, StepResult
 
 NOT_OPTED_IN = steps.NOT_OPTED_IN
-HEARTBEAT_EVERY = 30.0
 
 
 
@@ -66,16 +66,14 @@ async def prepare_worktree(inp: StepInput) -> StepResult:
         sys.executable, "-m", "engine.steps", "prepare",
         stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True,
     )
+    liveness.says(lambda: heard("making the worktree and running the repo's setup", Path(inp.paths.log)))
     task = asyncio.ensure_future(proc.communicate(inp.model_dump_json().encode()))
     try:
-        while not task.done():
-            activity.heartbeat(heard("making the worktree and running the repo's setup", Path(inp.paths.log)))
-            await asyncio.wait({task}, timeout=HEARTBEAT_EVERY)
+        out, err = await task  # until it ends: its worker beats for it meanwhile (engine/liveness.py)
     except asyncio.CancelledError:
         await asyncio.to_thread(process.kill_group, proc.pid)
         task.cancel()
         raise
-    out, err = task.result()
     if proc.returncode:
         raise ApplicationError(f"prepare crashed: {err.decode()[-1000:]}", type="PrepareCrashed")
     result = json.loads(out.decode().strip().splitlines()[-1])

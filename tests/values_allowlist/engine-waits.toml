@@ -11,7 +11,5 @@ entries = [
 
   "engine/engine/workflows/rollout.py | const DEPLOY_WITHIN",
   "engine/engine/workflows/rollout.py | const POLL",
-  "engine/engine/workflows/rollout.py | const READ_TIME",
   "engine/engine/workflows/support.py | const KEEP_TRYING",
-  "engine/engine/workflows/support.py | const TRY",
 ]

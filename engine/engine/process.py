@@ -111,10 +111,10 @@ class WorktreeLock:
         """Take the worktree now, or False when a session holds it."""
         return self._take(blocking=False)
 
-    async def held(self, beat: Callable[[], None], every: float) -> None:
+    async def held(self) -> None:
         """Take the worktree once the session that holds it ends: its end releases the lock (flock), the event this
-        waits for, with no time of its own. `beat` is called every `every` seconds meanwhile (the activity's heartbeat,
-        so the server and a person see it alive and can stop it). Stopped while it waits, it never holds it after."""
+        waits for, with no time of its own. Its activity is beaten for meanwhile (engine/liveness.py), so the server
+        and a person see it alive and can stop it. Stopped while it waits, it never holds it after."""
         if self.acquire():
             return
         loop = asyncio.get_running_loop()
@@ -128,10 +128,7 @@ class WorktreeLock:
                 self.release()
         threading.Thread(target=wait, name=f"worktree-lock {self.path.parent.name}", daemon=True).start()
         try:
-            while not took.done():
-                await asyncio.wait({took}, timeout=every)
-                if not took.done():
-                    beat()
+            await took
         except asyncio.CancelledError:
             took.cancel()  # the thread releases what it takes after this
             raise

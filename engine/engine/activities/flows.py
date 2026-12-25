@@ -58,7 +58,8 @@ from temporalio.service import RPCError, RPCStatusCode
 
 from engine import behind, discuss, factory
 from engine import prlisten, process, sleeps
-from engine.activities.repo import HEARTBEAT_EVERY, gone_on
+from engine import liveness
+from engine.activities.repo import gone_on
 from engine.liveness import heard
 from engine import settings as settings_mod
 from engine.recorded import confirmed
@@ -667,19 +668,15 @@ class FlowActivities:
 
         await asyncio.to_thread(process.kill_stale, record)  # a command a dead worker left running
         was = await asyncio.to_thread(lambda: runlog.waiting(r) if (r := runlog.get(inp.run_id)) else None)
-        # the commands run until they end: the activity says it is alive while they run, and a cancel (the run
-        # stopped, the worker shutting down) takes the running command's whole group
-        task = asyncio.ensure_future(asyncio.to_thread(go))
+        # the commands run until they end: their worker beats for them, saying what runs and when its log last grew
+        # (engine/liveness.py), and a cancel (the run stopped, the worker shutting down) takes the command's whole group
         log = Path(flow_paths(self.settings, inp.ref, inp.run_id).log)
+        liveness.says(lambda: heard(f"running {inp.step}'s commands", log))
         try:
-            while not task.done():
-                if activity.in_activity():  # called as a plain function too (a test, a step run again by hand)
-                    activity.heartbeat(heard(f"running {inp.step}'s commands", log))
-                await asyncio.wait({task}, timeout=HEARTBEAT_EVERY)
+            done = await asyncio.to_thread(go)
         except asyncio.CancelledError:
             await asyncio.to_thread(process.kill_stale, record)
             raise
-        done = task.result()
         await asyncio.to_thread(report_current, inp.ref, inp.run_id)
         run = runlog.get(inp.run_id)
         assert run is not None
@@ -829,10 +826,7 @@ class FlowActivities:
         task = asyncio.ensure_future(prlisten.serve(set(inp.urls), forge.listen, read, now, poked,
                                                     at_once=self.settings.at_once.streams))
         try:
-            while not task.done():
-                if activity.in_activity():
-                    activity.heartbeat()
-                await asyncio.wait({task}, timeout=HEARTBEAT_EVERY)
+            await asyncio.wait({task})  # until it ends: its worker beats for it meanwhile (engine/liveness.py)
         except asyncio.CancelledError:
             task.cancel()
             await asyncio.gather(task, return_exceptions=True)
