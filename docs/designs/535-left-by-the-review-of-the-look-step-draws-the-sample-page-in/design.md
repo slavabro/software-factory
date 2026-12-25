@@ -1,6 +1,6 @@
 # #535: Left by the review of "The look step draws the sample page instead of the page the change touched" (#528)
 
-**Design:** reviewed
+**Design:** approved
 
 ## Description
 
@@ -290,3 +290,4 @@ Reuse `SESSION`, `MEMORY_PAGES`, `Replay`, `cfg_for`, `SERVE` and `BLOCK`. Run: 
 ## Open Questions
 
 - [x] Is `/flows/one` drawn by another page than `/flows`? Yes: `server.py` draws it with `flow_entry_page` inside the shared branch (see the Desk-test paragraph), so the mutation case is real.
+- [x] Where does `LOAD_SECONDS` live, given that the values guard's allowlist takes no new entries (approval note)? It stays in `providers/chrome.py`, the allowlisted place. The port gives `not_loaded(seconds)` in place of `NOT_LOADED`. Chrome passes its own `LOAD_SECONDS`, and the memory driver imports it from `.chrome` (the browser it stands in for), so it no longer types 30. Acceptance criterion 1's "defined once, in `port.py`" reads "defined once, in `providers/chrome.py`". The conformance suite asserts `port.not_loaded(chrome.LOAD_SECONDS)`.

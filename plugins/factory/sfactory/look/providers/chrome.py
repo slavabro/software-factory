@@ -6,12 +6,12 @@ from __future__ import annotations
 import base64
 import json
 import time
-import urllib.parse
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
-from ..port import MAX_HEIGHT, Shot, kept_errors, shot_for
+from ..port import (MAX_HEIGHT, NO_RESPONSE, UNMEASURED, Shot, answered, kept_errors, landing_fault, never_appeared,
+                    not_loaded, shot_for)
 from ..spec import Look
 from . import browser as browser_mod
 from . import cdp as cdp_mod
@@ -46,33 +46,33 @@ class ChromeDriver:
         cdp.forget()
         loader = cdp.call("Page.navigate", {"url": base + look.page}).get("loaderId")
         if cdp.event("Page.loadEventFired", LOAD_SECONDS) is None:
-            shot.why = f"the page did not finish loading in {LOAD_SECONDS} s"
+            shot.why = not_loaded(LOAD_SECONDS)
             return shot
         # the page's own response, not a frame's inside it (an iframe's document is a Document too, on its own loader)
         documents = [e for e in cdp.seen("Network.responseReceived")
                      if e.get("type") == "Document" and (loader is None or e.get("loaderId") == loader)]
         shot.status = documents[-1]["response"]["status"] if documents else None
         if shot.status is None:
-            shot.why = "the page sent no response"
+            shot.why = NO_RESPONSE
             return shot
         if shot.status >= 400:
-            shot.why = f"the page answered {shot.status}"
+            shot.why = answered(shot.status)
             return shot
-        landed = urllib.parse.urlsplit(str(self._value("location.href"))).path
-        if landed != urllib.parse.urlsplit(look.page).path:
-            shot.why = f"the page ended on {landed or 'no address'}, not the {look.page} the look names"
+        href = self._value("location.href")
+        if fault := landing_fault(href if isinstance(href, str) else None, look):
+            shot.why = fault
             return shot
         if look.wait:
             deadline = self.clock() + WAIT_SECONDS
             while not self._value(f"!!document.querySelector({json.dumps(look.wait)})"):
                 if self.clock() > deadline:
-                    shot.why = f"`{look.wait}` never appeared"
+                    shot.why = never_appeared(look.wait)
                     return shot
                 self.sleep(0.2)
         self.sleep(look.settle_ms / 1000)
         measured = self._value(MEASURE)
         if not isinstance(measured, dict) or not {"w", "c", "h", "dark"} <= set(measured):
-            shot.why = "the page could not be measured (its width, height and colour-scheme setting)"
+            shot.why = UNMEASURED
             return shot
         shot.scheme_applied = measured["dark"] == (scheme == "dark")
         shot.overflow_x = measured["w"] > measured["c"]

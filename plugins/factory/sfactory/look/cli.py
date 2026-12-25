@@ -1,6 +1,6 @@
 """`factory look DESIGN`: take the looks the design declares (the flow step `factory:look`); `--check` only says the
 declaration is well formed; `--plan` serves the app, requests each page and fails (1) when one does not answer with a success
-status, else writes what will be looked at, or cannot be (`factory:look-plan`); `--browser`
+status or ends on another path, else writes what will be looked at, or cannot be (`factory:look-plan`); `--browser`
 prints the browser this machine would use (the machine's `chrome` tool checks with it). Exit 0: every look ok, none
 declared, or none can be taken because `[look] serve` is empty (looks.md lists what is unverified); 1: a page did not
 draw (how it looks is evidence for the person, never a failure) or the design's block is wrong; 75: not looked (no browser, the app never ready, the browser failed)."""

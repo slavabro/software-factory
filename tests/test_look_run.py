@@ -236,11 +236,19 @@ class CliTest(Base):
         self.assertIn("docs/factory-toml.md#look", err)
         self.assertFalse((self.out / "looks.md").exists())
 
+    def test_plan_fails_when_the_page_redirects(self):
+        (self.root / "sub").mkdir()  # http.server answers /sub with a 301 to /sub/: the request ends on another path
+        code, _, err = self.main(["--plan", self.design(self.BLOCK.replace('page = "/"', 'page = "/sub"'))])
+        self.assertEqual(code, 1)
+        self.assertIn("look:home page /sub: the page ended on '/sub/'", err)
+        self.assertIn("docs/factory-toml.md#look", err)
+        self.assertFalse((self.out / "looks.md").exists())
+
     def test_plan_fails_when_the_page_times_out(self):
-        def slow(url: str, timeout: float) -> int:
+        def slow(url: str, timeout: float) -> run.Reply:
             if url.endswith("/slow"):
                 raise TimeoutError("timed out")
-            return 200
+            return run.Reply(200, url)
         cfg = cfg_for(self.root, f"serve = '{SERVE}'")
         looks, _ = spec.read(self.BLOCK.replace('page = "/"', 'page = "/slow"'), cfg.look)
         found = run.unservable(cfg, looks, self.out / "serve.log", fetch=slow)
@@ -249,7 +257,7 @@ class CliTest(Base):
 
     def test_plan_and_take_share_the_request_function(self):
         calls = []
-        with mock.patch.object(run, "request", lambda url, timeout=2: calls.append(url) or 200):
+        with mock.patch.object(run, "request", lambda url, timeout=2: calls.append(url) or run.Reply(200, url)):
             cfg = cfg_for(self.root, f"serve = '{SERVE}'")
             looks, _ = spec.read(self.BLOCK, cfg.look)
             self.assertEqual(run.unservable(cfg, looks, self.out / "serve.log", fetch=run.request), [])

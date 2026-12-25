@@ -135,12 +135,25 @@ def _resolve(expr: ast.expr, scope: dict[str, Any]) -> Any:
     return None
 
 
-def _drawn(node: ast.AST, scope: dict[str, Any]) -> set[Any]:
-    """The page functions a Desk branch draws its 200 answer with: the call that is `Response(200, ...)`'s body."""
-    return {f for n in ast.walk(node) if isinstance(n, ast.Call) and isinstance(n.func, ast.Name)
-            and n.func.id == "Response" and len(n.args) > 1 and isinstance(n.args[0], ast.Constant)
-            and n.args[0].value == 200 and isinstance(n.args[1], ast.Call)
-            and (f := _resolve(n.args[1].func, scope)) is not None}
+def _drawn(node: ast.If, path: str, scope: dict[str, Any]) -> set[Any]:
+    """The page functions the branch for `path` draws its 200 answer with: the call that is `Response(200, ...)`'s
+    body, in the branch's own `body` (never its `orelse`) and not in a nested `if` that tests only other paths."""
+    def calls(stmts: list[ast.stmt]) -> set[Any]:
+        found: set[Any] = set()
+        for stmt in stmts:
+            if isinstance(stmt, ast.If):
+                literals, _ = _paths(stmt.test, scope)
+                if literals and path not in literals:
+                    continue
+                found |= calls(stmt.body) | calls(stmt.orelse)
+                continue
+            for n in ast.walk(stmt):
+                if isinstance(n, ast.Call) and isinstance(n.func, ast.Name) and n.func.id == "Response" \
+                        and len(n.args) > 1 and isinstance(n.args[0], ast.Constant) and n.args[0].value == 200 \
+                        and isinstance(n.args[1], ast.Call) and (f := _resolve(n.args[1].func, scope)) is not None:
+                    found.add(f)
+        return found
+    return calls(node.body)
 
 
 def _delegate(body: list[ast.stmt]) -> str:
@@ -198,8 +211,8 @@ def desk_branches() -> dict[str, set[Any]]:
             into = _delegate(node.body)
             if prefix and not into:
                 raise AssertionError(f"a prefix branch whose pages cannot be listed: {ast.unparse(node.test)}")
-            calls = _drawn(node, scope)
             for path in literals:
+                calls = _drawn(node, path, scope)
                 if len(literals) < narrowest.get(path, len(literals) + 1):
                     found[path], narrowest[path] = set(), len(literals)
                 if len(literals) == narrowest[path]:
@@ -242,7 +255,20 @@ class PreviewKeepsStepWithDeskTest(unittest.TestCase):
         branches = desk_branches()
         self.assertIn("draws none of them", route_mismatch("/costs", "error", branches))  # the branch's error page is not its page
         self.assertIn("draws none of them", route_mismatch("/", "flows", branches))
+        self.assertIn("draws none of them", route_mismatch("/flows/one", "flows", branches))
         self.assertIn("no such path", route_mismatch("/nowhere", "overview", branches))
+
+    def test_the_walk_reads_only_a_branchs_own_body(self):
+        def a_page() -> str: return "a"
+        def b_page() -> str: return "b"
+        node = ast.parse(textwrap.dedent("""
+            if path == "/a":
+                return Response(200, a_page())
+            elif path == "/b":
+                return Response(200, b_page())
+            """)).body[0]
+        assert isinstance(node, ast.If)
+        self.assertEqual(_drawn(node, "/a", {"a_page": a_page, "b_page": b_page}), {a_page})
 
     def test_every_desk_page_is_a_route_or_named_with_its_reason(self):
         covered = set(samples.ROUTES) | set(samples.UNSAMPLED) | ASSETS | PREVIEW_OWN

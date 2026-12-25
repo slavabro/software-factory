@@ -21,6 +21,7 @@ from collections.abc import Iterable
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any, Protocol
+from urllib.parse import urlsplit
 
 from .spec import Look
 
@@ -65,6 +66,35 @@ def kept_errors(said: Iterable[str]) -> list[str]:
 
 def shot_for(look: Look, width: int, scheme: str, dest: Path) -> Shot:
     return Shot(look.id, look.page, width, scheme, dest.name)
+
+
+# Why a shot failed, one wording for every driver (the cases the contract above lists)
+NO_RESPONSE = "the page sent no response"
+UNMEASURED = "the page could not be measured (its width, height and colour-scheme setting)"
+
+
+def not_loaded(seconds: float) -> str:
+    """The page's load event did not fire within `seconds`, the driver's own bound."""
+    return f"the page did not finish loading in {seconds} s"
+
+
+def answered(status: int) -> str:
+    return f"the page answered {status}"
+
+
+def never_appeared(selector: str) -> str:
+    return f"`{selector}` never appeared"
+
+
+def landing_fault(landed: str | None, look: Look) -> str:
+    """Why the page did not end on the page the look names, or '' when it did: the paths are compared, never the
+    query or fragment. `landed` is the address it ended on (a full URL or a path); None or '' is no address. The one
+    rule and wording for the two drivers and for `factory look --plan`."""
+    path = urlsplit(landed).path if landed else ""
+    if path == urlsplit(look.page).path:
+        return ""
+    where = repr(path) if path else "no address"  # a path is quoted; the plain words are not one
+    return f"the page ended on {where}, not on {look.page!r}, the page the look names"
 
 
 class Driver(Protocol):

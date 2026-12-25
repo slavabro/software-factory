@@ -4,11 +4,12 @@ runs against it, and a test of anything above the port (run.py, cli.py) uses it.
 from __future__ import annotations
 
 from dataclasses import dataclass
-from urllib.parse import urlsplit
 from pathlib import Path
 
-from ..port import MAX_HEIGHT, DriverError, Shot, kept_errors, shot_for
+from ..port import (MAX_HEIGHT, UNMEASURED, DriverError, Shot, answered, kept_errors, landing_fault, never_appeared,
+                    not_loaded, shot_for)
 from ..spec import Look
+from .chrome import LOAD_SECONDS  # the bound of the browser it stands in for
 
 PNG = bytes.fromhex("89504e470d0a1a0a0000000d4948445200000001000000010806000000"
                     "1f15c4890000000d49444154789c6360000002000001e221bc330000000049454e44ae426082")  # a 1x1 image
@@ -24,7 +25,7 @@ class Page:
     errors: tuple[str, ...] = ()  # what each console error says
     height: int = 900
     measurable: bool = True  # the page answers the measuring script
-    lands: str = ""  # the path the browser ends on (a redirect); "" for the look's own
+    lands: str | None = None  # where the browser ends (a redirect); None for the look's own page, "" for no address
 
 
 class MemoryDriver:
@@ -37,21 +38,20 @@ class MemoryDriver:
         shot = shot_for(look, width, scheme, dest)
         page = self.pages.get(look.page, Page(status=404))
         if not page.loads:
-            shot.why = "the page did not finish loading in 30 s"
+            shot.why = not_loaded(LOAD_SECONDS)
             return shot
         shot.status = page.status
         if page.status >= 400:  # (the memory driver always has a response)
-            shot.why = f"the page answered {page.status}"
+            shot.why = answered(page.status)
             return shot
-        landed = urlsplit(page.lands or look.page).path
-        if landed != urlsplit(look.page).path:
-            shot.why = f"the page ended on {landed or 'no address'}, not the {look.page} the look names"
+        if fault := landing_fault(look.page if page.lands is None else page.lands, look):
+            shot.why = fault
             return shot
         if look.wait and look.wait not in page.selectors:
-            shot.why = f"`{look.wait}` never appeared"
+            shot.why = never_appeared(look.wait)
             return shot
         if not page.measurable:
-            shot.why = "the page could not be measured (its width, height and colour-scheme setting)"
+            shot.why = UNMEASURED
             return shot
         shot.scheme_applied = page.emulates
         shot.overflow_x, shot.height = width < page.min_width, page.height
