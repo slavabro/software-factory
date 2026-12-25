@@ -41,6 +41,7 @@ import asyncio
 import json
 import os
 from collections.abc import Callable, Iterable
+from dataclasses import replace
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -156,6 +157,38 @@ def changes(views: Iterable[Any], state: dict[str, Any], now: datetime,
     return out, {"seen": seen, "unsent": list(state.get("unsent", [])), "looks": looks}
 
 
+async def _with_asked(client: Any, root: Path, p: Any, said: list[str]) -> list[Any]:
+    """The product's instance views, each holding every rollout its environment's running rollout asked of it: one
+    the record's listing no longer holds (newer deployments came since) is read by its id. What can't be read is said;
+    the rollout waits, and the next turn reads it again."""
+    record = production.RECORDS[p.deploy.record]
+    if "request" not in record.can:
+        return list(p.instances)
+    asked: dict[str, str] = {}
+    for env in p.deploy.environments:
+        try:
+            run = await production.rollout_run(client, p.project, env.name)
+        except Exception as e:  # noqa: BLE001 — the engine read failed: said, and read again next turn
+            said.append(f"{p.project}/{env.name}: its rollout not read: {str(e)[:200]}")
+            continue
+        if run is not None and run.outcome == "running":
+            asked.update(run.asked)
+    views = []
+    for v in p.instances:
+        rid = asked.get(v.instance.key)
+        listed = v.rollouts.value if not v.rollouts.error else None
+        if rid and listed is not None and all(r.id != rid for r in listed):
+            try:
+                found = await asyncio.to_thread(record.rollout, root, v.instance.record_name, rid)
+            except Exception as e:  # noqa: BLE001 — GitHub, the record: said, and read again next turn
+                said.append(f"{p.project}/{v.instance.key}: rollout {rid} not read: {str(e)[:200]}")
+                found = None
+            if found is not None:
+                v = replace(v, rollouts=replace(v.rollouts, value=[*listed, found]))
+        views.append(v)
+    return views
+
+
 def held(settings: EngineSettings, project: str, key: str, rollout: str) -> RolloutCheck:
     """What the feed holds of instance `key` for the rollout `rollout` (its record id): its outcome ("none" until the
     feed has read it), the instance's debounced health ("unchecked" with no probe, "unknown" while its probe can't
@@ -243,16 +276,17 @@ async def watch(client: Any, settings: EngineSettings, readings: Readings) -> li
         return []
     prod = await asyncio.to_thread(production.read, settings, readings, None, lambda project, d: project in roots,
                                    False)
-    said = []
+    said: list[str] = []
     for p in prod.products:
         if p.problem or p.project not in roots:
             continue
         try:
+            root, listens = roots[p.project]
             path = state_path(settings, p.project)
             before = await asyncio.to_thread(_read, settings, path, p.project)
             quiet = await asyncio.to_thread(_open_runs_of, p.project)
-            events, state = changes(p.instances, before, datetime.now(timezone.utc), quiet)
-            root, listens = roots[p.project]
+            views = await _with_asked(client, root, p, said)
+            events, state = changes(views, before, datetime.now(timezone.utc), quiet)
             events = events if listens else []  # held for its rollouts only: no flow takes them
             for ev in events:
                 where = f"{p.project}/{ev['data']['environment']}/{ev['data']['instance']}"

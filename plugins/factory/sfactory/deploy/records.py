@@ -131,6 +131,11 @@ class Record(Protocol):
 
     def rollouts(self, root: Path, record_name: str, limit: int) -> list[Rollout]: ...
 
+    def rollout(self, root: Path, record_name: str, rollout_id: str) -> Rollout | None:
+        """One rollout of the environment by its id (what `request` returned), however many came after it; None when
+        the record has none such there."""
+        ...
+
     def request(self, root: Path, record_name: str, version: str, rollback: bool, by: str) -> dict[str, str]: ...
 
     def paused(self, root: Path, record_name: str) -> str | None: ...
@@ -185,6 +190,20 @@ class GitHubDeployments:
 
     def rollouts(self, root: Path, record_name: str, limit: int) -> list[Rollout]:
         return github_deployments(root, record_name, limit)
+
+    def rollout(self, root: Path, record_name: str, rollout_id: str) -> Rollout | None:
+        if not rollout_id.isdigit():
+            return None
+        try:
+            d = gh.api(root, f"repos/{{owner}}/{{repo}}/deployments/{rollout_id}") or {}
+        except gh.GhError as e:
+            if gh.missing(e):
+                return None
+            raise
+        if d.get("environment") != record_name:
+            return None
+        statuses = gh.api(root, f"repos/{{owner}}/{{repo}}/deployments/{rollout_id}/statuses?per_page=100") or []
+        return rollout_of(d, statuses, pr_of(str(root), str(d.get("sha", ""))))
 
     def request(self, root: Path, record_name: str, version: str, rollback: bool, by: str) -> dict[str, str]:
         """Ask for `version` on the environment: a deployment of that commit or tag, with who asked and whether it
@@ -280,6 +299,41 @@ class EngineBuilds:
     def put(self, root: Path, entry: Entry) -> None:
         raise NotImplementedError("the engine runs where it is installed: factory engine install")
 
+    def rollout(self, root: Path, record_name: str, rollout_id: str) -> Rollout | None:
+        """A deploy by its id, read as `rollouts` reads it: only the deploys after it are read to tell whether it is
+        still what runs, never the whole history."""
+        from .. import engine as install
+        from .. import enginedeploy
+
+        state = install.state_dir()
+        run = enginedeploy.read(state, rollout_id)
+        if run is None:
+            return None
+        outcome = "running" if run.state == "running" else "failed"
+        if run.state == "done":
+            current = install.current_build()
+            try:
+                running_commit = install.build_commit(current) if current else None
+            except OSError:
+                running_commit = None
+            newer = (enginedeploy.read(state, i) for i in enginedeploy.ids(state) if i > rollout_id)
+            again = any(r is not None and r.state == "done" and r.commit == running_commit for r in newer)
+            outcome = "deployed" if run.commit == running_commit and not again else "superseded"
+        return self._rollout(root, state, run, outcome)
+
+    def _rollout(self, root: Path, state: Path, run: Any, outcome: str) -> Rollout:
+        from .. import enginedeploy
+
+        try:
+            ended = datetime.fromtimestamp((enginedeploy.folder(state) / f"{run.deploy_id}.log").stat().st_mtime,
+                                           timezone.utc).isoformat()
+        except OSError:
+            ended = run.started_at
+        pr = pr_of(str(root), run.commit) if run.commit else None
+        return Rollout(version=run.commit, started=run.started_at, outcome=outcome,
+                       ended=None if outcome == "running" else ended, says=run.says, id=run.deploy_id,
+                       pr=pr[0] if pr else None, title=pr[1] if pr else "")
+
     def rollouts(self, root: Path, record_name: str, limit: int = 8) -> list[Rollout]:
         from .. import engine as install
         from .. import enginedeploy
@@ -310,15 +364,7 @@ class EngineBuilds:
                 deployed = deployed or outcome == "deployed"
             else:
                 outcome = "running" if run.state == "running" else "failed"
-            try:
-                ended = datetime.fromtimestamp((enginedeploy.folder(state) / f"{run.deploy_id}.log").stat().st_mtime,
-                                               timezone.utc).isoformat()
-            except OSError:
-                ended = run.started_at
-            pr = pr_of(str(root), run.commit) if run.commit else None
-            out.append(Rollout(version=run.commit, started=run.started_at, outcome=outcome,
-                               ended=None if outcome == "running" else ended, says=run.says, id=run.deploy_id,
-                               pr=pr[0] if pr else None, title=pr[1] if pr else ""))
+            out.append(self._rollout(root, state, run, outcome))
         for build, commit, made in builds:  # builds no deploy of ours started: still what runs, or ran
             if commit in seen:
                 continue

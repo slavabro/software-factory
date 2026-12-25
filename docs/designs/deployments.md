@@ -156,7 +156,8 @@ and the environment's deployer, watching for them, does the work and posts **sta
   (degraded or down, debounced) in its soak fails it to the person. It reads nothing from the record itself: delivery
   control's feed holds each instance's rollouts, health and pause (`engine/watch.py`) and tells the rollout to look
   when that changes (pushed by the provider's `deployment_status` hook, which names the record's rollouts as changed so
-  the read takes them fresh; pulled at the feed's own setting; an engine deploy asks the feed for a full read at its
+  the read takes them fresh, and reads a rollout it asked for by its id once the record's listing no longer
+  holds it; pulled at the feed's own setting; an engine deploy asks the feed for a full read at its
   end). So a GitHub or control-plane outage is the feed's, said in its status, and the rollout waits in a safe state.
   No deadline of the factory's own: until a deployer reports, the rollout says who hasn't since when, and a person
   stops it. A request is made once. The Production page shows where a running rollout is (its wave, what it waits

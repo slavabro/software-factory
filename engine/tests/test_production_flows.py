@@ -198,6 +198,15 @@ class WatchTest(WithRecord):
     run is open; kept by the engine, so the next turn or a restart sends nothing twice, and what wasn't sent is sent
     again under the same id."""
 
+    def setUp(self):
+        super().setUp()
+
+        async def none(client: Any, project: str, environment: str) -> Any:
+            return None  # no rollout runs: none asked anything
+        patch = mock.patch.object(production, "rollout_run", none)
+        patch.start()
+        self.addCleanup(patch.stop)
+
     def turns(self, *views: list[Any], quiet: Any = None) -> list[list[str]]:
         state: dict[str, Any] = {}
         out = []
@@ -333,6 +342,22 @@ class WatchTest(WithRecord):
                          RolloutCheck(outcome="failed", health="unchecked"))
         self.assertEqual(watch.held(settings, PROJECT, "production/eu", "51").outcome, "none")  # not its rollout
         self.assertEqual(watch.held(settings, PROJECT, "production/nowhere", "51").outcome, "none")  # not read yet
+
+    def test_an_asked_rollout_the_record_no_longer_lists_is_read_by_its_id(self):
+        # A deployer given more deployments than the record lists while a rollout waits: its id is read by itself.
+        from engine.models import RolloutProgress
+        settings = self.settings()
+        self.record.by_id = {"99": deploy_model.Rollout("a" * 40, "2026-12-06T09:00:00+00:00", "deployed", id="99")}
+
+        async def running(client: Any, project: str, environment: str) -> Any:
+            return (RolloutProgress(version="a" * 40, by="desk", doing="deploying", asked={"production/us": "99"})
+                    if environment == "production" else None)
+        with mock.patch.object(watch, "listening", return_value=set()), \
+                mock.patch.object(production, "rollout_run", running):
+            self.record.kept["production/us"] = [failed(str(n)) for n in range(8)]
+            self.look(settings, Engine())
+        self.assertEqual(watch.held(settings, PROJECT, "production/us", "99").outcome, "deployed")
+        self.assertEqual(watch.held(settings, PROJECT, "production/eu", "99").outcome, "none")  # not asked there
 
     def test_a_change_to_what_is_held_tells_that_environments_rollout_to_look_once(self):
         settings = self.settings()
