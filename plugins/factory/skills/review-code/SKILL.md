@@ -70,7 +70,7 @@ with: the author answers it, and the lens that raised it judges the answer at th
 - **Interactive mode:** run it, then present the findings by severity, each as `[lens] place: finding. Fix: ...`, and
   the lenses that ran, were carried and were skipped, with their reasons. Ask whether to fix now, fix later or go on
   as is. Apply the requested fixes, then run the tests that cover each fix, by name. The full suite is CI's, never
-  yours.
+  yours, here or in a subagent.
 - **Gate mode: report, and change nothing.** The gate is a judgment of the head it read: no edit, no commit, no test
   run, and never `factory task new`: what is at the bar goes back to the build through the flow, and what is below it
   is filed by the flow.

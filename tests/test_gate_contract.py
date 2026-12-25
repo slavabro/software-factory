@@ -245,7 +245,7 @@ class NoProseIsParsed(unittest.TestCase):
 
     def test_the_markdown_readers_and_the_gate_special_cases_are_gone(self):
         for module, names in ((lenses, ("reports", "unreported", "bar_fixes", "unread", "gate_problem", "GATE_BLOCK",
-                                        "check_report", "report_problems")),
+                                        "check_report", "report_problems", "report_shape")),
                               (flow, ("gate_contract", "gate_again"))):
             for name in names:
                 self.assertFalse(hasattr(module, name), f"{module.__name__}.{name}")
