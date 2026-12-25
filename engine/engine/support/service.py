@@ -336,24 +336,41 @@ async def _end_old_questions(client: Client, settings: EngineSettings, project: 
     return said
 
 
+def _about(run: Any, step: str, cases: list[model.Case]) -> list[model.Case]:
+    """The cases that took the run's question about failing the same way again: the run.again's cause (`read`, the
+    factory's own run kind), seen at or after the ask. None while the case is being opened."""
+    asked = runlog.parse_ts(str(agentsession.asks(run.id, step)[-1]["asked"]))
+    if asked is None:
+        return []
+    asked = asked.replace(microsecond=0)  # support keeps its times to the second (`stamp`)
+    taken = read(catalog.KINDS, "run.again", {"flow": run.process, "subject": run.subject}, "", asked)
+    return [c for c in cases if taken is not None and c.key == taken.key
+            and (seen := runlog.parse_ts(c.seen)) is not None and seen >= asked]
+
+
 def _left_asking(cfg: Any, log: Any) -> list[tuple[Any, str, model.Case]]:
     """The project's runs whose question about failing the same way again support took (flow.asks_again,
-    `SupportSettings.takes`), while the case it took it by has closed with no answer to it: (run, step, the case).
-    The case is the one the run's run.again opens (`read`: its cause), seen at or after the ask; while it is being
-    opened there is none, and the run is left as it is."""
+    `SupportSettings.takes`), while the case it took it by (`_about`) has closed with no answer to it: (run, step, the
+    case). While the case is being opened there is none, and the run is left as it is."""
     asking = [(r, step) for r in runlog.open_runs() if r.project == cfg.project and r.executor == "engine"
               and cfg.support.takes(r.process) and (step := factory_flow.asks_again(r))]
     cases = log.cases(cfg.project, closed=True) if asking else []
     out = []
     for run, step in asking:
-        asked = runlog.parse_ts(str(agentsession.asks(run.id, step)[-1]["asked"]))
-        asked = asked.replace(microsecond=0) if asked else None  # support keeps its times to the second (`stamp`)
-        taken = read(catalog.kinds(cfg.support), "run.again", {"flow": run.process, "subject": run.subject}, "",
-                     asked or now())
-        about = [c for c in cases if taken is not None and c.key == taken.key and asked is not None
-                 and (seen := runlog.parse_ts(c.seen)) is not None and seen >= asked]
+        about = _about(run, step, cases)
         if about and all(c.state == model.CLOSED for c in about):
             out.append((run, step, max(about, key=lambda c: c.closed)))
+    return out
+
+
+def asking_cases(settings: EngineSettings, run_ids: list[str]) -> dict[str, int]:
+    """Each run's open support case that took its question (`_about`), by run; 0 while that case is being opened.
+    What a run's mark names in place of "Waits for you" (ops.waits)."""
+    log, out = case_log(settings), {}
+    for run in filter(None, map(runlog.get, run_ids)):
+        step = factory_flow.asks_again(run)
+        about = _about(run, step, log.cases(run.project)) if step else []
+        out[run.id] = next((c.id for c in about if c.state != model.CLOSED), 0)
     return out
 
 

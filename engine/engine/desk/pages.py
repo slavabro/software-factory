@@ -3168,6 +3168,11 @@ def instance_actions(project: str, v: Any, form: str) -> str:
     return "".join(out)
 
 
+def support_case_words(case: int) -> str:
+    """A run whose wait support's case asks the person about (ops.Waits.mark, the same words)."""
+    return f"Support case {case}" if case else "With support"
+
+
 def flow_runs_now_html(project: str, runs: Reading[Any]) -> str:
     """The flow runs open on the project, each in words: its flow (linked to its run), the step it is at, and
     whether it waits for you; since when. A run log that can't be read says so."""
@@ -3175,8 +3180,9 @@ def flow_runs_now_html(project: str, runs: Reading[Any]) -> str:
         return f'<p>Open flow runs: {shown(runs, "—")}</p>' if runs.error else ""
     rows = []
     for r in runs.value:
-        state = (mark("waiting", "Waits for you") if r.waits_for_you else mark("paused", runlog_holds(r.held))
-                 if r.held else mark("running", "Running"))
+        state = (mark("waiting", "Waits for you") if r.waits_for_you else mark("waiting", support_case_words(
+            r.support_case)) if r.support_case is not None else mark("paused", runlog_holds(r.held)) if r.held
+                 else mark("running", "Running"))
         on = f'<div class="note">{e(r.target)} {e(r.subject)}</div>' if r.subject else ""
         rows.append([link(run_url_of(project, r.process, r.id), r.flow) + on, e(r.step) if r.step else
                      '<span class="note">between steps</span>', state, since_words(r.since)])

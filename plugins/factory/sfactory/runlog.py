@@ -833,21 +833,24 @@ def streak(project: str, process: str, step: str) -> int:
     return count
 
 
-def failed_in_a_row(project: str, process: str, executor: str = "engine") -> int:
-    """Failed runs of a process in a row, newest first: an ok run ends the count; an interrupted, stopped, skipped or
-    person-ended run neither counts nor ends it (the engine pauses a flow's schedules at PAUSE_AFTER_FAILURES)."""
+def failed_row(project: str, process: str, executor: str = "engine") -> list[Run]:
+    """The failed runs of a process in a row, newest first: an ok run ends the row; an interrupted, stopped, skipped or
+    person-ended run is not in it and does not end it (the engine pauses a flow's schedules by it:
+    flow.failed_before)."""
     con = connect()
     try:
-        rows = con.execute("SELECT result FROM runs WHERE project=? AND process=? AND executor=? AND ended IS NOT NULL "
-                           "ORDER BY ended DESC LIMIT 200", (project, process, executor)).fetchall()
+        rows = con.execute(f"SELECT {RUN_COLUMNS} FROM runs WHERE project=? AND process=? AND executor=? "
+                           "AND ended IS NOT NULL ORDER BY ended DESC", (project, process, executor))  # up to an ok
+        found = []
+        for row in rows:
+            run = _load(con, row)
+            if run.result == "ok":
+                break
+            if run.result == "failed":
+                found.append(run)
+        return found
     finally:
         con.close()
-    count = 0
-    for (result,) in rows:
-        if result == "ok":
-            break
-        count += result == "failed"
-    return count
 
 
 def lose_trust(project: str, process: str, step: str, reason: str, run: str = "") -> None:

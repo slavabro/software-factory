@@ -25,14 +25,16 @@ from temporalio import workflow
 from temporalio.common import RetryPolicy
 
 from factory_runtime.process.errors import definition_error, is_definition_error
+from factory_runtime.process.once import once_per_cause
 from factory_runtime.process.templates import resolve_argument
 
 if TYPE_CHECKING:
     from factory_runtime.process.base import ProcessWorkflowBase
 
-# Default attempts for every YAML activity step; override per step with `retry.max_attempts`. A product's own step
-# types use it for their housekeeping activities too.
-DEFAULT_STEP_MAX_ATTEMPTS = 3
+# How every YAML activity step and a product's own housekeeping activities are tried: Temporal tries each once, and the
+# workflow runs a failed one again once for each cause (process/once.py); the same cause twice takes the step's failed
+# path. A step that sets `retry:` decides its own retries instead: its file's choice, not a count the engine guesses.
+STEP_RETRY = RetryPolicy(maximum_attempts=1)
 
 # start_to_close for an activity step that sets no `timeout:` (seconds)
 DEFAULT_ACTIVITY_TIMEOUT_SECONDS = 60
@@ -109,11 +111,11 @@ class StepType:
 
 
 def build_step_retry_policy(retry: dict[str, Any] | None) -> RetryPolicy:
-    """A RetryPolicy from a YAML step's optional `retry:` block: `max_attempts` (default DEFAULT_STEP_MAX_ATTEMPTS),
+    """A RetryPolicy from a YAML step's optional `retry:` block: `max_attempts` (none given: STEP_RETRY's, one try),
     `initial_interval_seconds` (SDK default when omitted), `non_retryable_error_types` (fail at once)."""
     retry = retry or {}
     kwargs: dict[str, Any] = {
-        "maximum_attempts": int(retry.get("max_attempts", DEFAULT_STEP_MAX_ATTEMPTS)),
+        "maximum_attempts": int(retry.get("max_attempts", STEP_RETRY.maximum_attempts)),
     }
     initial_interval = retry.get("initial_interval_seconds")
     if initial_interval is not None:
@@ -223,7 +225,8 @@ def _activity_options(step: dict[str, Any], ctx: StepContext) -> dict[str, Any]:
 
 async def activity_step(wf: ProcessWorkflowBase, step: dict[str, Any], ctx: StepContext) -> Any:
     """Run the activity named `activity:` with `args:` resolved as its one argument (a one-element list gives its
-    element; a dict or other value is passed whole; absent or [] passes none), a bounded retry policy (`retry:`),
+    element; a dict or other value is passed whole; absent or [] passes none), once for each cause or the step's own
+    retry policy (`retry:`),
     `timeout:` (start_to_close seconds, default 60), `heartbeat_timeout_seconds:`, and `options:` (execute_activity
     options: summary, activity_id, task_queue, schedule_to_close_timeout and schedule_to_start_timeout in seconds)."""
     activity_name = step.get("activity")
@@ -244,7 +247,9 @@ async def activity_step(wf: ProcessWorkflowBase, step: dict[str, Any], ctx: Step
         activity_options["heartbeat_timeout"] = timedelta(seconds=heartbeat_timeout_seconds)
 
     execute: Callable[..., Awaitable[Any]] = workflow.execute_activity
-    return await execute(activity_name, *args, **activity_options)
+    if "retry" in step:  # the step's own retries
+        return await execute(activity_name, *args, **activity_options)
+    return await once_per_cause(lambda: execute(activity_name, *args, **activity_options))
 
 
 _PARENT_CLOSE_POLICIES = {

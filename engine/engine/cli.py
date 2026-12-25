@@ -47,11 +47,13 @@ async def cmd_reconcile(client: Client, settings: EngineSettings, a: argparse.Na
     return 0
 
 
-def run_line(run: runlog.Run, waits: frozenset[str] = frozenset()) -> str:
-    """One flow run in the shared status words: `✕ Failed`, `▶ Running`, `◆ Waits for you`, never a colour or a raw
-    enum name. `waits`: the runs that wait for a person (ops.waiting_ids, the inbox's reader), listed once by the caller."""
+def run_line(run: runlog.Run, waits: ops.Waits | None = None) -> str:
+    """One flow run in the shared status words: `✕ Failed`, `▶ Running`, `◆ Waits for you` (or the support case its
+    wait is), never a colour or a raw enum name. `waits`: the runs that wait (ops.waits, the inbox's reader), read once
+    by the caller."""
     if run.ended is None:
-        state = status.text("waiting", "Waits for you") if run.id in waits else status.text("running", "Running")
+        said = (waits or ops.Waits()).mark(run.id)
+        state = status.text("waiting", said) if said else status.text("running", "Running")
     else:
         key = {"ok": "done"}.get(run.result or "", run.result or "")
         state = status.text(key if key in status.STATUSES else "unknown", (run.result or "?").replace("ok", "done").capitalize())
@@ -79,7 +81,7 @@ async def cmd_status(client: Client, settings: EngineSettings, a: argparse.Names
     for s in snap.schedules:
         print(schedule_line(s))
     recent = runlog.recent(a.recent)
-    waits = ops.waiting_ids(settings) if any(r.ended is None for r in recent) else frozenset()
+    waits = ops.waits(settings) if any(r.ended is None for r in recent) else ops.Waits()
     for run in recent:
         print(run_line(run, waits))
     if not snap.settings.unattended:

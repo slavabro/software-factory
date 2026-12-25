@@ -91,7 +91,7 @@ def problems(settings: supportsettings.SupportSettings) -> list[str]:
 
 
 def policy(settings: supportsettings.SupportSettings) -> Policy:
-    return Policy(settings.max_handling, settings.attempts, settings.verify_minutes, settings.reopen_hours,
+    return Policy(settings.max_handling, settings.verify_minutes, settings.reopen_hours,
                   dict(settings.modes))
 
 

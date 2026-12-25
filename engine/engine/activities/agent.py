@@ -9,8 +9,8 @@
   step's: the worker keeps its record (engine/sleeps.py) and the step's end reads it (activities/flows.py).
 - The flow's budget is checked in that same loop, on a monotonic clock (a sleep does not spend it): past it the agent is
   stopped and the step fails `AgentOverBudget`, which is not retried. An agent that exits failed (`AgentFailed`) or
-  is stopped by a signal (`AgentInterrupted`) is the world's failure, not the change's: Temporal tries it again after a
-  pause (workflows/flow.py `agent_options`), in the step's own session. Whatever the way out (done, budget, cancel,
+  is stopped by a signal (`AgentInterrupted`) is the world's failure, not the change's: Temporal tries a session once
+  (workflows/flow.py `agent_options`), and the flow runs the step again in its own session, once for each cause. Whatever the way out (done, budget, cancel,
   signal) what the agent printed is settled into the run's digest first, so a stopped step keeps what it was doing.
 - A flow step's session is kept by its ID (sfactory/agentsession.py) before the process starts when the factory names
   it, else as soon as the client's output reports it, so a worker that dies loses nothing. A check sent back resumes
@@ -56,8 +56,8 @@ async def run_agent_session(inp: StepInput) -> StepResult:
     kept = bool(inp.run_id and inp.step)  # a flow step: its session is kept by ID (a bare session has none to keep)
     # the rules files the run's approved design declares are its to write (decision 3), and no other rule
     allowed = await asyncio.to_thread(designscope.allowed, inp.run_id, worktree, main.default_branch)
-    attempt = activity.info().attempt
-    own = inp.resume or (kept and attempt > 1)  # tried again after the world failed it: it goes on in its own session
+    attempt = activity.info().attempt  # Temporal's, one try (workflows/flow.py ONCE): named in the log
+    own = inp.resume  # sent back, answered, or run again after the world failed it: it goes on in its own session
     wanted = own or bool(inp.resume_from)
 
     def choose(fresh: bool) -> agentsession.Choice:

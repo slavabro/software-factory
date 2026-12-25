@@ -19,7 +19,9 @@ import sys
 import uuid
 import tempfile
 import time
+import types
 import unittest
+from typing import Any
 from collections.abc import Callable
 from datetime import timedelta
 from pathlib import Path
@@ -41,7 +43,7 @@ from engine.factory import config as factory_config
 from engine.factory import flow as factory_flow
 from engine.factory import sdlc as factory_sdlc
 from engine.factory import starts as factory_starts
-from engine.models import CiControlResult, EmitInput, FlowInput, FlowRef, FlowStepInput, SweepResult
+from engine.models import CiControlResult, EmitInput, EmitResult, FlowInput, FlowRef, FlowStepInput, SweepResult
 from engine.settings import NAMESPACE, TASK_QUEUE, EngineSettings
 from engine.worker import make_worker
 from engine.workflows import flow as flow_wf
@@ -200,11 +202,11 @@ class EngineCase(unittest.IsolatedAsyncioTestCase):
         self.toml.write_text(f'repos = ["{self.repo}"]\ntime_zone = "UTC"\nunattended = true\n')
         for patch in (mock.patch.object(install, "SETTINGS", self.toml),
                       mock.patch.dict(os.environ, {"FACTORY_ENGINE_STATE": str(self.base / "state"),
-                                                   "FACTORY_RUNS_DB": str(self.base / "runs.db")}),
-                      mock.patch.object(factory_flow, "WORLD_PAUSE", 1)):  # the world's pause: a second, not a minute
+                                                   "FACTORY_RUNS_DB": str(self.base / "runs.db")})):
             patch.start()
             self.addCleanup(patch.stop)
-        self.settings = EngineSettings(repos=(str(self.repo),), time_zone="UTC")
+        # the world's pause: a second, not a minute
+        self.settings = EngineSettings(repos=(str(self.repo),), time_zone="UTC", world_pause_seconds=1)
         tasks_store.TaskStore().apply("local/demo", "memory", [  # the tasks its runs are on (targets.check finds them)
             tasks_model.Task(key=f"T-{n}", title=f"Task {n}", updated="2026-12-01T00:00:00Z") for n in range(1, 5)])
         self.build = f"test-{uuid.uuid4().hex[:8]}"
@@ -599,33 +601,36 @@ class FlowEngineTest(EngineCase):
         self.assertIn("✕ Could not stop", sweep_lines(failed)[0])  # a shape and a word, never a colour alone
         self.assertIn("Could not stop 1", pages.sweeps_html(failed, self.settings))
 
-    async def test_three_failed_runs_in_a_row_pause_the_flows_schedules(self):
+    async def test_a_run_failing_the_way_an_earlier_one_in_a_row_did_pauses_the_flows_schedules(self):
+        """Once for each cause, across runs: the second run that fails as the first did pauses the schedules."""
         await schedules.reconcile(self.client, self.settings)
         handle = self.client.get_schedule_handle("schedule/local/demo/flow-after-0")
         await handle.unpause(note="resumed")
         async with self.worker:
             await self.current()
-            for n in range(3):  # `after` fails in its own worktree (no `built`): a failed check each time
+            ids = []
+            for n in range(2):  # `after` fails in its own worktree (no `built`): the same failed check each time
                 res = await self.result(await ops.run_flow(self.client, self.settings, str(self.repo), "after"))
                 self.assertEqual(res["state"], "failed")
+                ids.append(res["run_id"])
                 state = (await handle.describe()).schedule.state
-                self.assertEqual(state.paused, n == 2, n)
-        self.assertIn("paused after 3 failed runs in a row", state.note)
-        self.assertEqual(runlog.failed_in_a_row("local/demo", "after"), 3)
+                self.assertEqual(state.paused, n == 1, n)
+        self.assertIn(f"paused: run {ids[1]} failed the way run {ids[0]} did", state.note)
+        self.assertEqual([r.id for r in runlog.failed_row("local/demo", "after")], ids[::-1])
 
-    async def test_three_worktrees_in_a_row_that_cannot_be_made_pause_the_flows_schedules(self):
+    async def test_worktrees_that_cannot_be_made_the_same_way_twice_pause_the_flows_schedules(self):
         self.commit({".factory.toml": (self.repo / ".factory.toml").read_text() + '\n[worktree]\nsetup = ["exit 7"]\n'})
         await schedules.reconcile(self.client, self.settings)
         handle = self.client.get_schedule_handle("schedule/local/demo/flow-after-0")
         await handle.unpause(note="resumed")
         async with self.worker:
             await self.current()
-            for n in range(3):
+            for n in range(2):
                 res = await self.result(await ops.run_flow(self.client, self.settings, str(self.repo), "after"))
                 run = runlog.get(res["run_id"])
                 self.assertEqual((res["state"], run.result, run.steps), ("failed", "failed", []))
                 self.assertFalse(Path(run.root).exists())
-                self.assertEqual((await handle.describe()).schedule.state.paused, n == 2, n)
+                self.assertEqual((await handle.describe()).schedule.state.paused, n == 1, n)
 
     async def checked_run(self, process: str) -> tuple[dict, runlog.Run]:
         """A run of a one-step flow whose `after` check is sent back to the agent: its result and its run."""
@@ -833,8 +838,10 @@ class FailureClassTest(EngineCase):
         self.assertEqual(res["state"], "ok")
         crashed, again = self.prompts()
         self.assertEqual(self.session(again), ("resume", self.session(crashed)[1]))  # its own session, by its ID
-        run = runlog.get(res["run_id"])
-        self.assertEqual([(s.step, s.result, s.attempt) for s in run.steps], [("look", "ok", 1)])  # no try of the change
+        run = runlog.get(res["run_id"])  # Temporal tried it once: the world's failure, and the rule's one rerun
+        self.assertEqual([(s.step, s.result, s.cause) for s in run.steps],
+                         [("look", "failed", runlog.WORLD), ("look", "ok", "")])
+        self.assertEqual((run.failures("look"), run.transients("look")), (0, 1))  # no try of the change
 
     async def test_a_script_step_the_world_failed_runs_again_after_a_pause_and_counts_no_failure(self):
         flaky = f"test -e {self.base}/flaked || {{ touch {self.base}/flaked; exit 75; }}"
@@ -912,13 +919,11 @@ class FailureClassTest(EngineCase):
 
 
 class WorldTimeoutTest(EngineCase):
-    """An agent step whose session timed out (a hang with no sleep: its heartbeat never reached the server)
-    after Temporal's own tries were spent (one here; live, the retry window a long sleep uses up) failed because of the
-    world. The step runs again by itself after a pause, in its own session, and no person is asked."""
+    """An agent step whose session timed out (a hang with no sleep: its heartbeat never reached the server) on
+    Temporal's one try failed because of the world. The step runs again by itself after a pause, in its own session, and no person is asked."""
 
     async def asyncSetUp(self):
         short = (mock.patch.object(flow_wf, "HEARTBEAT_TIMEOUT", timedelta(seconds=10)),
-                 mock.patch.object(flow_wf, "WORLD_TRIES", 1),
                  # the workflow's own numbers, read as it runs: outside the sandbox, which imports its own copy
                  mock.patch.object(worker_mod, "build_workflow_runner", lambda *_: UnsandboxedWorkflowRunner()))
         for patch in short:
@@ -965,7 +970,6 @@ class SleptTimeoutTest(EngineCase):
             real(*details)
 
         patches = (mock.patch.object(flow_wf, "HEARTBEAT_TIMEOUT", timedelta(seconds=10)),
-                   mock.patch.object(flow_wf, "WORLD_TRIES", 1),
                    mock.patch.object(worker_mod, "build_workflow_runner", lambda *_: UnsandboxedWorkflowRunner()),
                    mock.patch.object(agent_acts, "HEARTBEAT_EVERY", 0.5),
                    mock.patch.object(agent_acts.activity, "heartbeat", once))
@@ -1229,6 +1233,34 @@ class OneRunAtATime(EngineCase):
                     await ops.answer_flow(self.client, self.settings, first["run_id"], "approve", "approved"))
             self.assertEqual((done["state"], runlog.get(first["run_id"]).result), ("ok", "ok"))
             self.assertEqual(self.runs("hears"), [])
+
+    async def test_news_that_could_not_be_sent_is_owed_and_sent_at_the_next_pass_never_lost(self):
+        """A failed emit is owed, kept in the engine's state: the next news told, or the next event poll, sends it
+        first, under its own id (so a send that lands twice starts nothing twice)."""
+        sent: list[str] = []
+        down = [True]
+
+        async def send(client: Any, settings: Any, inp: EmitInput) -> EmitResult:
+            if down:
+                raise RuntimeError("the server is restarting")
+            sent.append(inp.id)
+            return EmitResult()
+
+        run = types.SimpleNamespace(id="r-1")
+        failed = EmitInput(event="run.failed", repo=str(self.repo), id="run:r-1:1", data={"run": "r-1"})
+        with mock.patch.object(flow_acts, "emit", send):
+            await self.acts._tell(None, run, failed)  # never raises: news never fails the run it is about
+            self.assertEqual(sent, [])
+            down.clear()
+            await self.acts._tell(None, run, EmitInput(event="run.succeeded", repo=str(self.repo), id="run:r-2:1"))
+            self.assertEqual(sent, ["run:r-1:1", "run:r-2:1"])  # the owed news first, then the new
+            down.append(True)
+            await self.acts._tell(None, run, failed.model_copy(update={"id": "run:r-3:1"}))
+            down.clear()
+            await self.acts.poll_events()  # the event poll's pass sends what is owed too
+            self.assertEqual(sent[2:], ["run:r-3:1"])
+            await self.acts.poll_events()
+            self.assertEqual(sent[2:], ["run:r-3:1"])  # sent once: nothing is owed any more
 
     async def test_a_plain_flow_following_its_own_end_stops_at_the_chains_depth(self):
         self.commit({".factory/processes/echo.json": json.dumps(ECHO)})
@@ -1532,7 +1564,7 @@ class Dispatching(EngineCase):
             self.assertEqual({runlog.get(r).result for r in stopped}, {"stopped"})
             self.assertEqual(self.runs("deliver"), [])
 
-    async def test_a_task_that_always_fails_is_tried_twice_then_left_alone(self):
+    async def test_a_task_that_fails_the_same_way_is_tried_twice_then_left_alone(self):
         (self.base / "broken").touch()
         async with self.worker:
             await self.current()
@@ -1544,7 +1576,8 @@ class Dispatching(EngineCase):
             self.assertEqual([r.result for r in self.runs("deliver")], ["failed", "failed"])
             last = self.runs("dispatch")[-1]
             self.assertEqual([s.step for s in last.steps], ["look"])  # nothing triaged again
-            self.assertEqual(dispatch.kept(last, "queue.json")["held"], [{"key": key, "why": "2 runs in a row failed"}])
+            self.assertEqual(dispatch.kept(last, "queue.json")["held"], [{
+                "key": key, "why": "its last run failed the way an earlier one in a row did: start it by hand"}])
             self.assertEqual(len(self.asked()), 2)
 
 
@@ -1705,7 +1738,7 @@ class StartsAndWaits(unittest.TestCase):
             ids = ops.waiting_ids(self.settings)
             marks = {r.id: r.waits_for_you for r in ops.open_flow_runs(self.settings, "local/demo")}
             before = steps_table()
-            lines = {r.id: run_line(runlog.get(r.id), ids) for r in runs.values()}
+            lines = {r.id: run_line(runlog.get(r.id), ops.waits(self.settings)) for r in runs.values()}
             self.assertEqual(steps_table(), before)  # the run line reads only
             return {x: (r.id in listed, r.id in ids, "Waits for you" in lines[r.id], marks.get(r.id, False))
                     for x, r in runs.items()}

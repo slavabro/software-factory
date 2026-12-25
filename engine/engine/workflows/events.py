@@ -13,8 +13,7 @@ with workflow.unsafe.imports_passed_through():
 
 
 PASS = timedelta(minutes=5)  # its one activity's time
-TRIES = 2
-LONGEST = PASS * TRIES  # the longest a run stays open (UPKEEP_LONGEST)
+LONGEST = PASS  # the longest a run stays open (UPKEEP_LONGEST): one try, the next tick is the retry
 
 
 @workflow.defn(name="EventPoll", versioning_behavior=VersioningBehavior.PINNED)
@@ -23,5 +22,5 @@ class EventPoll:
     async def run(self) -> EmitResult:
         result: EmitResult = await workflow.execute_activity(
             "poll_events", result_type=EmitResult, start_to_close_timeout=PASS,
-            retry_policy=RetryPolicy(maximum_attempts=TRIES), summary="GitHub events for the flows listening")
+            retry_policy=RetryPolicy(maximum_attempts=1), summary="GitHub events for the flows listening")
         return result

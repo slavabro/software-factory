@@ -100,6 +100,16 @@ class ServiceManager(Protocol):
                  run: Runner) -> str | None: ...  # how, in words; None: run it in a session of its own
 
 
+def _until(deadline: float, done: Callable[[], bool]) -> bool:
+    """Ask `done` until it says yes or `deadline` (time.monotonic) passes: whether it said yes. Looks again every half
+    second, the one pace of the service manager's asynchronous answers."""
+    while not done():
+        if time.monotonic() >= deadline:
+            return False
+        time.sleep(0.5)
+    return True
+
+
 def _domain() -> str:
     return f"gui/{os.getuid()}"
 
@@ -109,7 +119,8 @@ class Launchd:
 
     name = "launchd"
     suffixes = (".plist",)
-    bootstrap_tries = 4  # bootstrap attempts after a bootout
+    # source: launchctl(1), "Bootstrap failed: 5: Input/output error": launchd is still tearing the old job down
+    tearing_down = 5
 
     def folder(self, home: Path) -> Path:
         return home / "Library" / "LaunchAgents"
@@ -130,22 +141,23 @@ class Launchd:
         return {f"{svc.label}.plist": plistlib.dumps(spec)}
 
     def start(self, label: str, folder: Path, run: Runner, stop_wait: float, restart: bool = True) -> str:
-        """Boot the job out, wait (at most `stop_wait` s) until launchd no longer has it, then bootstrap it, a few
-        tries: bootout returns before the job is gone, and a bootstrap meanwhile fails ("5: Input/output error")."""
+        """Boot the job out, wait (at most `stop_wait` s) until launchd no longer has it, then bootstrap it. bootout
+        returns before the job is gone, and launchd answers a bootstrap meanwhile that it is still tearing it down
+        (`tearing_down`): that answer, and only it, is waited out, within the same `stop_wait`."""
         run(["launchctl", "bootout", f"{_domain()}/{label}"])
         deadline = time.monotonic() + stop_wait
-        while self.running(label, run):
-            if time.monotonic() >= deadline:
-                return f"launchd still had {label} {stop_wait:.0f} s after it was told to stop"
-            time.sleep(0.5)
-        error = ""
-        for attempt in range(self.bootstrap_tries):
-            code, said = run(["launchctl", "bootstrap", _domain(), str(folder / f"{label}.plist")])
-            if code == 0:
-                return ""
-            error = said.splitlines()[-1] if said else f"exit {code}"
-            if attempt + 1 < self.bootstrap_tries:
-                time.sleep(1 + attempt)
+        if not _until(deadline, lambda: not self.running(label, run)):
+            return f"launchd still had {label} {stop_wait:.0f} s after it was told to stop"
+        said: list[tuple[int, str]] = []
+
+        def started() -> bool:
+            said.append(run(["launchctl", "bootstrap", _domain(), str(folder / f"{label}.plist")]))
+            return said[-1][0] != self.tearing_down  # it took, or it failed for another reason: no use waiting
+        _until(deadline, started)
+        code, out = said[-1]
+        if code == 0:
+            return ""
+        error = out.splitlines()[-1] if out else f"exit {code}"
         return f"launchd could not start {label} ({error})"
 
     def stop_commands(self, label: str, suffix: str) -> list[list[str]]:

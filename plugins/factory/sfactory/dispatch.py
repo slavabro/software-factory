@@ -91,8 +91,9 @@ def held_because(card: board_mod.Card, delivery: Collection[str], cfg: Dispatch,
         return ""
     if ends[0].result not in RETRYABLE:
         return f"its last run ended {ends[0].result}: start it by hand"
-    failed = len(list(takewhile(lambda m: m.result in RETRYABLE, ends)))
-    return f"{failed} runs in a row failed" if failed >= cfg.max_failures else ""
+    row = [runlog.get(m.run) for m in takewhile(lambda m: m.result in RETRYABLE, ends) if m.result == "failed"]
+    return ("its last run failed the way an earlier one in a row did: start it by hand" if flow.failed_before(row)
+            else "")
 
 
 def queue(cards: Iterable[board_mod.Card], flow_of: Callable[[str], str], main: str, kinds: Iterable[str],

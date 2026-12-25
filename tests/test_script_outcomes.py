@@ -470,7 +470,8 @@ PROBE = """[ -n "$PROBE_FAILS" ] && { echo "the gate is red"; exit 1; }
 git fetch -q origin main
 if git merge -q --no-commit --no-ff origin/main > /dev/null 2>&1; then git merge --abort 2> /dev/null; exit 0; fi
 git merge --abort 2> /dev/null
-printf '{"summary": "merge conflict with main", "outcome": "conflict"}' > "$FACTORY_RESULT"
+printf '{"summary": "merge conflict with main", "outcome": "conflict", "facts": {"against": "%s"}}' \
+    "$(git rev-parse origin/main)" > "$FACTORY_RESULT"
 echo "merge conflict with main at $(git rev-parse --short origin/main)"
 exit 1
 """
@@ -578,7 +579,7 @@ class RealConflict(Base):
         done = self.script("check")
         self.assertFalse(done["ok"])
         row = runlog.get(self.run_id).steps[-1]
-        self.assertEqual((row.step, row.result, row.cause), ("check", "failed", "conflict"))
+        self.assertEqual((row.step, row.result, row.cause), ("check", "failed", "conflict"), done)  # what it said
         self.assertEqual(self.next(), "sync")
         began = flow.begin(self.p, self.run_id, "sync")
         self.assertTrue(began["ok"], began)

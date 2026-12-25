@@ -37,8 +37,10 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import datetime as dt
 import hashlib
 import json
+import math
 import subprocess
 import uuid
 from contextlib import contextmanager
@@ -80,7 +82,6 @@ from engine.models import (
 )
 from engine.settings import TASK_QUEUE, EngineSettings
 
-PAUSE_AFTER_FAILURES = 3  # failed runs in a row that pause a flow's schedules
 
 
 def flow_paths(settings: EngineSettings, ref: FlowRef, run_id: str) -> RunPaths:
@@ -118,6 +119,18 @@ def _flow_error(e: Exception) -> ApplicationError:
     return ApplicationError(str(e), type="FlowRefused", non_retryable=True)
 
 
+def world_pause(settings: EngineSettings, retry_after: str, now: dt.datetime) -> int:
+    """Seconds a step the world failed waits before its one rerun: until the failure's own `retry_after` when that
+    is later, else the engine's `world_pause_seconds`. Never a person's wait or an event's: those wait on their own."""
+    try:
+        until = dt.datetime.fromisoformat(retry_after) if retry_after else None
+    except ValueError:
+        until = None
+    if until is not None and until.tzinfo is not None and until > now:
+        return math.ceil((until - now).total_seconds())
+    return settings.world_pause_seconds
+
+
 def _cause(run: Any) -> str:
     """Why a run that did not end well ended so: `interrupted` (the machine slept: no verdict), `budget` (its cost cap),
     or its failure's class as the run log recorded it where it happened (flowstats.failure_class)."""
@@ -126,13 +139,12 @@ def _cause(run: Any) -> str:
     return str(runlog.BUDGET if run.result == "budget" else flowstats.failure_class(run))
 
 
-def _cause_of_all(run: Any, failures: int) -> str:
-    """Of the flow's last failed runs, `world` when the world failed every one, else `change`."""
+def _cause_of_all(row: list[Any]) -> str:
+    """Of the flow's failed runs in a row that paused it (runlog.failed_row), `world` when the world failed every one,
+    else `change`."""
     from engine.support import catalog
 
-    ended = sorted((r for r in runlog.runs(run.project, run.process) if r.result == "failed" and r.executor == "engine"
-                    and r.ended), key=lambda r: str(r.ended))
-    return str(runlog.WORLD if all(_cause(r) in catalog.WORLD_RUN for r in ended[-failures:]) else runlog.CHANGE)
+    return str(runlog.WORLD if all(_cause(r) in catalog.WORLD_RUN for r in row) else runlog.CHANGE)
 
 
 def started_by(run: Any) -> str:
@@ -266,7 +278,9 @@ class FlowActivities:
                 elif after_world:  # the world failed its last try, not the work: its own session goes on from there
                     prompt, fallback = factory_flow.WORLD_GO_ON, prompt
             return FlowNext(state="step", step=entry["id"], kind=entry["kind"], how=nxt["how"], prompt=prompt,
-                            resume=bool(fallback), fallback_prompt=fallback, world_pause=factory_flow.WORLD_PAUSE,
+                            resume=bool(fallback), fallback_prompt=fallback,
+                            world_pause=world_pause(self.settings, factory_flow.world_retry_after(run, entry["id"]),
+                                                    dt.datetime.now(dt.timezone.utc)) if after_world else 0,
                             after_world=after_world, question=str(nxt.get("question") or ""),
                             attempt=int(nxt["attempt"]), resume_from=resume_from,
                             model=model, edits_rules=bool(entry.get("edits_rules")),
@@ -425,8 +439,9 @@ class FlowActivities:
 
     @activity.defn(name="flow_close")
     async def flow_close(self, inp: FlowStepInput) -> FlowStepResult:
-        """A run has ended: after PAUSE_AFTER_FAILURES failed engine runs of the process in a row, pause its
-        schedules with a note (a person looks, then resumes them). Then its end is told, as events."""
+        """A run has ended: once it failed the way an earlier failed run of the process in a row did (once for each
+        cause, flow.failed_before), pause its schedules with a note (a person looks, then resumes them). Then its end
+        is told, as events."""
         try:
             closed = await self._close(inp)
             await self._freed(inp.ref, inp.run_id, "run.ended")
@@ -444,17 +459,18 @@ class FlowActivities:
         folder = Path(run.root)
         if folder.is_dir() and not (folder / ".git").exists() and not any(folder.iterdir()):
             folder.rmdir()  # a light run's own folder, left empty: its steps wrote nothing there
-        failures = await asyncio.to_thread(runlog.failed_in_a_row, run.project, run.process)
-        if failures < PAUSE_AFTER_FAILURES:
+        row = await asyncio.to_thread(runlog.failed_row, run.project, run.process)
+        earlier = await asyncio.to_thread(factory_flow.failed_before, row) if row and row[0].id == run.id else None
+        if earlier is None:
             await self.ended(inp)
-            return FlowStepResult(ok=True, message=f"{failures} failed in a row")
+            return FlowStepResult(ok=True, message=f"{len(row)} failed in a row, each a new way")
         with merged(inp.ref, inp.run_id) as project:
             indexes = [i for pid, i, _ in factory_flow.scheduled(project.processes) if pid == inp.ref.process]
         paused = 0
         for i in indexes:
             try:
                 await self.client.get_schedule_handle(inp.ref.schedule_id(i)).pause(
-                    note=f"paused after {failures} failed runs in a row; last: run {run.id}")
+                    note=f"paused: run {run.id} failed the way run {earlier.id} did")
                 paused += 1
             except RPCError as e:
                 if e.status != RPCStatusCode.NOT_FOUND:
@@ -464,8 +480,9 @@ class FlowActivities:
             await self._tell(inp, run, EmitInput(
                 event="schedule.paused", repo=inp.ref.repo, id=f"paused:{run.id}:{run.ended}", at=run.ended or "",
                 depth=run.depth + 1, data={"run": run.id, "flow": run.process, "subject": run.subject,
-                                           "cause": await asyncio.to_thread(_cause_of_all, run, failures)}))
-        return FlowStepResult(ok=True, message=f"{failures} failed in a row: paused {paused} schedule(s)")
+                                           "cause": await asyncio.to_thread(_cause_of_all, row)}))
+        return FlowStepResult(ok=True, message=f"run {run.id} failed the way run {earlier.id} did: paused {paused} "
+                                               "schedule(s)")
 
     async def ended(self, inp: FlowStepInput) -> None:
         """A run's end as events: run.succeeded, or run.failed with whether the world failed it."""
@@ -480,17 +497,16 @@ class FlowActivities:
             event="run.succeeded" if run.result == "ok" else "run.failed", repo=inp.ref.repo, data=data,
             depth=run.depth + 1, id=f"run:{run.id}:{run.ended}", at=run.ended or ""))
 
-    async def _tell(self, inp: FlowStepInput, run: Any, event: EmitInput) -> None:
+    async def _tell(self, inp: FlowStepInput | None, run: Any, event: EmitInput) -> None:
+        """News about a run: never lost, and never failing the run it is about. What is owed goes first; news that
+        can't be sent now (the server, or a repo ahead of this build) is owed, and the next pass sends it."""
+        event = event if event.id else event.model_copy(update={"id": uuid.uuid4().hex})  # owed: sent again as itself
+        await send_owed(self.client, self.settings)
         try:
             await emit(self.client, self.settings, event)
-        except config.ConfigError as e:  # the repo is ahead of this build: support has the signal, no flow can be read
-            activity.logger.warning("run %s: no flow was told of %s: %s", run.id, event.event, e)
-        except Exception as e:  # noqa: BLE001 — sent again with the activity; news never fails the run it is about
-            from engine.workflows.flow import SHORT  # it imports nothing of this module; imported late as FlowWorkflow is
-
-            if activity.info().attempt < SHORT.maximum_attempts:
-                raise
-            activity.logger.warning("run %s: %s was not sent: %s", run.id, event.event, str(e)[:200])
+        except Exception as e:  # noqa: BLE001 — a cancellation is no Exception and still ends the activity
+            activity.logger.warning("run %s: %s is owed, sent at the next pass: %s", run.id, event.event, str(e)[:200])
+            await asyncio.to_thread(owe, self.settings, event)
 
     @activity.defn(name="flow_wake")
     async def flow_wake(self, inp: FlowInput) -> None:
@@ -500,18 +516,14 @@ class FlowActivities:
     async def _freed(self, ref: FlowRef, run_id: str, event: str) -> None:
         """Tell the runs waiting for a run place, and the listening flows, that a run on a task ended or began to wait.
         The id makes a retry start nothing twice; a run that is resumed and ends again has more steps, so another id.
-        Best effort: news that can't be sent never fails the run it is about (a waiting run reads its place again on
-        its own; a schedule behind the listener covers it)."""
+        News that can't be sent now never fails the run it is about: it is owed (`_tell`)."""
         run = runlog.get(run_id)
         if run is None or run.target != targets.TASK.key:
             return
         await place_free(self.client)
-        try:
-            await emit(self.client, self.settings, EmitInput(
-                event=event, repo=ref.repo, id=f"{run.id}/{event}/{len(run.steps)}", depth=run.depth + 1,
-                data={"run": run.id, "task": run.subject, "flow": run.process, "result": run.result or ""}))
-        except Exception as e:  # noqa: BLE001 — a cancellation is no Exception and still ends the activity
-            activity.logger.warning("%s of run %s was not sent: %s", event, run_id, str(e)[:200])
+        await self._tell(None, run, EmitInput(
+            event=event, repo=ref.repo, id=f"{run.id}/{event}/{len(run.steps)}", depth=run.depth + 1,
+            data={"run": run.id, "task": run.subject, "flow": run.process, "result": run.result or ""}))
 
     async def _held_back(self, ref: FlowRef, run: Any) -> str:
         """Why the run may hand nothing over now, "" when it may: the chain of flows starting each other is at its
@@ -812,6 +824,7 @@ class FlowActivities:
                 found.append((str(root), fresh, seen_path, seen))
             return found
 
+        await send_owed(self.client, self.settings)  # the news a run could not send yet: this pass sends it
         repos = await asyncio.to_thread(read_all)
         started: list[str] = []
         failed: list[str] = []
@@ -837,6 +850,49 @@ def github_wanted(project: Any) -> set[str]:
 
     return catalog.wanted(project.processes, project.cfg.support, factory_flow.events_waited(project)) \
         & set(factory_events.GITHUB_EVENTS)
+
+
+def owed_folder(settings: EngineSettings) -> Path:
+    """News that could not be sent yet, one file per event id, until a pass sends it (`send_owed`)."""
+    return settings.state / "events" / "owed"
+
+
+def owe(settings: EngineSettings, event: EmitInput) -> None:
+    """Keep `event` (it has an id) until a pass sends it: owed twice, it is kept once."""
+    folder = owed_folder(settings)
+    folder.mkdir(parents=True, exist_ok=True)
+    (folder / f"{hashlib.sha256(event.id.encode()).hexdigest()[:32]}.json").write_text(event.model_dump_json())
+
+
+async def send_owed(client: Client, settings: EngineSettings) -> list[str]:
+    """Send the news owed, oldest first, each under its own id (sent twice, it starts nothing twice): the ids sent.
+    What still can't be sent stays owed; news for a repo the engine no longer serves, or a file that can't be read,
+    has no one to go to and goes, said in the log."""
+    folder = owed_folder(settings)
+    if not folder.is_dir():
+        return []
+    served = set(settings.repo_paths())
+    sent = []
+    for path in sorted(folder.glob("*.json"), key=lambda f: f.stat().st_mtime_ns):
+        try:
+            event = EmitInput.model_validate_json(path.read_text())
+        except (OSError, ValueError) as e:
+            activity.logger.warning("owed news %s can't be read, dropped: %s", path.name, e)
+            path.unlink(missing_ok=True)
+            continue
+        if event.repo and Path(event.repo).resolve() not in served:
+            activity.logger.warning("owed news %s is for %s, which the engine no longer serves: dropped", event.event,
+                                    event.repo)
+            path.unlink(missing_ok=True)
+            continue
+        try:
+            await emit(client, settings, event)
+        except Exception as e:  # noqa: BLE001 — still owed: the next pass sends it
+            activity.logger.warning("owed news %s still not sent: %s", event.event, str(e)[:200])
+            continue
+        path.unlink(missing_ok=True)
+        sent.append(event.id)
+    return sent
 
 
 def repo_refs(settings: EngineSettings, repo: str = "") -> list[tuple[Path, str]]:

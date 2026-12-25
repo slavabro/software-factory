@@ -12,8 +12,8 @@ not touched, so the yes still stands for its head. Each fact is about one exact 
 - a conflict is what git says when it merges the base and the change, never the forge's stored flag;
 - the checks are the checks of the candidate; not known yet means wait;
 - a change already current with the base lands on its own head's checks, without a second run;
-- failed checks are run again `[landing] reruns` times before the change is put out, so one flaky test does not
-  eject it;
+- failed checks are run again once before the change is put out, so one flaky test does not eject it, and checks
+  that fail on their own re-run put it out;
 - the base moved by someone outside the lane: the candidate is built again on it.
 
 A change that conflicts, fails, was pushed since its yes, or no longer passes the merge gate's rules (`decide.permits`,
@@ -231,7 +231,8 @@ class Lane:
                 if not first:
                     return Turn.WAIT
                 return self.put_out(entry, "conflict", f"conflicts with {self.base} at {short(tip)} in "
-                                    + ", ".join(built.conflicts[:8]) + (" …" if len(built.conflicts) > 8 else ""))
+                                    + ", ".join(built.conflicts[:8]) + (" …" if len(built.conflicts) > 8 else ""),
+                                    against=tip)
             candidate = built.sha
             refused = self.git.push(candidate, f"{BRANCH}{entry.pr}", force=True)
             if refused:
@@ -263,10 +264,9 @@ class Lane:
             queue.put(entry, reason=f"checks {seen.words}: the world ended a job, running it again")
             return Turn.WAIT, f"#{entry.pr}: the world ended a job, running it again"
         if seen.state is State.RED:
-            if entry.reruns < self.landing.reruns and self.forge.rerun_failed(entry.candidate):
+            if not entry.reruns and self.forge.rerun_failed(entry.candidate):  # once: red again on its re-run counts
                 self.rerunning[entry.candidate] = newest_failed(found)
-                queue.put(entry, reruns=entry.reruns + 1, reason=f"checks {seen.words}: running them again "
-                                                                 f"({entry.reruns + 1} of {self.landing.reruns})")
+                queue.put(entry, reruns=entry.reruns + 1, reason=f"checks {seen.words}: running them again, once")
                 return Turn.WAIT, f"#{entry.pr}: checks {seen.words}, running them again"
             try:
                 text = self.log(entry.candidate).strip()
@@ -325,9 +325,12 @@ class Lane:
             self.forge.delete_branch(branch)
         return Turn.AGAIN
 
-    def put_out(self, entry: queue.Entry, outcome: str, reason: str, log: str = "") -> Turn:
-        """Out of the lane, with the reason (and the log) on the pull request and in the record; its run takes it back."""
-        queue.put(entry, state=queue.OUT, outcome=outcome, reason=reason, log=log, candidate="", base="")
+    def put_out(self, entry: queue.Entry, outcome: str, reason: str, log: str = "", against: str | None = None) -> Turn:
+        """Out of the lane, with the reason (and the log) on the pull request and in the record; its run takes it back.
+        The record keeps the base it failed against (`against`: the tip it conflicts with; else the base its candidate
+        was built on), which its run's cause names (`landing`)."""
+        queue.put(entry, state=queue.OUT, outcome=outcome, reason=reason, log=log, candidate="",
+                  base=entry.base if against is None else against)
         self.say(f"PUT OUT #{entry.pr}: {reason}")
         body = f"{OUT_MARKER}\n**Put out of the lane:** {reason}."
         if log:
@@ -374,11 +377,11 @@ def pending(project: str, base: str, forge: Forge) -> str:
 
 
 def landing(project: str, number: int, say: Say,
-            outcome: Callable[[str, str], None] = lambda word, summary: None) -> int | None:
+            outcome: Callable[[str, str, dict[str, str]], None] = lambda word, summary, facts: None) -> int | None:
     """One read of the lane's record for the pull request: the delivery run's "wait for the landing". The landing flow
     writes the record; this only reads it. 0 landed and its rollout healthy (or the project ships nothing); 1 put out
-    (`outcome(word, why)`: conflict, checks or rules, the failed jobs' log said last, so the step it goes back to reads
-    it), its rollout failed (`rollout`), closed outside the lane, or not in the lane; None while it is not settled: the
+    (`outcome(word, why, facts)`: conflict, checks or rules, the failed jobs' log said last, so the step it goes back
+    to reads it; `facts`, the base it failed against, which the step's cause names), its rollout failed (`rollout`), closed outside the lane, or not in the lane; None while it is not settled: the
     step waits for the lane's word on it (TOLD), which the landing flow sends once it is."""
     entry = queue.get(project, number)
     if entry is None:
@@ -391,7 +394,7 @@ def landing(project: str, number: int, say: Say,
         words = f"landed as {short(entry.landed)}; its rollout: {entry.rollout_state or rollouts_mod.WAITING}"
     say(f"LANDING #{number}: {words}")
     if entry.state == queue.OUT:
-        outcome(entry.outcome, entry.reason)
+        outcome(entry.outcome, entry.reason, {"against": entry.base} if entry.base else {})
         if entry.log:
             say("The failed jobs' log:")
             say(entry.log)
@@ -400,7 +403,8 @@ def landing(project: str, number: int, say: Say,
         return 1
     if entry.state == queue.LANDED and entry.rollout_state in rollouts_mod.FINAL:
         if entry.rollout_state == rollouts_mod.FAILED:
-            outcome("rollout", f"the rollout that carries it failed ({entry.rollout}): revert it, or fix forward")
+            outcome("rollout", f"the rollout that carries it failed ({entry.rollout}): revert it, or fix forward",
+                    {"landed": entry.landed})
             return 1
         return 0
     return None

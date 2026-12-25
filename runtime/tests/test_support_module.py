@@ -78,23 +78,23 @@ class Ladder(unittest.TestCase):
     def step(self, c, *attempts, policy=POLICY, ops=(RELIGHT,)):
         return model.next_step(c, attempts, ops, policy)
 
-    def test_operations_until_the_tries_are_spent_then_one_diagnosis_then_a_person(self):
+    def test_the_operation_once_then_one_diagnosis_then_a_person(self):
         L1, L2, L3 = attempt(model.L1), attempt(model.L2), attempt(model.L3)
         self.assertEqual(self.step(self.WORLD_CASE), model.Step(model.OPERATE, "relight"))
-        self.assertEqual(self.step(self.WORLD_CASE, L1).what, model.OPERATE)
-        self.assertEqual(self.step(self.WORLD_CASE, L1, attempt(model.L1)).what, model.TRIAGE)
-        self.assertEqual(self.step(self.WORLD_CASE, L1, attempt(model.L1), L2).what, model.QUESTION)
+        self.assertEqual(self.step(self.WORLD_CASE, L1).what, model.TRIAGE)  # it came back: the next rung
+        self.assertEqual(self.step(self.WORLD_CASE, L1, L2).what, model.QUESTION)
         self.assertEqual(self.step(self.WORLD_CASE, L3).what, model.QUESTION)  # once asked, it is theirs
         self.assertEqual(self.step(case()).what, model.TRIAGE)
 
-    def test_no_round_gets_more_than_its_tries_and_one_diagnosis_whatever_fails(self):
-        """Walks the ladder to a person for several policies: the counts are what the policy says."""
-        for tries in (1, 2, 4):
-            policy, done = Policy(attempts=tries), []
-            while (step := self.step(self.WORLD_CASE, *done, policy=policy)).what != model.QUESTION:
-                done.append(attempt(model.L1 if step.what == model.OPERATE else model.L2))
-                self.assertLess(len(done), 10)
-            self.assertEqual([a.level for a in done], [model.L1] * tries + [model.L2])
+    def test_a_round_does_its_operation_once_then_one_diagnosis_then_a_person_whatever_fails(self):
+        """Walks the ladder to a person: the case is the cause, so the trouble coming back after its operation is the
+        next rung. No count of tries."""
+        done: list = []
+        while (step := self.step(self.WORLD_CASE, *done)).what != model.QUESTION:
+            done.append(attempt(model.L1 if step.what == model.OPERATE else model.L2))
+            self.assertLess(len(done), 10)
+        self.assertEqual([a.level for a in done], [model.L1, model.L2])
+        self.assertFalse(hasattr(Policy(), "attempts"))
 
     def test_a_new_round_starts_its_own_count(self):
         spent = [attempt(model.L1), attempt(model.L1), attempt(model.L2), attempt(model.L3)]
@@ -104,7 +104,7 @@ class Ladder(unittest.TestCase):
         other = Operation("other", "other", ("lamp",))
         granted = replace(self.WORLD_CASE, granted="other")
         self.assertEqual(self.step(granted, ops=(RELIGHT, other)), model.Step(model.OPERATE, "other"))
-        self.assertEqual(self.step(granted, attempt(model.L1), ops=(RELIGHT, other)).operation, "relight")
+        self.assertEqual(self.step(granted, attempt(model.L1), ops=(RELIGHT, other)).what, model.TRIAGE)  # the round's
 
     def test_modes_decide_whether_it_runs_asks_or_is_not_considered(self):
         self.assertEqual(self.step(self.WORLD_CASE, policy=Policy(modes={"relight": ASK})),
@@ -119,7 +119,7 @@ class Ladder(unittest.TestCase):
         relight = {"next": "operate", "operation": "relight"}
         self.assertEqual(self.choose(relight), model.Step(model.OPERATE, "relight"))
         self.assertEqual(self.choose(relight, policy=Policy(modes={"relight": ASK})), model.Step(model.QUESTION, "relight"))
-        self.assertEqual(self.choose(relight, attempt(model.L1), attempt(model.L1)).what, model.DIAGNOSE)
+        self.assertEqual(self.choose(relight, attempt(model.L1)).what, model.DIAGNOSE)  # done once this round
         self.assertEqual(self.choose({"next": "operate", "operation": "burn"}).what, model.DIAGNOSE)
         self.assertEqual(self.choose({"next": "diagnose"}, attempt(model.L2)).what, model.QUESTION)
         self.assertEqual(self.choose({"next": "ask"}).what, model.QUESTION)

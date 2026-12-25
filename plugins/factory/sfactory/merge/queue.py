@@ -53,7 +53,7 @@ class Entry:
     outcome: str = ""  # why it was put out, as a word its own run routes on: conflict, checks, or rules (lane.OUTCOMES)
     log: str = ""  # what failed CI printed, when that is why it was put out
     candidate: str = ""  # the commit under test: the base plus the change (the head itself when already current)
-    base: str = ""  # the commit the candidate was built on
+    base: str = ""  # the commit the candidate was built on; once put out, the base it failed against
     reruns: int = 0  # times the candidate's failed checks were run again
     landed: str = ""  # the commit the default branch moved to
     landed_at: str = ""

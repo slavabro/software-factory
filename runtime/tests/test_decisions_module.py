@@ -10,6 +10,7 @@ import time
 import unittest
 import warnings
 import uuid
+from unittest import mock
 from concurrent.futures import ThreadPoolExecutor
 
 from datetime import timedelta
@@ -44,16 +45,16 @@ DEFAULTS = DecisionDefaults(timeout_days=7, completion_mode="auto", activity_tim
 
 # What the workflow schedules and with which options: (start_to_close, heartbeat,
 # maximum_attempts, initial_interval, backoff) in seconds, pinned so a retry or a timeout does not drift unnoticed.
-OPTIONS = {
-    "emit_changes_activity": (30, 0, 2, 1, 2.0),
-    "execute_batch_internal_actions_activity": (None, 30, 3, 1, 2.0),  # start_to_close is 30 s per action
-    "find_refusal_activity": (30, 0, 5, 2, 2.0),
-    "persist_decision_activity": (30, 0, 5, 2, 2.0),
-    "process_bulk_external_executions_activity": (60, 30, 3, 1, 2.0),
-    "process_external_execution_activity": (30, 0, 3, 1, 2.0),
-    "resolve_decision_defaults_activity": (10, 0, 3, 1, 2.0),
-    "send_notification_activity": (30, 0, 2, 5, 2.0),
-    "update_decision_status_activity": (30, 0, 3, 1, 2.0),
+OPTIONS = {  # one try each (`_ONCE`): Temporal's own interval and backoff, which a single try never uses
+    "emit_changes_activity": (30, 0, 1, 1, 2.0),
+    "execute_batch_internal_actions_activity": (None, 30, 1, 1, 2.0),  # start_to_close is 30 s per action
+    "find_refusal_activity": (30, 0, 1, 1, 2.0),
+    "persist_decision_activity": (30, 0, 1, 1, 2.0),
+    "process_bulk_external_executions_activity": (60, 30, 1, 1, 2.0),
+    "process_external_execution_activity": (30, 0, 1, 1, 2.0),
+    "resolve_decision_defaults_activity": (10, 0, 1, 1, 2.0),
+    "send_notification_activity": (30, 0, 1, 1, 2.0),
+    "update_decision_status_activity": (30, 0, 1, 1, 2.0),
 }
 DAY, WEEK = 86400, 604800
 
@@ -222,6 +223,36 @@ class EndToEndTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((row.status, row.user_comment), ("EXECUTED", "yes"))
         self.assertEqual(self.store.writes[0], "create:PENDING")
         self.assertIn("record:APPROVED", self.store.writes)
+
+    async def test_a_write_that_fails_runs_again_once_for_each_cause_and_fails_on_one_seen_before(self):
+        """A topic decision's row must be written: a lock then success records it; the same error twice fails the
+        decision down its failed path; two different errors, then success, record it. No count of tries."""
+        real = self.store.create
+        for errors, records in (
+            (["database is locked (waited 5012 ms)"], True),
+            (["database is locked (waited 5012 ms)", "database is locked (waited 31 ms)"], False),
+            (["database is locked", "server closed the connection unexpectedly"], True),
+        ):
+            with self.subTest(errors=errors):
+                left = list(errors)
+
+                def create(data, left=left):
+                    if left:
+                        raise RuntimeError(left.pop(0))
+                    return real(data)
+
+                with mock.patch.object(self.store, "create", side_effect=create):
+                    handle = await self.start([action()], topic_key=f"topic-{uuid.uuid4().hex[:6]}")
+                    if records:
+                        await self.pending(handle)
+                        self.assertIsNotNone(self.store.get(handle.id))
+                        await handle.cancel()
+                    else:
+                        with self.assertRaises(WorkflowFailureError) as caught:
+                            await handle.result()
+                        self.assertIn("could not be recorded", str(caught.exception.cause))
+                        self.assertIsNone(self.store.get(handle.id))
+                self.assertEqual(left, [])
 
     async def test_the_notification_names_the_decision_and_says_it_needs_you(self):
         handle = await self.start([action()], wid="decision-notes-1")
