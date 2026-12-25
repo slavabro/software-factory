@@ -218,8 +218,6 @@ def parser() -> argparse.ArgumentParser:
 def design_path(cfg: Config, key: str, out=print, must_exist: bool = False) -> int:
     """`factory task design-path KEY`: the one owner of where a task's design is. The existing file when there is one, else the
     path to write, from tasks.toml's `designs` with the task's key and a slug of its title. 1 for a task not on the board."""
-    from .. import taskfiles
-
     settings = settings_mod.load(cfg)
     pattern = settings.designs if settings else settings_mod.DEFAULT_DESIGNS
     try:
@@ -230,11 +228,11 @@ def design_path(cfg: Config, key: str, out=print, must_exist: bool = False) -> i
     if task is None:
         print(f"factory task design-path: no {cfg.sdlc.dir}/tasks.toml, so no task `{key}`", file=sys.stderr)
         return 1
-    found = board_mod.find_design(cfg.root, pattern, task)
-    if must_exist and not found:
+    path, exists = board_mod.design_file(cfg.root, pattern, task)
+    if must_exist and not exists:
         print(f"factory task design-path: task {task.key} has no design file ({pattern})", file=sys.stderr)
         return 1
-    out(found or pattern.replace("{key}", task.key).replace("{slug}", taskfiles.slugify(task.title) or "task"))
+    out(path)
     return 0
 
 

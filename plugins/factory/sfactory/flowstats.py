@@ -356,6 +356,7 @@ class Rule:
     troubled: int = 0  # of those, whose rollout failed or that a revert undid: each landing once
     steps: Mapping[str, StepTimes] = field(default_factory=dict)  # flowstats.measure's, as the flow figures show them
     kinds: Mapping[str, str] = field(default_factory=dict)
+    sessions_stopped: int = 0  # of the runs that ended, those a person stopped while an agent step's session worked
 
     @property
     def failed_share(self) -> float | None:
@@ -387,7 +388,8 @@ class Rule:
                 "runs_ended": self.ended, "runs_failed": self.failed, "failed_share": self.failed_share,
                 "classes": dict(self.classes), "repeated_share": self.repeated_share, "landings": self.landings,
                 "rollouts_failed": self.rollouts_failed, "reverted": self.reverted, "troubled": self.troubled,
-                "rollout_failed_share": self.rollout_failed_share, **self.lost_dict(),
+                "rollout_failed_share": self.rollout_failed_share, "sessions_stopped": self.sessions_stopped,
+                **self.lost_dict(),
                 "steps": {k: _step_rule(t, self.kinds.get(k, "")) for k, t in self.steps.items()}}
 
 
@@ -654,5 +656,6 @@ def rule(runs: Iterable[runlog.Run], entries: Iterable[Mapping[str, Any]], until
     classes: dict[str, int] = {}
     for r in failed:
         classes[failure_class(r)] = classes.get(failure_class(r), 0) + 1
+    stopped = sum(1 for r in done if r.result == "stopped" and r.steps and kinds.get(r.steps[-1].step) == "agent")
     return Rule(tuple(tasks), len(done), len(failed), classes, landings, rollouts_failed, reverted, troubled,
-                measure(live, kinds, {}, waits).steps, kinds)
+                measure(live, kinds, {}, waits).steps, kinds, stopped)

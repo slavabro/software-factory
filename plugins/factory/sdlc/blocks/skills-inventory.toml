@@ -1,0 +1,8 @@
+kind = "script"
+name = "Take the skills inventory"
+does = "Lists every file that loads into an agent's context in the repo (skills, commands, subagents, CLAUDE.md files), what each costs in tokens with its references, which other files name each skill, and skillcheck's findings: inventory.md for the review to judge from, inventory.json for code."
+run = ["factory step skills-inventory"]
+runs_in = ["session", "engine"]
+
+[defaults]
+makes = ["inventory.md", "inventory.json"]
