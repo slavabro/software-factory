@@ -122,6 +122,27 @@ class ServedApiTest(unittest.TestCase, Isolated, Served):
         self.assertEqual(self.call("POST", "/api/v1/machines/set", self.act, {"machine": "home-mbp"}, key="k-1")[0],
                          409)  # one key, one request
 
+    def test_a_run_read_names_each_steps_kept_files_and_one_reads_as_text(self):
+        """What a step kept (the tiers' per-case table, a result file) is read here, as the Desk's /kept shows it: by a
+        name the run's record lists, never a path."""
+        from engine.factory import outputs as factory_outputs, runlog as factory_runlog
+        run = factory_runlog.start("local/demo", "/tmp/demo", "fix")
+        factory_runlog.output_begin(run.id, 1, "verify", 1, "")
+        out = factory_outputs.folder(run.id, "verify", 1)
+        (out / "evals").mkdir(parents=True)
+        (out / "tiers.md").write_text("| case | result |\n|---|---|\n| a | pass |\n")
+        (out / "evals" / "aggregate-result.json").write_text('{"cases": []}')
+        factory_runlog.output_end(run.id, 1, kept=factory_outputs.kept(out))
+        status, _, got = self.call("GET", f"/api/v1/runs/{run.id}", self.read)
+        self.assertEqual((status, [k["name"] for k in got["data"]["outputs"][0]["kept"]]),
+                         (200, ["evals/aggregate-result.json", "tiers.md"]))
+        status, _, got = self.call("GET", f"/api/v1/runs/{run.id}/kept/1?name=tiers.md", self.read)
+        self.assertEqual((status, got["data"]["text"]), (200, "| case | result |\n|---|---|\n| a | pass |\n"))
+        status, _, got = self.call("GET", f"/api/v1/runs/{run.id}/kept/1?name=evals/aggregate-result.json", self.read)
+        self.assertEqual(got["data"]["text"], '{"cases": []}')
+        status, _, got = self.call("GET", f"/api/v1/runs/{run.id}/kept/1?name=../../runs.db", self.read)
+        self.assertEqual((status, got["error"]["code"]), (404, "not-found"))
+
     def test_a_preview_changes_nothing_and_the_table_describes_itself(self):
         status, _, out = self.call("POST", "/api/v1/engine/spend/on/preview", self.read, {})
         self.assertEqual((status, out["data"]["unattended"]["after"]), (200, True))
