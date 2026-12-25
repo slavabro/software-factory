@@ -103,6 +103,26 @@ class OpsServerTest(unittest.IsolatedAsyncioTestCase, Isolated):
         assert b.server is not None
         self.assertFalse(b.server.known)
 
+    async def test_a_schedule_shows_its_last_run_from_temporal(self):
+        """The audit's item: each schedule's last run is Temporal's own (recent_actions), read in the same describe
+        that reads its args, shown in each face; none before it has run."""
+        from engine import cli
+        from engine.desk import pages
+
+        await ops.reconcile(self.client, self.settings)
+        snap = await ops.snapshot(self.client, self.settings)
+        self.assertIsNone(next(s for s in snap.schedules if s.schedule_id == SID).last_run)
+        await self.client.get_schedule_handle(SID).trigger()
+        for _ in range(50):  # the server records the action as it starts it
+            qa = next(s for s in (await ops.snapshot(self.client, self.settings)).schedules if s.schedule_id == SID)
+            if qa.last_run is not None:
+                break
+            await asyncio.sleep(0.1)
+        self.assertIsNotNone(qa.last_run)
+        self.assertIn(f"last {qa.last_run.isoformat(timespec='minutes')}", cli.schedule_line(qa))
+        flow = ops.FlowSchedule("local/demo", "qa", 0, qa)
+        self.assertIn("last ran", pages.schedule_words([flow], self.settings, ""))
+
     async def test_a_read_never_fetches(self):
         await ops.reconcile(self.client, self.settings)
         with mock.patch.object(schedules, "fetch_default", side_effect=AssertionError("a read fetched")), \

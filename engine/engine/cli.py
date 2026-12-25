@@ -75,7 +75,8 @@ def heard_words(heard: ops.Heard) -> str:
 
 def schedule_line(s: ops.ScheduleView) -> str:
     state = status.text("paused", f"Paused ({s.note or 'no note'})") if s.paused else status.text("active")
-    return f"{s.schedule_id}: {state}, next {_minutes(s.next_run) or '—'}"
+    last = f", last {_minutes(s.last_run)}" if s.last_run else ", never run"
+    return f"{s.schedule_id}: {state}, next {_minutes(s.next_run) or '—'}{last}"
 
 
 async def cmd_status(client: Client, settings: EngineSettings, a: argparse.Namespace) -> int:
