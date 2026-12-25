@@ -2106,6 +2106,60 @@ def retired_env(text: str) -> list[str]:
     return [name for name in RETIRED_ENV if re.search(rf"\b{name}\b", text)]
 
 
+ORDERED = re.compile(r"(?<![A-Za-z])Run `([^`]+)`")  # an order to the agent: "Run `X`", never "never run `X`"
+_SHELL = (">", "<", "|", "&", ";", "2>")
+
+
+def command_head(command: str) -> str:
+    """What a command runs, without what it runs on: its words up to the first argument (a quoted or `$` value, a
+    placeholder in capitals, a redirection), so `factory look --check DESIGN` and `factory look --check "$(…)"` are one
+    command. Fewer than two words is no command a check can name (a bare program)."""
+    words = []
+    for word in command.split():
+        if word[0] in "\"'$" or "$(" in word or re.fullmatch(r"[A-Z][A-Z0-9_]*", word) or word.startswith(_SHELL):
+            break
+        words.append(word)
+    return " ".join(words) if len(words) > 1 else ""
+
+
+def _agent_text(project: "Project", block: Block) -> str:
+    """The SKILL.md text of the skill an agent block runs, or "" when it has none here."""
+    if block.ref.startswith("skill:"):
+        md = block.path
+    elif block.ref.startswith("factory:"):
+        md = FACTORY_DIR.parent / "skills" / block.skill / "SKILL.md"
+    else:
+        md = next((project.cfg.root / d / block.skill / "SKILL.md" for d in project.cfg.sdlc.skills_dirs
+                   if (project.cfg.root / d / block.skill / "SKILL.md").is_file()), Path())
+    return md.read_text() if block.skill and md.is_file() else ""
+
+
+def agent_runs_its_actions(project: "Project", process: dict[str, Any]) -> list[str]:
+    """Engineering rules §7 where a check can tell it: an agent step told (by its instructions or its skill) to run a
+    command its own before or after action already runs. Code runs it and hands the agent what it found, so the order
+    is work paid for twice."""
+    notes = []
+    for step in _all_steps(process):
+        block = project.blocks.get(step.get("block", ""))
+        if block is None or block.kind != "agent":
+            continue
+        settings = resolve(step, block, project.catalog)
+        skill = _agent_text(project, block)
+        said = [(text, label) for text, label in ((str(settings.get("instructions", ("", ""))[0] or ""),
+                                                   "its instructions"), (skill, f"the skill `{block.skill}`"))
+                if text]
+        for phase in HOOK_PHASES:
+            hooks = settings.get(phase, ([], ""))[0]
+            for hook in hooks if isinstance(hooks, list) else []:
+                head = command_head(hook.get("run", "")) if isinstance(hook, dict) and isinstance(hook.get("run"), str) else ""
+                for text, label in said if head else []:
+                    if any(command_head(ordered) == head for ordered in ORDERED.findall(text)):
+                        notes.append(f"step `{step.get('id')}`: {label} tells the agent to run `{head}`, which the step's "
+                                     f"{phase} action ({hook.get('name', 'unnamed')}) already runs: take the order out, "
+                                     "since code runs it and hands the agent what it finds (engineering rules §7)")
+    return notes
+
+
 def check(cfg: Config) -> Report:
     """Validate the project's blocks and processes. Problems name their file."""
     from . import callflow
@@ -2130,6 +2184,10 @@ def check(cfg: Config) -> Report:
     report.warnings += [f"{cfg.root / CONFIG_NAME}: {key} is no longer read ({config_mod.RETIRED_KEYS[key]}): delete it"
                         for key in sorted(cfg.explicit & config_mod.RETIRED_KEYS.keys())]
     report.warnings += retired_settings(project)
+    report.errors += [f"{project.paths[pid]}: {p}" for pid, proc in project.processes.items() if isinstance(proc, dict)
+                      for p in head_problems(project, process_steps(project, pid, proc))]
+    report.warnings += [f"{project.paths[pid]}: {note}" for pid, proc in project.processes.items() if isinstance(proc, dict)
+                        for note in agent_runs_its_actions(project, process_steps(project, pid, proc))]
     report.warnings += [f"{project.paths[pid]}: {note}" for pid, proc in project.processes.items() if isinstance(proc, dict)
                         for note in back_notes(process_steps(project, pid, proc)["steps"], project)]
     own = {k: v for k, v in vars(cfg.review).items() if v}
@@ -2210,6 +2268,78 @@ def check(cfg: Config) -> Report:
         report.warnings.append(f"processes start each other in a loop: {' → '.join(cycle)}; the engine stops a "
                                f"chain at depth {project.catalog.chain_depth}")
     return report
+
+
+def flow_findings(cfg: Config, pid: str) -> dict[str, list[str]]:
+    """What `check` says of one flow, without its path: the lines a flow's page and the API show beside it, so a
+    finding is seen where the flow is managed, from the one check."""
+    report, path = check(cfg), load(cfg).paths.get(pid)
+    prefix = f"{path}: " if path else None
+    return {kind: [line.removeprefix(prefix) for line in lines if prefix and line.startswith(prefix)]
+            for kind, lines in (("errors", report.errors), ("warnings", report.warnings))}
+
+
+REVIEW_BLOCK, CI_BLOCK = "factory:review-code", "factory:ci-checks"  # the judgments a head is asked about after
+
+
+def unchecked_heads(entries: list[dict[str, Any]]) -> list[str]:
+    """The routes `writer → asker` along which a step that asks a person about the head (`binds: head`) is reached from
+    a step that may change the work without the flow's review and then its CI after it (each when the flow has one). A writer is every agent step but the review
+    itself: the factory commits whatever an agent step leaves, whatever its block is for. Every route is followed: the
+    normal pass, each `exits` target and each `on_fail.back_to`; a route back through the review and CI is fine.
+    `entries` are the flow's steps in order, each with its block's `kind`."""
+    by = {e["id"]: e for e in entries}
+    order = [e["id"] for e in entries]
+    reviewed = any(e.get("block") == REVIEW_BLOCK for e in entries)
+    checked = any(e.get("block") == CI_BLOCK for e in entries)
+    if not (reviewed or checked):
+        return []  # no judgment to hold a head to: a flow that has neither asks about the work as it is
+    done = 2 if checked else 1  # the phase a head must reach: past the review (when the flow has one), then CI
+
+    def following(sid: str) -> str | None:
+        return next((i for i in order[order.index(sid) + 1:] if not by[i].get("side")), None)
+
+    def routes(e: dict[str, Any]) -> list[str]:
+        out = [t for t in (e.get("exits") or {}).values() if t in by]
+        if isinstance(e.get("on_fail"), dict) and e["on_fail"].get("back_to") in by:
+            out.append(e["on_fail"]["back_to"])
+        if e.get("kind") != "human" or "approved" not in (e.get("exits") or {}):
+            if (e.get("exits") or {}).get("ok") not in by and (nxt := following(e["id"])):
+                out.append(nxt)
+        return out
+
+    writers = [e["id"] for e in entries if e.get("kind") == "agent" and e.get("block") != REVIEW_BLOCK]
+    found: list[str] = []
+    for writer in writers:
+        seen: set[tuple[str, int]] = set()
+        todo = [(t, 0 if reviewed else 1) for t in routes(by[writer])]
+        while todo:
+            sid, phase = todo.pop()
+            e = by[sid]
+            if sid in writers:  # a later writer: its own walk says what it reaches
+                continue
+            if e.get("block") == REVIEW_BLOCK:
+                phase = max(phase, 1)
+            elif e.get("block") == CI_BLOCK:
+                phase = 2 if phase == 1 else phase
+            if (sid, phase) in seen:
+                continue
+            seen.add((sid, phase))
+            if e.get("binds") == "head":
+                if phase < done and f"{writer} → {sid}" not in found:
+                    found.append(f"{writer} → {sid}")
+                continue
+            todo += [(t, phase) for t in routes(e)]
+    return found
+
+
+def head_problems(project: "Project", process: dict[str, Any]) -> list[str]:
+    """`unchecked_heads` on a flow as it runs (its calls expanded), in `check`'s words."""
+    entries = [{**s, "kind": block.kind} for s in _all_steps(process)
+               if isinstance(s.get("block"), str) and (block := project.blocks.get(s["block"])) is not None]
+    return [f"step `{route.split(' → ')[1]}` asks about a head that step `{route.split(' → ')[0]}` may have changed with "
+            "no review and CI after it: an agent step's work is committed, so put it before the review or make it a "
+            "script step" for route in unchecked_heads(entries)]
 
 
 # ----------------------------------------------------------------------------------------------------------- output
@@ -2350,7 +2480,8 @@ def main(argv: list[str], cfg: Config) -> int:
     dp.add_argument("--require", choices=["settings", "runs"], help="exit 1 when the change does more than this")
     ip = sub.add_parser("init", help="set up a flow from the repo's own skills, in order (--pr: as a PR)")
     ip.add_argument("--steps", default="", help="in order, e.g. design-task,review-design:opus,approve,"
-                    "implement-feature:opus,verify (skill:model = its own context on that model)")
+                    "implement-feature:opus,factory:skillcheck,verify (skill:model = its own context on that model; "
+                    "factory:<id> or repo:<id> = a script block: what code can do is a script, never an agent)")
     ip.add_argument("--process", default="feature-delivery", help="the flow's id (default feature-delivery)")
     ip.add_argument("--name", default="", help="its name (default from the id)")
     ip.add_argument("--pr", action="store_true", help="branch off origin's default branch and open a PR")
@@ -2584,7 +2715,8 @@ def _ruler_main(args: argparse.Namespace, cfg: Config) -> int:
               f"in a queue {fmt.duration(m['queue'])}")
         classes = ", ".join(f"{k} {v}" for k, v in sorted(f["classes"].items(), key=lambda kv: (-kv[1], kv[0])))
         print(f"  runs failed {f['runs_failed']} of {f['runs_ended']} ({share(f['failed_share'])})"
-              + (f" · by class: {classes}" if classes else ""))
+              + (f" · by class: {classes}" if classes else "")
+              + f" · stopped by a person mid-session {f['sessions_stopped']}")
         print(f"  machine time on repeated steps {share(f['repeated_share'])} · landings {f['landings']}, "
               f"rollout failed {f['rollouts_failed']} ({share(f['rollout_failed_share'])})")
         for sid, s in f["steps"].items():
@@ -2723,6 +2855,9 @@ def _flow_main(args: argparse.Namespace, cfg: Config, project: Project) -> int:
                     print(f"  {skill:<24} {does}", file=sys.stderr)
                 for special, does in flow.SPECIAL_STEPS.items():
                     print(f"  {special:<24} {does}", file=sys.stderr)
+                print("Scripts (what code can do is a script step, never an agent's):", file=sys.stderr)
+                for ref, does in flow.script_blocks(load(cfg)).items():
+                    print(f"  {ref:<24} {does}", file=sys.stderr)
                 print("e.g. --steps design-task,review-design:opus,approve,implement-feature:opus,verify", file=sys.stderr)
                 return 1
             steps = flow.parse_steps(args.steps)

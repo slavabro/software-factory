@@ -4,6 +4,7 @@ files, as the brief shows them before the approval. Every repo here is local and
 Run: python3 -m unittest discover -s tests -p 'test_designscope.py'"""
 
 import os
+import re
 import sys
 import tempfile
 import unittest
@@ -21,8 +22,10 @@ DESIGN = "docs/designs/{key}-x/design.md"
 
 
 def design(files: str, blocked: str = "") -> str:
-    return (f"# #7: x\n\n**Design:** drafting\n\n## Scope\n\n```toml\nfiles = [{files}]\n{blocked}\n```\n\n"
-            "## Technical Design\n\nWords.\n")
+    """A design whose Files table lists `files` (quoted, comma-separated) and whose Scope block holds `blocked`."""
+    rows = "".join(f"| {n} | `{f}` | Modify | why |\n" for n, f in enumerate(re.findall(r'"([^"]*)"', files), 1))
+    return (f"# #7: x\n\n**Design:** drafting\n\n## Files to Create/Modify\n\n| # | File | Action | Description |\n"
+            f"|---|---|---|---|\n{rows}\n## Scope\n\n```toml\n{blocked}\n```\n\n## Technical Design\n\nWords.\n")
 
 
 APPROVED_DESIGN = {
@@ -47,14 +50,14 @@ class Reading(unittest.TestCase):
 
     def test_each_wrong_block_says_what_to_fix(self):
         cases = {
-            "# x\n## Technical Design\n": "no `## Scope` section",
-            "## Scope\n\nfiles: a.py\n": "exactly one ```toml block",
-            design('"a.py"').replace("files", "file"): "unknown key `file`",
+            "# x\n## Technical Design\n": "no `## Files to Create/Modify` table",
+            design('"a.py"').replace("```toml\n\n```", "```toml\n\n```\n```toml\n\n```"): "at most one ```toml block",
+            design('"a.py"', 'file = 1'): "unknown key `file`",
             design('"/etc/x"'): "`/etc/x` is a file's path from the repo's root",
             design('"../x"'): "`../x` is a file's path",
             design('"src/*.py"'): "no wildcard",
             design('"a.py"', 'blocked_by = ["the auth work"]'): "`the auth work` in `blocked_by` is not a task key",
-            design(""): "`files` lists every file",
+            design(""): "the Files table lists no file",
         }
         for text, said in cases.items():
             with self.subTest(said=said):
@@ -74,10 +77,10 @@ class Repo(unittest.TestCase):
         self.repo = make_project(self.base, {"feature": APPROVED_DESIGN})
         self.cfg = config.load(self.repo)
 
-    def commit(self, files: str) -> str:
+    def commit(self, files: str, text: str = "") -> str:
         path = self.repo / DESIGN.format(key="7")
         path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(design(files))
+        path.write_text(text or design(files))
         git("add", "-A", cwd=self.repo)
         git("commit", "-qm", "design", cwd=self.repo)
         return git("rev-parse", "HEAD", cwd=self.repo)
@@ -96,7 +99,7 @@ class Repo(unittest.TestCase):
     def test_the_design_is_read_as_a_commit_has_it(self):
         first = self.commit('"a.py"')
         self.commit('"a.py", "b.py"')
-        self.assertIn('files = ["a.py"]', designscope.at(self.repo, DESIGN, "7", first))
+        self.assertEqual(designscope.read(designscope.at(self.repo, DESIGN, "7", first))[0].files, ("a.py",))
         self.assertIsNone(designscope.at(self.repo, DESIGN, "8", first))
         self.assertIsNone(designscope.at(self.repo, DESIGN, "7", ""))
 
@@ -113,6 +116,21 @@ class Repo(unittest.TestCase):
         self.assertEqual(designscope.allowed(run.id, self.repo), (".factory.toml",))
         self.step(run, "approve", "changes")  # the design sent back: nothing is open any more
         self.assertEqual(designscope.allowed(run.id, self.repo), ())
+
+    def test_a_design_approved_with_its_files_in_the_scope_block_keeps_the_same_allowed_set(self):
+        """Designs approved before the Files table owned the list carry `files` in their Scope block: a run in flight,
+        or resumed, keeps exactly what was approved."""
+        run = runlog.start(self.cfg.project, str(self.repo), "feature", target="task", subject="7")
+        old = ("# #7: x\n\n**Design:** approved\n\n## Files to Create/Modify\n\n| # | File | Action | Description |\n"
+               "|---|---|---|---|\n| 1 | `src/{a,b}.py` | Modify | a table of its day, with braces |\n\n## Scope\n\n```toml\n"
+               'files = ["app.py", ".factory.toml"]\nblocked_by = ["12"]\n```\n')
+        self.step(run, "design", "ok", self.commit("", old))
+        self.step(run, "approve", "approved")
+        self.assertEqual(designscope.allowed(run.id, self.repo), (".factory.toml",))
+        self.assertEqual(designscope.read(old)[0], designscope.Scope(("app.py", ".factory.toml"), ("12",)))
+        found, problems = designscope.read(old, strict=True)  # a design written or edited now: the table owns them
+        self.assertIsNone(found)
+        self.assertIn("`files`: move these to the Files table: app.py, .factory.toml", "; ".join(problems))
 
     def test_the_brief_names_the_rules_a_build_added_since_the_design_was_approved(self):
         run = runlog.start(self.cfg.project, str(self.repo), "feature", target="task", subject="7")

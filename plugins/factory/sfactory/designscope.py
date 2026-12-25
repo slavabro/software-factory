@@ -1,13 +1,13 @@
-"""What a design says it will change and what must be done before it: the fenced toml block under its `## Scope`
-heading, as its looks are the block under `## Looks` (look/spec.py).
+"""What a design says it will change and what must be done before it: the files of its `## Files to Create/Modify`
+table, their one list (`table`), and the fenced toml block under its `## Scope` heading, as its looks are the block
+under `## Looks` (look/spec.py):
 
-    files = ["sfactory/brief.py", ".factory.toml"]   every file the build creates, changes or deletes
     blocked_by = ["482"]                              the tasks that must be done first, by key (optional)
 
 One reader, and what reads it:
-- the check after every step that writes the design (`factory task step scope`) refuses a design without a valid block, and one whose files
-  make a page a person sees (`pages`) while it declares no look; it writes its blockers into the task's `blocked_by`
-  (tasks/steps.py), so the start of a run refuses a task with an open blocker;
+- the check after every step that writes the design (`factory task step scope`) refuses a design without a valid
+  table or block, and one whose files make a page a person sees (`pages`) while it declares no look; it writes its
+  blockers into the task's `blocked_by` (tasks/steps.py), so the start of a run refuses a task with an open blocker;
 - the brief before a person approves the design (brief.py, the Scope view) lists the declared files that are the
   project's rules (`rules`) and those a change in flight also changes (`in_flight`);
 - the guard (agentsandbox, rulesguard) lets the build write exactly the rules files the approved design declares
@@ -36,7 +36,7 @@ if TYPE_CHECKING:
     from . import runlog, sdlc
 
 HEADING = re.compile(r"^## Scope\s*$", re.M)
-KEYS = {"files", "blocked_by"}
+KEYS = {"blocked_by"}
 TASK_KEY = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")  # tasks/model.py KEY
 DESIGN_SET = "design"  # the review set of the decision that approves a design (catalog [review_sets.design])
 APPROVED = "approved"
@@ -51,37 +51,97 @@ class Scope:
 def _path_problem(path: object) -> str:
     if not isinstance(path, str) or not path.strip():
         return "is not a path"
+    if "{" in path or "}" in path:
+        return "names several files: write one row per file"
     if path.startswith("/") or path.endswith("/") or ".." in path.split("/") or any(c in path for c in "*?["):
         return "is a file's path from the repo's root: no leading or trailing /, no .., no wildcard"
     return ""
 
 
-def read(text: str) -> tuple[Scope | None, list[str]]:
-    """(the scope, the problems) of a design's text; (None, ["…"]) when it has no `## Scope` section."""
-    if not HEADING.search(text):
-        return None, ["the design has no `## Scope` section: one ```toml block with `files` (every file the build "
-                      "touches) and, when other tasks must be done first, `blocked_by` (their keys)"]
-    blocks = BLOCK.findall(section(text, HEADING))
-    if len(blocks) != 1:
-        return None, ["the `## Scope` section holds exactly one ```toml block"]
-    try:
-        raw = tomllib.loads(blocks[0])
-    except tomllib.TOMLDecodeError as e:
-        return None, [f"the `## Scope` block is not valid toml: {e}"]
-    problems = [f"`## Scope`: unknown key `{k}` (only {', '.join(sorted(KEYS))})" for k in sorted(set(raw) - KEYS)]
-    files, blocked = raw.get("files"), raw.get("blocked_by", [])
-    if not isinstance(files, list) or not files:
-        problems.append("`## Scope`: `files` lists every file the build creates, changes or deletes")
-        files = []
-    problems += [f"`## Scope`: `{f}` {why}" for f in files if (why := _path_problem(f))]
-    if not isinstance(blocked, list):
-        problems.append("`## Scope`: `blocked_by` is a list of task keys")
-        blocked = []
-    keys = [str(b).strip().lstrip("#") for b in blocked]
-    problems += [f"`## Scope`: `{b}` in `blocked_by` is not a task key" for b in keys if not TASK_KEY.fullmatch(b)]
+FILES_HEADING = re.compile(r"^## Files to Create/Modify\s*$", re.M)
+ACTIONS = ("Create", "Modify", "Delete")
+
+
+@dataclass(frozen=True)
+class Row:
+    path: str
+    action: str
+    description: str
+
+
+def table(text: str) -> tuple[list[Row], list[str]]:
+    """(the rows, the problems) of the design's Files table: the one list of the files the build creates, changes or
+    deletes, each with its action and why. Its `File` cell is the path, in backticks or bare."""
+    body = section(text, FILES_HEADING)
+    if not body.strip():
+        return [], ["the design has no `## Files to Create/Modify` table: one row (`#`, `File`, `Action`, "
+                    "`Description`) for every file the build creates, changes or deletes"]
+    lines = [[c.strip() for c in line.strip().strip("|").split("|")] for line in body.splitlines()
+             if line.strip().startswith("|")]
+    if not lines:
+        return [], ["the `## Files to Create/Modify` section holds no table"]
+    head = [c.lower() for c in lines[0]]
+    if "file" not in head or "action" not in head:
+        return [], ["the Files table's header names a `File` and an `Action` column"]
+    at, act = head.index("file"), head.index("action")
+    said = head.index("description") if "description" in head else None
+    rows, problems = [], []
+    for cells in lines[1:]:
+        if all(set(c) <= set("-: ") for c in cells) or len(cells) <= max(at, act):
+            continue  # the separator row
+        path = cells[at].strip("`").strip()
+        if why := _path_problem(path):
+            problems.append(f"Files table: `{path}` {why}")
+            continue
+        if cells[act] not in ACTIONS:
+            problems.append(f"Files table: `{path}`: Action is {', '.join(ACTIONS[:-1])} or {ACTIONS[-1]}, not `{cells[act]}`")
+        rows.append(Row(path, cells[act], cells[said] if said is not None and said < len(cells) else ""))
+    if not rows and not problems:
+        problems.append("the Files table lists no file")
+    return rows, problems
+
+
+def read(text: str, strict: bool = False) -> tuple[Scope | None, list[str]]:
+    """(the scope, the problems) of a design's text. Its files are the Files table's (`table`, their one owner); its
+    `## Scope` block, when it has one, holds only `blocked_by`: the tasks that must be done first.
+
+    A design approved before the table owned the list carries `files` in its Scope block: read as it was approved,
+    those are its files, so a run in flight keeps what a person approved. `strict` (the check of a design written or
+    edited now, per run) refuses the key: the table is the list, and nothing scans past designs for it."""
+    rows, from_table = table(text)
+    problems: list[str] = []
+    keys: list[str] = []
+    listed: list[str] | None = None
+    if HEADING.search(text):
+        blocks = BLOCK.findall(section(text, HEADING))
+        if len(blocks) > 1:
+            problems.append("the `## Scope` section holds at most one ```toml block")
+        elif blocks:
+            try:
+                raw = tomllib.loads(blocks[0])
+            except tomllib.TOMLDecodeError as e:
+                return None, [*problems, f"the `## Scope` block is not valid toml: {e}"]
+            if "files" in raw:
+                given = raw["files"] if isinstance(raw["files"], list) else []
+                if strict:
+                    problems.append("`## Scope` `files`: move these to the Files table: " + ", ".join(map(str, given)))
+                else:
+                    listed = [str(f) for f in given]
+                    problems += [f"`## Scope`: `{f}` {why}" for f in listed if (why := _path_problem(f))]
+            problems += [f"`## Scope`: unknown key `{k}` (only {', '.join(sorted(KEYS))})"
+                         for k in sorted(set(raw) - KEYS - {"files"})]
+            blocked = raw.get("blocked_by", [])
+            if not isinstance(blocked, list):
+                problems.append("`## Scope`: `blocked_by` is a list of task keys")
+                blocked = []
+            keys = [str(b).strip().lstrip("#") for b in blocked]
+            problems += [f"`## Scope`: `{b}` in `blocked_by` is not a task key" for b in keys if not TASK_KEY.fullmatch(b)]
+    if listed is None:  # the table is the list; as approved with the block's own list, the table was only its copy
+        problems = from_table + problems
     if problems:
         return None, problems
-    return Scope(tuple(dict.fromkeys(files)), tuple(dict.fromkeys(keys))), []
+    return Scope(tuple(dict.fromkeys(listed if listed is not None else (r.path for r in rows))),
+                 tuple(dict.fromkeys(keys))), []
 
 
 def rules(cfg: config_mod.Config, files: Iterable[str]) -> list[str]:
