@@ -469,7 +469,7 @@ class FlowEngineTest(EngineCase):
             [run] = held()
             self.assertEqual((run.open_step, self.calls()), (None, []))  # no agent session started
             self.toml.write_text(f'repos = ["{self.repo}"]\ntime_zone = "UTC"\nunattended = true\n')
-            self.assertEqual(await ops.release_held(self.client), [run.id])
+            self.assertEqual(await ops.release_held(self.client, self.settings), [run.id])
             res = await self.result(wid)
             self.assertEqual(res["state"], "waiting")  # it went on: the agent ran, then the decision waits
             self.assertEqual(self.calls(), ["/write-plan T-4 --model sonnet"])
@@ -568,7 +568,7 @@ class FlowEngineTest(EngineCase):
         self.assertEqual(desc.schedule.action.workflow, "TestServerSweep")
         self.assertEqual(ops.test_server_sweeps(self.settings), ops.TestServerSweeps())
         self.assertEqual(sweep_lines(ops.test_server_sweeps(self.settings)), [])  # nothing stopped: nothing said
-        self.assertIn("None in the last day", pages.sweeps_html(ops.test_server_sweeps(self.settings), self.settings))
+        self.assertIn("None left behind so far", pages.sweeps_html(ops.test_server_sweeps(self.settings), self.settings))
         # which servers are leftovers is factory_runtime's to test (runtime/tests/test_test_servers.py); here: what
         # the engine does with what a sweep stopped
         found = Stopped(4242, "Temporal dev server", "Fri Dec  4 10:00:00 2026", "its test run had ended")
@@ -588,11 +588,18 @@ class FlowEngineTest(EngineCase):
         self.assertEqual((sweeps.stopped, sweeps.failed), (1, ()))
         self.assertIn("test servers: stopped 1 left behind by test runs that ended", sweep_lines(sweeps)[0])
         shown = pages.sweeps_html(sweeps, self.settings)
-        self.assertIn("Stopped 1 test server in the last day", shown)
+        self.assertIn("Stopped 1 test server, left behind", shown)  # every one stopped: no window counted for you
         self.assertIn("(latest <time datetime=", shown)  # a time, not its markup escaped as text
         with mock.patch.object(upkeep.servers, "sweep", return_value=([], [])):  # a quiet sweep logs nothing
             self.assertEqual(await upkeep.sweep_test_servers(), SweepResult())
         self.assertEqual(ops.test_server_sweeps(self.settings), sweeps)
+        with mock.patch.object(upkeep.servers, "sweep", return_value=([], ["Temporal dev server (pid 9): did not stop"])):
+            await upkeep.sweep_test_servers()
+        self.assertEqual(ops.test_server_sweeps(self.settings).failed, ("Temporal dev server (pid 9): did not stop",))
+        with mock.patch.object(upkeep.servers, "sweep", return_value=([found], [])):  # the next sweep stopped it
+            await upkeep.sweep_test_servers()
+        self.assertEqual(ops.test_server_sweeps(self.settings).failed, ())  # a failure is the latest sweep's, not old
+        self.assertEqual(ops.test_server_sweeps(self.settings).stopped, 2)
         failed = ops.TestServerSweeps(failed=("Temporal dev server (pid 9): did not stop",))
         self.assertIn("✕ Could not stop", sweep_lines(failed)[0])  # a shape and a word, never a colour alone
         self.assertIn("Could not stop 1", pages.sweeps_html(failed, self.settings))
@@ -1379,7 +1386,8 @@ class Dispatching(EngineCase):
             "FACTORY_TASKS_DB": str(self.base / "tasks.db"), "FAKE_GH_STATE": str(self.base / "gh.json")})
         env.start()
         self.addCleanup(env.stop)
-        self.settings = EngineSettings(repos=(str(self.repo),), time_zone="UTC", unattended=True)
+        self.toml.write_text(self.toml.read_text() + "max_parallel = 2\n")  # two run places, whatever its cores
+        self.settings = EngineSettings(repos=(str(self.repo),), time_zone="UTC", unattended=True, max_parallel=2)
         self.acts = flow_acts.FlowActivities(self.client, self.settings)
 
     async def act(self, action: str, subject: str = "", **given: str) -> str:
@@ -1406,7 +1414,7 @@ class Dispatching(EngineCase):
                                         depth=1, held=held)
 
     async def test_each_start_is_the_factorys_own_and_one_refused_leaves_the_others(self):
-        self.toml.write_text(self.toml.read_text() + "max_parallel = 1\n")  # the machine has one run place
+        self.toml.write_text(self.toml.read_text().replace("max_parallel = 2", "max_parallel = 1"))  # one place
         async with self.worker:
             await self.current()
             first, second, thinks = await self.task("One"), await self.task("Two"), await self.task("Three", "quality")
@@ -1443,7 +1451,7 @@ class Dispatching(EngineCase):
             self.assertEqual([r.subject for r in self.runs("deliver")], [first, second])
 
     async def test_every_start_takes_a_run_place_and_a_third_waits_for_one_named_by_the_read(self):
-        """Two run places a project (the default): three starts by a person, as the Desk and the command line make
+        """Two run places on the machine (set above): three starts by a person, as the Desk and the command line make
         them. The third is recorded and waits, saying who holds the places, and goes on once one is given back: told
         by the `place_free` signal, long before its recheck."""
         turned = threading.Event()  # a run the count sends to wait reaches its workflow only once the test says
@@ -1467,7 +1475,7 @@ class Dispatching(EngineCase):
                              and all(r.open_step for r in self.runs("deliver")[:2]), "two work and the third waits")
             one, two, three = self.runs("deliver")
             self.assertEqual(three.steps, [])
-            held = (f"this project's 2 held by deliver on task {keys[0]} ({one.id}); "
+            held = (f"this machine's 2 held by deliver on task {keys[0]} ({one.id}); "
                     f"deliver on task {keys[1]} ({two.id})")
             status = self.client.get_workflow_handle(three.workflow).query
             # the run log says it waits as the count is made; its workflow says so once the count reaches it
@@ -1481,7 +1489,7 @@ class Dispatching(EngineCase):
             places = ops.places(self.settings)
             [demo] = [x for x in places.projects if x.project == "local/demo"]
             self.assertEqual((demo.limit, [h.run for h in demo.holders], [w.run for w in demo.waiting], places.used),
-                             (2, [one.id, two.id], [three.id], 2))
+                             (None, [one.id, two.id], [three.id], 2))  # no count of its own: the machine's
             self.go.touch()
             await self.until(lambda: all(r.ended for r in self.runs("deliver")), "all three end")
             one, two, three = self.runs("deliver")
@@ -1571,6 +1579,7 @@ class Dispatching(EngineCase):
             self.assertEqual(self.asked(), [])
 
     async def test_an_approval_starts_the_top_task_and_its_end_the_next(self):
+        self.toml.write_text(self.toml.read_text().replace("max_parallel = 2", "max_parallel = 1"))  # one place
         async with self.worker:
             await self.current()
             top, after = await self.task("Top"), await self.task("After")

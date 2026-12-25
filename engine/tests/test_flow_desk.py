@@ -18,6 +18,7 @@ import unittest
 from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from typing import Any
 from unittest import mock
 from urllib.parse import urlencode
 
@@ -29,6 +30,7 @@ from engine.desk.repos import PR
 from engine.readings import Reading
 from engine.factory import flow as factory_flow
 from engine.factory import flowstats, goals, install, runlog, tasks_model, tasks_store
+from engine.factory import usage as usage_mod
 from engine.factory import sdlc as factory_sdlc
 from tests.repo_fixture import git, make_repo
 from tests.test_actions import settings_change_here
@@ -324,6 +326,22 @@ class FlowRenderTest(unittest.TestCase):
         self.assertIn("Runs <code>make deploy</code>; a failure stops the flow. It touches production.",
                       pages.step_sentence(v, prod, {}))
 
+    def test_the_run_page_says_first_where_its_machine_time_was_lost_and_marks_each_lost_attempt(self):
+        settings = settings_mod.EngineSettings(time_zone="UTC")
+        v = view()
+        run = dict(v.spend["runs"][0])
+        lost = (flowstats.Lost("feature-1", 2, "build", flowstats.REPEATED, 120.0, "bar", "Not done: 1 finding."),)
+        run["lost"] = flowstats.account(lost, 240.0)
+        html = pages.run_page(settings, v, run, [])
+        self.assertIn("<div class=\"lede\">2 min of 4 min lost: 2 min to a round sent back by bar "
+                      "(cause: Not done: 1 finding.)</div>", html)
+        self.assertLess(html.index("2 min of 4 min lost"), html.index("<dt>Flow</dt>"))  # the finding first
+        self.assertIn('<span class="note">Lost, repeated: to a round sent back by bar</span>', html)
+        self.assertNotIn("lost", pages.run_page(settings, v, v.spend["runs"][0], []).split("<main")[1].lower()
+                         .split("<table")[0])  # a run with no account says nothing of it
+        flow_html = pages.flow_page(settings, replace(v, spend={**v.spend, "lost": run["lost"]}), None)
+        self.assertIn("In the last 30 days: 2 min of 4 min lost: 2 min to a round sent back by bar", flow_html)
+
     def test_a_session_at_work_says_what_it_was_last_heard_doing_and_whether_it_is_overdue(self):
         settings = settings_mod.EngineSettings(time_zone="UTC")
         v = view()
@@ -612,14 +630,15 @@ class ReviseSectionTest(unittest.TestCase):
 
     def test_the_defaults_follow_the_report_and_a_decision_bound_to_the_head(self):
         v = view()
-        v.plan.insert(1, {"id": "report", "kind": "agent", "name": "Report", "block": "factory:report", "face": "agent",
+        v.plan.insert(1, {"id": "report", "kind": "agent", "name": "Report", "block": "factory:report", "role": "report",
+                          "face": "agent",
                           "settings": {}, "before": [], "after": []})
         html = pages.revise_html(v, self.gate(v), "tok")
         self.assertEqual((self.picked(html, "by"), self.picked(html, "then")), ("design", "report"))
         self.assertNotIn('<option value="report"', html[html.index('name="by"'):html.index('name="then"')])
         v = view()
-        v.plan.append({"id": "verify", "kind": "script", "name": "Verify", "block": "factory:verify", "face": "script",
-                       "settings": {}})
+        v.plan.append({"id": "verify", "kind": "script", "name": "Verify", "block": "factory:verify", "role": "verify",
+                       "face": "script", "settings": {}})
         self.gate(v)["binds"] = "head"
         html = pages.revise_html(v, self.gate(v), "tok")
         self.assertEqual((self.picked(html, "by"), self.picked(html, "then")), ("design", "verify"))  # proved again
@@ -1318,7 +1337,7 @@ class CostsRenderTest(unittest.TestCase):
         models = pages.costs_page(settings, view, args={"by": "model"})
         self.assertIn('<td class="title">Opus 5.5', models)
         self.assertNotIn('<td class="title">Engineering', models)
-        self.assertIn('href="/costs?sort=tokens&amp;by=model"', models)  # a sort keeps the filter
+        self.assertIn('href="/costs?days=3&amp;sort=tokens&amp;by=model"', models)  # a sort keeps the filter and the window
         by_tokens = pages.costs_page(settings, view, args={"sort": "tokens"})
         self.assertLess(by_tokens.index('<td class="title">Upkeep'), by_tokens.index('<td class="title">Engineering'))
 
@@ -1341,6 +1360,35 @@ class CostsRenderTest(unittest.TestCase):
         self.assertIn("Opus 5.5", html)
         self.assertIn('href="/costs"', html)
         self.assertNotIn("style=", html)
+
+    def test_costs_count_every_day_spent_until_the_person_picks_a_window(self):
+        settings = settings_mod.EngineSettings(time_zone="UTC")
+        now = datetime.now(timezone.utc)
+        long_ago = now - timedelta(days=400)
+
+        def spent(at: datetime, usd: float) -> usage_mod.UsageRecord:
+            return usage_mod.UsageRecord(at, "demo", "eng", "a", "p", "", "claude-opus-5-5", 1, 1, 0, 0, usd)
+        read = [spent(long_ago, 7.0), spent(now, 3.0)]
+
+        def records(cs: Any, since: datetime | None = None, **kw: Any) -> list[usage_mod.UsageRecord]:
+            return [r for r in read if since is None or r.ts >= since]
+        with mock.patch.object(ops.factory_cost, "load"), \
+                mock.patch.object(ops.factory_cost, "evaluate", return_value=(None, [])), \
+                mock.patch.object(ops.factory_cost, "session_records", records):
+            every = ops.costs_view(settings)
+            recent = ops.costs_view(settings, days=30)
+        self.assertEqual((every.days, every.total["cost"], every.by_day[0][0]),
+                         (None, 10.0, long_ago.strftime("%Y-%m-%d")))  # from the first day anything was spent
+        self.assertEqual(len(every.by_day), 401)  # every day of it, the quiet ones too
+        self.assertEqual((recent.days, recent.total["cost"], len(recent.by_day)), (30, 3.0, 30))
+        html = pages.costs_page(settings, every)
+        self.assertIn(f"Since {long_ago.strftime('%Y-%m-%d')} agents used <strong>$10</strong>", html)
+        self.assertIn('<a href="/costs" aria-current="true">All</a>', html)
+        self.assertIn('<a href="/costs?days=30">30 days</a>', html)
+        picked = pages.costs_page(settings, recent, args={"days": "30"})
+        self.assertIn("In the last 30 days agents used <strong>$3.00</strong>", picked)
+        self.assertIn('<a href="/costs?days=30" aria-current="true">30 days</a>', picked)
+        self.assertIn('href="/costs?days=30&amp;by=model"', picked)  # the list's own choices keep the window
 
 
 class ProjectsListTest(unittest.TestCase):
@@ -1655,7 +1703,7 @@ class FlowDeskTest(unittest.TestCase, Isolated, Served):
                                                            "process": "tidy", "name": "T",
                                                            "steps": "write-plan, factory:skillcheck"}))
         self.assertEqual(status, 200, body)
-        self.assertIn("Script: code runs factory:skillcheck", body)
+        self.assertIn("Code: Skillcheck", body)  # a script step, by its block's name
         # a step that is no skill of the repo, and a flow that exists, are refused on the preview
         for steps, process in (("write-plan,nope", "quick"), ("write-plan", "feature")):
             status, _, _ = self.get("/confirm?" + urlencode({"action": "sdlc-init", "project": "local/demo", "process": process,
@@ -1666,6 +1714,10 @@ class FlowDeskTest(unittest.TestCase, Isolated, Served):
         self.assertEqual(status, 303)
         status, _, body = self.get(headers["location"])
         self.assertIn("Agent, on its own context · Haiku", body)
+        # each step is named by its block: the PR step every flow ends with is code opening the PR, not a verify check
+        self.assertIn("You decide", body)
+        self.assertIn("Code: Open the PR", body)
+        self.assertNotIn("[verify] commands", body)
         self.assertNotIn('"create"', self.gh_log.read_text())
         body = self.follow("sdlc-init", confirmed="yes", **fields)
         self.assertIn("PR opened", body)  # on the project's Setup, where the flow will show

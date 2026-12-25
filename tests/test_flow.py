@@ -200,6 +200,18 @@ class RunTests(Base):
         with flow.at_ref(self.repo, "origin/main") as project:
             yield project
 
+    def test_the_merge_page_shows_what_its_step_is_given_in_order_under_the_makers_names(self):
+        """The merge brief's sections are its step's inputs in the flow's order, each named as the step that made it:
+        a record a flow adds to its merge step is shown with no change to the page's code."""
+        from sfactory import cli, config as config_mod
+
+        run = runlog.start(SHOP, str(self.repo), "feature-delivery")
+        with self.merged() as p:
+            names = {e["id"]: e["name"] for e in flow.plan(p, "feature-delivery")}
+        shown = cli.shown_inputs(config_mod.load(self.repo), run, "report-merge")
+        self.assertEqual(shown, [("checks", names["checks"]), ("looks", names["look"]), ("evals", names["evals"]),
+                                 ("review", names["bar"])])
+
     def test_a_whole_run_with_actions_a_human_loop_and_a_check_that_goes_back(self):
         run = runlog.start(SHOP, str(self.repo), "feature", target="task", subject="T-7", session="s9")
         with self.merged() as p:
@@ -772,6 +784,24 @@ class FlowFiguresTests(Sandbox):
                                                    "note": "new words"}]}], NOW)
         third = flow.project_spend(self.project, "feature", self.since, read)
         self.assertEqual([w.text for w in third["times"].steps["build"].whys], ["new words", "second words"])
+
+
+    def test_project_spend_says_where_each_runs_machine_time_was_lost_and_the_windows(self):
+        self.seed()
+        write_run([{"id": "rf", "project": SHOP, "process": "feature", "started": 3600, "ended": 3000,
+                    "result": "failed", "target": "task", "subject": "9",
+                    "steps": [{"step": "build", "begun": 3600, "ended": 3000, "result": "failed", "cause": "world"}]},
+                   {"id": "rg", "project": SHOP, "process": "feature", "started": 2000, "ended": 1900,
+                    "result": "ok", "target": "task", "subject": "9",
+                    "steps": [{"step": "build", "begun": 2000, "ended": 1900, "result": "ok"}]}], NOW)
+        read = flow.usage_of({SHOP: self.project}, self.since)[SHOP]
+        out = flow.project_spend(self.project, "feature", self.since, read)
+        runs = {r["id"]: r for r in out["runs"]}
+        self.assertEqual((runs["rf"]["lost"]["machine"], runs["rf"]["lost"]["lost"]["failed"]), (600, 600))
+        self.assertEqual([(a["kind"], a["seq"]) for a in runs["rg"]["lost"]["attempts"]], [("repeated", 1)])  # the
+        # task's earlier run built already
+        self.assertEqual((out["lost"]["lost"]["failed"], out["lost"]["lost"]["repeated"]), (600, 100))
+        self.assertNotIn("attempts", out["lost"])  # each run lists its own
 
 
 class ScheduleNumberTests(unittest.TestCase):

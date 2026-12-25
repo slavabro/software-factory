@@ -323,9 +323,18 @@ outcomes = ["conflict"]          # script: the words its command may report, pas
 hands_over = ["task.start"]      # script: the catalog's actions its step may start (below)
 needs_after = ["factory:open-pr"]  # the blocks that take up its work: a flow with no later step of each does not start
 step_inputs = ["step"]           # inputs that name an earlier step of the flow: `check` refuses any other
+role = "review"                  # its step's part in a flow, one of the catalog's [roles] (below)
 [defaults]                       # the kind's settings (below)
 model = "sonnet"
 ```
+
+A block's `role` is what code finds its step by, never the block's name: the review and the CI a merge question is
+asked after (`review`, `ci`), the step that opens the run's PR (`opens_pr`), holds the review to the bar (`bar`),
+writes the page read before a decision (`report`), runs the project's tests (`verify`), says the health check's verdict
+(`health_report`) or starts what the dispatch chose (`dispatch_start`: its flow is the project's dispatch flow, whatever
+it is called). The catalog's `[roles]` lists them; `check` refuses another. A project's own block that does the same work
+says the same role; one that replaces a factory block (`[sdlc] replace`) takes its role, and may not say another.
+`factory sdlc block <ref>` shows it.
 
 ## Processes
 
@@ -571,6 +580,22 @@ blocked ends with `factory sdlc run end RUN STEP --result blocked --question "â€
 step waited for an answer is the person's, not the machine's: it is kept in the run log (a `waited` action of the
 step) and the ruler counts it so; a question still waiting is counted to the window's end, and one never answered
 before its step ended (a stop) is kept up to that end.
+
+**Time lost, by class.** The ruler splits each task's machine time into value and time lost
+(`flowstats.lost`), decided by code from the run log, the outputs record and the cause record, never by an agent.
+Each attempt is given the first class that holds, so the classes add up: **failed** (it ended failed, interrupted or
+stopped, by its class); **route** (a wrong route: an attempt failed or was sent back, the run went to another step,
+and that step left the tree as it found it, or the sender then failed with the same cause; the round up to the
+sender's next try); **noop** (the step said `idle`, or an agent attempt left the tree as it was and kept nothing new);
+**repeated** (a step the task ran before, named by the sender of the round it ran in, with its cause). A person's time
+is never lost. `Elapsed.repeated`, which the `repeated_percent` limit reads, still counts every repeated attempt.
+Left out, since the record can't decide them without guessing: a wait whose event was already true when it began
+(a wait's start and its event's time are not kept), a factory defect that a check reported as the change's, and an
+agent's report rewritten in other words with nothing new. `factory sdlc ruler` prints the finding per flow and per
+task ("6 min of 41 min lost: 3 min 53 s to a round sent back by bar (cause: â€¦), 30 s no-op at docs"); its `--json`,
+the engine's `/projects/{project}/ruler` and `/projects/{project}/limits` carry `lost`, `lost_parts` and `value`.
+On the Desk a run's page opens with its finding and marks each lost attempt beside its step, and a flow's "Time and
+rework" says where its runs lost time over the window; `/runs/{id}` and the flow read carry the same accounts.
 
 **A revise step `resume`s the step that wrote the work.** `"resume": "design"` on an agent step (`side: true`, with an
 `exits.ok` saying where the run goes on) makes it that step again: it takes the resumed step's `model`,
@@ -820,7 +845,9 @@ it leaves a criterion citing `look:ID` unticked for the principal to judge at th
 design, its revision and its review: the `design-task` and `review-design` blocks' default `after`) runs `factory task
 step scope`: the task's design is there, its looks block and citations hold (the rule `factory look --check` applies,
 nothing about the project or the machine), and its `## Scope` holds. It judges from the run: a run on no task, or in
-a project whose tasks live in no tracker, has no task's design and nothing to check, so a flow never turns it off. A citation is a
+a project whose tasks live in no tracker, has no task's design and nothing to check, so a flow never turns it off. Then `factory task step
+review-files` draws REVIEW.md's file lists from the design's Files table, so the person approving reads the files
+the build will change and no agent's copy of them (`factory task review-files DESIGN` prints them). A citation is a
 `look:ID` in an acceptance criterion; written anywhere else it cites nothing. After the design review `look-plan`
 (`factory look --plan`) takes nothing and writes a `looks.md` saying which looks are planned, or that none can be taken
 and what stays unverified; the design report states it and the design approval shows it. `factory machine setup` installs a browser (the

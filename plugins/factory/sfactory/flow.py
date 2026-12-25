@@ -102,7 +102,7 @@ def _entry(project: sdlc.Project, step: dict[str, Any], group: str) -> dict[str,
         raise FlowError(f"step `{step.get('id')}`: block `{step.get('block')}` not found")
     values = sdlc.resolve(step, block, project.catalog)
     entry: dict[str, Any] = {
-        "id": step["id"], "kind": block.kind, "block": block.ref, "name": step.get("description") or (block.name if block.ref.startswith("repo:")
+        "id": step["id"], "kind": block.kind, "block": block.ref, "role": block.role, "name": step.get("description") or (block.name if block.ref.startswith("repo:")
                                               else step["id"].rsplit(".", 1)[-1].replace("-", " ").capitalize()),
         "does": block.does, "group": group,
         "settings": {k: {"value": v, "from": src} for k, (v, src) in values.items()},
@@ -336,6 +336,19 @@ def _cause_lines(run_id: str, step: str) -> list[dict[str, Any]]:
                 item = json.loads(line)
                 if isinstance(item, dict):
                     found.append(item)
+    return found
+
+
+def cause_keys(runs: Iterable[runlog.Run]) -> dict[tuple[str, str, int], str]:
+    """The cause each failed attempt of these runs was kept with (`_failed_again`): (run id, step, attempt) → its
+    cause key, as this rule compares two (`cause_key`); what the ruler reads to tell a round that went back for the
+    same cause (flowstats.lost)."""
+    found: dict[tuple[str, str, int], str] = {}
+    for run in runs:
+        for step in {s.step for s in run.steps if s.result == "failed"}:
+            for item in _cause_lines(run.id, step):
+                if isinstance(item.get("cause"), str) and isinstance(item.get("attempt"), int):
+                    found[(run.id, step, item["attempt"])] = item["cause"]
     return found
 
 
@@ -613,7 +626,7 @@ def keep_pr_body(project: sdlc.Project, run: runlog.Run) -> bool:
     (`delivery.pr_body`): that step's `body` input is read as it stands now (a later review round's block replaces the
     earlier one). True when the forge was given a new body."""
     try:
-        openers = {e["id"]: e for e in plan(project, run.process) if e["block"] == delivery.OPEN_PR}
+        openers = {e["id"]: e for e in plan(project, run.process) if e.get("role") == "opens_pr"}
     except (FlowError, sdlc.SdlcError):
         return False
     url = delivery.run_pr(run, set(openers))
@@ -1305,7 +1318,7 @@ def review_plan(project: sdlc.Project, run: runlog.Run, step: str, root: Path,
                      if r.seq > since and r.result in ("changes", "revise"))
     entries = plan(project, run.process)
     order = [e["id"] for e in entries]
-    bars = [e for e in entries[order.index(step) + 1:] if e["block"] == lenses.BAR_BLOCK] if step in order else []
+    bars = [e for e in entries[order.index(step) + 1:] if e.get("role") == "bar"] if step in order else []
     bar = lenses.bar_of(input_values(project, run, bars[0], 1).get("fix", "")) if bars else lenses.bar_of("")
     moved: list[str] | None = None
     added: list[str] = []
@@ -2385,6 +2398,7 @@ def project_spend(project: sdlc.Project, pid: str, since: dt.datetime, read: Usa
     out = spend(project, pid, records, runs)
     out["since"] = read.since.isoformat(timespec="seconds")
     out["runs"] = run_timelines(runs, records)
+    out["lost"] = runs_lost(project, runs, {e["id"]: e["kind"] for e in entries}, read.since, reasons, out["runs"])
     times = flowstats.measure(runs, {e["id"]: e["kind"] for e in entries}, reasons)
     out["times"] = times
     for step in out["steps"]:
@@ -2394,6 +2408,49 @@ def project_spend(project: sdlc.Project, pid: str, since: dt.datetime, read: Usa
         read.worked_out.clear()
     read.worked_out[key] = out
     return out
+
+
+def runs_lost(project: sdlc.Project, runs: Sequence[runlog.Run], kinds: Mapping[str, str], since: dt.datetime,
+              reasons: Mapping[tuple[str, int], str], timelines: list[dict[str, Any]]) -> dict[str, Any]:
+    """Where the machine time of a flow's runs was lost (flowstats.lost): each run's `account` set on its timeline
+    (`timelines`, run_timelines' entries, as `lost`), and the window's, returned: its machine time, each class's seconds
+    and where it went, each sender's rounds summed. A run's repeats count the steps its task's earlier runs in the
+    window ran."""
+    now = dt.datetime.now(dt.timezone.utc)
+    found = {"outputs": {(t["id"], st["seq"]): st["outputs"] for t in timelines for st in t["steps"] if st["outputs"]},
+             "keys": cause_keys(runs), "reasons": reasons, "waits": person_waits(project.cfg.project, runs, since, now)}
+    by_id = {t["id"]: t for t in timelines}
+    ran: dict[str, set[str]] = {}
+    items: list[flowstats.Lost] = []
+    machine = 0.0
+    for run in sorted(runs, key=lambda r: r.started):
+        if run.result == "skipped":
+            continue
+        unit = run.subject if run.on("task") else run.id
+        before = ran.setdefault(unit, set())
+        mine = flowstats.lost(run, kinds, now, before, **found)
+        spent = flowstats.machine_time(run, kinds, now, found["waits"])
+        items.extend(mine)
+        machine += spent
+        before.update(s.step for s in run.steps)
+        if run.id in by_id:
+            by_id[run.id]["lost"] = flowstats.account(mine, spent)
+    window = flowstats.account(items, machine, by_cause=False)
+    return {k: v for k, v in window.items() if k != "attempts"}  # each run lists its own
+
+
+def run_account(project: sdlc.Project, run: runlog.Run) -> dict[str, Any]:
+    """Where one run's machine time was lost (flowstats.account), as the ruler counts it: its repeats count the steps
+    its task's earlier runs of the flow ran. What the engine's `/runs/{id}` read carries."""
+    now = dt.datetime.now(dt.timezone.utc)
+    kinds = {e["id"]: str(e["kind"]) for e in plan(project, run.process)}
+    pid = project.cfg.project
+    earlier = [r for r in runlog.runs_on(pid, run.target, run.subject) if r.process == run.process
+               and r.started < run.started and r.result != "skipped"] if run.on("task") else []  # the task's own
+    found = {"outputs": runlog.outputs_of([run.id]), "keys": cause_keys([run]), "reasons": runlog.reasons_of([run.id]),
+             "waits": person_waits(pid, [run], runlog.parse_ts(run.started), now)}
+    items = flowstats.lost(run, kinds, now, {s.step for r in earlier for s in r.steps}, **found)
+    return flowstats.account(items, flowstats.machine_time(run, kinds, now, found["waits"]))
 
 
 def flow_figures(project: sdlc.Project, read: Usage) -> dict[str, Figures]:
@@ -2464,7 +2521,10 @@ def ruler(project: sdlc.Project, repo: Path, since: dt.datetime, until: dt.datet
     runs = [r for r in runlog.runs(project.cfg.project, process or None, since)
             if (runlog.parse_ts(r.started) or until) < until]
     waits = person_waits(project.cfg.project, runs, since, until)
-    lane = lane_queue.entries(project.cfg.project)
+    lane = lane_queue.entries(project.cfg.project, (lane_queue.LANDED,),  # the window's landings, and their reverts
+                              landed_since=since.astimezone(dt.timezone.utc).isoformat(timespec="microseconds"))
+    found = {"outputs": runlog.outputs_of(r.id for r in runs), "keys": cause_keys(runs),
+             "reasons": runlog.reasons_of(r.id for r in runs)}  # where time was lost (flowstats.lost): the window's
     flows: dict[str, Any] = {}
     for pid in sorted(project.processes):
         if process and pid != process:
@@ -2476,7 +2536,7 @@ def ruler(project: sdlc.Project, repo: Path, since: dt.datetime, until: dt.datet
             flows[pid] = {"name": str(project.processes[pid].get("name", pid)), "runs": len(mine), "error": str(e)}
             continue
         flows[pid] = {"name": str(project.processes[pid].get("name", pid)), "runs": len(mine),
-                      **flowstats.rule(mine, entries, until, waits, lane).as_dict()}
+                      **flowstats.rule(mine, entries, until, waits, lane, **found).as_dict()}
     return {"project": project.cfg.project, "since": since.isoformat(timespec="seconds"),
             "until": until.isoformat(timespec="seconds"), "flows": flows,
             "settings_changes": settings_changes(project, repo, since, until)}
@@ -2694,15 +2754,15 @@ def revise_defaults(entries: list[dict[str, Any]], step: str) -> tuple[str, str]
     decision; for one bound to the head, the project's gate after the reviser, so the work is proved again."""
     at = next(i for i, e in enumerate(entries) if e["id"] == step)
     here, before = entries[at], entries[:at]
-    agents = [e["id"] for e in before if e["kind"] == "agent" and not e.get("side") and e["block"] != "factory:report"]
+    agents = [e["id"] for e in before if e["kind"] == "agent" and not e.get("side") and e.get("role") != "report"]
     if not agents:
         return "", ""
-    reports = [e["id"] for e in before if e["block"] == "factory:report"]
+    reports = [e["id"] for e in before if e.get("role") == "report"]
     reviewed = next((w["from"] for w in here["sees"]["files"] if w["from"] not in reports), "")
     by = next((s for s in (reviewed, here["exits"].get("changes", "")) if s in agents), agents[-1])
     if here.get("binds") == "head":
         order = [e["id"] for e in entries]
-        gates = [e["id"] for e in entries[order.index(by) + 1:] if e["block"] == "factory:verify" and not e.get("side")]
+        gates = [e["id"] for e in entries[order.index(by) + 1:] if e.get("role") == "verify" and not e.get("side")]
         return by, gates[0] if gates else step
     return by, reports[-1] if reports else step
 
@@ -3134,7 +3194,8 @@ def init_flow(root: Path, pid: str, name: str, steps: list[tuple[str, str]]) -> 
     toml = root / config_mod.CONFIG_NAME
     if not toml.is_file():
         text = "# Solo config (reference: docs/factory-toml.md in solo).\n"
-        if any(step.get("block") == "factory:verify" for step in process["steps"]):
+        if any(project.blocks[step["block"]].role == "verify" for step in process["steps"]
+               if step.get("block") in project.blocks):
             # the flow verifies, so the project says how: stated here, never assumed. Change it to what proves a change here.
             text += '\n[verify]\ncommands = ["make ci"]\n'
         toml.write_text(text)

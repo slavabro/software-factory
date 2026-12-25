@@ -299,7 +299,6 @@ class FlowActivities:
             after_world = not nxt["open"] and factory_flow.world_retry(run, entry["id"])
             after_sleep = not nxt["open"] and factory_flow.slept_retry(run, entry["id"])
             prompt = model = resume_from = fallback = ""
-            minutes = 30
             if entry["kind"] == "agent":
                 prompt = f"/{entry['skill']} {run.subject}".strip()
                 prompt += started_by(run)
@@ -816,7 +815,7 @@ class FlowActivities:
         forge = merge_github.GitHubForge(root)  # the merge gate's forge; its `listen` says None off github.com
 
         async def read(url: str) -> None:
-            number = int(url.rstrip("/").rsplit("/", 1)[1])
+            (number,) = factory_events.pr_numbers([url])
             for ev in await asyncio.to_thread(factory_events.read_pr, root, number, wanted):
                 await emit(self.client, self.settings, EmitInput(event=ev.name, repo=str(root), data=ev.data, id=ev.id,
                                                                  at=ev.at))
@@ -825,7 +824,8 @@ class FlowActivities:
             return await asyncio.to_thread(runlog.listened, inp.project)
 
         poked = prlisten.POKES[inp.project] = asyncio.Event()  # `pr_poke` reaches it here
-        task = asyncio.ensure_future(prlisten.serve(set(inp.urls), forge.listen, read, now, poked))
+        task = asyncio.ensure_future(prlisten.serve(set(inp.urls), forge.listen, read, now, poked,
+                                                    at_once=self.settings.at_once.streams))
         try:
             while not task.done():
                 if activity.in_activity():
@@ -871,8 +871,9 @@ class FlowActivities:
                     continue
                 branch = config.default_branch(root)
                 seen_path = self.settings.state / "events" / f"{identity.slug(name)}.json"
+                waited = factory_events.pr_numbers(runlog.listened(name))  # heard however far back they are
                 try:
-                    events = factory_events.read(root, branch, wanted)
+                    events = factory_events.read(root, branch, wanted, waited=waited)
                 except factory_events.EventReadError as e:
                     activity.logger.warning(f"{name}: {e}")
                     continue

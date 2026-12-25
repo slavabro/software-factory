@@ -180,7 +180,8 @@ class FactoryLayer(unittest.TestCase):
         catalog, blocks = sdlc.load_catalog(), sdlc.factory_blocks()
         for ref in ("factory:design-task", "factory:review-design"):
             with self.subTest(ref):  # one check that judges from the run: there, its looks, its scope
-                self.assertEqual([h["run"] for h in blocks[ref].defaults.get("after", [])][0], "factory task step scope")
+                self.assertEqual([h["run"] for h in blocks[ref].defaults.get("after", [])][:2],
+                                 ["factory task step scope", "factory task step review-files"])
         for name in sdlc.starters():
             for step in sdlc.shipped(name).get("steps", []):
                 if step.get("block") in ("factory:design-task", "factory:review-design"):
@@ -324,6 +325,17 @@ class Processes(Project):
                 return set()
             with self.subTest(path=str(path.relative_to(root))):
                 self.assertEqual(keys(data) & set(sdlc.RETIRED_SETTINGS), set())
+
+    def test_nothing_the_factory_ships_caps_a_runs_cost(self):
+        """A run's cost cap is the person's (`limits.budget_usd`): a big task costs what it costs, so no flow, block or
+        process the factory ships sets one for them."""
+        root = Path(__file__).resolve().parents[1]
+        for path in sorted((root / "plugins/factory/sdlc").rglob("*.json")):
+            data = json.loads(path.read_text())
+            with self.subTest(path=str(path.relative_to(root))):
+                self.assertNotIn("budget_usd", data.get("limits", {}) if isinstance(data, dict) else {})
+                steps = data.get("steps", []) if isinstance(data, dict) else []
+                self.assertFalse([s.get("id") for s in steps if isinstance(s, dict) and "budget_usd" in s])
 
     def test_a_retired_setting_loads_and_is_said_once_with_what_decides_instead(self):
         """No wall time bounds an agent step now: a flow or block that still sets one loads, and the check says to
@@ -1039,6 +1051,8 @@ class Cli(Project):
         code, out, _ = self.run_cli("block", "factory:verify", "--json")
         used = json.loads(out)["used_by"]  # the project's flows, then the factory's own
         self.assertEqual(used[:2], ["sample:verify", "doctor:gate"])
+        self.assertEqual(json.loads(out)["role"], "verify")  # its part in a flow, seen where the block is
+        self.assertIn("Role:      verify", self.run_cli("block", "factory:verify")[1])
         self.assertTrue({"support-sync:verify", "test-suite:run"} <= set(used))
         self.assertFalse([u for u in used if u.split(":")[0] in ("feature-delivery", "quality-fix", "quick-change")])
         self.assertEqual(self.run_cli("block", "factory:nope")[0], 1)

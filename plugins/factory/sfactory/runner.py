@@ -46,34 +46,75 @@ _ENDED = {_TIMED_OUT: causes.said(_TIMED_OUT), _OVER_BUDGET: "stopped at its spe
 RESULT_SCHEMA_NAME = "result-schema.json"  # in the run's folder: agentresult.SCHEMA, for a client that reads it from a file
 
 
-def _sh(cmd: str | list[str], cwd: Path, env: dict, log, timeout: float | None = None,
-        watch: Callable[[], str | None] | None = None, every: float = 60.0) -> int:
-    """Run `cmd` in its own process group. `watch` is asked every `every` seconds; a reason back stops the group."""
+def _sh(cmd: str | list[str], cwd: Path, env: dict, log, timeout: float | None = None) -> int:
+    """Run `cmd` in its own process group, its output into `log`; past `timeout` seconds the group is stopped."""
     log.write(f"\n$ {cmd if isinstance(cmd, str) else shlex.join(cmd)}\n")
     log.flush()
     proc = subprocess.Popen(
         cmd, cwd=cwd, env=env, shell=isinstance(cmd, str), stdout=log, stderr=subprocess.STDOUT, start_new_session=True
     )
-    deadline = None if timeout is None else time.monotonic() + timeout
     try:
-        while True:
-            left = None if deadline is None else max(0.0, deadline - time.monotonic())
-            step = left if watch is None else (every if left is None else min(every, left))
-            try:
-                return proc.wait(timeout=step)
-            except subprocess.TimeoutExpired:
-                if deadline is not None and time.monotonic() >= deadline:
-                    stop_group(proc)
-                    log.write(f"\nfactory: timed out after {timeout:.0f}s; process group killed\n")
-                    return _TIMED_OUT
-                reason = watch() if watch else None
-                if reason:
-                    stop_group(proc)
-                    log.write(f"\nfactory: stopped — {reason}\n")
-                    return _OVER_BUDGET
+        return proc.wait(timeout=timeout)
+    except subprocess.TimeoutExpired:
+        stop_group(proc)
+        log.write(f"\nfactory: timed out after {timeout:.0f}s; process group killed\n")
+        return _TIMED_OUT
     except BaseException:
         stop_group(proc)  # our own SIGTERM/^C: take the child's whole group down with us, for good
         raise
+
+
+def supervise(argv: list[str], cwd: Path, env: dict, out, log, heard: agentresult.Heard,
+              watch: Callable[[], str | None] | None = None) -> int:
+    """Run an agent session in its own process group until it ends: no wall time bounds it. What it prints goes into
+    `out` as it prints it, and is read as it comes (`heard`, its own events), never on a clock. `watch` (the run's
+    spend against its cap) is asked when the session reports a reply, the only time spend moves (on each read for a
+    record with no events); a reason back stops the group. A call whose own declared timeout passed with nothing heard
+    is said in `log`, once for that call, and the session works on: the person stops it, as any process."""
+    import codecs
+    import selectors
+
+    log.write(f"\n$ {shlex.join(argv)}\n")
+    log.flush()
+    proc = subprocess.Popen(argv, cwd=cwd, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                            start_new_session=True)
+    assert proc.stdout is not None
+    decode = codecs.getincrementaldecoder("utf-8")(errors="replace").decode
+    told: set[str] = set()
+    heard_at, heard_ts = time.monotonic(), dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds")
+    try:
+        with selectors.DefaultSelector() as sel:
+            sel.register(proc.stdout, selectors.EVENT_READ)
+            while True:
+                doing = heard.doing
+                due = None if doing.bound_ms is None or doing.key in told else \
+                    max(0.0, heard_at + doing.bound_ms / 1000 - time.monotonic())
+                if not sel.select(due):  # the bound that state declared passed with nothing heard
+                    told.add(doing.key)
+                    log.write(f"\nfactory: nothing heard from the session since {heard_ts}: {doing.what}, which "
+                              f"declared it would end within {doing.bound_ms / 1000:g} s; it works on (stop it with "
+                              f"`kill -TERM -{proc.pid}`)\n")
+                    log.flush()
+                    continue
+                chunk = os.read(proc.stdout.fileno(), 65536)
+                if not chunk:
+                    break
+                out.write(chunk.decode(errors="replace") if "b" not in getattr(out, "mode", "") else chunk)
+                out.flush()
+                replies = heard.replies
+                if heard.feed(decode(chunk)):
+                    heard_at = time.monotonic()
+                    heard_ts = dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds")
+                if watch is not None and (heard.replies != replies or not heard.reads) and (reason := watch()):
+                    stop_group(proc)
+                    log.write(f"\nfactory: stopped — {reason}\n")
+                    return _OVER_BUDGET
+        return proc.wait()
+    except BaseException:
+        stop_group(proc)  # our own SIGTERM/^C: take the child's whole group down with us, for good
+        raise
+    finally:
+        proc.stdout.close()
 
 
 def stop_group(proc: subprocess.Popen, grace: float | None = None) -> None:
@@ -296,7 +337,7 @@ def run(cfg: Config, capability: str, dry_run: bool = False, keep: bool = False)
         print(f"repo      {cfg.root}\nworktree  {worktree}\nbranch    {branch} (from {ref})")
         print(f"config    {ref}:{CONFIG_NAME}" + ("" if opted_in else " — missing: not opted in, a run does nothing"))
         print("setup     " + (" && ".join(rcfg.worktree_setup) or "—"))
-        print(f"agent     {shlex.join(agent_argv(rcfg, PROMPTS[capability]))}\ntimeout   {rcfg.agent_timeout_minutes} min")
+        print(f"agent     {shlex.join(agent_argv(rcfg, PROMPTS[capability]))}")
         print(f"log       {log_path}\nreport    {report}")
         print("budget    " + ("; ".join(budget_blockers(cfg, capability)) or "within every hard limit"))
         return 0
@@ -347,7 +388,8 @@ def budget_blockers(cfg: Config, capability: str) -> list[str]:
 
 
 def run_budget_watch(cfg: Config, capability: str, worktree: Path) -> Callable[[], str | None] | None:
-    """A check of the run's own spend against the lowest hard `run_spend_usd` cap on it; None without one."""
+    """A check of the run's own spend against the lowest hard `run_spend_usd` cap on it; None without one. Asked as
+    the session replies (`supervise`)."""
     from . import cost, usage
 
     try:
@@ -596,8 +638,7 @@ def _prepare_and_run(cfg: Config, capability: str, worktree: Path, branch: str, 
     watch = run_budget_watch(cfg, capability, worktree)
     before, started = outputs.snapshot(worktree), time.time()
     with open(agent_raw_path(log_path), "w") as out:
-        code = _sh(argv, worktree, run_env, out, timeout=wcfg.agent_timeout_minutes * 60, watch=watch,
-                   every=float(os.environ.get("FACTORY_BUDGET_POLL", 60)))
+        code = supervise(argv, worktree, run_env, out, log, agentresult.Heard(wcfg.agent_result, run_env), watch)
     result = settle_agent_output(wcfg, log_path)
     if code == 0 and result.denials:
         worked = did_work(worktree, before, [], started)
