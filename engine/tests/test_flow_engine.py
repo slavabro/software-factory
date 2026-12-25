@@ -18,6 +18,7 @@ import subprocess
 import sys
 import uuid
 import tempfile
+import threading
 import time
 import types
 import unittest
@@ -1408,6 +1409,17 @@ class Dispatching(EngineCase):
         """Two run places a project (the default): three starts by a person, as the Desk and the command line make
         them. The third is recorded and waits, saying who holds the places, and goes on once one is given back: told
         by the `place_free` signal, long before its recheck."""
+        turned = threading.Event()  # a run the count sends to wait reaches its workflow only once the test says
+        self.addCleanup(turned.set)
+        take = runlog.take
+
+        def held_back(run_id: str, slots: runlog.Slots) -> runlog.Place:
+            place = take(run_id, slots)
+            if not place.go:
+                turned.wait()
+            return place
+
+        self.enterContext(mock.patch.object(runlog, "take", held_back))
         async with self.worker:
             await self.current()
             keys = [await self.task(title) for title in ("One", "Two", "Three")]
@@ -1418,9 +1430,17 @@ class Dispatching(EngineCase):
                              and all(r.open_step for r in self.runs("deliver")[:2]), "two work and the third waits")
             one, two, three = self.runs("deliver")
             self.assertEqual(three.steps, [])
-            state = await self.client.get_workflow_handle(three.workflow).query("status")
-            self.assertIn(f"this project's 2 held by deliver on task {keys[0]} ({one.id}); "
-                          f"deliver on task {keys[1]} ({two.id})", state["state"])
+            held = (f"this project's 2 held by deliver on task {keys[0]} ({one.id}); "
+                    f"deliver on task {keys[1]} ({two.id})")
+            status = self.client.get_workflow_handle(three.workflow).query
+            # the run log says it waits as the count is made; its workflow says so once the count reaches it
+            self.assertNotIn(held, (await status("status"))["state"])
+            turned.set()
+
+            async def named() -> bool:
+                return held in (await status("status"))["state"]
+
+            await self.until(named, "the third's workflow names who holds the places")
             places = ops.places(self.settings)
             [demo] = [x for x in places.projects if x.project == "local/demo"]
             self.assertEqual((demo.limit, [h.run for h in demo.holders], [w.run for w in demo.waiting], places.used),

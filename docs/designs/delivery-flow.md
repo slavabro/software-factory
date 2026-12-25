@@ -105,8 +105,8 @@ the lane (`factory pr queue`, the forge port's `set_label`), by `[merge] hold_la
 Written in full in `plugins/factory/sdlc/flows/feature-delivery.json`; settings that carry behaviour, as FamilyOffice runs
 them today: per-step models, `requires: {approve: approved}` on build with `inputs.design_decision`, `exits` on both
 approvals (`changes` back to design or build, `rejected` to the end), `binds: head` on the merge approval, `on_fail
-back_to build` (2 retries on verify, 1 on the merge gate), `makes: review-gate.md` on the gate and `inputs.body` from it on
-open-pr, `env: production` on merge, `on_fail: continue` on the watch, a `budget_minutes` per agent step.
+back_to build` (2 retries on verify, 1 on the merge gate), `makes: review.json` on the gate, the bar step's
+`review-gate.md` as open-pr's `inputs.body`, `env: production` on merge, `on_fail: continue` on the watch, a `budget_minutes` per agent step.
 
 Changes from the FamilyOffice flow, each tested:
 

@@ -12,8 +12,8 @@ The change in two or three sentences, as the reviewer understood it.
 
 ## Must change
 
-Each defect that blocks the merge (bug, missing test, broken rule), with its file and line. A fixed one says that
-the reviewer who raised it read the fix again.
+Each defect that blocks the merge (bug, missing test, broken rule), with its file and line. The author fixes each or
+says why it stands, and the reviewer who raised it judges that at the next review.
 
 ## Reviewers (optional)
 
@@ -22,8 +22,8 @@ re-review found nothing it judges had moved; and those skipped, with why.
 
 ## Left (optional)
 
-Findings below the review's bar, or at it and still open after two rounds and the check of the last fixes, and the
-task they were filed in.
+Findings below the review's bar, and the task they were filed in. Findings at the bar still open once the work's
+sends back are used up are shown first instead, for the person who decides the merge.
 
 ## Tests
 
