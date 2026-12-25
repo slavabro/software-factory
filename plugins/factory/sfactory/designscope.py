@@ -273,7 +273,7 @@ def open_prs(root: Path, gh: str = "gh") -> tuple[list[dict[str, Any]], str]:
 
     def read(limit: int) -> list[Any]:
         got = gh_mod.call(root, "pr", "list", "--state", "open", "--limit", str(limit), "--json",
-                          "number,title,headRefName,files", gh=gh, timeout=60)
+                          "number,title,headRefName,files", gh=gh)
         if got.returncode:
             raise OSError(got.stderr.strip()[:200] or f"gh exited {got.returncode}")
         return list(json.loads(got.stdout))

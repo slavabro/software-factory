@@ -47,7 +47,7 @@ from temporalio.api.common.v1 import Payload
 from temporalio.service import RPCError, RPCStatusCode
 
 from engine import attributes
-from engine.factory import config, deploy_records, events, flow, identity, install, starts, targets
+from engine.factory import config, deploy_records, events, flow, identity, install, runner, starts, targets
 from engine.models import FlowInput, FlowRef, schedule_of
 from engine.settings import TASK_QUEUE, EngineSettings
 from engine.support import catalog
@@ -81,7 +81,7 @@ class Wanted:
 def fetch_default(root: Path) -> None:
     """Bring origin/<default> up to date (best effort: offline, the last fetched ref stands). Only actions fetch."""
     branch = config.default_branch(root)
-    subprocess.run(["git", "fetch", "--quiet", "origin", branch], cwd=root, capture_output=True, timeout=120)
+    runner.outside(["git", "fetch", "--quiet", "origin", branch], cwd=root)
 
 
 @dataclass(frozen=True)

@@ -18,7 +18,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "plugins" / "factory"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from sfactory import config, flow, lenses, outputs, runlog  # noqa: E402
+from sfactory import config, flow, lenses, outputs, runlog, runner  # noqa: E402
 from test_flow import FEATURE, SHOP, Base, git, make_project  # noqa: E402
 
 # design → review (an agent that edits the design) → approve, whose `changes` goes back to design
@@ -313,7 +313,7 @@ class UnknownOrNothing(Session):
                 (bin_ / "git").write_text(f'#!/bin/sh\n{hangs} && exec sleep 10\nexec "{shutil.which("git")}" "$@"\n')
                 (bin_ / "git").chmod(0o755)
                 with mock.patch.dict(os.environ, {"PATH": f"{bin_}{os.pathsep}{os.environ['PATH']}"}), \
-                        mock.patch.object(flow, "REENTRY_GIT_TIMEOUT", 1):
+                        mock.patch.object(runner, "liveness_bound", lambda: 1):
                     began = flow.begin(self.p, run_id, "design")
                 self.assertTrue(began["ok"], began)
                 self.assertIn("It could not be told: read the work as it is.", (folder / "changes.md").read_text())

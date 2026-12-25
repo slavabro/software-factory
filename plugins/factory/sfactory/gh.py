@@ -17,7 +17,6 @@ from collections.abc import Callable, Iterator
 from pathlib import Path
 from typing import Any
 
-TIMEOUT = 20  # seconds a call may take
 Run = Callable[..., subprocess.CompletedProcess[str]]
 # gh's hint: a `hint: ` line and the indented lines under it (git's hints differ: every line of theirs says `hint:`)
 HINT = re.compile(r"^hint: [^\n]*(?:\n[ \t]+[^\n]*)+\n?", re.M)
@@ -33,11 +32,19 @@ def without_hints(text: str) -> str:
     return HINT.sub("", text) if "hint: " in text else text
 
 
-def call(root: Path | None, *args: str, gh: str = "gh", runner: Run | None = None, stdin: str | None = None,
-         timeout: float | None = TIMEOUT) -> subprocess.CompletedProcess[str]:
+def unheard() -> float:
+    """How long a gh call may go unanswered before it is taken as gone: the factory's one liveness bound (engine.toml
+    `heartbeat_timeout_seconds`, runner.liveness_bound). A call is one answer; no call names a time of its own."""
+    from .runner import liveness_bound
+
+    return liveness_bound()
+
+
+def call(root: Path | None, *args: str, gh: str = "gh", runner: Run | None = None,
+         stdin: str | None = None) -> subprocess.CompletedProcess[str]:
     """`gh <args>` in the checkout at `root` (None: the current folder), captured, its hints dropped (`without_hints`). Raises what
-    subprocess.run raises (gh missing, the timeout)."""
-    done = (runner or subprocess.run)([gh, *args], cwd=root, capture_output=True, text=True, timeout=timeout,
+    subprocess.run raises (gh missing; TimeoutExpired, unanswered for the liveness bound)."""
+    done = (runner or subprocess.run)([gh, *args], cwd=root, capture_output=True, text=True, timeout=unheard(),
                                       env=dict(os.environ, **ENV),
                                       **({"input": stdin} if stdin is not None else {"stdin": subprocess.DEVNULL}))
     return subprocess.CompletedProcess(done.args, done.returncode, without_hints(done.stdout or ""),
@@ -48,14 +55,14 @@ class GhError(Exception):
     """GitHub couldn't be asked or refused, in words."""
 
 
-def run(root: Path, *args: str, runner: Run | None = None, stdin: str | None = None, timeout: int = TIMEOUT) -> Any:
+def run(root: Path, *args: str, runner: Run | None = None, stdin: str | None = None) -> Any:
     """`gh <args>` in the checkout at `root`: the parsed JSON, None for an empty answer; GhError otherwise."""
     try:
-        out = call(root, *args, runner=runner, stdin=stdin, timeout=timeout)
+        out = call(root, *args, runner=runner, stdin=stdin)
     except FileNotFoundError:
         raise GhError("gh is not installed or not on PATH") from None
-    except subprocess.TimeoutExpired:
-        raise GhError(f"GitHub took longer than {timeout} s") from None
+    except subprocess.TimeoutExpired as e:
+        raise GhError(f"GitHub went unanswered for {e.timeout:g} s (heartbeat_timeout_seconds)") from None
     except OSError as e:
         raise GhError(f"gh could not run: {e}") from None
     if out.returncode:
@@ -71,14 +78,14 @@ def run(root: Path, *args: str, runner: Run | None = None, stdin: str | None = N
 
 
 def api(root: Path, *args: str, method: str = "GET", fields: dict[str, str] | None = None,
-        run_: Run | None = None, body: dict[str, Any] | None = None, timeout: int = TIMEOUT) -> Any:
+        run_: Run | None = None, body: dict[str, Any] | None = None) -> Any:
     """`gh api` in the checkout at `root` (see run); `body` is sent as the request's JSON (arrays, booleans)."""
     extra: list[str] = []
     for key, value in (fields or {}).items():
         extra += ["-f", f"{key}={value}"]
     if body is not None:
         extra += ["--input", "-"]
-    return run(root, "api", "-X", method, *args, *extra, runner=run_, timeout=timeout,
+    return run(root, "api", "-X", method, *args, *extra, runner=run_,
                stdin=json.dumps(body) if body is not None else None)
 
 
@@ -92,12 +99,12 @@ def every(read: Callable[[int], list[Any]], until: Callable[[list[Any]], bool] |
     return got
 
 
-def pages(root: Path, path: str, key: str = "", run_: Run | None = None, timeout: int = TIMEOUT,
+def pages(root: Path, path: str, key: str = "", run_: Run | None = None,
           get: Callable[[str], Any] | None = None) -> Iterator[list[Any]]:
     """A REST list (`path`, its items under `key` when the answer is an object), a page at a time to the last: the
     reader stops when it has what it wants, and nothing past that is asked for. `get`: a reader of its own (a path in,
     the JSON out) for one that calls GitHub another way; by default `api` in the checkout at `root`."""
-    read = get or (lambda asked: api(root, asked, run_=run_, timeout=timeout))
+    read = get or (lambda asked: api(root, asked, run_=run_))
     for page in itertools.count(1):
         got = read(f"{path}{'&' if '?' in path else '?'}per_page={PER_PAGE}&page={page}") or []
         items = list(got.get(key, []) if key else got)
@@ -107,11 +114,11 @@ def pages(root: Path, path: str, key: str = "", run_: Run | None = None, timeout
 
 
 def api_all(root: Path, path: str, key: str = "", until: Callable[[list[Any]], bool] | None = None,
-            run_: Run | None = None, timeout: int = TIMEOUT, get: Callable[[str], Any] | None = None) -> list[Any]:
+            run_: Run | None = None, get: Callable[[str], Any] | None = None) -> list[Any]:
     """Every item of a REST list (`pages`); with `until`, up to the first page `until` says is past what is wanted
     (a list sorted newest first)."""
     out: list[Any] = []
-    for items in pages(root, path, key, run_=run_, timeout=timeout, get=get):
+    for items in pages(root, path, key, run_=run_, get=get):
         out += items
         if until is not None and until(items):
             break

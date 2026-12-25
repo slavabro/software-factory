@@ -82,7 +82,7 @@ def gh_transport(gh: str = "gh") -> tuple[Rest, Graphql]:
     def call(args: list[str], body: Mapping[str, Any] | None) -> Any:
         try:
             done = gh_mod.call(None, "api", *args, *(["--input", "-"] if body is not None else []), gh=gh,
-                               stdin=json.dumps(body) if body is not None else None, timeout=60)
+                               stdin=json.dumps(body) if body is not None else None)
         except (OSError, subprocess.TimeoutExpired) as e:
             raise TrackerError(f"GitHub could not be reached: {e}") from None
         if done.returncode:

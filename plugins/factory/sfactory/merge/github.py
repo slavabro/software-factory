@@ -20,7 +20,6 @@ PR_FIELDS = ("number,title,url,state,isDraft,isCrossRepository,headRefName,headR
 LISTENED = "https://github.com/"
 PR_EVENTS = tuple(f"com.github.pull_request.{change}.v1"  # its checks finishing, merged or closed, pushed to
                   for change in ("check_suite.status.changed", "state.changed", "head.changed"))
-READ, WRITE = 60, 120  # seconds a read, and a write (a label, a comment, a branch deleted), may take (gh.run's default is for small reads)
 REPO = "repos/{owner}/{repo}"  # gh fills it in from the checkout's remote
 
 
@@ -45,20 +44,20 @@ class GitHubForge:
     def _run(self, *args: str):
         """`gh <args>` whose answer is JSON."""
         try:
-            return gh.run(self.root, *args, runner=self.runner, timeout=READ)
+            return gh.run(self.root, *args, runner=self.runner)
         except gh.GhError as e:
             raise ForgeError(str(e)) from None
 
-    def _api(self, path: str, *flags: str, timeout: int = READ, **kw):
+    def _api(self, path: str, *flags: str, **kw):
         try:
-            return gh.api(self.root, *flags, path, run_=self.runner, timeout=timeout, **kw)
+            return gh.api(self.root, *flags, path, run_=self.runner, **kw)
         except gh.GhError as e:
             raise ForgeError(str(e)) from None
 
     def _text(self, *args: str) -> tuple[bool, str]:
         """`gh <args>` whose answer is not JSON: (it worked, what it said)."""
         try:
-            done = gh.call(self.root, *args, runner=self.runner, timeout=WRITE)
+            done = gh.call(self.root, *args, runner=self.runner)
         except (OSError, subprocess.TimeoutExpired) as e:
             return False, str(e)
         return done.returncode == 0, (done.stderr or done.stdout or "").strip()
@@ -89,7 +88,7 @@ class GitHubForge:
         timed out: a newer push replaced it, or a person stopped it) says nothing of the code, and the one before it
         is read: the base's commits are paged down to the first with a verdict."""
         try:
-            for page in gh.pages(self.root, f"{REPO}/commits?sha={quote(base, safe='')}", run_=self.runner, timeout=READ):
+            for page in gh.pages(self.root, f"{REPO}/commits?sha={quote(base, safe='')}", run_=self.runner):
                 for commit in page:  # newest first, down to the first CI has a verdict on
                     found = self.commit_checks(commit["sha"])
                     seen = judge(found, self.policy)

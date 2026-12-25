@@ -26,8 +26,9 @@ from .settings import BranchSettings
 
 
 def git(root: Path, *args: str) -> subprocess.CompletedProcess[str]:
-    return subprocess.run(["git", *args], cwd=root, capture_output=True, text=True, timeout=30,
-                          stdin=subprocess.DEVNULL)
+    from ..runner import outside
+
+    return outside(["git", *args], cwd=root)
 
 
 def lines(out: subprocess.CompletedProcess[str]) -> list[str]:

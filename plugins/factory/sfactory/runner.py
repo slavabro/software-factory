@@ -10,6 +10,8 @@ from __future__ import annotations
 
 import json
 import os
+import re
+import selectors
 import shlex
 import shutil
 import signal
@@ -85,6 +87,88 @@ def stop_group(proc: subprocess.Popen, grace: float | None = None) -> None:
     except PermissionError:  # a member we may not signal: the child itself is ours
         proc.kill()
     proc.wait()
+
+
+# git's commands that stream objects over the network: each reports its progress (`--progress`, on stderr even when it
+# is not a terminal), and each report counts as heard
+TRANSFERS = frozenset({"clone", "fetch", "pull", "push"})
+_GIT_VALUED = frozenset({"-C", "-c", "--git-dir", "--work-tree", "--namespace"})  # git's options before its command
+# a progress line, as git and its remote write it ("Receiving objects:  45% (9/20)", "remote: Counting objects: 3")
+_PROGRESS = re.compile(r"^(?:(?:remote: )?[A-Z][A-Za-z ]+: +(?:\d+%|\d+(?:, done\.)?$)|Cloning into )")
+
+
+def outside(argv: list[str], cwd: Path | str | None = None, env: dict[str, str] | None = None,
+            input: str | None = None) -> subprocess.CompletedProcess[str]:
+    """An outside command (git, gh, a tool) to its end, captured as text, never a prompt (stdin closed unless `input`).
+    Unheard for the liveness bound it is taken as gone: subprocess.TimeoutExpired. A git transfer (TRANSFERS) reports
+    its progress and runs as long as it is heard (`streamed`), so a large clone that moves is never cut; any other
+    command is one answer, waited for within the bound. The one door every such call goes through."""
+    if (command := _git_command(argv)) in TRANSFERS:
+        return streamed(_with_progress(argv, command), cwd, env)
+    return subprocess.run(argv, cwd=cwd, env=env, capture_output=True, text=True, timeout=liveness_bound(),
+                          **({"input": input} if input is not None else {"stdin": subprocess.DEVNULL}))
+
+
+def streamed(argv: list[str], cwd: Path | str | None = None,
+             env: dict[str, str] | None = None) -> subprocess.CompletedProcess[str]:
+    """`argv` to its end in a process group of its own, captured as text: each thing it says on stdout or stderr counts
+    as heard, and once it has said nothing for the liveness bound its whole group is stopped (stop_group) and
+    TimeoutExpired raised. Progress lines are left out of the stderr it returns, so a failure reads as its reason."""
+    bound = liveness_bound()
+    proc = subprocess.Popen(argv, cwd=cwd, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                            stderr=subprocess.PIPE, start_new_session=True)
+    assert proc.stdout is not None and proc.stderr is not None
+    out, err = proc.stdout.fileno(), proc.stderr.fileno()
+    said = {out: bytearray(), err: bytearray()}
+    try:
+        with selectors.DefaultSelector() as sel:
+            sel.register(out, selectors.EVENT_READ)
+            sel.register(err, selectors.EVENT_READ)
+            while sel.get_map():
+                ready = sel.select(bound)
+                if not ready:  # nothing said for the bound: taken as gone
+                    stop_group(proc)
+                    raise subprocess.TimeoutExpired(argv, bound, bytes(said[out]), bytes(said[err]))
+                for key, _ in ready:
+                    if chunk := os.read(key.fd, 1 << 16):  # what is there, up to what a pipe holds at once
+                        said[key.fd] += chunk
+                    else:
+                        sel.unregister(key.fd)
+    except BaseException:
+        if proc.poll() is None:
+            stop_group(proc)
+        raise
+    finally:
+        proc.stdout.close()
+        proc.stderr.close()
+    proc.wait()
+    return subprocess.CompletedProcess(argv, proc.returncode, said[out].decode(errors="replace"),
+                                       _without_progress(said[err].decode(errors="replace")))
+
+
+def _git_command(argv: list[str]) -> str:
+    """git's command in `argv` (`fetch` in `git -C dir fetch -q origin`); "" when `argv` is not git."""
+    if not argv or Path(argv[0]).name != "git":
+        return ""
+    rest = iter(argv[1:])
+    for arg in rest:
+        if arg in _GIT_VALUED:
+            next(rest, None)
+        elif not arg.startswith("-"):
+            return arg
+    return ""
+
+
+def _with_progress(argv: list[str], command: str) -> list[str]:
+    """`argv` reporting its progress: `--progress` after the command, and its `-q`/`--quiet` dropped (it silences it)."""
+    at = argv.index(command)
+    return [*argv[:at + 1], "--progress", *(a for a in argv[at + 1:] if a not in ("-q", "--quiet"))]
+
+
+def _without_progress(text: str) -> str:
+    """`text` without the progress git reports: each line's last state (a `\r` rewrites it), progress lines dropped."""
+    kept = [line.rsplit("\r", 1)[-1] for line in text.split("\n")]
+    return "\n".join(line for line in kept if not _PROGRESS.match(line))
 
 
 # Denied to every agent the factory runs, whatever a project's [agent] allows (a deny wins over an allow, so

@@ -17,13 +17,12 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, TypeVar
 
-from engine.factory import atonce, config
+from engine.factory import atonce, config, runner
 from engine.factory import gh as factory_gh
 from engine.factory import org as factory_org
 
 from engine.readings import Reading, Readings
 
-GIT_TIMEOUT = 10
 FACTORY_BRANCH = "factory/"  # the branches factory runs push (sfactory/guard.py holds runs to them)
 PIN_FILES = (".github", "*.txt", "*.toml", "*.lock", "*.cfg", "*.yml", "*.yaml")  # where a repo pins the factory
 FAILING = {"failure", "timed_out", "startup_failure"}
@@ -125,9 +124,8 @@ def factory_pins(root: Path) -> tuple[str, ...] | None:
     sha = r"[0-9a-f]{7,40}"
     try:
         ref = f"origin/{default_branch(root)}"
-        out = subprocess.run(["git", "grep", "-I", "-h", "-o", "-E", rf"{named}(\.git)?(@|/archive/){sha}", ref, "--",
-                              *PIN_FILES], cwd=root,
-                             capture_output=True, text=True, timeout=GIT_TIMEOUT)
+        out = runner.outside(["git", "grep", "-I", "-h", "-o", "-E", rf"{named}(\.git)?(@|/archive/){sha}", ref, "--",
+                              *PIN_FILES], cwd=root)
     except Exception:  # noqa: BLE001 — a missing checkout or a broken config: the page says unknown
         return None
     if out.returncode not in (0, 1):  # 1: no match

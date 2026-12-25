@@ -38,13 +38,15 @@ class DeliveryError(RuntimeError):
 
 
 def _run(args: list[str], root: Path) -> subprocess.CompletedProcess[str]:
-    """git, captured."""
-    return subprocess.run(args, cwd=root, capture_output=True, text=True, timeout=300)
+    """git, captured, through the one door for outside commands (runner.outside: a push heard while it moves)."""
+    from .runner import outside
+
+    return outside(args, cwd=root)
 
 
 def _gh(gh: str, root: Path, *args: str) -> subprocess.CompletedProcess[str]:
     """`gh <args>` through `gh.call`: never a prompt, its hints for people dropped."""
-    return gh_mod.call(root, *args, gh=gh, timeout=300)
+    return gh_mod.call(root, *args, gh=gh)
 
 
 def _said(done: subprocess.CompletedProcess[str], what: str) -> str:

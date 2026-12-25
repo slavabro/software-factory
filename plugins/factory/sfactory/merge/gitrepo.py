@@ -20,7 +20,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Protocol
 
-TIMEOUT = 300  # seconds a fetch or a push may take
+from .. import runner
+
 
 
 class GitError(Exception):
@@ -72,8 +73,7 @@ class PlainGit:
 
     def _git(self, *args: str, check: bool = True) -> subprocess.CompletedProcess[str]:
         try:
-            done = subprocess.run(["git", *args], cwd=self.root, capture_output=True, text=True, timeout=TIMEOUT,
-                                  stdin=subprocess.DEVNULL)
+            done = runner.outside(["git", *args], cwd=self.root)  # a fetch or a push: heard while it moves
         except (OSError, subprocess.TimeoutExpired) as e:
             raise GitError(f"git {args[0]}: {e}") from None
         if check and done.returncode:

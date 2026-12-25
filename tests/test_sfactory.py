@@ -40,6 +40,53 @@ class Repo(unittest.TestCase):
         subprocess.run(["git", "add", "-A"], cwd=self.root, check=True)
 
 
+class OutsideTests(unittest.TestCase):
+    """runner.outside, the one door for an outside command: unheard for the liveness bound, it is taken as gone; a git
+    transfer that keeps reporting its progress is heard, however long it runs."""
+
+    def bound(self, seconds: float):
+        return mock.patch.object(runner, "liveness_bound", lambda: seconds)
+
+    def test_a_command_that_keeps_talking_past_the_bound_is_not_ended(self):
+        talks = ["sh", "-c", "for i in 1 2 3 4 5 6; do echo moving >&2; sleep 0.2; done; echo done"]
+        with self.bound(0.6):
+            done = runner.streamed(talks)  # 1.2 s in all, twice the bound, never 0.6 s quiet
+        self.assertEqual((done.returncode, done.stdout), (0, "done\n"))
+
+    def test_a_silent_command_is_ended_with_its_group_at_the_bound(self):
+        pids = Path(tempfile.mkdtemp()) / "pids"
+        silent = ["sh", "-c", f"sleep 60 & echo $! > {pids}; wait"]
+        with self.bound(0.5), mock.patch.object(runner, "stop_grace", lambda: 0.5):
+            with self.assertRaises(subprocess.TimeoutExpired):
+                runner.streamed(silent)
+        child = int(pids.read_text())
+        state = subprocess.run(["ps", "-o", "stat=", "-p", str(child)], capture_output=True, text=True).stdout.strip()
+        self.assertTrue(not state or state.startswith("Z"), state)  # its group went with it (a zombie has exited)
+
+    def test_a_git_transfer_reports_its_progress_and_anything_else_is_one_answer(self):
+        calls = []
+        with mock.patch.object(runner, "streamed", lambda argv, cwd=None, env=None: calls.append(("streamed", argv))), \
+                mock.patch.object(subprocess, "run", lambda argv, **kw: calls.append(("run", argv, kw["timeout"]))), \
+                self.bound(9):
+            runner.outside(["git", "-C", "/repo", "fetch", "-q", "origin", "main"])
+            runner.outside(["git", "push", "--quiet", "origin", "HEAD"])
+            runner.outside(["git", "-C", "/repo", "rev-parse", "HEAD"])
+            runner.outside(["gh", "api", "repos/o/r"])
+        self.assertEqual(calls, [("streamed", ["git", "-C", "/repo", "fetch", "--progress", "origin", "main"]),
+                                 ("streamed", ["git", "push", "--progress", "origin", "HEAD"]),
+                                 ("run", ["git", "-C", "/repo", "rev-parse", "HEAD"], 9),
+                                 ("run", ["gh", "api", "repos/o/r"], 9)])
+
+    def test_a_failed_transfer_says_its_reason_without_its_progress(self):
+        bare = Path(tempfile.mkdtemp()) / "r.git"
+        subprocess.run(["git", "init", "-q", "--bare", str(bare)], check=True)
+        clone = bare.parent / "c"
+        self.assertEqual(runner.outside(["git", "clone", "-q", f"file://{bare}", str(clone)]).returncode, 0)
+        done = runner.outside(["git", "-C", str(clone), "fetch", "-q", "origin", "nope"])
+        self.assertNotEqual(done.returncode, 0)
+        self.assertTrue(done.stderr.startswith("fatal: "), done.stderr)
+
+
 class StopGraceTests(unittest.TestCase):
     """How long stopped work gets to save: engine.toml's stop_grace, one value for every stop the factory makes."""
 

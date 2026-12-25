@@ -212,7 +212,7 @@ class GitHubActions(Provider):
 
     def failed_log(self, pipeline_id: str) -> str:
         try:
-            done = gh_mod.call(self.root, "run", "view", pipeline_id, "--log-failed", runner=self._run, timeout=120)
+            done = gh_mod.call(self.root, "run", "view", pipeline_id, "--log-failed", runner=self._run)
         except (OSError, subprocess.TimeoutExpired) as e:
             raise ProviderError(f"gh run view failed: {e}") from None
         if done.returncode:

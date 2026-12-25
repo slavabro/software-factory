@@ -498,7 +498,9 @@ def source_head() -> tuple[str, str | None, str | None] | None:
 
     def git(*args: str) -> str | None:
         try:
-            out = subprocess.run(["git", "-C", str(path), *args], capture_output=True, text=True, timeout=10)
+            from .runner import outside
+
+            out = outside(["git", "-C", str(path), *args])
         except (OSError, subprocess.TimeoutExpired):
             return None
         return (out.stdout.strip() or None) if out.returncode == 0 else None

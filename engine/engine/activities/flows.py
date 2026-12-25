@@ -187,7 +187,7 @@ class FlowActivities:
         def go() -> FlowStart:
             ref = inp.ref
             branch = config.default_branch(Path(ref.repo))
-            subprocess.run(["git", "fetch", "--quiet", "origin", branch], cwd=ref.repo, capture_output=True, timeout=120)
+            runner.outside(["git", "fetch", "--quiet", "origin", branch], cwd=ref.repo)
             if not config.committed(Path(ref.repo), f"origin/{branch}"):
                 return FlowStart(ok=False, reason=f"not opted in: no .factory.toml on {branch}")
             work = behind.flow_key(ref.project_id, ref.process, inp.target, inp.subject)

@@ -1139,7 +1139,6 @@ def task_file(run: runlog.Run, entry: dict[str, Any], attempt: int) -> Path | No
 
 
 REENTRY_FILES = ("feedback.md", "previous.md", "changes.md")  # what an agent step that runs again is given
-REENTRY_GIT_TIMEOUT = 30  # seconds for changes.md's git reads: flow_begin has 2 minutes, a hung git must not use them
 
 
 def _mine(entry: dict[str, Any]) -> frozenset[str]:
@@ -1289,17 +1288,17 @@ def _changes_text(project: sdlc.Project, root: Path, base: str, now: str, now_he
     (`base`, its commit) and the work as this attempt began (`now`, the tree `_open_outputs` recorded, on the commit
     `now_head`), with the command that shows one path's patch: the agent reads a diff only where it needs one. A path
     only the catch-up merge of the default branch changed is the default branch's, not the branch's: it is counted in
-    one line, never listed (`outputs.branch_paths`; when that cannot be told every path is listed). Git gets
-    `REENTRY_GIT_TIMEOUT` per read: a hung git is "could not be told", never a step that fails."""
+    one line, never listed (`outputs.branch_paths`; when that cannot be told every path is listed). Each git read is
+    one answer within the liveness bound (runner.outside): a hung git is "could not be told", never a step that fails."""
     title = "# What changed since your last attempt\n\n"
     files = None
     theirs: list[dict[str, Any]] = []
     if base and now:
         try:
-            files = outputs.changes(root, base, now, outputs.sort_rules(project.cfg), timeout=REENTRY_GIT_TIMEOUT)
+            files = outputs.changes(root, base, now, outputs.sort_rules(project.cfg))
             branch = project.cfg.default_branch
-            mine = (outputs.branch_paths(root, base, base, branch, timeout=REENTRY_GIT_TIMEOUT) if now_head else None)
-            ours = outputs.branch_paths(root, now_head, now, branch, timeout=REENTRY_GIT_TIMEOUT) if mine is not None else None
+            mine = (outputs.branch_paths(root, base, base, branch) if now_head else None)
+            ours = outputs.branch_paths(root, now_head, now, branch) if mine is not None else None
             if mine is not None and ours is not None:
                 theirs = [f for f in files if f["path"] not in mine | ours]
                 files = [f for f in files if f["path"] in mine | ours]
@@ -1355,15 +1354,14 @@ def review_plan(project: sdlc.Project, run: runlog.Run, step: str, root: Path,
     if earlier is not None and head:
         branch = project.cfg.default_branch
         try:
-            names = outputs._git(root, "diff", "--name-only", "-z", "--no-renames", head, "HEAD",
-                                 timeout=REENTRY_GIT_TIMEOUT)
-            mine = outputs.branch_paths(root, head, head, branch, timeout=REENTRY_GIT_TIMEOUT)
-            ours = outputs.branch_paths(root, "HEAD", "HEAD", branch, timeout=REENTRY_GIT_TIMEOUT)
+            names = outputs._git(root, "diff", "--name-only", "-z", "--no-renames", head, "HEAD")
+            mine = outputs.branch_paths(root, head, head, branch)
+            ours = outputs.branch_paths(root, "HEAD", "HEAD", branch)
             if mine is not None and ours is not None:
                 moved = [n for n in names.split("\0") if n and n in mine | ours]
                 if moved:
                     added = lenses.added_lines(outputs._git(root, "diff", "-U0", "--no-renames", head, "HEAD", "--",
-                                                            *moved, timeout=REENTRY_GIT_TIMEOUT))
+                                                            *moved))
         except (OSError, subprocess.SubprocessError):  # a head git no longer has, a hung git: unknown, so full
             moved = None
     calls = ({c["name"] for c in lenses.calls_for(project.cfg, mode, paths=moved, added=added,
@@ -1474,7 +1472,7 @@ def keep_committed(root: Path, out: Path, from_repo: dict[str, str]) -> None:
                     shutil.copyfile(root / rel, target)
                 continue
             shown = subprocess.run(["git", "show", f"HEAD:{rel}"], cwd=root, capture_output=True,
-                                   timeout=REENTRY_GIT_TIMEOUT, stdin=subprocess.DEVNULL)
+                                   timeout=runner.liveness_bound(), stdin=subprocess.DEVNULL)
             if shown.returncode == 0:
                 out.mkdir(parents=True, exist_ok=True)
                 target.write_bytes(shown.stdout)
@@ -3066,7 +3064,7 @@ def publish_once(cfg: Config, branch: str, change: Any, *, gh: str = "gh") -> di
 
 def _create_pr(cfg: Config, branch: str, title: str, body: str, gh: str, cwd: Path) -> dict[str, str]:
     made = gh_mod.call(cwd, "pr", "create", "--base", cfg.default_branch, "--head", branch, "--title", title,
-                       "--body", body, gh=gh, timeout=None)
+                       "--body", body, gh=gh)
     if made.returncode:
         raise FlowError(f"the branch {branch} is pushed, but the PR could not be opened: "
                         f"{(made.stderr or made.stdout).strip()[-300:]}")
