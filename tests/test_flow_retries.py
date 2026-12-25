@@ -71,14 +71,13 @@ class Retries(Base):
         self.assertEqual((self.lines("ready"), self.lines("after-design")), (1, 1))
         self.assertEqual(self.steps(), [("design", 1, "ok")])
 
-    def test_an_answer_sent_again_is_recorded_once(self):
+    def test_an_answer_sent_again_is_refused_and_recorded_once(self):
         flow.begin(self.project, self.run_.id, "design", attempt=1)
         flow.end(self.project, self.run_.id, "design", "ok", attempt=1)
         flow.answer(self.project, self.run_.id, "approve", "approved", who="p", person=True)
-        flow.answer(self.project, self.run_.id, "approve", "approved", who="p", person=True, again=True)
-        self.assertEqual(self.steps(), [("design", 1, "ok"), ("approve", 1, "approved")])
-        with self.assertRaises(flow.FlowError):  # a second person's click is no retry
+        with self.assertRaises(flow.FlowError):  # nothing waits for it any more
             flow.answer(self.project, self.run_.id, "approve", "approved", who="p", person=True)
+        self.assertEqual(self.steps(), [("design", 1, "ok"), ("approve", 1, "approved")])
 
     def test_a_start_tried_again_gets_its_own_run_back(self):
         one = runlog.start(SHOP, "", "feature", target="task", subject="T-8", executor="engine", execution="x1")

@@ -99,8 +99,13 @@ can't be made ends the run failed), each agent step its own session on its model
 `schedule:` trigger (a Temporal Schedule, created paused until the flow has run once by hand) or on an `event:`
 trigger (`factory engine emit EVENT`, a script step that announces it, or the event reader). A human step makes the run wait in the
 inbox (`factory engine inbox`, the Desk's Waiting for you) and ends the workflow; the answer (`factory engine flow
-answer RUN STEP OUTCOME`, or one click on the Desk) continues it. An answer may carry a note (`--note`, the Desk's “What
-to change”): the step that runs again is told those words. Every agent step that runs again also gets the re-entry
+answer RUN STEP OUTCOME`, or one click on the Desk) continues it in a workflow of its own. A run moves in one workflow at
+a time, the one its log names: the answer records its workflow as the run's, under the run's lock, so a question a step
+recorded as it ended (it failed the same way again), answered before the workflow that ran the step came to its wait,
+leaves that workflow nothing to move: its wait and its next read find the run gone on, and it ends. A resume takes
+the run over the same way, so a workflow still cleaning up after the run's end (its report, worktree removal and close)
+leaves the resumed run be. An answer may carry
+a note (`--note`, the Desk's “What to change”): the step that runs again is told those words. Every agent step that runs again also gets the re-entry
 files (`flow.REENTRY_FILES`, named in its prompt: that paragraph, its last attempt, and what changed in the work since;
 `flow.reentry_files` owns them). The design review (`factory:review-design`) and the review gate (`factory:review-code`)
 use them to re-check only what changed and carry the other lenses forward; the words “full review” in the note ask for

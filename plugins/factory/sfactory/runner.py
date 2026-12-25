@@ -107,6 +107,10 @@ FLOW_DENIED = (
     # (sfactory/guard.py LANDS), which reads a command's global options a pattern here would miss
     "Bash(git update-ref*)", "Bash(git commit-tree*)",
     "Bash(git symbolic-ref*)", "Bash(git update-index*)",
+    # and every commit is the factory's (flow._close_outputs, named by flow.commit_message): what moves HEAD is not an
+    # agent's. A step during which HEAD moved anyway fails as its contract (flow.head_moved)
+    "Bash(git commit*)", "Bash(git merge *)", "Bash(git rebase*)", "Bash(git reset*)", "Bash(git cherry-pick*)",
+    "Bash(git revert*)", "Bash(git pull*)", "Bash(git am *)",
     # what support does is the factory's: an agent proposes, and a script step acts. Every route that names it: the
     # `support` command, the `support-*` actions (`do support-close`) and the `support.*` catalog actions (`act`, `do act`)
     "Bash(factory engine*support*)",

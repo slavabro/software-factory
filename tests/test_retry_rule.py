@@ -17,7 +17,7 @@ import isolation  # noqa: F401,E402 — the user's state is never touched (tests
 sys.path.insert(0, str(ROOT / "plugins" / "factory"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from sfactory import brief, config, flow, runlog, sdlc  # noqa: E402
+from sfactory import agentsession, brief, config, flow, runlog, sdlc  # noqa: E402
 from test_flow import FEATURE, SHOP, Base, make_project  # noqa: E402
 
 # verify prints what build left in why.txt and fails: each build says how the next check fails
@@ -98,6 +98,49 @@ class Rule(Base):
             nxt = flow.advance(p, runlog.get(run.id))
             self.assertEqual(nxt["how"], "ask")
             self.assertIn("failed the same way again", nxt["question"])
+
+
+class OneDriver(Rule):
+    """A run moves in one engine workflow at a time, the one its log names (`runlog.Run.workflow`). The step that fails
+    the same way again records its question as it ends, so a person may answer it before the workflow that ran the
+    step has come to its wait; the answer goes on in a workflow of its own. Whatever the order, the workflow that is no
+    longer the run's moves nothing: its next read (`advance`) and its wait (`wait_for_person`) find the run gone on."""
+
+    def asking(self) -> str:
+        runlog.set_workflow(self.run_.id, "first")
+        self.build_then_verify("the same failure")
+        nxt = self.build_then_verify("the same failure")
+        self.assertEqual((nxt["step"]["id"], nxt["how"]), ("verify", "ask"))
+        return nxt["question"]
+
+    def test_an_answer_before_the_wait_takes_the_run_over_and_the_first_workflow_moves_nothing(self):
+        question = self.asking()
+        flow.answer(self.p, self.run_.id, "verify", "continue", who="cli", person=True, workflow="answer")
+        after = runlog.get(self.run_.id)
+        asks = agentsession.asks(self.run_.id, "verify")
+        with self.assertRaises(flow.Moved) as moved:
+            flow.wait_for_person(self.run_.id, "verify", self.p, question=question, workflow="first")
+        self.assertEqual(moved.exception.workflow, "answer")
+        with self.assertRaises(flow.Moved):
+            flow.advance(self.p, runlog.get(self.run_.id), workflow="first")
+        self.assertEqual((runlog.get(self.run_.id), agentsession.asks(self.run_.id, "verify")), (after, asks))
+        self.assertEqual(flow.advance(self.p, after, workflow="answer")["step"]["id"], "build")  # the answer's goes on
+
+    def test_a_wait_before_the_answer_waits_and_the_answer_then_takes_the_run_over(self):
+        question = self.asking()
+        flow.wait_for_person(self.run_.id, "verify", self.p, question=question, workflow="first")
+        self.assertEqual(flow.advance(self.p, runlog.get(self.run_.id), workflow="first")["how"], "ask")
+        flow.answer(self.p, self.run_.id, "verify", "continue", who="cli", person=True, workflow="answer")
+        self.assertEqual(runlog.get(self.run_.id).workflow, "answer")
+        with self.assertRaises(flow.Moved):
+            flow.advance(self.p, runlog.get(self.run_.id), workflow="first")
+
+    def test_an_answer_refused_takes_nothing_over(self):
+        self.asking()
+        with self.assertRaises(flow.FlowError):
+            flow.answer(self.p, self.run_.id, "verify", "approved", who="cli", person=True, workflow="answer")
+        self.assertEqual(runlog.get(self.run_.id).workflow, "first")
+        self.assertEqual(flow.advance(self.p, runlog.get(self.run_.id), workflow="first")["how"], "ask")
 
 
 # verify prints the commit it failed against, in words a number mask would take, and says it as a fact too

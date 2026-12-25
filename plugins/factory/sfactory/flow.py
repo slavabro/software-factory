@@ -54,6 +54,43 @@ class FlowError(ValueError):
     """A step that isn't the run's next, a kind the executor can't run, a setting that can't change."""
 
 
+class Moved(Exception):
+    """The run goes on in another engine workflow (`workflow`) than the one asking: a person's answer took it over
+    (`answer`), so the one that drove it before moves nothing more and ends."""
+
+    def __init__(self, run_id: str, workflow: str) -> None:
+        super().__init__(f"run `{run_id}` goes on in workflow {workflow}")
+        self.workflow = workflow
+
+
+def _drives(run: runlog.Run, workflow: str) -> None:
+    """Moved unless `workflow` is the engine's workflow the run's log names ("" asks for none: a session's run, or a
+    run begun before workflows were named). Read under the run's lock (`_one`), as every take-over is written."""
+    if workflow and run.workflow and run.workflow != workflow:
+        raise Moved(run.id, run.workflow)
+
+
+@contextlib.contextmanager
+def driving(run_id: str, workflow: str) -> Iterator[runlog.Run]:
+    """The run, as it is, while `workflow` is the engine's workflow that moves it (Moved once another took it over),
+    under the run's lock: what is done to the run in the block, a take-over (`taking_over`) waits for."""
+    with _one(run_id):
+        run = _reload(run_id)
+        _drives(run, workflow)
+        yield run
+
+
+@contextlib.contextmanager
+def taking_over(run_id: str, workflow: str) -> Iterator[None]:
+    """A change that takes the run over for the engine's `workflow` (a person's answer, a resume), made under the run's
+    lock; once it is made, `workflow` is the run's, so the one that moved it before finds it gone on (Moved) at its
+    next read, wait or clean-up (`driving`). A change refused (it raised) takes nothing over. "" takes nothing over."""
+    with _one(run_id):
+        yield
+        if workflow:
+            runlog.set_workflow(run_id, workflow)
+
+
 # ---- the plan ------------------------------------------------------------------------------------------------------
 
 def invoked(block: sdlc.Block) -> str:
@@ -470,12 +507,13 @@ def _recorded(run: runlog.Run, row: runlog.StepRow) -> dict[str, Any]:
             "hooks": [], "outputs": found, "model": row.model}
 
 
-def advance(project: sdlc.Project, run: runlog.Run) -> dict[str, Any]:
+def advance(project: sdlc.Project, run: runlog.Run, workflow: str = "") -> dict[str, Any]:
     """What the run does next. A step still open is returned again (a run resumes where it stopped); a human step
     that asks `never` passes on its own; the end of the process finishes the run. Once the run has a PR, its record
-    there is brought up to date (`delivery.keep_record`): every executor asks this after every step ends."""
-    with _one(run.id):
-        nxt = _advance(project, _reload(run.id))
+    there is brought up to date (`delivery.keep_record`): every executor asks this after every step ends. `workflow`:
+    the engine's workflow asking, which moves the run only while it is the run's (Moved)."""
+    with driving(run.id, workflow) as fresh:
+        nxt = _advance(project, fresh)
     delivery.keep_record(_reload(run.id))
     return nxt
 
@@ -608,7 +646,10 @@ def _reload(run_id: str) -> runlog.Run:
 
 
 def _expect(project: sdlc.Project, run: runlog.Run, step: str, kinds: Iterable[str]) -> dict[str, Any]:
-    nxt = advance(project, run)
+    return _expected(advance(project, run), run, step, kinds)
+
+
+def _expected(nxt: dict[str, Any], run: runlog.Run, step: str, kinds: Iterable[str]) -> dict[str, Any]:
     if nxt["state"] == "done":
         raise FlowError(f"run `{run.id}` has ended ({nxt['result']})")
     entry = nxt["step"]
@@ -903,10 +944,6 @@ def context(project: sdlc.Project, entry: dict[str, Any], run: runlog.Run, attem
     lines.append(f"Save any file worth keeping (for a later step, or for the person who decides) in {out}; repo "
                  "changes stay in the repo, where the factory commits them after this step: never save a copy of a "
                  "repo file there, the commit is its record.")
-    shown, mention = commit_naming(project, run)
-    if shown and mention:
-        lines.append(f"A commit you make yourself names the run's subject as the factory's own do: its subject starts "
-                     f"`{shown}` and its body ends with the line `{mention}`.")
     from_repo = sdlc.made_from_repo(entry.get("makes", []), entry.get("inputs", {}))
     if own := [m for m in entry.get("makes", []) if m not in from_repo]:
         lines.append("This step must save there: " + ", ".join(own) + ".")
@@ -1093,15 +1130,35 @@ def _write_reentry(project: sdlc.Project, run: runlog.Run, entry: dict[str, Any]
 
 
 def _open_outputs(run: runlog.Run, row: runlog.StepRow, base: str = "") -> None:
-    """A step attempt starts: its output folder, and the working tree it starts from (`base`: the tree a person's
-    session started from, when the step's work is already done)."""
+    """A step attempt starts: its output folder, the working tree it starts from (`base`: the tree a person's
+    session started from, when the step's work is already done) and the commit it starts on (`head_moved` reads it)."""
     outputs.folder(run.id, row.step, row.attempt).mkdir(parents=True, exist_ok=True)
+    root, head = Path(run.root), ""
     if not base:
         try:
-            base = outputs.snapshot(Path(run.root))
+            base = outputs.snapshot(root)
         except OSError:
             base = ""
-    runlog.output_begin(run.id, row.seq, row.step, row.attempt, base)
+    with contextlib.suppress(OSError):
+        head = outputs.head(root) if outputs.is_repo(root) else ""
+    runlog.output_begin(run.id, row.seq, row.step, row.attempt, base, head)
+
+
+def head_moved(run: runlog.Run, row: runlog.StepRow) -> str:
+    """Why an agent step broke its contract by moving HEAD (a commit, a merge, a rebase, a reset) while it ran, ""
+    when it did not: every commit is the factory's, made after the step from what it left (`_close_outputs`)."""
+    record = next((o for o in runlog.outputs(run.id) if o["seq"] == row.seq), None)
+    began, root = (record or {}).get("head") or "", Path(run.root)
+    if not began:
+        return ""
+    try:
+        now = outputs.head(root)
+    except OSError:
+        return ""
+    if now == began:
+        return ""
+    return (f"HEAD moved during the step ({began[:10]} to {now[:10] or 'none'}): an agent step never commits, merges, "
+            "rebases or resets; it leaves its changes in the worktree and the factory commits them")
 
 
 COMMIT_FILES = 8  # paths a step's commit message names; the rest are counted
@@ -1111,8 +1168,7 @@ UNREAD = (targets.TargetError, OSError, ValueError, sqlite3.Error)  # what readi
 
 def commit_naming(project: sdlc.Project, run: runlog.Run) -> tuple[str, str]:
     """How a commit made in the run names its subject: as shown ("#12") and its reference as a PR names it ("Part of
-    #12"), each "" when it cannot be read. The one owner for the factory's step commits (`commit_message`) and for those
-    an agent makes by itself (`context`)."""
+    #12"), each "" when it cannot be read, for the factory's step commits (`commit_message`): an agent makes none."""
     target = targets.BY_KEY.get(run.target)
     if target is None or not run.subject:
         return "", ""
@@ -1124,11 +1180,11 @@ def commit_naming(project: sdlc.Project, run: runlog.Run) -> tuple[str, str]:
 
 def commit_message(project: sdlc.Project, run: runlog.Run, row: runlog.StepRow, entry: dict[str, Any], ok: bool,
                    files: list[dict[str, Any]]) -> str:
-    """The message of the commit a step's changes land as, on main too (the lane fast-forwards): its subject names the
-    run's subject ("#12") and what it is ("Build: Export to CSV"), its body the files it changed, the run and
-    step it came from, then the subject's reference as a PR names it ("Part of #12", `targets` `mention`), last,
-    where a trailer is read and where `context` tells an agent its own commits end with it. What cannot be read (a task
-    not in the board's copy, a tracker that cannot be opened) is left out: the commit is never refused."""
+    """The message of the commit a step's changes land as, on main too (the lane fast-forwards), and the only way a
+    commit of a run is named (an agent makes none: `head_moved`): its subject names the run's subject ("#12") and what
+    it is ("Build: Export to CSV"), its body the files it changed, the run and step it came from, then the subject's
+    reference as a PR names it ("Part of #12", `targets` `mention`), last, where a trailer is read. What cannot be read
+    (a task not in the board's copy, a tracker that cannot be opened) is left out: the commit is never refused."""
     shown, mention = commit_naming(project, run)
     target, title = targets.BY_KEY.get(run.target), ""
     if shown and target is not None and target.find:
@@ -1391,6 +1447,8 @@ def _end(project: sdlc.Project, run_id: str, step: str, result: str, problem: st
         problem = problem or _why(results)
     if asked := _asks_note(run_id, open_step):
         problem = f"{problem}; {asked}" if problem else asked
+    if result != "interrupted" and (moved := head_moved(run, open_step)):
+        result, cause, problem = "failed", runlog.CONTRACT, f"{problem}; {moved}" if problem else moved
     ok, found = _close_outputs(project, run, open_step, entry, result == "ok", problem)
     if result == "ok" and not ok:
         result = "failed"
@@ -1687,22 +1745,23 @@ def answer_refusal(outcomes: Sequence[str], approve_note: bool, outcome: str, pe
 
 
 def answer(project: sdlc.Project, run_id: str, step: str, outcome: str, who: str = "",
-           person: bool = False, note: str = "", again: bool = False) -> dict[str, Any]:
+           person: bool = False, note: str = "", workflow: str = "") -> dict[str, Any]:
     """A human step's answer: one of the step's outcomes, which picks its exit; recorded with who gave it and whether
     a person did (what a production step relies on). `note`: the person's words, kept with the step. With `approved`
     they go to later agent steps (not at a decision bound to the head: nothing is changed after it); `revise` needs
-    them and a person; with the others they are for the step that runs again (`feedback`). `again`: the engine is trying
-    the same answer a second time, so one already recorded stands."""
-    run = _reload(run_id)
-    if again and run.steps and (last := run.steps[-1]).ended and (last.step, last.result, last.who) == (step, outcome, who):
-        _keep_words(run_id, last, step, note)
-        return {"step": step, "ok": True, "result": outcome}
-    if again and outcome == STOP and run.steps and (last := run.steps[-1]).ended and last.step == step \
-            and last.cause == runlog.BUDGET:  # a stop already ended the step
-        return {"step": step, "ok": True, "result": outcome}
-    entry = _expect(project, run, step, ("human", "agent", "script"))
+    them and a person; with the others they are for the step that runs again (`feedback`). An answer is given once: a
+    second finds nothing waiting and is refused. `workflow`: the engine's workflow the run goes on in from here; an answer it takes records it as the run's, under the run's lock with the answer itself, so the one that
+    drove the run before reads it gone on (Moved) whichever comes first: its wait, or the answer."""
+    with taking_over(run_id, workflow):
+        return _answer(project, _reload(run_id), step, outcome, who, person, note)
+
+
+def _answer(project: sdlc.Project, run: runlog.Run, step: str, outcome: str, who: str, person: bool,
+            note: str) -> dict[str, Any]:
+    run_id = run.id
+    entry = _expected(_advance(project, run), run, step, ("human", "agent", "script"))
     if entry["kind"] != "human":
-        return _answer_asked(project, run, step, outcome, who, person, note, again)
+        return _answer_asked(project, run, step, outcome, who, person, note)
     if said := answer_refusal(entry["outcomes"], takes_note(entry), outcome, person, note):
         raise FlowError(said)
     if run.open_step is None:
@@ -1720,12 +1779,12 @@ def asked_outcomes(run_id: str, step: str) -> list[str]:
         else [ANSWERED]
 
 
-def _answer_asked(project: sdlc.Project, run: runlog.Run, step: str, outcome: str, who: str, person: bool, note: str,
-                  again: bool) -> dict[str, Any]:
+def _answer_asked(project: sdlc.Project, run: runlog.Run, step: str, outcome: str, who: str, person: bool,
+                  note: str) -> dict[str, Any]:
     """The answer to the question an agent step is blocked on: kept for its session, which goes on with it; the step
     stays open, and its brief goes: it no longer waits. Past its budget, `stop` ends the step failed, class `budget`.
     The person's wait is kept in the run log (a `runlog.WAITED` hook of the step), where the ruler counts it as
-    theirs. Given again (the engine's retry), the answer already kept stands."""
+    theirs."""
     from . import brief
 
     kind = agentsession.waiting_kind(run.id, step)
@@ -1735,10 +1794,8 @@ def _answer_asked(project: sdlc.Project, run: runlog.Run, step: str, outcome: st
     words = note.strip()[:NOTE_LIMIT] or outcome
     kept = agentsession.answer(run.id, step, words, who)
     if kept is None:
-        last = (agentsession.asks(run.id, step) or [{}])[-1]
-        if not (again and last.get("answer") == words):
-            raise FlowError(f"step `{step}` asks nothing: it is not waiting for an answer")
-    elif (row := run.open_step) is not None:
+        raise FlowError(f"step `{step}` asks nothing: it is not waiting for an answer")
+    if (row := run.open_step) is not None:
         waited = flowstats.seconds(kept["asked"], kept["answered"]) or 0.0
         runlog.hook(run.id, row.seq, runlog.WAITED, "a person's answer to its question", "person", 0, waited)
         if kind == agentsession.OVER_BUDGET and outcome == CONTINUE:  # one more budget for the step in this run
@@ -3029,7 +3086,7 @@ def waiting(project: sdlc.Project, run: runlog.Run) -> dict[str, Any] | None:
 
 
 def wait_for_person(run_id: str, step: str, project: sdlc.Project | None = None, *, write_views: bool = False,
-                    unwritten: str = "", question: str = "", over_budget: bool = False) -> str:
+                    unwritten: str = "", question: str = "", over_budget: bool = False, workflow: str = "") -> str:
     """The one place a run comes to wait for a person, in either executor: its human step opens first (an open human
     step is the record of the wait), then its brief is kept, so the decision is in `factory inbox` and the Desk whether
     or not the conversation or worker that reached it is still there. Asking again changes nothing. `project` None
@@ -3037,11 +3094,11 @@ def wait_for_person(run_id: str, step: str, project: sdlc.Project | None = None,
     a brief that can't be made never stops the run from waiting. `write_views`: the written views are an agent pass
     (the engine's, with the spend switch on); a session leaves them to `factory brief`. `question`: an agent step is
     blocked on it; its own open step is the wait, and the question what it asks; `over_budget`: the question is whether
-    a step past its time budget goes on (`over_budget_question`), answered continue or stop."""
+    a step past its time budget goes on (`over_budget_question`), answered continue or stop. `workflow`: the engine's
+    workflow waiting, which records nothing once an answer took the run over (Moved)."""
     from . import brief
 
-    with _one(run_id, step):  # an engine retry of flow_wait and a second `next` meet here, and the second opens nothing
-        fresh = _reload(run_id)
+    with driving(run_id, workflow) as fresh:  # a second `next`, and an answer (`answer`), wait here: whichever is first
         if question:
             if fresh.open_step is None or fresh.open_step.step != step:
                 raise FlowError(f"step `{step}` is not the open step of run `{run_id}`: it cannot ask")
