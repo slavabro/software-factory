@@ -83,7 +83,7 @@ from engine.factory import tasks_store as factory_tasks_store
 from engine.factory import sources as factory_sources
 from engine.factory import starts as factory_starts
 from engine.factory import templates as factory_templates
-from engine.factory import install
+from engine.factory import install, ui_fmt
 from engine.models import MACHINE, EmitInput, EmitResult, FlowInput, FlowRef, schedule_of
 from engine.settings import DEPLOYMENT, NAMESPACE, TASK_QUEUE, EngineSettings
 
@@ -2560,7 +2560,7 @@ def costs_view(settings: EngineSettings, days: int = 30) -> CostsView:
     now = datetime.now(settings.zone)  # a day is the engine's day, as everywhere on its pages
     since = (now - timedelta(days=days - 1)).replace(hour=0, minute=0, second=0, microsecond=0)
     cs = cost.load()
-    week = timedelta(days=7)
+    week = timedelta(seconds=ui_fmt.WEEK)
     read = [r for r in cost.session_records(cs, since=min(since, now - 2 * week)) if r.source == "session"]
     records = [r for r in read if r.ts >= since]
     _, found = cost.evaluate(cs, now)

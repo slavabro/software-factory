@@ -20,7 +20,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable
 
-from . import agentresult, agentsandbox, envcache, identity, outputs, pin, runenv
+from . import agentresult, agentsandbox, causes, envcache, identity, outputs, pin, runenv
 from . import config as config_mod
 from .config import CONFIG_NAME, Config
 from .runenv import REPORT_REL, RUN_DIR, SCRUB
@@ -36,13 +36,13 @@ PROMPTS = {
 # git ignores it there, and the runner copies it out before cleanup.
 
 NOT_OPTED_IN = "not opted in"  # how a run in a repo with no .factory.toml on its default branch ends
-# The runner's own ends, told apart from every code a command ends with: an exit status is 0 to 255, and a command a
-# signal ended is minus the signal's number (subprocess), so each of these is below minus every signal's. _OVER_BUDGET:
-# the run's hard per-run cap ([[budgets]] run_spend_usd) was passed; _BLOCKED: the agent was refused commands it
-# needed (`[agent] on_denied = "fail"`).
-_NOT_CREATED, _NOT_OPTED_IN, _INVALID_CONFIG, _SETUP_FAILED, _TIMED_OUT, _OVER_BUDGET, _BLOCKED = range(
-    -signal.NSIG - 1, -signal.NSIG - 8, -1)
-_ENDED = {_TIMED_OUT: "timed out", _OVER_BUDGET: "stopped at its spend cap", _BLOCKED: "refused commands it needed"}
+# The runner's own ends, after causes.TIMED_OUT and below it, so no command can end with one either. _OVER_BUDGET: the
+# run's hard per-run cap ([[budgets]] run_spend_usd) was passed; _BLOCKED: the agent was refused commands it needed
+# (`[agent] on_denied = "fail"`).
+_TIMED_OUT = causes.TIMED_OUT
+_NOT_CREATED, _NOT_OPTED_IN, _INVALID_CONFIG, _SETUP_FAILED, _OVER_BUDGET, _BLOCKED = range(
+    causes.TIMED_OUT - 1, causes.TIMED_OUT - 7, -1)
+_ENDED = {_TIMED_OUT: causes.said(_TIMED_OUT), _OVER_BUDGET: "stopped at its spend cap", _BLOCKED: "refused commands it needed"}
 RESULT_SCHEMA_NAME = "result-schema.json"  # in the run's folder: agentresult.SCHEMA, for a client that reads it from a file
 
 

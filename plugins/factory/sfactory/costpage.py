@@ -113,7 +113,7 @@ class Model:
         day = p.since.astimezone(now.tzinfo).date()
         while day <= now.date():
             daily[day] = [0.0, 0, 0]
-            day += dt.timedelta(days=1)
+            day += dt.timedelta(days=1)  # source: the next calendar date
         for r in cur:
             d = daily.setdefault(r.ts.astimezone(now.tzinfo).date(), [0.0, 0, 0])
             d[0] += r.cost_usd
@@ -234,6 +234,7 @@ def stats(m: Model) -> str:
         arrow = "▲" if change > 0 else "▼" if change < 0 else "="
         pct = f" ({change / m.prior_cost * 100:+.0f}%)" if m.prior_cost else ""
         partial = ""
+        # source: a day, the unit the page's periods are counted in: records that begin a day or more in cover part of it
         if m.prior_first and m.prior_first - m.period.prior_since > dt.timedelta(days=1):
             partial = f" (records start {m.prior_first.astimezone(m.now.tzinfo).strftime('%-d %b')})"
         vs = f"{arrow} {fmt_usd(abs(change))}{pct} vs {esc(m.period.prior)}{partial} · "

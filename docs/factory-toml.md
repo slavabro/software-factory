@@ -538,10 +538,10 @@ the app starts and what a look takes when the design does not say:
 [look]
 serve = "npm run preview -- --port $PORT"   # a shell command serving this checkout's app on $PORT; empty: none to look at
 ready = "/"            # the path that answers (status below 500) once the app is up
-start_seconds = 60     # how long the app may take to answer (1 to 600)
-widths = [1280, 390]   # the viewport widths a look takes unless the design names its own (200 to 4000 px)
+start_seconds = 60     # how long the app may take to answer (whole seconds, at least 1)
+widths = [1280, 390]   # the viewport widths a look takes unless the design names its own (whole px, at least 1)
 schemes = ["light", "dark"]
-settle_ms = 700        # the pause after load, so a sliding panel has stopped (0 to 10000)
+settle_ms = 700        # the pause after load, so a sliding panel has stopped (whole ms, 0 or more)
 browser = ""           # a path or command, when the machine's usual Chrome-family browser is not the one to use
 ```
 

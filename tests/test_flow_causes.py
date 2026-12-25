@@ -5,6 +5,7 @@ step, a block or the catalog's defaults can change, none a constant."""
 import contextlib
 import json
 import sys
+import signal
 import tempfile
 import tomllib
 import unittest
@@ -156,6 +157,10 @@ class CauseTests(Cases):
     def test_a_retired_count_of_tries_is_not_read(self):
         p, run, nxt = self.failing(75, verify={"transient_retries": 0})
         self.assertEqual(nxt["step"]["id"], "verify")  # the world's first: the same step again, whatever it said
+
+    def test_a_command_the_factory_stopped_at_its_limit_says_so_and_no_command_can_end_that_way(self):
+        self.assertLess(causes.TIMED_OUT, -max(signal.Signals))  # below a signal's end, outside 0 to 255
+        self.assertEqual((causes.said(causes.TIMED_OUT), causes.said(124)), ("timed out", "exit 124"))
 
     def test_the_worlds_exit_has_one_owner_that_the_catalogs_reader_gives_every_script_step(self):
         # sysexits' EX_TEMPFAIL is a fact of the outside world, named once (causes.TEMPFAIL): the catalog's file does not
