@@ -36,7 +36,7 @@ class FactTests(unittest.TestCase):
     def test_a_value_is_shown_as_a_person_reads_it(self):
         cfg = cfg_of('[[verify.tier]]\nname = "t"\nwhen = ["a/**"]\ncommands = ["x"]\n')
         self.assertEqual(config.plain(config.fact(cfg, "verify_tiers")[0]),
-                         [{"name": "t", "when": ["a/**"], "commands": ["x"]}])
+                         [{"name": "t", "when": ["a/**"], "commands": ["x"], "result": ""}])
 
 
 class Project(unittest.TestCase):

@@ -283,11 +283,11 @@ inputs = [{ name = "from", label = "File", type = "text", required = true, help 
 
 [actions."settings.change"]
 name = "Change settings"
-does = "opens a PR that changes one kind of the project's settings (tasks, ci, deploy-policy, support, template, dispatch), from the fields a page checked"
+does = "opens a PR that changes one kind of the project's settings (settings: any one-value setting by <section>.<key>; tasks, ci, deploy-policy, support, template, dispatch), from the fields a page checked"
 on = "project"
 flow = "settings-change"
 inputs = [
-  { name = "kind", label = "Kind", type = "text", required = true, help = "tasks, ci, deploy-policy, support, template or dispatch" },
+  { name = "kind", label = "Kind", type = "text", required = true, help = "settings, tasks, ci, deploy-policy, support, template or dispatch" },
   { name = "name", label = "Name", type = "text", help = "the template's name, for a template override" },
   { name = "values", label = "Values", type = "long", help = "the fields, as a JSON object of text" },
 ]

@@ -46,7 +46,6 @@ from .config import Config
 from .merge import queue as lane_queue
 
 TAIL_LINES = 20  # of an action's output, shown to whoever runs the step; never stored
-WHY_LINES = 25  # lines of a failed check's output kept: a checker's explanation is a paragraph, not a line
 
 
 class FlowError(ValueError):
@@ -323,7 +322,7 @@ def failure_text(results: list[dict[str, Any]], problem: str = "", declared: str
         return declared.strip()
     failed = next((r for r in reversed(results) if r["code"] != 0 and r["blocking"]), None)
     if failed is not None:
-        return f"`{failed['name']}` failed ({causes.said(failed['code'])}):\n" + "\n".join(failed["tail"][-WHY_LINES:])
+        return f"`{failed['name']}` failed ({causes.said(failed['code'])}):\n" + "\n".join(failed["tail"])
     return problem
 
 
@@ -397,7 +396,9 @@ def _no_progress(project: sdlc.Project, run_id: str, entry: dict[str, Any], row:
     (at a human step, or to a question). The way round changed nothing it reads, so going on cannot change what it
     does. A loop that changes the work or what it is told each round is working (the ruler shows its repeated time);
     one that does not is stuck, decided exactly, with no count and no time. A rerun of the same attempt (the world
-    failed it, or the machine slept through it) is no return. Asked once per return, through the step's ask
+    failed it, or the machine slept through it) is no return. A failure whose route (`on_fail`, `exits`) aims at the
+    step is an input it has not read until its first return there (`_aimed_at`), so that return runs, as any changed
+    input does; once read, a new failure each round on unchanged work is no progress. Asked once per return, through the step's ask
     (`AGAIN`): continue runs the step, stop stops the run. "" when what it reads moved, or someone answered since.
     Called once the step's inputs are prepared (`prepare_inputs`), so a source made for it is what it reads."""
     run = _reload(run_id)
@@ -405,6 +406,8 @@ def _no_progress(project: sdlc.Project, run_id: str, entry: dict[str, Any], row:
     if not earlier or earlier[-1].result == "interrupted" or causes.class_of(earlier[-1].cause) == runlog.WORLD:
         return ""
     last = earlier[-1]
+    if _aimed_at(project, run, row) and not any(_aimed_at(project, run, r) for r in earlier):
+        return ""
     bases = {o["seq"]: o.get("base") or "" for o in runlog.outputs(run_id)}
     if not bases.get(last.seq) or bases.get(last.seq) != bases.get(row.seq):
         return ""
@@ -422,6 +425,24 @@ def _no_progress(project: sdlc.Project, run_id: str, entry: dict[str, Any], row:
                                    "attempt": row.attempt, "ends": ""})
     agentsession.ask(run_id, row.step, question, AGAIN)
     return question
+
+
+def _aimed_at(project: sdlc.Project, run: runlog.Run, row: runlog.StepRow) -> bool:
+    """Whether the step row `row` began because a failure or a routed word sent the work to that step: the row ended
+    right before it sent the work back (`_sends_back`, `_routed`) and its route names this step."""
+    prev = next((r for r in reversed(run.steps) if r.seq < row.seq and r.ended), None)
+    if prev is None:
+        return False
+    by = {e["id"]: e for e in plan(project, run.process)}
+    entry = by.get(prev.step) or {}
+    if prev.result == "failed" and _sends_back(prev, by):
+        back = entry.get("on_fail")
+        target = (entry.get("exits") or {}).get(prev.cause) or (back.get("back_to") if isinstance(back, dict) else "")
+    elif _routed(prev, by):
+        target = (entry.get("exits") or {}).get(prev.cause)
+    else:
+        return False
+    return target == row.step
 
 
 def _reads(project: sdlc.Project, run: runlog.Run, entry: dict[str, Any], row: runlog.StepRow) -> dict[str, Any]:
@@ -1374,8 +1395,6 @@ def head_moved(run: runlog.Run, row: runlog.StepRow) -> str:
             "rebases or resets; it leaves its changes in the worktree and the factory commits them")
 
 
-COMMIT_FILES = 8  # paths a step's commit message names; the rest are counted
-COMMIT_SUBJECT = 100  # characters of a step commit's subject line, at most
 UNREAD = targets.UNREAD
 
 
@@ -1388,12 +1407,10 @@ def commit_message(project: sdlc.Project, run: runlog.Run, row: runlog.StepRow, 
     cannot be read (a task not in the board's copy, a tracker that cannot be opened) is left out: the commit is never
     refused."""
     _, mention = targets.naming(project.cfg, run.target, run.subject)
-    subject = delivery.headline(project.cfg, run, entry["name"])
-    if len(subject) > COMMIT_SUBJECT:
-        subject = subject[:COMMIT_SUBJECT - 1].rstrip() + "…"
+    # git's convention: the subject is the message's first line, whole; what it changed is the body, every path
+    subject = " ".join(delivery.headline(project.cfg, run, entry["name"]).split())
     paths = [f["path"] for f in files]
-    changed = (f"Changed {outputs.tally_words(files)}: " + ", ".join(paths[:COMMIT_FILES])
-               + (f" and {len(paths) - COMMIT_FILES} more" if len(paths) > COMMIT_FILES else "") + ".") if paths else ""
+    changed = (f"Changed {outputs.tally_words(files)}: " + ", ".join(paths) + ".") if paths else ""
     origin = (f"{entry['name']}, in {run.process} run {run.id}, step {row.seq}" + (f" (attempt {row.attempt})" if row.attempt > 1 else "")
               + f": {'ok' if ok else 'failed'}.")
     return "\n\n".join(p for p in (subject, changed, origin, mention) if p)
@@ -1465,7 +1482,7 @@ def _close_outputs(project: sdlc.Project, run: runlog.Run, row: runlog.StepRow, 
 
 
 def run_action(root: Path, action: dict[str, Any], env: dict[str, str], log: Path | None = None,
-               started: Callable[[int], None] | None = None) -> dict[str, Any]:
+               started: Callable[[int], None] | None = None, always: bool = False) -> dict[str, Any]:
     """One `before`/`after` action or command, in the repo's root: its name, kind, exit code, time and the tail of
     its output (for whoever runs the step; the run log keeps only the code and the time). `log`: where the full output
     of one that failed is kept. It runs until it ends: the factory gives it no time of its own (a step that waits ends
@@ -1500,7 +1517,7 @@ def run_action(root: Path, action: dict[str, Any], env: dict[str, str], log: Pat
             raise
     result = {"name": name, "kind": kind, "code": code, "seconds": round(time.monotonic() - started_at, 3),
               "blocking": action.get("blocking", True), "tail": output.splitlines()[-TAIL_LINES:]}
-    if log is not None and code != 0:
+    if log is not None and (code != 0 or always):  # `always`: a passing command's whole output is kept too
         with contextlib.suppress(OSError):
             log.parent.mkdir(parents=True, exist_ok=True)
             log.write_text(f"$ {name}\n{output}")
@@ -1510,15 +1527,18 @@ def run_action(root: Path, action: dict[str, Any], env: dict[str, str], log: Pat
 
 def _actions(run: runlog.Run, seq: int, attempt: int, step: str, phase: str,
              actions: list[dict[str, Any]], given: dict[str, str] | None = None,
-             started: Callable[[int], None] | None = None, waits: bool = False) -> tuple[bool, list[dict[str, Any]]]:
+             started: Callable[[int], None] | None = None, waits: bool = False,
+             whole: bool = False) -> tuple[bool, list[dict[str, Any]]]:
     """Run the actions in order, each recorded; stop at the first blocking failure, and (`waits`: a step whose block
     may wait on an event) at a command that says the step waits (its result's `waits`: what comes after it runs once
-    the event came). (all blocking ones passed, results). `started`: told each one's process group as it starts."""
+    the event came). (all blocking ones passed, results). `started`: told each one's process group as it starts.
+    `whole`: each command's whole output is kept in the step's folder (`output-<n>.txt`), passed or failed; else only
+    a failed one's, in `log.txt`."""
     results = []
     out = outputs.folder(run.id, step, attempt)
-    log = out / "log.txt" if phase == "run" else None
-    for action in actions:
-        result = run_action(Path(run.root), action, _env(run, step, phase, attempt, given), log, started)
+    for n, action in enumerate(actions, 1):
+        log = (out / f"output-{n}.txt" if whole else out / "log.txt") if phase == "run" else None
+        result = run_action(Path(run.root), action, _env(run, step, phase, attempt, given), log, started, always=whole)
         runlog.hook(run.id, seq, phase, str(result["name"]), result["kind"], result["code"], result["seconds"])
         results.append(result)
         if result["code"] != 0 and result["blocking"]:
@@ -1529,12 +1549,13 @@ def _actions(run: runlog.Run, seq: int, attempt: int, step: str, phase: str,
 
 
 def _why(results: list[dict[str, Any]]) -> str:
-    """Why the actions stopped: the blocking one that failed, its exit code and what it printed (the last WHY_LINES
-    lines, 1500 characters at most), so a person reads the reason without re-running the hook."""
+    """Why the actions stopped: the blocking one that failed, its exit code and the end of what it printed (its kept
+    tail, 1500 characters at most) with where the full output is, so a person reads the reason without re-running
+    the hook."""
     failed = next((r for r in reversed(results) if r["code"] != 0 and r["blocking"]), None)
     if failed is None:
         return ""
-    said = "\n".join(failed["tail"][-WHY_LINES:]).strip()
+    said = "\n".join(failed["tail"]).strip()
     head = f"`{failed['name']}` failed ({causes.said(failed['code'])})"
     if failed.get("log"):
         head += f"\nFull output: {failed['log']}"
@@ -1550,7 +1571,7 @@ def _clip(said: str, limit: int = 700) -> str:
     return f"{head}\n…\n{said[-(limit - len(head)):]}"
 
 
-CAUSE = re.compile(r"error|cannot|can't|not found|no such|no rule|failed|refused|denied|missing|not permitted", re.I)
+CAUSE = re.compile(r"error|cannot|can't|not found|no such|no rule|failed|\bfail\b|refused|denied|missing|not permitted", re.I)
 NOT_A_CAUSE = re.compile(r"\b0 (failed|errors?)\b|\b(failed|errors?)[:=] ?0\b", re.I)  # "2 passed; 0 failed" names no problem
 
 
@@ -1562,6 +1583,14 @@ def cause_line(tail: list[str]) -> str:
         return ""
     cause = next((line for line in text if CAUSE.search(line) and not NOT_A_CAUSE.search(line)), text[-1])
     return cause if cause == text[-1] else f"{cause} | ... | {text[-1]}"
+
+
+def failure_lines(output: str) -> list[str]:
+    """What a person needs of a failed command's whole output: the first line that names a problem, then the line it
+    ended on (a test run's verdict) when that is another. A view: the whole output stays in its file."""
+    text = [line.strip() for line in output.splitlines() if line.strip()]
+    first = next((line for line in text if CAUSE.search(line) and not NOT_A_CAUSE.search(line)), "")
+    return [line for line in dict.fromkeys([first, text[-1] if text else ""]) if line]
 
 
 def begin(project: sdlc.Project, run_id: str, step: str, model: str = "", own_session: bool = False,
@@ -1731,7 +1760,7 @@ def check_feedback(results: list[dict[str, Any]]) -> str:
     failed = next((r for r in reversed(results) if r["code"] != 0 and r["blocking"]), None)
     if failed is None:
         return ""
-    shown = "\n".join(failed["tail"][-WHY_LINES:])
+    shown = "\n".join(failed["tail"])
     return (f"The check `{failed['name']}` ran after you said you were done and failed ({causes.said(failed['code'])}). "
             f"Its output:\n\n{shown}\n\nFix what it names, then say you are done; the check runs again.")
 
@@ -1786,8 +1815,9 @@ def _execute(project: sdlc.Project, run_id: str, step: str, act: Act | None,
     else:
         actions = [{"run": c, "name": c} for c in step_commands(project, run, entry)]
         outputs.result_path(outputs.folder(run.id, step, row.attempt)).unlink(missing_ok=True)  # each read says anew
+        names = named_tiers(entry)
         ok, results = (False, []) if problem else _actions(run, row.seq, row.attempt, step, "run", actions, given,
-                                                                   started, bool(entry.get("waits")))
+                                                                   started, bool(entry.get("waits")), whole=bool(names))
         waits = outputs.read_waits(outputs.folder(run.id, step, row.attempt)) if ok and entry.get("waits") else None
         if waits is not None:  # not yet: the step stays open, the run held for the event and holding no place
             said = outputs.read_result(outputs.folder(run.id, step, row.attempt))[0]
@@ -1798,12 +1828,15 @@ def _execute(project: sdlc.Project, run_id: str, step: str, act: Act | None,
                               **({"about": about} if about else {})}, "gave_place": gave,
                     "announce": "", "events": outputs.read_events(outputs.folder(run.id, step, row.attempt)),
                     "starts": [], "hands_over": entry.get("hands_over", [])}
-        if (names := named_tiers(entry)) and not problem:
+        if names and not problem:
             from . import gate
 
             got = lenses.diff(Path(run.root), project.cfg.default_branch)
-            (outputs.folder(run.id, step, row.attempt) / gate.KEPT).write_text(
-                gate.record(project.cfg, got[0] if got else None, names, results))
+            out = outputs.folder(run.id, step, row.attempt)
+            (out / gate.KEPT).write_text(gate.record(project.cfg, got[0] if got else None, names, results, out,
+                                                     failure_lines))
+            if ok and (unwritten := gate.unwritten(project.cfg, got[0] if got else None, names, out)):
+                ok, problem = False, "did not write " + ", ".join(unwritten)  # as a file it `makes` that is missing
     # the word is the commands' own account of how they ended: read when they ran, never when a `file` it `makes` is
     # missing (that is the work's failure, which `on_fail` counts)
     word = "" if problem else outputs.read_outcome(outputs.folder(run.id, step, row.attempt))
@@ -1973,7 +2006,6 @@ def outputs_text(run: runlog.Run) -> str:
     return "\n".join(lines)
 
 
-NOTE_LIMIT = 4000  # characters of a person's note with their answer
 
 
 def takes_note(entry: dict[str, Any]) -> bool:
@@ -2048,7 +2080,7 @@ def _answer_asked(project: sdlc.Project, run: runlog.Run, step: str, outcome: st
     if said := answer_refusal(asked_outcomes(run.id, step), False, outcome, person, note):
         raise FlowError(said)
     brief.path_for(run.id, step).unlink(missing_ok=True)
-    words = note.strip()[:NOTE_LIMIT] or outcome
+    words = note.strip() or outcome
     kept = agentsession.answer(run.id, step, words, who)
     if kept is None:
         raise FlowError(f"step `{step}` asks nothing: it is not waiting for an answer")
@@ -2056,7 +2088,7 @@ def _answer_asked(project: sdlc.Project, run: runlog.Run, step: str, outcome: st
         waited = flowstats.seconds(kept["asked"], kept["answered"]) or 0.0
         runlog.hook(run.id, row.seq, runlog.WAITED, "a person's answer to its question", "person", 0, waited)
     if kind == AGAIN:
-        return _answer_again(project, run, step, outcome, who, note.strip()[:NOTE_LIMIT])
+        return _answer_again(project, run, step, outcome, who, note.strip())
     if outcome == STOP:
         _end(project, run.id, step, "failed", f"it ran past its time budget, and {who or 'a person'} said stop",
              checked=True, cause=runlog.BUDGET)
@@ -2109,7 +2141,7 @@ def _keep_words(run_id: str, row: runlog.StepRow, step: str, note: str) -> None:
     """The person's words with their answer, kept with the step."""
     if note.strip():
         runlog.output_begin(run_id, row.seq, step, row.attempt, "")
-        runlog.output_end(run_id, row.seq, note=note.strip()[:NOTE_LIMIT])
+        runlog.output_end(run_id, row.seq, note=note.strip())
 
 
 # ---- spend per step ------------------------------------------------------------------------------------------------
@@ -2323,7 +2355,8 @@ def usage_of(projects: Mapping[str, sdlc.Project], since: dt.datetime, current: 
     return {n: Usage(since, tuple(rs)) for n, rs in by_project.items()}
 
 
-def usage(project: sdlc.Project, pid: str, since: dt.datetime) -> Usage:
+def usage(project: sdlc.Project, since: dt.datetime) -> Usage:
+    """One project's `Usage` since `since`, for every flow of it (`project_spend` takes each flow's part)."""
     return usage_of({project.cfg.project: project}, since, project.cfg.root)[project.cfg.project]
 
 
@@ -2333,7 +2366,7 @@ def project_spend(project: sdlc.Project, pid: str, since: dt.datetime, read: Usa
     """`spend` over the usage store and the run log, with `times` (flowstats.measure) for the flow and each step
     (`read`: what `usage` read already, for this process; `runs` and `reasons`: the project's runs since `read.since`,
     any process, and the words kept with their steps, when the caller read them once for many flows)."""
-    read = read or usage(project, pid, since)
+    read = read or usage(project, since)
     runs = (runlog.runs(project.cfg.project, pid, read.since) if runs is None
             else [r for r in runs if r.process == pid])
     reasons = runlog.reasons(project.cfg.project, read.since) if reasons is None else reasons
@@ -3015,11 +3048,15 @@ def skills_at(root: Path, ref: str, skills_dirs: list[str]) -> dict[str, str]:
 
 
 def parse_steps(spec: str) -> list[tuple[str, str]]:
-    """`design-task, review-design:opus, approve, implement-feature:opus, verify` -> [(item, model or "")]. A
-    `:model` gives the step its own context on that model; without one it runs in the conversation."""
+    """`design-task, review-design:opus, approve, factory:skillcheck, verify` -> [(item, model or "")]. A `:model`
+    gives the step its own context on that model; without one it runs in the conversation. A script block is named
+    by its ref (`factory:<id>`, `repo:<id>`)."""
     out = []
     for raw in spec.replace("\n", ",").split(","):
         item, _, model = raw.strip().partition(":")
+        if item in ("factory", "repo") and model:
+            name, _, model = model.partition(":")
+            item = f"{item}:{name}"
         if item:
             out.append((item.strip(), model.strip()))
     if not out:
@@ -3027,10 +3064,19 @@ def parse_steps(spec: str) -> list[tuple[str, str]]:
     return out
 
 
+def script_blocks(project: sdlc.Project) -> dict[str, str]:
+    """The script blocks a new flow can use (ref -> what it does): the factory's and the repo's own that run in a
+    session, where a flow `init` builds runs. A step code can do is one of these, never an agent (engineering rules
+    §7)."""
+    return {ref: b.does for ref, b in sorted(project.blocks.items())
+            if b.kind == "script" and not ref.startswith("skill:") and "session" in b.runs_in}
+
+
 def build_process(pid: str, name: str, steps: list[tuple[str, str]], skills: dict[str, str],
-                  models: list[str]) -> dict[str, Any]:
-    """The process a step list makes; each skill is a step as is (`skill:<name>`). Pure, so a page can show it before
-    anything is written; sdlc's writer validates it when it is written."""
+                  models: list[str], scripts: dict[str, str] | None = None) -> dict[str, Any]:
+    """The process a step list makes; each skill is a step as is (`skill:<name>`), each script block (`scripts`, from
+    `script_blocks`) a script step. Pure, so a page can show it before anything is written; sdlc's writer validates
+    it when it is written."""
     if not sdlc.ID.fullmatch(pid):
         raise FlowError(f"`{pid}`: a flow's id is lowercase letters, digits and dashes, e.g. feature-delivery")
     proc_steps: list[dict[str, Any]] = []
@@ -3049,13 +3095,20 @@ def build_process(pid: str, name: str, steps: list[tuple[str, str]], skills: dic
                 step["on_fail"] = {"back_to": agents[-1]}
         elif item == "open-pr":
             step = {"id": "open-pr", "block": "factory:open-pr"}
+        elif item.startswith(("factory:", "repo:")):
+            if item not in (scripts or {}):
+                raise FlowError(f"`{item}` is not a script block a flow here can run ({', '.join(scripts or {}) or 'none'})")
+            if model:
+                raise FlowError(f"`{item}` takes no model: code runs it")
+            step = {"id": item.partition(":")[2], "block": item}
         elif item in skills:
             step = {"id": item, "block": f"skill:{item}"}  # the skill itself: no block file
             if model:
                 step["model"] = model  # its own context, on that model
         else:
             known = ", ".join(sorted(skills)) or "none found"
-            raise FlowError(f"`{item}` is not a skill of this repo ({known}) nor approve, verify or open-pr")
+            raise FlowError(f"`{item}` is not a skill of this repo ({known}) nor approve, verify, open-pr or a script "
+                            "block (factory:<id>, repo:<id>)")
         if step["id"] in {s["id"] for s in proc_steps}:
             raise FlowError(f"`{item}` is in the list twice")
         if model and item in SPECIAL_STEPS:
@@ -3075,7 +3128,8 @@ def init_flow(root: Path, pid: str, name: str, steps: list[tuple[str, str]]) -> 
     project = sdlc.load(cfg)
     if pid in project.processes and pid not in project.factory_flows:  # one the factory ships may be written over by the project's own
         raise FlowError(f"a flow `{pid}` already exists in {project.dir / 'processes'}")
-    process = build_process(pid, name, steps, skills_in(root, cfg.sdlc.skills_dirs), project.catalog.models)
+    process = build_process(pid, name, steps, skills_in(root, cfg.sdlc.skills_dirs), project.catalog.models,
+                            script_blocks(project))
     written = []
     toml = root / config_mod.CONFIG_NAME
     if not toml.is_file():
