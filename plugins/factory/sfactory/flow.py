@@ -388,13 +388,16 @@ AGAIN = "again"  # an ask's kind (agentsession): the step failed the same way it
 NO_PROGRESS = "no-progress"  # a cause line's key: an agent step came back to the work exactly as its last attempt had it
 
 
-def _no_progress(project: sdlc.Project, run_id: str, row: runlog.StepRow) -> str:
-    """The question when this attempt of an agent step starts on exactly the tree its last attempt in the run started
-    on (the outputs record's `base`), with no answer since (at a human step, or to a question): the way round changed
-    nothing, so going on cannot either. A loop that changes the work each round is working (the ruler shows its repeated time); one that does not
-    is stuck, decided exactly, with no count and no time. A rerun of the same attempt (the world failed it, or the
-    machine slept through it) is no return. Asked once per return, through the step's ask (`AGAIN`): continue runs
-    the step, stop stops the run. "" when the work moved, or someone answered since."""
+def _no_progress(project: sdlc.Project, run_id: str, entry: dict[str, Any], row: runlog.StepRow) -> str:
+    """The question when this attempt of an agent step reads exactly what its last attempt in the run read: the tree
+    it starts on (the outputs record's `base`) and each of its `inputs` as that attempt saw it (`_reads`: an earlier
+    step's kept file, such as the author's answer the review gate judges, a source, a template), with no answer since
+    (at a human step, or to a question). The way round changed nothing it reads, so going on cannot change what it
+    does. A loop that changes the work or what it is told each round is working (the ruler shows its repeated time);
+    one that does not is stuck, decided exactly, with no count and no time. A rerun of the same attempt (the world
+    failed it, or the machine slept through it) is no return. Asked once per return, through the step's ask
+    (`AGAIN`): continue runs the step, stop stops the run. "" when what it reads moved, or someone answered since.
+    Called once the step's inputs are prepared (`prepare_inputs`), so a source made for it is what it reads."""
     run = _reload(run_id)
     earlier = [r for r in run.steps if r.step == row.step and r.seq < row.seq]
     if not earlier or earlier[-1].result == "interrupted" or causes.class_of(earlier[-1].cause) == runlog.WORLD:
@@ -403,18 +406,45 @@ def _no_progress(project: sdlc.Project, run_id: str, row: runlog.StepRow) -> str
     bases = {o["seq"]: o.get("base") or "" for o in runlog.outputs(run_id)}
     if not bases.get(last.seq) or bases.get(last.seq) != bases.get(row.seq):
         return ""
+    if _reads(project, run, entry, last) != _reads(project, run, entry, row):
+        return ""
     kinds = {e["id"]: e["kind"] for e in plan(project, run.process)}
     if any(kinds.get(s.step) == "human" and not s.auto for s in run.steps if s.seq > last.seq) or \
             any(h["phase"] == runlog.WAITED and h["seq"] > last.seq for h in runlog.hooks(run_id)):  # answered since
         return ""
     question = (f"Came back to `{row.step}` with nothing changed since its last attempt (attempt {last.attempt}): "
-                "the work is exactly as that attempt started on it.\nContinue (it runs again), or stop (the run stops "
+                "the work and what it reads are exactly as that attempt had them.\nContinue (it runs again), or stop (the run stops "
                 "here)?")
     # its own cause line, ending nothing: a person's continue forgives it and the step runs in its open row
     _keep_cause(run_id, row.step, {"cause": NO_PROGRESS, "class": runlog.CHANGE, "why": question.split("\n")[0],
                                    "attempt": row.attempt, "ends": ""})
     agentsession.ask(run_id, row.step, question, AGAIN)
     return question
+
+
+def _reads(project: sdlc.Project, run: runlog.Run, entry: dict[str, Any], row: runlog.StepRow) -> dict[str, Any]:
+    """Each of the step's `inputs` as the attempt `row` read it: a kept file's bytes as the latest attempt of its step
+    before `row` kept it; a template or a source as written in the attempt's own inputs folder; any other value as
+    given (a repo path is in the tree; the run's data and a decision are the run's record, and an answer since is
+    seen apart). None for a file that was not there."""
+    folder = inputs_folder(run.id, entry["id"], row.attempt)
+    before = [o for o in produced(project, run) if o["seq"] < row.seq]
+    got: dict[str, Any] = {}
+    for name, item in entry.get("inputs", {}).items():
+        kind = sdlc.input_kind(item)
+        if kind == "from":
+            path = next((outputs.folder(run.id, o["step"], o["attempt"]) / item["file"] for o in reversed(before)
+                         if o["work"] == item["from"] and item["file"] in {k["name"] for k in o["kept"]}), None)
+        elif kind in ("template", "source"):
+            path = Path(_VALUE[kind](project, run, folder, item))
+        else:
+            got[name] = _VALUE[kind](project, run, folder, item)
+            continue
+        try:
+            got[name] = path.read_bytes() if path else None
+        except OSError:
+            got[name] = None
+    return got
 
 
 def _gist(why: str) -> str:
@@ -1552,10 +1582,10 @@ def _begin(project: sdlc.Project, run_id: str, step: str, model: str, own_sessio
     row = runlog.begin(run_id, step, used)
     _open_outputs(run, row, base)  # after the merge: what it brought in is not this step's change
     _write_reentry(project, run, entry, row)  # from the tree _open_outputs recorded, after the merge
-    if not base and (asks := _no_progress(project, run_id, row)):  # the way round changed nothing: a person says go on or stop
+    given, problem = prepare_inputs(project, run, entry, row.attempt)
+    if not base and not problem and (asks := _no_progress(project, run_id, entry, row)):  # nothing it reads changed
         return {"step": step, "ok": False, "model": used, "attempt": row.attempt, "hooks": [], "asks": asks,
                 "out": str(outputs.folder(run.id, step, row.attempt)), "context": context(project, entry, run, row.attempt)}
-    given, problem = prepare_inputs(project, run, entry, row.attempt)
     problem = behind or problem
     ok, results = (False, []) if problem else _actions(run, row.seq, row.attempt, step, "before", entry["before"],
                                                        given)
