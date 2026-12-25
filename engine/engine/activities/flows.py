@@ -284,7 +284,6 @@ class FlowActivities:
                     nxt = factory_flow.advance(project, run, activity.info().workflow_id)
                 except factory_flow.Moved as e:  # answered in a workflow of its own: this one moves nothing more
                     return FlowNext(state="moved", workflow=e.workflow)
-                process = project.processes[inp.ref.process]
                 light = not factory_flow.needs_checkout(project, inp.ref.process)
                 paths = None if light else flow_paths(self.settings, inp.ref, run.id)
                 checkout, start_ref = False, ""
@@ -301,7 +300,6 @@ class FlowActivities:
             after_world = not nxt["open"] and factory_flow.world_retry(run, entry["id"])
             after_sleep = not nxt["open"] and factory_flow.slept_retry(run, entry["id"])
             prompt = model = resume_from = fallback = ""
-            minutes = 30
             if entry["kind"] == "agent":
                 prompt = f"/{entry['skill']} {run.subject}".strip()
                 prompt += started_by(run)
@@ -311,7 +309,6 @@ class FlowActivities:
                     prompt += "\n\n" + entry["instructions"]
                 prompt += "\n\n" + factory_flow.context(project, entry, run, int(nxt["attempt"]))
                 model = entry.get("model", "")  # every engine step is its own session: the step's model applies
-                minutes = factory_flow.budget_left(run, entry, process, self._asleep)  # all its attempts, awake
                 resume_from = entry.get("resume", "")  # a revision continues the session of the step it revises
                 if nxt["open"] and (answered := factory_flow.answer_prompt(run.id, entry["id"])):
                     # a person answered the step's question: their words go back to its own session
@@ -330,7 +327,7 @@ class FlowActivities:
                             after_world=after_world, question=str(nxt.get("question") or ""),
                             attempt=int(nxt["attempt"]), resume_from=resume_from,
                             model=model, edits_rules=bool(entry.get("edits_rules")),
-                            read_only=bool(entry.get("read_only")), budget_minutes=minutes, paths=paths,
+                            read_only=bool(entry.get("read_only")), paths=paths,
                             checkout=checkout, code=code, start_ref=start_ref)
 
         nxt = await asyncio.to_thread(go)
@@ -433,22 +430,15 @@ class FlowActivities:
         """Seconds the machine slept between two run log times, by its record (engine/sleeps.py)."""
         return sleeps.Record(self.settings.state).slept(_wall(begun), _wall(ended))
 
-    def _slept_through(self, inp: FlowStepInput) -> tuple[bool, int]:
+    def _slept_through(self, inp: FlowStepInput) -> bool:
         """Whether the machine slept through this step's open attempt, from its start until the server gave its session
-        up (`gave_up`), while its budget, counted awake across all its attempts in the run (flow.budget_left), is not
-        used up: without the sleep it would not have run out of time. A sleep after the loss is not why it was lost.
-        By the machine's record (engine/sleeps.py); where the OS keeps none, it did not, as far as anyone can say. And
-        the step's budget in minutes."""
-        with merged(inp.ref, inp.run_id) as project:
-            entry = next(e for e in factory_flow.plan(project, inp.ref.process) if e["id"] == inp.step)
-            process = project.processes[inp.ref.process]
-            minutes = factory_flow.step_minutes(entry, process)
+        up (`gave_up`): a sleep after the loss is not why it was lost. By the machine's record (engine/sleeps.py); where
+        the OS keeps none, it did not, as far as anyone can say."""
         run = runlog.get(inp.run_id)
         row = run.open_step if run is not None else None
         if run is None or row is None or row.step != inp.step:
-            return False, minutes
-        slept = self._asleep(row.begun, inp.gave_up or runlog.now()) > 0
-        return slept and factory_flow.budget_left(run, entry, process, self._asleep) > 0, minutes
+            return False
+        return self._asleep(row.begun, inp.gave_up or runlog.now()) > 0
 
     def _slept_since(self, begun: str) -> bool:
         """Whether the machine slept since `begun` (a step's start in the run log), by its record."""
@@ -456,11 +446,11 @@ class FlowActivities:
 
     @activity.defn(name="flow_end")
     async def flow_end(self, inp: FlowStepInput) -> FlowStepResult:
-        """Ends the step on its result. A session lost to a timeout that is not its budget (`lost`) the machine slept
-        through ends `interrupted` (no verdict, it runs again); otherwise it is the world's failure, as sent."""
+        """Ends the step on its result. A session lost to a timeout (`lost`) the machine slept through ends
+        `interrupted` (no verdict, it runs again); otherwise it is the world's failure, as sent."""
         def go() -> FlowStepResult:
             result, cause, problem = inp.result or "failed", inp.cause, inp.problem
-            slept = inp.lost and self._slept_through(inp)[0]
+            slept = inp.lost and self._slept_through(inp)
             if slept:
                 result, cause = "interrupted", ""
             elif inp.lost and not sleeps.Record(self.settings.state).known:
@@ -734,9 +724,7 @@ class FlowActivities:
         written while the run's worktree is there (the same as `factory brief`; its written views come from one cheap
         agent pass, kept per head commit), and the run waits in the inbox. Asking again (a retry) changes nothing. A
         brief that can't be made never stops the run from waiting. With `note`, an agent step is blocked on that
-        question: the wait is its own open step, the same way. With `timed_out`, the agent step ran past its budget:
-        it asks whether to go on (flow.over_budget_question), unless the machine slept through the budget, when the
-        step ends `interrupted` (no verdict) and nothing waits (not ok). A question a step recorded as it ended (it
+        question: the wait is its own open step, the same way. A question a step recorded as it ended (it
         failed the same way again) may be answered before this wait: the answer took the run over in a workflow of its
         own, and this one records nothing and tells nobody (not ok; its next read says where the run went)."""
         workflow_id = activity.info().workflow_id
@@ -746,15 +734,7 @@ class FlowActivities:
             assert run is not None
             if run.held == runlog.PLACE:  # answered and asking again before it worked: it waits for the person only
                 runlog.hold(run.id, "")
-            question, over = inp.note, False
-            if inp.timed_out:
-                slept, minutes = self._slept_through(inp)
-                if slept:
-                    with merged(inp.ref, inp.run_id) as project:
-                        factory_flow.end(project, inp.run_id, inp.step, "interrupted", attempt=inp.attempt,
-                                         checked=True)
-                    return FlowStepResult(ok=False, message="interrupted: the machine slept through its budget")
-                question, over = factory_flow.over_budget_question(minutes), True
+            question = inp.note
             with contextlib.ExitStack() as stack:
                 flow: Any = None
                 try:  # only opening the merged flow falls back; any other error reaches Temporal and fails the run
@@ -768,7 +748,7 @@ class FlowActivities:
                     note = "; " + factory_flow.wait_for_person(
                         run.id, inp.step, flow, write_views=on,
                         unwritten="" if on or flow is None else factory_brief.SPEND_OFF, question=question,
-                        over_budget=over, workflow=workflow_id) + unread
+                        workflow=workflow_id) + unread
                 except factory_flow.Moved as e:
                     return FlowStepResult(ok=False, message=f"answered before it waited: {e}")
             report_current(inp.ref, inp.run_id)
@@ -837,7 +817,7 @@ class FlowActivities:
         forge = merge_github.GitHubForge(root)  # the merge gate's forge; its `listen` says None off github.com
 
         async def read(url: str) -> None:
-            number = int(url.rstrip("/").rsplit("/", 1)[1])
+            (number,) = factory_events.pr_numbers([url])
             for ev in await asyncio.to_thread(factory_events.read_pr, root, number, wanted):
                 await emit(self.client, self.settings, EmitInput(event=ev.name, repo=str(root), data=ev.data, id=ev.id,
                                                                  at=ev.at))
@@ -846,7 +826,8 @@ class FlowActivities:
             return await asyncio.to_thread(runlog.listened, inp.project)
 
         poked = prlisten.POKES[inp.project] = asyncio.Event()  # `pr_poke` reaches it here
-        task = asyncio.ensure_future(prlisten.serve(set(inp.urls), forge.listen, read, now, poked))
+        task = asyncio.ensure_future(prlisten.serve(set(inp.urls), forge.listen, read, now, poked,
+                                                    at_once=self.settings.at_once.streams))
         try:
             while not task.done():
                 if activity.in_activity():
@@ -892,8 +873,9 @@ class FlowActivities:
                     continue
                 branch = config.default_branch(root)
                 seen_path = self.settings.state / "events" / f"{identity.slug(name)}.json"
+                waited = factory_events.pr_numbers(runlog.listened(name))  # heard however far back they are
                 try:
-                    events = factory_events.read(root, branch, wanted)
+                    events = factory_events.read(root, branch, wanted, waited=waited)
                 except factory_events.EventReadError as e:
                     activity.logger.warning(f"{name}: {e}")
                     continue

@@ -1,8 +1,8 @@
 """Agent session IDs, one file per run and step, in the factory's state folder: written by the factory only (no
 agent's box lets it write there), never a dependency (a run's record is enough to start fresh). Beside them, what a
 step's session asked a person and was answered while the step is open (`ask`, `answer`): a step that is blocked waits
-for the person with its step open, and its answer goes back to that same session. A step past its time budget asks the
-same way, whether to go on (`OVER_BUDGET`). Each ask keeps when it was asked and answered: the person's wait, which the
+for the person with its step open, and its answer goes back to that same session. A session overdue by the bound its own
+call declared asks the same way, whether to stop it (`OVERDUE`). Each ask keeps when it was asked and answered: the person's wait, which the
 ruler counts as theirs, not the machine's. Standard library only."""
 
 from __future__ import annotations
@@ -17,7 +17,9 @@ from pathlib import Path
 
 from . import runlog
 
-OVER_BUDGET = "budget"  # an ask's kind: the step ran past its time budget, and the person says continue or stop
+# an ask's kind: the step ran past its time budget, and the person says continue or stop. Builds before the budget was
+# dropped asked it; it is still answered, and nothing asks it now
+OVER_BUDGET = "budget"
 # an ask's kind: a call the session made declared a bound and it passed with nothing heard; the session works on, and
 # the person says stop it or keep waiting (it is not a wait for the person: the run holds its place)
 OVERDUE = "overdue"
@@ -83,7 +85,7 @@ def waiting_kind(run_id: str, step: str) -> str:
 
 
 def ask(run_id: str, step: str, question: str, kind: str = "") -> None:
-    """The step's session is blocked on `question` (`kind` OVER_BUDGET: it ran past its budget): it waits for a person's
+    """The step's session is blocked on `question` (`kind`: OVERDUE, or an ask of its own): it waits for a person's
     answer. Asked again while it waits, the same question is recorded once."""
     if asked(run_id, step) == question:
         return

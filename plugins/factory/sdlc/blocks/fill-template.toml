@@ -6,4 +6,3 @@ runs_in = ["session", "engine"]
 takes = ["template"]
 [defaults]
 model = "sonnet"
-budget_minutes = 30
