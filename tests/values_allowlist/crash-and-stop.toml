@@ -54,7 +54,6 @@ entries = [
   "plugins/factory/sfactory/look/run.py | grace=10",
   "plugins/factory/sfactory/look/run.py | param timeout=2",
   "plugins/factory/sfactory/look/run.py | sleep(0.3)",
-  "plugins/factory/sfactory/runner.py | param every=60.0",
   "plugins/factory/sfactory/runner.py | timeout=1800",
   "runtime/factory_runtime/decisions/bindings/temporal/workflow.py | start_to_close_timeout=timedelta(seconds=10)",
   "runtime/factory_runtime/decisions/bindings/temporal/workflow.py | start_to_close_timeout=timedelta(seconds=30)",
