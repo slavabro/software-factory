@@ -160,6 +160,22 @@ class TheProjectsCommitConvention(unittest.TestCase):
                 self.assertIn("Build, in quick-change run r1, step 3: ok.", said)  # the step, in the body
                 self.assertTrue(said.endswith("Part of #12"))
 
+    def test_the_subject_is_the_works_name_whole_and_the_body_names_every_file(self):
+        """git's convention: the subject is the first line, whatever its length; the body names every changed file."""
+        cfg = config.parse(ROOT, '[commits]\nstyle = "plain"\n', ROOT / ".factory.toml")
+        run = mock.Mock(id="r1", process="quick-change", target="task", subject="12")
+        long = "Tidy the scan " * 12
+        found = targets.Subject(id="12", title=long, value="bug")
+        files = [{"path": f"src/m{i}.py", "kind": "code"} for i in range(30)]
+        with mock.patch.object(targets, "naming", return_value=("#12", "Part of #12")), \
+                mock.patch.object(targets, "found", return_value=found):
+            said = flow.commit_message(mock.Mock(cfg=cfg), run, mock.Mock(seq=3, attempt=1), {"name": "Build"}, True,
+                                       files)
+        self.assertEqual(said.splitlines()[0], f"#12 Build: {long.strip()}")
+        for f in files:
+            self.assertIn(f["path"], said)
+        self.assertNotIn("more", said)
+
     def test_conventional_with_no_task_takes_the_flow_as_its_type(self):
         self.assertEqual(self.message("conventional", target="project").splitlines()[0], "quick-change: Build")
 
