@@ -1213,6 +1213,15 @@ print(json.dumps(state.get(" ".join(args[:2]), [])))
 """
 
 
+FAKE_GH_ROUTED = """#!/usr/bin/env python3
+import json, os, sys
+routes = json.load(open(os.environ["FAKE_GH_ROUTES"]))
+said = " ".join(sys.argv[1:])
+found = [k for k in routes if k in said]
+print(json.dumps(routes[max(found, key=len)] if found else []))
+"""
+
+
 class EventTests(Base):
     def gh(self, state):
         path = self.base / "gh-state.json"
@@ -1262,7 +1271,9 @@ class EventTests(Base):
         # #6 changed before the last read reached: not read again; #5 opened before it: changed, not opened since
         self.assertEqual([e.id for e in got], ["pr.opened:#7", "pr.merged:#7", "ci.failed:19"])
         # the PRs' newest change; the CI run still going, made at 11:00, is read again until it ends
-        self.assertEqual(since, {"pr": "2026-12-25T12:00:00Z", "ci.main": "2026-12-25T11:00:00Z"})
+        # and where its finished runs reached: one of them read again is not told again
+        self.assertEqual(since, {"pr": "2026-12-25T12:00:00Z", "ci.main": "2026-12-25T11:00:00Z",
+                                 "ci.main.ended": "2026-12-01T08:00:00Z"})
         calls = (self.base / "gh-state.json.calls").read_text().splitlines()
         self.assertTrue(any("sort=updated&direction=desc" in c for c in calls), calls)
         _, seen = events.new(got, [], {"pr.opened", "pr.merged", "ci.failed"}, since)
@@ -1275,7 +1286,7 @@ class EventTests(Base):
         gh = self.gh({"run list": full})
         since: dict[str, str] = {}
         events.read(self.base, "main", {"ci.failed"}, gh=gh, since=since)
-        self.assertEqual(since, {"ci.main": "2026-12-25T07:00:00Z"})
+        self.assertEqual(since, {"ci.main": "2026-12-25T07:00:00Z", "ci.main.ended": "2026-12-01T08:00:00Z"})
         [call] = (self.base / "gh-state.json.calls").read_text().splitlines()
         self.assertIn(f"--limit {gh_mod.PER_PAGE}", call)  # one page, though it came back full
 
@@ -1363,6 +1374,84 @@ class EventTests(Base):
         ask = events.git_conflicts(repo)
         x, y, z = (run("rev-parse", b) for b in ("x", "y", "z"))
         self.assertEqual((ask(x, y), ask(x, z), ask("f" * 40, x)), (True, False, None))
+
+    def routed_gh(self, routes):
+        """A gh answering each call by the longest route its words contain (a REST path, `run list`)."""
+        path = self.base / "gh-routes.json"
+        path.write_text(json.dumps(routes))
+        gh = self.base / "gh-routed"
+        gh.write_text(FAKE_GH_ROUTED)
+        gh.chmod(gh.stat().st_mode | stat.S_IEXEC)
+        os.environ["FAKE_GH_ROUTES"] = str(path)
+        self.addCleanup(os.environ.pop, "FAKE_GH_ROUTES", None)
+        return str(gh)
+
+    def test_a_pr_or_issue_listed_again_says_nothing_twice_and_what_is_kept_does_not_grow_with_history(self):
+        from sfactory import events
+
+        def at(minute):
+            return f"2026-12-01T{minute // 60:02d}:{minute % 60:02d}:00Z"
+
+        def merged(number, when, updated):
+            return {"number": number, "state": "closed", "merged_at": at(when), "updated_at": at(updated),
+                    "created_at": at(when), "head": {"ref": f"f/{number}"}, "title": "t", "html_url": f"u{number}"}
+        wanted = {"pr.merged", "issue.labeled"}
+        seen: list[str] = []
+        fired, sizes = [], []
+        labels = [{"event": "labeled", "label": {"name": "bug"}, "created_at": at(0)}]
+        for minute in range(41):
+            if minute == 20:
+                labels.append({"event": "labeled", "label": {"name": "urgent"}, "created_at": at(20)})
+            on = [{"name": e["label"]["name"]} for e in labels]
+            # #1 merged at the start and is commented on every minute since; one more merges each minute
+            prs = [merged(1, 0, minute)] + [merged(n, n - 1, n - 1) for n in range(minute + 1, 1, -1)]
+            prs.sort(key=lambda pr: pr["updated_at"], reverse=True)
+            issue = {"number": 1, "title": "x", "html_url": "i1", "labels": on, "updated_at": at(minute),
+                     "created_at": at(0)}  # changed every minute: a comment, not a label
+            gh = self.routed_gh({"/pulls?": prs, "/issues?": [issue], "/issues/1/events": labels})
+            since = events.since_of(seen)
+            fresh, seen = events.new(events.read(self.base, "main", wanted, gh=gh, since=since), seen, wanted, since)
+            fired += [e.id for e in fresh]
+            sizes.append(len(seen))
+        self.assertEqual(fired, [f"pr.merged:#{n}" for n in range(2, 22)] + ["issue.labeled:#1:urgent"]
+                         + [f"pr.merged:#{n}" for n in range(22, 42)])  # each once: #1 and bug never again
+        self.assertEqual(sizes[-1], sizes[5])  # 35 more merged since, and what is kept is still one read's worth
+
+    def test_a_stand_github_has_not_worked_out_yet_forgets_nothing_and_a_closed_pr_is_forgotten(self):
+        from sfactory import events
+        wanted = set(events.PR_STATES)
+
+        def pr(mergeable, number=4, state="DIRTY"):
+            return {"number": number, "headRefName": "factory/fix", "headRefOid": "h1", "baseRefOid": "b1",
+                    "url": "u", "mergeable": mergeable, "mergeStateStatus": state}
+        seen: list[str] = []
+        fired = []
+        for prs in ([], [pr("CONFLICTING")], [pr("UNKNOWN", state="UNKNOWN")], [pr("CONFLICTING")],
+                    [pr("CONFLICTING"), pr("CONFLICTING", 5)], [pr("CONFLICTING", 5)]):
+            since = events.since_of(seen)
+            got = events.read(self.base, "main", wanted, gh=self.gh({"pr list": prs}), since=since,
+                              conflicts=lambda base, head: True)
+            fresh, seen = events.new(got, seen, wanted, since)
+            fired += [e.id for e in fresh]
+        self.assertEqual(fired, ["pr.conflicted:#4:h1:b1", "pr.conflicted:#5:h1:b1"])  # #4 once, across the gap
+        self.assertFalse(any(i.startswith("pr.conflicted:#4") for i in seen))  # #4 is no longer open: forgotten
+
+    def test_a_ci_run_read_again_while_an_older_one_goes_on_is_told_once(self):
+        from sfactory import events
+        going = self.run_of(20, "main", None, status="in_progress", createdAt="2026-12-25T10:00:00Z")
+        done = self.run_of(19, "main", createdAt="2026-12-25T10:05:00Z", updatedAt="2026-12-25T10:20:00Z")
+        wanted = {"ci.failed"}
+        seen: list[str] = []
+        fired = []
+        for runs in ([going], [done, going], [done, going], [done, going],
+                     [done, {**going, "status": "completed", "conclusion": "failure",
+                             "updatedAt": "2026-12-25T11:00:00Z"}]):
+            since = events.since_of(seen)
+            got = events.read(self.base, "main", wanted, gh=self.gh({"run list": runs}), since=since)
+            fresh, seen = events.new(got, seen, wanted, since)
+            fired += [e.id for e in fresh]
+        self.assertEqual(fired, ["ci.failed:19", "ci.failed:20"])
+        self.assertEqual(events.since_of(seen)["ci.main.ended"], "2026-12-25T11:00:00Z")
 
     def test_a_newly_wanted_event_takes_stock_and_the_others_go_on(self):
         from sfactory import events

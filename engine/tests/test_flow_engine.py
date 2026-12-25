@@ -1160,6 +1160,38 @@ class OneRunAtATime(EngineCase):
         return (await flow_acts.emit(self.client, self.settings, EmitInput(
             event="demo.tick", repo=str(self.repo), depth=depth))).started
 
+    async def test_the_same_event_owed_and_sent_twice_starts_one_run(self):
+        """What the poll could say twice under one id (a pull request's stand GitHub had not worked out, a CI run
+        whose list shows it again changed after it finished) goes the one way news goes: owed, sent from the outbox,
+        and started by its id. Sent a second time, it starts nothing."""
+        self.commit({".factory/processes/repair.json": json.dumps({
+            "name": "Repair", "runs_in": ["engine"], "triggers": [{"event": "pr.conflicted"}],
+            "steps": [{"id": "note", "block": "repo:note"}]}), ".factory/processes/retry.json": json.dumps({
+                "name": "Retry", "runs_in": ["engine"], "triggers": [{"event": "ci.branch_failed"}],
+                "steps": [{"id": "note", "block": "repo:note"}]})})
+        twice = [EmitInput(event="pr.conflicted", repo=str(self.repo), id="pr.conflicted:#4:h1:b1",
+                           data={"pr": "4", "branch": "factory/fix", "head": "h1", "url": "u"}),
+                 EmitInput(event="ci.branch_failed", repo=str(self.repo), id="ci.branch_failed:19",
+                           data={"workflow": "CI", "commit": "abc", "url": "r", "branch": "factory/fix", "run": "19",
+                                 "cause": "work"})]
+        async with self.worker:
+            await self.current()
+            said = []
+            for _ in range(2):  # the same id, owed and sent again, as a second read of it would
+                for ev in twice:
+                    flow_acts.owe(self.settings, ev)
+                said.append(await flow_acts.send_owed(self.client, self.settings))
+            for process in ("repair", "retry"):
+                await self.until(lambda: len(self.runs(process)) == 1 and self.runs(process)[0].ended,
+                                 f"the {process} run ends")
+            await asyncio.sleep(1)
+            self.assertEqual([len(self.runs(p)) for p in ("repair", "retry")], [1, 1])  # one run each, never two
+        first, second = said
+        for ev in twice:  # each send says what it started: the second, the run the first started, not a new one
+            self.assertEqual(len(first[ev.id].started), 1)
+            self.assertEqual(second[ev.id].started, first[ev.id].started)
+        self.assertEqual(list(flow_acts.owed_folder(self.settings).glob("*.json")), [])
+
     async def test_one_event_makes_one_run_and_any_number_during_it_one_more(self):
         async with self.worker:
             await self.current()
