@@ -124,7 +124,7 @@ def rescue(settings: EngineSettings) -> list[str]:
                        if r.ci == deploy_releases.PASSED), None)  # down to what runs: never back
     except Exception:  # noqa: BLE001 — GitHub unreachable or `gh` missing: the next read tries again
         return []
-    if passed is None or passed == running or any(d.commit == passed for d in enginedeploy.recent(settings.state, 50)):
+    if passed is None or passed == running or any(d.commit == passed for d in enginedeploy.newest(settings.state)):
         return []  # nothing passed yet, nothing newer, or this one was tried (and a person decides what comes of it)
     if running and enginesource.git(source.root, "merge-base", "--is-ancestor", running, passed).returncode:
         return []  # never back: the running commit is not in its history (a rewritten history, an unmerged branch)

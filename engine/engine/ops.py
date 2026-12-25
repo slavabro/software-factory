@@ -290,20 +290,27 @@ def _change(line: bytes) -> Change | None:
 class TestServerSweeps:
     """What the engine's sweeps of leftover test servers did (activities/upkeep.py logs each that did something)."""
 
-    stopped: int = 0  # every one stopped
+    stopped: int = 0  # every one stopped (each sweep's record carries the total so far: SWEEP_TOTAL)
     failed: tuple[str, ...] = ()  # those the latest sweep that did something could not stop: a later one supersedes
     last: str | None = None  # when the latest sweep that did something ran (ISO time)
 
 
+SWEEP_TOTAL = "stopped_total"  # a sweep's record: every server stopped so far, its own included
+
+
 def test_server_sweeps(settings: EngineSettings) -> TestServerSweeps:
-    stopped, failed, last = 0, [], None
-    for c in read_actions(settings):
+    """Read newest first, back to the latest sweep that did something: it says what failed, when, and the total. A
+    record written before the total was kept adds its own and the walk goes on to the one before it."""
+    stopped, failed, last = 0, (), None
+    for c in actions_newest(settings):
         if c.action != upkeep_acts.ACTION or not isinstance(c.after, dict):
             continue
+        if last is None:
+            failed, last = tuple(c.after.get("failed", [])), c.time
+        if isinstance(total := c.after.get(SWEEP_TOTAL), int):
+            return TestServerSweeps(stopped + total, failed, last)
         stopped += len(c.after.get("stopped", []))
-        failed = list(c.after.get("failed", []))
-        last = c.time
-    return TestServerSweeps(stopped, tuple(failed), last)
+    return TestServerSweeps(stopped, failed, last)
 
 
 async def feed_views(client: Client, settings: EngineSettings) -> list[feeds.FeedView]:
@@ -1104,8 +1111,13 @@ def read_deploy(settings: EngineSettings, deploy_id: str) -> DeployRun | None:
 
 
 def recent_deploys(settings: EngineSettings) -> list[DeployRun]:
-    """Every deploy, newest first: the Desk folds them (what needs you, then a glance), the API pages them."""
-    return list(enginedeploy.recent(settings.state))
+    """Every deploy, newest first: the Desk folds them (what needs you, then a glance)."""
+    return list(enginedeploy.newest(settings.state))
+
+
+def deploys_newest(settings: EngineSettings) -> Iterator[DeployRun]:
+    """The deploys newest first, each read as it is reached: the API reads a page of them."""
+    yield from enginedeploy.newest(settings.state)
 
 
 def deploy_plan(settings: EngineSettings) -> DeployPlan | None:
@@ -1279,10 +1291,10 @@ def limits(settings: EngineSettings, project_id: str) -> Any:
         raise OpError(str(e)) from e
 
 
-def landing(settings: EngineSettings, project_id: str) -> dict[str, Any]:
+def landing(settings: EngineSettings, project_id: str, page: tuple[int, int] | None = None) -> dict[str, Any]:
     """The lane onto the default branch now (sfactory/merge/queue.py, the record the landing flow keeps): whether it
     holds and why, the changes in it in their order, and every one that left it, newest first, each with its state and
-    why (the API pages them)."""
+    why; `page` (where it starts, how many): only those, read through the lane's index (the API pages them)."""
     _sdlc_repo(settings, project_id)  # one of the engine's projects
     held, since = lane_queue.held(project_id)
 
@@ -1291,7 +1303,8 @@ def landing(settings: EngineSettings, project_id: str) -> dict[str, Any]:
 
     done = tuple(s for s in lane_queue.STATES if s not in lane_queue.WAITING)
     return {"held": held, "since": since, "queue": [shown(e) for e in lane_queue.waiting(project_id)],
-            "recent": [shown(e) for e in lane_queue.entries(project_id, done, newest_first=True)]}
+            "recent": [shown(e) for e in lane_queue.entries(project_id, done, newest_first=True,
+                                                            **({"offset": page[0], "limit": page[1]} if page else {}))]}
 
 
 def flow_view(settings: EngineSettings, project_id: str, process: str, with_draft: bool = True,

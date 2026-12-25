@@ -347,7 +347,7 @@ class RescueTest(unittest.TestCase):
             mock.patch.object(feedkinds.install, "current_build", lambda: "b1"),
             mock.patch.object(feedkinds.install, "build_commit", lambda build: case.RUNNING),
             mock.patch.object(feedkinds.deploy_releases, "merges", lambda root, branch, gate, running=(): case.ci),
-            mock.patch.object(feedkinds.enginedeploy, "recent", lambda state, limit=5: case.tried),
+            mock.patch.object(feedkinds.enginedeploy, "newest", lambda state: iter(case.tried)),
             mock.patch.object(feedkinds.enginedeploy, "start", start),
             mock.patch.object(feedkinds.ops, "log_action", lambda *a: case.logged.append(a)),
             mock.patch.object(feedkinds.enginesource, "git",

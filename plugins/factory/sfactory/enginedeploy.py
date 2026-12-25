@@ -11,11 +11,13 @@ in `sfactory`, which never imports the engine.
 from __future__ import annotations
 
 import json
+import itertools
 import os
 import re
 import subprocess
 import threading
 import time
+from collections.abc import Iterator
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
@@ -128,9 +130,11 @@ def read(state: Path, deploy_id: str) -> Run | None:
     return Run(deploy_id, text, "running" if running else "unknown", None, meta)
 
 
-def recent(state: Path, limit: int | None = None) -> list[Run]:
-    """The deploys, newest first: the latest `limit` of them, every one when None."""
-    return [d for d in (read(state, i) for i in ids(state)[:limit]) if d is not None]
+def newest(state: Path) -> Iterator[Run]:
+    """The deploys, newest first, each read as it is reached: a reader that stops early reads what it looked at."""
+    for deploy_id in ids(state):
+        if (d := read(state, deploy_id)) is not None:
+            yield d
 
 
 def plan(state: Path) -> Plan | None:
@@ -150,7 +154,8 @@ def plan(state: Path) -> Plan | None:
     build = install.current_build()
     busy = install.deploy_running()
     if busy is None:  # one that was started and does not hold the lock yet
-        busy = next((f"the deploy started {d.deploy_id}" for d in recent(state, 1) if d.state == "running"), None)
+        busy = next((f"the deploy started {d.deploy_id}" for d in itertools.islice(newest(state), 1)
+                     if d.state == "running"), None)
     return Plan(where, head, branch, build, install.build_commit(build) if build else None, busy)
 
 
@@ -169,7 +174,7 @@ def start(state: Path, commit: str | None = None, wait: bool = False) -> Run:
 def _end_of_running(state: Path) -> hostos.Exit | None:
     """The exit of what keeps a deploy running now, watched: the newest deploy's own process (until its upgrade ends),
     else the deploy lock's holder (a person's own upgrade); None when none runs."""
-    for run in recent(state, 1):
+    for run in itertools.islice(newest(state), 1):
         spawned = hostos.Spawned.from_json(run.meta.get("spawned"))
         if run.exit_code is None and (pid := hostos.spawned_pid(spawned)):
             watch = hostos.watch_exit(pid)
