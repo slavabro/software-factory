@@ -109,7 +109,7 @@ def calls_for(cfg: config_mod.Config, mode: str, *, paths: list[str] | None = No
               scoped: bool = False) -> dict[str, Any]:
     """The lenses of `mode` the input calls for, each with its reason; `None` for an input means it could not be had, and
     a lens that needs it runs (`complete` is then false). `scoped`: the paths are a design's declared Scope, the whole of
-    what it touches, so its words decide nothing."""
+    what it touches, so its words decide nothing. `at_once`: how many a review runs at once."""
     called, skipped, complete = [], [], True
     for lens in effective(cfg):
         if not lens.enabled:
@@ -155,7 +155,8 @@ def calls_for(cfg: config_mod.Config, mode: str, *, paths: list[str] | None = No
                            "why": "runs because it cannot be ruled out: " + "; ".join(unknown), "guidance": guidance(lens.skill), **({"practice": lens.practice} if lens.practice else {})})
         else:
             skipped.append({"name": lens.name, "skill": lens.skill, "why": "nothing it covers is in this change"})
-    return {"mode": mode, "complete": complete, "lenses": called, "skipped": skipped}
+    at_once = cfg.review.lenses_at_once if cfg.review.lenses_at_once is not None else len(called)  # [review] lenses_at_once
+    return {"mode": mode, "complete": complete, "lenses": called, "skipped": skipped, "at_once": at_once}
 
 
 def for_design(cfg: config_mod.Config, text: str, guidance: Callable[[str], str] = lambda skill: "") -> dict[str, Any]:
@@ -234,7 +235,6 @@ def judging_skills(cfg: config_mod.Config) -> list[str]:
 
 # ---- the review gate's report: the data the factory reads, and the block it renders for people --------------------
 
-BAR_BLOCK = "factory:review-bar"  # the step that holds the gate's report to the bar
 REPORT = "review.json"  # what the review gate keeps (review-code, "The report"): each lens it chose and its findings
 SEVERITIES = ("blocking", "major", "minor")
 
@@ -431,11 +431,6 @@ ANSWER = ('{"findings": [{"severity": "blocking|major|minor", "place": "<path:li
           '"summary": "<what the change does, in two or three sentences>"}')
 
 
-def at_once(cfg: config_mod.Config, lenses_run: int) -> int:
-    """How many lenses a review runs at once: the project's `[review] lenses_at_once`, else every lens it runs."""
-    return cfg.review.lenses_at_once or max(lenses_run, 1)
-
-
 def batches(names: list[str], size: int) -> list[list[str]]:
     """`names` in order, `size` at a time."""
     return [names[i:i + size] for i in range(0, len(names), size)]
@@ -562,7 +557,7 @@ def write_plan(cfg: config_mod.Config, root: Path, out: Path, *,
                 entry["answered_before"] = str(kept)
         plan["lenses"].append(entry)
     running = [e["name"] for e in plan["lenses"] if e["rerun"] and not e.get("answered_before")]
-    plan["at_once"] = at_once(cfg, len(running))
+    plan["at_once"] = max(called.get("at_once") or len(running), 1)  # calls_for's: the setting, else every lens
     plan["batches"] = batches(running, plan["at_once"])
     (out / PLAN).write_text(json.dumps(plan, indent=2) + "\n")
     return plan
@@ -748,7 +743,6 @@ def main(argv: list[str], cfg: config_mod.Config, out: Callable[[str], None] = p
                  else calls_for(cfg, "code", guidance=guidance))
         if plan := _rereview(cfg, found["lenses"]):  # a gate that runs again: what it reviews, decided here
             found["plan"] = plan
-    found["at_once"] = at_once(cfg, len(found["lenses"]))
     if args.json:
         out(json.dumps(found, indent=2))
         return 0

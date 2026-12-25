@@ -1,4 +1,5 @@
 kind = "script"
+role = "verify"
 name = "Check deprecations"
 does = "Runs [upgrade] deprecation_check; fails when a command fails or warns of a deprecation raised from our code."
 run = ["factory step deprecations"]

@@ -34,7 +34,6 @@ from . import flow, runenv, runlog, runner, sdlc, starts
 from . import config as config_mod
 
 PROCESS = "doctor"
-REPORT_BLOCK = "factory:health-report"  # the step that says the verdict: not itself one of the checks
 WORDS = {"ok": "passes", "failed": "FAILS", "skipped": "skipped"}
 
 
@@ -54,7 +53,7 @@ def checks(project: sdlc.Project, run: runlog.Run) -> list[dict[str, Any]]:
     found = []
     for row in run.steps:
         entry = entries.get(row.step)
-        if entry is None or entry["block"] == REPORT_BLOCK:
+        if entry is None or entry.get("role") == "health_report":  # the verdict: not itself one of the checks
             continue
         found.append({"step": row.step, "name": entry["name"], "result": row.result or "", "seconds": _seconds(row),
                       "why": notes.get(row.seq, "") if row.result == "failed" else ""})
@@ -140,7 +139,7 @@ def run(cfg: config_mod.Config, agent: bool = True, model: str = "", keep: bool 
             if nxt["state"] == "done":
                 break
             entry = nxt["step"]
-            if entry["block"] == REPORT_BLOCK:
+            if entry.get("role") == "health_report":
                 flow.execute(project, run_.id, entry["id"])
                 continue
             done = flow.execute(project, run_.id, entry["id"])

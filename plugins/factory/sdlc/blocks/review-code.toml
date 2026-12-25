@@ -1,4 +1,5 @@
 kind = "agent"
+role = "review"
 skill = "review-code"
 runs_in = ["engine", "session"]
 

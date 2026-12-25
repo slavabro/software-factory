@@ -14,7 +14,6 @@
     }
   ],
   "limits": {
-    "budget_minutes": 120,
     "budget_usd": 10
   },
   "steps": [
