@@ -1,11 +1,12 @@
-"""The review gate only reports, and its report is data: `review.json` (sfactory/lenses.py `REPORT`) has an entry that
-reported for every lens the factory chose for the branch (`factory lenses --changed`). The step's `after` check (`factory
-lenses --check-report`, the block's default) holds it, so a gate that falls short goes back to its own session as any
-failing check does, by any executor. The bar step after it (`factory step bar`) holds the report to the bar: findings at
-it go back to the build through its `on_fail`, and when the same findings come back after a build the person decides at
-the merge question. The factory renders the PR's block; no markdown an agent wrote is parsed. And the principle the order keeps:
-every head the merge question is asked about passed review and CI as it is. Seen live (24 Dec): the gate said done 146 s
-in, "before any lens reported"; the same day a blocking fix the gate made went to main unread.
+"""The review gate only reports, and its report is data built by code: `review.json` (sfactory/lenses.py `REPORT`) is
+written by `factory lenses --report` from each planned lens's answer file, after the step's check (`factory lenses
+--check-lens`, the block's default) held every lens the plan runs to an answer, so a gate that falls short goes back to
+its own session as any failing check does, by any executor. The bar step after it (`factory step bar`) holds the report
+to the bar: findings at it go back to the build through its `on_fail`, and when the same findings come back after a
+build the person decides at the merge question. The factory renders the PR's block; no markdown an agent wrote is
+parsed. And the principle the order keeps: every head the merge question is asked about passed review and CI as it is.
+Seen live (24 Dec): the gate said done 146 s in, "before any lens reported"; the same day a blocking fix the gate made
+went to main unread.
 Run: python3 -m unittest discover -s tests -p 'test_gate_contract.py'"""
 
 import json
@@ -46,27 +47,12 @@ EARLY = {"lenses": [{"name": "code", "reported": False, "why": "launched, no ans
 
 
 class Contract(unittest.TestCase):
-    def test_a_report_whose_every_chosen_lens_reported_keeps_it(self):
-        self.assertEqual(lenses.report_problems(REPORTED, ["code", "architect"]), [])
-
-    def test_a_lens_that_did_not_report_or_is_not_listed_is_named(self):
-        self.assertEqual(lenses.report_problems(EARLY, ["code", "architect"]),
-                         ["no report from code, architect: run each in the foreground, wait for its report and record "
-                          "it (`reported`: true)"])
-        said = lenses.report_problems(REPORTED, ["code", "workflows"])  # chosen, never listed
-        self.assertEqual(len(said), 1)
-        self.assertIn("no report from workflows", said[0])
-
-    def test_a_lens_a_finding_names_must_have_reported(self):
-        said = lenses.report_problems({**REPORTED, "findings": [{**FINDING, "lenses": ["security"]}]}, ["code"])
-        self.assertIn("no report from security", said[0])
-
-    def test_each_finding_has_its_fields(self):
-        bad = {**REPORTED, "findings": [{"lenses": ["code"], "severity": "high", "place": ""}]}
-        said = lenses.report_problems(bad, [])
-        for part in ("`severity` is one of", "`place` says it", "`finding` says it"):
+    def test_an_answer_off_its_shape_is_named(self):
+        said = lenses.answer_problems({"findings": [{"severity": "high", "place": ""}]})
+        for part in ("`severity` is one of", "`place` says it", "`finding` says it", "`looked_at` says"):
             self.assertTrue(any(part in line for line in said), (part, said))
-        self.assertIn("`lenses` is a list", lenses.report_problems({"lenses": "code"}, [])[0])
+        self.assertEqual(lenses.answer_problems({"findings": [], "looked_at": "the diff"}), [])
+        self.assertIn("`findings` is a list", lenses.answer_problems({"findings": "none"})[0])
 
     def test_the_bar_splits_the_findings_and_always_holds_blocking(self):
         self.assertEqual(lenses.bar_of("major"), ("blocking", "major"))
@@ -122,47 +108,45 @@ class WithFactory(Session):
 
 
 class GateStep(WithFactory):
-    """Through the real flow: the shipped gate step (`factory:review-code`) checks its report after the agent says it is
-    done, with the generic `after` check: failing, it goes back to the agent with what to do; the block it wrote for
-    people is never read."""
+    """Through the real flow: the shipped gate step (`factory:review-code`) is planned by code before its agent starts,
+    and after the agent says it is done its check holds every planned lens to an answer, then code builds the report.
+    A lens the agent never launched goes back to the same session by name; no prose the agent wrote is read."""
 
-    def gate(self, report: dict | None, block: str = "## Review gate\n\nAll four lenses reported.\n") -> tuple[str, dict]:
+    def gate(self, answered: bool, block: str = "## Review gate\n\nAll four lenses reported.\n") -> tuple[str, dict, dict]:
         run_id = self.start("gate")
         self.agent(run_id, "build", **{"code.py": "x = 1\n"})
         began = flow.begin(self.p, run_id, "gate")
         self.assertTrue(began["ok"], began)
-        (Path(began["out"]) / "review-gate.md").write_text(block)
-        if report is not None:
-            (Path(began["out"]) / lenses.REPORT).write_text(json.dumps(of_head(self.repo, report)))
-        return run_id, flow.check(self.p, run_id, "gate")
+        out = Path(began["out"])
+        (out / "review-gate.md").write_text(block)
+        plan = json.loads((out / lenses.PLAN).read_text())  # written by the step's `before`, never by the agent
+        if answered:
+            for e in plan["lenses"]:
+                Path(e["answer"]).write_text(json.dumps({"findings": [FINDING] if e["name"] == "code" else [],
+                                                         "looked_at": "the diff"}))
+        return run_id, plan, flow.check(self.p, run_id, "gate")
 
-    def test_the_gate_has_the_check_by_its_block_whatever_flow_runs_it(self):
+    def test_the_gate_has_its_plan_and_checks_by_its_block_whatever_flow_runs_it(self):
         entry = {e["id"]: e for e in flow.plan(self.p, "gate")}["gate"]
-        self.assertEqual([a["run"] for a in entry["after"]], ['factory lenses --check-report "$FACTORY_OUT/review.json"'])
+        self.assertEqual([a["run"] for a in entry["before"]], ['factory lenses --plan "$FACTORY_OUT"'])
+        self.assertEqual([a["run"] for a in entry["after"]], ['factory lenses --check-lens "$FACTORY_OUT"',
+                                                              'factory lenses --report "$FACTORY_OUT"'])
         self.assertIn(lenses.REPORT, entry["makes"])
 
-    def test_a_gate_whose_lenses_did_not_report_goes_back_to_its_session_naming_them(self):
-        _, checked = self.gate(EARLY)
+    def test_a_gate_whose_lenses_did_not_answer_goes_back_to_its_session_naming_them(self):
+        _, plan, checked = self.gate(False)  # the prose says all is well; no lens answered
         self.assertFalse(checked["ok"])
-        self.assertIn("no report from code, architect", checked["feedback"])
-        self.assertIn("foreground", checked["feedback"])
+        for name in sum(plan["batches"], []):
+            self.assertIn(f"{name}: no answer at", checked["feedback"])
 
-    def test_a_block_that_says_every_lens_reported_is_not_a_report(self):
-        _, checked = self.gate(None)  # the prose says all is well; there is no data
-        self.assertFalse(checked["ok"])
-        self.assertIn(f"there is no {lenses.REPORT}", checked["feedback"])
-
-    def test_a_gate_with_fewer_reports_than_the_factory_chose_goes_back_naming_them(self):
-        self.assertIn("code", lenses.chosen(self.p.cfg, self.repo))  # the factory's own choice for this change
-        _, checked = self.gate({**REPORTED, "lenses": REPORTED["lenses"][1:], "findings": []})
-        self.assertFalse(checked["ok"])
-        self.assertIn("no report from code", checked["feedback"])
-
-    def test_a_gate_whose_report_keeps_the_contract_ends_ok(self):
-        run_id, checked = self.gate(REPORTED)
+    def test_a_gate_whose_every_lens_answered_ends_ok_with_the_report_code_built(self):
+        run_id, plan, checked = self.gate(True)
         self.assertTrue(checked["ok"], checked)
         self.assertTrue(flow.end(self.p, run_id, "gate", "ok", checked=True)["ok"])
         self.assertEqual(runlog.get(run_id).steps[-1].result, "ok")
+        report = json.loads((outputs.folder(run_id, "gate", 1) / lenses.REPORT).read_text())
+        self.assertEqual([e["name"] for e in report["lenses"]], [e["name"] for e in plan["lenses"]])
+        self.assertEqual([(f["lenses"], f["place"]) for f in report["findings"]], [(["code"], FINDING["place"])])
 
 
 class Bar(WithFactory):
@@ -174,7 +158,7 @@ class Bar(WithFactory):
         began = flow.begin(self.p, run_id, "gate")
         self.assertTrue(began["ok"], began)
         (Path(began["out"]) / lenses.REPORT).write_text(json.dumps(of_head(self.repo, report)))
-        self.assertTrue(flow.end(self.p, run_id, "gate", "ok")["ok"])
+        self.assertTrue(flow.end(self.p, run_id, "gate", "ok", checked=True)["ok"])  # the report as given, not built
         self.assertEqual(flow.advance(self.p, runlog.get(run_id))["step"]["id"], "bar")
         return flow.execute(self.p, run_id, "bar")
 
@@ -236,7 +220,7 @@ class Bar(WithFactory):
         self.assertIn("- architect: carried forward from attempt 1: no findings", block)
 
 
-class MergeBrief(Session):
+class MergeBrief(WithFactory):
     """The merge question says how many of the gate's lenses reported, from the report the gate kept."""
 
     def test_the_gate_line_counts_the_lenses_that_reported_and_the_findings(self):
@@ -260,7 +244,8 @@ class NoProseIsParsed(unittest.TestCase):
     """The principle: the factory reads the gate's typed report, and nothing parses the markdown an agent wrote."""
 
     def test_the_markdown_readers_and_the_gate_special_cases_are_gone(self):
-        for module, names in ((lenses, ("reports", "unreported", "bar_fixes", "unread", "gate_problem", "GATE_BLOCK")),
+        for module, names in ((lenses, ("reports", "unreported", "bar_fixes", "unread", "gate_problem", "GATE_BLOCK",
+                                        "check_report", "report_problems")),
                               (flow, ("gate_contract", "gate_again"))):
             for name in names:
                 self.assertFalse(hasattr(module, name), f"{module.__name__}.{name}")

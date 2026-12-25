@@ -18,7 +18,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "plugins" / "factory"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from sfactory import flow, outputs, runlog  # noqa: E402
+from sfactory import flow, lenses, outputs, runlog  # noqa: E402
 from test_flow import FEATURE, SHOP, Base, git, make_project  # noqa: E402
 
 # design → review (an agent that edits the design) → approve, whose `changes` goes back to design
@@ -451,10 +451,10 @@ class GateReview(Shipped):
     def gate(self, run_id: str) -> dict:
         began = flow.begin(self.p, run_id, "gate")
         self.assertTrue(began["ok"], began)
-        (Path(began["out"]) / "review.json").write_text(json.dumps({  # what the skill keeps, as it says to
-            "head": outputs.head(self.repo), "findings": [],
-            "lenses": [{"name": n, "reported": True, "attempt": 1} for n in ("code", "architect")]}))
-        self.assertTrue(flow.end(self.p, run_id, "gate", "ok")["ok"])
+        for e in json.loads((Path(began["out"]) / lenses.PLAN).read_text())["lenses"]:  # each lens answers, as told
+            if e["rerun"]:
+                Path(e["answer"]).write_text(json.dumps({"findings": [], "looked_at": "the diff"}))
+        self.assertTrue(flow.end(self.p, run_id, "gate", "ok")["ok"])  # its check, then the report code builds
         self.assertTrue(flow.execute(self.p, run_id, "bar")["ok"])  # nothing at the bar: on to the merge question
         return began
 
@@ -476,17 +476,24 @@ class GateReview(Shipped):
         self.assertIn(f"Read also, in {flow.inputs_folder(run_id, 'gate', 2) / 'reentry'}: previous.md", began["context"])
         files = files_of(run_id, "gate", 2)
         self.assertEqual(sorted(files), sorted(flow.REENTRY_FILES))
-        self.assertIn(f"in {outputs.folder(run_id, 'gate', 1)}: review.json.", files["previous.md"])
+        self.assertIn(f"in {outputs.folder(run_id, 'gate', 1)}: ", files["previous.md"])
+        self.assertIn("review.json", files["previous.md"])
         self.assertIn("in these words: Name the constant", files["feedback.md"])
         self.assertIn("- code.py: changed", files["changes.md"])
-        skill = REVIEW_CODE.read_text()  # what the skill says to do with exactly these names
-        for name in ("feedback.md", "previous.md", "changes.md", "review.json", "full review", "This step runs again",
-                     "carried forward", "`author`", "changes nothing"):
+        skill = REVIEW_CODE.read_text()  # the plan reads the run; the skill launches what it says
+        for name in ("lens-plan.json", "review.json", "full review", "This step runs again", "carried forward",
+                     "changes nothing"):
             self.assertIn(name, skill)
 
 
 class TheGateIsForCode(Session):
     """Only a step whose block `changes_code` is told to run the tests it names when it runs again."""
+
+    def setUp(self):
+        super().setUp()
+        env = mock.patch.dict(os.environ, {"PATH": f"{ROOT / 'home' / 'bin'}{os.pathsep}{os.environ['PATH']}"})
+        env.start()  # the review gate's block plans its review with `factory lenses`, from this checkout
+        self.addCleanup(env.stop)
 
     def told(self, block: str, replace: str = "") -> str:
         toml = f'[verify]\ncommands = ["true"]\n[sdlc]\nreplace = {{ {replace} }}\n' if replace else ""
