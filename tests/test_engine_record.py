@@ -2,10 +2,12 @@
 release like any product's. A request starts the deploy of that commit (enginedeploy.py); each deploy is a rollout with
 its own id, read back from what the deploy left on disk, so the rollout workflow can follow it to its end."""
 
+import json
 import os
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import unittest
 from datetime import datetime, timezone
@@ -16,7 +18,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import isolation  # noqa: F401,E402 — the user's state is never touched (tests/isolation.py)
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "plugins" / "factory"))
 
-from sfactory import engine, enginedeploy  # noqa: E402
+from sfactory import engine, enginedeploy, hostos  # noqa: E402
 from sfactory.deploy import records  # noqa: E402
 
 RECORD = records.RECORDS["factory-engine"]
@@ -48,7 +50,7 @@ class EngineRecordTest(unittest.TestCase):
         if current:
             engine.CURRENT.write_text(name)
 
-    def deploy(self, commit: str, ended: str | None, age: int = 0) -> str:
+    def deploy(self, commit: str, ended: str | None, age: int = 0, pid: int = 0) -> str:
         """A deploy as it is left on disk: its log (ending with the upgrade's exit status once it ended) and its meta.
         `age`: seconds ago it started; ids are one per second, so each is made a little older than the next."""
         self.n += 1
@@ -58,7 +60,8 @@ class EngineRecordTest(unittest.TestCase):
         folder.mkdir(parents=True, exist_ok=True)
         text = f"deploying {commit}\n" + (f"{enginedeploy.EXIT_MARK}{ended}\n" if ended is not None else "")
         (folder / f"{deploy_id}.log").write_text(text)
-        (folder / f"{deploy_id}.json").write_text('{"head": "%s", "started": %s}\n' % (commit, when))
+        spawned = hostos.Spawned("its own session", pid, boot=hostos.boot_time()).to_json() if pid else None
+        (folder / f"{deploy_id}.json").write_text(json.dumps({"head": commit, "started": when, "spawned": spawned}) + "\n")
         return deploy_id
 
     def outcomes(self) -> list[tuple[str, str]]:
@@ -110,11 +113,39 @@ class EngineRecordTest(unittest.TestCase):
         self.build("b1", "aaa", current=True)
         self.deploy("fff", "1")  # the upgrade exited with 1
         self.deploy("kkk", None)  # never said how it ended, and it is not the newest: killed
-        running = self.deploy("rrr", None, age=-995)  # started just now
+        alive = subprocess.Popen(["sh", "-c", "read line"], stdin=subprocess.PIPE)  # its upgrade, before it holds the lock
+        self.addCleanup(alive.wait)
+        self.addCleanup(alive.kill)
+        running = self.deploy("rrr", None, pid=alive.pid)  # however long ago it started: its process runs
         got = dict(self.outcomes())
         self.assertEqual((got["fff"], got["kkk"], got["rrr"]), ("failed", "failed", "running"))
         [one] = [r for r in RECORD.rollouts(ROOT, "production/engine", 20) if r.id == running]
         self.assertIsNone(one.ended)  # a running one has not ended
+        self.assertFalse(hasattr(enginedeploy, "SPAWN_GRACE"))
+        alive.kill()
+        alive.wait()
+        self.assertEqual(dict(self.outcomes())["rrr"], "failed")  # its process gone with no exit status: killed
+
+    def test_a_release_asked_during_a_deploy_starts_when_that_deploy_ends_and_a_persons_is_refused_at_once(self):
+        """The deploy's own end is the event: its process exits, then the deploy lock is free. No look again, no time."""
+        self.assertFalse(hasattr(enginedeploy, "BUSY_POLL"))
+        self.assertFalse(hasattr(records, "REQUEST_WAIT"))
+        alive = subprocess.Popen(["sh", "-c", "read line"], stdin=subprocess.PIPE)
+        self.addCleanup(alive.wait)
+        self.addCleanup(alive.kill)
+        self.deploy("rrr", None, pid=alive.pid)
+        started: list[str] = []
+        with mock.patch.object(enginedeploy, "_start", lambda state, commit: started.append(commit) or commit):
+            with self.assertRaises(enginedeploy.DeployError):  # a person's: refused, not queued
+                enginedeploy.start(self.state, "ccc")
+            asked = threading.Thread(target=lambda: enginedeploy.start(self.state, "ccc", wait=True))
+            asked.start()
+            asked.join(0.5)
+            self.assertTrue(asked.is_alive())
+            self.assertEqual(started, [])
+            alive.communicate(b"done\n")  # the deploy ends
+            asked.join(10)
+        self.assertEqual(started, ["ccc"])
 
     def test_a_build_no_deploy_started_is_still_what_runs(self):
         self.build("b1", "aaa", current=True)  # a person ran `factory engine upgrade` themselves
@@ -147,10 +178,13 @@ class EngineRecordTest(unittest.TestCase):
     def test_a_request_starts_the_deploy_of_that_commit_and_answers_with_the_deploys_own_id(self):
         run = enginedeploy.Run("20261216T200000Z", "", "running", None, {"head": "ccc"})
         with mock.patch.object(enginedeploy, "start", return_value=run) as start:
-            made = RECORD.request(ROOT, "production/engine", "ccc", False, "the factory")
+            made = RECORD.request(ROOT, "production/engine", "ccc", False, "the factory", wait=True)
         self.assertEqual(made, {"id": "20261216T200000Z", "commit": "ccc", "url": ""})
         self.assertEqual(start.call_args.args[1], "ccc")
-        self.assertEqual(start.call_args.kwargs["wait"], records.REQUEST_WAIT)  # a release asked during a deploy waits
+        self.assertIs(start.call_args.kwargs["wait"], True)  # a rollout's release asked during a deploy waits for it
+        with mock.patch.object(enginedeploy, "start", return_value=run) as start:
+            RECORD.request(ROOT, "production/engine", "ccc", True, "a person")
+        self.assertIs(start.call_args.kwargs["wait"], False)  # a person's rollback is refused at once
 
     def test_a_request_that_cannot_start_says_why(self):
         with mock.patch.object(enginedeploy, "start", side_effect=enginedeploy.DeployError("another is running")):

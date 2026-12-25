@@ -337,8 +337,9 @@ class EngineInstallTest(unittest.TestCase):
     def test_on_systemd_a_deploy_from_the_desk_is_a_unit_of_its_own(self):
         calls = self.services("linux")
         log = self.tmp / "d.log"
-        how = engine.spawn_detached("factory-deploy-20261118T090000Z", ["sh", "-c", "true"], self.tmp, log)
-        self.assertEqual(how, "systemd unit factory-deploy-20261118T090000Z")
+        spawned = engine.spawn_detached("factory-deploy-20261118T090000Z", ["sh", "-c", "true"], self.tmp, log)
+        self.assertEqual((spawned.how, spawned.unit), ("systemd unit factory-deploy-20261118T090000Z",
+                                                       "factory-deploy-20261118T090000Z"))
         (cmd,) = calls
         self.assertEqual(cmd[:4], ["systemd-run", "--user", "--unit=factory-deploy-20261118T090000Z", "--collect"])
         self.assertIn(f"StandardOutput=append:{log}", cmd)
@@ -350,8 +351,8 @@ class EngineInstallTest(unittest.TestCase):
     def test_elsewhere_a_deploy_from_the_desk_is_a_session_of_its_own(self):
         log = self.tmp / "d.log"
         with mock.patch.object(hostos, "PLATFORM", "darwin"):
-            how = engine.spawn_detached("x", ["sh", "-c", "ps -o pgid= -p $$; echo $$"], self.tmp, log)
-        self.assertIn("its own session", how)
+            spawned = engine.spawn_detached("x", ["sh", "-c", "ps -o pgid= -p $$; echo $$"], self.tmp, log)
+        self.assertIn("its own session", spawned.how)
         for _ in range(100):
             lines = log.read_text().split() if log.is_file() else []
             if len(lines) == 2:

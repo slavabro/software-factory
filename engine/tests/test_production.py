@@ -917,3 +917,49 @@ class RolloutRunTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class RequestWaitsTest(unittest.TestCase):
+    def test_a_request_that_waits_for_a_running_deploy_beats_until_it_is_made_and_has_no_time_of_its_own(self):
+        """A rollout's request may wait as long as the deploy already running (the engine's own record waits for its
+        end): the activity beats meanwhile, so a worker that dies is the heartbeat's to find, and the rollout gives it
+        no start-to-close time of its own."""
+        import ast
+        import inspect
+        import threading
+        from pathlib import Path
+
+        from temporalio.testing import ActivityEnvironment
+
+        from engine.activities import production as production_acts
+        from engine.workflows import rollout
+
+        free, asked = threading.Event(), []
+
+        class Waits:
+            def request(self, root, record_name, version, rollback, by, wait=False):  # noqa: ANN001
+                asked.append(wait)
+                free.wait(10)
+                return {"id": "d1"}
+
+            def paused(self, root, record_name):  # noqa: ANN001
+                return None
+
+        beats: list[object] = []
+        env = ActivityEnvironment()
+        env.on_heartbeat = lambda *details: beats.append(details)
+        inst = mock.Mock(record_name="production/engine")
+        with mock.patch.object(production_acts, "_setup", lambda s, p: (Path("."), object(), Waits())), \
+                mock.patch.object(production_acts, "_instance", lambda *a: inst), \
+                mock.patch.object(production, "asks", lambda r, d: None), \
+                mock.patch.object(production_acts, "HEARTBEAT_EVERY", 0.05):
+            threading.Timer(0.5, free.set).start()
+            got = asyncio.run(env.run(production_acts.ProductionActivities(lambda: None).request,  # type: ignore[arg-type]
+                                      "acme/app", "production/engine", "v1", "delivery"))
+        self.assertEqual((got, asked), ("d1", [True]))
+        self.assertGreater(len(beats), 2)
+        call = next(n for n in ast.walk(ast.parse(inspect.getsource(rollout)))
+                    if isinstance(n, ast.Call) and n.args and isinstance(n.args[0], ast.Constant)
+                    and n.args[0].value == "production_request")
+        given = {k.arg: ast.unparse(k.value) for k in call.keywords}
+        self.assertEqual((given["start_to_close_timeout"], given["heartbeat_timeout"]), ("UNTIL_IT_ENDS", "HEARTBEAT_TIMEOUT"))

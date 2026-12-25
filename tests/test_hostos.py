@@ -51,6 +51,36 @@ class EveryOsTest(unittest.TestCase):
                       hostos.TOOL_DIRS, hostos.BROWSERS, hostos.TERMINALS):
             self.assertEqual(set(table), oses)
 
+    def test_what_is_started_detached_is_asked_after_by_its_own_process_and_its_end_is_an_event(self):
+        """No time says whether a detached start still runs: its process (with the machine's boot, so a pid a reboot
+        handed on is not it) or its unit; and waiting for it is waiting for its exit, which the OS reports."""
+        self.assertEqual(set(hostos.BOOT_TIMES), set(hostos.MANAGERS))
+        self.assertEqual(set(hostos.EXIT_WATCHES), set(hostos.MANAGERS))
+        self.assertGreater(hostos.boot_time(), 0)
+        log = self.tmp / "d.log"
+        with mock.patch.object(hostos, "manager", lambda: None):  # a session of its own
+            spawned = hostos.spawn_detached("x", ["sh", "-c", "read line"], self.tmp, log, {}, )
+        self.assertTrue(spawned.how.startswith("its own session"))
+        self.assertEqual(hostos.Spawned.from_json(spawned.to_json()), spawned)
+        self.assertEqual(hostos.spawned_pid(spawned), spawned.pid)
+        self.assertEqual(hostos.spawned_pid(hostos.Spawned("x", spawned.pid, boot=spawned.boot - 1)), 0)  # rebooted since
+        self.assertEqual(hostos.spawned_pid(hostos.Spawned("")), 0)  # nothing recorded: nothing runs
+        watch = hostos.watch_exit(spawned.pid)
+        assert watch is not None
+        ended = threading.Thread(target=watch.wait)
+        ended.start()
+        ended.join(0.3)
+        self.assertTrue(ended.is_alive())  # it runs: no answer yet, and no look again either
+        os.kill(spawned.pid, 15)
+        ended.join(10)
+        self.assertFalse(ended.is_alive())
+        for _ in range(100):  # reaped by the starter's thread
+            if not hostos.spawned_pid(spawned):
+                break
+            threading.Event().wait(0.05)
+        self.assertEqual(hostos.spawned_pid(spawned), 0)
+        self.assertIsNone(hostos.watch_exit(spawned.pid))  # gone: nothing to wait for
+
     def test_every_os_that_finds_tools_knows_where_a_browser_lives(self):
         for os_name in hostos.TOOL_DIRS:
             with self.subTest(os_name):
