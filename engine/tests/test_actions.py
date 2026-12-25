@@ -189,8 +189,8 @@ class ARunNeedsWhatItsBlocksNeed(Base):
     def test_a_schedules_or_an_events_start_is_refused_for_it_too_before_any_spend(self):
         settings = self.settings()
         ref = FlowRef(repo=settings.repos[0], project_id=PROJECT, process="proven")
-        got = asyncio.run(flow_acts.FlowActivities(None, settings).flow_start(  # type: ignore[arg-type]
-            FlowInput(ref=ref, trigger="manual", who="factory")))
+        got = asyncio.run(ActivityEnvironment().run(flow_acts.FlowActivities(None, settings).flow_start,  # type: ignore[arg-type]
+                                                    FlowInput(ref=ref, trigger="manual", who="factory")))
         self.assertFalse(got.ok)
         self.assertIn("cannot start here: step `gate` (factory:verify) needs `verify`", got.reason)
         self.assertEqual(runlog.runs(PROJECT, "proven"), [])  # no run was made for it

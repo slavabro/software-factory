@@ -36,7 +36,7 @@ from factory_runtime.support.testing.cases import NotifierCases, OperatorCases, 
 from factory_runtime.temporal import build_workflow_runner, data_converter
 from factory_runtime.testing import make_worker as make_test_worker, time_skipping_env
 
-from engine import api, feeds, ops, schedules, steps, watch
+from engine import api, behind, feeds, ops, schedules, steps, watch
 from engine.activities import flows as flow_acts
 from engine.activities.flows import FlowActivities
 from engine.activities.support import SupportActivities
@@ -49,7 +49,6 @@ from engine.cli import parser
 from engine.support import adapters, catalog, cli as support_cli, service
 from engine.worker import PASSTHROUGH
 from engine.workflows.flow import FlowWorkflow
-from engine.workflows import support as support_wf
 from engine.workflows.support import SupportSignal
 from tests import test_flow_engine as flow_engine
 from tests.repo_fixture import PROJECT, git
@@ -1341,16 +1340,15 @@ class Signal(unittest.IsolatedAsyncioTestCase):
 
     async def run_signal(self, take: Exception | None = None, sweep: Exception | None = None,
                          cancel: bool = False, said: tuple[str, ...] = ("opened",),
-                         until: str = "") -> tuple[Any, list[str]]:
-        """`said`: what each take answers in turn (the last repeats)."""
+                         build_after: float = 0.0) -> tuple[Any, list[str]]:
+        """`said`: what each take answers in turn (the last repeats). `build_after`: seconds of the clock after which
+        a new build is made current and the waiting signal told (engine/behind.py), each time it waits."""
         called: list[str] = []
-        self.untils: list[str] = []  # the deadline each take was given
         sweeping, released = asyncio.Event(), asyncio.Event()
 
         @activity.defn(name="support_take")
         async def support_take(inp: SignalInput) -> str:
             called.append("take")
-            self.untils.append(inp.until)
             if take:
                 raise take
             return said[min(called.count("take"), len(said)) - 1]
@@ -1364,13 +1362,16 @@ class Signal(unittest.IsolatedAsyncioTestCase):
             if sweep:
                 raise sweep
             return []
-        given = SignalInput(repo="/r", project=PROJECT, event="e", id="i", at="2026-03-02T13:31:00+00:00", until=until)
+        given = SignalInput(repo="/r", project=PROJECT, event="e", id="i", at="2026-03-02T13:31:00+00:00")
         async with await time_skipping_env() as env:
             async with make_test_worker(env.client, task_queue="t", workflows=[SupportSignal],
                                         activities=[support_take, support_sweep]):
                 handle = await env.client.start_workflow(SupportSignal.run, given, id="s", task_queue="t")
-                first = env.client.get_workflow_handle("s", run_id=handle.first_execution_run_id)
-                self.started_at = (await first.describe()).start_time
+                if build_after:
+                    for _ in range(said.count(BEHIND)):
+                        await env.sleep(build_after)
+                        self.takes_before_told = called.count("take")
+                        await env.client.get_workflow_handle("s").signal(behind.SIGNAL)
                 if cancel:
                     await sweeping.wait()
                     await handle.cancel()
@@ -1392,19 +1393,11 @@ class Signal(unittest.IsolatedAsyncioTestCase):
         got, _ = await self.run_signal(cancel=True)
         self.assertIsInstance(got, CancelledError)
 
-    async def test_a_repo_ahead_of_the_build_is_waited_for_and_the_signal_written_on_the_next(self) -> None:
-        got, called = await self.run_signal(said=(BEHIND, BEHIND, "opened"))
+    async def test_a_repo_ahead_of_the_build_waits_with_no_timer_and_is_written_on_the_build_it_is_told_of(self) -> None:
+        week = dt.timedelta(days=7).total_seconds()  # no time ends the wait, nor reads again: only the new build
+        got, called = await self.run_signal(said=(BEHIND, BEHIND, "opened"), build_after=week)
         self.assertEqual((got, called), ("opened", ["take", "take", "take", "sweep"]))
-        first, *later = self.untils  # the deadline set on the first turn goes on with each run after it
-        self.assertEqual((first, later), ("", [later[0]] * 2))
-        self.assertAlmostEqual(dt.datetime.fromisoformat(later[0]), self.started_at + support_wf.BUILD_DEADLINE,
-                               delta=dt.timedelta(seconds=5))  # set from the first turn's clock
-
-    async def test_a_repo_still_ahead_at_the_deadline_fails_and_says_so(self) -> None:
-        got, called = await self.run_signal(said=(BEHIND,), until="2026-01-01T00:00:00+00:00")
-        self.assertIsInstance(got, ApplicationError)
-        self.assertIn("stayed ahead of this engine build", str(got))
-        self.assertEqual(called, ["take"])
+        self.assertEqual(self.takes_before_told, 2)  # a week went by on the second wait with no take
 
 
 class Preparation(SupportTest):
