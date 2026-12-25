@@ -879,13 +879,13 @@ def _index(f: dict[str, str]) -> int:
 
 def _flow(ctx: Ctx, p: dict[str, str]) -> Any:
     project, (process,) = _project(ctx, p), _need(p, "process")
-    return ops.flow_view(ctx.settings, project, process)
+    return ops.flow_view(ctx.settings, project, process, days=_window(p))
 
 
 def _ruler(ctx: Ctx, p: dict[str, str]) -> Any:
     project = _project(ctx, p)
     try:
-        since = factory_flow.since_window(p.get("since") or "7d")
+        since = factory_flow.since_window(p.get("since") or "")  # none asked for: every run
         until = factory_flow.since_window(p["until"]) if p.get("until") else None
         return ops.ruler(ctx.settings, project, since, until, p.get("process", ""))
     except (ops.OpError, ValueError) as e:
@@ -909,10 +909,12 @@ def _landing(ctx: Ctx, p: dict[str, str]) -> Any:
 
 
 def _flows(ctx: Ctx, p: dict[str, str]) -> Any:
-    """The catalogue, each flow with its runs and spend over the window from the kept reading (the Desk's own, never
-    waited for; the CLI's waits, readings.background False): None while it has never been read, never zeros."""
+    """The catalogue, each flow with its runs and spend, every run's or over the `days` asked for, from the kept reading
+    (the Desk's own, never waited for; the CLI's waits, readings.background False): None while it has never been read,
+    never zeros."""
     view = ops.flows_view(ctx.settings)
-    figures = ctx.readings.ask("flows.figures", "all", partial(ops.flows_figures, ctx.settings, view))
+    days = _window(p)
+    figures = ctx.readings.ask("flows.figures", days, partial(ops.flows_figures, ctx.settings, view, days=days))
     read = figures.value
     out = encode(view)
     for entry, x in zip(out["entries"], view.entries):
@@ -985,8 +987,8 @@ READS: dict[str, Read] = {r.name: r for r in (
          lambda ctx, p: ctx.on_engine(lambda c: ops.feed_views(c, ctx.settings)), settings=("engine.toml:feeds",)),
     Read("projects", "/projects", "every project, its flows and schedules", _projects),
     Read("flows", "/flows", "every flow, by department, with the projects that have it; each entry's figures (runs, "
-         "tokens, plan and billed cost over 30 days, and times: each timing figure's value and backing; null until "
-         "read), and figures_as_of, figures_since, figures_error and figures_unread", _flows),
+         "tokens, plan and billed cost, every run's or over `days`, and times: each timing figure's value and backing; "
+         "null until read), and figures_as_of, figures_since, figures_error and figures_unread", _flows),
     Read("flow-base", "/flows/{id}", "one flow as every project starts from it (a project's own: home=): its steps "
          "and the projects that have it", _base_flow),
     Read("report", "/projects/{project}/reports/{subject}", "the engine's facts about one piece of work: its state, stage, step times against their usual and proof counts",

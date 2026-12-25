@@ -499,16 +499,19 @@ def flows_view(settings: EngineSettings) -> FlowsView:
 @dataclass(frozen=True)
 class FlowsFigures:
     """Each catalogue flow's runs and spend over the window: summed over the projects that have it, and in each."""
-    since: datetime
+    since: datetime | None  # None: every run
     by_flow: dict[tuple[str, str], factory_flow.Figures]  # (home, id) → figures; `missing` names what was not counted
     unread: tuple[str, ...]  # "project: why", for a project whose spend could not be counted
     by_project: dict[tuple[str, str, str], factory_flow.Figures] = field(default_factory=dict)  # (project, home, id) → its own
+    days: int | None = None  # the window, as the person picked it; None: every run
 
 
-def flows_figures(settings: EngineSettings, view: FlowsView, now: datetime | None = None) -> FlowsFigures:
-    """The figures behind the Flows page: every readable project opened once at its merged commit, the usage store read
-    once for all of them (flow.usage_of), each flow summed over `entry.uses`. `now`: the clock, fixed by tests."""
-    since = (now or datetime.now(timezone.utc)) - timedelta(days=FIGURES_DAYS)
+def flows_figures(settings: EngineSettings, view: FlowsView, now: datetime | None = None,
+                  days: int | None = None) -> FlowsFigures:
+    """The figures behind the Flows page, every run's or over the last `days`: every readable project opened once at
+    its merged commit, the usage store read once for all of them (flow.usage_of), each flow summed over `entry.uses`.
+    `now`: the clock, fixed by tests."""
+    since = window_since(days, now)
     loaded: dict[str, Any] = {}
     skills: dict[str, set[str]] = {}
     unread: list[str] = []
@@ -539,7 +542,7 @@ def flows_figures(settings: EngineSettings, view: FlowsView, now: datetime | Non
     by_project = {(u.project, x.home, x.id): one(u.project, x.id) for x in view.entries for u in x.uses}
     by_flow = {(x.home, x.id): sum((by_project[u.project, x.home, x.id] for u in x.uses), factory_flow.Figures())
                for x in view.entries}
-    return FlowsFigures(since, by_flow, tuple(unread), by_project)
+    return FlowsFigures(since, by_flow, tuple(unread), by_project, days)
 
 
 @dataclass(frozen=True)
@@ -1018,8 +1021,9 @@ def start_deploy(settings: EngineSettings, who: Who = "desk", commit: str | None
 
 # ---- each project's SDLC: its processes, a flow's steps and spend, settings changed by PR -------------------------
 
-FLOW_WINDOW_DAYS = 30  # the spend a flow page shows
-FIGURES_DAYS = FLOW_WINDOW_DAYS  # the Flows page's figures: the same window as a flow page's spend
+def window_since(days: int | None, now: datetime | None = None) -> datetime | None:
+    """Where a view's window starts: `days` back from `now`; None (every record) when the person picked no window."""
+    return None if days is None else (now or datetime.now(timezone.utc)) - timedelta(days=days)
 
 
 @dataclass(frozen=True)
@@ -1033,11 +1037,11 @@ class TriggerReads:
     last_said: str = ""
 
 
-def trigger_reads_figure(project_id: str, process: str, days: int = FLOW_WINDOW_DAYS) -> TriggerReads:
+def trigger_reads_figure(project_id: str, process: str, days: int | None = None) -> TriggerReads:
     """The window's reads at the trigger, counted in the database (runlog.trigger_read_counts): what the flow page
-    shows, at a cost that doesn't grow with how many there were."""
-    since = (datetime.now(timezone.utc) - timedelta(days=days)).isoformat()
-    return TriggerReads(*factory_runlog.trigger_read_counts(project_id, process, since))
+    shows, at a cost that doesn't grow with how many there were. No window: every read."""
+    since = window_since(days)
+    return TriggerReads(*factory_runlog.trigger_read_counts(project_id, process, since.isoformat() if since else ""))
 
 
 @dataclass(frozen=True)
@@ -1073,6 +1077,7 @@ class FlowView:
     editable: bool = True  # the service's answer: may this scope be changed here (false for the base, for now)
     runs_in_own: bool = True  # the flow names its own runs_in; False: it runs where [sdlc] runs_in says
     default_runs_in: tuple[str, ...] = ()  # the project's [sdlc] runs_in: where a flow that does not say may run
+    days: int | None = None  # the window its spend and figures count, as the person picked it; None: every run
     trigger_read: str = ""  # the step a flow that decides at its trigger reads first (sdlc.trigger_read), "" none
     trigger_reads: TriggerReads | None = None  # what those reads found over the window; None: it reads none
     findings: dict[str, list[str]] = field(default_factory=dict)  # what `factory sdlc check` says of the flow as merged
@@ -1103,20 +1108,20 @@ def repo_root(settings: EngineSettings, project_id: str) -> Path:
     return _sdlc_repo(settings, project_id)[0]
 
 
-def flow_usage(settings: EngineSettings, project_id: str) -> factory_flow.Usage:
-    """What a project's flows' spend is worked out from over the last FLOW_WINDOW_DAYS: the slow read (the usage
-    store), which the Desk keeps and refreshes behind its pages, one per project, shared by all its flows; staged by
-    the flows as merged, since that is what ran."""
+def flow_usage(settings: EngineSettings, project_id: str, days: int | None = None) -> factory_flow.Usage:
+    """What a project's flows' spend is worked out from, every turn or those in the last `days`: the slow read (the
+    usage store), which the Desk keeps and refreshes behind its pages, one per project and window, shared by all its
+    flows; staged by the flows as merged, since that is what ran."""
     root, cfg = _sdlc_repo(settings, project_id)
     ref = f"origin/{cfg.default_branch}"
     try:
         with factory_flow.at_ref(root, ref) as project:
-            return factory_flow.usage(project, datetime.now(timezone.utc) - timedelta(days=FLOW_WINDOW_DAYS))
+            return factory_flow.usage(project, window_since(days))
     except factory_flow.FlowError as e:
         raise OpError(str(e)) from e
 
 
-def ruler(settings: EngineSettings, project_id: str, since: datetime, until: datetime | None = None,
+def ruler(settings: EngineSettings, project_id: str, since: datetime | None, until: datetime | None = None,
           process: str = "") -> dict[str, Any]:
     """The ruler (sfactory/flow.py `ruler`, the same as `factory sdlc ruler`) over the project's flows as merged."""
     root, cfg = _sdlc_repo(settings, project_id)
@@ -1176,10 +1181,11 @@ def landing(settings: EngineSettings, project_id: str) -> dict[str, Any]:
 
 
 def flow_view(settings: EngineSettings, project_id: str, process: str, with_draft: bool = True,
-              usage: factory_flow.Usage | None = None, with_spend: bool = True, base: bool = False) -> FlowView:
+              usage: factory_flow.Usage | None = None, with_spend: bool = True, base: bool = False,
+              days: int | None = None) -> FlowView:
     """A process as its default branch defines it, with its draft applied when it has one: its steps in order, with
-    their settings, and each step's tokens and cost over the last FLOW_WINDOW_DAYS (sfactory/flow.py, the same as
-    `factory sdlc show --spend`), worked out from `usage` (read here when not given). `with_spend=False` is the
+    their settings, and each step's tokens and cost, every run's or over the last `days` (sfactory/flow.py, the same
+    as `factory sdlc show --spend`), worked out from `usage` (read here when not given, over the same window). `with_spend=False` is the
     flow's shape alone (`spend` empty), for a change that only needs to check it. `base=True` is the base flow,
     attributed to no project, with no draft and no spend: with no `project_id` the library's definition
     (`at_library`); with one, that project's own flow as committed."""
@@ -1193,7 +1199,7 @@ def flow_view(settings: EngineSettings, project_id: str, process: str, with_draf
         root, cfg = _sdlc_repo(settings, project_id)
         ref = f"origin/{cfg.default_branch}"
         source = factory_flow.at_ref(root, ref)
-    since = datetime.now(timezone.utc) - timedelta(days=FLOW_WINDOW_DAYS)
+    since = window_since(days)
     draft_done: tuple[Any, ...] = ()
     draft_error = ""
     names = dict(_departments())  # once per read: the page shows the department by its name
@@ -1247,8 +1253,8 @@ def flow_view(settings: EngineSettings, project_id: str, process: str, with_draf
                     engine_ok, session_ok, limits, tools, settings.time_zone, draft_done, draft_error, marks, templates,
                     tuple((n, src.does) for n, src in factory_sources.SOURCES.items()), views, review_sets, review,
                     calls, department, editable=not base, runs_in_own=runs_in_own, default_runs_in=default_runs_in,
-                    trigger_read=trigger_read,
-                    trigger_reads=trigger_reads_figure(project_id, process) if trigger_read and not base else None,
+                    days=days, trigger_read=trigger_read,
+                    trigger_reads=trigger_reads_figure(project_id, process, days) if trigger_read and not base else None,
                     findings=findings)
 
 
@@ -1318,7 +1324,7 @@ def flow_goals(settings: EngineSettings, view: FlowView,
     return tuple(rows), tuple(unusable)
 
 
-def _measured(settings: EngineSettings, project_id: str, process: str, since: datetime
+def _measured(settings: EngineSettings, project_id: str, process: str, since: datetime | None
               ) -> tuple[list[Any], Any, dict[str, str]]:
     """One project's runs of a flow over the window, their figures, and the flow's step names (as merged)."""
     root, cfg = _sdlc_repo(settings, project_id)
@@ -1336,15 +1342,15 @@ def _measured(settings: EngineSettings, project_id: str, process: str, since: da
 
 
 def runs_behind(settings: EngineSettings, process: str, figure: str, step: str = "", project: str = "",
-                home: str | None = None, now: datetime | None = None
+                home: str | None = None, now: datetime | None = None, days: int | None = None
                 ) -> tuple[factory_flowstats.Metric, list[factory_runlog.Run], Any, str]:
     """(the figure, the runs behind it newest first, its times, the step's name). `project`: that project's runs of the
     flow (a flow page's figure). `home`: every project the catalogue flow (home, process) is used by
     (`FlowsView.entries[].uses`; "" is the library's), each measured and summed with `FlowTimes.__add__` as
     `flows_figures` sums the list row, so the runs listed are exactly the ones the row's figure counts; each run keeps
     its own project for its link. OpError for an unknown figure, neither or both of `project` and `home`, or a step
-    figure with no step (and the reverse). `now`: the clock the window is counted back from (`FLOW_WINDOW_DAYS`),
-    fixed by tests as in `flows_figures`."""
+    figure with no step (and the reverse). `days`: the window the figure was counted over (None: every run); `now`:
+    the clock it is counted back from, fixed by tests as in `flows_figures`."""
     metric = factory_flowstats.BY_KEY.get(figure)
     if metric is None:
         raise OpError(f"no figure {figure!r}: one of {', '.join(factory_flowstats.BY_KEY)}")
@@ -1354,7 +1360,7 @@ def runs_behind(settings: EngineSettings, process: str, figure: str, step: str =
         raise OpError(f"{metric.label} is a figure of a step: name the step")
     if step and not metric.step:
         raise OpError(f"{metric.label} is a figure of the whole flow: name no step")
-    since = (now or datetime.now(timezone.utc)) - timedelta(days=FLOW_WINDOW_DAYS)
+    since = window_since(days, now)
     if project:
         projects = [project]
     else:

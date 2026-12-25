@@ -377,12 +377,12 @@ class FlowsReadTest(Fixture, unittest.TestCase):
                           readings=self.desk.readings)
             shown = api.encode(api.run(entry, ctx, values))
         self.assertEqual(read.call_count, 1)
-        kept = self.desk.readings.of("flows.figures").peek("all")
+        kept = self.desk.readings.of("flows.figures").peek(None)  # every run: no window asked for
         upgrade = next(x for x in shown["entries"] if x["id"] == "upgrade" and not x["home"])
         self.assertEqual(upgrade["figures"], api.encode(kept.value.by_flow[("", "upgrade")]))
         self.assertEqual(upgrade["figures"]["missing"], [])
         self.assertEqual(shown["figures_as_of"], kept.read_at)
-        self.assertEqual(shown["figures_since"], kept.value.since.isoformat())
+        self.assertIsNone(shown["figures_since"])  # no window: from the first run
         self.assertEqual((shown["figures_error"], shown["figures_unread"]), ("", []))
         unread = Readings()
         with mock.patch.object(unread, "ask", return_value=Reading()):

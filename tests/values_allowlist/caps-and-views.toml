@@ -22,7 +22,6 @@ entries = [
   "engine/engine/desk/server.py | const TEXT_LIMIT",
   "engine/engine/feedkinds.py | const LOOK_BACK",
   "engine/engine/feedkinds.py | const MAX_EVENTS",
-  "engine/engine/ops.py | const FLOW_WINDOW_DAYS",
   "engine/engine/ops.py | const LANE_LOG_LINES",
   "engine/engine/ops.py | const LANE_RECENT",
   "engine/engine/ops.py | param limit=12",

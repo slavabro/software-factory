@@ -2479,12 +2479,12 @@ def main(argv: list[str], cfg: Config) -> int:
     sp.add_argument("process")
     sp.add_argument("--json", action="store_true")
     sp.add_argument("--spend", action="store_true", help="tokens and cost per step, from the usage store and runs")
-    sp.add_argument("--since", default="30d", help="the spend window: 30d, 24h, 2w or a date (default 30d)")
+    sp.add_argument("--since", default="all", help="the spend window: 30d, 24h, 2w, a date or all (default all)")
     rl = sub.add_parser("ruler", help="per flow over a window: each task's time (machine, waiting for a person, in a "
                         "queue), failed runs by class, rework, failed rollouts, each step's time and failures, and the "
                         "settings changes that landed (the engine's /projects/{project}/ruler, from the run log)")
     rl.add_argument("--process", default="", help="one flow only")
-    rl.add_argument("--since", default="7d", help="the window's start: 7d, 24h, 2w or a date (default 7d)")
+    rl.add_argument("--since", default="all", help="the window's start: 7d, 24h, 2w, a date or all (default all)")
     rl.add_argument("--until", default="", help="the window's end: a date (default now)")
     rl.add_argument("--json", action="store_true")
     pp = sub.add_parser("plan", help="a process's steps in the order they run, with how each runs")
@@ -2870,7 +2870,7 @@ def _flow_main(args: argparse.Namespace, cfg: Config, project: Project) -> int:
             if args.json:
                 out(data)
             else:
-                print(f"{data['name']} ({args.process}) · {data['project']} · since {data['since'][:10]}")
+                print(f"{data['name']} ({args.process}) · {data['project']} · since {data['since'][:10] or 'the first run'}")
                 rows = [(f"{i}. {s['id']}", s["kind"], s["spend"]) for i, s in enumerate(data["steps"], 1)]
                 rows += [("outside any step", "", data["outside"]), ("total", "", data["total"])]
                 for label, kind, b in rows:

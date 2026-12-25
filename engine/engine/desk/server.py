@@ -392,19 +392,20 @@ class Desk:
         home = args.get("home") if "home" in args else None
         try:
             metric, runs, times, step_name = ops.runs_behind(settings, process, args.get("figure", ""), step, project,
-                                                             home)
+                                                             home, days=ui_list.window(args.get("days")))
         except ops.OpError as e:
             return Response(404, pages.error_page(settings, "Runs", str(e), "/runs"))
         every = pages.flow_url(project, process) if project else pages.base_flow_url(process, home or "")
         return Response(200, pages.runs_page(settings, runs, project, behind=(metric, times, step, step_name, every)))
 
-    def flow(self, settings: EngineSettings, project_id: str, process: str) -> ops.FlowView:
-        """A process as merged, with its draft, and its spend worked out from its kept usage (only a flow's first page
+    def flow(self, settings: EngineSettings, project_id: str, process: str, days: int | None = None) -> ops.FlowView:
+        """A process as merged, with its draft, and its spend worked out from its kept usage, every run's or over the
+        `days` the person picked: one read per project and window, shared by all its flows (only a flow's first page
         waits for its transcripts; a change to the draft never reads them again)."""
-        got = self.readings.get("flow.usage", project_id, lambda: ops.flow_usage(settings, project_id))
+        got = self.readings.get("flow.usage", (project_id, days), lambda: ops.flow_usage(settings, project_id, days))
         if got.value is None:
             raise ops.OpError(got.error)
-        return ops.flow_view(settings, project_id, process, usage=got.value)
+        return ops.flow_view(settings, project_id, process, usage=got.value, days=days)
 
     def costs(self, settings: EngineSettings, days: int | None) -> ops.CostsView:
         """Agent spend, every day or the person's window (`days`), kept and read again behind the pages."""
@@ -456,12 +457,13 @@ class Desk:
         self.readings.of("overview.runs").refresh(settings.repos, self._runs_read)
         self.readings.of("overview.fleet").refresh(settings.repos, partial(ops.fleet, settings))
         self.readings.of("overview.plan").refresh(settings.repos, partial(ops.deploy_plan, settings))
-        self.readings.ask("flows.figures", "all",  # the catalogue read behind the pages too: the start never waits
+        self.readings.ask("flows.figures", None,  # the catalogue read behind the pages too: the start never waits
                           lambda: ops.flows_figures(settings, self.catalogue(settings)[0]))
         for entry in settings.repos:
             repo = schedules.read_committed(Path(entry))  # a repo that can't be read: its card says why
             if repo.processes:  # one read per project, whatever its number of flows
-                self.readings.of("flow.usage").refresh(repo.project, partial(ops.flow_usage, settings, repo.project))
+                self.readings.of("flow.usage").refresh((repo.project, None),
+                                                       partial(ops.flow_usage, settings, repo.project))
 
 
 
@@ -701,7 +703,9 @@ class Desk:
             github = self.github.repos([Path(r) for r in catalogue.roots.values()])
             if path == "/flows":
                 # never waits: the first read starts behind the page, an old one refreshes (as the Overview's costs)
-                figures = self.readings.ask("flows.figures", "all", partial(ops.flows_figures, settings, catalogue))
+                days = ui_list.window(args.get("days"))  # every run until the person picks a window
+                figures = self.readings.ask("flows.figures", days,
+                                            partial(ops.flows_figures, settings, catalogue, days=days))
                 return Response(200, flows_pages.flows_page(settings, catalogue, github, args, form, figures, flows_read))
             entry = next((x for x in catalogue.entries if x.id == args.get("id") and x.home == args.get("home", "")), None)
             if entry is None:
@@ -772,7 +776,7 @@ class Desk:
                 return Response(404, pages.error_page(settings, "Run", str(e), "/projects"))
             run = next((r for r in view.spend.get("runs", []) if r["id"] == args.get("id")), None)
             if run is None:
-                return Response(404, pages.error_page(settings, "Run", "no such run of this flow in the last 30 days",
+                return Response(404, pages.error_page(settings, "Run", "no such run of this flow",
                                                       pages.flow_url(view.project_id, view.process)))
             return Response(200, pages.run_page(settings, view, run, ops.run_actions(run["id"]),
                                                 ops.run_plan(settings, runlog.get(run["id"])),
@@ -780,7 +784,7 @@ class Desk:
                                                 ops.run_heard(runlog.get(run["id"]))))
         if path == "/flow":
             try:
-                view = self.flow(settings, args.get("project", ""), args.get("process", ""))
+                view = self.flow(settings, args.get("project", ""), args.get("process", ""), ui_list.window(args.get("days")))
             except ops.OpError as e:
                 return Response(404, pages.error_page(settings, "Flow", str(e), "/projects"))
             prs = self.github.repo(Path(view.root)).prs
@@ -802,7 +806,7 @@ class Desk:
                     refused = self._refused.pop((view.project_id, view.process, args.get("step", "")), "")
                 if refused and not args.get("step"):
                     notice = pages.notice("failed", "Not added", refused)
-            read = self.readings.of("flow.usage").peek(view.project_id)
+            read = self.readings.of("flow.usage").peek((view.project_id, view.days))
             return Response(200, pages.flow_page(settings, view, prs, form, notice, scheduled, just_added,
                                                  (args.get("step", ""), refused) if refused else None, read,
                                                  ops.flow_goals(settings, view)))
