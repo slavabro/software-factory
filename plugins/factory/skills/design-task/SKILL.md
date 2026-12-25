@@ -120,7 +120,7 @@ Mandatory sections, in this order:
 
 1. **Description.** Two or three sentences: the problem, why it matters, what changes.
 2. **Files to Create/Modify.** A table: `#`, `File` (its path from the repo's root), `Action` (Create, Modify,
-   Delete), `Description`. Every file the build touches is here, once, and each maps to at least one checklist item:
+   Delete), `Description`. Every file the build touches is here, once, one row per file (no `{a,b}` or `*`), and each maps to at least one checklist item:
    it is the one list of what the build changes. The person approving sees which of the files hold the project's
    rules and which a change in flight also changes; the build may change exactly the rules files listed here, and no
    other. A file the design only reads is named in the prose, not here.
