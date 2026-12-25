@@ -1,5 +1,0 @@
-kind = "script"
-name = "Name the task in the PR"
-does = "Files what the review gate left (its input `left`) as one task, kept current across rounds. The run's PR names the run's task and that task from the run's record (`delivery.pr_body`), and never closes the task on merge: the task closes when the change has landed and its rollout is healthy (the landing wait's `factory task step close`)."
-run = ["factory task step name-in-pr"]
-runs_in = ["session", "engine"]

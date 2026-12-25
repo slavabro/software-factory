@@ -1189,10 +1189,7 @@ def commit_message(project: sdlc.Project, run: runlog.Run, row: runlog.StepRow, 
     reference as a PR names it ("Part of #12", `targets` `mention`), last, where a trailer is read. What cannot be read
     (a task not in the board's copy, a tracker that cannot be opened) is left out: the commit is never refused."""
     shown, mention = targets.naming(project.cfg, run.target, run.subject)
-    target, title = targets.BY_KEY.get(run.target), ""
-    if shown and target is not None and target.find:
-        with contextlib.suppress(*UNREAD):
-            title = target.find(project.cfg, run.subject).title
+    title = targets.title(project.cfg, run.target, run.subject) if shown else ""
     subject = " ".join(p for p in (shown, f"{entry['name']}: {title}" if title else entry["name"]) if p)
     if len(subject) > COMMIT_SUBJECT:
         subject = subject[:COMMIT_SUBJECT - 1].rstrip() + "…"

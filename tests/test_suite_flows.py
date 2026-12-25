@@ -304,7 +304,7 @@ class ChatDriven(Suite):
         self.assertIsNone(runlog.driven("chat-1"))
 
 
-NOTHING_KEPT = {"tasks.md": "Nothing to file.\n"}  # the upgrade step's kept tasks: none
+NOTHING_KEPT = {"tasks.json": '{"tasks": []}\n'}  # the upgrade step's kept tasks: none
 
 
 class Upgrade(Suite):

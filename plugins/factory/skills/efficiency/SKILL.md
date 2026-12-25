@@ -62,7 +62,7 @@ State the fix exactly (the line, the hook, the config key), where it goes, the o
 
 - A fix in the factory itself (a skill, hook, check or default here): a small PR on `$FACTORY_BRANCH-<slug>`,
   opened with `factory step open-pr --branch $FACTORY_BRANCH-<slug> --title "…" --body-file <file>`.
-- Anything else: a task. Do not run `factory task new` or `factory task exists`: your box cannot write the task store. Keep each task as a `## <title>` section in `tasks.md` in the folder for kept files (or the line `Nothing to file.`); the flow's `file-tasks` step files them, skipping any already open under that title. Give each the first body line `Priority: P2`.
+- Anything else: a task. Do not run `factory task new` or `factory task exists`: your box cannot write the task store. Keep the tasks in `tasks.json` in the folder for kept files: `{"tasks": [{"title", "body", "priority": "P2"}]}`, or `{"tasks": []}` when there are none; the flow's `file-tasks` step files them, not again under a title already open.
 - Never merge, never push the default branch.
 
 ## 6. Report

@@ -97,14 +97,8 @@
     },
     {
       "id": "name-in-pr",
-      "block": "factory:task-name-in-pr",
-      "description": "Name the task in the PR: it closes once its change lands and its rollout is healthy. What the review left is filed as one task and named there too",
-      "inputs": {
-        "left": {
-          "from": "bar",
-          "file": "left.json"
-        }
-      }
+      "block": "factory:task-file",
+      "description": "File what the review left, as one task kept current across rounds: the PR names it, and the run's task, which closes once its change lands and its rollout is healthy"
     },
     {
       "id": "sync",

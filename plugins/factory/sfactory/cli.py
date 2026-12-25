@@ -275,13 +275,15 @@ def step(cfg: config_mod.Config, args: argparse.Namespace) -> int:
 
 def review_bar(cfg: config_mod.Config, run: Any, given: Callable[[str], str]) -> str:
     """The `bar` step: the review gate's report (input `review`) held to the bar (input `fix`). It renders the
-    `## Review gate` block (review-gate.md) and what is left for a task (left.json) into its folder. Findings at the bar
+    `## Review gate` block (review-gate.md) and what is left as one task for later (tasks.json, filed by the step
+    that files what the run kept) into its folder. Findings at the bar
     fail it, listed, so its `on_fail` sends them back to the build; the same findings again after a build (a cause this
     step already failed with in the run: flow.seen) are not sent back once more: it passes with them open at the head
     of the block, and the person decides at the merge question. The summary."""
     import os
 
-    from . import delivery, flow, lenses, runlog
+    from . import delivery, flow, lenses, runlog, targets
+    from .tasks import steps as task_steps
 
     if run is None:
         raise delivery.DeliveryError("this runs inside a flow run (no FACTORY_RUN)")
@@ -295,7 +297,12 @@ def review_bar(cfg: config_mod.Config, run: Any, given: Callable[[str], str]) ->
     open_at_bar = bool(at) and flow.seen(run.id, os.environ.get("FACTORY_STEP", ""), runlog.CHANGE, cause)
     out = Path(os.environ.get("FACTORY_OUT") or Path.cwd())
     (out / "review-gate.md").write_text(lenses.render(report, bar, open_at_bar))
-    (out / "left.json").write_text(json.dumps({"findings": lenses.below_bar(report, bar) + (at if open_at_bar else [])}))
+    left = lenses.lines(lenses.below_bar(report, bar) + (at if open_at_bar else []))
+    shown, title = targets.naming(cfg, run.target, run.subject)[0], targets.title(cfg, run.target, run.subject)
+    named = " ".join(p for p in (title, f"({shown})" if shown and title else shown) if p) or f"run {run.id}"
+    (out / task_steps.KEPT_TASKS).write_text(json.dumps({"tasks": [{
+        "title": f"Left by the review of {named}",
+        "body": "\n".join(left) + f"\n\nLeft by the review of run `{run.id}`.\n"}] if left else []}))
     if at and not open_at_bar:
         raise delivery.DeliveryError(
             f"{len(at)} finding{'s' if len(at) != 1 else ''} at the review's bar ({', '.join(bar)}). Fix each, or say in "

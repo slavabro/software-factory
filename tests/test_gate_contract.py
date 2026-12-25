@@ -166,6 +166,13 @@ class Bar(WithFactory):
         row = [s for s in runlog.get(run_id).steps if s.step == "bar"][-1]
         return (outputs.folder(run_id, "bar", row.attempt) / name).read_text()
 
+    def left(self, run_id: str) -> list[list[str]]:
+        """The finding lines of each task the bar kept for later (tasks.json), as one title of the run says them."""
+        kept = json.loads(self.kept(run_id, "tasks.json"))["tasks"]
+        self.assertTrue(all(t["title"].startswith("Left by the review of ") for t in kept), kept)
+        self.assertTrue(all(t["body"].endswith(f"Left by the review of run `{run_id}`.\n") for t in kept), kept)
+        return [t["body"].split("\n\n")[0].splitlines() for t in kept]
+
     def test_nothing_at_the_bar_passes_and_renders_the_block_and_what_is_left(self):
         run_id = self.start("gate")
         self.agent(run_id, "build", **{"code.py": "x = 1\n"})
@@ -173,7 +180,7 @@ class Bar(WithFactory):
         self.assertTrue(done["ok"], done)
         self.assertEqual(self.kept(run_id, "review-gate.md"),
                          lenses.render(of_head(self.repo, CLEAN), ("blocking", "major")))
-        self.assertEqual(json.loads(self.kept(run_id, "left.json")), {"findings": [MINOR]})
+        self.assertEqual(self.left(run_id), [lenses.lines([MINOR])])
         self.assertEqual(flow.advance(self.p, runlog.get(run_id))["step"]["id"], "approve-merge")
 
     def test_findings_at_the_bar_go_back_to_the_build_once_and_the_same_again_go_to_the_person(self):
@@ -192,7 +199,7 @@ class Bar(WithFactory):
         self.assertTrue(done["ok"], done)
         self.assertIn("still open", done["outputs"]["summary"])
         self.assertTrue(self.kept(run_id, "review-gate.md").startswith("## Review gate\n\n**Open at the bar:**"))
-        self.assertEqual(json.loads(self.kept(run_id, "left.json")), {"findings": [MINOR, FINDING]})
+        self.assertEqual(self.left(run_id), [lenses.lines([MINOR, FINDING])])
         self.assertEqual(flow.advance(self.p, runlog.get(run_id))["step"]["id"], "approve-merge")
         self.assertNotEqual(runlog.get(run_id).steps[-1].result, "failed")
 

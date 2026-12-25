@@ -79,7 +79,7 @@ class WorkThatNothingLands(Project):
         self.assertIn(self.WHY, self.start_problem("up"))
         self.proc("up", process(steps=[*self.ALONE, {"id": "open-pr", "block": "factory:open-pr"}]))
         self.assertFalse(any(self.WHY in w for w in sdlc.check(config.load(self.root)).warnings))
-        self.assertIn(self.UNFILED, self.start_problem("up"))  # its kept tasks.md: nothing would file it (#519)
+        self.assertIn(self.UNFILED, self.start_problem("up"))  # its kept tasks.json: nothing would file it (#519)
         self.proc("up", process(steps=[*self.ALONE, {"id": "file-tasks", "block": "factory:task-file"},
                                        {"id": "open-pr", "block": "factory:open-pr"}]))
         self.assertEqual(self.start_problem("up"), "")

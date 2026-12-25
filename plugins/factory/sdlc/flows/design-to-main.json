@@ -66,8 +66,7 @@
         }
       },
       "name-in-pr": {
-        "description": "Name the task in the PR: it closes once its change lands and its rollout is healthy",
-        "inputs": null
+        "description": "File what the run kept for later: the PR names it, and the run's task, which closes once its change lands and its rollout is healthy"
       },
       "landed": {
         "on_fail": {
