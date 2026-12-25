@@ -17,7 +17,7 @@ from factory_runtime.process.steps import (
     ACTIVITY_OPTIONS,
     BUILTIN_STEP_TYPES,
     COMMON_STEP_KEYS,
-    DEFAULT_STEP_MAX_ATTEMPTS,
+    STEP_RETRY,
     StepContext,
     StepFn,
     StepType,
@@ -40,10 +40,10 @@ __all__ = [
     "BUILTIN_STEP_TYPES",
     "COMMON_STEP_KEYS",
     "ConditionError",
-    "DEFAULT_STEP_MAX_ATTEMPTS",
     "PARALLEL_INTERPRETERS",
     "PROCESS_DEFINITION_ERROR",
     "ProcessValidationError",
+    "STEP_RETRY",
     "ProcessWorkflowBase",
     "StepContext",
     "StepFn",
@@ -60,3 +60,15 @@ __all__ = [
     "validate_process",
     "workflow_step",
 ]
+
+
+def __getattr__(name: str) -> object:
+    """`DEFAULT_STEP_MAX_ATTEMPTS` is retired: STEP_RETRY says how a step is retried (one try). Kept readable, with a
+    warning, so a product that imports it still loads."""
+    if name == "DEFAULT_STEP_MAX_ATTEMPTS":
+        import warnings
+
+        warnings.warn("DEFAULT_STEP_MAX_ATTEMPTS is retired: use STEP_RETRY (Temporal tries a step once)",
+                      DeprecationWarning, stacklevel=2)
+        return STEP_RETRY.maximum_attempts
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")

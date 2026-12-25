@@ -84,11 +84,10 @@ _STATE_DESCRIPTIONS = {
     DecisionStatus.WITHHELD: "withheld (you declined this before)",
 }
 
-# Persisting the row: ~1 min of retries so a short DB blip does not throw away a plan and its review.
-# create_decision is idempotent on workflow_id, so a retry after a lost reply inserts nothing twice.
-_PERSIST_RETRY = RetryPolicy(
-    maximum_attempts=5, initial_interval=timedelta(seconds=2), backoff_coefficient=2.0
-)
+# Temporal tries each of the decision's activities once: a failure takes the decision's own path (one it can do without
+# is logged; one it cannot, such as the row a topic decision's no-repeat gate reads, fails the decision and the process
+# step that started it, whose own failure decides what next). No count of tries guesses how long a blip lasts.
+_ONCE = RetryPolicy(maximum_attempts=1)
 
 
 @workflow.defn(name="DecisionWorkflow")
@@ -219,7 +218,7 @@ class DecisionWorkflow:
                     "severity": NEEDS_YOU,
                 },
                 start_to_close_timeout=timedelta(seconds=30),
-                retry_policy=RetryPolicy(maximum_attempts=2, initial_interval=timedelta(seconds=5)),
+                retry_policy=_ONCE,
                 summary="Send decision notification",
             )
         except Exception:
@@ -279,7 +278,7 @@ class DecisionWorkflow:
         defaults = await self._call(
             "resolve_decision_defaults_activity",
             start_to_close_timeout=timedelta(seconds=10),
-            retry_policy=RetryPolicy(maximum_attempts=3),
+            retry_policy=_ONCE,
             summary="Resolve decision defaults",
         )
         timeout_days = self._input.timeout_days or defaults["timeout_days"]
@@ -298,7 +297,7 @@ class DecisionWorkflow:
                 "find_refusal_activity",
                 RefusalCheckInput(origin=self._input.origin, actions=self._actions),
                 start_to_close_timeout=self._activity_timeout,
-                retry_policy=_PERSIST_RETRY,  # its failure fails the decision: ride out a DB blip like the persist
+                retry_policy=_ONCE,  # its failure fails the decision, as the persist's does
                 summary="Check the person's refusals",
             )
             if refused and not self._signal_history:
@@ -326,7 +325,7 @@ class DecisionWorkflow:
                     "withheld_by_id": self._withheld_by_id,
                 },
                 start_to_close_timeout=self._activity_timeout,
-                retry_policy=_PERSIST_RETRY,
+                retry_policy=_ONCE,
                 summary="Persist decision",
             )
             self._persisted = True
@@ -775,7 +774,7 @@ class DecisionWorkflow:
             },
             start_to_close_timeout=self._activity_timeout * len(pending),  # type: ignore[operator]
             heartbeat_timeout=self._activity_timeout,
-            retry_policy=RetryPolicy(maximum_attempts=3),
+            retry_policy=_ONCE,
             summary=f"Apply side effects for {len(pending)} executed actions",
         )
 
@@ -954,7 +953,7 @@ class DecisionWorkflow:
                     InternalActionsBatchInput(actions=internal_actions, origin=self._input.origin),
                     start_to_close_timeout=self._internal_action_timeout * len(internal_actions),  # type: ignore[operator]
                     heartbeat_timeout=self._internal_action_timeout,
-                    retry_policy=RetryPolicy(maximum_attempts=3),
+                    retry_policy=_ONCE,
                     summary=f"Execute {len(internal_actions)} internal actions",
                 )
                 # Map results back to action statuses
@@ -985,7 +984,7 @@ class DecisionWorkflow:
                     start_to_close_timeout=timedelta(
                         seconds=30
                     ),  # literal, not settings (workflow code)
-                    retry_policy=RetryPolicy(maximum_attempts=2),
+                    retry_policy=_ONCE,
                     summary="Tell subscribers what the approved actions changed",
                 )
             except Exception:  # a lost notice is caught by the subscribers' nightly backstop
@@ -1009,7 +1008,7 @@ class DecisionWorkflow:
                 "execution_result": signal.result,
             },
             start_to_close_timeout=self._activity_timeout,
-            retry_policy=RetryPolicy(maximum_attempts=3),
+            retry_policy=_ONCE,
             summary=f"Apply side effects for {action.action_type}",
         )
 
@@ -1043,7 +1042,7 @@ class DecisionWorkflow:
                     ),
                 },
                 start_to_close_timeout=self._activity_timeout,
-                retry_policy=RetryPolicy(maximum_attempts=3),
+                retry_policy=_ONCE,
                 summary=f"Persist decision status {self._status.value}",
             )
         except Exception as e:

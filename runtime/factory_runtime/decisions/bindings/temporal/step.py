@@ -11,10 +11,9 @@ from datetime import timedelta
 from typing import Any, Awaitable, Callable, Dict, Optional
 
 from temporalio import workflow
-from temporalio.common import RetryPolicy
 from temporalio.exceptions import ApplicationError
 
-from factory_runtime.process import DEFAULT_STEP_MAX_ATTEMPTS, ProcessWorkflowBase, StepContext, StepType
+from factory_runtime.process import STEP_RETRY, ProcessWorkflowBase, StepContext, StepType
 
 # Pure Pydantic models: share the host's module objects instead of re-importing them in the sandbox on every load.
 with workflow.unsafe.imports_passed_through():
@@ -53,7 +52,7 @@ async def _process_defaults(wf: ProcessWorkflowBase) -> Dict[str, Any]:
         found: Dict[str, Any] = await workflow.execute_activity(
             PROCESS_DEFAULTS_ACTIVITY,
             start_to_close_timeout=PROCESS_DEFAULTS_TIMEOUT,
-            retry_policy=RetryPolicy(maximum_attempts=DEFAULT_STEP_MAX_ATTEMPTS),
+            retry_policy=STEP_RETRY,
             result_type=dict,
         )
         return found
@@ -146,7 +145,7 @@ def make_decision_step(
                     SUPERSEDE_TOPIC_ACTIVITY,
                     SupersedeTopicInput(topic_key=topic_key, superseded_by=decision_id),
                     start_to_close_timeout=SUPERSEDE_TOPIC_TIMEOUT,
-                    retry_policy=RetryPolicy(maximum_attempts=DEFAULT_STEP_MAX_ATTEMPTS),
+                    retry_policy=STEP_RETRY,
                     summary="Supersede open decision",
                 )
             except Exception as e:

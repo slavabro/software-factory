@@ -30,9 +30,10 @@ from factory_runtime.process.templates import resolve_argument
 if TYPE_CHECKING:
     from factory_runtime.process.base import ProcessWorkflowBase
 
-# Default attempts for every YAML activity step; override per step with `retry.max_attempts`. A product's own step
-# types use it for their housekeeping activities too.
-DEFAULT_STEP_MAX_ATTEMPTS = 3
+# How every YAML activity step and a product's own housekeeping activities are retried: Temporal tries them once, and a
+# failure takes the step's failed path. A step that wants retries says so itself (`retry.max_attempts`): its file's
+# choice, not a count the engine guesses.
+STEP_RETRY = RetryPolicy(maximum_attempts=1)
 
 # start_to_close for an activity step that sets no `timeout:` (seconds)
 DEFAULT_ACTIVITY_TIMEOUT_SECONDS = 60
@@ -109,11 +110,11 @@ class StepType:
 
 
 def build_step_retry_policy(retry: dict[str, Any] | None) -> RetryPolicy:
-    """A RetryPolicy from a YAML step's optional `retry:` block: `max_attempts` (default DEFAULT_STEP_MAX_ATTEMPTS),
+    """A RetryPolicy from a YAML step's optional `retry:` block: `max_attempts` (none given: STEP_RETRY's, one try),
     `initial_interval_seconds` (SDK default when omitted), `non_retryable_error_types` (fail at once)."""
     retry = retry or {}
     kwargs: dict[str, Any] = {
-        "maximum_attempts": int(retry.get("max_attempts", DEFAULT_STEP_MAX_ATTEMPTS)),
+        "maximum_attempts": int(retry.get("max_attempts", STEP_RETRY.maximum_attempts)),
     }
     initial_interval = retry.get("initial_interval_seconds")
     if initial_interval is not None:
