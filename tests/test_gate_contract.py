@@ -190,7 +190,7 @@ class Bar(WithFactory):
         for n in (1,):  # the first time: the send back names the findings for the build
             done = self.reviewed(run_id, REPORTED)
             self.assertFalse(done["ok"])
-            said = "\n".join(done["hooks"][-1]["tail"])
+            said = done["hooks"][-1]["excerpt"]
             self.assertIn("1 finding at the review's bar (blocking, major)", said)
             self.assertIn("`engine/flows.py`: a hang could end interrupted", said)
             nxt = flow.advance(self.p, runlog.get(run_id))

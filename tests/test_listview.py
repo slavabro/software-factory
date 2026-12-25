@@ -169,7 +169,7 @@ class ModelTest(unittest.TestCase):
         """Test 5: new and long are on two books each, Cells holding both."""
         self.assertEqual([state(QUICK).count_of(q, BOOKS) for q in QUICK.quick], [4, 2, 1])
         self.assertEqual(state(QUICK, q="cells").count_of(QUICK.quick[1], BOOKS), 1)  # under the search in use
-        for broken in ({"quick": (Quick("x", "X", {"colour": "red"}),)}, {"per": 30}):
+        for broken in ({"quick": (Quick("x", "X", {"colour": "red"}),)}, {"per": 0}):
             with self.assertRaises(ValueError, msg=str(broken)):
                 replace(SPEC, **broken)
 
@@ -183,6 +183,17 @@ class ModelTest(unittest.TestCase):
         self.assertEqual(st.url(), "/books?q=new&shelf=b")
         self.assertEqual(st.cleared_url(), "/books")
         self.assertEqual(st.url(q=""), "/books?shelf=b")
+
+    def test_a_page_is_as_long_as_the_person_asks_and_all_is_one_page(self):
+        many = [Book(f"Book {n:03}", "b") for n in range(130)]
+        self.assertEqual(state(per="7").paged(many).pages, 19)  # any whole number, not one of a fixed few
+        every = state(per="all").paged(many)
+        self.assertEqual((every.pages, sum(len(f) for _, f in every.bands)), (1, 130))
+        self.assertEqual(state(per="all").url(), "/books?per=all")
+        footer = ui.table_footer(state(), state().paged(many), "book", [])
+        self.assertIn(">100<", footer)  # the list's own page
+        self.assertIn(">All<", footer)
+        self.assertNotIn(">25<", footer)  # no sizes chosen in the code
 
     def test_a_page_of_the_arranged_list(self):
         """Test 7."""
@@ -201,6 +212,7 @@ class ModelTest(unittest.TestCase):
         self.assertIn("page=3", st.url(hide="lent"))
         for junk in ("x", "-1", "0", "1.5", "9999999", "²", ""):
             self.assertEqual(state(page=junk).page, 1, junk)
+        for junk in ("x", "-1", "0", "1.5", "²", ""):
             self.assertEqual(state(per=junk).per, 100, junk)
         none = state(q="nowhere").paged(many)
         self.assertEqual((none.bands, none.total, none.first, none.pages, none.number), ([], 0, 0, 1, 1))

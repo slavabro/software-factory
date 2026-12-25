@@ -67,7 +67,7 @@ def finding_words(times: flowstats.FlowTimes, kinds: Mapping[str, str], names: M
     said = (f"{names.get(found.step, found.step)}, {KIND_WORDS.get(found.kind, 'a step')}, takes "
             f"{ui_fmt.share(found.share, 1)} of the time spent in steps over {ui_fmt.plural(found.runs, 'run')} "
             f"{ui_list.window_words(window)}.")
-    if found.kind != "human" and found.waiting >= 0.25:
+    if found.kind != "human" and found.waiting > 0:  # any waiting is said: the share shows how much
         said += f" People's waiting is {ui_fmt.share(found.waiting, 1)} of all step time."
     return said
 

@@ -1039,9 +1039,9 @@ def _kept(ctx: Ctx, p: dict[str, str]) -> Any:
 
 def _paged(items: list[Any], p: dict[str, str]) -> list[Any]:
     """One page of a list (`per` items, page `page` from 1): every item is reachable, none cut. `per` defaults to a list
-    page's largest size (listview.PAGE_SIZES), as the Desk's lists do."""
+    page's own size (listview.Spec.per), as the Desk's lists do."""
     try:
-        per = int(p.get("per") or ui_list.PAGE_SIZES[-1])
+        per = int(p.get("per") or ui_list.Spec.per)
         page = int(p.get("page") or 1)
     except ValueError:
         raise Refused("per and page: whole numbers") from None

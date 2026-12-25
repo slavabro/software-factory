@@ -351,7 +351,7 @@ class RunTests(Base):
         with flow.at_ref(repo, "origin/main") as p:
             began = flow.begin(p, run.id, "design")
             self.assertFalse(began["ok"])
-            self.assertEqual(began["hooks"][0]["tail"], ["no"])
+            self.assertEqual(began["hooks"][0]["excerpt"], "no")
             self.assertEqual(flow.advance(p, runlog.get(run.id))["result"], "failed")
         # why it failed is kept with the step, in a line a person reads: the check, its exit code, what it printed
         self.assertEqual([o["note"] for o in runlog.outputs(run.id)], ["`gate` failed (exit 3):\nno"])
@@ -408,16 +408,25 @@ class RunTests(Base):
 
     def test_a_failed_checks_reason_is_its_excerpt_and_says_where_the_whole_is(self):
         log = self.base / "log.txt"
-        log.write_text("$ gate\n" + "".join(f"line {n}\n" for n in range(1, 301)))
-        failed = {"name": "gate", "code": 2, "blocking": True, "tail": ["line 300"], "log": str(log)}
-        why = flow._why([failed], 10)
+        env = {**os.environ}
+        failed = flow.run_action(self.base, {"name": "gate", "run": "for n in $(seq 1 300); do echo line $n; done; exit 2"},
+                                 env, log, lines=10)
+        why = flow._why([failed])
         self.assertEqual(why.splitlines()[:2], ["`gate` failed (exit 2):", f"(last 10 of 300 lines; whole: {log})"])
         self.assertTrue(why.endswith("line 291\nline 292\nline 293\nline 294\nline 295\nline 296\nline 297\n"
                                      "line 298\nline 299\nline 300"))
-        self.assertEqual(flow._why([{**failed, "log": str(self.base / "gone.txt")}], 10),
-                         "`gate` failed (exit 2):\nline 300")  # no whole to read: the kept tail
-        self.assertEqual(flow._why([{"name": "gate", "code": 2, "blocking": True, "tail": []}], 10), "`gate` failed (exit 2)")
-        self.assertEqual(flow._why([{"name": "soft", "code": 2, "blocking": False, "tail": ["x"]}], 10), "")
+        self.assertEqual(why.split(":\n", 1)[1], failed["excerpt"])  # one excerpt, made when the command ended
+        self.assertEqual(flow._why([{"name": "gate", "code": 2, "blocking": True, "excerpt": ""}]), "`gate` failed (exit 2)")
+        self.assertEqual(flow._why([{"name": "soft", "code": 2, "blocking": False, "excerpt": "x"}]), "")
+
+    def test_what_a_failure_is_shown_by_keeps_the_line_that_names_it_however_long_the_output(self):
+        env = {**os.environ}
+        script = "echo 'FAIL: test_total (t.T)'; seq 1 400; exit 3"  # the line that names it is far above the end
+        failed = flow.run_action(self.base, {"name": "gate", "run": script}, env, self.base / "log.txt", lines=5)
+        shown = flow.failure_text([failed])
+        self.assertIn("FAIL: test_total (t.T)", shown)
+        self.assertIn("400", shown)
+        self.assertNotIn("tail", failed)  # no cut kept beside the excerpt
 
     def test_a_check_that_fails_is_told_with_the_lines_that_name_the_failure_first(self):
         strict = json.loads(json.dumps(FEATURE))
