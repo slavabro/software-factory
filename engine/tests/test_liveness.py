@@ -10,12 +10,16 @@ import unittest
 import uuid
 from datetime import timedelta
 from pathlib import Path
+from unittest import mock
 
 from temporalio import activity, workflow
 from temporalio.api.enums.v1 import EventType
 from temporalio.worker import UnsandboxedWorkflowRunner, Worker
 
 from factory_runtime.temporal import liveness
+
+from engine import worker as worker_mod
+from engine.settings import EngineSettings
 from factory_runtime.testing import time_skipping_env
 
 WORKFLOWS = Path(__file__).resolve().parents[1] / "engine" / "workflows"
@@ -71,6 +75,16 @@ class OneRule(unittest.TestCase):
     def test_a_beat_comes_at_the_sdks_own_throttle_pace(self):
         self.assertEqual(liveness.every(timedelta(seconds=10)), 8.0)
         self.assertIsNone(liveness.every(None))
+
+
+class EngineWorker(unittest.TestCase):
+    def test_the_engines_worker_carries_the_rule_once_at_its_settings_bound(self):
+        """Whichever builder runs, one Liveness, at engine.toml's bound: never two, never the runtime's default."""
+        with mock.patch.object(worker_mod, "Worker") as built:
+            worker_mod.make_worker(mock.Mock(), EngineSettings(heartbeat_timeout_seconds=7), versioned=False,
+                                   activities=[])
+        rules = [i for i in built.call_args.kwargs["interceptors"] if isinstance(i, liveness.Liveness)]
+        self.assertEqual([r.heartbeat_timeout for r in rules], [timedelta(seconds=7)])
 
 
 class Beats(unittest.IsolatedAsyncioTestCase):

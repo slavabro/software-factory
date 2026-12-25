@@ -7,7 +7,6 @@ steps running at once in a parallel process share the one call) and only when a 
 supersede activity only for a step with a `topic_key`, then the child with `REQUEST_CANCEL`. A child that ends in a status
 the step doesn't know fails the step with a non-retryable `DecisionStatusError`."""
 
-from datetime import timedelta
 from typing import Any, Awaitable, Callable, Dict, Optional
 
 from temporalio import workflow
@@ -15,6 +14,7 @@ from temporalio.exceptions import ApplicationError
 
 from factory_runtime.process import STEP_RETRY, ProcessWorkflowBase, StepContext, StepType
 from factory_runtime.process.once import once_per_cause
+from factory_runtime.process.steps import UNTIL_IT_ENDS
 
 # Pure Pydantic models: share the host's module objects instead of re-importing them in the sandbox on every load.
 with workflow.unsafe.imports_passed_through():
@@ -35,12 +35,10 @@ with workflow.unsafe.imports_passed_through():
 # The one activity a decision step with a `topic_key` runs before its child (never for a step without one, so existing
 # processes replay unchanged).
 SUPERSEDE_TOPIC_ACTIVITY = "supersede_topic_decision_activity"
-SUPERSEDE_TOPIC_TIMEOUT = timedelta(seconds=30)
 
 # The product's activity that resolves the decision defaults (origin, process_name, insight, content_type). Workflow code
 # never reads settings: the result lands in history, so replay stays deterministic.
 PROCESS_DEFAULTS_ACTIVITY = "resolve_process_defaults_activity"
-PROCESS_DEFAULTS_TIMEOUT = timedelta(seconds=10)
 
 _DEFAULTS_KEY = "decision_defaults"  # key in `wf.step_state` holding this run's defaults (`wf.once`)
 DECISION_STATUS_ERROR = "DecisionStatusError"  # a child status the step doesn't know fails the step with this type
@@ -52,7 +50,7 @@ async def _process_defaults(wf: ProcessWorkflowBase) -> Dict[str, Any]:
     async def fetch() -> Dict[str, Any]:
         found: Dict[str, Any] = await once_per_cause(lambda: workflow.execute_activity(
             PROCESS_DEFAULTS_ACTIVITY,
-            start_to_close_timeout=PROCESS_DEFAULTS_TIMEOUT,
+            start_to_close_timeout=UNTIL_IT_ENDS,
             retry_policy=STEP_RETRY,
             result_type=dict,
         ))
@@ -145,7 +143,7 @@ def make_decision_step(
                 await once_per_cause(lambda: workflow.execute_activity(
                     SUPERSEDE_TOPIC_ACTIVITY,
                     SupersedeTopicInput(topic_key=topic_key, superseded_by=decision_id),
-                    start_to_close_timeout=SUPERSEDE_TOPIC_TIMEOUT,
+                    start_to_close_timeout=UNTIL_IT_ENDS,
                     retry_policy=STEP_RETRY,
                     summary="Supersede open decision",
                 ))

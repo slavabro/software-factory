@@ -186,7 +186,8 @@ class EngineSettings:
 
     @property
     def temporal(self) -> TemporalSettings:
-        return TemporalSettings(task_queue=TASK_QUEUE, server_url=f"{self.server_host}:{self.server_port}", namespace=NAMESPACE)
+        return TemporalSettings(task_queue=TASK_QUEUE, server_url=f"{self.server_host}:{self.server_port}", namespace=NAMESPACE,
+                                heartbeat_timeout_seconds=self.heartbeat_timeout_seconds)  # the one liveness bound
 
     def repo_paths(self) -> list[Path]:
         return [Path(r).expanduser().resolve() for r in self.repos]

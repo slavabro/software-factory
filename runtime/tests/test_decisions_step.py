@@ -18,6 +18,7 @@ from factory_runtime.decisions.bindings.temporal.workflow import DecisionWorkflo
 from factory_runtime.decisions.core import ApprovalSignal, DecisionDefaults
 from factory_runtime.decisions.testing.fakes import InMemoryStore, RecordingExecutor, StaticCatalog
 from factory_runtime.process import BUILTIN_STEP_TYPES, ProcessWorkflowBase
+from factory_runtime.process.steps import UNTIL_IT_ENDS
 from factory_runtime.testing import make_worker, time_skipping_env
 
 
@@ -144,6 +145,21 @@ class StepTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.store.get(old.workflow_id).status, "SUPERSEDED")
         self.assertEqual((await first.result())["ask"]["outcome"], "superseded")
         await second.cancel()
+
+    async def test_the_steps_own_activities_run_until_they_end(self):
+        """The defaults and the supersede name no time of their own: the worker's liveness bound notices one lost."""
+        definition = process(topic_key="plan", process_name=None, insight=None)
+        definition["steps"][0].pop("process_name"); definition["steps"][0].pop("insight")
+        definition["metadata"] = {}
+        parent = await self.run_process(definition)
+        await self.decision_of("plan")
+        given = {a.activity_type.name: a.start_to_close_timeout.ToTimedelta()
+                 for e in (await parent.fetch_history()).events
+                 if e.HasField("activity_task_scheduled_event_attributes")
+                 for a in (e.activity_task_scheduled_event_attributes,)}
+        self.assertEqual(given, {"resolve_process_defaults_activity": UNTIL_IT_ENDS,
+                                 "supersede_topic_decision_activity": UNTIL_IT_ENDS})
+        await parent.cancel()
 
     async def test_a_step_without_a_topic_never_looks_for_one_to_replace(self):
         parent = await self.run_process(process())

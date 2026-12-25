@@ -36,7 +36,7 @@ from http import HTTPStatus
 from pathlib import Path
 from typing import Any
 
-from ... import tls
+from ... import runner, tls
 from ..model import Change, Draft, Task, change_problems, draft_problems
 from ..port import Adapter, Bucket, NotFound, Option, Refused, TrackerError, register
 from ..settings import TaskSettings
@@ -51,7 +51,6 @@ CATEGORY = {"new": "open", "indeterminate": "in_progress", "done": "done"}
 FIELDS = "summary,description,status,resolution,issuetype,priority,labels,fixVersions,parent,issuelinks,created," \
          "updated,resolutiondate,assignee,reporter,comment"
 MARKER = re.compile(r"\n*\[factory:moved-from (?P<old>[^\]]+)\]\s*$")
-TIMEOUT = 30
 
 
 def text_of(doc: Any) -> str:
@@ -119,7 +118,7 @@ class JiraTracker:
             headers={"Authorization": f"Basic {auth}", "Accept": "application/json",
                      "Content-Type": "application/json"})
         try:
-            with urllib.request.urlopen(request, timeout=TIMEOUT, context=tls.context()) as response:  # noqa: S310
+            with urllib.request.urlopen(request, timeout=runner.liveness_bound(), context=tls.context()) as response:  # noqa: S310
                 raw = response.read()
         except urllib.error.HTTPError as e:
             detail = e.read().decode(errors="replace")[:300]

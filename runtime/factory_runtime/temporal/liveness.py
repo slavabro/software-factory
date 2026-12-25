@@ -2,8 +2,10 @@
 carries it (`interceptors=[Liveness(bound)]`; the factory's engine: `Liveness.of(settings)`, engine.toml
 `heartbeat_timeout_seconds`).
 
-Every activity is scheduled with no time of its own (UNTIL_IT_ENDS) and the worker's one chosen liveness bound: what a
-step takes is its own, a worker that died is noticed within the bound, and the activity goes to its retry policy.
+Every activity on the worker's own task queue is scheduled with no time of its own (UNTIL_IT_ENDS) and the worker's one
+chosen liveness bound: what a step takes is its own, a worker that died is noticed within the bound, and the activity
+goes to its retry policy. An activity sent to another queue keeps the times its caller gave: whether that queue's worker
+beats is not this rule's to know.
 While any activity runs, its worker beats for it, so a stop (a cancel, which Temporal delivers on a heartbeat)
 reaches every activity, and its children go with it (the engine's process.py).
 
@@ -19,12 +21,13 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import contextvars
+import inspect
 from collections.abc import Callable
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
-from temporalio import activity
+from temporalio import activity, workflow
 from temporalio.worker import (
     ActivityInboundInterceptor,
     ActivityOutboundInterceptor,
@@ -36,12 +39,9 @@ from temporalio.worker import (
     WorkflowOutboundInterceptor,
 )
 
-from factory_runtime.process.steps import MAX_DURATION_SECONDS
+from factory_runtime.process.steps import UNTIL_IT_ENDS  # an activity's no time of its own, held alive by its beats
+from factory_runtime.temporal.settings import TemporalSettings
 
-# source: Temporal requires every activity to have a start_to_close or a schedule_to_close timeout (temporalio,
-# worker/_workflow_instance.py `_outbound_schedule_activity`). An activity has no time of its own: it takes the longest
-# duration there is (process.steps MAX_DURATION_SECONDS) and is held alive by its heartbeats alone.
-UNTIL_IT_ENDS = timedelta(seconds=MAX_DURATION_SECONDS)
 # An activity's heartbeats are sent at most every "per-activity heartbeat timeout * 0.8": a beat each such interval is
 # the slowest pace that keeps every window of the throttle holding one, so each reaches the server within the bound.
 # source: temporalio 1.38.0 worker/_worker.py, `default_heartbeat_throttle_interval`
@@ -94,16 +94,22 @@ class Liveness(Interceptor):
         self.heartbeat_timeout = heartbeat_timeout
 
     @classmethod
-    def of(cls, settings: Any) -> Liveness:
-        """The rule as settings give it (their `heartbeat_timeout_seconds`; the engine's: engine.toml): what every worker
-        that runs the engine's workflows carries, the engine's own and a test's alike."""
-        return cls(timedelta(seconds=settings.heartbeat_timeout_seconds))
+    def of(cls, settings: Any = None) -> Liveness:
+        """The rule as settings give it (their `heartbeat_timeout_seconds`; the engine's: engine.toml; none: the
+        runtime's own, TemporalSettings'): what every worker that runs the runtime's workflows carries, the engine's
+        own, a product's and a test's alike (WorkerDefinition.worker and testing.make_worker add it)."""
+        seconds = (settings or TemporalSettings).heartbeat_timeout_seconds
+        return cls(timedelta(seconds=seconds))
 
     def workflow_interceptor_class(self, input: WorkflowInterceptorClassInput) -> type[WorkflowInboundInterceptor]:
         bound = self.heartbeat_timeout
 
         class Outbound(WorkflowOutboundInterceptor):
             def start_activity(self, input: StartActivityInput) -> Any:
+                if input.task_queue and input.task_queue != workflow.info().task_queue:
+                    # another queue's worker runs it: whether that worker beats is not this rule's to know, so the
+                    # activity keeps exactly the times its caller gave
+                    return super().start_activity(input)
                 if not input.start_to_close_timeout:
                     input.start_to_close_timeout = UNTIL_IT_ENDS
                 input.heartbeat_timeout = input.heartbeat_timeout or bound
@@ -124,7 +130,8 @@ class Liveness(Interceptor):
 
         class Inbound(ActivityInboundInterceptor):
             def init(self, outbound: ActivityOutboundInterceptor) -> None:
-                super().init(Outbound(outbound))
+                self.sends = Outbound(outbound)
+                super().init(self.sends)
 
             async def execute_activity(self, input: ExecuteActivityInput) -> Any:
                 info = activity.info()
@@ -133,7 +140,13 @@ class Liveness(Interceptor):
                     return await self.next.execute_activity(input)
                 word = _Word(heard(info.activity_type, at=info.started_time.isoformat(timespec="microseconds")))
                 token = _WORD.set(word)
-                beating = asyncio.create_task(_beat(word, pace))
+                # the beats go the way the activity's own go (`activity.heartbeat`), but for an activity that runs on
+                # a thread: there the SDK points `activity.heartbeat` at a hop onto this loop, which a beat already on
+                # it would wait on for ever, so its beats go through the outbound chain itself
+                on_thread = not (inspect.iscoroutinefunction(input.fn)
+                                 or inspect.iscoroutinefunction(getattr(input.fn, "__call__", None)))
+                send = self.sends.heartbeat if on_thread else activity.heartbeat
+                beating = asyncio.create_task(_beat(send, word, pace))
                 try:
                     return await self.next.execute_activity(input)
                 finally:
@@ -143,8 +156,8 @@ class Liveness(Interceptor):
         return Inbound(next)
 
 
-async def _beat(word: _Word, pace: float) -> None:
+async def _beat(send: Callable[..., None], word: _Word, pace: float) -> None:
     """Beat with the activity's last word now, and every `pace` seconds after, until it ends."""
     while True:
-        activity.heartbeat(*word.now())
+        send(*word.now())
         await asyncio.sleep(pace)
