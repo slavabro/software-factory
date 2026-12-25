@@ -70,7 +70,6 @@ CREATE INDEX IF NOT EXISTS runs_started ON runs(started);  -- the latest runs, r
 CREATE INDEX IF NOT EXISTS runs_open ON runs(started) WHERE ended IS NULL;  -- the open runs (open_runs: wake, places)
 CREATE INDEX IF NOT EXISTS runs_execution ON runs(execution);  -- a workflow's run (started_by, a start's retry)
 CREATE INDEX IF NOT EXISTS hooks_run ON hooks(run, seq);  -- a run's hooks (hooks, waits, woke)
-CREATE INDEX IF NOT EXISTS runs_workflow ON runs(workflow);  -- the run a workflow started (find workflow=)
 CREATE INDEX IF NOT EXISTS runs_handover ON runs(json_extract(data, '$.handover'));  -- a handover's run (find data=)
 """
 BILLING = ("plan", "billed")  # plan: the principal's subscription (an equivalent cost); billed: pay per call
@@ -417,7 +416,8 @@ def _load(con: sqlite3.Connection, row: tuple) -> Run:
     return _loads(con, [row])[0]
 
 
-FIND_BY = ("process", "target", "subject", "executor", "workflow", "execution")  # columns `find` matches, each indexed
+FIND_BY = ("process", "target", "subject", "executor", "execution")  # columns `find` matches, each indexed
+# (a workflow's run is Temporal's to say: the flow workflow's `status` query names it)
 FIND_DATA = ("handover",)  # keys of a run's data `find` matches (runs_handover)
 
 
