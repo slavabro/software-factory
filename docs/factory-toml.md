@@ -409,7 +409,8 @@ default, so a project without the section is complete.
 max_parallel = 3             # task runs working at once in this project, however started; one waiting for a person holds
                              # no place. Default: none of its own, only the machine's
 kinds = []                   # the task kinds it takes ([[kinds]] ids); empty: every kind
-flows = ["quick-change"]     # besides the kind's own flow and the main one, for a simple task that may skip your approval
+flows = ["quick-change"]     # besides the kind's own flow and the main one, for a simple task that may skip your approval;
+                             # not given: every flow whose file says "simple": true (the factory's quick-change does)
 auto_approve = "standard"    # the highest level that may skip the design approval: "simple", "standard", "" (always ask)
 ask_kinds = []               # kinds that always ask for the design approval, whatever their level
 ```
@@ -418,6 +419,9 @@ The levels (`simple`, `standard`, `complex`) and the red flags that make any tas
 `factory:triage-tasks` skill; a project adds its own in `<sdlc dir>/guidance/triage-tasks.md`. A design approval is
 skipped only when the level allows it **and** the design review kept `auto-ok.md`; the merge approval is never skipped. Save it
 through a pull request with the `settings.change` action, kind `dispatch` (numbers as they are, lists space-separated).
+
+How many items a short list shows besides what needs you is `glance` in `engine.toml`, a display setting
+([design-system.md](designs/design-system.md), "What a short list shows").
 
 A machine has a limit of its own over every project on it: `max_parallel` in `engine.toml` (default: its cores; each
 place holds a worktree, an agent session and the project's environment, so raising it costs that much more memory
@@ -455,17 +459,21 @@ its own:
 
 - **Over a limit, no new task starts.** Dispatch holds every approved task, and the Backlog says why: "the line is
   over a limit, and only a fix to it starts", with the number and its limit.
-- **Fixes to the line itself still pass.** A fix to the line is a task whose kind belongs to the *release* department
-  (`[[kinds]]` in the tasks settings): it lands work, so it is the pull requests, the gate, CI and the deploys. Give
-  such a task that kind and dispatch starts it while the line is stopped.
+- **Fixes to the line itself still pass.** A fix to the line is a task whose kind belongs to a department the org marks
+  `fixes_line = true` (`[[kinds]]` in the tasks settings; by default the *release* department, which lands work: the
+  pull requests, the gate, CI and the deploys; the user file's `[[org.departments]]` may mark another). Give such a
+  task that kind and dispatch starts it while the line is stopped.
 - **It ends when the number is back under its limit**, read again at every dispatch look, or **when you say so**: a
-  task you start by hand is never held (the stop holds dispatch, never you), and a limit you change through the
+  task you start by hand is never held (the stop holds dispatch, never you); a limit you change through the
   `settings.change` action, kind `limits`, is in force once its pull request merges, with a date, a diff and a way
-  back.
+  back; and support's case asks you whether to end the stop (operation `end-stop`, always asked unless
+  `[support] operations` says otherwise). Your yes ends it for the numbers over at that moment while they stay over;
+  once they are back under, a new crossing stops the line again. The limits read says which crossings you ended
+  (`ended`) and which still stop the line (`stops`).
 - **You hear of it**: with support on, a crossing opens one case in the Inbox (`support.reported`, key `limits`), and
   it clears when the line is back under every limit.
-- **Seen**: `factory engine get /projects/{project}/limits` gives each number, its limit, what it rests on and which
-  are crossed. A number resting on fewer than 3 tasks, runs or landings crosses nothing; one change open too long is
+- **Seen**: `factory engine get /projects/{project}/limits`, and the project's Line tab on the Desk, give each number,
+  its limit, what it rests on and which are crossed. A number resting on fewer than 3 tasks, runs or landings crosses nothing; one change open too long is
   enough for `open_hours`.
 
 **Why these defaults.** They were read off the run log of the week of 15 to 22 December, when the factory's own line
@@ -520,6 +528,21 @@ Conventional takes its type from the task's kind: `feature` is `feat` and `bug` 
 (https://www.conventionalcommits.org/en/v1.0.0/) defines them; any other kind is its own type (`upkeep(#12): …`), and a
 run with no task takes its flow's id (`upgrade: Upgrade dependencies`). The task as its scope, the task's title as the
 description; the body names the files, the step and run it came from, and ends with the reference ("Part of #12").
+
+## How much of a long output is told (`[logs]`)
+
+A step's failed command, a stopped agent's commands, a failed CI log and what support reads about a case are each told
+as an excerpt (`sfactory/excerpt.py`, the one owner): the lines that name a failure first (a test runner's `FAIL:` or
+`FAILED` line, a compiler's `path:line: error`, GitHub's `##[error]`), then the end, where a run says how it ended. A
+note heads it: how many lines there were and where the whole is, a file the reader can open or a CI run's link. An
+output that fits is told whole.
+
+```toml
+[logs]
+excerpt_lines = 150   # the lines of an excerpt
+```
+
+What a cause is (whether a step failed the same way twice) never depends on this number.
 
 ## Merged branches (`[branches]`)
 
@@ -593,7 +616,6 @@ max_handling = 1         # cases taken at once
 verify_minutes = 30      # how long an operation must hold when nothing says it worked
 reopen_hours = 24        # the same cause within this time is the same case again
 stuck_minutes = 240      # an open run with no change for this long is stuck
-log_lines = 150          # the end of a failed log an agent is given
 operations = { sync-branch = "auto", rerun-ci = "off" }   # auto | ask | off
 
 [support.flows]               # another flow for every step of one kind of case
@@ -670,6 +692,13 @@ across the departments. The same sections live in two places:
 | `~/.config/solo/factory.toml` (`FACTORY_USER_CONFIG`; only these sections) | the org (rename, describe or extend a department, add one, map any skill), overall budgets |
 | a repo's `.factory.toml` | `[org.skills]` / `[org.agents]` / `[org.capabilities]` for the repo's own names only, its budgets (they count only its spend), `[cost]` keys that win for its turns, `[efficiency] runtime_usage` |
 
+The user file is shown and changed from every face: the Desk's Costs page (spend, budgets, the org) and Machines page
+(this machine's `[machine]`), the API's `user-settings` read and `user-set` action, and `factory engine get
+user-settings` / `factory engine do user-set cost.plan_monthly_usd=100`. It is yours, not a repository's, so a
+change is written at once and logged, under a lock, with the rest of the file kept as written; the readers every run
+uses check it first, and it is written whole or not at all. A table is given as its TOML, with its header
+(`sfactory/usersettings.py`).
+
 ### The org
 
 The default org ships with the factory (`plugins/factory/sfactory/org.toml`), in the shape of a product's org
@@ -706,6 +735,7 @@ name = "UX and design"
 skills = ["mockup"]
 agents = ["ux-reviewer"]          # subagent types
 capabilities = []
+fixes_line = false                # its tasks fix the line: dispatch starts them over a limit ([limits])
 
 [org.skills]                      # any skill, for every project
 review-pr = "quality"

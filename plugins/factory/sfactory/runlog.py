@@ -38,7 +38,7 @@ import json
 import os
 import re
 import sqlite3
-from collections.abc import Iterable, Sequence
+from collections.abc import Iterable, Iterator, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -71,7 +71,7 @@ CREATE INDEX IF NOT EXISTS runs_started ON runs(started);  -- the latest runs, r
 CREATE INDEX IF NOT EXISTS runs_open ON runs(started) WHERE ended IS NULL;  -- the open runs (open_runs: wake, places)
 CREATE INDEX IF NOT EXISTS runs_execution ON runs(execution);  -- a workflow's run (started_by, a start's retry)
 CREATE INDEX IF NOT EXISTS runs_workflow ON runs(workflow);  -- the run a face started (of_workflow)
-CREATE INDEX IF NOT EXISTS hooks_run ON hooks(run, seq);  -- a run's hooks (hooks, waits, woke)
+CREATE INDEX IF NOT EXISTS hooks_run ON hooks(run, seq);  -- a run's hooks (hooks, waits)
 CREATE INDEX IF NOT EXISTS runs_handover ON runs(json_extract(data, '$.handover'));  -- a handover's run (find data=)
 """
 BILLING = ("plan", "billed")  # plan: the principal's subscription (an equivalent cost); billed: pay per call
@@ -90,12 +90,6 @@ def db_path() -> Path:
 
 
 NUMBERS = "CREATE TABLE last(prefix TEXT PRIMARY KEY, n INTEGER NOT NULL);"  # the run-ids store's one table
-# the trigger-reads store's one table: each read a flow that decides at its trigger made (sdlc.trigger_read), what it
-# found (idle: nothing to do), what it said and the run it started ("" none: it was idle, or its start was refused)
-READS = ("CREATE TABLE IF NOT EXISTS reads(project TEXT NOT NULL, process TEXT NOT NULL, at TEXT NOT NULL, "
-         "trigger TEXT NOT NULL, event TEXT NOT NULL, idle INTEGER NOT NULL, said TEXT NOT NULL, run TEXT NOT NULL);")
-READS_INDEXES = "CREATE INDEX IF NOT EXISTS reads_flow ON reads(project, process, at);"  # a flow's reads in a window
-
 
 def now() -> str:
     return dt.datetime.now(dt.timezone.utc).isoformat(timespec="microseconds")
@@ -380,11 +374,17 @@ def take(run_id: str, slots: Slots) -> Place:
 
 
 def connect() -> sqlite3.Connection:
-    return _store(db_path(), SCHEMA, INDEXES)
+    return store(db_path(), SCHEMA, INDEXES)
 
 
-def _store(path: Path, schema: str, indexes: str = "") -> sqlite3.Connection:
-    """The run log, or a store beside it (run-ids, trigger-reads): a write waits this long for the one before it."""
+def beside(name: str) -> Path:
+    """The file of the store `name` in the run log's state folder (sfactory/stores.py)."""
+    return stores.path(_state(), name)
+
+
+def store(path: Path, schema: str, indexes: str = "") -> sqlite3.Connection:
+    """The run log, or a store beside it (the run-ids, the trigger-reads, the line's ended stops): a write waits this
+    long for the one before it."""
     return stores.open_db(path, schema, timeout=30, indexes=indexes)
 
 
@@ -428,12 +428,9 @@ FIND_BY = ("process", "target", "subject", "executor", "execution")  # columns `
 FIND_DATA = ("handover",)  # keys of a run's data `find` matches (runs_handover)
 
 
-def find(project: str = "", *, since: dt.datetime | str | None = None, open_only: bool = False,
-         newest_first: bool = False, limit: int = 0, data: dict[str, str] | None = None, **match: str) -> list[Run]:
-    """The runs that match, through the run log's indexes, each with its steps (one read per batch): of `project`
-    ("" every project), started at `since` or later, only those not ended, the columns in `match` (FIND_BY) and
-    the data keys in `data` (FIND_DATA) equal; oldest first, or newest first; at most `limit` (0 all). The one way a
-    caller looks for runs, so what it reads grows with what it asks for, never with the log's history."""
+def _where(project: str, since: dt.datetime | str | None, open_only: bool, data: dict[str, str] | None,
+           match: dict[str, str]) -> tuple[str, list[Any]]:
+    """The WHERE clause of `find` and `each`, and its values."""
     if bad := set(match) - set(FIND_BY) | set(data or {}) - set(FIND_DATA):
         raise RunLogError(f"find matches {FIND_BY} and data {FIND_DATA}, not {sorted(bad)}")
     where, args = [], []
@@ -452,11 +449,35 @@ def find(project: str = "", *, since: dt.datetime | str | None = None, open_only
         args.append(when.astimezone(dt.timezone.utc).isoformat(timespec="microseconds"))
     if open_only:
         where.append("ended IS NULL")
-    sql = (f"SELECT {RUN_COLUMNS} FROM runs" + (" WHERE " + " AND ".join(where) if where else "")
-           + f" ORDER BY started{' DESC' if newest_first else ''}" + (" LIMIT ?" if limit else ""))
+    return (" WHERE " + " AND ".join(where) if where else ""), args
+
+
+def find(project: str = "", *, since: dt.datetime | str | None = None, open_only: bool = False,
+         newest_first: bool = False, limit: int = 0, data: dict[str, str] | None = None, **match: str) -> list[Run]:
+    """The runs that match, through the run log's indexes, each with its steps (one read per batch): of `project`
+    ("" every project), started at `since` or later, only those not ended, the columns in `match` (FIND_BY) and
+    the data keys in `data` (FIND_DATA) equal; oldest first, or newest first; at most `limit` (0 all). The one way a
+    caller looks for runs, so what it reads grows with what it asks for, never with the log's history."""
+    where, args = _where(project, since, open_only, data, match)
+    sql = (f"SELECT {RUN_COLUMNS} FROM runs{where} ORDER BY started{' DESC' if newest_first else ''}"
+           + (" LIMIT ?" if limit else ""))
     con = connect()
     try:
         return _loads(con, con.execute(sql, [*args, *([limit] if limit else [])]).fetchall())
+    finally:
+        con.close()
+
+
+def each(project: str = "", *, since: dt.datetime | str | None = None, data: dict[str, str] | None = None,
+         **match: str) -> Iterator[Run]:
+    """The runs `find` matches, newest first, read as the caller walks them: a run (and its steps) is read only when
+    it is reached, so a caller that stops at the first that differs reads what it looked at, however long the log."""
+    where, args = _where(project, since, False, data, match)
+    con = connect()
+    try:
+        rows = con.execute(f"SELECT {RUN_COLUMNS} FROM runs{where} ORDER BY started DESC", args)
+        for row in rows:
+            yield _load(con, row)
     finally:
         con.close()
 
@@ -600,7 +621,7 @@ def _named(con: sqlite3.Connection, run: Run) -> Run:
     taken = [row[0][len(prefix):] for row in
              con.execute("SELECT id FROM runs WHERE id >= ? AND id < ?", (prefix, prefix + "\x7f"))]
     here = max((int(s, 16) for s in taken if re.fullmatch(r"[0-9a-f]+", s)), default=-1) + 1
-    with contextlib.closing(_store(stores.path(_state(), "run-ids"), NUMBERS)) as numbers:
+    with contextlib.closing(store(beside("run-ids"), NUMBERS)) as numbers:
         numbers.execute("BEGIN IMMEDIATE")
         last = numbers.execute("SELECT n FROM last WHERE prefix=?", (prefix,)).fetchone()
         n = max(here, last[0] + 1 if last else 0)
@@ -740,31 +761,8 @@ def hook(run_id: str, seq: int, phase: str, name: str, kind: str, code: int, sec
         con.close()
 
 
-def woke(run_id: str, seq: int, event: str, at: str = "") -> None:
-    """The event step `seq` waited for came (`at`: when it happened, by its source; "" now): a WOKE hook at that time,
-    its seconds how long after it the engine heard it, the wait's dead part. The same event at the same time again
-    (a send repeated) adds nothing."""
-    heard = now()
-    try:
-        happened = parse_ts(at) or parse_ts(heard)
-    except ValueError:  # a source's time that can't be read: when it was heard, with no lag
-        happened, at = parse_ts(heard), ""
-    assert happened is not None
-    at = at or heard
-    lag = max((parse_ts(heard) - happened).total_seconds(), 0.0)  # type: ignore[operator]
-    con = connect()
-    try:
-        with con:
-            if con.execute("SELECT 1 FROM hooks WHERE run=? AND seq=? AND phase=? AND name=? AND ts=?",
-                           (run_id, seq, WOKE, event, at)).fetchone() is None:
-                con.execute("INSERT INTO hooks VALUES(?,?,?,?,?,?,?,?)", (run_id, seq, WOKE, event, "event", 0, lag, at))
-    finally:
-        con.close()
-
-
 WAITED = "waited"  # a hook phase: inside an agent step, a person's answer to its question was waited for (`seconds`)
-WOKE = "woke"  # a hook phase: the event a step waited for came; its time is the event's own, its seconds the lag to hear it
-NOT_CHECKS = (WAITED, WOKE)  # hook phases that record a step's time, not a command it ran
+NOT_CHECKS = (WAITED,)  # hook phases that record a step's time, not a command it ran
 
 
 def checks(hooks: list[dict]) -> list[dict]:
@@ -967,19 +965,19 @@ def streak(project: str, process: str, step: str) -> int:
     record): one that carried a note ends the count, as a change does. Self-approvals don't count, and the count starts again after the step last lost its trust (D-8)."""
     lost = trust_lost(project, process, step)
     con = connect()
+    count = 0
     try:
-        rows = con.execute(
+        rows = con.execute(  # read newest first, a row at a time, up to the first answer that ends the count
             "SELECT s.result, COALESCE(o.note, '') FROM steps s JOIN runs r ON r.id = s.run "
             "LEFT JOIN outputs o ON o.run = s.run AND o.seq = s.seq WHERE r.project=? AND r.process=? AND s.step=? "
-            "AND s.ended IS NOT NULL AND s.auto = 0 AND s.ended > ? ORDER BY s.ended DESC LIMIT 500",
-            (project, process, step, lost["at"] if lost else "")).fetchall()
+            "AND s.ended IS NOT NULL AND s.auto = 0 AND s.ended > ? ORDER BY s.ended DESC",
+            (project, process, step, lost["at"] if lost else ""))
+        for result, note in rows:
+            if result != "approved" or note.strip():
+                break
+            count += 1
     finally:
         con.close()
-    count = 0
-    for result, note in rows:
-        if result != "approved" or note.strip():
-            break
-        count += 1
     return count
 
 
@@ -1038,9 +1036,10 @@ def open_runs() -> list[Run]:
         con.close()
 
 
-def recent(limit: int = 20, project: str = "") -> list[Run]:
-    """The latest runs of every process on this machine, newest first; of one project when named."""
-    return find(project, newest_first=True, limit=limit)
+def recent(limit: int | None = None, project: str = "") -> list[Run]:
+    """The runs of every process on this machine, newest first (the latest `limit` when given); of one project when
+    named."""
+    return find(project, newest_first=True, limit=limit or 0)
 
 
 def started_since(when: dt.datetime) -> list[Run]:
@@ -1087,48 +1086,3 @@ def reasons(project: str, since: dt.datetime | None = None) -> dict[tuple[str, i
         return {(run, seq): note for run, seq, note in con.execute(sql, args).fetchall()}
     finally:
         con.close()
-
-
-@dataclass(frozen=True)
-class TriggerRead:
-    """One read of a flow that decides at its trigger: when, what started it, what it found, and the run it started
-    ("" none)."""
-
-    at: str
-    trigger: str
-    event: str
-    idle: bool  # it found nothing to do: no run started
-    said: str
-    run: str
-
-
-def read_at_trigger(project: str, process: str, trigger: str, event: str, idle: bool, said: str,
-                    run: str = "") -> None:
-    """Record a read a flow made at its trigger (flow_start): every one, whether it started a run or not."""
-    with contextlib.closing(_store(stores.path(_state(), "trigger-reads"), READS, READS_INDEXES)) as con, con:
-        con.execute("INSERT INTO reads VALUES(?,?,?,?,?,?,?,?)",
-                    (project, process, now(), trigger, event, int(idle), said, run))
-
-
-def trigger_reads(project: str, process: str, since: str = "") -> list[TriggerRead]:
-    """The reads a flow made at its trigger since `since` (all when ""), oldest first."""
-    with contextlib.closing(_store(stores.path(_state(), "trigger-reads"), READS, READS_INDEXES)) as con:
-        rows = con.execute("SELECT at, trigger, event, idle, said, run FROM reads WHERE project=? AND process=? AND at>=? "
-                           "ORDER BY at", (project, process, since)).fetchall()
-    return [TriggerRead(at, trigger, event, bool(idle), said, run) for at, trigger, event, idle, said, run in rows]
-
-
-# a flow's reads at its trigger since a time, counted in the database through reads_flow: (looked, started a run,
-# found nothing), then the last read that found nothing
-TRIGGER_COUNTS = ("SELECT COUNT(*), COUNT(NULLIF(run, '')), COALESCE(SUM(idle), 0) FROM reads "
-                  "WHERE project=? AND process=? AND at>=?",
-                  "SELECT at, said FROM reads WHERE project=? AND process=? AND at>=? AND idle=1 ORDER BY at DESC LIMIT 1")
-
-
-def trigger_read_counts(project: str, process: str, since: str = "") -> tuple[int, int, int, str, str]:
-    """(looked, started a run, found nothing, the last that found nothing's time and words) over the reads a flow made
-    at its trigger since `since` (all when ""): what its page shows, counted where the rows are."""
-    with contextlib.closing(_store(stores.path(_state(), "trigger-reads"), READS, READS_INDEXES)) as con:
-        looked, started, idle = con.execute(TRIGGER_COUNTS[0], (project, process, since)).fetchone()
-        last = con.execute(TRIGGER_COUNTS[1], (project, process, since)).fetchone() or ("", "")
-    return int(looked), int(started), int(idle), str(last[0]), str(last[1])

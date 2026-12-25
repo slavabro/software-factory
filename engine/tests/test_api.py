@@ -18,8 +18,8 @@ from unittest import mock
 from engine import actions, api, backlog, cli, ops, tokens
 from engine import settings as settings_mod
 from engine.desk import pages
-from engine.factory import install
-from engine.readings import Reader, Reading, Readings
+from engine.factory import causes as factory_causes, install
+from engine.readings import READERS, Reader, Reading, Readings
 from tests import STATE
 from tests.test_desk import Isolated, Served
 from tests.test_flows_desk import Fixture
@@ -87,6 +87,16 @@ class JsonFieldsTest(unittest.TestCase):
         with self.assertRaises(api.Refused):
             api.fields_of({"order": ["pool", "hosted"]})
 
+    def test_a_long_list_is_paged_never_cut(self):
+        """Values E: a read pages through every item, newest first (`per` and `page`); none is out of reach."""
+        items = list(range(1, 451))
+        self.assertEqual(api._paged(items, {}), items[:100])  # the list's default page (listview.Spec.per)
+        self.assertEqual(api._paged(items, {"per": "200", "page": "3"}), items[400:])
+        self.assertEqual(api._paged(items, {"per": "200", "page": "4"}), [])
+        for wrong in ({"per": "0"}, {"page": "-1"}, {"per": "many"}):
+            with self.assertRaises(api.Refused):
+                api._paged(items, wrong)
+
     def test_a_window_is_every_record_unless_one_is_asked_for_and_a_wrong_one_is_refused(self):
         self.assertEqual([api._window(p) for p in ({}, {"days": ""}, {"days": "all"}, {"days": "40000"})],
                          [None, None, None, 40000])  # no ceiling: the window is the asker's
@@ -120,6 +130,18 @@ class ServedApiTest(unittest.TestCase, Isolated, Served):
         status, got, text = self.get(path, method=method, cookie="", headers=headers,
                                      body=json.dumps(body).encode() if body is not None else b"")
         return status, got, json.loads(text) if text else None
+
+    def test_how_many_a_list_shows_is_an_engine_setting_like_the_others(self):
+        """Values area 10, group E: `glance` is read and changed with the engine's other settings (engine-set), in
+        every face; a wrong value is refused and nothing is written."""
+        status, _, out = self.call("POST", "/api/v1/engine/settings", self.act, {"glance": "0"})
+        self.assertNotEqual(status, 200)
+        self.assertNotIn("glance", install.settings())
+        status, _, out = self.call("POST", "/api/v1/engine/settings", self.act, {"glance": "6"})
+        self.assertEqual(status, 200, out)
+        self.assertEqual(settings_mod.load().glance, 6)
+        status, _, out = self.call("POST", "/api/v1/engine/settings", self.act, {"glance": ""})
+        self.assertEqual((status, settings_mod.load().glance), (200, 4))  # empty: back to its default
 
     def test_a_token_is_needed_and_its_scope_decides(self):
         status, headers, out = self.call("GET", "/api/v1/machines", None)
@@ -236,6 +258,27 @@ class ServedApiTest(unittest.TestCase, Isolated, Served):
         self.assertEqual(settings_mod.load().feeds, {"machine/delivery": {"pull_seconds": 20}})  # refused: nothing written
         self.assertEqual(self.call("GET", "/api/v1/engine/feeds", self.read)[0], 503)  # no engine answering here: said
 
+    def test_how_fresh_each_reading_is_kept_is_read_and_set_through_the_one_table(self):
+        status, _, out = self.call("GET", "/api/v1/engine/readings", self.read, None)
+        self.assertEqual(status, 200)
+        rows = {r["kind"]: r for r in out["data"]}
+        self.assertEqual(set(rows), set(READERS))
+        self.assertEqual(rows["github.ci"]["fresh_seconds"], READERS["github.ci"].fresh)
+        path = "/api/v1/engine/readings/set"
+        body = {"kind": "github.ci", "fresh_seconds": "120"}
+        status, _, out = self.call("POST", path + "/preview", self.read, body)
+        self.assertEqual((status, settings_mod.load().readings), (200, {}))  # a preview writes nothing
+        status, _, out = self.call("POST", path, self.act, body)
+        self.assertEqual((status, out["data"]["action"]), (200, "reading-setting"))
+        self.assertEqual(settings_mod.load().readings, {"github.ci": {"fresh_seconds": 120}})
+        stale = str(int(READERS["github.ci"].stale))
+        for bad in ({"kind": "github.ci", "fresh_seconds": "0"}, {"kind": "nothing", "fresh_seconds": "30"},
+                    {"kind": "github.ci", "fresh_seconds": stale}, {"kind": "github.ci"}):
+            self.assertEqual(self.call("POST", path, self.act, bad)[0], 400, bad)
+        status, _, out = self.call("GET", "/api/v1/engine/readings", self.read, None)
+        self.assertEqual({r["kind"]: r["fresh_seconds"] for r in out["data"]}["github.ci"], 120)  # in force at once
+        status, _, out = self.call("POST", "/api/v1/engine/readings/again", self.act, {})
+        self.assertEqual((status, out["data"]["tried_again"]), (200, 0))  # nothing failed: nothing to try again
     def test_the_engines_settings_are_set_through_the_one_action_checked_and_previewed(self):
         """engine.toml's own keys (api.ENGINE_SET: not those with an action of their own, nor the fleet's identity):
         each typed by its default, an empty one back to its default, a field that holds left out, the Desk's address
@@ -265,6 +308,12 @@ class ServedApiTest(unittest.TestCase, Isolated, Served):
         self.assertNotIn("world_pause_seconds", install.settings())
         status, _, out = self.call("GET", "/api/v1/engine/deploy-source", self.read)
         self.assertEqual((status, out["data"]["from"]), (200, "origin"))
+
+    def test_the_failure_classes_are_read_with_what_each_means(self):
+        status, _, out = self.call("GET", "/api/v1/causes", self.read)
+        self.assertEqual(status, 200)
+        self.assertEqual([c["class"] for c in out["data"]], list(factory_causes.CLASSES))
+        self.assertTrue(all(c["means"] for c in out["data"]))
 
     def test_another_machine_manages_the_engines_deploy_source_through_the_api_alone(self):
         # The engine runs on one machine; a person on another uses `factory fleet do …`, which is only the API with their
@@ -328,7 +377,7 @@ class BaseFlowReadTest(unittest.TestCase, Isolated, Served):
         self.assertEqual(status, 200, out)
         self.assertEqual((out["data"]["project_id"], out["data"]["home"], out["data"]["editable"]), ("", "", False))
         self.assertEqual([x["id"] for x in out["data"]["plan"]],
-                         ["upgrade", "file-tasks", "moved", "deprecations.run", "open-pr", "checks"])
+                         ["plan", "upgrade", "file-tasks", "moved", "deprecations.run", "open-pr", "checks"])
         status, out = self.call("/api/v1/flows/mine?home=local/web")
         self.assertEqual(status, 200, out)
         self.assertEqual((out["data"]["project_id"], out["data"]["home"]), ("", "local/web"))
@@ -339,6 +388,15 @@ class BaseFlowReadTest(unittest.TestCase, Isolated, Served):
         with mock.patch.object(ops, "flows_view", lambda s: replace(real(s), roots={})):
             status, out = self.call("/api/v1/flows/mine?home=local/web")
         self.assertEqual((status, out["error"]["message"]), (400, "local/web can't be read"))
+
+    def test_the_blocks_a_step_can_be_made_of_are_read_as_the_add_step_page_lists_them(self):
+        status, out = self.call("/api/v1/projects/local/web/blocks")
+        self.assertEqual(status, 200, out)
+        refs = {b["ref"]: b for b in out["data"]}
+        self.assertIn("factory:approve", refs)
+        verify = refs["factory:verify"]
+        self.assertEqual((verify["kind"], bool(verify["does"])), ("script", True))
+        self.assertTrue({"runs_in", "needs", "outcomes", "defaults"} <= set(verify))
 
 
 class CliTableTest(unittest.TestCase):
@@ -377,12 +435,12 @@ class FlowsReadTest(Fixture, unittest.TestCase):
                           readings=self.desk.readings)
             shown = api.encode(api.run(entry, ctx, values))
         self.assertEqual(read.call_count, 1)
-        kept = self.desk.readings.of("flows.figures").peek("all")
+        kept = self.desk.readings.of("flows.figures").peek(None)  # every run: no window asked for
         upgrade = next(x for x in shown["entries"] if x["id"] == "upgrade" and not x["home"])
         self.assertEqual(upgrade["figures"], api.encode(kept.value.by_flow[("", "upgrade")]))
         self.assertEqual(upgrade["figures"]["missing"], [])
         self.assertEqual(shown["figures_as_of"], kept.read_at)
-        self.assertEqual(shown["figures_since"], kept.value.since.isoformat())
+        self.assertIsNone(shown["figures_since"])  # no window: from the first run
         self.assertEqual((shown["figures_error"], shown["figures_unread"]), ("", []))
         unread = Readings()
         with mock.patch.object(unread, "ask", return_value=Reading()):
@@ -485,7 +543,31 @@ class FlowsReadTest(Fixture, unittest.TestCase):
         self.assertEqual((read["held"], [e["pr"] for e in read["queue"]], [e["pr"] for e in read["recent"]]),
                          ("main's checks are red", [4], [5]))
         self.assertEqual((read["queue"][0]["reason"], read["recent"][0]["reason"]), ("waiting its turn", "checks failed"))
-        self.assertEqual(len(read["recent"][0]["log"].splitlines()), 40)
+        self.assertEqual(read["recent"][0]["log"], "x\n" * 100)  # kept as the excerpt it was made: told as kept
+
+    def test_every_deploy_is_read_a_page_at_a_time(self):
+        deploys = [ops.DeployRun(f"202611{n:02}T090000Z", "", "done", 0, {}) for n in range(28, 1, -1)]
+        ctx = api.Ctx(self.settings, "cli", lambda op: self.fail("a read needs no engine"), readings=Readings())
+        entry, values, _ = api.match("GET", "/engine/deploys")
+        with mock.patch.object(ops, "recent_deploys", return_value=deploys):
+            self.assertEqual(len(api.encode(api.run(entry, ctx, values))), 27)
+            page = api.encode(api.run(entry, ctx, {"per": "10", "page": "3"}))
+        self.assertEqual([d["deploy_id"][:8] for d in page], [f"202611{n:02}" for n in range(8, 1, -1)])
+        self.assertEqual(api.match("GET", "/engine/deploys/20261128T090000Z")[0].name, "deploy")
+
+    def test_every_change_that_left_the_lane_is_read_a_page_at_a_time(self):
+        """No count cuts what left the lane: support reads every change put out (a case each), and the API pages them."""
+        from sfactory.merge import queue as lane_queue
+
+        for n in range(1, 26):
+            lane_queue.put(lane_queue.queue("local/web", n, f"{n:040}", f"pr {n}"), state=lane_queue.OUT,
+                           outcome="checks", reason="checks failed")
+        self.assertEqual(len(ops.landing(self.settings, "local/web")["recent"]), 25)
+        ctx = api.Ctx(self.settings, "cli", lambda op: self.fail("a read needs no engine"), readings=Readings())
+        entry, values, _ = api.match("GET", "/projects/local/web/landing")
+        self.assertEqual(len(api.encode(api.run(entry, ctx, values))["recent"]), 25)
+        page = api.encode(api.run(entry, ctx, {**values, "per": "10", "page": "3"}))["recent"]
+        self.assertEqual(len(page), 5)
 
 
 if __name__ == "__main__":

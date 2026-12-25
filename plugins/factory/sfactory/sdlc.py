@@ -106,7 +106,7 @@ PRODUCTION_ACTS = {"pause": "pauses releases into the run's environment",
                    "request": "asks the deploy record to roll a release out through the run's environment"}
 PRODUCTION = "production"  # the resource a production block touches: no other block may name it
 PROCESS_KEYS = frozenset({"name", "description", "department", "runs_in", "triggers", "limits", "steps", "copied_from", "parallel",
-                          "starts_at", "coalesce"})
+                          "starts_at", "coalesce", "simple"})
 PATCH_FLOW_KEYS = frozenset({"extends", "patch", "name", "description", "department", "runs_in", "triggers", "limits"})
 # A factory block or flow that was renamed keeps its old id here for a release, so a project's flow that names it still runs and
 # `check` says what to change: {"factory:old-id": "factory:new-id"}. Step ids and block ids of the shipped flows are a contract.
@@ -166,7 +166,15 @@ class Catalog:
     unattended: str = ""  # said once to every agent step the engine runs: nobody is there to answer a question
     review_sets: dict[str, dict[str, Any]] = field(default_factory=dict)  # id -> name, views, detail
     actions: dict[str, dict[str, Any]] = field(default_factory=dict)  # id -> name, does, on, flow, needs, inputs
+    windows: dict[str, tuple[int, int]] = field(default_factory=dict)  # model -> (context, output), in tokens
     roles: dict[str, str] = field(default_factory=dict)  # a step's part in a flow, said by its block -> what it means
+
+    def fits(self, model: str, text: str) -> bool:
+        """Whether `text` fits the prompt room of `model`'s window (its context less its longest reply); a model whose
+        window is not known fits nothing. A token stands for one byte of text or more, so counting bytes never
+        says a prompt fits that does not."""
+        context, output = self.windows.get(model, (0, 0))
+        return len(text.encode()) <= context - output
 
 
 @dataclass
@@ -249,7 +257,7 @@ def load_catalog(directory: Path = FACTORY_DIR) -> Catalog:
     lists = ("models", "asks", "executors", "human_outcomes", "binds", "gated_resources", "person_acts")
     tables = ("resources", "events", "roles")
     ints = ("trust_after", "chain_depth", "call_depth")
-    known = set(lists) | set(tables) | set(ints) | {"defaults", "views", "review_sets", "actions", "cheap_model", "unattended"}
+    known = set(lists) | set(tables) | set(ints) | {"defaults", "views", "review_sets", "actions", "cheap_model", "unattended", "windows"}
     if unknown := sorted(set(raw) - known):
         raise SdlcError(f"{path}: unknown keys {unknown}")
     for key in lists:
@@ -265,6 +273,13 @@ def load_catalog(directory: Path = FACTORY_DIR) -> Catalog:
         raise SdlcError(f"{path}: event names {bad} must look like source.what (lowercase)")
     if raw.get("cheap_model") not in raw["models"]:
         raise SdlcError(f"{path}: cheap_model must be one of the models ({', '.join(raw['models'])})")
+    windows = raw.get("windows", {})
+    if not (isinstance(windows, dict) and set(windows) <= set(raw["models"]) and all(
+            isinstance(w, dict) and set(w) == {"context", "output"} and all(
+                isinstance(n, int) and not isinstance(n, bool) and n > 0 for n in w.values()) and w["output"] < w["context"]
+            for w in windows.values())):
+        raise SdlcError(f"{path}: [windows] gives a known model its context and output, whole numbers of tokens, the "
+                        "output less than the context")
     defaults = raw.get("defaults", {})
     if unknown := sorted(set(defaults) - set(KINDS)):
         raise SdlcError(f"{path}: [defaults] for unknown kinds {unknown}")
@@ -290,6 +305,7 @@ def load_catalog(directory: Path = FACTORY_DIR) -> Catalog:
         call_depth=raw["call_depth"],
         resources=raw["resources"], events=raw["events"], defaults=defaults, views=views, review_sets=review_sets,
         actions=actions, unattended=str(raw.get("unattended", "")).strip(), roles=raw["roles"],
+        windows={m: (w["context"], w["output"]) for m, w in windows.items()},
     )
     for kind, values in defaults.items():
         problems += [f"[defaults.{kind}] {key}: not a {kind} setting" for key in values if key not in KIND_SETTINGS[kind]]
@@ -1528,6 +1544,8 @@ def process_problems(process: Any, project: Project, known_events: set[str], pid
         problems.append("`parallel` is true or false: whether a run may start while another of this flow is open")
     if "starts_at" in process and not (isinstance(process["starts_at"], str) and INPUT.fullmatch(process["starts_at"])):
         problems.append("`starts_at` names the run data that holds the branch its worktree starts at, e.g. \"branch\"")
+    if not isinstance(process.get("simple", False), bool):
+        problems.append("`simple` is true or false: whether a simple task may take this flow besides its kind's own")
     coalesce = process.get("coalesce", False)
     triggers = [t for t in process.get("triggers") or [] if isinstance(t, dict)]
     if not isinstance(coalesce, bool):
@@ -2463,12 +2481,12 @@ def main(argv: list[str], cfg: Config) -> int:
     sp.add_argument("process")
     sp.add_argument("--json", action="store_true")
     sp.add_argument("--spend", action="store_true", help="tokens and cost per step, from the usage store and runs")
-    sp.add_argument("--since", default="30d", help="the spend window: 30d, 24h, 2w or a date (default 30d)")
+    sp.add_argument("--since", default="all", help="the spend window: 30d, 24h, 2w, a date or all (default all)")
     rl = sub.add_parser("ruler", help="per flow over a window: each task's time (machine, waiting for a person, in a "
                         "queue), failed runs by class, rework, failed rollouts, each step's time and failures, and the "
                         "settings changes that landed (the engine's /projects/{project}/ruler, from the run log)")
     rl.add_argument("--process", default="", help="one flow only")
-    rl.add_argument("--since", default="7d", help="the window's start: 7d, 24h, 2w or a date (default 7d)")
+    rl.add_argument("--since", default="all", help="the window's start: 7d, 24h, 2w, a date or all (default all)")
     rl.add_argument("--until", default="", help="the window's end: a date (default now)")
     rl.add_argument("--json", action="store_true")
     pp = sub.add_parser("plan", help="a process's steps in the order they run, with how each runs")
@@ -2488,7 +2506,8 @@ def main(argv: list[str], cfg: Config) -> int:
     ip.add_argument("--steps", default="", help="in order, e.g. design-task,review-design:opus,approve,"
                     "implement-feature:opus,factory:skillcheck,verify (skill:model = its own context on that model; "
                     "factory:<id> or repo:<id> = a script block: what code can do is a script, never an agent)")
-    ip.add_argument("--process", default="feature-delivery", help="the flow's id (default feature-delivery)")
+    ip.add_argument("--process", default="", help="the flow's id (default: the flow the project starts a task with, its "
+                    "`task.start` binding or the catalog's)")
     ip.add_argument("--name", default="", help="its name (default from the id)")
     ip.add_argument("--pr", action="store_true", help="branch off origin's default branch and open a PR")
     rp = sub.add_parser("run", help="run a process in this session, step by step (the /factory:run skill drives it)")
@@ -2854,7 +2873,7 @@ def _flow_main(args: argparse.Namespace, cfg: Config, project: Project) -> int:
             if args.json:
                 out(data)
             else:
-                print(f"{data['name']} ({args.process}) · {data['project']} · since {data['since'][:10]}")
+                print(f"{data['name']} ({args.process}) · {data['project']} · since {data['since'][:10] or 'the first run'}")
                 rows = [(f"{i}. {s['id']}", s["kind"], s["spend"]) for i, s in enumerate(data["steps"], 1)]
                 rows += [("outside any step", "", data["outside"]), ("total", "", data["total"])]
                 for label, kind, b in rows:
@@ -2877,12 +2896,16 @@ def _flow_main(args: argparse.Namespace, cfg: Config, project: Project) -> int:
                 print("e.g. --steps design-task,review-design:opus,approve,implement-feature:opus,verify", file=sys.stderr)
                 return 1
             steps = flow.parse_steps(args.steps)
-            name = args.name or args.process.replace("-", " ").capitalize()
+            from . import bindings
+
+            start = load_catalog().actions.get("task.start", {})
+            process = args.process or bindings.load(cfg).flow("task.start", bindings.ANY, str(start.get("flow", "")))
+            name = args.name or process.replace("-", " ").capitalize()
             if args.pr:
-                made = flow.publish_init(cfg, args.process, name, steps)
+                made = flow.publish_init(cfg, process, name, steps)
                 print(f"opened {made['url']} ({made['title']})")
             else:
-                for path in flow.init_flow(cfg.root, args.process, name, steps):
+                for path in flow.init_flow(cfg.root, process, name, steps):
                     print(f"wrote {path}")
             return 0
         if args.action == "set":

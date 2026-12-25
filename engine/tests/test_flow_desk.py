@@ -4,6 +4,7 @@ transcripts and `gh` are local and synthetic; the engine's Temporal is down, whi
 
 from __future__ import annotations
 
+import dataclasses
 import hashlib
 import importlib.util
 import inspect
@@ -29,7 +30,7 @@ from engine.desk import server as desk_server
 from engine.desk.repos import PR
 from engine.readings import Reading
 from engine.factory import flow as factory_flow
-from engine.factory import flowstats, goals, install, runlog, tasks_model, tasks_store
+from engine.factory import display, flowstats, goals, install, runlog, tasks_model, tasks_store
 from engine.factory import usage as usage_mod
 from engine.factory import sdlc as factory_sdlc
 from tests.repo_fixture import git, make_repo
@@ -136,14 +137,14 @@ def pinned_view() -> ops.FlowView:
 # sha256 of the project page's HTML for pinned_view(), captured before #367 moved a line of it: a change that alters
 # a project's panel or body re-pins here, in the same change, on purpose
 PINNED = {
-    "build/": "5dec8116e6fcad52cb82821ef6eb270255f8bb6f04bf28da6704db971d7116d3",  # #434: on the design system's components; #450: Time and rework; code hands an agent step on a task its task file
-    "build/tok": "02da7fe0852ec29d69f1e10dff4f373e47706e7481f97f3e3cddb97f42edb0ec",  # #434: on the design system's components; #450: Time and rework; code hands an agent step on a task its task file
-    "approve/": "fea571eda04f5ec90274bb3c42290956b5532a6de71c648e3dda338bf60a7d21",  # #434: on the design system's components; #456: the Revise section; #450: Time and rework
-    "approve/tok": "711c24874aeece83c2645b64247faa02feb6ee3858be3d13592bf1336e1a230b",  # #434: on the design system's components; #456; #450: Time and rework
-    "check/": "75532f7c7ca41a71778a20d0efa909ed5c97e5121d3f5ae8fae0c4b1c6d97cde",  # #434: on the design system's components
-    "check/tok": "b69e8769870a7c091f2614ac83c2786ab9c35777805c4fa080cb9101db1dce89",  # #434: on the design system's components
-    "body/": "5633654be88212a0448ec44793c5f82845eedcc4dfa6318e1031daae1599e743",  # #434: on the design system's components; #456; #450: Time and rework; code hands an agent step on a task its task file
-    "body/tok": "7dc2cf49fa83085ec4b7bde7ef31709b0d5124f15562cdda70ed81b279496c48",  # #434: on the design system's components; #456; #450: Time and rework; code hands an agent step on a task its task file
+    "build/": "a4253fc9c496c402cb16575106018f515d58e7d8531f4a3f451bf63d50965759",  # #434: on the design system's components; #450: Time and rework; values F: the window is the person's; code hands an agent step on a task its task file
+    "build/tok": "aa09804ec1662c9fff4697d4647ff6c345f0694f464758f8210a053fdb4a0ba1",  # #434: on the design system's components; #450: Time and rework; values F: the window is the person's; code hands an agent step on a task its task file
+    "approve/": "0b751d48588dce5479472107eb36224a8fc124ac27d2c46fdecf4d39f1111591",  # #434: on the design system's components; #456: the Revise section; #450: Time and rework; values F: the window is the person's
+    "approve/tok": "5dc4a599f62b03e511109f8fbc65e9972260e0a9169decda60db5e4f4cac9ecd",  # #434: on the design system's components; #456; #450: Time and rework; values F: the window is the person's
+    "check/": "d5c6043d8fbdb8be887714620894cee5896681e05e334c0282ed31be4f1efd29",  # #434: on the design system's components; values F: the window is the person's
+    "check/tok": "5be4d1cd0e325db27cf4d29320d7d57f5890bd5378da89c642daba12fd018973",  # #434: on the design system's components; values F: the window is the person's
+    "body/": "0dafd90995fb61c303d4d5a4e46f9660bddc8f31f6115852fb2c66cfc51cf12c",  # #434: on the design system's components; #456; #450: Time and rework; values F: the window is the person's; code hands an agent step on a task its task file
+    "body/tok": "6a7ab5cddbb50b2e0c5db5a1ec947d42f0565c473a54ddab53220f6833929eb6",  # #434: on the design system's components; #456; #450: Time and rework; values F: the window is the person's; code hands an agent step on a task its task file
 }
 
 
@@ -227,6 +228,43 @@ class TriggerReadTest(unittest.TestCase):
         self.assertIn(": nothing is approved).", html)
 
 
+class EveryKeyHasAFace(unittest.TestCase):
+    """CLAUDE.md rule 12, for flows: every key a step of each kind takes (sdlc.KIND_SETTINGS, sdlc.COMMON_KEYS) and
+    every key a flow takes (sdlc.PROCESS_KEYS) is a field of its form on the Desk and the API (step_fields,
+    flow_fields), an op of its own (ops.STEP_BY_OP, the structure ops), or says why no face changes it
+    (flow.STEP_FIXED, flow.FLOW_FIXED); a retired one is read by nothing (sdlc.RETIRED_SETTINGS)."""
+
+    def test_every_key_of_every_step_kind_and_of_the_flow_is_changed_by_a_face_or_says_why_not(self):
+        base = view()
+        for kind, keys in factory_sdlc.KIND_SETTINGS.items():
+            with self.subTest(kind):
+                entry = {"id": "x", "kind": kind, "name": "X", "settings": {}, "block": "repo:x"}
+                v = dataclasses.replace(base, plan=[*base.plan, entry], engine=True)
+                faced = ({f.key for f in [*ops.step_fields(v, entry), *ops.more_fields(v, entry)]}
+                         | ops.STEP_BY_OP.keys() | factory_flow.STEP_FIXED.keys() | factory_sdlc.RETIRED_SETTINGS.keys())
+                self.assertEqual((keys | factory_sdlc.COMMON_KEYS) - faced, set())
+        v = dataclasses.replace(base, engine=True)
+        flow_faced = ({f.key.split(".")[0] for f in [*ops.flow_fields(v), *ops.more_fields(v, None)]}
+                      | factory_flow.FLOW_FIXED.keys())
+        self.assertEqual(factory_sdlc.PROCESS_KEYS - flow_faced, set())
+
+    def test_a_route_a_condition_and_the_flows_triggers_are_fields_that_come_back_as_changes(self):
+        v = view()
+        verify = {"id": "verify", "kind": "script", "name": "Verify", "block": "factory:verify", "settings": {
+            "transient_exits": {"value": [75], "from": "catalog"}}}
+        v = dataclasses.replace(v, plan=[*v.plan, verify], raw={
+            "triggers": [{"manual": True}], "steps": [{"id": "verify", "block": "factory:verify", "when": "ready"}]})
+        fields = {f.key: f for f in ops.more_fields(v, verify)}
+        self.assertEqual(ops.field_now(v, verify, fields["when"]), ("ready", ""))  # as the file writes it
+        self.assertEqual(ops.field_now(v, verify, fields["transient_exits"]), ("[75]", "default"))
+        made = ops.form_changes(v, "verify", {"f.exits": '{"red": "build"}', "f.when": "ready", "f.side": "true"})
+        self.assertEqual([(c.key, c.value) for c in made], [("exits", {"red": "build"}), ("side", True)])
+        gone = ops.form_changes(v, "", {"f.triggers": '[{"manual": true}, {"event": "rollout.failed"}]'})
+        self.assertEqual([(c.key, c.value) for c in gone], [("triggers", [{"manual": True},
+                                                                          {"event": "rollout.failed"}])])
+        self.assertIn('name="f.exits"', pages.more_settings(v, verify, "tok"))
+
+
 class ScriptFieldsTest(unittest.TestCase):
     """A script step's settings on the Desk (D-31): if it fails (stop, go on, or back to an earlier step) and what it
     announces, as fields and back as changes."""
@@ -265,7 +303,7 @@ class FlowRenderTest(unittest.TestCase):
         settings = settings_mod.EngineSettings(time_zone="UTC")
         html = pages.flow_page(settings, view(), None, form="tok")
         self.assertIn("3 steps, from Design to Build", html)  # the finding first
-        self.assertIn("<strong>Build</strong> takes the most, 100% of $1.75 in 30 days", html)
+        self.assertIn("<strong>Build</strong> takes the most, 100% of $1.75 so far", html)
         above = html.split("<main")[1].split("<h1>")[0]  # the way back, above the title
         self.assertIn('<a class="back" href="/flows?project=demo">', above)
         blocks = html.split('<div class="flowchart">')[1].split("</div>")[0]  # the steps, in order
@@ -286,8 +324,8 @@ class FlowRenderTest(unittest.TestCase):
         self.assertIn("script · blocks the step when it fails", html)
         self.assertIn("command · doesn&#x27;t block", html)
         self.assertIn('<span class="sub-title">Recent runs</span><span class="sub-fact">1 run · last done</span>', html)
-        self.assertIn('$1.75 in 30 days <span class="meter"', html)  # plan and billed together, per step, in its panel
-        self.assertIn("$1.75 in 30 days", html)  # the spend part's fact
+        self.assertIn('$1.75 so far <span class="meter"', html)  # plan and billed together, per step, in its panel
+        self.assertIn("$1.75 so far", html)  # the spend part's fact
         self.assertIn("2 sessions · 1 run</dd>", html)
         self.assertIn('<span class="fill" data-pct="100">', html)  # the share bar: a class, no inline style (CSP)
         self.assertNotIn("style=", html)
@@ -340,6 +378,8 @@ class FlowRenderTest(unittest.TestCase):
         self.assertNotIn("lost", pages.run_page(settings, v, v.spend["runs"][0], []).split("<main")[1].lower()
                          .split("<table")[0])  # a run with no account says nothing of it
         flow_html = pages.flow_page(settings, replace(v, spend={**v.spend, "lost": run["lost"]}), None)
+        self.assertIn("Over every run: 2 min of 4 min lost: 2 min to a round sent back by bar", flow_html)  # no window
+        flow_html = pages.flow_page(settings, replace(v, spend={**v.spend, "lost": run["lost"]}, days=30), None)
         self.assertIn("In the last 30 days: 2 min of 4 min lost: 2 min to a round sent back by bar", flow_html)
 
     def test_a_session_at_work_says_what_it_was_last_heard_doing_and_whether_it_is_overdue(self):
@@ -382,6 +422,13 @@ class FlowRenderTest(unittest.TestCase):
         self.assertIn('href="/kept?run=feature-1&amp;seq=2&amp;name=plan.md"', run_html)
         self.assertIn("Built the export.", run_html)
         self.assertIn('href="https://example.com/pr/4"', run_html)
+        glance = display.glance()  # every link is kept; a glance of them shows, the rest fold
+        build["outputs"]["links"] = [{"label": f"PR #{n}", "url": f"https://example.com/pr/{n}"} for n in range(glance + 3)]
+        out = pages.output_html("feature-1", build)
+        shown, rest = out.split("<details", 1)
+        self.assertEqual(len(re.findall(r'href="https://example.com/pr/', shown)), glance)
+        self.assertIn("3 more links", rest)
+        self.assertEqual(len(re.findall(r'href="https://example.com/pr/', rest)), 3)
         page = pages.flow_page(settings, v, None, form="tok")
         self.assertIn('<span class="sub-fact">last changed 1 code · 1 test</span>', page)  # in the step's panel
         self.assertIn('<span class="sub-fact">makes repo changes</span>', page)  # Design: nothing recorded yet
@@ -1030,7 +1077,7 @@ class InboxRenderTest(unittest.TestCase):
         said = "<p>Revised as you asked: Shortened the summary.</p>"
         panel = self.page([dict(self.item, case=revised)], "demo-1.approve")
         self.assertEqual(panel.count(said), 1)
-        self.assertLess(panel.index(said), panel.index('<p class="finding">Adds a CSV export button'))
+        self.assertLess(panel.index(said), panel.index('<p class="finding"><span class="clamp" title="Adds a CSV export button'))
         before, inside, _ = fold(self.drawn(revised="Shortened the summary."))
         self.assertIn(said, before)  # beside a report page: above the ask
         self.assertLess(before.index(said), before.index('<p class="finding">Approve the CSV export.'))
@@ -1174,14 +1221,14 @@ class TimingRenderTest(unittest.TestCase):
         part = page.split("<h2>Time and rework")[1].split("</section>")[0]
         self.assertLess(page.index('class="head-meta"'), page.index("<h2>Time and rework"))
         self.assertLess(page.index("<h2>Time and rework"), page.index('<div class="flowchart">'))
-        self.assertIn("Build, an agent step, takes 60% of the time spent in steps over 4 runs in the last 30 days. "
+        self.assertIn("Build, an agent step, takes 60% of the time spent in steps over 4 runs so far. "
                       "People&#x27;s waiting is 40% of all step time.", part)
         for key, shown in (("wall", "33 min"), ("finish", "75%"), ("sent-back", "0%")):
             self.assertIn(f'<a href="/runs?project=demo&amp;process=feature&amp;figure={key}">{shown}</a>', part)
         few = pages.flow_page(settings, self.timed(self.enough()[:2]), None)
-        self.assertIn("Only 2 runs finished in the last 30 days; 3 are needed to say where the time goes.", few)
+        self.assertIn("Only 2 runs finished so far; 3 are needed to say where the time goes.", few)
         bare = [replace(r, steps=[]) for r in self.enough()]
-        self.assertIn("No step time was recorded in the last 30 days.", pages.flow_page(settings, self.timed(bare), None))
+        self.assertIn("No step time was recorded so far.", pages.flow_page(settings, self.timed(bare), None))
         flow = "feature"
         tracked = (
             ops.GoalView("1", "Faster build", "/backlog?project=demo&task=1",
@@ -1240,7 +1287,8 @@ class TimingRenderTest(unittest.TestCase):
             self.assertIn(f'href="/runs?project=demo&amp;process=feature&amp;figure={key}&amp;step=build"', section)
         self.assertIn("<dt>Slowest</dt>", section)
         self.assertIn('<a href="/run?project=demo&amp;process=feature&amp;id=d#step-2"><code>d</code></a>: '
-                      "the tests did not pass", section)
+                      '<span class="clamp" title="the tests did not pass" tabindex="0">the tests did not pass</span>',
+                      section)  # the screen clamps a long reason, never a count of characters: all of it is there
         self.assertIn('<code>d</code></a>: <span class="note">no reason recorded</span>', section)
         # the settings that move these and are offered (ops.step_fields)
         self.assertIn("Settings that move these, just below: runs on, extra instructions, must make.", section)
@@ -1252,7 +1300,7 @@ class TimingRenderTest(unittest.TestCase):
                       "Changes asked 1</a> · Rejected 0</dd>", mine)
         self.assertIn("Settings that move these, just below: asks you.", mine)
         design = page.split('id="step-design"')[1].split('<aside class="drawer"')[0]
-        self.assertIn("This step has not run in the last 30 days.", design)
+        self.assertIn("This step has not run so far.", design)
         base = replace(v, project_id="")
         self.assertNotIn("Time and rework", pages.flow_body(settings, base, None, "", []))
 
@@ -1340,6 +1388,22 @@ class CostsRenderTest(unittest.TestCase):
         self.assertIn('href="/costs?days=3&amp;sort=tokens&amp;by=model"', models)  # a sort keeps the filter and the window
         by_tokens = pages.costs_page(settings, view, args={"sort": "tokens"})
         self.assertLess(by_tokens.index('<td class="title">Upkeep'), by_tokens.index('<td class="title">Engineering'))
+
+    def test_the_costs_view_keeps_every_group_and_the_list_pages_them(self):
+        """No cut is a count: every project, model and task the window spent on is in the view (and the API); the
+        Desk's list pages them."""
+        from engine.factory import cost as factory_cost, usage as factory_usage
+        settings = settings_mod.EngineSettings(time_zone="UTC")
+        now = datetime.now(timezone.utc)
+        records = [factory_usage.UsageRecord(ts=now, project=f"p{i:02}", department="engineering", agent="claude",
+                                             process="", task=f"T-{i}", model="claude-opus-5-5", input_tokens=1,
+                                             output_tokens=1, cache_write_tokens=0, cache_read_tokens=0,
+                                             cost_usd=float(i + 1), session_id=f"s{i}") for i in range(30)]
+        with mock.patch.object(factory_cost, "load", return_value=factory_cost.Settings()), \
+                mock.patch.object(factory_cost, "session_records", return_value=records), \
+                mock.patch.object(factory_cost, "evaluate", return_value=([], [])):
+            view = ops.costs_view(settings)
+        self.assertEqual((len(view.by_project), len(view.by_task)), (30, 30))
 
     def test_the_costs_view_states_the_finding_and_reads_by_day_and_department(self):
         settings = settings_mod.EngineSettings(time_zone="UTC")
@@ -1569,7 +1633,7 @@ class FlowDeskTest(unittest.TestCase, Isolated, Served):
         with mock.patch.object(ops, "flow_usage", wraps=ops.flow_usage) as read:
             for process in ("feature", "caller", "feature"):
                 self.assertEqual(self.get(f"/flow?project=local/demo&process={process}")[0], 200)
-        self.assertEqual([c.args[1:] for c in read.call_args_list], [("local/demo",)])  # one read, by the project
+        self.assertEqual([c.args[1:] for c in read.call_args_list], [("local/demo", None)])  # one read, by the project and window
 
     def test_a_draft_change_never_reads_the_transcripts_again(self):
         self.assertEqual(self.get("/flow?project=local/demo&process=feature")[0], 200)  # the one slow read

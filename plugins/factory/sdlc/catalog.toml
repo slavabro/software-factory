@@ -296,12 +296,12 @@ inputs = [{ name = "from", label = "File", type = "text", required = true, help 
 
 [actions."settings.change"]
 name = "Change settings"
-does = "opens a PR that changes one kind of the project's settings (settings: any one-value setting by <section>.<key>; tasks, ci, deploy-policy, support, template, dispatch), from the fields a page checked"
+does = "opens a PR that changes one kind of the project's settings (settings: any setting by <section>.<key>, a table as its TOML; practice: the project's addendum to a practice; tasks, ci, deploy-policy, support, template, dispatch), from the fields a page checked"
 on = "project"
 flow = "settings-change"
 inputs = [
-  { name = "kind", label = "Kind", type = "text", required = true, help = "settings, tasks, ci, deploy-policy, support, template or dispatch" },
-  { name = "name", label = "Name", type = "text", help = "the template's name, for a template override" },
+  { name = "kind", label = "Kind", type = "text", required = true, help = "settings, practice, tasks, ci, deploy-policy, support, template or dispatch" },
+  { name = "name", label = "Name", type = "text", help = "the template's name, for a template override; the practice's, for its addendum" },
   { name = "values", label = "Values", type = "long", help = "the fields, as a JSON object of text" },
 ]
 
@@ -364,3 +364,11 @@ flow = "flow-apply"
 inputs = [{ name = "flow_id", label = "Flow", type = "choice", of = "configurable_flows", required = true },
           { name = "setting", label = "Setting", type = "choice", of = "flow_settings", required = true },
           { name = "value", label = "New value", type = "long", required = true }]
+
+# What each model reads and writes at most, in tokens: a prompt that fits its window is given whole, so the agent spends
+# no turn reading it a part at a time (brief.py's written pass). A model not named here: its window is not known.
+# source: https://platform.claude.com/docs/en/about-claude/models/overview ("Context window", "Max output"; Dec 2026)
+[windows]
+opus = { context = 1000000, output = 128000 }
+sonnet = { context = 1000000, output = 128000 }
+haiku = { context = 1000000, output = 128000 }

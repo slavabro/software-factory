@@ -20,6 +20,7 @@ from urllib.parse import parse_qsl, urlencode, urljoin, urlsplit
 
 from factory_runtime.temporal import data_converter
 from factory_runtime.testing import local_env
+from engine import attributes
 from engine import ops
 from engine import settings as settings_mod
 from engine.desk import pages, repos
@@ -34,6 +35,7 @@ from test_runlog import write_run  # noqa: E402 — runs written at given times 
 LIMIT = 400  # pages a crawl reads at most: every kind of page, many times over
 SHOWN = {path: ("view", "group", "sort") for path in ("/flows", "/runs", "/costs", "/projects")}  # a list's presentation (keys_of)
 SHOWN |= {"/backlog": ("view", "group", "lanes", "sort", "fold"), "/inbox": ("open",)}  # the board's lanes; the open panel
+SHOWN |= {"/flow": ()}  # a flow page: its time window is read once, as a page size is (keys_of)
 
 
 def keys_of(target: str) -> tuple[str, ...]:
@@ -45,8 +47,9 @@ def keys_of(target: str) -> tuple[str, ...]:
         return ()
     pairs = sorted(parse_qsl(url.query))
     shown = [p for p in pairs if p[0] in SHOWN[url.path]]
-    filters = [p for p in pairs if p[0] not in (*SHOWN[url.path], "per", "page", "hide")]
-    paging = [f"{url.path} {k} {value}" for k, v in pairs if k in ("per", "page", "hide") for value in v.split(",")]
+    each = ("per", "page", "hide", "days")  # each value read once: the page's own size, place, columns and window
+    filters = [p for p in pairs if p[0] not in (*SHOWN[url.path], *each)]
+    paging = [f"{url.path} {k} {value}" for k, v in pairs if k in each for value in v.split(",")]
     return (f"{url.path} shown {urlencode(shown)}", f"{url.path} filters {urlencode(filters)}", *paging)
 
 
@@ -202,7 +205,8 @@ class DeskLinksTest(unittest.IsolatedAsyncioTestCase, Isolated, Served):
     GitHub answering, and every page reached from the Overview."""
 
     async def asyncSetUp(self) -> None:
-        self.env = await local_env(namespace=NAMESPACE, data_converter=data_converter())
+        self.env = await local_env(search_attributes=attributes.KEYS,
+                                   namespace=NAMESPACE, data_converter=data_converter())
         self.addAsyncCleanup(self.env.shutdown)
         self.isolate(self)
         self.repo, self.state, tmp = make_repo(self, "true")

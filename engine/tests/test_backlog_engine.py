@@ -30,6 +30,7 @@ from temporalio.client import Client
 
 from factory_runtime.temporal import data_converter
 from factory_runtime.testing import local_env
+from engine import attributes
 from engine import feeds, actions, api, backlog, ops, schedules, tokens
 from engine import reports as engine_reports
 from engine.activities import flows as flow_acts
@@ -134,7 +135,8 @@ department = "product"
 class BacklogEngineTest(unittest.IsolatedAsyncioTestCase, Isolated, Served):
     async def asyncSetUp(self):
         self.base = self.isolate(self).resolve()
-        self.env = await local_env(namespace=NAMESPACE, data_converter=data_converter())
+        self.env = await local_env(search_attributes=attributes.KEYS,
+                                   namespace=NAMESPACE, data_converter=data_converter())
         self.addAsyncCleanup(self.env.shutdown)
         self.client: Client = self.env.client
         self.repo = make_backlog_repo(self.base)
@@ -677,6 +679,17 @@ class ApprovedOnTheDesk(unittest.TestCase):
 
     def card(self, page: str, key: str) -> str:
         return re.search(rf'<article [^>]*data-key="{key}"[^>]*>', page).group()
+
+    def test_the_board_lays_out_however_many_columns_it_has(self):
+        """The columns are the board's own: the grid places one per cell, so no count of columns is written down."""
+        from engine.desk import backlog_pages as bp
+        v = self.view(("1", "open", "feature"), ("2", "approved", "feature"))
+        page = bp.board_html(v, v.board, "o/r")
+        self.assertIn('<div class="colheads">', page)
+        self.assertIn('<div class="lane-cols">', page)
+        self.assertNotRegex(bp.STYLE, r"\.cols-\d")
+        self.assertRegex(bp.STYLE, r"\.colheads,\.lane-cols\{[^}]*grid-auto-flow:column;"
+                                   r"grid-auto-columns:minmax\(var\(--colw\),1fr\)")
 
     def test_a_card_is_dragged_into_the_stage_and_back(self):
         from engine.desk import backlog_pages as bp

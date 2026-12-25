@@ -32,14 +32,13 @@ from . import manifests
 from .config import glob_match
 
 SKILLS_DIR = Path(__file__).resolve().parents[1] / "skills"
+RULES_DIR = Path(__file__).resolve().parents[1] / "rules"  # the rules every system the factory builds follows
 PREFIX = "practice-"  # a shipped practice's skill folder: practice-<name>
 SECTIONS = ("Digest", "Why and how")  # in SKILL.md
 CHECKS = ("Design checks", "Signs in a diff")  # in references/checks.md
-KEYS = {"markers", "mode", "when", "when_text", "when_added", "version", "reviewed", "fixed"}
+KEYS = {"markers", "mode", "when", "when_text", "when_added", "version", "reviewed", "fixed", "bar_habit"}
 NAME = re.compile(r"[a-z][a-z0-9-]*")
 MAX_LINES, MAX_DIGEST, MAX_DESCRIPTION, MAX_LISTED = 160, 15, 1024, 300  # a practice's lines (SKILL.md + checks), its digest, its description
-MAX_FILE = 1_000_000  # a file a `content:` marker will read
-MAX_CONTENT_FILES = 300  # files matching a `content:` glob that are read
 ADDENDUM_HEADING = "In this project"
 FENCE = "```"
 
@@ -68,6 +67,7 @@ class Practice:
     path: str
     addendum: str = ""  # the project's, under "In this project"
     waivers: list[Waiver] = field(default_factory=list)
+    bar_habit: bool = False  # its lens judges the person's reasons for sending work back (`bar_habit_owner`)
 
     @property
     def digest(self) -> list[tuple[str, str]]:
@@ -135,6 +135,8 @@ def load_dir(read: Callable[[str], str | None], dirname: str, source: str, where
             problems.append(f"{where}/practice.toml: `{key}` is text")
     if meta.get("mode", "both") not in config_mod.LENS_MODES:
         problems.append(f"{where}/practice.toml: `mode` is one of {', '.join(config_mod.LENS_MODES)}")
+    if not isinstance(meta.get("bar_habit", False), bool):
+        problems.append(f"{where}/practice.toml: `bar_habit` is true or false")
     for key in ("markers", "when", "when_text", "when_added", "fixed"):
         value = meta.get(key, [])
         if not isinstance(value, list) or not all(isinstance(v, str) and v.strip() for v in value):
@@ -163,7 +165,8 @@ def load_dir(read: Callable[[str], str | None], dirname: str, source: str, where
     problems += [f"{where}/practice.toml: `fixed` names `{r}`, which the digest does not have" for r in meta.get("fixed", []) if r not in ids]
     practice = Practice(name, description, list(meta.get("markers", [])), str(meta.get("mode", "both")), list(meta.get("when", [])),
                         list(meta.get("when_text", [])), list(meta.get("when_added", [])), str(meta.get("version", "")),
-                        str(meta.get("reviewed", "")), list(meta.get("fixed", [])), sections, lines, source, where)
+                        str(meta.get("reviewed", "")), list(meta.get("fixed", [])), sections, lines, source, where,
+                        bar_habit=meta.get("bar_habit") is True)
     return practice, problems
 
 
@@ -288,6 +291,72 @@ def addendum_problems(cfg: config_mod.Config, practice: Practice, text: str, pat
         if len(plain.split()) >= 6 and plain in shipped_lines:
             found.append(f"{path}: `{line.strip()[:60]}...` is the factory's rule word for word: delete it (it is already read)")
     return found
+
+
+RULE_HEADING = re.compile(r"^## (\d+)\. (.+)$")
+
+
+def factory_rules() -> dict[str, Any]:
+    """The factory's rules files (`factory rules`), each rule by its number, title and text: what the faces show.
+    A project adds to them in its own rules and practices and never relaxes them, so no face of a project changes them."""
+    files = []
+    for path in sorted(RULES_DIR.glob("*.md")):
+        lines = path.read_text().splitlines()
+        rules: list[dict[str, str]] = []
+        for line in lines:
+            if m := RULE_HEADING.match(line):
+                rules.append({"number": m.group(1), "title": m.group(2).strip(), "text": ""})
+            elif rules:
+                rules[-1]["text"] += line + "\n"
+        for rule in rules:
+            rule["text"] = rule["text"].strip()
+        title = next((ln[2:].strip() for ln in lines if ln.startswith("# ")), path.stem)
+        files.append({"name": path.stem, "title": title, "rules": rules})
+    return {"files": files, "changes": "by a PR to the factory (plugins/factory/rules): every project follows them, "
+                                       "so no project changes them"}
+
+
+class PracticeError(ValueError):
+    """An addendum that can't be written: no such practice, or what `addendum_problems` says is wrong with it."""
+
+
+def addendum_file(cfg: config_mod.Config, name: str) -> str:
+    return f"{cfg.sdlc.dir}/practices/{name}.md"
+
+
+def shown(cfg: config_mod.Config) -> dict[str, Any]:
+    """Every practice of the project as the faces show it (CLAUDE.md rule 12): whether it applies and why, each rule
+    with whether the factory fixes it and the project's waiver of it, the addendum and its file, and whether the
+    addendum is changed from a face (a project's own practice is a folder of the repo, changed there)."""
+    found, problems = all_practices(cfg)
+    out = []
+    for practice, applies, why in applicability(cfg, found):
+        waived = {w.rule: w.reason or "(no reason)" for w in practice.waivers}
+        out.append({"name": practice.name, "description": practice.description, "source": practice.source,
+                    "version": practice.version, "reviewed": practice.reviewed, "mode": practice.mode,
+                    "applies": applies, "why": why, "file": addendum_file(cfg, practice.name),
+                    "rules": [{"id": r, "rule": text, "fixed": r in practice.fixed, "waived": waived.get(r, "")}
+                              for r, text in practice.digest],
+                    "addendum": practice.addendum, "changeable": practice.source == "factory"})
+    return {"practices": out, "problems": problems, "addendum_lines": cfg.practices.addendum_lines}
+
+
+def addendum_change(cfg: config_mod.Config, name: str, text: str) -> tuple[str, str]:
+    """(the addendum's file, its new text; "" takes it out) for a factory practice, checked as every run's reader
+    checks it (`addendum_problems`): PracticeError says what is wrong, before anything is written."""
+    found, _ = all_practices(cfg)
+    practice = found.get(name)
+    if practice is None or practice.source != "factory":
+        known = ", ".join(sorted(n for n, p in found.items() if p.source == "factory")) or "none"
+        raise PracticeError(f"no practice `{name}` of the factory's to add to (known: {known}); a project's own "
+                            "practice is a folder of the repo, changed there")
+    rel = addendum_file(cfg, name)
+    text = text.strip() and text.rstrip() + "\n"
+    if text:
+        candidate = replace(practice, addendum=text.strip(), waivers=waivers_of(text))
+        if wrong := addendum_problems(cfg, candidate, text, rel):
+            raise PracticeError("; ".join(wrong))
+    return rel, text
 
 
 def _norm(text: str) -> str:
@@ -480,7 +549,7 @@ class Repo:
             else:
                 file = self.cfg.root / path
                 try:
-                    text = file.read_text(errors="replace") if file.is_file() and file.stat().st_size <= MAX_FILE else ""
+                    text = file.read_text(errors="replace") if file.is_file() else ""
                 except OSError:
                     text = ""
             self._reads[key] = text
@@ -503,9 +572,9 @@ class Repo:
         return self._deps
 
     def matching(self, glob: str, regex: str) -> bool:
-        """Whether a tracked file matching `glob` holds `regex`, on either side; at most MAX_CONTENT_FILES files are read."""
+        """Whether a tracked file matching `glob` holds `regex`, on either side: every matching file is read."""
         pattern = re.compile(regex)
-        candidates = [p for p in self.paths if glob_match(p, glob)][:MAX_CONTENT_FILES]
+        candidates = [p for p in self.paths if glob_match(p, glob)]
         return any(pattern.search(self.read(p, side)) for p in candidates for side in (True, False))
 
 
@@ -549,10 +618,20 @@ def applicability(cfg: config_mod.Config, practices: dict[str, Practice] | None 
     return out
 
 
+def bar_habit_owner(cfg: config_mod.Config) -> Practice | None:
+    """The practice whose lens judges the person's reasons for sending work back (its practice.toml says
+    `bar_habit = true`): one, or None when none does or more than one does (`problems` says so)."""
+    owners = [p for p in all_practices(cfg)[0].values() if p.bar_habit]
+    return owners[0] if len(owners) == 1 else None
+
+
 def problems(cfg: config_mod.Config) -> list[str]:
     """What `factory sdlc check` says about a project's practices: a file that is not one, an addendum that breaks its limits or
     waives what is not there. The factory's own practices are checked by its tests."""
-    return all_practices(cfg)[1]
+    found, said = all_practices(cfg)
+    if len(owners := sorted(p.name for p in found.values() if p.bar_habit)) > 1:
+        said = [*said, f"the bar habit has one owner, and {', '.join(owners)} each say `bar_habit = true`: keep one"]
+    return said
 
 
 def lens_tables(cfg: config_mod.Config) -> tuple[set[str], list[dict[str, Any]]]:

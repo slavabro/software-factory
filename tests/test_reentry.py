@@ -18,7 +18,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "plugins" / "factory"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from sfactory import flow, outputs, runlog  # noqa: E402
+from sfactory import config, flow, lenses, outputs, runlog  # noqa: E402
 from test_flow import FEATURE, SHOP, Base, git, make_project  # noqa: E402
 
 # design → review (an agent that edits the design) → approve, whose `changes` goes back to design
@@ -40,13 +40,17 @@ ROUND = {
         {"id": "approve", "block": "factory:approve", "exits": {"approved": "design", "rejected": "end"}},
     ],
 }
+# the shipped design review's plan, of the fixture's design: these projects keep their tasks in no tracker, so the
+# block's own `--design` (the task's design path) is given as the file
+DESIGN_PLAN = [{"name": "plan the review", "run": 'factory lenses --plan "$FACTORY_OUT" --design design.md'}]
 # design → the shipped design review (`factory:review-design`) → approve, whose `changes` goes back to design
 REVIEWED = {
     "name": "Reviewed", "description": "Design, the shipped review, approve.", "runs_in": ["session"],
     "triggers": [{"manual": True}],
     "steps": [
         {"id": "design", "block": "repo:design", "stage": "Design"},
-        {"id": "review", "block": "factory:review-design", "description": "Design review", "stage": "Design"},
+        {"id": "review", "block": "factory:review-design", "description": "Design review", "stage": "Design",
+         "before": DESIGN_PLAN},
         {"id": "approve", "block": "factory:approve", "exits": {"changes": "design", "rejected": "end"}},
     ],
 }
@@ -70,7 +74,6 @@ REVISED = {**LOOP, "name": "Revised loop", "steps": [
      "instructions": flow.REVISE_ONLY, "exits": {"ok": "approve"}},
 ]}
 FLOWS = {"feature": FEATURE, "loop": LOOP, "round": ROUND, "reviewed": REVIEWED, "revised": REVISED, "gate": GATE}
-REVIEW_DESIGN = ROOT / "plugins" / "factory" / "skills" / "review-design" / "SKILL.md"
 REVIEW_CODE = ROOT / "plugins" / "factory" / "skills" / "review-code" / "SKILL.md"
 DONE_ON_PAPER = "\nThe work may be done on paper (a ticked checklist): check it against this before you report it done."
 GATED = ("\nThe work may be done on paper (a ticked checklist): check it against this, and run the tests you name "
@@ -317,17 +320,16 @@ class UnknownOrNothing(Session):
                 flow.end(self.p, run_id, "design", "ok")
                 runlog.finish(run_id, "stopped")
 
-    def test_a4_changes_lists_at_most_twenty_paths(self):
+    def test_a4_changes_lists_every_path(self):
         run_id = self.start()
         self.agent(run_id, "design", **{"design.md": "x\n"})
         self.agent(run_id, "review", **{f"r__f{i:02}.md": "x\n" for i in range(21)})
         flow.answer(self.p, run_id, "approve", "changes", note="more")
         flow.begin(self.p, run_id, "design")
         changes = files_of(run_id, "design", 2)["changes.md"]
-        self.assertIn("21 path(s) changed.", changes)
-        self.assertIn("- r/f19.md: added", changes)
-        self.assertNotIn("r/f20.md", changes)
-        self.assertIn("…", changes)
+        self.assertIn("21 path(s) changed.", changes)  # the agent reads the file: every path is in it
+        self.assertIn("- r/f20.md: added", changes)
+        self.assertNotIn("more", changes)
         self.assertIn("not committed shows no patch", changes)  # an untracked path: read the file itself
 
     def test_a4_no_record_of_the_last_attempt(self):
@@ -344,15 +346,15 @@ class UnknownOrNothing(Session):
         self.assertIn("It said: nothing", previous)
         self.assertIn("could not be told", files_of(run_id, "design", 2)["changes.md"])
 
-    def test_a4_previous_lists_at_most_twenty_paths(self):
+    def test_a4_previous_lists_every_path(self):
         run_id = self.start()
         self.agent(run_id, "design", **{f"d__f{i:02}.md": "x\n" for i in range(21)})
         self.agent(run_id, "review")
         flow.answer(self.p, run_id, "approve", "changes", note="more")
         flow.begin(self.p, run_id, "design")
         previous = files_of(run_id, "design", 2)["previous.md"]
-        self.assertIn("d/f19.md …", previous)
-        self.assertNotIn("d/f20.md", previous)
+        self.assertIn("d/f19.md, d/f20.md.", previous)
+        self.assertNotIn("…", previous)
 
 
 class FailedOrInterrupted(Session):
@@ -407,44 +409,48 @@ class Shipped(Session):
 
 
 class DesignReview(Shipped):
-    """B1: the shipped design review, sent back with "full review", is handed what its skill's re-entry section reads.
-    It proves the wiring and the skill's text, not what a model chooses: that is the measure's (checklist item 10)."""
+    """B1: the shipped design review is planned by the same code as the review gate: sent back by the person, it runs
+    again in full when they ask, and otherwise reviews only what moved since the commit its last attempt left (the
+    findings it applied to the design are not a move). The wiring, not what a model chooses."""
 
-    def review(self, run_id: str, findings: str) -> dict:
+    def review(self, run_id: str, applied: str = "") -> dict:
+        """The review step as its skill does it: each planned lens answers, the agent applies (writes `applied` into
+        the design), marks the report and keeps the flags; the step's after builds the report again."""
         began = flow.begin(self.p, run_id, "review")
         self.assertTrue(began["ok"], began)
-        (Path(began["out"]) / "review-findings.md").write_text(findings)  # what the skill keeps, as it says to
-        (Path(began["out"]) / "review.json").write_text('{"lenses": [], "findings": []}')
-        (Path(began["out"]) / "flags.json").write_text('{"flags": []}')
-        flow.end(self.p, run_id, "review", "ok")
-        return began
+        out = Path(began["out"])
+        plan = json.loads((out / lenses.PLAN).read_text())
+        for e in plan["lenses"]:
+            if e["rerun"] and not e.get("answered_before"):
+                Path(e["answer"]).write_text(json.dumps({"findings": [], "looked_at": "the design"}))
+        lenses.build_report(config.load(self.repo), out)  # the agent's one run of `factory lenses --report`
+        if applied:
+            (self.repo / "design.md").write_text(applied)
+        (out / "flags.json").write_text('{"flags": []}')
+        ended = flow.end(self.p, run_id, "review", "ok")
+        self.assertTrue(ended["ok"], ended)
+        return plan
 
-    def test_b1_the_review_is_handed_its_findings_the_words_and_the_change(self):
+    def test_b1_the_review_is_planned_by_code_full_when_asked_and_incremental_on_what_moved(self):
         run_id = self.start("reviewed")
         entry = {e["id"]: e for e in flow.plan(self.p, "reviewed")}["review"]
         self.assertEqual(entry["skill"].split(":")[-1], "review-design")  # the shipped skill runs this step
         self.agent(run_id, "design", **{"design.md": "the design\n"})
-        first = self.review(run_id, "# Review findings\n\nAttempt 1: full, because first review.\n")
-        self.assertNotIn("This step runs again", first["context"])
+        first = self.review(run_id, applied="the design\nas the lenses asked\n")
+        self.assertEqual((first["mode"], first["review"]), ("design", "full"))
+        flow.answer(self.p, run_id, "approve", "changes", who="p", person=True, note="Name the table")
+        self.agent(run_id, "design")  # the design step left the design as the review did
+        again = self.review(run_id)
+        self.assertEqual((again["review"], again["why"]), ("incremental", "nothing moved since the last review"))
+        # its own applied findings are not a move: only the lens that owns the bar habit runs, for the person's words
+        self.assertEqual([e["name"] for e in again["lenses"] if e["rerun"]], [again["habit"]] if again["habit"] else [])
         flow.answer(self.p, run_id, "approve", "changes", who="p", person=True,
                     note="Name the table; please do a full review")
         self.agent(run_id, "design", **{"design.md": "the design\nthe table is orders\n"})
-        began = flow.begin(self.p, run_id, "review")
-        self.assertTrue(began["ok"], began)
-        folder = flow.inputs_folder(run_id, "review", 2) / "reentry"
-        self.assertIn(f"Read also, in {folder}: previous.md", began["context"])
-        self.assertIn("please do a full review", began["context"])  # the words reach the prompt verbatim
-        files = files_of(run_id, "review", 2)
-        self.assertEqual(sorted(files), sorted(flow.REENTRY_FILES))
-        self.assertIn(f"in {outputs.folder(run_id, 'review', 1)}: flags.json, review-findings.md, review.json.",
-                      files["previous.md"])
-        self.assertIn("Attempt 1 ended ok.", files["previous.md"])
-        self.assertIn("in these words: Name the table; please do a full review", files["feedback.md"])
-        self.assertIn("- design.md: changed (+1 -0)", files["changes.md"])
-        skill = REVIEW_DESIGN.read_text()  # what the skill says to do with exactly these names
-        for name in ("feedback.md", "previous.md", "changes.md", "review-findings.md", "full review",
-                     "This step runs again"):
-            self.assertIn(name, skill)
+        full = self.review(run_id)
+        self.assertEqual((full["review"], full["why"]), ("full", "the person asked for a full review"))
+        files = files_of(run_id, "review", 3)
+        self.assertIn("review.json", files["previous.md"])
 
 
 class GateReview(Shipped):
@@ -454,10 +460,10 @@ class GateReview(Shipped):
     def gate(self, run_id: str) -> dict:
         began = flow.begin(self.p, run_id, "gate")
         self.assertTrue(began["ok"], began)
-        (Path(began["out"]) / "review.json").write_text(json.dumps({  # what the skill keeps, as it says to
-            "head": outputs.head(self.repo), "findings": [],
-            "lenses": [{"name": n, "reported": True, "attempt": 1} for n in ("code", "architect")]}))
-        self.assertTrue(flow.end(self.p, run_id, "gate", "ok")["ok"])
+        for e in json.loads((Path(began["out"]) / lenses.PLAN).read_text())["lenses"]:  # each lens answers, as told
+            if e["rerun"]:
+                Path(e["answer"]).write_text(json.dumps({"findings": [], "looked_at": "the diff"}))
+        self.assertTrue(flow.end(self.p, run_id, "gate", "ok")["ok"])  # its check, then the report code builds
         self.assertTrue(flow.execute(self.p, run_id, "bar")["ok"])  # nothing at the bar: on to the merge question
         return began
 
@@ -479,28 +485,38 @@ class GateReview(Shipped):
         self.assertIn(f"Read also, in {flow.inputs_folder(run_id, 'gate', 2) / 'reentry'}: previous.md", began["context"])
         files = files_of(run_id, "gate", 2)
         self.assertEqual(sorted(files), sorted(flow.REENTRY_FILES))
-        self.assertIn(f"in {outputs.folder(run_id, 'gate', 1)}: review.json.", files["previous.md"])
+        self.assertIn(f"in {outputs.folder(run_id, 'gate', 1)}: ", files["previous.md"])
+        self.assertIn("review.json", files["previous.md"])
         self.assertIn("in these words: Name the constant", files["feedback.md"])
         self.assertIn("- code.py: changed", files["changes.md"])
-        skill = REVIEW_CODE.read_text()  # what the skill says to do with exactly these names
-        for name in ("feedback.md", "previous.md", "changes.md", "review.json", "full review", "This step runs again",
-                     "carried forward", "`author`", "changes nothing"):
+        skill = REVIEW_CODE.read_text()  # the plan reads the run; the skill launches what it says
+        for name in ("lens-plan.json", "review.json", "full review", "carried forward", "changes nothing"):
             self.assertIn(name, skill)
 
 
 class TheGateIsForCode(Session):
     """Only a step whose block `changes_code` is told to run the tests it names when it runs again."""
 
+    def setUp(self):
+        super().setUp()
+        env = mock.patch.dict(os.environ, {"PATH": f"{ROOT / 'home' / 'bin'}{os.pathsep}{os.environ['PATH']}"})
+        env.start()  # the review gate's block plans its review with `factory lenses`, from this checkout
+        self.addCleanup(env.stop)
+
     def told(self, block: str, replace: str = "") -> str:
         toml = f'[verify]\ncommands = ["true"]\n[sdlc]\nreplace = {{ {replace} }}\n' if replace else ""
-        flows = {"one": {**ROUND, "steps": [{"id": "design", "block": block, "stage": "Design"}, ROUND["steps"][1],
+        step = {"id": "design", "block": block, "stage": "Design",
+                **({"before": DESIGN_PLAN} if block == "factory:review-design" else {})}
+        flows = {"one": {**ROUND, "steps": [step, ROUND["steps"][1],
                                         {"id": "open-pr", "block": "factory:open-pr"},
                                         {"id": "file-tasks", "block": "factory:task-file"}]}}  # an upgrade needs both after
         base = self.base / f"p{len(list(self.base.iterdir()))}"
         base.mkdir()
-        with flow.at_ref(make_project(base, flows, toml), "origin/main") as p:
+        repo = make_project(base, flows, toml)
+        (repo / "design.md").write_text("the design\n")  # what the design review's plan reads
+        with flow.at_ref(repo, "origin/main") as p:
             entry = flow.plan(p, "one")[0]
-            run_id = runlog.start(SHOP, str(base / "shop"), "one", target="task", subject=base.name).id
+            run_id = runlog.start(SHOP, str(repo), "one", target="task", subject=base.name).id
             flow.begin(p, run_id, "design")
             flow.end(p, run_id, "design", "interrupted")
             return flow.feedback(p, runlog.get(run_id), entry)

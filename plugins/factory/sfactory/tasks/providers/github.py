@@ -37,14 +37,23 @@ DEFAULT_MAP = {"in_progress": "label:status:in-progress", "approved": "label:sta
                "priority": "label:priority:", "size": "label:size:", "bucket": "milestone"}
 MARKER = re.compile(r"\n*<!-- factory:moved-from (?P<old>[^ ]+) -->\s*$")
 PAGE = 100  # source: GitHub's GraphQL gives at most 100 nodes of a connection a page
-COMMENT_PAGE = """comments(first: %d, after: $comments) { pageInfo { hasNextPage endCursor }
-  nodes { author { login } createdAt body } }""" % PAGE
+# An issue's lists, each read whole: the page it comes with, then the rest a page at a time (`_whole`).
+# name -> (its arguments, the fields of each node)
+CONNECTIONS = {"labels": ("", "name"), "blockedBy": ("", "number"), "assignees": ("", "login"),
+               "comments": ("", "author { login } createdAt body"),
+               "closedByPullRequestsReferences": ("includeClosedPrs: true", "number url state title")}
+
+
+def _connection(name: str, after: bool) -> str:
+    args, fields = CONNECTIONS[name]
+    given = ", ".join(x for x in (f"first: {PAGE}", "after: $after" if after else "", args) if x)
+    return f"{name}({given}) {{ pageInfo {{ hasNextPage endCursor }} nodes {{ {fields} }} }}"
+
+
 FIELDS = """number databaseId title body state stateReason url createdAt updatedAt closedAt
-labels(first: 50) { nodes { name } } milestone { title dueOn state } parent { number }
-blockedBy(first: 50) { nodes { number } } assignees(first: 10) { nodes { login } } author { login }
-%s closedByPullRequestsReferences(first: 10, includeClosedPrs: true) {
-  nodes { number url state title } }""" % COMMENT_PAGE
-LIST = """query($owner: String!, $name: String!, $after: String, $since: DateTime, $comments: String) {
+milestone { title dueOn state } parent { number } author { login } """ + " ".join(
+    _connection(name, after=False) for name in CONNECTIONS)
+LIST = """query($owner: String!, $name: String!, $after: String, $since: DateTime) {
   repository(owner: $owner, name: $name) {
     issues(first: %d, after: $after, states: [OPEN, CLOSED], filterBy: {since: $since},
            orderBy: {field: UPDATED_AT, direction: ASC}) {
@@ -53,12 +62,12 @@ LIST = """query($owner: String!, $name: String!, $after: String, $since: DateTim
     }
   }
 }""" % (PAGE, FIELDS)
-ONE = """query($owner: String!, $name: String!, $number: Int!, $comments: String) {
+ONE = """query($owner: String!, $name: String!, $number: Int!) {
   repository(owner: $owner, name: $name) { issue(number: $number) { %s } }
 }""" % FIELDS
-MORE_COMMENTS = """query($owner: String!, $name: String!, $number: Int!, $comments: String) {
+MORE = {name: """query($owner: String!, $name: String!, $number: Int!, $after: String) {
   repository(owner: $owner, name: $name) { issue(number: $number) { %s } }
-}""" % COMMENT_PAGE
+}""" % _connection(name, after=True) for name in CONNECTIONS}
 LABEL_COLOURS = {"kind": "1d76db", "priority": "b60205", "size": "c5def5", "in_progress": "fbca04",
                  "approved": "5319e7"}
 STAGE_LABELS = ("in_progress", "approved")  # the statuses a label keeps, the one that wins first
@@ -144,7 +153,7 @@ class GitHubTracker:
     # ---- reads --------------------------------------------------------------------------------------------------
 
     def _task(self, node: Mapping[str, Any]) -> Task:
-        labels = [n["name"] for n in (node.get("labels") or {}).get("nodes", [])]
+        labels = [n["name"] for n in self._whole(node, "labels")]
         used: set[str] = set()
 
         def by_prefix(field: str) -> str:
@@ -168,7 +177,7 @@ class GitHubTracker:
             marker, body = found["old"], body[:found.start()]
         milestone = node.get("milestone") or {}
         extra: dict[str, Any] = {}
-        if people := [a["login"] for a in (node.get("assignees") or {}).get("nodes", [])]:
+        if people := [a["login"] for a in self._whole(node, "assignees")]:
             extra["assignees"] = people
         if author := (node.get("author") or {}).get("login"):
             extra["author"] = author
@@ -182,24 +191,28 @@ class GitHubTracker:
             key=str(node["number"]), title=node["title"], status=status, body=body.strip(), kind=kind,
             bucket=milestone.get("title", ""), priority=priority, size=size,
             parent=str((node.get("parent") or {}).get("number") or ""),
-            blocked_by=tuple(str(n["number"]) for n in (node.get("blockedBy") or {}).get("nodes", [])),
+            blocked_by=tuple(str(n["number"]) for n in self._whole(node, "blockedBy")),
             url=node["url"], created=node["createdAt"], updated=node["updatedAt"], closed=node.get("closedAt") or "",
             marker=marker, extra=extra, comments=self._comments(node),
             prs=tuple({"number": p["number"], "url": p["url"], "state": p["state"].lower(), "title": p["title"]}
-                      for p in (node.get("closedByPullRequestsReferences") or {}).get("nodes", [])))
+                      for p in self._whole(node, "closedByPullRequestsReferences")))
 
-    def _comments(self, node: Mapping[str, Any]) -> tuple[dict[str, str], ...]:
-        """Every comment on the issue: the page the issue came with, then the rest, a page at a time."""
-        page = node.get("comments") or {}
+    def _whole(self, node: Mapping[str, Any], name: str) -> list[dict[str, Any]]:
+        """Every node of one of the issue's lists (CONNECTIONS): the page the issue came with, then the rest."""
+        page = node.get(name) or {}
         found = list(page.get("nodes") or [])
         while (page.get("pageInfo") or {}).get("hasNextPage"):
-            owner, name = self._owner_name()
-            issue = self.graphql(MORE_COMMENTS, {"owner": owner, "name": name, "number": node["number"],
-                                                 "comments": page["pageInfo"]["endCursor"]})
-            page = ((issue.get("repository") or {}).get("issue") or {}).get("comments") or {}
+            owner, repo = self._owner_name()
+            issue = self.graphql(MORE[name], {"owner": owner, "name": repo, "number": node["number"],
+                                              "after": page["pageInfo"]["endCursor"]})
+            page = ((issue.get("repository") or {}).get("issue") or {}).get(name) or {}
             found += page.get("nodes") or []
+        return found
+
+    def _comments(self, node: Mapping[str, Any]) -> tuple[dict[str, str], ...]:
+        """Every comment on the issue."""
         return tuple({"author": (c.get("author") or {}).get("login") or "ghost", "at": c.get("createdAt") or "",
-                      "body": (c.get("body") or "").strip()} for c in found)
+                      "body": (c.get("body") or "").strip()} for c in self._whole(node, "comments"))
 
     def _list(self, since: str = "") -> list[Task]:
         owner, name = self._owner_name()
@@ -239,7 +252,8 @@ class GitHubTracker:
 
     def _milestone_map(self, refresh: bool = False) -> dict[str, dict[str, Any]]:
         if self._milestones is None or refresh:
-            found = self.rest("GET", f"repos/{self.repo}/milestones?state=all&per_page=100", None) or []
+            found = gh_mod.api_all(Path("."), f"repos/{self.repo}/milestones?state=all",
+                                   get=lambda path: self.rest("GET", path, None))
             self._milestones = {m["title"]: m for m in found}
         return self._milestones
 
@@ -333,7 +347,8 @@ class GitHubTracker:
     def setup(self) -> list[str]:
         """The labels the mapping needs (each kind, priority and size, in progress and approved) and the plan's milestones."""
         made = []
-        have = {n["name"] for n in self.rest("GET", f"repos/{self.repo}/labels?per_page=100", None) or []}
+        have = {n["name"] for n in gh_mod.api_all(Path("."), f"repos/{self.repo}/labels",
+                                                  get=lambda path: self.rest("GET", path, None))}
         wanted = [(self._label("in_progress"), "in_progress", "work has started")]
         wanted += [(self._label("approved"), "approved", "approved: to do")]
         wanted += [(self._label("kind") + k.id, "kind", f"{k.label} ({k.department})") for k in self.settings.kinds]

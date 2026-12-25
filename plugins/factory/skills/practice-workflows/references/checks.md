@@ -21,7 +21,7 @@ Report only what the diff adds or touches. Each sign is a candidate: read the co
 - Workflow code that imports or calls an HTTP client, DB session, ORM, SDK for an outside service, `open(`, `os.environ`, `getenv`, a settings object (`workflows.effects-in-activities`, `workflows.config-at-start`).
 - Workflow code that loops over a set or map that decides commands, spawns threads or goroutines outside the engine's primitive, or uses a global that changes (`workflows.deterministic`).
 - A model or agent call in an activity with no heartbeat or timeout of its own, or inside workflow code (`workflows.effects-in-activities`, `workflows.timeouts`).
-- An activity call with no `start_to_close_timeout` / `StartToCloseTimeout` / `startToCloseTimeout`, or a `RetryPolicy` without a maximum attempts or deadline (`workflows.timeouts`).
+- An activity call with no liveness bound, on the call or from a worker interceptor that sets one for every call (`start_to_close_timeout` / `heartbeat_timeout` and their `StartToCloseTimeout` / `startToCloseTimeout` forms), or a `RetryPolicy` without a maximum attempts or deadline (`workflows.timeouts`).
 - An activity that inserts, sends, charges or publishes with no key and no existence check, or a key built from the attempt number or the current time (`workflows.idempotent-activities`).
 - `raise Exception` / `ValueError` for bad input in an activity with default retry; no `non_retryable_error_types`, `NonRetryableError`, `ApplicationFailure` non-retryable (`workflows.error-classes`).
 - `@workflow.signal` (or its equivalent) that applies a human decision with no validation, or a `while` loop with `sleep` that polls for an answer (`workflows.human-input`); a wait for a human with no timeout (`workflows.human-deadline`).

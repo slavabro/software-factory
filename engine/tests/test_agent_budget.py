@@ -23,9 +23,8 @@ class Scheduling(unittest.TestCase):
         """A session runs until it ends: the client bounds its own requests, a call past the timeout it declared asks
         the person, and a person can stop the run. Temporal's own bound is only the heartbeat (a worker that died)."""
         o = flow.AGENT_OPTIONS
-        self.assertEqual(o["start_to_close_timeout"], flow.UNTIL_IT_ENDS)
         self.assertNotIn("schedule_to_close_timeout", o)  # one try: no window for retries
-        self.assertEqual(o["heartbeat_timeout"], flow.HEARTBEAT_TIMEOUT)
+        self.assertNotIn("start_to_close_timeout", o)  # every activity's, by the one rule (engine/liveness.py)
         self.assertFalse(any(hasattr(flow, name) for name in ("SETTLE_GRACE", "agent_options", "over_budget")))
 
     def test_temporal_tries_a_session_once_and_the_flow_s_rule_takes_every_failure(self):

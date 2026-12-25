@@ -14,7 +14,6 @@ from temporalio.exceptions import ActivityError, CancelledError
 with workflow.unsafe.imports_passed_through():
     from engine.models import BEHIND, SignalInput, SweepInput
 
-TRY = timedelta(minutes=5)
 KEEP_TRYING = timedelta(hours=6)  # the poll and the watch send a signal once: it is not given up on a busy log
 
 
@@ -37,7 +36,7 @@ class SupportSignal:
     @workflow.run
     async def run(self, inp: SignalInput) -> str:
         said: str = await workflow.execute_activity(
-            "support_take", inp, result_type=str, start_to_close_timeout=TRY, schedule_to_close_timeout=KEEP_TRYING,
+            "support_take", inp, result_type=str, schedule_to_close_timeout=KEEP_TRYING,
             retry_policy=RetryPolicy(), summary="write the signal into the case log")  # Temporal's own backoff: nothing
         # else sends the signal again, and its write is once per signal id
         if said == BEHIND:
@@ -47,7 +46,7 @@ class SupportSignal:
             workflow.continue_as_new(inp, initial_versioning_behavior=workflow.ContinueAsNewVersioningBehavior.AUTO_UPGRADE)
         try:
             await workflow.execute_activity(
-                "support_sweep", SweepInput(repo=inp.repo), result_type=list[str], start_to_close_timeout=TRY,
+                "support_sweep", SweepInput(repo=inp.repo), result_type=list[str],
                 retry_policy=RetryPolicy(maximum_attempts=1), summary="wake the cases that are due")
         except ActivityError as e:
             if isinstance(e.cause, CancelledError):

@@ -2,7 +2,7 @@
 there. The one owner of the sandbox it is shown in, of the pictures it names beside itself, and of the check a step runs on
 what it made. Standard library only.
 
-    shown(path, limit) -> bytes    the page as a face serves it: the pictures beside it inlined
+    shown(path) -> bytes           the page as a face serves it: the pictures beside it inlined
     problems(path) -> list[str]    what would not draw, or must not be there; [] when it is sound
     factory page check PATH        a page, or a folder's pages: prints the problems, exit 1; silent and 0 when sound (a
                                    folder with no page is sound: what a step must make is its `makes`)
@@ -19,7 +19,6 @@ from pathlib import Path
 
 from .ui import tokens
 
-LIMIT = 8 * 1024 * 1024  # a page as served, its pictures inlined
 PAGES = frozenset({".html", ".htm"})
 SANDBOX = "allow-popups allow-popups-to-escape-sandbox"  # links open; no script, no form, no same origin
 LOADS = "default-src 'none'; img-src data:; font-src data:; style-src 'unsafe-inline'"  # only what the file itself holds
@@ -48,23 +47,15 @@ def _beside(folder: Path, ref: str) -> Path | None:
     return target
 
 
-def shown(path: Path, limit: int = LIMIT) -> bytes:
-    """The page's bytes, each picture beside it turned into a `data:` URL while the whole stays within `limit`; a page
-    longer than `limit` is cut there."""
+def shown(path: Path) -> bytes:
+    """The page's bytes, each picture beside it turned into a `data:` URL: the page whole, however big."""
     data = path.read_bytes()
-    if len(data) > limit:
-        return data[:limit]
-    size = len(data)
 
     def inline(found: re.Match[str]) -> str:
-        nonlocal size
         picture = _beside(path.parent, found[3])
         if picture is None:
             return found[0]
         url = f"data:{PICTURES[picture.suffix.lower()]};base64,{base64.b64encode(picture.read_bytes()).decode()}"
-        if size + len(url) - len(found[3]) > limit:
-            return found[0]
-        size += len(url) - len(found[3])
         return f"{found[1]}{found[2]}{url}{found[2]}"
 
     return _SRC.sub(inline, data.decode("utf-8", "surrogateescape")).encode("utf-8", "surrogateescape")
@@ -100,7 +91,7 @@ class _Check(HTMLParser):
             ref = values.get("src") or values.get("href") or values.get("xlink:href") or ""
             if not ref.startswith(("data:", "#")):
                 self.found.append(f"picture `{ref[:80]}` is not drawn: save it beside the page and name it in a quoted "
-                                  f"src, or use a data: URL ({LIMIT // 1024 // 1024} MB in all)")
+                                  "src, or use a data: URL")
         elif tag == "use" and not (values.get("href") or values.get("xlink:href") or "#").startswith("#"):
             self.found.append("<use> can only point inside the page")
         elif tag in ("a", "area"):
@@ -128,8 +119,6 @@ def problems(path: Path) -> list[str]:
     """What is wrong with the page as it would be served; [] when it is sound."""
     if not path.is_file():
         return ["no such file"]
-    if path.stat().st_size > LIMIT:
-        return [f"over {LIMIT // 1024 // 1024} MB"]
     check = _Check()
     check.feed(shown(path).decode("utf-8", "replace"))
     check.close()

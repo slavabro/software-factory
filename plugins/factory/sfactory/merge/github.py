@@ -21,7 +21,6 @@ LISTENED = "https://github.com/"
 PR_EVENTS = tuple(f"com.github.pull_request.{change}.v1"  # its checks finishing, merged or closed, pushed to
                   for change in ("check_suite.status.changed", "state.changed", "head.changed"))
 READ, WRITE = 60, 120  # seconds a read, and a write (a label, a comment, a branch deleted), may take (gh.run's default is for small reads)
-BASE_COMMITS_LOOKED_AT = 5  # the base's newest commits searched for one CI has a verdict on
 REPO = "repos/{owner}/{repo}"  # gh fills it in from the checkout's remote
 
 
@@ -88,16 +87,19 @@ class GitHubForge:
         """The newest of the base's commits CI has a verdict on, judged by the one verdict (checks.judge): red names
         its first failed check. One CI still runs on, skipped, or whose every red check the world ended (cancelled,
         timed out: a newer push replaced it, or a person stopped it) says nothing of the code, and the one before it
-        is read."""
-        commits = self._api(f"{REPO}/commits?sha={quote(base, safe='')}&per_page={BASE_COMMITS_LOOKED_AT}") or []
-        for commit in commits:
-            found = self.commit_checks(commit["sha"])
-            seen = judge(found, self.policy)
-            if seen.state is State.RED:
-                return BaseCi(red=True, url=next((c.url for c in standing(found) if self.policy.gating(c.name)
-                                                  and c.conclusion in FAILED_CONCLUSIONS), ""))
-            if seen.state is State.PASSED:
-                return BaseCi(red=False)
+        is read: the base's commits are paged down to the first with a verdict."""
+        try:
+            for page in gh.pages(self.root, f"{REPO}/commits?sha={quote(base, safe='')}", run_=self.runner, timeout=READ):
+                for commit in page:  # newest first, down to the first CI has a verdict on
+                    found = self.commit_checks(commit["sha"])
+                    seen = judge(found, self.policy)
+                    if seen.state is State.RED:
+                        return BaseCi(red=True, url=next((c.url for c in standing(found) if self.policy.gating(c.name)
+                                                          and c.conclusion in FAILED_CONCLUSIONS), ""))
+                    if seen.state is State.PASSED:
+                        return BaseCi(red=False)
+        except gh.GhError as e:
+            raise ForgeError(str(e)) from None
         return BaseCi(red=False)
 
     def pushed(self, branch: str) -> str | None:
@@ -130,7 +132,8 @@ class GitHubForge:
         return "branch deleted" if ok else "remote branch deleted; local branch kept (held by a worktree or unmerged)"
 
     def _rerun(self, head: str, conclusions: frozenset[str]) -> bool:
-        runs = self._run("run", "list", "--commit", head, "--limit", "20", "--json", "databaseId,conclusion,status")
+        runs = gh.every(lambda limit: self._run("run", "list", "--commit", head, "--limit", str(limit), "--json",
+                                                    "databaseId,conclusion,status") or [])
         asked = False
         for r in runs or []:
             if r.get("status") == "completed" and r.get("conclusion") in conclusions:
@@ -149,9 +152,13 @@ class GitHubForge:
         return ["gh", "event", "listen", "--resource", url, "--follow", "--event", ",".join(PR_EVENTS)]
 
     def commit_checks(self, sha: str) -> tuple[Check, ...]:
-        found = self._api(f"{REPO}/commits/{sha}/check-runs?per_page=100") or {}  # each run's latest attempt
-        return tuple(_check(r) for r in found.get("check_runs", []) if r.get("name"))
+        try:  # each run's latest attempt, every one
+            found = gh.api_all(self.root, f"{REPO}/commits/{sha}/check-runs", "check_runs", run_=self.runner, timeout=READ)
+        except gh.GhError as e:
+            raise ForgeError(str(e)) from None
+        return tuple(_check(r) for r in found if r.get("name"))
 
     def labelled(self, label: str) -> tuple[int, ...]:
-        raw = self._run("pr", "list", "--label", label, "--state", "open", "--json", "number", "--limit", "100")
+        raw = gh.every(lambda limit: self._run("pr", "list", "--label", label, "--state", "open", "--json", "number",
+                                                   "--limit", str(limit)) or [])
         return tuple(sorted(int(r["number"]) for r in raw or []))

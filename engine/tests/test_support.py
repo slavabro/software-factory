@@ -27,7 +27,6 @@ from temporalio.client import WorkflowFailureError, WorkflowHistory
 from temporalio.exceptions import ActivityError, ApplicationError, CancelledError
 from temporalio.testing import ActivityEnvironment
 from temporalio.worker import Replayer
-
 from factory_runtime.support.bindings.sqlite.store import SqliteCaseLog
 from factory_runtime.support.core import model
 from factory_runtime.support.core.operations import Operation, Outcome, applies
@@ -36,6 +35,7 @@ from factory_runtime.support.testing.cases import NotifierCases, OperatorCases, 
 from factory_runtime.temporal import build_workflow_runner, data_converter
 from factory_runtime.testing import make_worker as make_test_worker, time_skipping_env
 
+from engine import attributes
 from engine import api, behind, feeds, ops, schedules, steps, watch
 from engine.activities import flows as flow_acts
 from engine.activities.flows import FlowActivities
@@ -44,6 +44,7 @@ from engine.factory import (config, flow, hostos, identity, install, outputs, ru
                             tasks_store)
 from engine.models import (BEHIND, EmitInput, EmitResult, FeedRef, FlowRef, FlowStepInput, RunPaths, SignalInput,
                            SweepInput)
+from engine.liveness import Liveness
 from engine.settings import EngineSettings
 from engine.cli import parser
 from engine.support import adapters, catalog, cli as support_cli, service
@@ -133,8 +134,8 @@ state = json.loads((base / "gh.json").read_text()) if (base / "gh.json").exists(
 words = [a for a in sys.argv[1:] if not a.startswith("-")]
 path = next((w for w in words if w.startswith("repos/")), "")
 found = state.get(path.split("?")[0].removeprefix("repos/{{owner}}/{{repo}}/") if path else " ".join(words[:2]))
-if found is None:
-    print("no such thing", file=sys.stderr); sys.exit(1)
+if found is None:  # GitHub's words for a path it has nothing at; gh's own for any other call
+    print("gh: Not Found (HTTP 404)" if path else "no such thing", file=sys.stderr); sys.exit(1)
 print(found if isinstance(found, str) else json.dumps(found))
 """
 BROKEN = {**WORKS, "name": "Broken", "steps": [{"id": "check", "block": "repo:check"}]}
@@ -662,7 +663,7 @@ class Guards(Department):
         self.switch(False)
         async with self.worker:
             await self.current()
-            for flow_id in (*sorted(catalog.OWN_FLOWS), "mine", "broken"):
+            for flow_id in (*sorted(supportsettings.OWN_FLOWS), "mine", "broken"):
                 await self.send("run.failed", id=flow_id, flow=flow_id, run="r", cause="work")
             await self.until(lambda: self.log.get(1), "the one case")
             self.assertEqual([c.data["flow"] for c in self.log.cases(PROJECT)], ["broken"])
@@ -787,11 +788,12 @@ class Guards(Department):
         other = self.base / "other"
         git("clone", "-q", str(self.base / "origin.git"), str(other), cwd=self.base)
         settings = dataclasses.replace(self.settings, repos=(str(self.repo), str(other)))
-        (self.base / "gh.json").write_text(json.dumps({"run list": [], "pr list": []}))
+        (self.base / "gh.json").write_text(json.dumps({"run list": [], "pr list": [], "pulls": []}))
         acts = FlowActivities(self.client, settings)
         await acts.poll_events()
         red = {"databaseId": 5, "status": "completed", "conclusion": "failure", "workflowName": "CI", "headSha": "a"}
-        (self.base / "gh.json").write_text(json.dumps({"run list": [{**red, "headBranch": "factory/x"}], "pr list": []}))
+        (self.base / "gh.json").write_text(json.dumps({"run list": [{**red, "headBranch": "factory/x"}], "pr list": [],
+                                                                "pulls": []}))
         sent: list[str] = []
 
         async def send(client: Any, settings: Any, inp: EmitInput) -> EmitResult:
@@ -802,6 +804,21 @@ class Guards(Department):
         with mock.patch.object(flow_acts, "emit", send), self.assertRaisesRegex(ApplicationError, "no server"):
             await acts.poll_events()
         self.assertEqual(sorted(sent), ["ci.branch_failed", "ci.failed"])
+
+
+class WhatIsRead(unittest.TestCase):
+    def test_a_long_ci_log_is_its_excerpt_naming_the_run_where_the_whole_is(self) -> None:
+        cfg = config.Config(Path("."))
+        cfg.logs.excerpt_lines = 3
+        case = model.Case(id=1, project="p", key="k", kind="ci", summary="CI failed", opened="", updated="",
+                          data={"run": "77", "url": "https://ci/77"})
+        log = "\n".join(["FAIL: test_x (t.T)", *(f"n{i}" for i in range(50))])
+        provider = mock.Mock(failed_log=mock.Mock(return_value=log))
+        with mock.patch.object(service.ci_providers, "for_project", return_value=provider):
+            said = service._log_text(EngineSettings(), Path("."), cfg, case, [])
+        provider.failed_log.assert_called_once_with("77")
+        self.assertEqual(said.splitlines(), ["(3 of 51 lines: the 1 that name a failure, then the last 2; whole: "
+                                             "https://ci/77)", "FAIL: test_x (t.T)", "…", "n48", "n49"])
 
 
 class Catalog(unittest.TestCase):
@@ -910,7 +927,7 @@ class Operations(Department):
                 self.assertEqual(done, Outcome(True, says, "pipeline/5", "the CI run to end"))
                 self.assertEqual(reruns(), times)
         gone = await self.operate("rerun-ci", "ci", "ci.failed", run="6")
-        self.assertEqual((gone.done, gone.says), (False, "CI run 6 is no longer among the newest 50"))
+        self.assertEqual((gone.done, gone.says), (False, "CI run 6 is not there any more"))
 
     async def test_paused_schedules_are_resumed_and_the_next_run_is_watched(self) -> None:
         self.merge({".factory/processes/broken.json": json.dumps({**BROKEN, "triggers": [{"schedule": "0 6 * * 1"}]})})
@@ -1039,10 +1056,13 @@ class Sweeps(Department):
 
     async def test_a_run_that_stands_still_is_signalled_once(self) -> None:
         self.merge({".factory/processes/asks.json": json.dumps(
-            {**WORKS, "name": "Asks", "steps": [{"id": "approve", "block": "factory:approve"}]})})
-        stuck, held, asks = (runlog.start(PROJECT, str(self.repo), p, executor="engine")
-                             for p in ("broken", "flaky", "asks"))
+            {**WORKS, "name": "Asks", "steps": [{"id": "approve", "block": "factory:approve"}]}),
+            ".factory/processes/mine.json": json.dumps({**WORKS, "name": "Mine"}),
+            ".factory.toml": (self.repo / ".factory.toml").read_text() + '\n[support.flows]\nrun = "mine"\n'})
+        stuck, held, asks, mine = (runlog.start(PROJECT, str(self.repo), p, executor="engine")
+                                   for p in ("broken", "flaky", "asks", "mine"))
         runlog.begin(stuck.id, "check")
+        runlog.begin(mine.id, "check")  # support's own flow, by the project's [support.flows]: support takes none of it
         runlog.begin(asks.id, "approve")  # it waits for a person: never stuck, however long
         runlog.hold(held.id, "spend")
         sent: list[EmitInput] = []
@@ -1219,7 +1239,7 @@ class Sweeps(Department):
         run = runlog.start(PROJECT, str(self.repo), "works", executor="engine")
         pipe = {"id": 5, "name": "CI", "status": "in_progress", "conclusion": None, "head_branch": "main", "head_sha": "a",
                 "event": "push", "created_at": stamp(service.now() + dt.timedelta(minutes=1))}
-        (self.base / "gh.json").write_text(json.dumps({"actions/runs": {"workflow_runs": [pipe]}}))
+        (self.base / "gh.json").write_text(json.dumps({"actions/runs": {"workflow_runs": [pipe]}, "actions/runs/5": pipe}))
         for watch, event, data in ((f"run/{run.id}", "support.reported", {"key": "a", "title": "a"}),
                                    ("pipeline/5", "support.reported", {"key": "b", "title": "b"}),
                                    (model.NEXT, "run.failed", {"flow": "works"}),
@@ -1229,8 +1249,8 @@ class Sweeps(Department):
             self.log.move(case.id, lambda c, w=watch: model.waits(c, "r", model.VERIFY, at, self.support.policy, w, "it"))
         self.assertEqual((await self.facts()).ended, frozenset())
         runlog.finish(run.id, "failed")
-        (self.base / "gh.json").write_text(json.dumps({"actions/runs": {"workflow_runs": [
-            {**pipe, "status": "completed", "conclusion": "success"}]}}))
+        done = {**pipe, "status": "completed", "conclusion": "success"}
+        (self.base / "gh.json").write_text(json.dumps({"actions/runs": {"workflow_runs": [done]}, "actions/runs/5": done}))
         self.assertEqual((await self.facts()).ended,
                          {(1, f"run/{run.id}"), (2, "pipeline/5"), (3, model.NEXT), (4, model.NEXT)})
 
@@ -1364,9 +1384,10 @@ class Signal(unittest.IsolatedAsyncioTestCase):
                 raise sweep
             return []
         given = SignalInput(repo="/r", project=PROJECT, event="e", id="i", at="2026-03-02T13:31:00+00:00")
-        async with await time_skipping_env() as env:
+        async with await time_skipping_env(search_attributes=attributes.KEYS) as env:
             async with make_test_worker(env.client, task_queue="t", workflows=[SupportSignal],
-                                        activities=[support_take, support_sweep]):
+                                        activities=[support_take, support_sweep],
+                                        interceptors=[Liveness.of(EngineSettings())]):
                 handle = await env.client.start_workflow(SupportSignal.run, given, id="s", task_queue="t")
                 if build_after:
                     for _ in range(said.count(BEHIND)):
@@ -1456,14 +1477,15 @@ class Poll(SupportTest):
     """GitHub's events reach what wants them, also when a send fails on the way."""
 
     async def test_an_event_that_could_not_be_sent_is_read_and_sent_again(self) -> None:
-        merged = {"number": 7, "state": "MERGED", "headRefName": "f/x", "title": "x", "url": "u", "mergedAt": "now"}
+        merged = {"number": 7, "state": "closed", "head": {"ref": "f/x"}, "title": "x", "html_url": "u",
+                  "merged_at": "now"}  # as the REST list of pull requests gives it
         self.stand_in("gh", flow_engine.FAKE_GH)
         state = self.base / "gh.json"
         acts = FlowActivities(self.client, self.settings)
         with mock.patch.dict(os.environ, {"FAKE_GH_STATE": str(state)}):
-            state.write_text(json.dumps({"pr list": [merged]}))
+            state.write_text(json.dumps({"api -X": [merged]}))
             self.assertEqual((await acts.poll_events()).started, [])  # the first read takes stock
-            state.write_text(json.dumps({"pr list": [merged, {**merged, "number": 8}]}))
+            state.write_text(json.dumps({"api -X": [merged, {**merged, "number": 8}]}))
             async with self.worker:
                 await self.current()
                 with mock.patch.object(flow_acts, "start_flow", side_effect=OSError("no server")):
@@ -1588,7 +1610,9 @@ class OpenRuns(unittest.IsolatedAsyncioTestCase):
         kept = json.loads((Path(__file__).parent / "histories" / "flow-417.json").read_text())
         history = WorkflowHistory.from_json(kept["workflow_id"], {"events": kept["events"]})
         replayer = Replayer(workflows=[FlowWorkflow], data_converter=data_converter(),
-                            workflow_runner=build_workflow_runner(PASSTHROUGH))
+                            workflow_runner=build_workflow_runner(PASSTHROUGH),
+                            # as the worker runs it: its activities' times are the one rule's now, not the history's
+                            interceptors=[Liveness.of(EngineSettings())])
         got = await replayer.replay_workflow(history, raise_on_replay_failure=False)
         self.assertIsNone(got.replay_failure)
 

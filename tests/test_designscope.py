@@ -15,7 +15,7 @@ import isolation  # noqa: F401,E402 — the user's state is never touched (tests
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "plugins" / "factory"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from sfactory import brief, config, designscope, flow, runlog  # noqa: E402
+from sfactory import brief, config, designscope, flow, runlog, sdlc  # noqa: E402
 from test_flow import git, make_project  # noqa: E402
 
 DESIGN = "docs/designs/{key}-x/design.md"
@@ -177,6 +177,25 @@ class Repo(unittest.TestCase):
             text = brief._scope(rec=brief.record(runlog.get(run.id)), run=runlog.get(run.id), root=self.repo,
                                 project=project)["text"]
         self.assertIn("Open pull requests could not be read (gh: not logged in): this covers the open runs only.", text)
+
+
+class ApprovesDesign(unittest.TestCase):
+    """A decision approves a design when what it shows a person holds the design's scope (its effective review: the
+    step's own, else the project's [review]), whatever its set is called."""
+
+    def test_by_what_the_decision_shows(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        repo = make_project(Path(tmp.name).resolve())
+        project = sdlc.load(config.load(repo))
+        human = {"id": "ask", "kind": "human"}
+        self.assertTrue(designscope.approves_design(project, {**human, "review": {"set": "design"}}))
+        self.assertTrue(designscope.approves_design(project, {**human, "review": {"views": ["summary", "scope"]}}))
+        self.assertFalse(designscope.approves_design(project, {**human, "review": {"set": "code"}}))
+        self.assertFalse(designscope.approves_design(project, {**human, "kind": "agent", "review": {"set": "design"}}))
+        (repo / ".factory.toml").write_text((repo / ".factory.toml").read_text() + '\n[review]\nset = "design"\n')
+        project = sdlc.load(config.load(repo))
+        self.assertTrue(designscope.approves_design(project, human))  # the project's own default shows the design
 
 
 if __name__ == "__main__":

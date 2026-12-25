@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import asyncio
 import unittest
+from dataclasses import replace
 from unittest import mock
 
 from engine import ops
@@ -43,7 +44,8 @@ def snap(**kw) -> M.Snapshot:
                 current="pool", routable=True, steered=True, problems=(), targets=dict(SETTINGS.targets),
                 health={"pool": M.Health("pool", True, "3 runners online, 0 busy", 3),
                         "hosted": M.Health("hosted", True, "GitHub reports Actions: operational")},
-                runners=(M.Runner("minipc-1", True, False, POOL),), pipelines=(pipeline(),), gate="CI OK")
+                runners=(M.Runner("minipc-1", True, False, POOL),), pipelines=(pipeline(),), gate="CI OK",
+                default_branch="main")
     base.update(kw)
     return M.Snapshot(**base)
 
@@ -90,6 +92,7 @@ class CiRenderTest(unittest.TestCase):
         self.assertIn('id="settings"', html)
         self.assertIn('action="/act/ci-settings"', html)
         self.assertIn('name="target.pool.label" value="demo-ci"', html)
+        self.assertIn('<select id="ci-provider" name="provider"><option selected>github-actions</option>', html)
         self.assertIn("Review changes…", html)
         self.assertNotIn('action="/act/ci-settings"', self.project(snap(), form=""))  # read-only when not signed in
         self.assertNotIn('action="/act/ci-settings"', self.project(snap(steered=False)))  # no [ci]: nothing to edit
@@ -142,6 +145,9 @@ class CiRenderTest(unittest.TestCase):
         skipped = M.Pipeline(id="2", workflow="CI retry", state=M.State.SKIPPED, branch="main", commit="c", event="x",
                              title="t", created=NOW, updated=NOW, jobs=())
         self.assertIn("The latest run on main passed", ci_pages.finding(snap(pipelines=(skipped, pipeline()))))
+        trunk = replace(pipeline(), branch="trunk")  # the project's default branch, whatever it is called
+        self.assertIn("The latest run on trunk passed", ci_pages.finding(snap(pipelines=(trunk,), default_branch="trunk")))
+        self.assertNotIn("latest run", ci_pages.finding(snap(pipelines=(trunk,))))  # another branch says nothing
 
     def test_names_from_github_are_escaped(self):
         html = ci_pages.ci_page(self.settings, [("demo", Reading(snap(pipelines=(pipeline(title=SCRIPT),)), NOW))], NOW)

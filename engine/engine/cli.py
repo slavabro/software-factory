@@ -48,7 +48,7 @@ async def cmd_reconcile(client: Client, settings: EngineSettings, a: argparse.Na
     return 0
 
 
-def run_line(run: runlog.Run, waits: ops.Waits | None = None) -> str:
+def run_line(run: runlog.Run, waits: ops.Waits | None = None, heard: ops.Heard | None = None) -> str:
     """One flow run in the shared status words: `✕ Failed`, `▶ Running`, `◆ Waits for you` (or the support case its
     wait is), never a colour or a raw enum name. `waits`: the runs that wait (ops.waits, the inbox's reader), read once
     by the caller."""
@@ -63,7 +63,7 @@ def run_line(run: runlog.Run, waits: ops.Waits | None = None) -> str:
         said = runlog.holds_words(run.held, run.data)
         state = status.text("paused", said[:1].upper() + said[1:])
     line = f"{run.project} · {run.process} · {run.subject or run.id}: {state} ({where}, started {run.started[:16]})"
-    if (heard := ops.run_heard(run)) is not None:  # a session at work: what it was last heard doing, and when
+    if heard is not None:  # at work: what its running activity was last heard doing, and when (ops.run_heard)
         line += f" · last heard {heard_words(heard)}"
     return line
 
@@ -94,7 +94,7 @@ async def cmd_status(client: Client, settings: EngineSettings, a: argparse.Names
     recent = runlog.recent(a.recent)
     waits = ops.waits(settings) if any(r.ended is None for r in recent) else ops.Waits()
     for run in recent:
-        print(run_line(run, waits))
+        print(run_line(run, waits, await ops.run_heard(client, run)))
     if kept := ops.kept_words(snap.builds):
         print(kept)
     if not snap.settings.unattended:
@@ -196,6 +196,7 @@ async def cmd_repo(client: Client, settings: EngineSettings, a: argparse.Namespa
     for run in res.open_runs:
         print(f"{run.id} ({run.process}): still open; it finishes, nothing new starts")
     return 0
+
 
 
 def cmd_deploy_source(settings: EngineSettings, a: argparse.Namespace) -> int:

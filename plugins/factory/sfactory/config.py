@@ -17,7 +17,7 @@ from enum import Enum
 from typing import Any
 from pathlib import Path
 
-from . import agentclients, costconfig, envcache, identity, oscheck, supportsettings
+from . import agentclients, costconfig, envcache, identity, oscheck, supportsettings, tomledit
 from .branches import settings as branches_settings
 from .ci import settings as ci_settings
 from .deploy import settings as deploy_settings
@@ -217,7 +217,8 @@ class Dispatch:
     max_parallel: int | None = None  # run places: task runs working at once in this project, however started
     # (runlog.Slots); none: only the machine's own (engine.toml max_parallel) bounds it
     kinds: list[str] = field(default_factory=list)  # the task kinds it takes; empty: every kind
-    flows: list[str] = field(default_factory=lambda: ["quick-change"])  # besides the kind's own, for a simple task
+    flows: list[str] = field(default_factory=list)  # besides the kind's own, for a simple task; not given: the flows
+    # whose file says `simple` (dispatch.simple_flows)
     auto_approve: str = "standard"  # the highest triage level that may skip the design approval; "": always ask
     ask_kinds: list[str] = field(default_factory=list)  # kinds that always ask, whatever their level
 
@@ -253,6 +254,14 @@ class Commits:
     own choice of convention (docs/factory-toml.md#commits): "plain" ("#12 Build: Export to CSV") or "conventional"
     (Conventional Commits 1.0.0: "fix(#12): Export to CSV", its type from the task's kind)."""
     style: str = "plain"
+
+
+@dataclass
+class Logs:
+    """`[logs]`: how much of a long output a reader is told (sfactory/excerpt.py, docs/factory-toml.md#logs): a step's
+    failed command, a stopped agent's commands, a failed CI log, what support reads about a case. The lines that name
+    a failure come first, then the end; the excerpt says where the whole is."""
+    excerpt_lines: int = 150  # chosen: a test run's failures and its summary, with room for a traceback each
 
 
 COMMIT_STYLES = ("plain", "conventional")
@@ -328,6 +337,7 @@ class Config:
     limits: Limits = field(default_factory=Limits)  # [limits]
     landing: Landing = field(default_factory=Landing)  # [landing]
     commits: Commits = field(default_factory=Commits)  # [commits]
+    logs: Logs = field(default_factory=Logs)  # [logs]
     specs: Specs = field(default_factory=Specs)
     sdlc: Sdlc = field(default_factory=Sdlc)
     files: Files = field(default_factory=Files)
@@ -382,6 +392,7 @@ SECTIONS = {
     "limits": {f.name for f in fields(Limits)},
     "landing": {f.name for f in fields(Landing)},
     "commits": {f.name for f in fields(Commits)},
+    "logs": {f.name for f in fields(Logs)},
     "specs": {f.name for f in fields(Specs)},
     "sdlc": {f.name for f in fields(Sdlc)},
     "files": {f.name for f in fields(Files)},
@@ -464,13 +475,17 @@ TABLES = frozenset({"verify.tier", "worktree.env", "lens", "budgets", "sdlc.repl
 
 def settings_shown(cfg: "Config", text: str | None) -> list[dict[str, Any]]:
     """Every setting `.factory.toml` takes (declared()), each with its value in force, what the file says (None: the
-    default holds), its default and whether it is a table (TABLES): what the faces show (CLAUDE.md rule 12)."""
+    default holds), its default and whether it is a table (TABLES), a table's also as its TOML (`toml`): what the faces
+    show (CLAUDE.md rule 12)."""
     defaults = Config(root=cfg.root)
     out = []
     for name in declared():
         raw = as_written(text, name)
-        out.append({"name": name, "value": plain(in_force(cfg, name, raw)), "written": plain(raw),
-                    "default": plain(in_force(defaults, name)), "table": name in TABLES})
+        row = {"name": name, "value": plain(in_force(cfg, name, raw)), "written": plain(raw),
+               "default": plain(in_force(defaults, name)), "table": name in TABLES}
+        if name in TABLES:  # as a form shows it and the settings kind takes it back (tomledit.set_table)
+            row["toml"] = tomledit.table_text(tuple(name.split(".")), raw) if raw not in (None, {}, []) else ""
+        out.append(row)
     return out
 
 
@@ -491,7 +506,7 @@ def _check(raw: dict, path: Path) -> None:
     for section, defaults in (("upgrade", Upgrade()), ("merge", Merge()), ("specs", Specs()), ("sdlc", Sdlc()), ("files", Files()),
                               ("review", Review()), ("efficiency", Efficiency()), ("practices", Practices()),
                               ("dispatch", Dispatch()), ("limits", Limits()), ("landing", Landing()),
-                              ("commits", Commits())):
+                              ("commits", Commits()), ("logs", Logs())):
         for key, value in raw.get(section, {}).items():
             if getattr(defaults, key) is None:  # an optional count: checked as a whole number of its own, below
                 continue
@@ -991,6 +1006,10 @@ def parse(root: Path, text: str | None, path: Path, project: str | None = None) 
         setattr(cfg.landing, key, value)
     for key, value in raw.get("commits", {}).items():
         setattr(cfg.commits, key, value)
+    for key, value in raw.get("logs", {}).items():
+        setattr(cfg.logs, key, value)
+    if cfg.logs.excerpt_lines < 1:
+        raise ConfigError(f"{path}: logs.excerpt_lines is at least 1")
     if cfg.commits.style not in COMMIT_STYLES:
         raise ConfigError(f"{path}: commits.style is {' or '.join(COMMIT_STYLES)}")
     if cfg.landing.candidates < 1:

@@ -16,6 +16,8 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import copy
+import io
 import json
 import os
 import re
@@ -24,7 +26,7 @@ import threading
 import time
 import uuid
 from collections import Counter
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import asdict, dataclass, field, replace
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -49,7 +51,7 @@ from temporalio.service import RPCError, RPCStatusCode
 
 from factory_runtime import fanout
 
-from engine import behind, discuss, feeds, registry, schedules, sleeps
+from engine import attributes, behind, discuss, feeds, registry, schedules, sleeps
 from engine.recorded import confirmed
 from engine import settings as settings_mod
 from engine.activities import flows as flow_acts
@@ -63,6 +65,8 @@ from engine.factory import ci_providers as factory_ci_providers
 from engine.factory import ci_settings as factory_ci_settings
 from engine.factory import cost as factory_cost
 from engine.factory import identity as factory_identity
+from engine.factory import lenses as factory_lenses
+from engine.factory import ui_fmt as factory_ui_fmt
 from engine.factory import usage as factory_usage
 from engine.factory import brief as factory_brief
 from engine.factory import report_model as factory_report_model
@@ -77,6 +81,8 @@ from engine.factory import goals as factory_goals
 from engine.factory import lane_queue
 from engine.factory import limits as factory_limits
 from engine.factory import org as factory_org
+from engine.factory import practices as factory_practices
+from engine.factory import usersettings as factory_usersettings
 from engine.factory import runlog as factory_runlog
 from engine.factory import closed as factory_closed
 from engine.factory import sdlc as factory_sdlc
@@ -250,6 +256,36 @@ def read_actions(settings: EngineSettings) -> list[Change]:
     return out
 
 
+def actions_newest(settings: EngineSettings) -> Iterator[Change]:
+    """The log's changes newest first, read backwards from its end a file-system block at a time: a reader that wants
+    a recent window stops at its edge and reads that much, however long the log has grown. A line that isn't a whole
+    change is skipped, as `read_actions` skips it."""
+    path = settings.state / ACTIONS_LOG
+    try:
+        f = open(path, "rb")
+    except FileNotFoundError:
+        return
+    with f:
+        block = os.fstat(f.fileno()).st_blksize or io.DEFAULT_BUFFER_SIZE  # the file system's own read size
+        end = f.seek(0, os.SEEK_END)
+        rest = b""  # the start of a line whose beginning is in a block not read yet
+        while end > 0:
+            start = max(0, end - block)
+            f.seek(start)
+            lines = (f.read(end - start) + rest).split(b"\n")
+            end, rest = start, lines[0] if start else b""
+            for line in reversed(lines[1:] if start else lines):
+                if change := _change(line):
+                    yield change
+
+
+def _change(line: bytes) -> Change | None:
+    try:
+        return Change(**json.loads(line.decode(errors="replace")))
+    except (ValueError, TypeError):
+        return None
+
+
 @dataclass(frozen=True)
 class TestServerSweeps:
     """What the engine's sweeps of leftover test servers did (activities/upkeep.py logs each that did something)."""
@@ -298,6 +334,19 @@ def set_feed(settings: EngineSettings, feed: str, values: dict[str, int], who: W
         data.setdefault("feeds", {}).setdefault(feed, {}).update(values)
     before, after = install.edit_settings(change)
     return log_action(settings, who, "feed-setting", feed, before.get("feeds", {}).get(feed), after["feeds"][feed])
+
+
+def set_reading(settings: EngineSettings, kind: str, fresh_seconds: int, who: Who = "cli") -> Change:
+    """How fresh a reading is kept (engine.toml `[readings."<kind>"] fresh_seconds`): whole seconds, from 1 to below its
+    stale age. The Desk takes it at its next page."""
+    if problem := settings_mod.reading_problem(kind, {"fresh_seconds": fresh_seconds}):
+        raise OpError(f"{kind}: {problem}")
+
+    def change(data: dict[str, Any]) -> None:
+        data.setdefault("readings", {}).setdefault(kind, {})["fresh_seconds"] = fresh_seconds
+    before, after = install.edit_settings(change)
+    return log_action(settings, who, "reading-setting", kind, before.get("readings", {}).get(kind),
+                      after["readings"][kind])
 
 
 def at_once(settings: EngineSettings) -> list[factory_atonce.Shown]:
@@ -499,20 +548,29 @@ def flows_view(settings: EngineSettings) -> FlowsView:
 @dataclass(frozen=True)
 class FlowsFigures:
     """Each catalogue flow's runs and spend over the window: summed over the projects that have it, and in each."""
-    since: datetime
+    since: datetime | None  # None: every run
     by_flow: dict[tuple[str, str], factory_flow.Figures]  # (home, id) → figures; `missing` names what was not counted
     unread: tuple[str, ...]  # "project: why", for a project whose spend could not be counted
     by_project: dict[tuple[str, str, str], factory_flow.Figures] = field(default_factory=dict)  # (project, home, id) → its own
+    # a flow that decides at its trigger (sdlc.trigger_read), as (project, home, id); what its reads found, summed and
+    # in each project, filled by `flows_with_reads` (empty: not read)
+    deciding: tuple[tuple[str, str, str], ...] = ()
+    reads: dict[tuple[str, str], "TriggerReads"] = field(default_factory=dict)
+    reads_by_project: dict[tuple[str, str, str], "TriggerReads"] = field(default_factory=dict)
+    days: int | None = None  # the window, as the person picked it; None: every run
 
 
-def flows_figures(settings: EngineSettings, view: FlowsView, now: datetime | None = None) -> FlowsFigures:
-    """The figures behind the Flows page: every readable project opened once at its merged commit, the usage store read
-    once for all of them (flow.usage_of), each flow summed over `entry.uses`. `now`: the clock, fixed by tests."""
-    since = (now or datetime.now(timezone.utc)) - timedelta(days=FIGURES_DAYS)
+def flows_figures(settings: EngineSettings, view: FlowsView, now: datetime | None = None,
+                  days: int | None = None) -> FlowsFigures:
+    """The figures behind the Flows page, every run's or over the last `days`: every readable project opened once at
+    its merged commit, the usage store read once for all of them (flow.usage_of), each flow summed over `entry.uses`.
+    `now`: the clock, fixed by tests."""
+    since = window_since(days, now)
     loaded: dict[str, Any] = {}
     skills: dict[str, set[str]] = {}
     unread: list[str] = []
     per_project: dict[str, dict[str, factory_flow.Figures]] = {}
+    deciding: dict[str, set[str]] = {}  # the flows that decide at their trigger, by project
 
     def failed(project: str, why: Exception) -> None:  # the factory's own words, shown on the page
         unread.append(f"{factory_identity.label(project)}: {str(why)[:200]}")
@@ -530,6 +588,7 @@ def flows_figures(settings: EngineSettings, view: FlowsView, now: datetime | Non
         for project, opened in loaded.items():
             try:
                 per_project[project] = factory_flow.flow_figures(opened, reads[project])
+                deciding[project] = {pid for pid in opened.processes if factory_sdlc.trigger_read(opened, pid)}
             except Exception as err:  # noqa: BLE001
                 failed(project, err)
 
@@ -539,7 +598,22 @@ def flows_figures(settings: EngineSettings, view: FlowsView, now: datetime | Non
     by_project = {(u.project, x.home, x.id): one(u.project, x.id) for x in view.entries for u in x.uses}
     by_flow = {(x.home, x.id): sum((by_project[u.project, x.home, x.id] for u in x.uses), factory_flow.Figures())
                for x in view.entries}
-    return FlowsFigures(since, by_flow, tuple(unread), by_project)
+    deciding_keys = tuple((u.project, x.home, x.id) for x in view.entries for u in x.uses
+                          if x.id in deciding.get(u.project, ()))
+    return FlowsFigures(since, by_flow, tuple(unread), by_project, deciding=deciding_keys, days=days)
+
+
+async def flows_with_reads(client: Client, figures: FlowsFigures) -> FlowsFigures:
+    """The figures with what each deciding flow's reads at its trigger found over their window (`trigger_reads_figure`),
+    in each project and summed over the projects that have it, as `with_reads` does for one flow."""
+    looks = {key: await trigger_reads_figure(client, key[0], key[2], figures.days) for key in figures.deciding}
+    summed: dict[tuple[str, str], TriggerReads] = {}
+    for (_, home, pid), found in looks.items():
+        had = summed.get((home, pid))
+        summed[home, pid] = found if had is None else TriggerReads(
+            had.looked + found.looked, had.started + found.started, had.idle + found.idle,
+            *max((had.last_at, had.last_said), (found.last_at, found.last_said)))
+    return replace(figures, reads=summed, reads_by_project=looks)
 
 
 @dataclass(frozen=True)
@@ -846,10 +920,41 @@ async def resume(client: Client, settings: EngineSettings, schedule_id: str, not
     return log_action(settings, who, "resume", schedule_id, before, {"paused": False, "note": note})
 
 
+async def ensure_namespace(client: Client, settings: EngineSettings) -> list[str]:
+    """The namespace as the engine needs it, the one place that sets it: its retention as `retention_days` says, and
+    the engine's search attributes (attributes.KEYS) registered. Idempotent: what already holds is left alone. Run when
+    the worker starts (before any workflow is started with the attributes), by reconcile, and when a face changes
+    the retention. What it changed, in words."""
+    from google.protobuf.duration_pb2 import Duration
+    from temporalio.api.enums.v1 import IndexedValueType
+    from temporalio.api.namespace.v1 import NamespaceConfig
+    from temporalio.api.operatorservice.v1 import AddSearchAttributesRequest, ListSearchAttributesRequest
+    from temporalio.api.workflowservice.v1 import DescribeNamespaceRequest, UpdateNamespaceRequest
+
+    from engine import attributes
+
+    out = []
+    want = timedelta(days=settings.retention_days)
+    have = (await client.workflow_service.describe_namespace(DescribeNamespaceRequest(namespace=NAMESPACE))
+            ).config.workflow_execution_retention_ttl.ToTimedelta()
+    if have != want:
+        await client.workflow_service.update_namespace(UpdateNamespaceRequest(
+            namespace=NAMESPACE, config=NamespaceConfig(workflow_execution_retention_ttl=Duration(
+                seconds=int(want.total_seconds())))))
+        out.append(f"updated namespace {NAMESPACE}: history kept {settings.retention_days} days (was {have.days})")
+    listed = await client.operator_service.list_search_attributes(ListSearchAttributesRequest(namespace=NAMESPACE))
+    if missing := [k.name for k in attributes.KEYS if k.name not in listed.custom_attributes]:
+        await client.operator_service.add_search_attributes(AddSearchAttributesRequest(
+            namespace=NAMESPACE, search_attributes={n: IndexedValueType.INDEXED_VALUE_TYPE_KEYWORD for n in missing}))
+        out.append(f"created search attributes {', '.join(missing)}")
+    return out
+
+
 async def reconcile(client: Client, settings: EngineSettings, who: Who = "cli") -> list[str]:
     from engine import backlog  # it builds on this module
 
-    report = await schedules.reconcile(client, settings)
+    report = await ensure_namespace(client, settings)
+    report += await schedules.reconcile(client, settings)
     report += await feeds.ensure(client, settings)  # a feed for every subject of every kind (a project's tasks, delivery)
     report += await move_upkeep(client)  # every upkeep run on the current build: none keeps an old one alive
     changed = [line for line in report if line.startswith(("created ", "updated ", "deleted ", "feed ", "moving "))]
@@ -998,8 +1103,9 @@ def read_deploy(settings: EngineSettings, deploy_id: str) -> DeployRun | None:
     return enginedeploy.read(settings.state, deploy_id)
 
 
-def recent_deploys(settings: EngineSettings, limit: int = 5) -> list[DeployRun]:
-    return list(enginedeploy.recent(settings.state, limit))
+def recent_deploys(settings: EngineSettings) -> list[DeployRun]:
+    """Every deploy, newest first: the Desk folds them (what needs you, then a glance), the API pages them."""
+    return list(enginedeploy.recent(settings.state))
 
 
 def deploy_plan(settings: EngineSettings) -> DeployPlan | None:
@@ -1018,8 +1124,9 @@ def start_deploy(settings: EngineSettings, who: Who = "desk", commit: str | None
 
 # ---- each project's SDLC: its processes, a flow's steps and spend, settings changed by PR -------------------------
 
-FLOW_WINDOW_DAYS = 30  # the spend a flow page shows
-FIGURES_DAYS = FLOW_WINDOW_DAYS  # the Flows page's figures: the same window as a flow page's spend
+def window_since(days: int | None, now: datetime | None = None) -> datetime | None:
+    """Where a view's window starts: `days` back from `now`; None (every record) when the person picked no window."""
+    return None if days is None else (now or datetime.now(timezone.utc)) - timedelta(days=days)
 
 
 @dataclass(frozen=True)
@@ -1033,11 +1140,25 @@ class TriggerReads:
     last_said: str = ""
 
 
-def trigger_reads_figure(project_id: str, process: str, days: int = FLOW_WINDOW_DAYS) -> TriggerReads:
-    """The window's reads at the trigger, counted in the database (runlog.trigger_read_counts): what the flow page
-    shows, at a cost that doesn't grow with how many there were."""
-    since = (datetime.now(timezone.utc) - timedelta(days=days)).isoformat()
-    return TriggerReads(*factory_runlog.trigger_read_counts(project_id, process, since))
+def _quoted(value: str) -> str:
+    """A visibility query's string literal."""
+    return "'" + value.replace("\\", "\\\\").replace("'", "\\'") + "'"
+
+
+async def trigger_reads_figure(client: Client, project_id: str, process: str, days: int | None = None) -> TriggerReads:
+    """The reads a flow made at its trigger over the last `days`, counted in Temporal's visibility (attributes.READ,
+    one execution each); no window: every read Temporal still holds, its retention (`retention_days`) the bound. A
+    window is never half-counted while it is within retention: an execution that started at t >= now - retention
+    closed at c >= t, so it is kept until c + retention >= now."""
+    since = window_since(days)
+    where = f"{attributes.PROJECT.name} = {_quoted(project_id)} AND {attributes.PROCESS.name} = {_quoted(process)}" + (
+        f" AND StartTime >= {_quoted(since.isoformat())}" if since else "")
+    counted = {end: (await client.count_workflows(f"{where} AND {attributes.READ.name} = {_quoted(end)}")).count
+               for end in attributes.READ_ENDS}  # one count per way a read ends
+    last_at, last_said = "", ""
+    async for found in client.list_workflows(f"{where} AND {attributes.READ.name} = 'idle'", limit=1):
+        last_at, last_said = found.start_time.isoformat(), str(await found.memo_value("read", ""))
+    return TriggerReads(sum(counted.values()), counted["started"], counted["idle"], last_at, last_said)
 
 
 @dataclass(frozen=True)
@@ -1073,8 +1194,10 @@ class FlowView:
     editable: bool = True  # the service's answer: may this scope be changed here (false for the base, for now)
     runs_in_own: bool = True  # the flow names its own runs_in; False: it runs where [sdlc] runs_in says
     default_runs_in: tuple[str, ...] = ()  # the project's [sdlc] runs_in: where a flow that does not say may run
+    days: int | None = None  # the window its spend and figures count, as the person picked it; None: every run
     trigger_read: str = ""  # the step a flow that decides at its trigger reads first (sdlc.trigger_read), "" none
-    trigger_reads: TriggerReads | None = None  # what those reads found over the window; None: it reads none
+    trigger_reads: TriggerReads | None = None  # what those reads found over the window (`with_reads`); None: not read
+    raw: dict[str, Any] = field(default_factory=dict)  # the flow as its file writes it, its draft applied
     findings: dict[str, list[str]] = field(default_factory=dict)  # what `factory sdlc check` says of the flow as merged
     # (sdlc.flow_findings): errors, warnings
 
@@ -1103,20 +1226,20 @@ def repo_root(settings: EngineSettings, project_id: str) -> Path:
     return _sdlc_repo(settings, project_id)[0]
 
 
-def flow_usage(settings: EngineSettings, project_id: str) -> factory_flow.Usage:
-    """What a project's flows' spend is worked out from over the last FLOW_WINDOW_DAYS: the slow read (the usage
-    store), which the Desk keeps and refreshes behind its pages, one per project, shared by all its flows; staged by
-    the flows as merged, since that is what ran."""
+def flow_usage(settings: EngineSettings, project_id: str, days: int | None = None) -> factory_flow.Usage:
+    """What a project's flows' spend is worked out from, every turn or those in the last `days`: the slow read (the
+    usage store), which the Desk keeps and refreshes behind its pages, one per project and window, shared by all its
+    flows; staged by the flows as merged, since that is what ran."""
     root, cfg = _sdlc_repo(settings, project_id)
     ref = f"origin/{cfg.default_branch}"
     try:
         with factory_flow.at_ref(root, ref) as project:
-            return factory_flow.usage(project, datetime.now(timezone.utc) - timedelta(days=FLOW_WINDOW_DAYS))
+            return factory_flow.usage(project, window_since(days))
     except factory_flow.FlowError as e:
         raise OpError(str(e)) from e
 
 
-def ruler(settings: EngineSettings, project_id: str, since: datetime, until: datetime | None = None,
+def ruler(settings: EngineSettings, project_id: str, since: datetime | None, until: datetime | None = None,
           process: str = "") -> dict[str, Any]:
     """The ruler (sfactory/flow.py `ruler`, the same as `factory sdlc ruler`) over the project's flows as merged."""
     root, cfg = _sdlc_repo(settings, project_id)
@@ -1156,30 +1279,27 @@ def limits(settings: EngineSettings, project_id: str) -> Any:
         raise OpError(str(e)) from e
 
 
-LANE_RECENT = 20  # changes that left the lane shown after the ones in it
-LANE_LOG_LINES = 40  # of a put-out change's failed jobs' log
-
-
 def landing(settings: EngineSettings, project_id: str) -> dict[str, Any]:
     """The lane onto the default branch now (sfactory/merge/queue.py, the record the landing flow keeps): whether it
-    holds and why, the changes in it in their order, and the ones that left it most recently, each with its state and
-    why."""
+    holds and why, the changes in it in their order, and every one that left it, newest first, each with its state and
+    why (the API pages them)."""
     _sdlc_repo(settings, project_id)  # one of the engine's projects
     held, since = lane_queue.held(project_id)
 
-    def shown(e: Any) -> dict[str, Any]:
-        return {**asdict(e), "log": "\n".join(e.log.splitlines()[-LANE_LOG_LINES:])}
+    def shown(e: Any) -> dict[str, Any]:  # a put-out change's log is kept as its excerpt (`[logs] excerpt_lines`)
+        return asdict(e)
 
     done = tuple(s for s in lane_queue.STATES if s not in lane_queue.WAITING)
     return {"held": held, "since": since, "queue": [shown(e) for e in lane_queue.waiting(project_id)],
-            "recent": [shown(e) for e in lane_queue.entries(project_id, done, newest_first=True, limit=LANE_RECENT)]}
+            "recent": [shown(e) for e in lane_queue.entries(project_id, done, newest_first=True)]}
 
 
 def flow_view(settings: EngineSettings, project_id: str, process: str, with_draft: bool = True,
-              usage: factory_flow.Usage | None = None, with_spend: bool = True, base: bool = False) -> FlowView:
+              usage: factory_flow.Usage | None = None, with_spend: bool = True, base: bool = False,
+              days: int | None = None) -> FlowView:
     """A process as its default branch defines it, with its draft applied when it has one: its steps in order, with
-    their settings, and each step's tokens and cost over the last FLOW_WINDOW_DAYS (sfactory/flow.py, the same as
-    `factory sdlc show --spend`), worked out from `usage` (read here when not given). `with_spend=False` is the
+    their settings, and each step's tokens and cost, every run's or over the last `days` (sfactory/flow.py, the same
+    as `factory sdlc show --spend`), worked out from `usage` (read here when not given, over the same window). `with_spend=False` is the
     flow's shape alone (`spend` empty), for a change that only needs to check it. `base=True` is the base flow,
     attributed to no project, with no draft and no spend: with no `project_id` the library's definition
     (`at_library`); with one, that project's own flow as committed."""
@@ -1193,7 +1313,7 @@ def flow_view(settings: EngineSettings, project_id: str, process: str, with_draf
         root, cfg = _sdlc_repo(settings, project_id)
         ref = f"origin/{cfg.default_branch}"
         source = factory_flow.at_ref(root, ref)
-    since = datetime.now(timezone.utc) - timedelta(days=FLOW_WINDOW_DAYS)
+    since = window_since(days)
     draft_done: tuple[Any, ...] = ()
     draft_error = ""
     names = dict(_departments())  # once per read: the page shows the department by its name
@@ -1215,6 +1335,7 @@ def flow_view(settings: EngineSettings, project_id: str, process: str, with_draf
             models = tuple(project.catalog.models)
             name = str(project.processes[process].get("name", process))
             proc = project.processes[process]
+            raw = copy.deepcopy(proc)
             stages = tuple((name, tuple(ids)) for name, ids in
                            factory_sdlc.stages(factory_sdlc.process_steps(project, process, proc)["steps"]))
             calls = _call_names(project, plan)
@@ -1247,9 +1368,15 @@ def flow_view(settings: EngineSettings, project_id: str, process: str, with_draf
                     engine_ok, session_ok, limits, tools, settings.time_zone, draft_done, draft_error, marks, templates,
                     tuple((n, src.does) for n, src in factory_sources.SOURCES.items()), views, review_sets, review,
                     calls, department, editable=not base, runs_in_own=runs_in_own, default_runs_in=default_runs_in,
-                    trigger_read=trigger_read,
-                    trigger_reads=trigger_reads_figure(project_id, process) if trigger_read and not base else None,
-                    findings=findings)
+                    days=days, trigger_read=trigger_read, raw=raw, findings=findings)
+
+
+async def with_reads(client: Client, view: FlowView) -> FlowView:
+    """A project's flow that decides at its trigger, with what its reads found over its window
+    (`trigger_reads_figure`); any other as it is."""
+    if not view.trigger_read or not view.project_id:
+        return view
+    return replace(view, trigger_reads=await trigger_reads_figure(client, view.project_id, view.process, view.days))
 
 
 def base_flow_view(settings: EngineSettings, view: FlowsView, entry: factory_flowlib.Entry) -> FlowView:
@@ -1318,7 +1445,7 @@ def flow_goals(settings: EngineSettings, view: FlowView,
     return tuple(rows), tuple(unusable)
 
 
-def _measured(settings: EngineSettings, project_id: str, process: str, since: datetime
+def _measured(settings: EngineSettings, project_id: str, process: str, since: datetime | None
               ) -> tuple[list[Any], Any, dict[str, str]]:
     """One project's runs of a flow over the window, their figures, and the flow's step names (as merged)."""
     root, cfg = _sdlc_repo(settings, project_id)
@@ -1336,15 +1463,15 @@ def _measured(settings: EngineSettings, project_id: str, process: str, since: da
 
 
 def runs_behind(settings: EngineSettings, process: str, figure: str, step: str = "", project: str = "",
-                home: str | None = None, now: datetime | None = None
+                home: str | None = None, now: datetime | None = None, days: int | None = None
                 ) -> tuple[factory_flowstats.Metric, list[factory_runlog.Run], Any, str]:
     """(the figure, the runs behind it newest first, its times, the step's name). `project`: that project's runs of the
     flow (a flow page's figure). `home`: every project the catalogue flow (home, process) is used by
     (`FlowsView.entries[].uses`; "" is the library's), each measured and summed with `FlowTimes.__add__` as
     `flows_figures` sums the list row, so the runs listed are exactly the ones the row's figure counts; each run keeps
     its own project for its link. OpError for an unknown figure, neither or both of `project` and `home`, or a step
-    figure with no step (and the reverse). `now`: the clock the window is counted back from (`FLOW_WINDOW_DAYS`),
-    fixed by tests as in `flows_figures`."""
+    figure with no step (and the reverse). `days`: the window the figure was counted over (None: every run); `now`:
+    the clock it is counted back from, fixed by tests as in `flows_figures`."""
     metric = factory_flowstats.BY_KEY.get(figure)
     if metric is None:
         raise OpError(f"no figure {figure!r}: one of {', '.join(factory_flowstats.BY_KEY)}")
@@ -1354,7 +1481,7 @@ def runs_behind(settings: EngineSettings, process: str, figure: str, step: str =
         raise OpError(f"{metric.label} is a figure of a step: name the step")
     if step and not metric.step:
         raise OpError(f"{metric.label} is a figure of the whole flow: name no step")
-    since = (now or datetime.now(timezone.utc)) - timedelta(days=FLOW_WINDOW_DAYS)
+    since = window_since(days, now)
     if project:
         projects = [project]
     else:
@@ -1384,7 +1511,8 @@ def runs_behind(settings: EngineSettings, process: str, figure: str, step: str =
 class Field:
     key: str  # a step setting, or a flow setting (flow.PROCESS_SETTINGS, schedule.<n>)
     label: str
-    widget: Literal["choice", "number", "text", "longtext", "list"]  # list: names, comma-separated
+    widget: Literal["choice", "number", "text", "longtext", "list", "value"]  # list: names, comma-separated;
+    # value: any value as the flow file has it, JSON or plain text (flow.parse_value)
     help: str = ""
     unit: str = ""
     options: tuple[tuple[str, str], ...] = ()  # (form value, words); "" = the default
@@ -1393,6 +1521,26 @@ class Field:
 MAKES = Field("makes", "Must make", "list", "Files it must keep, comma-separated, e.g. notes.md: a run that ends "
               "without one fails, and later steps can be given them.")
 MODEL_HELP = "Opus: deepest, costliest · Sonnet: everyday · Haiku: fastest, cheapest"
+
+
+# A step's keys that change by an op of their own on the Desk and the API, not a field (form_changes, form_ops)
+STEP_BY_OP = {"inputs": "set-input and remove-input", "before": "add-action and remove-action",
+              "after": "add-action and remove-action", "review": "set-review",
+              "stage": "split-stage, rename-stage, merge-stage and move"}
+VALUE_HELP = "As the flow file has it: JSON (a list, a table, true, a number) or plain text. Empty: its default."
+
+
+def more_fields(view: FlowView, entry: dict[str, Any] | None) -> list[Field]:
+    """Every other key of the step (sdlc's for its kind, and flow.STEP_SETTINGS) or of the flow (flow.FLOW_SETTINGS),
+    each as its value: all but those with a field of their own (step_fields, flow_fields), those an op of its own
+    changes (STEP_BY_OP), those no change sets (flow.STEP_FIXED) and retired ones (sdlc.RETIRED_SETTINGS)."""
+    if entry is None:
+        own = {f.key for f in flow_fields(view)}
+        return [Field(k, k, "value", VALUE_HELP) for k in factory_flow.FLOW_SETTINGS if k not in own]
+    keys = (factory_sdlc.KIND_SETTINGS.get(entry["kind"], frozenset()) | set(factory_flow.STEP_SETTINGS)) - {
+        f.key for f in step_fields(view, entry)} - STEP_BY_OP.keys() - factory_flow.STEP_FIXED.keys() - (
+        factory_sdlc.RETIRED_SETTINGS.keys())
+    return [Field(k, k, "value", VALUE_HELP) for k in sorted(keys)]
 
 
 def step_fields(view: FlowView, entry: dict[str, Any]) -> list[Field]:
@@ -1447,6 +1595,14 @@ def flow_fields(view: FlowView) -> list[Field]:
 
 def field_now(view: FlowView, entry: dict[str, Any] | None, f: Field) -> tuple[str, str]:
     """(the form's value now, where it comes from: "" when set here, else "default")."""
+    if f.widget == "value":
+        if entry is None:
+            return (_as_written(view.raw[f.key]) if f.key in view.raw else ""), ""
+        mine = _raw_step(view, entry["id"])
+        if f.key in mine:
+            return _as_written(mine[f.key]), ""
+        held = entry["settings"].get(f.key, {})
+        return ("" if held.get("value") in (None, "", [], {}) else _as_written(held["value"])), "default"
     if entry is None:
         if f.key.startswith("schedule."):
             return str(factory_flow.schedule_triggers(view.triggers)[int(f.key.split(".")[1])]["schedule"]), ""
@@ -1467,6 +1623,19 @@ def field_now(view: FlowView, entry: dict[str, Any] | None, f: Field) -> tuple[s
     if f.widget == "list":
         return ", ".join(value or []), source
     return ("" if value in (None, "", [], {}) else str(value)), source
+
+
+def _as_written(value: Any) -> str:
+    """A value as its field shows it: text as it is, the rest as JSON (flow.parse_value reads it back)."""
+    return value if isinstance(value, str) else json.dumps(value)
+
+
+def _raw_step(view: FlowView, step: str) -> dict[str, Any]:
+    """The step as the flow file writes it ({} for a step a called flow brings, which its own flow sets)."""
+    try:
+        return factory_flow._find(view.raw, step) if view.raw else {}
+    except factory_flow.FlowError:
+        return {}
 
 
 def _number(f: Field, raw: str) -> int | float | None:
@@ -1525,7 +1694,7 @@ def form_changes(view: FlowView, step: str, form: dict[str, str]) -> list[Any]:
                 or (entry.get("trusted_since") and not entry.get("trust_lost"))):
             raise OpError("only a step that asks until trusted, and isn't trusted now, can be trusted")
         out.append(Change(step, "trusted_since", form["f.trusted_since"]))
-    for f in (step_fields(view, entry) if entry is not None else flow_fields(view)):
+    for f in [*(step_fields(view, entry) if entry is not None else flow_fields(view)), *more_fields(view, entry)]:
         raw = form.get(f"f.{f.key}")
         if raw is None or raw == field_now(view, entry, f)[0]:
             continue
@@ -1538,6 +1707,8 @@ def form_changes(view: FlowView, step: str, form: dict[str, str]) -> list[Any]:
             value = {"own": True, "conversation": False, "yes": True, "no": False}.get(raw, raw or None)
         elif f.widget == "list":
             value = [x.strip() for x in raw.split(",") if x.strip()] or None
+        elif f.widget == "value":
+            value = factory_flow.parse_value(raw.strip()) if raw.strip() else None
         else:
             value = raw.strip() or None
         if f.key == "on_fail":
@@ -1857,6 +2028,16 @@ class Choice:
     does: str
 
 
+def blocks(settings: EngineSettings, project_id: str) -> list[dict[str, Any]]:
+    """Every block a step of the project's flows can be made of, as its default branch has them (the factory's, the
+    repo's own, its skills): what each is and does, where it runs, what it needs and reads, the words it may report and
+    its defaults. The add-step page lists these (step_choices)."""
+    root, cfg = _sdlc_repo(settings, project_id)
+    with factory_flow.at_ref(root, f"origin/{cfg.default_branch}") as project:
+        return [{k: v for k, v in asdict(b).items() if k != "path"} for b in sorted(project.blocks.values(),
+                                                                                     key=lambda b: b.ref)]
+
+
 def step_choices(settings: EngineSettings, project_id: str, process: str) -> list[tuple[str, list[Choice]]]:
     """What can be added to a flow, grouped as a person looks for it: the repo's skills, the factory's agents,
     scripts, a person's decision. Only blocks that run where the flow runs."""
@@ -2107,17 +2288,54 @@ async def override_template(client: Client, settings: EngineSettings, project_id
     return made
 
 
-def run_actions(run_id: str) -> list[dict[str, Any]]:
-    """The commands and scripts a run ran around its steps (names, exit codes, times; never their output)."""
+def run_actions(run_id: str, woke: Sequence[dict[str, Any]] = ()) -> list[dict[str, Any]]:
+    """The commands and scripts a run ran around its steps (names, exit codes, times; never their output), with the
+    events that woke its waits (`run_woke`), in time order."""
     found: list[dict[str, Any]] = factory_runlog.hooks(run_id)
-    return found
+    return sorted([*found, *woke], key=lambda h: (h["seq"], str(h["ts"]))) if woke else found
+
+
+WOKE = "woke"  # a run's action row: the event a step waited for came (`run_woke`)
+
+
+async def run_woke(client: Client, run_id: str) -> list[dict[str, Any]]:
+    """The events that woke a run's waits, read from its workflows' history (each `event` signal carries the event, its
+    own time and the step that waited; workflows found by attributes.RUN): one row each, as a run's actions are, its
+    `ts` when the event happened and its `seconds` how long after the engine heard it, the wait's dead part. The same
+    event at the same time sent again is one row."""
+    from engine.activities.flows import EVENT_CAME  # ops imports the activities package: imported here
+
+    rows: dict[tuple[str, str], dict[str, Any]] = {}
+    async for found in client.list_workflows(f"{attributes.RUN.name} = {_quoted(run_id)}"):
+        async for event in client.get_workflow_handle(found.id, run_id=found.run_id).fetch_history_events():
+            signal = event.workflow_execution_signaled_event_attributes
+            if not event.HasField("workflow_execution_signaled_event_attributes") or signal.signal_name != EVENT_CAME \
+                    or not signal.input.payloads:
+                continue
+            [came] = await client.data_converter.decode(signal.input.payloads, [dict])
+            heard = event.event_time.ToDatetime(tzinfo=timezone.utc)
+            at = str(came.get("at") or "")
+            try:
+                happened = datetime.fromisoformat(at) if at else heard
+            except ValueError:  # a source's time that can't be read: when it was heard, with no lag
+                happened, at = heard, ""
+            if happened.tzinfo is None:  # the engine's times are UTC
+                happened = happened.replace(tzinfo=timezone.utc)
+            key = (str(came.get("event", "")), at or heard.isoformat())
+            if key not in rows:
+                rows[key] = {"run": run_id, "seq": int(came.get("seq") or 0), "phase": WOKE, "name": key[0],
+                             "kind": "event", "code": 0, "seconds": max((heard - happened).total_seconds(), 0.0),
+                             "ts": key[1]}
+    return sorted(rows.values(), key=lambda r: r["ts"])
 
 
 @dataclass(frozen=True)
 class Heard:
-    """What an open agent step's session was last heard doing, as its own record says, and how long ago: no bound of
-    ours. `overdue`: the bound that state itself declared (a call's own timeout) has passed with nothing heard since,
-    and the person is asked once whether to stop the run or keep waiting."""
+    """What an open step's running activity was last heard doing, as its own heartbeat says (the agent's session, a
+    repo's setup, a step's commands), and how long ago: no bound of ours. `at` is its last word (a session's record,
+    a command's log), else Temporal's own last heartbeat. `overdue`: the bound the session's state itself declared (a
+    call's own timeout) has passed with nothing heard since, and the person is asked once whether to stop the run or
+    keep waiting."""
     step: str
     what: str
     at: str
@@ -2125,17 +2343,35 @@ class Heard:
     overdue: bool = False
 
 
-def run_heard(run: Any) -> Heard | None:
-    """What the open step's session was last heard doing (agentsession.heard, kept by the agent's watch): the one read
-    the run page, the API's run and `factory engine status` show. None when the run is over or nothing was heard."""
-    if run is None or run.ended or run.open_step is None:
+async def run_heard(client: Client, run: Any) -> Heard | None:
+    """What the open step's running activity was last heard doing: the heartbeat details Temporal keeps of the run's
+    workflow's pending activity (engine/liveness.py `heard`), the one read the run page, the API's run and
+    `factory engine status` show. None when the run is over, has no workflow, or nothing runs."""
+    if run is None or run.ended or run.open_step is None or not run.workflow:
         return None
-    found = factory_agentsession.heard(run.id, run.open_step.step)
-    at = factory_runlog.parse_ts(str(found.get("at", ""))) if found else None
-    if found is None or at is None:
-        return None
-    return Heard(run.open_step.step, str(found.get("what", "")), at.isoformat(timespec="seconds"),
-                 max(int((datetime.now(timezone.utc) - at).total_seconds()), 0), bool(found.get("overdue")))
+    try:
+        described = await client.get_workflow_handle(run.workflow).describe()
+    except RPCError as e:
+        if e.status == RPCStatusCode.NOT_FOUND:
+            return None
+        raise
+    found: Heard | None = None
+    now = datetime.now(timezone.utc)
+    for pending in described.raw_description.pending_activities:
+        said: dict[str, Any] = {}
+        if pending.heartbeat_details.payloads:
+            decoded = await client.data_converter.decode(pending.heartbeat_details.payloads)
+            said = decoded[0] if decoded and isinstance(decoded[0], dict) else {}
+        beat = pending.last_heartbeat_time.ToDatetime(timezone.utc) if pending.HasField("last_heartbeat_time") else None
+        at = factory_runlog.parse_ts(str(said.get("at") or "")) or beat
+        if at is None:
+            continue
+        heard = Heard(run.open_step.step, str(said.get("what") or pending.activity_type.name),
+                      at.isoformat(timespec="seconds"), max(int((now - at).total_seconds()), 0),
+                      bool(said.get("overdue")))
+        if found is None or heard.seconds < found.seconds:
+            found = heard
+    return found
 
 
 @dataclass(frozen=True)
@@ -2493,7 +2729,7 @@ def answered(settings: EngineSettings, days: int | None = None) -> list[dict[str
     there."""
     since = None if days is None else datetime.now(timezone.utc) - timedelta(days=days)
     out = []
-    for c in reversed(read_actions(settings)):
+    for c in actions_newest(settings):
         if c.action != "flow-answer":
             continue
         try:
@@ -2768,8 +3004,8 @@ def costs_view(settings: EngineSettings, days: int | None = None) -> CostsView:
 
     names = {d.id: d.name or d.id for d in cs.org.departments}
 
-    def grouped(by: Any, limit: int = 12) -> list[tuple[str, dict[str, Any]]]:
-        return [(name or "—", t.as_dict()) for name, t in cost.group(records, by)[:limit]]
+    def grouped(by: Any) -> list[tuple[str, dict[str, Any]]]:  # every group: the Desk's list pages them
+        return [(name or "—", t.as_dict()) for name, t in cost.group(records, by)]
 
     tasks = [r for r in records if r.task and r.task != factory_usage.NO_TASK]
     shown_as = factory_identity.labels({r.project for r in records})
@@ -2778,7 +3014,7 @@ def costs_view(settings: EngineSettings, days: int | None = None) -> CostsView:
         by_day=sorted(per_day.items()),
         by_department=[(names.get(n, n), t) for n, t in grouped("department")], by_project=grouped("project"),
         by_model=grouped("model"), by_task=[(name, t.as_dict()) for name, t in cost.group(
-            tasks, lambda r: f"{shown_as.get(r.project, r.project)} · {r.task}")[:10]],
+            tasks, lambda r: f"{shown_as.get(r.project, r.project)} · {r.task}")],
         project_names=shown_as, weeks=weeks,
         meters=[{"label": m.label, "window": m.window, "state": m.state, "word": m.word, "shape": m.shape,
                  "used": m.figure(m.used), "limit": m.figure(m.limit), "pct": m.pct, "hard": m.hard} for m in found])
@@ -2878,6 +3114,96 @@ async def project_settings_save(client: Client, settings: EngineSettings, projec
     made = await settings_change.change(client, settings, project_id, "settings", "", fields, who, person)
     log_action(settings, who, "settings-set", project_id, [list(r) for r in rows], {"workflow": made["workflow"]})
     return made
+
+
+def practices_view(settings: EngineSettings, project_id: str) -> dict[str, Any]:
+    """Every practice of the project as its default branch has it (practices.shown): whether each applies and why,
+    its rules with the fixed and the waived marked, the project's addendum and what is wrong in its files."""
+    root, cfg = _sdlc_repo(settings, project_id)
+    shown: dict[str, Any] = factory_practices.shown(cfg)
+    return {"project": project_id, "ref": f"origin/{cfg.default_branch}"} | shown
+
+
+def lenses_view(settings: EngineSettings, project_id: str) -> dict[str, Any]:
+    """Each reviewer that applies to the project as its default branch has it, with where it comes from."""
+    root, cfg = _sdlc_repo(settings, project_id)
+    return {"project": project_id, "ref": f"origin/{cfg.default_branch}", "lenses": factory_lenses.shown(cfg)}
+
+
+def rules_view() -> dict[str, Any]:
+    """The factory's rules every project follows (practices.factory_rules): shown, changed only in the factory."""
+    rules: dict[str, Any] = factory_practices.factory_rules()
+    return rules
+
+
+def _addendum_words(text: str) -> str:
+    if not text.strip():
+        return "none"
+    lines = len([ln for ln in text.splitlines() if ln.strip()])
+    waivers = factory_practices.waivers_of(text)
+    said = f", {factory_ui_fmt.plural(len(waivers), 'waiver')} ({', '.join(w.rule for w in waivers)})" if waivers else ""
+    return f"{factory_ui_fmt.plural(lines, 'line')}{said}"
+
+
+def practice_preview(settings: EngineSettings, project_id: str, name: str, text: str) -> list[tuple[str, str, str]]:
+    """What a change to the project's addendum to a practice would do, checked as every run's reader checks it."""
+    root, cfg = _sdlc_repo(settings, project_id)
+    try:
+        rel, after = factory_practices.addendum_change(cfg, name, text)
+    except factory_practices.PracticeError as e:
+        raise OpError(str(e)) from None
+    now = factory_practices.all_practices(cfg)[0][name].addendum
+    if now.strip() == after.strip():
+        raise OpError(f"nothing to change: {rel} already says that")
+    return [(rel, _addendum_words(now), "taken out" if not after else _addendum_words(after))]
+
+
+async def practice_save(client: Client, settings: EngineSettings, project_id: str, name: str, text: str,
+                        who: Who = "cli", person: bool = True) -> dict[str, str]:
+    """The project's addendum to a practice, its waivers among it, as one PR the settings.change flow opens."""
+    from engine import settings_change
+
+    rows = await asyncio.to_thread(practice_preview, settings, project_id, name, text)
+    made = await settings_change.change(client, settings, project_id, "practice", name, {"addendum": text}, who,
+                                        person)
+    log_action(settings, who, "practice-set", f"{project_id}/{name}", [list(r) for r in rows],
+               {"workflow": made["workflow"]})
+    return made
+
+
+def user_settings() -> dict[str, Any]:
+    """The person's own settings in ~/.config/solo/factory.toml (usersettings.shown): spend, budgets, the org and
+    this machine's [machine], each with what the file says."""
+    try:
+        shown: dict[str, Any] = factory_usersettings.shown()
+    except factory_usersettings.UserSettingsError as e:
+        raise OpError(str(e)) from None
+    return shown
+
+
+def user_settings_preview(fields: dict[str, str]) -> list[tuple[str, str, str]]:
+    """What a change to the person's own settings would do, checked by every run's readers; nothing is written."""
+    try:
+        rows: list[tuple[str, str, str]] = factory_usersettings.preview(fields)
+    except factory_usersettings.UserSettingsError as e:
+        raise OpError(str(e)) from None
+    if not rows:
+        raise OpError("nothing to change: the file already says that")
+    return rows
+
+
+def set_user_settings(settings: EngineSettings, fields: dict[str, str], who: Who = "cli") -> list[tuple[str, str, str]]:
+    """The change written to the file directly (it is this machine's person's, not a repository's), whole or not at
+    all, and logged with each setting before and after."""
+    try:
+        rows: list[tuple[str, str, str]] = factory_usersettings.edit(fields)
+    except factory_usersettings.UserSettingsError as e:
+        raise OpError(str(e)) from None
+    if not rows:
+        raise OpError("nothing to change: the file already says that")
+    log_action(settings, who, "user-set", str(factory_usersettings.costconfig.USER_CONFIG), [list(r) for r in rows],
+               None)
+    return rows
 
 
 def ci_settings_preview(settings: EngineSettings, project_id: str, fields: dict[str, str]) -> list[tuple[str, str, str]]:

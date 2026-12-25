@@ -1,5 +1,5 @@
-"""What the rollout workflow asks of the world (workflows/rollout.py): its plan from the project's merged [deploy], a
-request to an instance's record, and how an instance is doing (its rollout of the release, its health, read fresh)."""
+"""What the rollout workflow asks of the world (workflows/rollout.py): a request to an instance's record, and how an
+instance is doing as the delivery feed holds it (watch.py). Its plan comes in its input (production.rollout_plan)."""
 
 from __future__ import annotations
 
@@ -11,11 +11,9 @@ from typing import Any
 from temporalio import activity
 from temporalio.exceptions import ApplicationError
 
-from engine import ops, production
-from engine.activities.repo import HEARTBEAT_EVERY
+from engine import ops, production, watch
 from engine import settings as settings_mod
-from engine.factory import deploy_health, deploy_policy, deploy_settings
-from engine.models import RolloutCheck, RolloutPlan, RolloutProgress, RolloutWave
+from engine.models import RolloutCheck, RolloutProgress
 from engine.settings import EngineSettings
 
 
@@ -38,22 +36,6 @@ class ProductionActivities:
     def __init__(self, load: Callable[[], EngineSettings] = settings_mod.load) -> None:
         self.load = load
 
-    @activity.defn(name="production_plan")
-    async def plan(self, project: str, environment: str) -> RolloutPlan:
-        def read() -> RolloutPlan:
-            root, deploy, record = _setup(self.load(), project)
-            env = deploy.environment(environment)
-            if env is None:
-                raise ApplicationError(f"{project} has no environment {environment}", non_retryable=True)
-            waves = deploy_settings.waves(env, production.live(root, deploy, record, environment))
-            if not waves:
-                raise ApplicationError(f"{environment} has no instances: `factory machine setup` on a machine joins "
-                                       "one", non_retryable=True)
-            return RolloutPlan(waves=[RolloutWave(instances=[i.key for i in wave],
-                                                  asks=not all(deploy_policy.alone(i.gate) for i in wave))
-                                      for wave in waves], soak_minutes=env.soak_minutes)
-        return await asyncio.to_thread(read)
-
     @activity.defn(name="production_request")
     async def request(self, project: str, key: str, version: str, by: str) -> str:
         """Ask the instance's record for the release; the id its progress is read by. A record that waits for a deploy
@@ -73,24 +55,13 @@ class ProductionActivities:
             if not made.get("id"):
                 raise ApplicationError(f"the record made no deployment for {key}: {made}", non_retryable=True)
             return str(made["id"])
-        task = asyncio.ensure_future(asyncio.to_thread(ask))
-        while not task.done():
-            await asyncio.wait({task}, timeout=HEARTBEAT_EVERY)
-            if not task.done():
-                activity.heartbeat()
-        return task.result()
+        return await asyncio.to_thread(ask)  # until the record answers: its worker beats for it (engine/liveness.py)
 
-    @activity.defn(name="production_check")
-    async def check(self, project: str, key: str, rollout: str) -> RolloutCheck:
-        """The requested rollout on the instance (by its record id), its health and whether it is paused, fresh."""
-        def read() -> RolloutCheck:
-            root, deploy, record = _setup(self.load(), project)
-            inst = _instance(root, deploy, record, key)
-            mine = next((r for r in record.rollouts(root, inst.record_name, 8) if r.id == rollout), None)
-            health = deploy_health.probe(inst.health).state if inst.health else "unchecked"
-            return RolloutCheck(outcome=mine.outcome if mine else "none", health=health,
-                                paused=record.paused(root, inst.record_name) or "")
-        return await asyncio.to_thread(read)
+    @activity.defn(name="production_held")
+    async def held(self, project: str, key: str, rollout: str) -> RolloutCheck:
+        """What the delivery feed holds of the instance for the requested rollout (watch.held): its outcome, the
+        instance's debounced health and its pause. Never a read of the record: that is the feed's."""
+        return await asyncio.to_thread(watch.held, self.load(), project, key, rollout)
 
     @activity.defn(name="production_waits")
     async def waits(self, project: str, environment: str, progress: RolloutProgress) -> None:

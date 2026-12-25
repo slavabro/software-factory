@@ -20,7 +20,6 @@ from typing import Any, NamedTuple
 from . import causes, runlog
 
 MIN_RUNS = 3  # fewer runs than this back a figure: it says how few, and the finding does not name a step
-SHOWN_REASONS = 5  # the latest reasons a step shows (the panel and the API)
 KINDS = ("agent", "script", "human", "flow")  # sdlc.KINDS, the step kinds of flow.plan (the contract test checks they agree)
 SENT_BACK = "changes"  # a person's answer that sends the work back
 ANSWERS = ("approved", "changes", "rejected")
@@ -107,9 +106,9 @@ class StepTimes:
 
     def as_dict(self) -> dict[str, Any]:
         """What a reader outside Python gets (api.encode): each step figure's value and backing, the answers, and the
-        latest `SHOWN_REASONS` reasons; never the samples."""
+        reasons, newest first; never the samples."""
         return {**summary(self, step=True), "answers": dict(self.answers),
-                "whys": [dataclasses.asdict(w) for w in self.whys[:SHOWN_REASONS]]}
+                "whys": [dataclasses.asdict(w) for w in self.whys]}
 
 
 @dataclass(frozen=True)

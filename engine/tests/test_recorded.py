@@ -22,6 +22,8 @@ from engine.readings import Readings
 from engine.workflows.feed import FeedWorkflow
 from engine.workflows.rollout import RolloutWorkflow
 from engine.recorded import confirmed
+from engine.liveness import Liveness
+from engine.settings import EngineSettings
 from tests.test_rollout import World
 
 
@@ -131,7 +133,9 @@ class UpdatesTest(unittest.IsolatedAsyncioTestCase):
         self.queue = f"recorded-{uuid.uuid4().hex[:6]}"
 
     async def worker(self, workflows: list, activities: list) -> None:
-        worker = Worker(self.env.client, task_queue=self.queue, workflows=workflows, activities=activities)
+        worker = Worker(self.env.client, task_queue=self.queue,
+                        interceptors=[Liveness.of(EngineSettings())],  # as engine/worker.py
+                        workflows=workflows, activities=activities)
         await worker.__aenter__()
         self.addAsyncCleanup(worker.__aexit__, None, None, None)
 
@@ -192,12 +196,14 @@ class UpdatesTest(unittest.IsolatedAsyncioTestCase):
         await self.worker([RolloutWorkflow], world.activities())
         handle = await self.env.client.start_workflow(
             RolloutWorkflow.run, RolloutInput(project="acme/app", environment="production", version="v1", by="desk",
-                                              yes=1),
+                                              yes=1, plan=world.plan()),
             id=f"rollout/acme/app/{uuid.uuid4().hex[:6]}", task_queue=self.queue)
         await handle.execute_update("recorded")
-        self.assertNotEqual((await handle.query(RolloutWorkflow.progress)).doing, "planning")  # its plan is read
-        while (await handle.query(RolloutWorkflow.progress)).doing != "waiting":
+        self.assertNotEqual((await handle.query(RolloutWorkflow.progress)).doing, "planning")  # its plan is acted on
+        while (await handle.query(RolloutWorkflow.progress)).doing != "waiting":  # the feed's turns, each a look
             await self.env.sleep(60)
+            world.turn()
+            await handle.signal(RolloutWorkflow.look)
         await handle.signal(RolloutWorkflow.approve, 3)  # a yes to another wave tells it nothing: answered at once
         await handle.execute_update("recorded")
         self.assertEqual((await handle.query(RolloutWorkflow.progress)).doing, "waiting")

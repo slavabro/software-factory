@@ -10,6 +10,7 @@ import json
 import os
 import sys
 import unittest
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 from unittest import mock
@@ -61,7 +62,8 @@ def queue(*cards: board.Card, cfg: Dispatch | None = None, free: int = 9, bound:
           asks: tuple[str, ...] = (MAIN, "quality-fix"), cannot: tuple[str, ...] = (), stop: str = "") -> dispatch.Queue:
     flows = {"bug": "quality-fix", **(bound or {})}
     return dispatch.queue(cards, lambda kind: flows.get(kind, MAIN), MAIN, ["feature", "bug", "chore"],
-                          cfg or Dispatch(), lambda pid, key: pid not in cannot, lambda pid: pid in asks, free, 0, free, stop)
+                          cfg or Dispatch(flows=["quick-change"]), lambda pid, key: pid not in cannot,
+                          lambda pid: pid in asks, free, 0, free, stop)
 
 
 def pick(task: str, pid: str = MAIN, level: str = "simple", *flags: str) -> dict[str, Any]:
@@ -135,6 +137,15 @@ class TheGuard(unittest.TestCase):
                     self.assertEqual((start["data"], refused),
                                      ({"design_preapproved": "yes"} if level in levels else {}, {}))
                     self.assertEqual((start["action"], start["subject"], start["flow"]), ("task.start", "1", MAIN))
+
+    def test_the_choosing_agent_reads_each_body_whole_and_a_why_is_kept_whole(self):
+        """queue.json is a file the agent reads, and the note a start carries is the run's record: neither is cut."""
+        body = "the detail " * 500
+        got = queue(replace(card("1"), task=replace(card("1").task, body=body)))
+        self.assertEqual(got.ready[0].ask, body)
+        why = "because " * 100
+        [start], _ = dispatch.check({"starts": [{**pick("1"), "why": why}]}, got)
+        self.assertTrue(start["note"].endswith(why))
 
     def test_a_red_flag_makes_a_simple_task_complex_and_says_so(self):
         [start], _ = dispatch.check({"starts": [pick("1", MAIN, "simple", "money", "data")]}, queue(card("1")))
@@ -377,6 +388,21 @@ class DispatchWakesOnEvents(unittest.TestCase):
                            ("run.waiting", "a run waits on a person: it holds no place")):
             with self.subTest(why):
                 self.assertIn(event, listened)
+
+
+class SimpleFlows(Base):
+    """The flows a simple task may also take are the ones whose file says `simple`, whatever they are called; a
+    project's [dispatch] flows, when it gives them, says instead."""
+
+    def test_they_are_the_flows_marked_simple_unless_the_project_names_them(self):
+        from test_flow import FEATURE
+
+        repo = make_project(self.base, {"feature": FEATURE, "fast": {**FEATURE, "name": "Fast", "simple": True}})
+        project = sdlc.load(config.load(repo))
+        self.assertEqual(sdlc.check(config.load(repo)).errors, [])
+        self.assertEqual(dispatch.simple_flows(project), ["fast", "quick-change"])  # its own, and the factory's
+        (repo / ".factory.toml").write_text((repo / ".factory.toml").read_text() + '\n[dispatch]\nflows = ["feature"]\n')
+        self.assertEqual(dispatch.simple_flows(sdlc.load(config.load(repo))), ["feature"])
 
 
 class TheDispatchFlow(Base):

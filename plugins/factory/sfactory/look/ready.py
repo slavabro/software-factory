@@ -16,5 +16,5 @@ def problems(cfg: config_mod.Config) -> list[str]:
     for practice, applies, why in practices.applicability(cfg):
         if practice.name == UI_PRACTICE and applies:
             return [f"this project has a UI ({why}) and .factory.toml has no `[look] serve`, so no page can be looked at: "
-                    "add one (docs/factory-toml.md#look in solo)"]
+                    "add one (`factory doc show factory-toml`, its [look] section)"]
     return []

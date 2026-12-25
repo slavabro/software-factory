@@ -26,6 +26,8 @@ import re
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 
+from . import excerpt
+
 
 @dataclass(frozen=True)
 class Denial:
@@ -510,9 +512,10 @@ def boxed_note(boxed: tuple[Boxed, ...]) -> str:
             "`[agent.sandbox] must_run` so `factory agent probe` says so before a run, or make the code stop needing it")
 
 
-def trail_note(trail: tuple[str, ...], limit: int = 20) -> str:
-    """The last shell commands the agent ran, one per line: what it was doing when it stopped."""
+def trail_note(trail: tuple[str, ...], lines: int, whole: str) -> str:
+    """The shell commands the agent ran, one per line, as an excerpt of `lines` (excerpt.py): what it was doing when
+    it stopped; `whole` is its record, which holds every one."""
     if not trail:
         return ""
-    lines = [f"- `{(c.strip().splitlines() or [''])[0][:160]}`" for c in trail[-limit:]]
-    return (f"its last {len(lines)} commands:\n" if len(trail) > limit else "its commands:\n") + "\n".join(lines)
+    said = "\n".join(f"- `{(c.strip().splitlines() or [''])[0][:160]}`" for c in trail)
+    return "its commands:\n" + excerpt.excerpt(said, lines, whole)

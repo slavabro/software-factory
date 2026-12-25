@@ -74,12 +74,28 @@ class ReadStarts(unittest.TestCase):
                     {"action": "a", "note": ["x"]}):
             self.assertEqual(self.read([bad, good]), [read], bad)
 
-    def test_no_list_is_nothing_and_a_long_one_is_capped(self):
+    def test_no_list_is_nothing_and_a_long_one_is_read_whole(self):
         self.assertEqual(self.read({"action": "task.start"}), [])
         self.assertEqual(self.read(None), [])
-        self.assertEqual(len(self.read([{"action": "task.create"}] * (outputs.MAX_STARTS + 1))), outputs.MAX_STARTS)
+        # every start is read: what bounds them is the step's block, the spend switch and the run places (handover.py)
+        self.assertEqual(len(self.read([{"action": "task.create"}] * 25)), 25)
         with tempfile.TemporaryDirectory() as tmp:
             self.assertEqual(outputs.read_starts(Path(tmp) / "none-1"), [])  # no result file
+
+    def test_every_link_a_step_leaves_is_kept(self):
+        """No count cuts a step's links: the run page shows a glance of them and folds the rest."""
+        links = [{"label": f"PR {n}", "url": f"https://example.com/{n}"} for n in range(15)]
+        with tempfile.TemporaryDirectory() as tmp:
+            out = Path(tmp) / "step-1"
+            outputs.result_path(out).write_text(json.dumps({"summary": "s", "links": links}))
+            self.assertEqual(outputs.read_result(out)[1], links)
+
+    def test_a_steps_summary_is_kept_whole(self):
+        said = "word " * 1000  # what the step said, however long: the next step and the run page read it all
+        with tempfile.TemporaryDirectory() as tmp:
+            out = Path(tmp) / "step-1"
+            outputs.result_path(out).write_text(json.dumps({"summary": said}))
+            self.assertEqual(outputs.read_result(out)[0], said.strip())
 
 
 class StepsLeave(unittest.TestCase):

@@ -166,8 +166,17 @@ class TheReading(unittest.TestCase):
         empty = self.judge({})
         self.assertEqual((empty.tasks, empty.over, [f.value for f in empty.figures]), ((), (), [None] * 5))
 
-    def test_a_fix_to_the_line_is_a_task_of_the_release_departments_kind(self) -> None:
-        self.assertEqual([d for d in ("release", "engineering", "quality", "") if limits.fixes(d)], ["release"])
+    def test_a_fix_to_the_line_is_a_task_of_a_department_the_org_says_fixes_it(self) -> None:
+        """Which department's tasks fix the line is the org's word (`fixes_line`), which the user file may change."""
+        from sfactory import org
+
+        self.assertEqual(limits.fixers(), {"release"})
+        self.assertEqual(limits.fixers(org.load({"departments": [{"id": "quality", "fixes_line": True}]})),
+                         {"release", "quality"})
+        with self.assertRaisesRegex(org.OrgError, "fixes_line is true or false"):
+            org.load({"departments": [{"id": "quality", "fixes_line": "yes"}]})
+        self.assertTrue(next(d for d in org.load().as_dict()["organization"]["departments"]
+                             if d["id"] == "release")["fixes_line"])
 
 
 class TheRead(unittest.TestCase):
@@ -193,6 +202,18 @@ class TheRead(unittest.TestCase):
                   UNTIL)  # open 2 h in the line, 3 h in a flow that is not the line
         got = limits.read(project, UNTIL)
         self.assertEqual((got.tasks, [f.key for f in got.over]), (("1",), ["open_hours"]))
+
+        # the person ends the stop (support's ask, answered): the crossing stays seen, and stops nothing
+        limits.end(project.cfg.project, [f.key for f in got.over], "desk")
+        ended = limits.read(project, UNTIL)
+        self.assertEqual(([f.key for f in ended.over], ended.ended, ended.stops, ended.says()),
+                         (["open_hours"], ("open_hours",), (), ""))
+        self.assertEqual(ended.as_dict()["ended"], {"keys": ["open_hours"], "by": "desk",
+                                                    "at": limits.ended(project.cfg.project)[2]})
+        # once the number is back under its limit, the person's word is spent: a new crossing stops the line again
+        runlog.finish("a", "ok")
+        self.assertEqual(limits.read(project, UNTIL).over, ())
+        self.assertEqual(limits.ended(project.cfg.project), ((), "", ""))
 
     def test_read_takes_the_window_from_the_run_log_and_reads_only_its_runs_and_the_open_ones(self) -> None:
         tmp = tempfile.TemporaryDirectory()

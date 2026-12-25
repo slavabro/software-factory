@@ -28,7 +28,12 @@ DEPLOYS = "deploys"  # <state>/deploys/<ID>.log, and <ID>.json for what it was s
 DEPLOY_ID = re.compile(r"\d{8}T\d{6}Z")  # its UTC start time; the desk serves a deploy's log by this, never a path
 EXIT_MARK = "factory desk: the upgrade exited with "  # the log's last line once the upgrade has ended
 # The upgrade runs under sh so its log ends with its exit status although nothing waits for it (the desk restarts).
-DEPLOY_SCRIPT = f'"$1" engine upgrade; code=$?; printf "\\n{EXIT_MARK}%s\\n" "$code"; exit "$code"'
+# Its end, done or failed, asks the delivery feed (engine/feedkinds.py, `machine/delivery`) for a full read now, which
+# reads everything it keeps again: the rollout that asked for it reads what that feed holds, and looks when it changes
+# (engine/watch.py).
+TELL_DELIVERY = "feed-read feed=machine/delivery full=yes"
+DEPLOY_SCRIPT = (f'"$1" engine upgrade; code=$?; printf "\\n{EXIT_MARK}%s\\n" "$code"; '
+                 f'"$1" engine do {TELL_DELIVERY} >/dev/null 2>&1; exit "$code"')
 _starting = threading.Lock()  # one start at a time in this process (the desk's request threads, the worker's activities)
 
 
@@ -123,8 +128,8 @@ def read(state: Path, deploy_id: str) -> Run | None:
     return Run(deploy_id, text, "running" if running else "unknown", None, meta)
 
 
-def recent(state: Path, limit: int = 5) -> list[Run]:
-    """The latest deploys, newest first."""
+def recent(state: Path, limit: int | None = None) -> list[Run]:
+    """The deploys, newest first: the latest `limit` of them, every one when None."""
     return [d for d in (read(state, i) for i in ids(state)[:limit]) if d is not None]
 
 

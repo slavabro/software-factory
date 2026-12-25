@@ -21,7 +21,7 @@ history. The factory changes a product only through pull requests; it never talk
 | Temporal server 1.32 (≥ 1.29.1 for Worker Versioning) | Docker Compose project `solo` | home machine (F-06 setting); host port 7243 → container 7233 |
 | Postgres 16 | same project, named volume `solo-temporal-db` | history survives restarts |
 | Temporal UI 2.60 | same project | host port 8243 → container 8080 |
-| Setup (one-shot) | same project, `temporalio/admin-tools` | creates namespace `factory` (retention 30 days) |
+| Setup (one-shot) | same project, `temporalio/admin-tools` | creates namespace `factory`; the worker then sets its retention (`retention_days`) and the engine's search attributes (`ops.ensure_namespace`) |
 | Worker | host process, launchd (macOS) / systemd user service (Linux) | needs git, `gh`, agent CLIs, Orca on the host |
 | Solo Desk | host process, service `com.solo.engine.desk`, on the current build | 127.0.0.1:8245 ([desk.md](desk.md)); log `~/.local/state/solo/desk.log` |
 
@@ -56,8 +56,12 @@ engine/                        its own pyproject + lockfile: factory-runtime (..
 - Workflow code calls activities **by string name**, always with `result_type=` (without it a Pydantic result comes
   back as a dict), and imports only `engine.models` (passed through the sandbox).
 - No I/O, clock, randomness or settings in workflow code: `workflow.now()`, config arrives in the input.
-- Every activity call has `start_to_close_timeout` (per attempt), `schedule_to_close_timeout` where a total budget
-  applies, an explicit bounded `RetryPolicy`, a heartbeat timeout when it runs long, and a `summary`.
+- Every activity call has an explicit bounded `RetryPolicy`, `schedule_to_close_timeout` where a total budget
+  applies, and a `summary`; no time of its own. Its liveness is one rule, for every activity (engine/liveness.py): the
+  worker's interceptor schedules it with no start-to-close of ours (the longest duration there is) and the engine's
+  `heartbeat_timeout_seconds`, and beats for it while it runs, carrying its own last word (what it says it does, and
+  when it last wrote), which the run page shows with its age. A worker that died is noticed within the bound; a step
+  that hangs is seen, quiet since its last word, and a person stops it.
 - Input errors raise non-retryable `ApplicationError` (`DATA_SHAPE_ERRORS`, `FlowRefused`); transient errors stay
   retryable.
 - Clients, workers and tests use `factory_runtime` (one data converter, one sandbox runner, `make_worker`).
@@ -77,19 +81,22 @@ appends the time), `<event>-<8 hex>` from an event, `<run id>/<step>-<attempt>` 
 
 ### The steps of one run
 
+Temporal tries each of these activities once (`ONCE`, workflows/flow.py). A failure is the flow's to decide: a step's
+by the one rule, once for each cause (`_failed_again`); one outside a step ends the run failed by the world (`_fail`).
+
 | Step | Activity | Timeouts / retries | Safe to repeat because |
 |------|----------|--------------------|------------------------|
-| start | `flow_start` | 2 min, 3 attempts | fetches the default branch; ends the run `skipped` with the reason when the repo isn't opted in, the flow doesn't run in the engine or doesn't take the subject (`targets.check`), a schedule's or an event's run has agent steps and the spend switch is off (recorded in the run log with why), a hard budget is over, or an open run keeps it back (`runlog.busy`, checked with the insert); otherwise opens the run in the run log with its target, subject, who, trigger and workflow |
-| prepare | `prepare_worktree` | 35 min (the repo's own setup may take 30), heartbeats, 3 attempts, `WAIT_CANCELLATION_COMPLETED` | runs in a child process killed as a group on cancel (setup included); a complete worktree on the run's branch is reused, anything else at that path is replaced; a stale agent left in it is stopped first; a failure a retry can fix (network, a flaky setup) raises and is retried, while not opted in or an invalid config ends the run |
-| next | `flow_next` | 2 min, 3 attempts | read only: the next step (with an agent step's prompt and model) or `done` |
-| spend switch | `flow_hold` | 2 min, 3 attempts | before every agent step: reads the switch; off, the run log marks the run held (`held = "spend"`) and the workflow waits for the `spend_on` signal (`ops.release_held`, sent when the switch turns on; a missed one is sent again by the upkeep pass, `ops.tell_waiters`), with no timer; on, the hold is cleared |
-| agent step | `flow_begin` → `run_agent_session` → `flow_end` | begin/end 2 min, 3 attempts; the session: no wall time (start-to-close is the longest duration there is), heartbeat timeout 3 min, one attempt (the world failed: `AgentFailed`, the agent exited non-zero; `AgentInterrupted`, a signal; a heartbeat that stopped): the step fails `world` and runs again once for each cause, in its own session; a call past the timeout it declared asks the person; `WAIT_CANCELLATION_COMPLETED`; non-retryable: `AgentMissing` | begin checks the run's cost cap (`limits.budget_usd`) and runs `before` actions; end runs `after` actions and records the result in the run log; one session per worktree (an exclusive lock); the pidfile records pid and start time, so a stale agent is stopped and a reused pid never is |
-| check / command | `flow_exec` | 2 h, 3 attempts | each command has its own timeout; a production block runs no command: the activity checks the safety rule, then asks the deploy record through engine/production.py (a release starts its rollout on this engine, whose gates still ask); that it is acting is recorded first, so a retried attempt never acts twice, and a failure is said in the step's result |
-| event step | `flow_emit` | 2 min, 3 attempts | starts every flow listening for the event, one level deeper (section 5) |
-| human step | `flow_wait` | 2 min, 3 attempts | opens the step in the run log and the workflow ends (below); asking again changes nothing |
-| deliver | `deliver_report` | 5 min, 5 attempts, backoff | once, when the run had an agent step: collects the run's digest and sends it (`[report] with`); a report that can't be sent never changes the run's result. PRs are opened by the agent's skill through the repo's own landing |
-| clean | `remove_worktree` | 5 min, 3 attempts | stops any agent still in the worktree first; keeps unpushed work; a missing worktree is success |
-| close | `flow_close` | 2 min, 3 attempts | after three failed engine runs of the flow in a row (`runlog.failed_in_a_row`, `PAUSE_AFTER_FAILURES`), pauses the flow's schedules with a note naming the last run |
+| start | `flow_start` | once | fetches the default branch; ends the run `skipped` with the reason when the repo isn't opted in, the flow doesn't run in the engine or doesn't take the subject (`targets.check`), a schedule's or an event's run has agent steps and the spend switch is off (recorded in the run log with why), a hard budget is over, or an open run keeps it back (`runlog.busy`, checked with the insert); otherwise opens the run in the run log with its target, subject, who, trigger and workflow |
+| prepare | `prepare_worktree` | once, `WAIT_CANCELLATION_COMPLETED`; says its setup's log | runs in a child process killed as a group on cancel (setup included); a complete worktree on the run's branch is reused, anything else at that path is replaced; a stale agent left in it is stopped first; a failure a retry can fix (network, a flaky setup) raises and is retried, while not opted in or an invalid config ends the run |
+| next | `flow_next` | once | read only: the next step (with an agent step's prompt and model) or `done` |
+| spend switch | `flow_hold` | once | before every agent step: reads the switch; off, the run log marks the run held (`held = "spend"`) and the workflow waits for the `spend_on` signal (`ops.release_held`, sent when the switch turns on; a missed one is sent again by the upkeep pass, `ops.tell_waiters`), with no timer; on, the hold is cleared |
+| agent step | `flow_begin` → `run_agent_session` → `flow_end` | begin/end once; the session: no wall time, one attempt (the world failed: `AgentFailed`, the agent exited non-zero; `AgentInterrupted`, a signal; a heartbeat that stopped): the step fails `world` and runs again once for each cause, in its own session; a call past the timeout it declared asks the person; `WAIT_CANCELLATION_COMPLETED`; non-retryable: `AgentMissing` | begin checks the run's cost cap (`limits.budget_usd`) and runs `before` actions; end runs `after` actions and records the result in the run log; one session per worktree (an exclusive lock); the pidfile records pid and start time, so a stale agent is stopped and a reused pid never is |
+| check / command | `flow_exec` | once | each command has its own timeout; a production block runs no command: the activity checks the safety rule, then asks the deploy record through engine/production.py (a release starts its rollout on this engine, whose gates still ask); that it is acting is recorded first, so a retried attempt never acts twice, and a failure is said in the step's result |
+| event step | `flow_emit` | once | starts every flow listening for the event, one level deeper (section 5) |
+| human step | `flow_wait` | once | opens the step in the run log and the workflow ends (below); asking again changes nothing |
+| deliver | `deliver_report` | once | once, when the run had an agent step: collects the run's digest and sends it (`[report] with`); a report that can't be sent never changes the run's result. PRs are opened by the agent's skill through the repo's own landing |
+| clean | `remove_worktree` | once | stops any agent still in the worktree first; keeps unpushed work; a missing worktree is success |
+| close | `flow_close` | once | after three failed engine runs of the flow in a row (`runlog.failed_in_a_row`, `PAUSE_AFTER_FAILURES`), pauses the flow's schedules with a note naming the last run |
 
 **Names.** Everything is named by the run log's id: branch `factory/flow-<process>/<run id>`, worktree
 `~/.local/state/solo/worktrees/<repo>/flow-<process>/<run id>`, log and report under
@@ -138,6 +145,9 @@ plan has none.
 - heartbeats every 30 s with progress, which is also how a cancel reaches it, and kills the process group on cancel,
   finishing only when it is gone (`WAIT_CANCELLATION_COMPLETED`), so `clean` never removes a worktree under a live
   agent; an agent stopped by a signal (a shutdown) is retried, not failed;
+- waits for the worktree's lock until its holder lets go (a previous attempt unwinding, a person's session), beating
+  meanwhile; a stop gives the group engine.toml's `stop_grace` (30 s, the one chosen time a stop may cost) after TERM,
+  then KILLs it, and each member's exit is an event the OS gives (`hostos.watch_exit`), never a poll;
 - a timeout during which the machine slept anyway (lid closed on battery) ends the step **interrupted**: no verdict,
   and it doesn't count toward the failures that pause a flow. The step runs again (the catalog's `sleep_retries`, 3);
   past that the run ends `interrupted` and a person resumes it, and the step runs again with the retries restored. The
@@ -225,6 +235,11 @@ macOS never stops a child when its parent dies; every repo's tests start their s
 this sweep is the layer for a machine where no test runs for a while. It stops only an SDK-downloaded test server of
 this user whose test run is gone (`factory_runtime/testing/servers.py` has the rule); what it stopped, or could not,
 goes to the action log (who `engine`), and `factory engine status` and the Desk's Engine page say it for a day.
+
+The same pass removes the **lock files of step attempts** a crash left. Each step attempt's lock (`locks/` beside the
+run log, flow.py `_one`) goes as its holder ends, removed while still held; whoever gets a lock checks that its path
+still names the file it locked, so a waiter on a removed file locks the path anew and never holds it beside a
+newcomer (sfactory/locks.py). The sweep removes only a file no one holds.
 
 ## 6. Deploying new engine code: Worker Versioning
 

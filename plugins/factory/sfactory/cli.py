@@ -2,6 +2,7 @@
 
     factory config                         the repo's resolved .factory.toml
     factory upgrade scan [--json|--md]     what can be upgraded, how far, with release-notes links
+    factory upgrade plan [--json]          the run's plan: what one PR takes, what waits, what becomes a task
     factory upgrade deprecations [FILE]    deprecation warnings from our own code in test/build output (stdin if no FILE)
     factory efficiency scan [--since 7d] [--all] [--json] [--top N]
                                            wasted tokens and repeated work in agent sessions, factory runs and the
@@ -68,7 +69,7 @@ from pathlib import Path
 from typing import Any
 
 from . import config as config_mod
-from . import deprecations, efficiency, engine, runner, sdlc, specs, taskfiles, upgrade
+from . import deprecations, efficiency, engine, sdlc, specs, taskfiles, upgrade
 
 
 def _root(path: Path | None) -> Path:
@@ -109,11 +110,10 @@ def task(argv: list[str], repo: Path | None) -> int:
     return subprocess.run(cmd, shell=True, cwd=cfg.root).returncode
 
 
-RULES = Path(__file__).resolve().parents[1] / "rules"
-
-
 def show_rules(name: str) -> int:
     """`factory rules [NAME]`: the factory's rules files, so a project's skills read them from their one owner."""
+    from .practices import RULES_DIR as RULES
+
     files = sorted(RULES.glob("*.md"))
     if name:
         files = [f for f in files if f.stem == name]
@@ -292,6 +292,12 @@ def step(cfg: config_mod.Config, args: argparse.Namespace) -> int:
             from . import upgrade
 
             summary, links = upgrade.check_deprecations(cfg), []
+        elif args.action == "upgrade-plan":
+            from . import upgrade
+
+            made = upgrade.plan(cfg.root, upgrade.scan(cfg))
+            out = Path(os.environ["FACTORY_OUT"]) if os.environ.get("FACTORY_OUT") else Path.cwd()
+            summary, links, outcome = upgrade.write_plan(made, out), [], made["outcome"]
         elif args.action == "efficiency-patterns":
             def shown(session: str) -> str:
                 s = efficiency.session_for_show(cfg, session)
@@ -400,6 +406,21 @@ def settings_change(cfg: config_mod.Config, run: Any, env: Mapping[str, str]) ->
         raise delivery.DeliveryError(str(e)) from None
     number = made["url"].rstrip("/").rsplit("/", 1)[-1]
     return f"Opened {made['title']}", [{"label": f"PR #{number}" if number.isdigit() else "PR", "url": made["url"]}]
+
+
+def doc_show(name: str) -> int:
+    """Print the factory's own document `name` (its docs folder, without .md); 1 with the names there are."""
+    from . import org
+
+    folder = (org.FACTORY_ROOT / "docs").resolve()
+    path = (folder / f"{name}.md").resolve()
+    if not path.is_relative_to(folder) or not path.is_file():
+        names = sorted(str(p.relative_to(folder).with_suffix("")) for p in folder.glob("*.md"))
+        print(f"factory doc show: no document `{name}` (there are {', '.join(names)}; and tasks/<id> under tasks)",
+              file=sys.stderr)
+        return 1
+    print(path.read_text(), end="")
+    return 0
 
 
 def doc_check(cfg: config_mod.Config, document: Path | None, template: str) -> int:
@@ -546,6 +567,8 @@ def main(argv: list[str] | None = None) -> int:
     up = sub.add_parser("upgrade").add_subparsers(dest="action", required=True)
     sc = up.add_parser("scan")
     sc.add_argument("--json", action="store_true")
+    pl = up.add_parser("plan")
+    pl.add_argument("--json", action="store_true")
     dp = up.add_parser("deprecations")
     dp.add_argument("file", nargs="?", type=Path)
     dp.add_argument("--json", action="store_true")
@@ -572,7 +595,10 @@ def main(argv: list[str] | None = None) -> int:
     dr.add_argument("--ref", default="", help="check this branch or commit (e.g. origin/my-branch) instead of the default branch")
     dr.add_argument("what", nargs="?", choices=["report"], help="`report RUN`: the verdict step of a health check run")
     dr.add_argument("run_id", nargs="?")
-    dc = sub.add_parser("doc").add_subparsers(dest="action", required=True).add_parser("check")
+    docs = sub.add_parser("doc").add_subparsers(dest="action", required=True)
+    docs.add_parser("show", help="print one of the factory's own documents by name (e.g. factory-sdlc, "
+                    "tasks/F-32-efficiency-scout)").add_argument("name")
+    dc = docs.add_parser("check")
     dc.add_argument("document", nargs="?", type=Path)
     dc.add_argument("--template", default="", help="a template's name, or its file")
     bf = sub.add_parser("brief")
@@ -609,6 +635,8 @@ def main(argv: list[str] | None = None) -> int:
     st.add_parser("design-brief", help="the design approval's page and sentence from the design's REVIEW.md and the "
                   "looks plan (input looks)")
     st.add_parser("deprecations", help="run [upgrade] deprecation_check; fails on a deprecation from our code")
+    st.add_parser("upgrade-plan", help="the upgrade's plan (plan.json, plan.md): what this run's PR takes, what waits, "
+                  "what becomes a task; reports `nothing` when nothing is left for the agent")
     st.add_parser("efficiency-patterns", help="the scan's findings as ranked patterns with their typical fix and worst "
                   "session (patterns.json, patterns.md); reports `nothing` when there is none")
     ef = sub.add_parser("efficiency").add_subparsers(dest="action", required=True)
@@ -628,11 +656,7 @@ def main(argv: list[str] | None = None) -> int:
     sub.add_parser("machine", help="set up and leave this machine: factory machine --help")
     sub.add_parser("ci", help="the repo's CI, and where it runs: factory ci --help")  # parsed by ci.cli above
     sub.add_parser("pr", help="the merge gate and the lane: may a pull request land, and landing it: factory pr --help")  # parsed by merge.cli above
-    rn = sub.add_parser("run")
-    rn.add_argument("capability")
-    rn.add_argument("--dry-run", action="store_true")
-    rn.add_argument("--keep", action="store_true", help="keep the worktree even if nothing was pushed")
-    for p in (sc, dp, rn, spc, osc, es, eh, dc, so, sr, sa, bf, ib):
+    for p in (sc, dp, spc, osc, es, eh, dc, so, sr, sa, bf, ib):
         p.add_argument("--repo", type=Path, default=argparse.SUPPRESS)
     args = ap.parse_args(argv)
 
@@ -646,6 +670,17 @@ def main(argv: list[str] | None = None) -> int:
     if args.cmd == "upgrade" and args.action == "scan":
         result = upgrade.scan(cfg)
         print(json.dumps(result.as_dict(), indent=2) if args.json else upgrade.markdown(result))
+        return 0
+    if args.cmd == "upgrade" and args.action == "plan":
+        made = upgrade.plan(cfg.root, upgrade.scan(cfg))
+        if args.json:
+            print(json.dumps(made, indent=2))
+        else:
+            import tempfile
+
+            with tempfile.TemporaryDirectory() as tmp:
+                upgrade.write_plan(made, tmp)
+                print((Path(tmp) / "plan.md").read_text(), end="")
         return 0
     if args.cmd == "upgrade" and args.action == "deprecations":
         text = args.file.read_text(errors="replace") if args.file else sys.stdin.read()
@@ -670,6 +705,8 @@ def main(argv: list[str] | None = None) -> int:
         print(f"spec check passed: {counts}")
         return 0
     if args.cmd == "doc":
+        if args.action == "show":
+            return doc_show(args.name)
         return doc_check(cfg, args.document, args.template)
     if args.cmd == "doctor":
         from . import doctor
@@ -708,8 +745,6 @@ def main(argv: list[str] | None = None) -> int:
             return 1
         print(json.dumps(efficiency.timeline(s), indent=2) if args.json else efficiency.show_text(s))
         return 0
-    if args.cmd == "run":
-        return runner.run(cfg, args.capability, dry_run=args.dry_run, keep=args.keep)
     return 2
 
 

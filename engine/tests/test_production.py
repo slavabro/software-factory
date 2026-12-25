@@ -62,7 +62,7 @@ class ProductionTest(unittest.TestCase, Isolated, Served):
         from dataclasses import replace
         from engine import delivery
         from engine.factory import deploy_releases
-        with mock.patch.dict(deploy_releases.SOURCES, {"merges": lambda root, branch, ci_gate: releases}):
+        with mock.patch.dict(deploy_releases.SOURCES, {"merges": lambda root, branch, ci_gate, running=(): releases}):
             [p] = production.read(self.settings, Readings(background=False), None, lambda project, d: True, False).products
         [n] = delivery.decide(replace(p, rollouts={}))
         return n
@@ -85,7 +85,7 @@ class ProductionTest(unittest.TestCase, Isolated, Served):
         from engine.factory import deploy_releases as r
 
         def coming(releases, gate="auto"):
-            with mock.patch.dict(r.SOURCES, {"merges": lambda root, branch, ci_gate: releases}):
+            with mock.patch.dict(r.SOURCES, {"merges": lambda root, branch, ci_gate, running=(): releases}):
                 [p] = production.read(self.settings, Readings(background=False), None, lambda project, d: True,
                                       False).products
             envs = tuple(replace(e, gate=gate) for e in p.deploy.environments)
@@ -182,9 +182,13 @@ class Record:
                      "production/eu": [rollout("2222222", "deployed", 3)]}
         self.pauses: dict[str, str] = {}
         self.asked: list[tuple[str, str, bool]] = []
+        self.by_id: dict = {}  # rollouts read by their id, past what `rollouts` lists
 
     def rollouts(self, root, record_name, limit):
         return self.kept.get(record_name, [])
+
+    def rollout(self, root, record_name, rid):
+        return next((r for r in self.kept.get(record_name, []) if r.id == rid), None) or self.by_id.get(rid)
 
     def request(self, root, record_name, version, rollback, by):
         self.asked.append((record_name, version, rollback))
@@ -231,7 +235,7 @@ class ProductionActionsTest(unittest.TestCase, Isolated, Served):
         self.addCleanup(patched.stop)
         from engine.factory import deploy_releases
         self.releases = releases("4444444", "3333333", running="5555555")
-        source = mock.patch.dict(deploy_releases.SOURCES, {"merges": lambda root, branch, gate: self.releases})
+        source = mock.patch.dict(deploy_releases.SOURCES, {"merges": lambda root, branch, gate, running=(): self.releases})
         source.start()
         self.addCleanup(source.stop)
         no_transcripts(self)
@@ -541,6 +545,20 @@ class ProductionActionsTest(unittest.TestCase, Isolated, Served):
         self.assertEqual(said, ["local/demo/production: started #44"])
         inp = client.start_workflow.call_args.args[1]
         self.assertEqual((inp.version, inp.by, inp.yes), ("4444444" * 6, delivery.FACTORY, 0))
+        # Its plan is read with the request and goes in it: fixed for the rollout's life, never read again by it.
+        self.assertEqual(sorted(i for w in inp.plan.waves for i in w.instances), ["production/eu", "production/internal"])
+        env = production.setup(self.settings, "local/demo")[1].environment("production")
+        self.assertEqual(inp.plan.soak_minutes, env.soak_minutes)
+
+    def test_a_plan_that_cant_be_read_starts_no_rollout_and_says_why(self):
+        client = mock.AsyncMock()
+
+        def down(*a, **k):
+            raise RuntimeError("GitHub: 502 Bad Gateway")
+        with mock.patch.object(production, "live", down), \
+                self.assertRaisesRegex(production.ProductionError, "plan can't be read: GitHub: 502"):
+            asyncio.run(production.deploy(client, self.settings, "local/demo", "production", "v1.4", "desk"))
+        client.start_workflow.assert_not_called()  # the next turn of delivery, or the person, asks again
 
     def test_the_delivery_policy_is_changed_through_a_preview_and_a_pr(self):
         import tempfile
@@ -617,7 +635,7 @@ class ConsoleTest(unittest.TestCase, Isolated):
         self.addCleanup(patch.stop)
         from engine.factory import deploy_releases
         self.releases = releases("4444444", "3333333", running="5555555")
-        source = mock.patch.dict(deploy_releases.SOURCES, {"merges": lambda root, branch, gate: self.releases})
+        source = mock.patch.dict(deploy_releases.SOURCES, {"merges": lambda root, branch, gate, running=(): self.releases})
         source.start()
         self.addCleanup(source.stop)
         self.now = time.time()
@@ -922,10 +940,10 @@ class RolloutRunTest(unittest.TestCase):
 
 
 class RequestWaitsTest(unittest.TestCase):
-    def test_a_request_that_waits_for_a_running_deploy_beats_until_it_is_made_and_has_no_time_of_its_own(self):
+    def test_a_request_that_waits_for_a_running_deploy_waits_until_it_is_made_and_has_no_time_of_its_own(self):
         """A rollout's request may wait as long as the deploy already running (the engine's own record waits for its
-        end): the activity beats meanwhile, so a worker that dies is the heartbeat's to find, and the rollout gives it
-        no start-to-close time of its own."""
+        end): its worker beats for it meanwhile (engine/liveness.py), so a worker that dies is the heartbeat's to find,
+        and the rollout gives it no time of its own."""
         import ast
         import inspect
         import threading
@@ -947,24 +965,20 @@ class RequestWaitsTest(unittest.TestCase):
             def paused(self, root, record_name):  # noqa: ANN001
                 return None
 
-        beats: list[object] = []
         env = ActivityEnvironment()
-        env.on_heartbeat = lambda *details: beats.append(details)
         inst = mock.Mock(record_name="production/engine")
         with mock.patch.object(production_acts, "_setup", lambda s, p: (Path("."), object(), Waits())), \
                 mock.patch.object(production_acts, "_instance", lambda *a: inst), \
-                mock.patch.object(production, "asks", lambda r, d: None), \
-                mock.patch.object(production_acts, "HEARTBEAT_EVERY", 0.05):
+                mock.patch.object(production, "asks", lambda r, d: None):
             threading.Timer(0.5, free.set).start()
             got = asyncio.run(env.run(production_acts.ProductionActivities(lambda: None).request,  # type: ignore[arg-type]
                                       "acme/app", "production/engine", "v1", "delivery"))
         self.assertEqual((got, asked), ("d1", [True]))
-        self.assertGreater(len(beats), 2)
         call = next(n for n in ast.walk(ast.parse(inspect.getsource(rollout)))
                     if isinstance(n, ast.Call) and n.args and isinstance(n.args[0], ast.Constant)
                     and n.args[0].value == "production_request")
         given = {k.arg: ast.unparse(k.value) for k in call.keywords}
-        self.assertEqual((given["start_to_close_timeout"], given["heartbeat_timeout"]), ("UNTIL_IT_ENDS", "HEARTBEAT_TIMEOUT"))
+        self.assertFalse({"start_to_close_timeout", "heartbeat_timeout"} & set(given))  # the one rule's (engine/liveness.py)
 
 
 if __name__ == "__main__":
