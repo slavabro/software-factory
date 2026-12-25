@@ -247,10 +247,10 @@ def _claude_stream(raw: str) -> AgentResult:
 
 # The tools of a format's record that read and never write: a call of any other may have changed the work. Keyed by
 # format, as BOX_SIGNATURES is: a format with no row tells no repeated call (`Repeats`), and only its own test adds one.
-# source: Claude Code's tool list (docs.claude.com/en/docs/claude-code/settings, "Tools available to Claude"): each of
-# these reads files, a notebook or the web and modifies nothing.
+# source: Claude Code 2.1.352's tools reference (code.claude.com/docs/en/tools-reference): each of these reads files
+# or the web and modifies nothing.
 READ_ONLY_TOOLS: dict[str, frozenset[str]] = {
-    "claude-stream": frozenset({"Read", "Glob", "Grep", "LS", "NotebookRead", "WebFetch", "WebSearch"}),
+    "claude-stream": frozenset({"Read", "Glob", "Grep", "WebFetch", "WebSearch"}),
 }
 
 
