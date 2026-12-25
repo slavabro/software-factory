@@ -12,6 +12,8 @@ from typing import Any
 NUMBERS = ("max_handling", "attempts", "verify_minutes", "reopen_hours", "stuck_minutes", "log_lines")
 MODES = ("auto", "ask", "off")
 LIGHT_FLOW, AGENT_FLOW = "support", "support-diagnose"  # an operation or a question; a triage and a diagnosis
+# support's own flows: their signals are ignored (no loops), and their questions are a person's
+OWN_FLOWS = frozenset({LIGHT_FLOW, AGENT_FLOW, "support-sync", "support-close"})
 # The factory's own signal kinds and operations (support.toml, the one list): the engine's catalog is built from it, and
 # the config check and a settings change refuse a name nothing has before it is merged.
 OWN: Mapping[str, Any] = tomllib.loads(Path(__file__).with_name("support.toml").read_text())
@@ -62,6 +64,11 @@ class SupportSettings:
 
     def flow(self, kind: str, triage: bool) -> str:
         return self.flows.get(kind, AGENT_FLOW if triage else LIGHT_FLOW)
+
+    def takes(self, flow: str | None) -> bool:
+        """Whether support takes a run of `flow`: it is on, and the flow is none of its own (no loops). What a run's
+        signals go by, and whose question about failing the same way again is support's, not the inbox's."""
+        return self.enabled and flow not in OWN_FLOWS and flow not in self.flows.values()
 
 
 def _words(value: Any) -> bool:

@@ -653,13 +653,15 @@ def case(run: runlog.Run, brief: dict[str, Any] | None) -> dict[str, Any]:
 
 
 def waiting(resolve: Callable[[runlog.Run], Any] | None = None,
-            extra: Callable[[sdlc.Project, runlog.Run, dict[str, Any]], None] | None = None) -> list[dict[str, Any]]:
+            extra: Callable[[sdlc.Project, runlog.Run, dict[str, Any]], None] | None = None,
+            handled: bool = False) -> list[dict[str, Any]]:
     """Every decision that waits, oldest first, from sessions and the engine: a run waits when its open step is a human
     step (flow.waiting). It reads only. `resolve(run)` is a context manager giving the project as merged (default: the
     run's own checkout on origin's default branch; the engine passes its own); `extra` adds what a face shows to each
     item. Without `extra` a kept brief answers without opening the checkout. A run whose wait can't be read (its
     checkout is gone, its project won't load) is listed too, as unknown: its `unread` says why, and it offers no answer.
-    It is never hidden, and never taken for one that waits (`waiting_runs`)."""
+    It is never hidden, and never taken for one that waits (`waiting_runs`). A wait support's case asks the person
+    about instead (its `handled`) is left out unless `handled`: it waits, and the person is asked once, by the case."""
     from . import config, flow
 
     def own(run: runlog.Run) -> Any:
@@ -687,6 +689,8 @@ def waiting(resolve: Callable[[runlog.Run], Any] | None = None,
                 found.append(_unread(run, open_step.step, f"{type(e).__name__}: {e}"[:300]))
                 continue
             saved = {**item, "answer": answer_command(run, item["step"])}
+        if saved.get("handled") and not handled:
+            continue
         found.append({**saved, "since": open_step.begun})
     return found
 
@@ -702,4 +706,4 @@ def _unread(run: runlog.Run, step: str, why: str) -> dict[str, Any]:
 
 def waiting_runs(resolve: Callable[[runlog.Run], Any] | None = None) -> set[str]:
     """The runs known to wait for a person: a run whose wait can't be read is not one (it holds its place)."""
-    return {i["run"] for i in waiting(resolve) if not i.get("unread")}
+    return {i["run"] for i in waiting(resolve, handled=True) if not i.get("unread")}

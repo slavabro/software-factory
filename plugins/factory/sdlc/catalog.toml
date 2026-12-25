@@ -48,6 +48,7 @@ production = "the run's environment, changed through its deploy record: only the
 "pr.behind" = "GitHub: a factory pull request is behind the default branch"
 "pr.clean" = "GitHub: a factory pull request merges cleanly again"
 "run.failed" = "the engine: a flow run ended and did not succeed; `cause` says whether the world failed it"
+"run.again" = "the engine: a flow run's step failed the same way again, and the run waits on whether it goes on; `cause` says whether the world failed it"
 "run.succeeded" = "the engine: a flow run ended well"
 "run.stuck" = "the engine: an open run stands still"
 "schedule.paused" = "the engine: a flow's schedules were paused after repeated failures"

@@ -6,7 +6,7 @@
 # A kind: the events that raise a case and that clear it; `recurs`, when the cause shows again only then.
 [[kind]]
 name = "run"
-raises = ["run.failed", "run.stuck", "schedule.paused"]
+raises = ["run.failed", "run.again", "run.stuck", "schedule.paused"]
 clears = ["run.succeeded"]
 recurs = "the next run"
 
@@ -45,7 +45,7 @@ says = "resume the run"
 kinds = ["run"]
 known = "world"
 needs = ["run"]
-events = ["run.failed"]
+events = ["run.failed", "run.again"]
 
 [[operation]]
 id = "resume-schedule"

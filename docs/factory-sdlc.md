@@ -607,7 +607,8 @@ round: its `budget_minutes` covers all its attempts in the run (awake, less the 
 is spent the engine asks whether it goes on before another session; continue gives it one budget more.
 A way back with no budget on it (scripts alone, no agent or human step on the way round; the world failing a script,
 which runs it again) asks you each time round after the first, whatever the failure, and `factory sdlc check` warns of
-one. The retired counts (`on_fail.retries`, `transient_retries`,
+one. With [support](#support) on for the project, that question is support's case (`run.again`), not a second item
+in the Inbox: you are asked once, by the case. The retired counts (`on_fail.retries`, `transient_retries`,
 `limits.check_retries`) still load; `factory sdlc check` says each is no longer read.
 
 **A script step may wait for an event.** A script block names the events its step may wait on (`waits =
@@ -946,6 +947,10 @@ and `factory sdlc check` and a settings change check a project's `[support]` aga
 | `support-sync` | a checkout, an agent on a conflict | merges the default branch into a `factory/…` branch, runs the gate, pushes (tried again once origin has it, it stands) |
 | `support-close` | no model | closes one case with your reason (the action `support.close`) |
 
+- **A run that fails the same way again** waits on whether it goes on (above) and raises `run.again`, the case a
+  failed run raises: "resume the run" answers its step `continue`, and your "leave it" (or the case closing any other
+  way) answers `stop`. While support takes the run, the Inbox lists the case's question, not the step's; with support
+  off, or for support's own flows, the step's question is yours.
 - **How far it goes** (D-61): at most `attempts` operations, one diagnosis, then you. A clear signal closes a case; an
   operation that ran never does by itself. The same cause within `reopen_hours` is the same case, with what was tried.
 - **Where you see it:** the Inbox's "Open support cases" and "What support may do", `GET

@@ -691,7 +691,21 @@ class FlowActivities:
         waits = await asyncio.to_thread(go)
         if waits.ok:
             await self._freed(inp.ref, inp.run_id, "run.waiting")
+            await self._asks_again(inp)
         return waits
+
+    async def _asks_again(self, inp: FlowStepInput) -> None:
+        """A run that waits on whether it goes on after failing the same way again (flow.asks_again) is news, as a
+        failed run is (`ended`): run.again, with the failure's class. Its id is the ask's, so a retried wait tells once."""
+        run = runlog.get(inp.run_id)
+        step = factory_flow.asks_again(run) if run is not None else ""
+        if run is None or not step:
+            return
+        asked = str(agentsession.asks(run.id, step)[-1]["asked"])
+        await self._tell(inp, run, EmitInput(
+            event="run.again", repo=inp.ref.repo, depth=run.depth + 1, id=f"again:{run.id}:{step}:{asked}", at=asked,
+            data={"run": run.id, "flow": run.process, "subject": run.subject, "step": step,
+                  "cause": factory_flow.again_class(run.id, step)}))
 
     @activity.defn(name="flow_answer")
     async def flow_answer(self, inp: FlowStepInput) -> FlowStepResult:

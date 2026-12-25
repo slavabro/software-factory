@@ -374,6 +374,19 @@ def _unbudgeted(entries: list[dict[str, Any]], entry: dict[str, Any], cls: str) 
     return "" if any(e["kind"] == "agent" or e["kind"] == "human" and not passes(e) for e in way) else target
 
 
+def asks_again(run: runlog.Run) -> str:
+    """The step an open run waits on with the question whether it goes on after failing the same way again; "" when
+    it waits on no such question. Such a run works no more until it is answered: what a failed run was before."""
+    step = run.open_step
+    return step.step if not run.ended and step is not None and agentsession.waiting_kind(run.id, step.step) == AGAIN \
+        else ""
+
+
+def again_class(run_id: str, step: str) -> str:
+    """The class (runlog.WORLD, CHANGE, ...) of the failure `step` was last asked about going on after."""
+    return str((_since_go_on(run_id, step) or [{}])[-1].get("class", ""))
+
+
 def _went_on(run_id: str, step: str) -> dict[str, Any] | None:
     """A person said `step` goes on after it failed the same way again: what it was asked about is forgiven from here.
     The failure it was asked about (what its row ends with, when that failure ends it), or None."""
@@ -1689,17 +1702,19 @@ def _answer_asked(project: sdlc.Project, run: runlog.Run, step: str, outcome: st
         if kind == agentsession.OVER_BUDGET and outcome == CONTINUE:  # one more budget for the step in this run
             runlog.hook(run.id, row.seq, runlog.GRANTED, "a person gave it a fresh budget", "person", 0, 0.0)
     if kind == AGAIN:
-        return _answer_again(project, run, step, outcome, who)
+        return _answer_again(project, run, step, outcome, who, note.strip()[:NOTE_LIMIT])
     if outcome == STOP:
         _end(project, run.id, step, "failed", f"it ran past its time budget, and {who or 'a person'} said stop",
              checked=True, cause=runlog.BUDGET)
     return {"step": step, "ok": True, "result": outcome}
 
 
-def _answer_again(project: sdlc.Project, run: runlog.Run, step: str, outcome: str, who: str) -> dict[str, Any]:
+def _answer_again(project: sdlc.Project, run: runlog.Run, step: str, outcome: str, who: str,
+                  note: str = "") -> dict[str, Any]:
     """A person's answer after the step failed the same way again. Continue: what was asked about is forgiven, and a
     row the failure ends is ended now as it would have been, so the run goes on as that routes (back, or the same step
-    again); an agent's check goes on in its session (`answer_prompt`). Stop: the step and the run stop where they are."""
+    again); an agent's check goes on in its session (`answer_prompt`). Stop: the step and the run stop where they are,
+    and `note`, when given, is why (`runlog.why`)."""
     asked = _went_on(run.id, step) if outcome == CONTINUE else None
     row = _reload(run.id).open_step
     if row is None or row.step != step:
@@ -1707,7 +1722,7 @@ def _answer_again(project: sdlc.Project, run: runlog.Run, step: str, outcome: st
     if outcome == STOP:
         agentsession.settle(run.id, step, row.seq)
         runlog.end(run.id, "stopped", who=who)
-        runlog.finish(run.id, "stopped")
+        runlog.finish(run.id, "stopped", says=note)
     elif asked is not None and asked.get("ends"):
         agentsession.settle(run.id, step, row.seq)
         runlog.end(run.id, str(asked["ends"]), cause=str(asked.get("class") or runlog.CHANGE))
@@ -2942,19 +2957,22 @@ def answer_facts(project: sdlc.Project, run: runlog.Run, entry: dict[str, Any]) 
 
 def waiting(project: sdlc.Project, run: runlog.Run) -> dict[str, Any] | None:
     """The person's decision a run is waiting for (its open step is a human step, or an agent step blocked on a
-    question), with what it takes to decide."""
+    question), with what it takes to decide. `handled` "support": support's case asks the person instead
+    (`asks_again`, `SupportSettings.takes`), so the inbox does not list it twice."""
     open_step = run.open_step
     if run.ended or open_step is None:
         return None
     entry = next((e for e in plan(project, run.process) if e["id"] == open_step.step), None)
     if entry is not None and entry["kind"] != "human" and (question := agentsession.asked(run.id, entry["id"])):
+        # failing the same way again is support's to handle when it takes the run: one path to a person, its case
+        support = run.executor == "engine" and bool(asks_again(run)) and project.cfg.support.takes(run.process)
         return {"run": run.id, "project": run.project, "process": run.process, "asks": "always", "streak": 0,
                 "trust_after": 0, "trust_lost": None, "name": project.processes[run.process].get("name", run.process),
                 "target": run.target, "subject": run.subject, "step": entry["id"], "step_name": entry["name"],
                 "shows": "", "outcomes": asked_outcomes(run.id, entry["id"]), "exits": {}, "since": open_step.begun,
                 "executor": run.executor,
                 "approve_note": False, "author": "", "goes_on": "", "goes_to": "", "discuss": False,
-                "question": question}
+                "question": question, "handled": "support" if support else ""}
     if entry is None or entry["kind"] != "human":
         return None
     return {"run": run.id, "project": run.project, "process": run.process, "asks": entry.get("asks", "always"),

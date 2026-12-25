@@ -30,7 +30,7 @@ from factory_runtime.support.core import model
 from factory_runtime.support.core.support import NOTHING, Question, Support
 
 from engine import ops
-from engine.factory import config, outputs, runlog, tasks_port, tasks_steps
+from engine.factory import config, flow as factory_flow, outputs, runlog, tasks_port, tasks_steps
 from engine.settings import EngineSettings
 from engine.support import service
 from engine.support.adapters import EngineOperator, git, refused_branch, run_of
@@ -221,7 +221,7 @@ def push(job: Job) -> Said:
     if not pushed and (done := git(tree, "push", "origin", f"HEAD:refs/heads/{branch}")).returncode:
         raise StepError(f"origin refused the push to {branch}: {(done.stderr or done.stdout).strip()[-300:]}")
     said, run = f"{branch} is up to date on origin", run_of(job.settings, branch)
-    if run is None or run.result not in ("failed", "interrupted"):
+    if run is None or run.result not in ("failed", "interrupted") and not factory_flow.asks_again(run):
         return said, ""
     try:
         return f"{said}; {job.operator.resume(run.id).says}", ""

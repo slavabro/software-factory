@@ -2081,10 +2081,11 @@ def _resolver(settings: EngineSettings) -> Callable[[factory_runlog.Run], Any]:
     return resolve
 
 
-def inbox(settings: EngineSettings) -> list[dict[str, Any]]:
+def inbox(settings: EngineSettings, handled: bool = False) -> list[dict[str, Any]]:
     """Every person's decision a flow run waits for, oldest first: what it is, where it runs, how to answer. The same
     reader as `factory inbox` (brief.waiting); the engine only says where a project's checkout is. A run whose wait
-    can't be read is listed as unknown (`unread`: why), with nothing to answer."""
+    can't be read is listed as unknown (`unread`: why), with nothing to answer. `handled`: with the waits support's
+    case asks the person about instead (what an answer may still be given to)."""
     def extra(project: Any, run: factory_runlog.Run, item: dict[str, Any]) -> None:
         item["boxes"] = factory_brief.form_boxes(project, run.process, item["step"])
         item["case"] = factory_brief.case(run, factory_brief.load(run.id, item["step"]))
@@ -2092,7 +2093,7 @@ def inbox(settings: EngineSettings) -> list[dict[str, Any]]:
         # a discussion that needs the person shows in place of the answers: its session is open, or left changes
         item["discussion"] = discuss.state(run.id, Path(run.root)) if run.executor == "engine" else ""
 
-    found: list[dict[str, Any]] = factory_brief.waiting(resolve=_resolver(settings), extra=extra)
+    found: list[dict[str, Any]] = factory_brief.waiting(resolve=_resolver(settings), extra=extra, handled=handled)
     return found
 
 
@@ -2418,7 +2419,7 @@ async def answer_flow(client: Client, settings: EngineSettings, run_id: str, ste
     run = factory_runlog.get(run_id)
     if run is None:
         raise OpError(f"no run {run_id}")
-    item = next((i for i in inbox(settings) if i["run"] == run_id), None)
+    item = next((i for i in inbox(settings, handled=True) if i["run"] == run_id), None)
     if item is None or item["step"] != step:
         raise OpError(f"run {run_id} is not waiting for {step}")
     if item.get("unread"):
