@@ -424,6 +424,14 @@ class Desk:
             kept.forget((project_id, process, days))
         return replace(view, trigger_reads=reads.value)
 
+    def fleet(self, settings: EngineSettings) -> list[Any]:
+        """Every machine, kept behind the pages (`fleet`), so a live page's refresh does not read the registry again;
+        a change the Desk makes reads it afresh (Readings.changed). OpError says why it couldn't be read."""
+        got = self.readings.get("fleet", settings.repos, partial(ops.fleet, settings))
+        if got.value is None:
+            raise ops.OpError(got.error or "the machines were not read")
+        return list(got.value)
+
     def costs(self, settings: EngineSettings, days: int | None) -> ops.CostsView:
         """Agent spend, every day or the person's window (`days`), kept and read again behind the pages."""
         got = self.readings.get("costs", days, lambda: ops.costs_view(settings, days=days))
@@ -472,7 +480,7 @@ class Desk:
         self.readings.of("answered").refresh(1, lambda: ops.answered(settings, days=1))
         self.readings.of("answered").refresh(None, lambda: ops.answered(settings))
         self.readings.of("overview.runs").refresh(settings.repos, self._runs_read)
-        self.readings.of("overview.fleet").refresh(settings.repos, partial(ops.fleet, settings))
+        self.readings.of("fleet").refresh(settings.repos, partial(ops.fleet, settings))
         self.readings.of("overview.plan").refresh(settings.repos, partial(ops.deploy_plan, settings))
         self.readings.ask("flows.figures", None,  # the catalogue read behind the pages too: the start never waits
                           lambda: ops.flows_figures(settings, self.catalogue(settings)[0]))
@@ -504,7 +512,7 @@ class Desk:
         github = self.github.repos(self.repo_roots(live))  # not the pins: the Overview doesn't show them
         projects = [r.project for r in live.snap.repos if r.project] if live.snap else []
         runs = self.readings.ask("overview.runs", settings.repos, self._runs_read)
-        machines = self.readings.ask("overview.fleet", settings.repos, partial(ops.fleet, settings))
+        machines = self.readings.ask("fleet", settings.repos, partial(ops.fleet, settings))
         plan = self.readings.ask("overview.plan", settings.repos, partial(ops.deploy_plan, settings))
         answered = self.answered(settings, 1)
         inbox = self.inbox_reading(settings)
@@ -860,7 +868,10 @@ class Desk:
             if read.value is None:
                 return Response(500, pages.error_page(settings, "Production", read.error or "not read"))
             prod = read.value
-            fleet = ops.fleet(settings)
+            try:
+                fleet = self.fleet(settings)
+            except ops.OpError as e:
+                return Response(500, pages.error_page(settings, "Production", str(e)))
             machines = {m.id: m.label for m in fleet}
             if path == "/production":
                 return Response(200, pages.production_page(settings, prod, machines))
@@ -892,7 +903,11 @@ class Desk:
             done = args.get("done", "")
             said = {"fleet-set": "The machine is changed.", "fleet-remove": "The machine left the fleet; its token "
                     "no longer works."}.get(done, "")
-            return Response(200, pages.fleet_page(settings, ops.fleet(settings), form, time.time(), None,
+            try:
+                every = self.fleet(settings)
+            except ops.OpError as e:
+                return Response(500, pages.error_page(settings, "Machines", str(e)))
+            return Response(200, pages.fleet_page(settings, every, form, time.time(), None,
                                                   pages.notice("done", "Done", said) if said else "",
                                                   self.yours(settings, ("machine",), form, "fleet", done)))
         if path == "/costs":

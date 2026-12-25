@@ -1136,7 +1136,7 @@ class KeptReadsTest(unittest.TestCase, Isolated, Served):
             self.assertNotIn(wrong, body)
         go.set()
         self.settled("engine.state", self.settings.repos)
-        for kind in ("overview.runs", "overview.fleet", "overview.plan"):
+        for kind in ("overview.runs", "fleet", "overview.plan"):
             self.settled(kind, self.settings.repos)
         deadline = time.monotonic() + 10  # the other reads problems uses (CI, production, costs) land behind the page
         while "What is broken is being read." in (body := self.look("/", times=1)[0]) and time.monotonic() < deadline:
@@ -1188,7 +1188,7 @@ class KeptReadsTest(unittest.TestCase, Isolated, Served):
             self.assertIn("the action log: its first read is under way", inbox)
             self.assertNotIn("Nothing answered", inbox)
             go.set()
-            for kind in ("overview.runs", "overview.fleet", "overview.plan"):
+            for kind in ("overview.runs", "fleet", "overview.plan"):
                 self.settled(kind, self.settings.repos)
             self.settled("answered", None)
             self.settled("answered", 1)
