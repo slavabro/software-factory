@@ -538,8 +538,8 @@ def _advance(project: sdlc.Project, run: runlog.Run) -> dict[str, Any]:
     entries = plan(project, run.process)
     by, order = {e["id"]: e for e in entries}, [e["id"] for e in entries]
     while True:
-        if run.ended:
-            return {"state": "done", "result": run.result, "run": run.id}
+        if run.ended:  # ended before: what its end filed was told then
+            return {"state": "done", "result": run.result, "run": run.id, "events": []}
         if (open_step := run.open_step) is not None:
             view = _view(instructions(by[open_step.step], run, open_step.attempt), open_step.attempt, True)
             if agentsession.waiting_kind(run.id, open_step.step) == AGAIN:  # failed the same way again: a person decides
@@ -547,10 +547,9 @@ def _advance(project: sdlc.Project, run: runlog.Run) -> dict[str, Any]:
                         "outcomes": [CONTINUE, STOP]}
             return view
         target = _first(by, order) if not run.steps else _after(run, by, order)
-        if isinstance(target, tuple):
-            _close(project, run, target[1])
-            run = _reload(run.id)
-            continue
+        if isinstance(target, tuple):  # the end: what it filed goes with it, for the executor to send (once)
+            closed = _close(project, run, target[1])
+            return {"state": "done", "result": closed["result"], "run": run.id, "events": closed["events"]}
         entry = by[target]
         if entry.get("when") and not run.data.get(entry["when"]):  # not asked for in this run: passed over
             runlog.begin(run.id, target)

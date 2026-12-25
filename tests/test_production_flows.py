@@ -284,7 +284,7 @@ class RuntimeRule(Repo):
         run = self.run_of("hold", trigger="manual", person=True)  # no hold_it in its data
         with flow.at_ref(self.root, "origin/main") as p:
             flow.answer(p, run.id, "approve", "approved")
-            self.assertEqual(flow.advance(p, runlog.get(run.id)), {"state": "done", "result": "ok", "run": run.id})
+            self.assertEqual(flow.advance(p, runlog.get(run.id)), {"state": "done", "result": "ok", "run": run.id, "events": []})
         self.assertEqual([(s.step, s.result) for s in runlog.get(run.id).steps],
                          [("approve", "approved"), ("hold", "skipped")])
         self.assertEqual(self.acted, [])

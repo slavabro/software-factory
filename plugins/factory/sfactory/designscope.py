@@ -5,7 +5,7 @@ heading, as its looks are the block under `## Looks` (look/spec.py).
     blocked_by = ["482"]                              the tasks that must be done first, by key (optional)
 
 One reader, and what reads it:
-- the design step's last check (`factory task step scope`) refuses a design without a valid block, and one whose files
+- the check after every step that writes the design (`factory task step scope`) refuses a design without a valid block, and one whose files
   make a page a person sees (`pages`) while it declares no look; it writes its blockers into the task's `blocked_by`
   (tasks/steps.py), so the start of a run refuses a task with an open blocker;
 - the brief before a person approves the design (brief.py, the Scope view) lists the declared files that are the

@@ -116,7 +116,7 @@ def turn_ended(activity: str, result: object) -> bool:
     waits, flow_exec) or on the engine's build (flow_start behind), or it goes on in another workflow (flow_next
     moved: that one's activities hold it). A flow_wait that did not open a wait (the machine slept through the budget)
     goes on."""
-    if activity in ("flow_close", "flow_fail"):
+    if activity == "flow_close":
         return True
     if activity == "flow_next":
         return isinstance(result, FlowNext) and result.state == "moved"
@@ -177,13 +177,11 @@ class FlowWorkflow:
 
     async def _unprepared(self, ref: FlowRef, paths: RunPaths, step_in: FlowStepInput, why: str,
                           permanent: bool) -> FlowResult:
-        """The worktree could not be made: the run ends failed (an open one would hold its task and a slot), its
-        worktree goes (unpushed work is kept), and the failure counts towards pausing the flow's schedules."""
-        failed = await self._fail(step_in, why, permanent)
+        """The worktree could not be made: its worktree goes (unpushed work is kept), and the run ends failed (an open
+        one would hold its task and a slot), its failure counting towards pausing the flow's schedules."""
         await self._state("remove_worktree", StepInput(repo=ref.repo, paths=paths, run_id=self.run_id), StepResult,
                           timedelta(minutes=5))
-        await self._state("flow_close", step_in, FlowStepResult)
-        return failed
+        return await self._fail(step_in, why, permanent)
 
     @workflow.run
     async def run(self, inp: FlowInput) -> FlowResult:
@@ -274,7 +272,7 @@ class FlowWorkflow:
 
     async def _fail(self, step_in: FlowStepInput, problem: str, permanent: bool) -> FlowResult:
         """End the run failed outside any step, with why; `permanent`: trying again cannot help."""
-        await self._state("flow_fail", step_in.model_copy(update={"problem": problem, "permanent": permanent}),
+        await self._state("flow_close", step_in.model_copy(update={"problem": problem, "permanent": permanent}),
                           FlowStepResult)
         self.state = "failed"
         return FlowResult(state="failed", run_id=self.run_id, summary=problem)
@@ -385,7 +383,7 @@ class FlowWorkflow:
             budget = timedelta(minutes=nxt.budget_minutes)
             agents += 1
             timed_out, problem, cause, asks = False, "", "", ""
-            lost = False
+            lost, gave_up = False, ""
             prompt, resume, fallback = nxt.prompt, nxt.resume, nxt.fallback_prompt  # a person's answer continues its session
             done = began.discussed  # a person's own session did this step's work
             began_at, turns, asked_again = workflow.now(), 0, False
@@ -419,9 +417,10 @@ class FlowWorkflow:
                     except ActivityError as e:  # every try failed: past its budget, or the world's (not the change's)
                         result, timed_out = "failed", over_budget(e)
                         lost = is_lost(e)  # a timeout that is not the budget: the machine may have slept through it
+                        gave_up = workflow.now().isoformat()
                         problem, cause = str(e.cause or e)[:500], WORLD
                 if timed_out:  # stopped where it was, its session kept: the person says continue or stop
-                    asked = await self._state("flow_wait", this.model_copy(update={"timed_out": True}),
+                    asked = await self._state("flow_wait", this.model_copy(update={"timed_out": True, "gave_up": gave_up}),
                                               FlowStepResult, WAIT)
                     assert isinstance(asked, FlowStepResult)
                     if asked.ok:
@@ -464,7 +463,7 @@ class FlowWorkflow:
             if timed_out:
                 continue  # it ended interrupted in flow_wait: flow_next runs it again
             ended = await self._state("flow_end", this.model_copy(update={
-                "result": result, "problem": problem, "cause": cause, "lost": lost,
+                "result": result, "problem": problem, "cause": cause, "lost": lost, "gave_up": gave_up,
                 "checked": result == "ok" or bool(problem)}),
                 FlowStepResult)
             assert isinstance(ended, FlowStepResult)

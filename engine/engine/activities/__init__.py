@@ -35,7 +35,6 @@ def all_activities(client: Client, settings: EngineSettings) -> list[Callable[..
         flows.flow_check,
         flows.flow_end,
         flows.flow_close,
-        flows.flow_fail,
         flows.flow_exec,
         flows.pr_wanted,
         flows.pr_listen,
