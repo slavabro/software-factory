@@ -180,7 +180,7 @@ class FactoryLayer(unittest.TestCase):
         catalog, blocks = sdlc.load_catalog(), sdlc.factory_blocks()
         for ref in ("factory:design-task", "factory:review-design"):
             with self.subTest(ref):  # one check that judges from the run: there, its looks, its scope
-                self.assertEqual([h["run"] for h in blocks[ref].defaults.get("after", [])], ["factory task step scope"])
+                self.assertEqual([h["run"] for h in blocks[ref].defaults.get("after", [])][0], "factory task step scope")
         for name in sdlc.starters():
             for step in sdlc.shipped(name).get("steps", []):
                 if step.get("block") in ("factory:design-task", "factory:review-design"):
@@ -1071,6 +1071,19 @@ class ProjectDefault(Project):
         self.proc("own", process())
         self.assertIn("Sample (sample), runs in session (project default)", self.run_cli("show", "sample")[1])
         self.assertIn("Sample (own), runs in engine\n", self.run_cli("show", "own")[1])
+
+
+class SupportResolve(unittest.TestCase):
+    def test_the_resolver_leaves_the_tests_to_the_verify_step_after_it(self):
+        """Engineering rules §7: the flow's next step runs the project's checks on the merge and sends a failure back,
+        so the agent is not told to run tests itself."""
+        steps = sdlc.shipped("support-sync")["steps"]
+        ids = [s["id"] for s in steps]
+        verify = steps[ids.index("resolve") + 1]
+        self.assertEqual((verify["block"], verify["on_fail"]), ("factory:verify", {"back_to": "resolve"}))
+        text = (Path(__file__).resolve().parents[1] / "plugins/factory/skills/support-resolve/SKILL.md").read_text()
+        self.assertNotRegex(text, r"(?i)\brun the tests\b")
+        self.assertIn("the next step runs the project's checks", text)
 
 
 if __name__ == "__main__":

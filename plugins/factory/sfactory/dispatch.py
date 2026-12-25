@@ -172,29 +172,44 @@ def passed_over(project: str, at: dt.datetime) -> dict[str, str]:
 
 
 def _shaped(item: Any) -> bool:
-    return (isinstance(item, Mapping) and all(isinstance(item.get(k), str) for k in ("task", "flow", "level", "why"))
+    return (isinstance(item, Mapping) and all(isinstance(item.get(k), str) for k in ("task", "level", "why"))
+            and isinstance(item.get("flow", ""), str)
             and item["level"] in LEVELS and isinstance(item.get("flags"), list)
             and all(f in FLAGS for f in item["flags"]))
+
+
+def route(task: Candidate, level: str) -> str:
+    """The flow a task of this level takes when the triage names none: a complex one the first of its flows that shows a
+    person the design, else its own (the first). "" when no flow of it may take it. A `simple_only` flow is never
+    routed to: whether a simple task's ask fits one plainly is the triage's judgement."""
+    if level == "complex":
+        return next(iter(task.asks), "")
+    return next((f for f in task.flows if f not in task.simple_only), "")
 
 
 def check(triage: Any, now: Queue) -> tuple[list[dict[str, Any]], dict[str, str]]:
     """The agent's triage against the queue as it is now: (the hand-overs that hold, task -> why it is refused).
     The judgement is the agent's; here are only the ceilings: a red flag makes a task complex, only a level within
     `auto_approve` skips the design approval, only a simple task that skips it may take a `simple_only` flow, and a
-    complex one takes a flow that shows a person its design."""
+    complex one takes a flow that shows a person its design. A start that names no flow takes `route`'s."""
     if not (isinstance(triage, Mapping) and isinstance(triage.get("starts"), list)
             and all(_shaped(s) for s in triage["starts"]) and isinstance(triage.get("skipped", []), list)):
-        raise DispatchError('triage.json is {"starts": [{"task", "flow", "level": ' + "|".join(LEVELS)
-                            + ', "flags": [' + "|".join(FLAGS) + '], "why"}], "skipped": [{"task", "why"}]}')
+        raise DispatchError('triage.json is {"starts": [{"task", "level": ' + "|".join(LEVELS)
+                            + ', "flags": [' + "|".join(FLAGS) + '], "why", "flow" (only a simple task\'s simple-only flow)}], '
+                            '"skipped": [{"task", "why"}]}')
     ready = {c.key: c for c in now.ready}
     out: list[dict[str, Any]] = []
     refused: dict[str, str] = {}
     for item in triage["starts"]:
-        key, pid = item["task"].lstrip("#"), item["flow"]
+        key = item["task"].lstrip("#")
         level = "complex" if item["flags"] else item["level"]
         found = ready.pop(key, None)  # popped: a task named twice is started once
         if found is None:
             refused.setdefault(key, "not ready to start")
+            continue
+        pid = item.get("flow") or route(found, level)
+        if not pid:
+            refused[key] = f"{level}, and none of its flows shows anybody the design: use Start, by hand"
             continue
         skips = found.may_skip and bool(now.auto_approve) and LEVELS.index(level) <= LEVELS.index(now.auto_approve)
         if pid not in found.flows:

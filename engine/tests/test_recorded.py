@@ -7,9 +7,12 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
+from temporalio.client import WorkflowUpdateFailedError
+from temporalio.service import RPCError, RPCStatusCode
+
 from engine import process
 from engine.readings import Readings
-from engine.recorded import recorded
+from engine.recorded import confirmed, recorded
 
 
 class RecordedTest(unittest.IsolatedAsyncioTestCase):
@@ -52,6 +55,55 @@ class RecordedTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(readings.ask("flow.runs", "p", lambda: now["runs"]).value, 2)  # no second look needed
         self.assertEqual(readings.ask("github.prs", "p", lambda: now["prs"]).value, 1)  # a slow source keeps its pace
 
+    async def test_a_write_is_confirmed_by_the_workflow_itself_and_by_nothing_when_no_worker_runs(self):
+        """`confirmed`: the workflow's `recorded` Update answers once its record shows the change. With no worker
+        polling, nothing could answer: not seen yet, at once, and nothing is sent. A workflow of an older build that
+        has no such Update, or one that ended, answers at once too."""
+        class Client:
+            namespace = "default"
+
+            def __init__(self, pollers: int, update: Exception | None = None) -> None:
+                self.asked: list[str] = []
+                self.update = update
+                outer = self
+
+                class Service:
+                    async def describe_task_queue(self, req: object) -> object:
+                        return mock.Mock(pollers=[object()] * pollers)
+                self.workflow_service = Service()
+
+                class Handle:
+                    async def execute_update(self, name: str) -> None:
+                        outer.asked.append(name)
+                        if outer.update is not None:
+                            raise outer.update
+                self.handle = Handle()
+
+            def get_workflow_handle(self, workflow_id: str) -> object:
+                return self.handle
+
+        with mock.patch.object(process, "keep_awake", return_value=object()), mock.patch.object(process, "stop"):
+            idle = Client(pollers=0)
+            self.assertFalse(await confirmed(idle, "w"))  # type: ignore[arg-type]
+            self.assertEqual(idle.asked, [])
+            working = Client(pollers=1)
+            self.assertTrue(await confirmed(working, "w"))  # type: ignore[arg-type]
+            self.assertEqual(working.asked, ["recorded"])
+            older = Client(pollers=1, update=WorkflowUpdateFailedError(Exception("no handler for recorded")))
+            self.assertFalse(await confirmed(older, "w"))  # type: ignore[arg-type]
+            ended = Client(pollers=1, update=RPCError("workflow execution already completed", RPCStatusCode.NOT_FOUND, b""))
+            self.assertTrue(await confirmed(ended, "w"))  # type: ignore[arg-type]
+
+    def test_no_page_waits_on_a_run(self):
+        """A face returns once the change is recorded; the run's page shows how it goes on. No HTTP request waits on a
+        run's result, however light the run."""
+        root = Path(__file__).resolve().parents[1] / "engine"
+        for path in [root / "settings_change.py", *sorted((root / "desk").glob("*.py"))]:
+            tree = ast.parse(path.read_text())
+            waits = [n.lineno for n in ast.walk(tree) if isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute)
+                     and n.func.attr == "result" and not n.args and "handle" in ast.unparse(n.func.value)]
+            self.assertEqual(waits, [], path.name)
+
     def test_every_service_change_waits_for_its_record(self):
         """A service function that starts or signals a workflow waits for the record, or says here why it need not:
         the wait is also what holds the machine until the worker holds it (recorded)."""
@@ -63,7 +115,8 @@ class RecordedTest(unittest.IsolatedAsyncioTestCase):
             for fn in (n for n in ast.walk(tree) if isinstance(n, ast.AsyncFunctionDef)):
                 calls = {c.func.attr if isinstance(c.func, ast.Attribute) else getattr(c.func, "id", "")
                          for c in ast.walk(fn) if isinstance(c, ast.Call)}
-                if calls & {"start_flow", "start_workflow", "signal", "poke", "emit"} and not calls & {"recorded", "started"}:
+                if calls & {"start_flow", "start_workflow", "signal", "poke", "emit"} and not calls & {"recorded", "started",
+                                                                                         "confirmed"}:
                     if fn.name not in exempt:
                         missing.append(f"{name}:{fn.name}")
         self.assertEqual(missing, [], "wait with engine.recorded before returning, so the next read shows the change")

@@ -1,6 +1,6 @@
 ---
 name: report
-description: Makes the page the principal reads before they approve a design or a merge, or when a flow presents data or a report to them — a short visual page showing what is asked, the main considerations and the data behind them. Use when a flow's "Write the report" step runs, or when asked to show the principal where a piece of work stands.
+description: Makes the page the principal reads before a flow's own approval, or when a flow presents data or a report to them — a short visual page showing what is asked, the main considerations and the data behind them. Use when a flow's "Write the report" step runs, or when asked to show the principal where a piece of work stands.
 argument-hint: "[task key]"
 metadata:
   department: cos
@@ -8,9 +8,12 @@ metadata:
 
 # Show the principal
 
+The shipped flows' design and merge approvals get their pages from code (`factory:design-brief`,
+`factory:merge-brief`): they show what the run recorded. This skill is for a page that needs judgement to compose.
+
 Turn what the earlier steps made (design, review, checks, pull request, data) into **one page a person understands at a
-glance**. They remember nothing about the task. The subject is `$FACTORY_SUBJECT`; facts come from `factory task show KEY`
-and `gh pr view`. Present it as you would to a colleague at a whiteboard, in two minutes.
+glance**. They remember nothing about the task. The subject is `$FACTORY_SUBJECT`; the task's facts are in the task file
+your step's context names, the pull request's in `gh pr view`. Present it as you would to a colleague at a whiteboard, in two minutes.
 
 In `$FACTORY_OUT` write:
 

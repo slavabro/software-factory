@@ -525,7 +525,10 @@ class CasesOnTheInbox(support_tests.Department, Served):
             self.assertEqual(status, 409)  # no reason given
             self.assertEqual(self.case().state, model.WAITING)
             page = await asyncio.to_thread(partial(self.follow, "act", **fields, **{"in.reason": "paid by hand"}))
+            self.assertIn("Close a support case runs now.", page)  # the page never waits on the run: it says it runs
             self.assertIn("paid by hand", (await self.closed()).closed_why)
+            self.desk.readings.changed(wait=False)  # the run's write: the next look past its freshness reads it again
+            _, _, page = await asyncio.to_thread(self.get, "/inbox")
             self.assertIn("No open support cases.", page)
 
 
