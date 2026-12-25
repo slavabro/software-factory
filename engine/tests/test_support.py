@@ -787,11 +787,12 @@ class Guards(Department):
         other = self.base / "other"
         git("clone", "-q", str(self.base / "origin.git"), str(other), cwd=self.base)
         settings = dataclasses.replace(self.settings, repos=(str(self.repo), str(other)))
-        (self.base / "gh.json").write_text(json.dumps({"run list": [], "pr list": []}))
+        (self.base / "gh.json").write_text(json.dumps({"run list": [], "pr list": [], "pulls": []}))
         acts = FlowActivities(self.client, settings)
         await acts.poll_events()
         red = {"databaseId": 5, "status": "completed", "conclusion": "failure", "workflowName": "CI", "headSha": "a"}
-        (self.base / "gh.json").write_text(json.dumps({"run list": [{**red, "headBranch": "factory/x"}], "pr list": []}))
+        (self.base / "gh.json").write_text(json.dumps({"run list": [{**red, "headBranch": "factory/x"}], "pr list": [],
+                                                                "pulls": []}))
         sent: list[str] = []
 
         async def send(client: Any, settings: Any, inp: EmitInput) -> EmitResult:
