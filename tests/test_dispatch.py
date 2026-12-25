@@ -10,6 +10,7 @@ import json
 import os
 import sys
 import unittest
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 from unittest import mock
@@ -135,6 +136,15 @@ class TheGuard(unittest.TestCase):
                     self.assertEqual((start["data"], refused),
                                      ({"design_preapproved": "yes"} if level in levels else {}, {}))
                     self.assertEqual((start["action"], start["subject"], start["flow"]), ("task.start", "1", MAIN))
+
+    def test_the_choosing_agent_reads_each_body_whole_and_a_why_is_kept_whole(self):
+        """queue.json is a file the agent reads, and the note a start carries is the run's record: neither is cut."""
+        body = "the detail " * 500
+        got = queue(replace(card("1"), task=replace(card("1").task, body=body)))
+        self.assertEqual(got.ready[0].ask, body)
+        why = "because " * 100
+        [start], _ = dispatch.check({"starts": [{**pick("1"), "why": why}]}, got)
+        self.assertTrue(start["note"].endswith(why))
 
     def test_a_red_flag_makes_a_simple_task_complex_and_says_so(self):
         [start], _ = dispatch.check({"starts": [pick("1", MAIN, "simple", "money", "data")]}, queue(card("1")))

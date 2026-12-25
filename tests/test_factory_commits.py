@@ -101,14 +101,15 @@ class TheGateChangesNothing(Session):
         patch.start()
         self.addCleanup(patch.stop)
 
-    def review(self, run_id: str, *, edit: str = "", head: str = "") -> dict:
+    def review(self, run_id: str, *, edit: str = "", commit: bool = False) -> dict:
         began = flow.begin(self.p, run_id, "gate")
         self.assertTrue(began["ok"], began)
         if edit:
             (self.repo / "code.py").write_text(edit)
-        report = {"head": head or git(self.repo, "rev-parse", "--short", "HEAD"), "lenses": [
-            {"name": n, "reported": True} for n in ("code", "architect")], "findings": []}
-        (Path(began["out"]) / lenses.REPORT).write_text(json.dumps(report))
+        if commit:
+            git(self.repo, "commit", "-qam", "the gate's own fix")
+        for e in json.loads((Path(began["out"]) / lenses.PLAN).read_text())["lenses"]:
+            Path(e["answer"]).write_text(json.dumps({"findings": [], "looked_at": "the diff"}))
         return flow.check(self.p, run_id, "gate")
 
     def test_a_report_of_the_head_as_it_is_keeps_the_contract(self):
@@ -124,12 +125,12 @@ class TheGateChangesNothing(Session):
         self.assertIn("the work changed during the review", checked["feedback"])
         self.assertIn("code.py", checked["feedback"])
 
-    def test_a_report_of_another_head_is_sent_back(self):
+    def test_a_gate_that_moved_the_head_is_sent_back(self):
         run_id = self.start("gate")
         self.agent(run_id, "build", **{"code.py": "x = 1\n"})
-        checked = self.review(run_id, head="0000000")
+        checked = self.review(run_id, edit="x = 2\n", commit=True)
         self.assertFalse(checked["ok"])
-        self.assertIn("`head` is 0000000", checked["feedback"])
+        self.assertIn("the branch's head moved from", checked["feedback"])
 
 
 class TheProjectsCommitConvention(unittest.TestCase):

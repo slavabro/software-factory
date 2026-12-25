@@ -209,16 +209,18 @@ HISTORY = 10  # earlier passing runs a pipeline's usual times are read from
 
 def pipeline(root: Path, pipeline_id: str, provider: Provider | None = None) -> tuple[CiSettings, view_mod.View | None]:
     """One pipeline's meaning (view.py), with its usual times from earlier passing runs of the same workflow on the
-    default branch; None when it isn't among the newest 100."""
+    default branch; None when the CI system has no such pipeline."""
     proj = project(root)
     provider = provider or for_project(proj.root, proj.settings)
-    listed = provider.pipelines(100)
-    found = next((p for p in listed if p.id == pipeline_id), None)
+    found = provider.pipeline(pipeline_id)
     if found is None:
         return proj.settings, None
-    earlier = [p for p in listed if p.workflow == found.workflow and p.branch == proj.default_branch
-               and p.state is State.PASSED and p.id != found.id and (p.created or 0) < (found.created or 0)][:HISTORY]
-    history = [_with_jobs(provider, p) for p in earlier]
+
+    def earlier(listed: list[Pipeline]) -> list[Pipeline]:
+        return [p for p in listed if p.workflow == found.workflow and p.state is State.PASSED and p.id != found.id
+                and (p.created or 0) < (found.created or 0)][:HISTORY]
+    history = [_with_jobs(provider, p) for p in earlier(provider.pipelines_where(
+        branch=proj.default_branch, enough=lambda got: len(earlier(got)) >= HISTORY))]
     return proj.settings, view_mod.build(_with_jobs(provider, found), proj.settings, provider.plumbing(), history)
 
 

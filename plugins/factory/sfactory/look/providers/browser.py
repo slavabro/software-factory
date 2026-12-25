@@ -43,7 +43,7 @@ class Browser:
     page: str  # the WebSocket URL of the one page to drive
 
     def stop(self) -> None:
-        runner.stop_group(self.process, grace=10)
+        runner.stop_group(self.process, grace=0)  # nothing of it is kept: its profile goes next
         shutil.rmtree(self.profile, ignore_errors=True)
 
 

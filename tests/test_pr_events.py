@@ -51,6 +51,13 @@ def a_pr(state="OPEN", branch="factory/fix", head="h1", **more):
             **more}
 
 
+def a_listed_pr(state="OPEN", branch="factory/fix", head="h1"):
+    """The same pull request as the REST list the poll reads gives it."""
+    return {"number": 4, "state": "open" if state == "OPEN" else "closed", "head": {"ref": branch, "sha": head},
+            "title": "fix", "html_url": URL, "merged_at": "2026-12-01T09:00:00Z" if state == "MERGED" else None,
+            "updated_at": "2026-12-01T09:00:00Z", "created_at": "2026-12-01T08:00:00Z"}
+
+
 class ReadOnePullRequest(Base):
     def gh(self, state):
         path = self.base / "gh-state.json"
@@ -79,7 +86,7 @@ class ReadOnePullRequest(Base):
     def test_merged_and_closed_are_its_state_as_the_poll_says_it(self):
         for state, name in (("MERGED", "pr.merged"), ("CLOSED", "pr.closed")):
             with self.subTest(state=state):
-                gh = self.gh({"pr view": a_pr(state), "pr list": [a_pr(state)]})
+                gh = self.gh({"pr view": a_pr(state), "api -X": [a_listed_pr(state)]})
                 wanted = {"pr.merged", "pr.closed"}
                 heard = events.read_pr(self.base, 4, wanted, gh=gh)
                 self.assertEqual([(e.name, e.id) for e in heard], [(name, f"{name}:#4")])

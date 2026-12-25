@@ -71,7 +71,7 @@ one, stop and say so in the report. One PR per run: what is not in it waits for 
    out of the change and file it as *breaking* with what failed.
 
 The flow's next steps prove the change on this branch: the deprecation check, then CI on its pull request. When one
-sends you back, read the `Full output` file its paragraph names (a failed CI job's log is at its end), then fix what it reports or drop the package and file it.
+sends you back, read what its paragraph quotes (when it was cut, its note names the whole after `whole:`), then fix what it reports or drop the package and file it.
 Fix a deprecation raised **from our code** even when the upgrade didn't introduce it.
 
 ## 6. Leave it for the flow to land

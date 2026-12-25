@@ -34,6 +34,10 @@ class FeedActivities:
         if kind is None:  # a feed of a kind this build does not know (an older run): said, never raised
             return FeedResult(ok=False, message=f"this build has no feed kind {state.ref.kind!r}")
         settings = self.load()  # a repo added or a policy merged applies from this read
+        if not state.reconciled_at:
+            self.readings.stale()  # a full read: everything it keeps is read again
+        for name, subject in state.stale:  # what pushed events said changed: kept values are behind them
+            self.readings.stale(name, subject)
         result, events = await kind.read(feeds.Context(self.client, settings, self.readings), state.ref,
                                          not state.reconciled_at)
         for event in events:

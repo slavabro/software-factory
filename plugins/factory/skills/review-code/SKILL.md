@@ -1,7 +1,7 @@
 ---
 name: review-code
-description: Reviews a branch's diff through the fresh-context lenses that apply to it, consolidates their findings mechanically, and in gate mode reports them as data and changes nothing. Use before opening a pull request, when asked to review code, or as the flow's review gate (--gate).
-argument-hint: "[--gate] [git ref, file path or scope]"
+description: Reviews a branch's diff through the fresh-context lenses that apply to it, launching the factory's planned lens prompts as parallel subagents; the factory consolidates their answers, and in gate mode the review reports as data and changes nothing. Use before opening a pull request, when asked to review code, or as the flow's review gate (--gate).
+argument-hint: "[--gate] [file path or scope]"
 metadata:
   department: quality
   needs: fresh-context-review shell file-edit
@@ -11,192 +11,83 @@ metadata:
 
 Review a change the way the project's reviewers would at the pull request. Each reviewer is a **lens**: a skill run
 as a fresh-context subagent that sees the diff, the CLAUDE.md files and its own skill, never this conversation or the
-author's reasoning. This skill chooses the lenses, runs them and consolidates what they return without judgment. In
-gate mode it only reports: the author fixes, never the reviewer. Arguments: `$ARGUMENTS`; the scope or subject is the first word, and the rest of the prompt may be
-other paragraphs of context.
-
-The project's guidance, if given below or in `<sdlc dir>/guidance/review-code.md`, adds its own bar (for example a
-rule every lens must check). Pass it to every lens. A lens may also have its own guidance: `factory lenses --changed
---json` gives each lens a `guidance` path ('' when none).
+author's reasoning. Everything that can be decided is the factory's code: which lenses run, what each is told, which
+run again on a re-review and which are carried forward, how many run at once, and the report built from their answers.
+This skill only launches the lenses and waits for them. Arguments: `$ARGUMENTS`.
 
 ## 1. Mode and scope
 
 - **Gate mode** is ON when the environment variable `FACTORY_RUN` is set (an unattended run) or when the first word of
-  the arguments is `--gate`: the flow's mode, never asks, writes the report and changes nothing (step 7b). Remove `--gate`; the rest is the
-  scope.
-- Otherwise the mode is **interactive**: it may ask and presents the findings (step 7a).
-- Scope: empty means the branch against the default branch; a git ref or range means that range; a file path means that
-  file's diff (the whole file when it has no diff); a description means find the files, then review their diff.
-- Gate mode takes only the default scope. If `git status --porcelain` is not empty, stop with: "Commit or discard your
-  changes first: the gate reviews what will be pushed." Do not stash.
+  the arguments is `--gate`: it never asks, and it changes nothing. Otherwise the mode is **interactive**: it may ask
+  and presents the findings (section 4).
+- The review covers the branch against the default branch. In interactive mode a narrower scope (a path, a
+  description) is told to each lens as one sentence after its prompt: "Look only at <the scope>."
+- Gate mode: if `git status --porcelain` is not empty, stop with: "Commit or discard your changes first: the gate
+  reviews what will be pushed." Do not stash.
 - **The bar** (which severities must change before the merge) is not this skill's: in a flow the step after it holds
-  the report to it (`factory:review-bar`, its input `fix`). Report every finding at its severity.
+  the report to it (`factory:review-bar`, its input `fix`). Every finding is reported at its severity.
 
-## 2. Prepare the input
+## 2. The plan
 
-The base is the default branch from `factory config`; never a branch name of your own. Run this as one shell call
-(shell variables do not survive between calls; later steps read the saved files). Use the default branch's name for
-`BASE_BRANCH`:
+In a flow the step's `before` action has already run `factory lenses --plan "$FACTORY_OUT"`: the plan,
+`lens-plan.json`, is in the folder your prompt names for kept files. Outside a flow run `factory lenses --plan` and
+use the folder it prints. The plan holds:
 
-```sh
-git fetch origin "$BASE_BRANCH" --quiet
-BASE=$(git merge-base "origin/$BASE_BRANCH" HEAD)
-OUT="$(git rev-parse --git-dir)/review-gate"; rm -rf "$OUT"; mkdir -p "$OUT"
-git diff "$BASE"...HEAD > "$OUT/diff.patch"
-git diff --name-only "$BASE"...HEAD > "$OUT/files.txt"
-git rev-parse --short HEAD > "$OUT/head.txt"; git rev-parse --short "$BASE" > "$OUT/base.txt"
-git log --format='%s%n%b' "$BASE"..HEAD > "$OUT/log.txt"
-echo "$OUT"
-```
+- `lenses`: every lens the branch calls for, each with `rerun` and why. A lens with `rerun` false is carried forward
+  from the last review as the factory decided; do not launch it.
+- `batches`: the lenses to launch, in groups. How many run at once is the project's `[review] lenses_at_once`. A lens
+  that already answered the same prompt at this head, in an earlier attempt, keeps its answer and is in no batch.
+- for each lens that runs, `prompt`: the file that holds its whole prompt, and `answer`: the file it writes.
 
-For another scope write the same files from that range. If `files.txt` is empty, report "nothing to review" and stop.
-Whether a change needs the review gate at all (for example a documentation-only change) is the merge gate's decision
-(`[merge] docs_only`), not this skill's: review what you are given.
+The plan is full when no earlier review ended ok, when the person's words asked for a "full review", or when what
+moved cannot be told; otherwise it is incremental, and a re-run lens's prompt already holds its earlier findings and
+where the author answered them. Never re-decide any of it.
 
-## 2b. When this step runs again: review what changed
+When the step runs again, your prompt has the paragraph "This step runs again". The person's reasons in it are a
+lesson for the bar: record each as the `principles` practice's habit says (`factory practices show principles`, "The
+habit"), so a reason given twice is filed or raised as a `The bar:` task.
 
-Your prompt has the paragraph "This step runs again" and names the folder that holds `feedback.md` (that paragraph),
-`previous.md` and `changes.md`: read all three first. What to review is decided by the factory from the run's
-record, not by you: `factory lenses --changed --json` (section 3) then carries a `plan`. It has `review`, which is `full`
-or `incremental`, with `why`. For each lens it has `rerun`, true or false, with `why`. The plan is full when no earlier
-review ended ok, when the person's words say "full review", or when what moved cannot be told. Follow the plan, and
-write its `review` and `why` into the report as given.
+## 3. Launch the lenses
 
-A full plan runs sections 3 to 7 as written. In an incremental plan, run only the lenses with `rerun`. Each lens with
-`rerun` false is carried forward: it stands, with its findings, as the earlier `review.json` (in the folder
-`previous.md` names) has it. Add to the prompt of each lens that runs again (section 5):
+For each batch, in order: launch every lens of the batch in one message with the subagent tool, each a general-purpose
+subagent whose prompt is the whole text of its `prompt` file, as is. **Never a fork** (a fork inherits this
+conversation), and pass no model: a lens runs on this session's model. Run them in the foreground and wait until every
+lens of the batch has finished before the next batch. Never end your turn while a lens runs. Do not read the diff, judge
+a finding, or touch an answer file: the lens writes its own.
 
-> This is a re-review. Since the last review the change moved as `<the command changes.md gives>` shows, and the person
-> said: <their words, or "nothing">. Your earlier findings: <the lens's findings from the earlier report>. The author
-> answered them: <the author's words on those findings, or "nothing">. Say for each whether the change resolves it or
-> the author's reason holds; report again, at its severity, each that neither does. Then review what moved, and report
-> on an untouched part only what the move breaks.
+Then run `factory lenses --check-lens <the plan's folder>`. It names each lens the plan runs that has no valid answer,
+launched or not. Launch each lens it names again, the same way, and check again. In a flow the step's check runs it
+too, and sends you back while any lens is missing.
 
-The author's account is the build's `build.md`, given as your input `author`. It goes to a lens only here, beside the
-lens's own earlier findings: a first review never sees it.
+## 4. The report
 
-In both, the person's reasons are a lesson for the bar: record each as the `principles` practice's habit says
-(`factory practices show principles`, "The habit"), so a reason given twice is filed or raised as a `The bar:` task.
+`factory lenses --report <the plan's folder>` builds `review.json` from the answers: each lens's findings merged by
+place and problem at the highest severity any lens gave, the carried lenses as the earlier report has them, and a
+major finding for a requirement in the specs folder whose cited test the change edits while the requirement stays as
+it was. In a flow the step's `after` action runs it. Nobody drops, merges away or downgrades a finding they disagree
+with: the author answers it, and the lens that raised it judges the answer at the next review.
 
-## 3. Choose the lenses
-
-Run `factory lenses --changed --base BASE_BRANCH --json`. It lists the lenses that apply to the diff, in order, each
-with why, and those skipped, each with why. Keep the lenses whose mode includes `code`; keep their order. Record both
-lists with their reasons: the report states them.
-
-If the answer says it is incomplete (the diff could not be computed, or any note says so), run **every** lens of the
-mode, and say in the report that it was incomplete and why (`complete`: false). Never skip a lens silently.
-
-## 4. Context for each lens
-
-The CLAUDE.md list is the root `CLAUDE.md` plus every `CLAUDE.md` in a directory that holds a changed file or in any
-ancestor of one. A lens reads its own skill for the rest.
-
-## 5. Run the lenses
-
-Launch the chosen lenses in the listed order with the subagent tool, each a general-purpose subagent. **Never a fork**:
-a fork inherits this conversation. Launch at most `at_once` lenses in one message (the `at_once` of
-`factory lenses --changed --json`: the project's `[review] lenses_at_once`, else every lens it chose), and the next
-ones once those report. Run each in the foreground and
-wait for every lens's report before you go on: never end your turn while a lens runs. In a flow, ending your turn ends
-the step, and a gate whose lenses did not all report has not kept its contract: the step's check (`factory lenses
---check-report`) sends you back to run them. Each prompt is self-contained and
-says nothing about why the change was made beyond the commit messages. Fill the `<...>` values (`<practice>` only for a lens whose entry has a `practice`):
-
-> You are a reviewer of a pull request you did not write. Follow the skill `<lens skill>`<, for the practice `<practice>`,> in mode `code`; the input is
-> the diff against `<base branch>`, saved in `<OUT>/diff.patch`, with the changed files in `<OUT>/files.txt` and the
-> commit messages in `<OUT>/log.txt`. Read the diff in full (a very large one file by file) and any repo file you need.
-> Read these project rules: `<CLAUDE.md list>`<, and the project's guidance: `<guidance text or file>`>. <First read
-> the lens's own guidance file `<lens guidance path>`.>
-> Read only: edit no file and run nothing that changes state.
-> Do not report what the repo's own gate already enforces (what `factory verify --list` runs: linters, formatters,
-> type checks, tests, invariant checks). Report only problems this diff introduces or makes worse, each with a place.
-> Return a markdown list, one finding per item, exactly:
-> `- [blocking|major|minor] <path or section>: <finding>. Fix: <what to do>.`
-> or the single line `No findings.` End with `Looked at: <what you read>`.
-
-Severity: blocking means it breaks behaviour or violates an explicit rule of the project and must change before merge;
-major is real and worth fixing but can merge; minor is a nit or an improvement.
-
-A lens that returns no `Looked at:` line, or findings off the contract, is re-asked once; if it still fails, record it
-as not reported, with why, in the report. A silent lens is not a clean one: in a flow the step has not
-kept its contract while any lens it chose has no report.
-
-## Capability specs (when the repo has them)
-
-Applies only when the project has a specs folder: `factory config` shows `[specs] dir` and that folder exists. When it
-does not, do nothing about specs and do not mention them in your output.
-
-- Add to the architect lens's prompt: a diff that changes what a test cited by a `Proven by:` list in the specs
-  folder asserts must update that requirement in the same diff, or say why it need not. Otherwise it is a finding.
-- Raise it yourself at gate time too: find the specs that cite a changed test file, and report any that the diff
-  leaves unchanged, as a major finding with the requirement's slug.
-
-## 6. Consolidate (mechanical, no judgment)
-
-1. Parse every lens's findings. Merge those with the same place and the same problem: keep the highest severity and
-   list every lens that raised it (`code+architect`).
-2. Drop findings the lens itself marks as unsure or without a place. Sort blocking first, then major, then minor.
-3. Keep each lens's `Looked at:` for the report.
-
-Nobody drops, merges away or downgrades a finding they disagree with: the author answers it, and the lens that
-raised it judges the answer at the next review.
-
-## 7a. Interactive mode
-
-Present the findings by severity, each as `[lens] place: finding. Fix: ...`, and the lenses that ran and were skipped
-with reasons. If nothing is blocking, say so in one line. Ask whether to fix now, fix later or go on as is. Apply the
-requested fixes, then run the tests that cover each fix, by name. The full suite is CI's, never yours, here or in
-a subagent.
-
-## 7b. Gate mode: report, and change nothing
-
-The gate is a judgment of the head it read, so it changes nothing: no edit, no commit, no test run. What is at the bar
-goes back to the build through the flow (the step after you), and the next review reads the build's answer (section 2b).
-Do not run `factory task new` either: what is left below the bar is filed by the flow, outside your box; a `The bar:`
-task (section 2b) is kept in `tasks.json` beside the report, and the flow files it too.
-
-**The report** is the step's whole result: save it as `review.json` in the folder your prompt names for kept files
-("Save any file worth keeping ... in <folder>"), outside a flow in `<OUT>/review.json`. One entry per lens chosen in
-section 3, run or carried forward, and one per consolidated finding of section 6:
-
-```json
-{
-  "head": "<head.txt>", "base": "<base.txt>", "review": "full | incremental", "why": "<the reason>",
-  "complete": true, "summary": "<what it changes, two or three sentences, as the reviewers understood it>",
-  "lenses": [
-    {"name": "code", "reported": true, "looked_at": "<its Looked at>"},
-    {"name": "architect", "reported": true, "carried": true},
-    {"name": "designer", "reported": false, "why": "<why it gave no report>"}
-  ],
-  "skipped": [{"name": "workflows", "why": "<why factory lenses skipped it>"}],
-  "findings": [
-    {"lenses": ["code", "architect"], "severity": "major", "place": "<path or section>", "finding": "<what is wrong>",
-     "fix": "<what to do>"}
-  ]
-}
-```
-
-`severity` is `blocking`, `major` or `minor`; `complete` is false when the lens list was incomplete (section 3). A lens
-carried forward keeps its findings as the earlier report had them, so the latest report holds every lens. In a flow
-the step's check, `factory lenses --check-report review.json`, fails while a lens it chose, or one a finding names, is
-not `reported`, and sends you back to run it.
+- **Interactive mode:** run it, then present the findings by severity, each as `[lens] place: finding. Fix: ...`, and
+  the lenses that ran, were carried and were skipped, with their reasons. Ask whether to fix now, fix later or go on
+  as is. Apply the requested fixes, then run the tests that cover each fix, by name. The full suite is CI's, never
+  yours, here or in a subagent.
+- **Gate mode: report, and change nothing.** The gate is a judgment of the head it read: no edit, no commit, no test
+  run, and never `factory task new`: what is at the bar goes back to the build through the flow, and what is below it
+  is filed by the flow.
 
 The `## Review gate` block the pull request carries is rendered from the report by the factory (`factory lenses
---render review.json`; in a flow, the bar step), never written by hand: a project's `[merge] review_block` or
-`review_check` may name it. Outside a flow, print it with that command and put it in the pull request's body.
+--render review.json`; in a flow, the bar step), never written by hand. Outside a flow, print it with that command and
+put it in the pull request's body.
 
 ## When nobody can answer
 
-In an unattended run (`FACTORY_RUN` is set) and always in gate mode, never ask. A decision you would put to a person
-(whether a lens applies, a finding's severity) is made by your own best judgment and written in the report with its
-reason. Whether a finding at the bar may stand is the person's, at the merge question. Interactive runs
-may ask, as steps 1 and 7a say.
+In an unattended run (`FACTORY_RUN` is set) and always in gate mode, never ask. Whether a finding at the bar may stand
+is the person's, at the merge question.
 
 ## Result
 
-Gate mode: the path of `review.json` and one line per lens with its verdict. Interactive: the presented findings, and
-how to put the block in the pull request body (`factory lenses --render`).
+Gate mode: the path of `review.json` and one line per lens with its verdict, as `factory lenses --report` prints
+them. Interactive: the presented findings, and how to put the block in the pull request body.
 
 Boundaries: never edit the project's rules (its skills folders, `.factory.toml`, the SDLC folder `.factory/`). Lenses
-never edit anything, and neither does gate mode; only interactive mode, on request, fixes code.
+never edit anything but their answer, and neither does gate mode; only interactive mode, on request, fixes code.

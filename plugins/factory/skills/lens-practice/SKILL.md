@@ -46,7 +46,8 @@ When `FACTORY_RUN` is set there is no one to ask. Where you would ask, make a fi
 
 ## Output
 
-Exactly a markdown list, one finding per item:
+When your prompt names a file for your answer, write the JSON it shows there and nothing else; otherwise exactly a
+markdown list, one finding per item:
 
 `- [blocking|major|minor] <path or section>: <rule id>: <finding>. Fix: <what to do>.`
 
