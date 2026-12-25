@@ -700,7 +700,7 @@ class FlowFiguresTests(Sandbox):
 
     def test_usage_of_gives_one_project_what_the_costs_page_counts_for_it(self):
         self.seed()
-        mine = flow.usage(self.project, "feature", self.since)
+        mine = flow.usage(self.project, self.since)
         settings = cost.load(self.repo)
         expected = [r for r in cost.session_records(settings, self.since,
                                                     stage_skills={SHOP: flow.stage_skills(self.project)})
