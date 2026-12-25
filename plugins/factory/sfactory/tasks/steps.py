@@ -277,6 +277,33 @@ def kept_files(run: runlog.Run) -> list[Path]:
     return list(latest.values())
 
 
+FILED = "filed:"  # a task's marker when a run filed it: FILED<run>:<its title's slug> (`_file`)
+LEFT = "Left by the review of"  # the title of what a run's review left for later
+
+
+def first_subject(cfg: config_mod.Config, run: runlog.Run) -> targets.Subject | None:
+    """The work a run's subject came from: a task a run filed (its marker names that run) came from that run's subject,
+    and so on back to one no run filed. None when the subject cannot be read."""
+    found = targets.found(cfg, run.target, run.subject)
+    seen = {run.id}
+    while found is not None and (marker := found.fields.get("marker", "")).startswith(FILED):
+        origin = runlog.get(marker.removeprefix(FILED).split(":", 1)[0])
+        if origin is None or origin.id in seen:
+            break
+        seen.add(origin.id)
+        found = targets.found(cfg, origin.target, origin.subject) or found
+    return found
+
+
+def left_title(cfg: config_mod.Config, run: runlog.Run) -> str:
+    """The title of what the run's review left for later: the work it came from by its own title (`first_subject`: a
+    leftover of a leftover is never named by prefixing again) and the run's subject as shown, which it was left by."""
+    shown = targets.naming(cfg, run.target, run.subject)[0]
+    first = first_subject(cfg, run)
+    named = " ".join(p for p in (first.title if first else "", f"({shown})" if shown and first else shown) if p)
+    return f"{LEFT} {named or f'run {run.id}'}"
+
+
 def file_tasks(env: Mapping[str, str], cwd: Path) -> str:
     """The file-tasks step: every task the run's steps kept, filed (`file_kept`). Filing that fails fails the step."""
     run = runlog.get(env.get("FACTORY_RUN", ""))
@@ -310,7 +337,7 @@ def _file(run: runlog.Run, env: Mapping[str, str], cwd: Path) -> tuple[str, list
         open_ = {t.title.strip().lower(): t for t in known if not t.is_closed}
         for _, drafts in kept:
             for draft in drafts:
-                marker = f"filed:{run.id}:" + re.sub(r"[^a-z0-9]+", "-", draft.title.lower()).strip("-")
+                marker = f"{FILED}{run.id}:" + re.sub(r"[^a-z0-9]+", "-", draft.title.lower()).strip("-")
                 if (task := mine.get(marker)) is not None:
                     if task.body.strip() != draft.body:  # a later round: the task holds what is left now
                         made.append(tracker.update(task.key, Change({"body": draft.body})))

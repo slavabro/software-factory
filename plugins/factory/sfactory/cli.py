@@ -314,11 +314,9 @@ def review_bar(cfg: config_mod.Config, run: Any, given: Callable[[str], str]) ->
     (out / "review-gate.md").write_text(lenses.render(report, bar, open_at_bar, lenses.ran_at(
         _gate_reports(run, Path(given("review"))))))
     left = lenses.lines(lenses.below_bar(report, bar) + (at if open_at_bar else []))
-    shown, title = targets.naming(cfg, run.target, run.subject)[0], targets.title(cfg, run.target, run.subject)
-    named = " ".join(p for p in (title, f"({shown})" if shown and title else shown) if p) or f"run {run.id}"
     (out / task_steps.KEPT_TASKS).write_text(json.dumps({"tasks": [{
-        "title": f"Left by the review of {named}",
-        "body": "\n".join(left) + f"\n\nLeft by the review of run `{run.id}`.\n"}] if left else []}))
+        "title": task_steps.left_title(cfg, run),
+        "body": "\n".join(left) + f"\n\n{task_steps.LEFT} run `{run.id}`.\n"}] if left else []}))
     if at and not open_at_bar:
         raise delivery.DeliveryError(
             f"{len(at)} finding{'s' if len(at) != 1 else ''} at the review's bar ({', '.join(bar)}). Fix each, or say in "

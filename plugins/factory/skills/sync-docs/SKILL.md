@@ -58,6 +58,12 @@ repo's CLAUDE.md says).
 
 ## 2. Decide the targets
 
+**The task's design and its REVIEW.md.** These are the files `factory task design-path KEY` names, and the REVIEW.md
+beside it. They are always a target. Where the code that was built departs from them (a decision changed in build, a
+file or a name that is not what the design says), make them say what was built. Mark each departure as one, with its
+reason from build.md or the commit. Where they still hold, change nothing, and say so under "Skipped" in your result.
+A task with no design names none, and you skip this target.
+
 **The root CLAUDE.md.** Read it as it is on this branch. Change a section only when the change touches what it says:
 architecture, the rules, the development commands, the testing instructions, the task workflow, how components are
 added. Add a row or a bullet, never a new top-level section unless the project's structure fundamentally changed.
