@@ -1635,7 +1635,8 @@ class DecisionsTest(unittest.TestCase):
     def run_with(self, *rows):
         run = runlog.Run(id="r", project="x", root=str(self.repo), process="p", target="project", subject="", who="",
                          session="", executor="engine", billing="plan", started="t")
-        run.steps = [runlog.StepRow(seq=i, step=s, attempt=1, begun="t", ended="t", result=r) for i, (s, r) in enumerate(rows)]
+        run.steps = [runlog.StepRow(seq=i, step=row[0], attempt=1, begun="t", ended="t", result=row[1],
+                                    cause=row[2] if len(row) > 2 else "") for i, row in enumerate(rows)]
         return run
 
     def entry(self, step):
@@ -1689,9 +1690,55 @@ class DecisionsTest(unittest.TestCase):
         self.assertIn("step `mid`: inputs.said: `first` is not an earlier human step", text)
         self.assertIn("step `mid`: inputs.later: `last` is not an earlier human step", text)
 
+    ANY = {"any": [{"gate": "approved"}, {"checks": "merged"}]}  # a person's yes, or a merge they made by hand
+
+    def alternatives(self):
+        return self.check([
+            {"id": "gate", "block": "factory:approve", "asks": "always"},
+            {"id": "checks", "block": "factory:ci-checks", "exits": {"merged": "land"}},
+            {"id": "land", "block": "factory:verify", "requires": self.ANY},
+        ])
+
+    def test_a_requirement_with_alternatives_is_met_by_any_one_of_them(self):
+        self.assertEqual([e for e in self.alternatives() if "requires" in e], [])
+        self.project = sdlc.load(config.load(self.repo))
+        entry = {e["id"]: e for e in flow.plan(self.project, "p")}["land"]
+        self.assertEqual(entry["requires"], {"any": [{"gate": ["approved"]}, {"checks": ["merged"]}]})
+        unmet = flow.unmet(self.project, self.run_with(), entry)
+        self.assertIn("`gate`", unmet)
+        self.assertIn("`checks`", unmet)  # each way it could be met is said
+        self.assertEqual(flow.unmet(self.project, self.run_with(("gate", "approved")), entry), "")
+        self.assertEqual(flow.unmet(self.project, self.run_with(("checks", "ok", "merged")), entry), "")
+        self.assertNotEqual(flow.unmet(self.project, self.run_with(("checks", "ok")), entry), "")  # passed, not merged
+        self.assertNotEqual(flow.unmet(self.project, self.run_with(("gate", "changes")), entry), "")
+
+    def test_every_way_to_a_gated_step_is_a_persons_decision_or_their_own_act(self):
+        steps = [{"id": "gate", "block": "factory:approve", "asks": "always"},
+                 {"id": "unasked", "block": "factory:unasked"},
+                 {"id": "land", "block": "factory:landed", "requires": {"any": [{"gate": "approved"},
+                                                                                 {"unasked": "unasked"}]}}]
+        self.assertIn("requires none of them in one of its ways", "\n".join(self.check(steps)))  # a script's word alone
+        steps[2]["requires"] = {"any": [{"gate": "approved"}, {"checks": "merged"}]}
+        steps.insert(1, {"id": "checks", "block": "factory:ci-checks", "exits": {"merged": "land"}})
+        self.assertNotIn("requires none", "\n".join(self.check(steps)))  # a merge the person made is their yes
+
+    def test_each_alternative_is_checked_as_a_requirement_is(self):
+        for bad, needle in [
+            ({"any": []}, "requires.any"),
+            ({"any": [{"gate": "approved"}, {"later": "merged"}]}, "`later` is not an earlier step"),
+            ({"any": [{"gate": "approved"}, {"checks": "maybe"}]}, "requires.checks: one or more of merged"),
+            ({"any": [{"checks": "approved"}]}, "requires.checks: one or more of merged"),
+        ]:
+            problems = sdlc.requires_problems(bad, self.project.catalog, ["gate", "checks"],
+                                              {"gate": self.project.catalog.human_outcomes, "checks": ["merged"]})
+            self.assertTrue(any(needle in p for p in problems), (bad, problems))
+        self.assertEqual(sdlc.requires_problems({"gate": "approved"}, self.project.catalog, ["gate"],
+                                                {"gate": self.project.catalog.human_outcomes}), [])  # the one form
+
     def test_a_requirement_that_cannot_be_met_is_refused_at_check_time(self):
         for bad, needle in [({"later": "approved"}, "not an earlier step"), ({"gate": "maybe"}, "one or more of"), ({}, "requires")]:
-            problems = sdlc.requires_problems(bad, self.project.catalog, ["gate"])
+            problems = sdlc.requires_problems(bad, self.project.catalog, ["gate"],
+                                              {"gate": self.project.catalog.human_outcomes})
             self.assertTrue(any(needle in p for p in problems), (bad, problems))
 
 

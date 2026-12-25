@@ -82,7 +82,9 @@ def _entry(project: sdlc.Project, step: dict[str, Any], group: str) -> dict[str,
         entry["when"] = step["when"]
     entry["side"] = step.get("side") is True  # entered only by a route (sdlc.following)
     entry["makes"] = list(value.get("makes", []))
-    entry["requires"] = {k: ([v] if isinstance(v, str) else list(v)) for k, v in step.get("requires", {}).items()}
+    ways = [{k: ([v] if isinstance(v, str) else list(v)) for k, v in w.items()}
+            for w in sdlc.requirement_ways(step.get("requires", {}))]
+    entry["requires"] = {sdlc.ANY: ways} if sdlc.ANY in step.get("requires", {}) else (ways[0] if ways else {})
     entry["inputs"] = dict(value.get("inputs", {}))
     entry["takes"] = list(block.takes)
     if block.kind == "agent":
@@ -756,8 +758,20 @@ def decision(run: runlog.Run, step: str, outcomes: Iterable[str]) -> runlog.Step
 
 
 def unmet(project: sdlc.Project, run: runlog.Run, entry: dict[str, Any]) -> str:
-    """Why a step may not start yet: a decision it `requires` is missing or is another. "" when it may."""
-    for step_id, wanted in entry.get("requires", {}).items():
+    """Why a step may not start yet: what it `requires` is missing or is another, in every way it could be met: a
+    person's decision at a human step, or the word a script step reported (`sdlc.requirement_ways`). "" when it may."""
+    ways = sdlc.requirement_ways(entry.get("requires", {}))
+    why = [_unmet_way(project, run, way) for way in ways]
+    return "" if not ways or "" in why else "; or ".join(why)
+
+
+def _unmet_way(project: sdlc.Project, run: runlog.Run, way: dict[str, list[str]]) -> str:
+    for step_id, wanted in way.items():
+        rows = [r for r in run.steps if r.step == step_id and r.ended]
+        if rows and rows[-1].result == "ok" and rows[-1].cause:  # a script step's word
+            if rows[-1].cause in wanted:
+                continue
+            return f"needs `{step_id}` to report {' or '.join(wanted)}; it reported {rows[-1].cause}"
         got = decision(run, step_id, project.catalog.human_outcomes)
         if got is None:
             return f"needs the decision at `{step_id}` to be {' or '.join(wanted)}; none was given in this run"

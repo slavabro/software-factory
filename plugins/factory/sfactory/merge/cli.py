@@ -99,9 +99,13 @@ def main(argv: list[str], repo: Path | None = None) -> int:
         return unasked_command(args, cfg, pol, forge)
     if args.action == "checks":
         out = Path(os.environ["FACTORY_OUT"]) if os.environ.get("FACTORY_OUT") else None
+        def merged(word: str) -> None:  # a flow step routes on the word (its `exits`): to the landing
+            if result := os.environ.get("FACTORY_RESULT"):
+                Path(result).write_text(json.dumps({"summary": f"#{args.number} is merged", "outcome": word}))
+
         code, branch = head_checks.check_once(forge, args.number, pol, print, ci_log(cfg), hold, cfg.landing.reruns,
                                               lambda seen: head_checks.keep(out, seen, args.number), out,
-                                              ci_configured(cfg))
+                                              ci_configured(cfg), merged)
         if code is not None:
             return code
         return waits(f"#{args.number} waits for CI to finish on {branch}", {"branch": branch})

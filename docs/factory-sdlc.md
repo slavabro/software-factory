@@ -489,6 +489,11 @@ step) is checked when the step starts, and a step that has none, or another, fai
 at that step counts, so a design sent back and approved again passes. A step is also given the outcome as an input
 (`{"decision": "approve"}`, above). No project script reads a file to learn what a person decided, and a file that
 shows the decision to people (a ticked box in a design) is a view of the record, never the record.
+A requirement may name alternatives, any one of which meets it: `"requires": {"any": [{"approve-merge": "approved"},
+{"checks": "merged"}]}`. An alternative may name a script step's word (one of its block's `outcomes`, as the step
+reported it), and `factory sdlc check` checks each alternative's step and outcome. A step that touches a gated
+resource needs every way to it to hold a person's decision, or a person's own act at the forge (the catalog's
+`person_acts`: `merged`, a pull request they merged by hand, which stands for their yes).
 
 **A decision is of a version of the work (`binds`).** A human step with `binds: "head"` records, with the outcome, the head
 commit the run's work was at when it was given (the run log's outputs: what each step left). A step that `requires` it

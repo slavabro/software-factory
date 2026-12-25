@@ -9,6 +9,7 @@ human_outcomes = ["approved", "revise", "changes", "rejected", "timeout"]   # a 
 trust_after = 10                              # approvals as is in a row before trust is offered (D-7)
 binds = ["none", "head"]                      # what a human decision is bound to: nothing, or the work's head commit
 gated_resources = ["deploy"]                  # what a step may touch only behind a decision it `requires`, in a process that asks
+person_acts = ["merged"]                      # a step's word for what a person did themselves at the forge (merged by hand): a `requires` may take it for their yes
 chain_depth = 3                               # processes starting each other through events stop at this depth
 call_depth = 3                                # a flow step runs another flow: calls nest at most this deep
 # Said once, by the engine, to every agent step it runs: a stage's skill has its own branch for this, and this is the rule.
