@@ -366,7 +366,8 @@ def agent_raw_path(log_path: Path) -> Path:
 
 STOPS = {"budget": "it ran past its {minutes}-minute budget and was stopped",
          "cancelled": "the step was cancelled before the agent finished",
-         "signal": "the agent was stopped by a signal (a shutdown or a restart)"}
+         "signal": "the agent was stopped by a signal (a shutdown or a restart)",
+         "stuck": "it made a failing call again with nothing changed between, and was stopped"}
 
 
 def settle_agent_output(cfg: Config, log_path: Path, stop: str | None = None, since: int = 0, attempt: int = 0,

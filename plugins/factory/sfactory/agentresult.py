@@ -245,6 +245,76 @@ def _claude_stream(raw: str) -> AgentResult:
                        answer=found)
 
 
+# The tools of a format's record that read and never write: a call of any other may have changed the work. Keyed by
+# format, as BOX_SIGNATURES is: a format with no row tells no repeated call (`Repeats`), and only its own test adds one.
+# source: Claude Code's tool list (docs.claude.com/en/docs/claude-code/settings, "Tools available to Claude"): each of
+# these reads files, a notebook or the web and modifies nothing.
+READ_ONLY_TOOLS: dict[str, frozenset[str]] = {
+    "claude-stream": frozenset({"Read", "Glob", "Grep", "LS", "NotebookRead", "WebFetch", "WebSearch"}),
+}
+
+
+class Repeats:
+    """A session's record, read as it grows: a failing call made again, failing the same way (the same tool, the same
+    input, the same error), with no call between that could have changed the work. The fact, in words, the first
+    time it holds; else "". Nothing is guessed: a format that declares no read-only tools tells nothing."""
+
+    def __init__(self, fmt: str) -> None:
+        self.read_only = READ_ONLY_TOOLS.get(fmt)
+        self.calls: dict[str, tuple[str, str]] = {}  # tool_use id -> (tool, its input)
+        self.writes = 0  # calls so far that may have changed the work
+        self.failed: dict[tuple[str, str, str], int] = {}  # (tool, input, error) -> `writes` just after that call
+        self.rest = ""
+
+    def feed(self, text: str) -> str:
+        if self.read_only is None:
+            return ""
+        lines = (self.rest + text).split("\n")
+        self.rest = lines.pop()
+        for line in lines:
+            if found := self._line(line.strip()):
+                return found
+        return ""
+
+    def _line(self, line: str) -> str:
+        if not line.startswith("{"):
+            return ""
+        try:
+            event = json.loads(line)
+        except ValueError:
+            return ""
+        body = event.get("message") if isinstance(event, dict) else None
+        items = body.get("content") if isinstance(body, dict) else None
+        if not isinstance(items, list):
+            return ""
+        for item in (i for i in items if isinstance(i, dict)):
+            if item.get("type") == "tool_use":
+                tool = str(item.get("name", ""))
+                self.calls[str(item.get("id", ""))] = (tool, json.dumps(item.get("input"), sort_keys=True))
+                assert self.read_only is not None
+                self.writes += tool not in self.read_only
+            elif item.get("type") == "tool_result" and item.get("is_error"):
+                call = self.calls.get(str(item.get("tool_use_id", "")))
+                if call is None:
+                    continue
+                key = (*call, _result_text(item.get("content")).strip())
+                own = int(call[0] not in self.read_only)  # the call itself, made again
+                if key in self.failed and self.writes - self.failed[key] - own == 0:
+                    return _repeated(*key)
+                self.failed[key] = self.writes
+        return ""
+
+
+def _repeated(tool: str, given: str, error: str) -> str:
+    try:
+        shown = json.loads(given)
+    except ValueError:
+        shown = given
+    what = shown.get("command") if isinstance(shown, dict) and isinstance(shown.get("command"), str) else given
+    first = next((ln.strip() for ln in error.splitlines() if ln.strip()), "")
+    return f"`{tool} {str(what)[:200]}` failed the same way twice with nothing changed between: {first[:300]}"
+
+
 def _codex_json(raw: str) -> AgentResult:
     """`codex exec --json`: one JSON event per line. `thread.started` names the session (`thread_id`); the last
     `agent_message` item is the message; `turn.failed` is the client's own failure. With `--output-schema` the last

@@ -306,15 +306,17 @@ result = "claude-stream"
         self.assertIn("pid", beats[0][0])
 
     async def kept_session(self, body: str, keys: str = SESSION_KEYS,
-                           result: str = DONE) -> tuple[StepInput, Path, Path]:
-        """A flow step's agent (its run and step named, so its session is kept) that records its argv, then runs
+                           result: str = DONE, prompted: bool = False) -> tuple[StepInput, Path, Path]:
+        """A flow step's agent (its run and step named, so its session is kept) that records its argv (with
+        `prompted`, its prompt first), then runs
         `body`, then prints `result` (the step's result, as a text client gives it on its last line); it waits for the
         returned `go` file where `body` says `$GO`. (step, calls log, go file)."""
         aside = Path(tempfile.mkdtemp())
         self.addCleanup(__import__("shutil").rmtree, aside, True)
         calls, go = aside / "calls.log", aside / "go"
         script = f'printf "%s\\n" "$0 $*" >> {calls}; GO={go}; {body}' + (f"; printf '%s\\n' '{result}'" if result else "")
-        self.repo, self.state, tmp = make_repo(self, "", agent_toml=f"command = [\"sh\", \"-c\", '''{script}''']\n{keys}")
+        prompt = ', "{prompt}"' if prompted else ""
+        self.repo, self.state, tmp = make_repo(self, "", agent_toml=f"command = [\"sh\", \"-c\", '''{script}'''{prompt}]\n{keys}")
         self.addCleanup(tmp.cleanup)
         self.env = ActivityEnvironment()
         plan = Plan(self.repo, "qa-20261221-0456")
@@ -369,7 +371,8 @@ result = "claude-stream"
                 {"type": "tool_result", "tool_use_id": id_, "is_error": True, "content": "1 failed: test_a"}]}})
         events = " ".join(shlex.quote(e) for e in (use("1"), failed("1"), use("2"), failed("2")))
         step, calls, _ = await self.kept_session(f"printf '%s\\n' {events}; " + 'while [ ! -f "$GO" ]; do sleep 0.05; done',
-                                                 keys='result = "claude-stream"\n' + SESSION_KEYS, result="")
+                                                 keys='result = "claude-stream"\n' + SESSION_KEYS, result="",
+                                                 prompted=True)
         run = runlog.start("local/demo", str(self.repo), "qa")
         runlog.begin(run.id, "plan")
         step = step.model_copy(update={"run_id": run.id})

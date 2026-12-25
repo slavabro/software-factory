@@ -1565,6 +1565,27 @@ def check(project: sdlc.Project, run_id: str, step: str, attempt: int = 0,
         return {"ok": ok, "hooks": results, "why": why, "feedback": said, "asks": asks}
 
 
+def stuck(run_id: str, step: str, fact: str) -> str:
+    """The open agent step's session made a failing call again, failing the same way, with nothing changed between
+    (agentresult.Repeats; `fact` says which): a cause under the one rule, as a failing check is. The first time "",
+    and the session goes on told so (`stuck_feedback`); the same again in this run, the question its open step now
+    waits on, whose `continue` gives the session the answer (`answer_prompt`)."""
+    with _one(run_id, step):
+        run = _reload(run_id)
+        row = run.open_step
+        if row is None or row.step != step:
+            return ""
+        asks = _failed_again(run_id, row, runlog.CHANGE, fact, fact, ends="")
+        if asks:
+            agentsession.ask(run_id, step, asks, AGAIN)
+        return asks
+
+
+def stuck_feedback(fact: str) -> str:
+    """What a session that repeated a failing call is told as it goes on."""
+    return f"{fact}. Change something before trying it again, or ask."
+
+
 def check_feedback(results: list[dict[str, Any]]) -> str:
     """The next prompt to the agent when a check failed: which check, and what it printed."""
     failed = next((r for r in reversed(results) if r["code"] != 0 and r["blocking"]), None)
