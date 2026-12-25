@@ -78,6 +78,36 @@ class RepoActivitiesTest(unittest.IsolatedAsyncioTestCase):
         self.assertIn("report", delivered.message)
         cleaned = await self.env.run(repo_acts.remove_worktree, step)
         self.assertFalse(Path(plan.paths.worktree).exists(), cleaned.message)
+
+    async def test_the_report_command_runs_until_it_ends_said_as_it_runs_and_a_stop_takes_its_group(self):
+        """`[report] with` has no time of its own: its worker beats for it saying what it does (engine/liveness.py),
+        and a stop takes its whole process group."""
+        out = Path(tempfile.mkdtemp())
+        self.addCleanup(lambda: __import__("shutil").rmtree(out, ignore_errors=True))
+        repo, _, tmp = make_repo(self, 'echo "agent ran" > .factory-run/report.md', extra_toml=(
+            f'\n[report]\nwith = "cp {{file}} {out}/sent; echo $$ > {out}/pid; sleep 60 & wait"\n'))
+        self.addCleanup(tmp.cleanup)
+        plan = Plan(repo, "qa-20261113-sent")
+        step = StepInput(repo=str(repo), paths=plan.paths, prompt=plan.prompt)
+        self.assertTrue((await self.env.run(repo_acts.prepare_worktree, step)).ok)
+        self.assertTrue((await self.env.run(agent.run_agent_session, step)).ok)
+        says: list[Callable[[], dict]] = []
+        with mock.patch.object(liveness, "says", says.append):
+            task = asyncio.create_task(self.env.run(repo_acts.deliver_report, step))
+            for _ in range(100):
+                await asyncio.sleep(0.1)
+                if (out / "pid").exists() and (out / "pid").read_text().strip():
+                    break
+            pid = int((out / "pid").read_text())
+            self.assertEqual(says[-1]()["what"], "sending the run's report")
+            await asyncio.sleep(0.5)
+            self.assertFalse(task.done())  # however long it takes
+            self.env.cancel()
+            with self.assertRaises(BaseException):
+                await task
+        await asyncio.sleep(0.5)
+        self.assertFalse(alive_group(pid), "the report command outlived the stop")
+        self.assertIn("agent ran", (out / "sent").read_text())
         self.assertTrue((await self.env.run(repo_acts.remove_worktree, step)).ok)  # repeat: nothing left is fine
 
 class PrepareTest(unittest.IsolatedAsyncioTestCase):

@@ -87,21 +87,39 @@ async def prepare_worktree(inp: StepInput) -> StepResult:
 
 @activity.defn(name="deliver_report")
 async def deliver_report(inp: StepInput) -> StepResult:
-    """The agent's digest (its report file, else its last message), sent with the repo's `[report] with`; not once
-    another workflow took the run over (`gone_on`): that one sends it at its end."""
+    """The agent's digest (its report file, else its last message), sent with the repo's `[report] with`, which runs
+    until it ends in its own process group: its worker beats for it meanwhile, saying so with its log's age
+    (engine/liveness.py), and a stop takes the group. Not once another workflow took the run over (`gone_on`): that
+    one sends it at its end."""
+    log, report, worktree = Path(inp.paths.log), Path(inp.paths.report), Path(inp.paths.worktree)
 
-    def go() -> StepResult:
-        cfg = _repo_config(inp.repo, Path(inp.paths.worktree).name)
-        log, report = Path(inp.paths.log), Path(inp.paths.report)
-        runner.collect_report(Path(inp.paths.worktree), log, report)
-        if not report.is_file():
-            return StepResult(ok=True, message="the run wrote no report")
-        if report.stat().st_size:
-            runner.deliver(cfg, report, Path(inp.paths.worktree), run_env(cfg, inp.paths, log.stem), log)
-        return StepResult(ok=True, message=f"report {report}")
+    def collect() -> tuple[str | None, dict[str, str], Path]:
+        cfg = _repo_config(inp.repo, worktree.name)
+        runner.collect_report(worktree, log, report)
+        if not report.is_file() or not report.stat().st_size:
+            return None, {}, cfg.root
+        env = run_env(cfg, inp.paths, log.stem)
+        return runner.report_command(cfg, report, worktree, env), env, cfg.root
 
     async with gone_on(inp.run_id) as other:
-        return StepResult(ok=True, message=f"the run goes on in {other}") if other else await asyncio.to_thread(go)
+        if other:
+            return StepResult(ok=True, message=f"the run goes on in {other}")
+        cmd, env, root = await asyncio.to_thread(collect)
+        if not report.is_file():
+            return StepResult(ok=True, message="the run wrote no report")
+        if cmd:
+            liveness.says(lambda: heard("sending the run's report", log))
+            with open(log, "a") as out:
+                out.write(f"\n$ {cmd}\n")
+                out.flush()
+                proc = await asyncio.create_subprocess_shell(cmd, cwd=root, env=env, stdout=out,
+                                                             stderr=subprocess.STDOUT, start_new_session=True)
+            try:
+                await proc.wait()
+            except asyncio.CancelledError:
+                await asyncio.to_thread(process.kill_group, proc.pid)
+                raise
+        return StepResult(ok=True, message=f"report {report}")
 
 
 @activity.defn(name="remove_worktree")

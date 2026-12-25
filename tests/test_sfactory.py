@@ -497,12 +497,12 @@ class RunnerAndScheduleTests(Repo):
         lock.unlink()
 
     def test_the_runners_own_ends_are_never_a_code_a_command_ends_with(self):
-        # a command that exits 124 or 125 itself did not time out and was not stopped at the spend cap
+        # a command that exits 124 or 125 itself was not stopped at the spend cap
         log = (self.root / "c.log").open("w")
         for code in (124, 125, 126):
             got = runner._sh([sys.executable, "-c", f"raise SystemExit({code})"], self.root, dict(os.environ), log)
             self.assertEqual(got, code)
-            self.assertNotIn(got, (runner._TIMED_OUT, runner._OVER_BUDGET, runner._BLOCKED))
+            self.assertNotIn(got, (runner._OVER_BUDGET, runner._BLOCKED))
 
     def test_no_wall_time_stops_the_agent_and_a_call_past_its_own_timeout_is_said_once(self):
         """A session runs until it ends: the runner reads what it prints as it prints it, and a tool call whose own

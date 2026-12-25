@@ -39,26 +39,21 @@ NOT_OPTED_IN = "not opted in"  # how a run in a repo with no .factory.toml on it
 # The runner's own ends, after causes.TIMED_OUT and below it, so no command can end with one either. _OVER_BUDGET: the
 # run's hard per-run cap ([[budgets]] run_spend_usd) was passed; _BLOCKED: the agent was refused commands it needed
 # (`[agent] on_denied = "fail"`).
-_TIMED_OUT = causes.TIMED_OUT
 _NOT_CREATED, _NOT_OPTED_IN, _INVALID_CONFIG, _SETUP_FAILED, _OVER_BUDGET, _BLOCKED = range(
     causes.TIMED_OUT - 1, causes.TIMED_OUT - 7, -1)
-_ENDED = {_TIMED_OUT: causes.said(_TIMED_OUT), _OVER_BUDGET: "stopped at its spend cap", _BLOCKED: "refused commands it needed"}
+_ENDED = {_OVER_BUDGET: "stopped at its spend cap", _BLOCKED: "refused commands it needed"}
 RESULT_SCHEMA_NAME = "result-schema.json"  # in the run's folder: agentresult.SCHEMA, for a client that reads it from a file
 
 
-def _sh(cmd: str | list[str], cwd: Path, env: dict, log, timeout: float | None = None) -> int:
-    """Run `cmd` in its own process group, its output into `log`; past `timeout` seconds the group is stopped."""
+def _sh(cmd: str | list[str], cwd: Path, env: dict, log) -> int:
+    """Run `cmd` in its own process group, its output into `log`, until it ends (^C, a stop, takes the group)."""
     log.write(f"\n$ {cmd if isinstance(cmd, str) else shlex.join(cmd)}\n")
     log.flush()
     proc = subprocess.Popen(
         cmd, cwd=cwd, env=env, shell=isinstance(cmd, str), stdout=log, stderr=subprocess.STDOUT, start_new_session=True
     )
     try:
-        return proc.wait(timeout=timeout)
-    except subprocess.TimeoutExpired:
-        stop_group(proc)
-        log.write(f"\nfactory: timed out after {timeout:.0f}s; process group killed\n")
-        return _TIMED_OUT
+        return proc.wait()
     except BaseException:
         stop_group(proc)  # our own SIGTERM/^C: take the child's whole group down with us, for good
         raise
@@ -366,8 +361,6 @@ def run(cfg: Config, capability: str, dry_run: bool = False, keep: bool = False)
             return 1
         if code == _NOT_OPTED_IN:
             return 0
-        if code == _TIMED_OUT:
-            print(f"factory: {capability} run timed out — log {log_path}")
         collect_report(worktree, log_path, report)
         deliver(cfg, report, worktree, env, log_path)
         print(f"factory: {capability} run finished ({_ENDED.get(code, f'agent exit {code}')}) — log {log_path}")
@@ -472,15 +465,21 @@ def ignore_report_dir(worktree: Path) -> None:
     (worktree / REPORT_REL).parent.mkdir(parents=True, exist_ok=True)
 
 
+def report_command(cfg: Config, report: Path, worktree: Path, env: dict) -> str | None:
+    """The repo's `[report] with`, given the report file, as the run's own configuration says it; None without one."""
+    wcfg = config_mod.governing(worktree, run=env.get(config_mod.FLOW_RUN, "")) if (worktree / CONFIG_NAME).is_file() else cfg
+    return wcfg.report_with.replace("{file}", shlex.quote(str(report))) if wcfg.report_with else None
+
+
 def deliver(cfg: Config, report: Path, worktree: Path, env: dict, log_path: Path) -> None:
+    """Send the report with the repo's `[report] with`, until the command ends (^C stops its group)."""
     if not report.is_file():
         print(f"factory: the run wrote no report ({report})")
         return
     print(f"factory: report {report}")
-    wcfg = config_mod.governing(worktree, run=env.get(config_mod.FLOW_RUN, "")) if (worktree / CONFIG_NAME).is_file() else cfg
-    if wcfg.report_with:
+    if cmd := report_command(cfg, report, worktree, env):
         with open(log_path, "a") as log:
-            _sh(wcfg.report_with.replace("{file}", shlex.quote(str(report))), cfg.root, env, log, timeout=120)
+            _sh(cmd, cfg.root, env, log)
 
 
 @dataclass(frozen=True)
