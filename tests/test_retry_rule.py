@@ -188,6 +188,45 @@ class Facts(Base):
         self.assertEqual(flow.cause_key("change", "red", {}), flow.cause_key("change", "red"))
 
 
+class CauseFromStructure(unittest.TestCase):
+    """A failure's cause is the failing command and the whole of what it printed, with what differs between two runs
+    of the same failure masked by one function (`flow.normal`): never a window of its last lines."""
+
+    def setUp(self):
+        import tempfile
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.base = Path(tmp.name)
+
+    def failed(self, text: str) -> dict:
+        (self.base / "out.txt").write_text(text)
+        return flow.run_action(self.base, {"run": "cat out.txt; exit 1", "name": "check"}, {"PATH": "/usr/bin:/bin"})
+
+    def key(self, text: str) -> str:
+        return flow.cause_key(runlog.CHANGE, flow.failure_cause([self.failed(text)]))
+
+    def test_two_runs_of_the_same_failure_with_different_noise_are_one_cause(self):
+        def noise(at: str, tmp: str, pid: int, took: str, addr: str, uid: str) -> str:
+            return (f"{at} starting, pid {pid}\nwrote {tmp}/build.log\n"
+                    f"<Widget object at {addr}> request {uid}\nFAILED test_cart.py::test_total\n"
+                    f"1 failed, 41 passed in {took}\n")
+        one = noise("2026-12-25T10:00:01.123Z", "/private/var/folders/np/T/tmpa1", 4312, "3.21s", "0x7f3a2b10",
+                    "1b4e28ba-2fa1-11d2-883f-0016d3cca427")
+        two = noise("2026-12-25 11:42:09+02:00", "/tmp/tmpzz9", 77, "12ms", "0x10e4c0",
+                    "6fa459ea-ee8a-3ca4-894e-db77e160355e")
+        self.assertEqual(flow.normal(one), flow.normal(two))
+        self.assertEqual(self.key(one), self.key(two))
+
+    def test_two_failures_that_differ_before_the_last_lines_are_two_causes(self):
+        after = "".join(f"teardown {n} of the fixtures\n" for n in range(60))  # the same long end on both
+        self.assertNotEqual(self.key("FAILED test_cart.py::test_total\n" + after),
+                            self.key("FAILED test_cart.py::test_tax\n" + after))
+
+    def test_a_cause_is_the_same_size_whatever_the_output(self):
+        small, large = self.key("FAILED x\n"), self.key("".join(f"line {chr(97 + n % 26)}\n" for n in range(20000)))
+        self.assertEqual(len(small), len(large))
+
+
 class SupportOn(Base):
     """With support on, the engine's run that fails the same way again is support's case (engine/engine/support):
     the person is asked once, by the case, so the inbox does not list the step's question beside it."""
