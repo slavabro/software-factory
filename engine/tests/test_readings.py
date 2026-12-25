@@ -20,6 +20,21 @@ class ReadingsTest(unittest.TestCase):
             self.assertTrue(r.source, kind)
             self.assertLess(r.fresh, r.stale, kind)  # a value is read again well before a page must call it stale
 
+    def test_an_event_makes_the_readings_it_names_stale_and_no_other(self):
+        """A pushed event names what it changed (a reading's kind and subject): those keys are read again before
+        they are next used; a key of another subject, or of another kind, keeps its value."""
+        readings, n = Readings(background=False), {"v": 1}
+        for key in (("acme/app", "production/eu"), ("other/app", "production/eu")):
+            readings.get("deploy.record", key, lambda: n["v"])
+        readings.get("deploy.paused", ("acme/app", "production/eu"), lambda: n["v"])
+        n["v"] = 2
+        readings.stale("deploy.record", "acme/app")
+        self.assertEqual(readings.get("deploy.record", ("acme/app", "production/eu"), lambda: n["v"]).value, 2)
+        self.assertEqual(readings.get("deploy.record", ("other/app", "production/eu"), lambda: n["v"]).value, 1)
+        self.assertEqual(readings.get("deploy.paused", ("acme/app", "production/eu"), lambda: n["v"]).value, 1)
+        readings.stale()  # a full read: everything kept is read again
+        self.assertEqual(readings.get("deploy.paused", ("acme/app", "production/eu"), lambda: n["v"]).value, 2)
+
     def test_a_reading_past_its_readers_limit_is_stale(self):
         r = Reader("t", "a test", fresh=10, stale=60)
         self.assertFalse(Reading(1, time.time() - 30, reader=r).stale())

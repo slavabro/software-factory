@@ -540,6 +540,20 @@ class ProductionActionsTest(unittest.TestCase, Isolated, Served):
         self.assertEqual(said, ["local/demo/production: started #44"])
         inp = client.start_workflow.call_args.args[1]
         self.assertEqual((inp.version, inp.by, inp.yes), ("4444444" * 6, delivery.FACTORY, 0))
+        # Its plan is read with the request and goes in it: fixed for the rollout's life, never read again by it.
+        self.assertEqual(sorted(i for w in inp.plan.waves for i in w.instances), ["production/eu", "production/internal"])
+        env = production.setup(self.settings, "local/demo")[1].environment("production")
+        self.assertEqual(inp.plan.soak_minutes, env.soak_minutes)
+
+    def test_a_plan_that_cant_be_read_starts_no_rollout_and_says_why(self):
+        client = mock.AsyncMock()
+
+        def down(*a, **k):
+            raise RuntimeError("GitHub: 502 Bad Gateway")
+        with mock.patch.object(production, "live", down), \
+                self.assertRaisesRegex(production.ProductionError, "plan can't be read: GitHub: 502"):
+            asyncio.run(production.deploy(client, self.settings, "local/demo", "production", "v1.4", "desk"))
+        client.start_workflow.assert_not_called()  # the next turn of delivery, or the person, asks again
 
     def test_the_delivery_policy_is_changed_through_a_preview_and_a_pr(self):
         import tempfile

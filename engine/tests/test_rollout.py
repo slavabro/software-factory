@@ -23,17 +23,15 @@ class World:
     """Waves internal, then eu and us. What the delivery feed holds of each asked instance (watch.py) changes at each of
     its turns, and each turn tells the rollout to look: an asked instance runs the release from the feed's first turn
     after it was asked. `bad` fails, `sick` is held down (its debounced health), `paused` is paused, `undone` is rolled
-    back after it deployed, `unaskable` can't be asked, `silent`'s deployer never reports, and the plan of
-    `unplannable` can't be read."""
+    back after it deployed, `unaskable` can't be asked and `silent`'s deployer never reports."""
 
     def __init__(self, bad: str = "", sick: str = "", paused: str = "", undone: str = "", unaskable: str = "",
                  asks: bool = False, soak: int = 30, replaced: str = "", unknown: str = "",
-                 first_asks: bool = False, silent: str = "", unplannable: bool = False) -> None:
+                 first_asks: bool = False, silent: str = "") -> None:
         self.asked: list[str] = []
         self.attempts: dict[str, int] = {}
-        self.replaced, self.unknown, self.silent, self.unplannable = replaced, unknown, silent, unplannable
+        self.replaced, self.unknown, self.silent = replaced, unknown, silent
         self.turns: dict[str, int] = {}  # the feed's turns since each instance was asked
-        self.plans = 0
         self.reads: dict[str, int] = {}
         self.ended: list[RolloutProgress] = []
         self.waited: list[int] = []  # the waves that said they wait for a yes (production_waits)
@@ -41,15 +39,6 @@ class World:
         self.asks, self.soak, self.first_asks = asks, soak, first_asks
 
     def activities(self) -> list:
-        @activity.defn(name="production_plan")
-        async def plan(project: str, environment: str) -> RolloutPlan:
-            self.plans += 1
-            if self.unplannable:
-                raise RuntimeError("GitHub: 502 Bad Gateway")
-            return RolloutPlan(waves=[RolloutWave(instances=["production/internal"], asks=self.first_asks),
-                                      RolloutWave(instances=["production/eu", "production/us"], asks=self.asks)],
-                               soak_minutes=self.soak)
-
         @activity.defn(name="production_request")
         async def request(project: str, key: str, version: str, by: str) -> str:
             self.attempts[key] = self.attempts.get(key, 0) + 1
@@ -86,7 +75,13 @@ class World:
         async def done(project: str, environment: str, progress: RolloutProgress) -> None:
             self.ended.append(progress)
 
-        return [plan, request, held, waits, done]
+        return [request, held, waits, done]
+
+    def plan(self) -> RolloutPlan:
+        """Read with the request, before the rollout starts (production.deploy): it is fixed for the rollout's life."""
+        return RolloutPlan(waves=[RolloutWave(instances=["production/internal"], asks=self.first_asks),
+                                  RolloutWave(instances=["production/eu", "production/us"], asks=self.asks)],
+                           soak_minutes=self.soak)
 
     def turn(self) -> None:
         """One turn of the delivery feed: what it holds of each asked instance moves on."""
@@ -106,7 +101,7 @@ class RolloutTest(unittest.IsolatedAsyncioTestCase):
         self.addAsyncCleanup(worker.__aexit__, None, None, None)
         return await self.env.client.start_workflow(
             RolloutWorkflow.run, RolloutInput(project="acme/app", environment="production", version=version, by="desk",
-                                              yes=yes),
+                                              yes=yes, plan=world.plan()),
             id=rollout_id("acme/app", f"production-{uuid.uuid4().hex[:6]}"), task_queue=queue)
 
     async def roll(self, world: World, version: str = "v1.4") -> RolloutProgress:
@@ -157,7 +152,8 @@ class RolloutTest(unittest.IsolatedAsyncioTestCase):
         await worker.__aenter__()
         self.addAsyncCleanup(worker.__aexit__, None, None, None)
         handle = await self.env.client.start_workflow(
-            RolloutWorkflow.run, RolloutInput(project="acme/app", environment=env_name, version="v1.4", by="desk"),
+            RolloutWorkflow.run, RolloutInput(project="acme/app", environment=env_name, version="v1.4", by="desk",
+                                              plan=world.plan()),
             id=rollout_id("acme/app", env_name), task_queue=queue)
         await self.feed(handle, world)
         got = await production.rollout_run(self.env.client, "acme/app", env_name)  # as the Desk reads it, ended
@@ -193,12 +189,6 @@ class RolloutTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(world.reads["production/internal"], reads + 1)  # read once more, when the soak ended
         self.assertEqual((await self.feed(handle, world)).outcome, "done")
 
-    async def test_a_plan_that_cant_be_read_stops_it_saying_why_and_nothing_is_asked(self):
-        world = World(unplannable=True)
-        got = await self.roll(world)
-        self.assertEqual(got.outcome, "stopped")
-        self.assertIn("its plan can't be read", got.says)
-        self.assertEqual((world.plans, world.asked), (1, []))  # read once: the next turn of delivery starts it again
 
     async def test_a_failed_instance_stops_the_rollout_where_it_is(self):
         got = await self.roll(World(bad="production/eu"))
