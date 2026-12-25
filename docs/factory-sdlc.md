@@ -601,7 +601,10 @@ runs the same step; one `on_fail` sends back; a word `exits` routes to a step, f
 check, which goes back to the agent) is kept with its cause: its class and its words (the command's result file's
 `cause` when it gives one, else the failed command's exit code and the end of what it printed, else the reason it
 failed), with what differs between two tries of one failure masked (a clock time, a temporary path, a number on its
-own: `flow.normal`; a commit stays, so a conflict with a main that moved is another cause). A cause the step did not
+own: `flow.normal`), and the facts the step knows about it as they are, never masked (the result file's `facts`:
+`{"against": "<commit>"}`). The state a step failed against is a fact, not words: `factory:landed` names the base the
+lane put the change out against, and `factory:ci-checks` the head CI was red on, so a conflict with a main that moved
+is another cause whatever its commit's characters. A cause the step did not
 have before in the run runs the work again. A cause it already had asks you on the step itself (the Inbox, the Desk,
 `factory sdlc run answer RUN STEP continue|stop`), naming both tries, their attempts and why: continue forgives that
 cause and the run goes on as the failure routes; stop stops the run there. A step the machine slept through never

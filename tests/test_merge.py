@@ -196,6 +196,15 @@ class CliTests(unittest.TestCase):
             self.assertEqual(self.run_cli(FakeForge(again), "checks", "7")[0], 1)
             self.assertFalse((out / "checks.md").exists())  # only a pass is kept: red goes back to the build
 
+    def test_red_checks_name_the_head_they_failed_on_as_a_fact_for_the_steps_cause(self):
+        red, again = (pr(checks=(Check("Tests", True, "failure", at),)) for at in ("t1", "t2"))
+        result = self.repo / "result.json"
+        with mock.patch.dict("os.environ", {"FACTORY_OUT": str(self.repo / "out"), "FACTORY_RESULT": str(result)}):
+            self.assertEqual(self.run_cli(FakeForge(red), "checks", "7")[0], 0)  # its re-run asked: the step waits
+            self.assertNotIn("facts", json.loads(result.read_text()))
+            self.assertEqual(self.run_cli(FakeForge(again), "checks", "7")[0], 1)
+        self.assertEqual(json.loads(result.read_text())["facts"], {"head": HEAD})
+
 
 def run_checks(forge, reads=None, log=lambda head: "FAILED tests/test_x.py::test_y - assert 1 == 2", out=None,
                **kw):
