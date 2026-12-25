@@ -221,7 +221,12 @@ default branch, never the branch it works on; and the project's rules (its skill
 are not writable by an agent step, in the Edit tool and in the shell, except by a block that declares `edits_rules = true`
 (`sync-docs`, `skills-review`: keeping skills true to the code is their job), and except the rules files a design names
 in its `## Scope` block once a person has approved it: the run's steps may change exactly those, as the design stood
-when it was approved, and the brief before that approval lists them. The agent check (`factory agent check`)
+when it was approved, and the brief before that approval lists them. A build that finds it needs one more lists it in
+the design's Scope and returns done; the `scope` step after it (`factory:scope`, `factory task step widened`) reports
+`widened`, naming the file, and feature delivery's `exits` take the run back to the design approval. There the brief
+names what is new since the earlier yes, and the approval is always asked, even where the design passed by itself.
+Once it is approved, the build's own session goes on from where it was (`flow.goes_on`), so the second round does
+only what is left. The agent check (`factory agent check`)
 proves the settings say so; a change to those paths is never docs-only to the merge gate.
 
 **A run refuses to start for a need the project has not stated**: a block's `needs` (`verify`, `ci.gate`, ...) are checked at

@@ -297,6 +297,9 @@ class FlowActivities:
                     prompt, fallback = answered, f"{prompt}\n\n{answered}"
                 elif after_world:  # the world failed its last try, not the work: its own session goes on from there
                     prompt, fallback = factory_flow.WORLD_GO_ON, prompt
+                elif not nxt["open"] and (going_on := factory_flow.goes_on(project, run, entry)):
+                    # back with nothing sent back (a wider scope a person approved): its session does what is left
+                    prompt, fallback = going_on, prompt
             return FlowNext(state="step", step=entry["id"], kind=entry["kind"], how=nxt["how"], prompt=prompt,
                             resume=bool(fallback), fallback_prompt=fallback,
                             world_pause=world_pause(self.settings, factory_flow.world_retry_after(run, entry["id"]),
