@@ -232,8 +232,7 @@ def must_have_front_matter(rel: Path) -> bool:
     """Every spec in backlog/ and closed/ is a task: top-level files and a folder's design.md."""
     for folder in (BACKLOG_DIR, CLOSED_DIR):
         if is_under(rel, folder):
-            depth = len(rel.parts) - len(folder.parts)
-            return depth == 1 or (depth == 2 and rel.name == "design.md")
+            return rel.parent == folder or (rel.parent.parent == folder and rel.name == "design.md")
     return False
 
 

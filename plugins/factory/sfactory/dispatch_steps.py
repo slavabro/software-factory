@@ -14,14 +14,36 @@ from typing import Any
 
 from . import atonce, board, brief, config as config_mod, delivery, dispatch, engine, flow, runlog
 
-def read(env: Mapping[str, str], cwd: Path) -> dispatch.Queue:
+@dataclasses.dataclass(frozen=True)
+class For:
+    """Whom a dispatch step reads for: its run, or, read at the trigger before any run is recorded (flow.read_at_trigger,
+    an event's or a schedule's start: never a person's), the project and flow its environment names."""
+
+    project: str
+    process: str
+    run: runlog.Run | None
+
+    @property
+    def manual(self) -> bool:
+        return self.run is not None and self.run.trigger == "manual"
+
+
+def reading_for(env: Mapping[str, str]) -> For:
     run = runlog.get(env.get("FACTORY_RUN", ""))
-    if run is None:
-        raise dispatch.DispatchError("a dispatch step runs inside a flow run (no FACTORY_RUN)")
-    root = engine.checkout_of(run.project, cwd)
-    cfg = config_mod.governing(root, run.project, run.id)
-    with flow.at_ref(root, config_mod.governing_ref(root, cfg.default_branch, run.id)) as project:
-        project.cfg.project = run.project  # a worktree of a repo with no forge is named after its own folder
+    if run is not None:
+        return For(run.project, run.process, run)
+    if env.get("FACTORY_PROJECT") and env.get("FACTORY_PROCESS"):
+        return For(env["FACTORY_PROJECT"], env["FACTORY_PROCESS"], None)
+    raise dispatch.DispatchError("a dispatch step runs inside a flow run (no FACTORY_RUN)")
+
+
+def read(env: Mapping[str, str], cwd: Path) -> dispatch.Queue:
+    who = reading_for(env)
+    run_id = who.run.id if who.run else ""
+    root = engine.checkout_of(who.project, cwd)
+    cfg = config_mod.governing(root, who.project, run_id)
+    with flow.at_ref(root, config_mod.governing_ref(root, cfg.default_branch, run_id)) as project:
+        project.cfg.project = who.project  # a worktree of a repo with no forge is named after its own folder
         return dispatch.of_project(project, runlog.open_runs(), brief.waiting_runs(),
                                    atonce.places(engine.settings()))
 
@@ -37,15 +59,16 @@ def _open_prs(root: Path) -> tuple[int, ...] | None:
         return None
 
 
-def _unchanged(run: runlog.Run, queue: Mapping[str, Any]) -> bool:
+def _unchanged(who: For, queue: Mapping[str, Any]) -> bool:
     """The last triage ended ok on the same queue, and every task it chose has left it: the agent is asked again only
     when the queue changes (a task approved, done or dropped, a place freed, a pull request opened or closed), never
     because time passed. A choice that did not start (a place taken meanwhile, the schedule paused) is tried once
     more. A run a person started always asks."""
-    if run.trigger == "manual":
+    if who.manual:
         return False
-    triaged = [p for p in reversed(runlog.runs(run.project, run.process))
-               if p.id != run.id and p.ended and dispatch.kept(p, "triage.json") is not None]
+    own = who.run.id if who.run else ""
+    triaged = [p for p in reversed(runlog.runs(who.project, who.process))
+               if p.id != own and p.ended and dispatch.kept(p, "triage.json") is not None]
     alike = list(takewhile(lambda p: p.result == "ok" and dispatch.same(queue, dispatch.kept(p, "queue.json") or {}), triaged))
     if not alike:
         return False
@@ -63,12 +86,11 @@ def look(env: Mapping[str, str], cwd: Path) -> str:
         said = (f"{len(now.ready)} ready, {len(now.held)} held, {now.free} free of {now.max_parallel}"
                 if now.ready or now.held else "nothing is approved")
     idle = not (now.ready and now.free)
-    run = runlog.get(env["FACTORY_RUN"])
-    assert run is not None  # `read` found it
+    who = reading_for(env)
     if not idle:
-        now = dataclasses.replace(now, prs=_open_prs(engine.checkout_of(run.project, cwd)))
+        now = dataclasses.replace(now, prs=_open_prs(engine.checkout_of(who.project, cwd)))
     body = json.loads(json.dumps(dataclasses.asdict(now)))  # as the file holds it
-    if not idle and _unchanged(run, body):
+    if not idle and _unchanged(who, body):
         idle, said = True, f"{said}; unchanged since the last triage"
     Path(env["FACTORY_OUT"], "queue.json").write_text(json.dumps(body, indent=1))
     _result(env, {"summary": said, "outcome": "idle" if idle else ""})

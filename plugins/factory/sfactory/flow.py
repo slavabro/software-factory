@@ -324,7 +324,7 @@ def failure_text(results: list[dict[str, Any]], problem: str = "", declared: str
         return declared.strip()
     failed = next((r for r in reversed(results) if r["code"] != 0 and r["blocking"]), None)
     if failed is not None:
-        return f"`{failed['name']}` failed (exit {failed['code']}):\n" + "\n".join(failed["tail"][-WHY_LINES:])
+        return f"`{failed['name']}` failed ({causes.said(failed['code'])}):\n" + "\n".join(failed["tail"][-WHY_LINES:])
     return problem
 
 
@@ -620,14 +620,16 @@ def preapproved(project: sdlc.Project, run: runlog.Run, entry: dict[str, Any]) -
     step that read the work agreed), or there is no `data` and that step is a script (a rule the project set, applied
     by a command, says it may). No file, no pass: the person is asked. Once somebody has answered the step in this run,
     it always asks (who sent work back sees it again), unless the rule is a script's and the last answer was a yes:
-    that script then says whether the yes still stands for the work as it is now."""
+    that script then says whether the yes still stands for the work as it is now. A `data` rule passes the step once
+    in a run: a run that comes back to it (a build that widened the approved scope) asks, for what the step that
+    agreed never saw."""
     rule = entry.get("preapproved") or {}
     if not rule:
         return False
     need = rule["if_kept"]
     answers = [s.result for s in run.steps if s.step == entry["id"] and not s.auto]
     if "data" in rule:
-        if not run.data.get(rule["data"]) or answers:
+        if not run.data.get(rule["data"]) or any(s.step == entry["id"] for s in run.steps):
             return False
     elif plan_kind(project, run.process, need["from"]) != "script" or answers[-1:] not in ([], ["approved"]):
         return False
@@ -1060,10 +1062,12 @@ def _reasons(project: sdlc.Project, run: runlog.Run, entry: dict[str, Any]) -> l
         said = next((str(o.get("note") or "").strip() for o in runlog.outputs(run.id) if o["seq"] == prev.seq), "")
         return [f"- {by[prev.step]['name']} failed" + (f": {_clip(said)}" if said else "") + "."]
     by = {e["id"]: e for e in plan(project, run.process)}
-    notes = {o["seq"]: str(o.get("note") or "").strip() for o in runlog.outputs(run.id)}
+    written = runlog.outputs(run.id)
+    notes = {o["seq"]: str(o.get("note") or "").strip() for o in written}
+    summaries = {o["seq"]: str(o.get("summary") or "").strip() for o in written}
     why = []
     for r in rows[mine[-1]:]:
-        if not _sends_back(r, by):
+        if not _sends_back(r, by) and not _routed(r, by):
             continue
         name, said = (by.get(r.step) or {}).get("name", r.step), notes.get(r.seq, "")
         if r.result in ("changes", "revise") and said:
@@ -1074,7 +1078,31 @@ def _reasons(project: sdlc.Project, run: runlog.Run, entry: dict[str, Any]) -> l
                        "Questions, then do that.")
         elif r.result in ("failed", "rejected"):
             why.append(f"- {name} {r.result}" + (f": {_clip(said)}" if said else "") + ".")
+        elif _routed(r, by):  # a passing word: what its command said is its summary
+            said = summaries.get(r.seq) or said
+            why.append(f"- {name} reported {r.cause}" + (f": {_clip(said)}" if said else "") + ".")
     return why[:REASONS_SHOWN]
+
+
+def _routed(row: runlog.StepRow, by: dict[str, dict[str, Any]]) -> bool:
+    """A step that passed reporting a word its `exits` routed (the build's wider scope, sent to the approval)."""
+    return row.result == "ok" and bool(row.cause) and row.cause in ((by.get(row.step) or {}).get("exits") or {})
+
+
+def goes_on(project: sdlc.Project, run: runlog.Run, entry: dict[str, Any]) -> str:
+    """What the step's own session is told when the run comes back to it with nothing sent back: its last attempt
+    ended done, a later step routed a word (and a person said yes to what it asked), and no failure, rejection or
+    request for changes came between. The session goes on from where it was, so only what is left is done; ""
+    when the step starts afresh."""
+    rows = [r for r in run.steps if r.ended]
+    mine = [i for i, r in enumerate(rows) if r.step in _mine(entry)]
+    if not mine or rows[mine[-1]].result != "ok":
+        return ""
+    by = {e["id"]: e for e in plan(project, run.process)}
+    since = rows[mine[-1] + 1:]
+    if any(_sends_back(r, by) for r in since) or not any(_routed(r, by) for r in since):
+        return ""
+    return feedback(project, run, entry)
 
 
 def _sends_back(row: runlog.StepRow, by: dict[str, dict[str, Any]]) -> bool:
@@ -1414,7 +1442,7 @@ def run_action(root: Path, action: dict[str, Any], env: dict[str, str], log: Pat
         except subprocess.TimeoutExpired:
             runner.stop_group(proc)
             wrote = gh_mod.without_hints(proc.communicate()[0] or "")
-            code, output = 124, wrote + ("\n" if wrote and not wrote.endswith("\n") else "") + f"timed out after {timeout} s"
+            code, output = causes.TIMED_OUT, wrote + ("\n" if wrote and not wrote.endswith("\n") else "") + f"timed out after {timeout} s"
         except BaseException:
             runner.stop_group(proc)  # the step stopped under it: the command goes, with all it started
             raise
@@ -1455,7 +1483,7 @@ def _why(results: list[dict[str, Any]]) -> str:
     if failed is None:
         return ""
     said = "\n".join(failed["tail"][-WHY_LINES:]).strip()
-    head = f"`{failed['name']}` failed (exit {failed['code']})"
+    head = f"`{failed['name']}` failed ({causes.said(failed['code'])})"
     if failed.get("log"):
         head += f"\nFull output: {failed['log']}"
     return head + (f":\n{said}" if said else "")[:1500]
@@ -1617,13 +1645,34 @@ def check(project: sdlc.Project, run_id: str, step: str, attempt: int = 0,
         return {"ok": ok, "hooks": results, "why": why, "feedback": said, "asks": asks}
 
 
+def stuck(run_id: str, step: str, fact: str) -> str:
+    """The open agent step's session made a failing call again, failing the same way, with nothing changed between
+    (agentresult.Repeats; `fact` says which): a cause under the one rule, as a failing check is. The first time "",
+    and the session goes on told so (`stuck_feedback`); the same again in this run, the question its open step now
+    waits on, whose `continue` gives the session the answer (`answer_prompt`)."""
+    with _one(run_id, step):
+        run = _reload(run_id)
+        row = run.open_step
+        if row is None or row.step != step:
+            return ""
+        asks = _failed_again(run_id, row, runlog.CHANGE, fact, fact, ends="")
+        if asks:
+            agentsession.ask(run_id, step, asks, AGAIN)
+        return asks
+
+
+def stuck_feedback(fact: str) -> str:
+    """What a session that repeated a failing call is told as it goes on."""
+    return f"{fact}. Change something before trying it again, or ask."
+
+
 def check_feedback(results: list[dict[str, Any]]) -> str:
     """The next prompt to the agent when a check failed: which check, and what it printed."""
     failed = next((r for r in reversed(results) if r["code"] != 0 and r["blocking"]), None)
     if failed is None:
         return ""
     shown = "\n".join(failed["tail"][-WHY_LINES:])
-    return (f"The check `{failed['name']}` ran after you said you were done and failed (exit {failed['code']}). "
+    return (f"The check `{failed['name']}` ran after you said you were done and failed ({causes.said(failed['code'])}). "
             f"Its output:\n\n{shown}\n\nFix what it names, then say you are done; the check runs again.")
 
 
@@ -1721,6 +1770,43 @@ def _execute(project: sdlc.Project, run_id: str, step: str, act: Act | None,
             "announce": entry.get("announce", "") if ok else "",
             "events": outputs.read_events(out) if ok else [],
             "starts": outputs.read_starts(out) if ok else [], "hands_over": entry.get("hands_over", [])}
+
+
+@dataclass(frozen=True)
+class TriggerAnswer:
+    """What a flow that decides at its trigger found, read before a run of it is recorded."""
+
+    idle: bool  # every command passed and its word is `idle`: no run starts
+    said: str  # its summary; for a read that failed, which command and its exit
+
+
+def read_at_trigger(project: sdlc.Project, pid: str, *, executor: str = "engine", target: str = targets.PROJECT.key,
+                    subject: str = "", data: dict[str, str] | None = None, who: str = "factory",
+                    trigger: str = "event", event: str = "") -> TriggerAnswer | None:
+    """The answer of a flow that decides at its trigger (sdlc.trigger_read), read before a run of it is recorded: its
+    first step's own commands, run as the step runs them (run_action, the step's environment for the run that would
+    start, a folder of their own for what they leave), with nothing recorded here. None for a flow that does not
+    decide at its trigger. Only `idle` from commands that all passed starts no run: work, another word or a read that
+    failed records the run as any start, and the step runs in it and says what it found."""
+    read = sdlc.trigger_read(project, pid)
+    if read is None:
+        return None
+    entry = {e["id"]: e for e in plan(project, pid)}[read["id"]]
+    with tempfile.TemporaryDirectory(prefix="factory-trigger-") as tmp:
+        probe = runlog.Run(id="", project=project.cfg.project, root=tmp, process=pid, target=target, subject=subject,
+                           who=who, session="", executor=executor, billing="plan", started="", event=event,
+                           data=dict(data or {}), trigger=trigger)
+        out = Path(tmp) / f"{entry['id']}-1"
+        out.mkdir()
+        env = {**_env(probe, entry["id"], "run", 1), "FACTORY_OUT": str(out),
+               "FACTORY_RESULT": str(outputs.result_path(out))}
+        for command in step_commands(project, probe, entry):
+            got = run_action(Path(tmp), {"run": command, "name": command}, env)
+            if got["code"] != 0:
+                return TriggerAnswer(False, f"the read failed: `{command}` exited {got['code']}")
+        said = outputs.read_result(out)[0] or ""
+        idle = outputs.read_outcome(out) == sdlc.IDLE
+        return TriggerAnswer(idle, said or ("nothing to do" if idle else "work to do"))
 
 
 def changed_paths(root: str, default_branch: str) -> list[str]:

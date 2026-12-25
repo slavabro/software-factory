@@ -18,7 +18,7 @@ from factory_runtime import fanout
 from factory_runtime.temporal import get_client
 from engine import actions, api, discuss, ops, registry, settings as settings_mod, tokens
 from engine.desk import server as desk
-from engine.factory import flow as factory_flow, hostos as install_hostos, install, runlog, status, targets
+from engine.factory import flow as factory_flow, hostos as install_hostos, install, runlog, status, targets, ui_fmt
 from engine.readings import Readings
 from engine.settings import DEPLOYMENT, EngineSettings
 from engine.support import cli as support_cli
@@ -240,8 +240,7 @@ def cmd_at_once(settings: EngineSettings, a: argparse.Namespace) -> int:
 def _ago(read_at: float | None) -> str:
     if read_at is None:
         return "not read yet"
-    seconds = max(0, int(time.time() - read_at))
-    return f"read {seconds}s ago" if seconds < 120 else f"read {seconds // 60} min ago"
+    return f"read {ui_fmt.age(time.time() - read_at)} ago"
 
 
 async def cmd_feeds(client: Client, settings: EngineSettings, a: argparse.Namespace) -> int:

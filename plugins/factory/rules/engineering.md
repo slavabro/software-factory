@@ -104,3 +104,20 @@ step. An agent step exists only for judgment and says which judgment it leaves. 
 computes, and the agent judges what code handed it. What code cannot tell without guessing (whether a finding is real,
 whether a document still says what is true) stays with the agent, and code checks the shape of its answer. Designs
 answer it as `principles.code-over-agent`.
+
+## 8. Seen, measured and changed in every face
+
+Everything the system has is visible, measured and manageable, in every face. That is its settings and configuration,
+the number of things it runs at once, its processes and their steps and routes, the parts processes are built from,
+its rules, its limits, its failures with their causes and what was retried, the measures it keeps, its schedules, and
+who holds what. A person sees each one, sees it measured where it is a number, and changes it, in the UI, the API and
+the CLI alike.
+
+The faces translate only (§3): each calls the one service entry for the thing, which checks and previews the change,
+and the change is a workflow run (§4). No face has a capability the others lack, and nothing is reachable only by
+editing a file by hand or by reading a log. What must not change from a face (a secret, an identity another system
+keys by) is still shown, and says why it is fixed.
+
+A check holds it: every setting the system declares, taken from its readers' own lists of keys, names the read that
+shows it and the action that changes it, and a new setting without them fails the build. A new step, flow construct
+or measure ships with its faces in the same change.
