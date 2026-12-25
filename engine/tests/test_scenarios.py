@@ -510,6 +510,7 @@ class Scenario(EngineCase):
 
     async def test_the_run_limit_makes_a_third_start_wait_for_a_place(self):
         self.behave(T_1=["wait"], T_2=["wait"], T_3=["wait"])
+        self.toml.write_text(self.toml.read_text() + "max_parallel = 2\n")  # two run places here, whatever its cores
         async with self.worker:
             await self.current()
             runs = [await self.start(t) for t in ("T-1", "T-2", "T-3")]
@@ -556,6 +557,7 @@ class Scenario(EngineCase):
 
     async def test_a_change_put_out_of_the_lane_takes_a_place_again_before_its_sync_works(self):
         self.behave(T_1=["shared"], T_2=["wait"], T_3=["wait"])
+        self.toml.write_text(self.toml.read_text() + "max_parallel = 2\n")  # two run places here, whatever its cores
         async with self.worker:
             await self.current()
             one = await self.start("T-1")

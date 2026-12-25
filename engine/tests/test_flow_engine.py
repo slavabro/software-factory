@@ -1445,7 +1445,8 @@ class Dispatching(EngineCase):
             "FACTORY_TASKS_DB": str(self.base / "tasks.db"), "FAKE_GH_STATE": str(self.base / "gh.json")})
         env.start()
         self.addCleanup(env.stop)
-        self.settings = EngineSettings(repos=(str(self.repo),), time_zone="UTC", unattended=True)
+        self.toml.write_text(self.toml.read_text() + "max_parallel = 2\n")  # two run places, whatever its cores
+        self.settings = EngineSettings(repos=(str(self.repo),), time_zone="UTC", unattended=True, max_parallel=2)
         self.acts = flow_acts.FlowActivities(self.client, self.settings)
 
     async def act(self, action: str, subject: str = "", **given: str) -> str:
@@ -1472,7 +1473,7 @@ class Dispatching(EngineCase):
                                         depth=1, held=held)
 
     async def test_each_start_is_the_factorys_own_and_one_refused_leaves_the_others(self):
-        self.toml.write_text(self.toml.read_text() + "max_parallel = 1\n")  # the machine has one run place
+        self.toml.write_text(self.toml.read_text().replace("max_parallel = 2", "max_parallel = 1"))  # one place
         async with self.worker:
             await self.current()
             first, second, thinks = await self.task("One"), await self.task("Two"), await self.task("Three", "quality")
@@ -1509,7 +1510,7 @@ class Dispatching(EngineCase):
             self.assertEqual([r.subject for r in self.runs("deliver")], [first, second])
 
     async def test_every_start_takes_a_run_place_and_a_third_waits_for_one_named_by_the_read(self):
-        """Two run places a project (the default): three starts by a person, as the Desk and the command line make
+        """Two run places on the machine (set above): three starts by a person, as the Desk and the command line make
         them. The third is recorded and waits, saying who holds the places, and goes on once one is given back: told
         by the `place_free` signal, long before its recheck."""
         turned = threading.Event()  # a run the count sends to wait reaches its workflow only once the test says
@@ -1533,7 +1534,7 @@ class Dispatching(EngineCase):
                              and all(r.open_step for r in self.runs("deliver")[:2]), "two work and the third waits")
             one, two, three = self.runs("deliver")
             self.assertEqual(three.steps, [])
-            held = (f"this project's 2 held by deliver on task {keys[0]} ({one.id}); "
+            held = (f"this machine's 2 held by deliver on task {keys[0]} ({one.id}); "
                     f"deliver on task {keys[1]} ({two.id})")
             status = self.client.get_workflow_handle(three.workflow).query
             # the run log says it waits as the count is made; its workflow says so once the count reaches it
@@ -1637,6 +1638,7 @@ class Dispatching(EngineCase):
             self.assertEqual(self.asked(), [])
 
     async def test_an_approval_starts_the_top_task_and_its_end_the_next(self):
+        self.toml.write_text(self.toml.read_text().replace("max_parallel = 2", "max_parallel = 1"))  # one place
         async with self.worker:
             await self.current()
             top, after = await self.task("Top"), await self.task("After")
