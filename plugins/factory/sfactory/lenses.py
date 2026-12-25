@@ -303,22 +303,38 @@ def verdict(report: dict[str, Any], name: str) -> str:
     return f"{len(mine)} finding{'s' if len(mine) != 1 else ''} ({counts})"
 
 
-def render(report: dict[str, Any], bar: tuple[str, ...], open_at_bar: bool = False) -> str:
-    """The `## Review gate` block the PR's body carries, from the report alone: what was reviewed, each lens's verdict,
+def ran_at(reports: list[tuple[int, dict[str, Any]]]) -> dict[str, int]:
+    """The attempt each lens last ran at, from the gate's reports in the run (attempt, report), oldest first: the run's
+    record says when, never a report's own word. A lens carried forward keeps the attempt it ran at before."""
+    found: dict[str, int] = {}
+    for attempt, report in sorted(reports, key=lambda r: r[0]):
+        for e in report.get("lenses", []):
+            if isinstance(e, dict) and e.get("reported") is True and not e.get("carried"):
+                found[str(e.get("name"))] = attempt
+    return found
+
+
+def render(report: dict[str, Any], bar: tuple[str, ...], open_at_bar: bool = False,
+           ran_at: dict[str, int] | None = None) -> str:
+    """The `## Review gate` block the PR's body carries, from the report: what was reviewed, each lens's verdict,
     the findings at the bar and those left. `open_at_bar`: the same findings at the bar came back after a build and
-    remain, so they lead the block, for the person to decide at the merge question."""
+    remain, so they lead the block, for the person to decide at the merge question. `ran_at`: the attempt each lens
+    ran at, from the run (`ran_at`); without it (outside a run) no attempt is named."""
     at, below = at_bar(report, bar), below_bar(report, bar)
     head, base = report.get("head", "?"), report.get("base", "?")
-    how = (f" {str(report['review']).capitalize()}" + (f", because {report['why']}" if report.get("why") else "") + "."
+    why = str(report.get("why") or "").strip().rstrip(".")
+    how = (f" {str(report['review']).capitalize()}" + (f", because {why}" if why else "") + "."
            if report.get("review") else "")
+    when = ran_at or {}
     out = ["## Review gate", ""]
     if open_at_bar:
         out += ["**Open at the bar:** these findings came back the same after a build, and remain. You decide at "
                 "the merge question.", "", *lines(at), ""]
     out += [f"Reviewed `{head}` against `{base}`.{how} The bar: {', '.join(bar)}.", "", "**Lenses:**"]
     for e in report.get("lenses", []):
-        ran = f"carried forward from attempt {e.get('attempt', '?')}" if e.get("carried") else \
-            f"ran at attempt {e['attempt']}" if e.get("attempt") else "ran"
+        ran = "carried forward" if e.get("carried") else "ran"
+        if e["name"] in when:
+            ran += f" {'from' if e.get('carried') else 'at'} attempt {when[e['name']]}"
         out.append(f"- {e['name']}: {ran}: {verdict(report, e['name'])}")
     skipped = "; ".join(f"{s.get('name')}: {s.get('why', '')}" for s in report.get("skipped", []) if isinstance(s, dict))
     out.append(f"**Lenses skipped:** {skipped or 'none'}")
