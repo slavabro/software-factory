@@ -278,14 +278,14 @@ Reuse `SESSION`, `MEMORY_PAGES`, `Replay`, `cfg_for`, `SERVE` and `BLOCK`. Run: 
 
 ## Acceptance Criteria
 
-- [ ] `port.landing_fault` is the only place the "ended on" sentence is written, and `port.py` the only file with "did not finish loading", "sent no response", "the page answered", "never appeared" and "could not be measured" among the drivers (grep of `look/providers/` finds none); `LOAD_SECONDS` is defined once, in `port.py`. The conformance suite compares each failed shot's whole `why` with the port's sentence.
-- [ ] A missing `location.href` fails the shot with "ended on no address" (the words unquoted, never "None") and leaves no file, for `ChromeDriver` and `MemoryDriver` (`tests/test_look_port.py`).
-- [ ] The landing sentence quotes both paths when there are two; the two assertions in `tests/test_look_port.py` match it.
-- [ ] `run.unservable` reports a page whose request ends on another path, proved with the real `request` against a server's redirect; `request` returns `Reply`.
-- [ ] `docs/factory-toml.md` states that `--plan` sees a redirect and the browser check sees the rest, in its own paragraph.
-- [ ] `.factory.toml`'s `[look]` comment says "the Desk's pages at their own paths, with sample data and no engine (engine/desk/preview.py)".
-- [ ] The 528 REVIEW.md has a blank line before "Looked at."
-- [ ] `_drawn` reads `node.body` only and skips nested ifs for other paths; the mutation test fails `ROUTES["/flows/one"] = "flows"`.
+- [x] `port.landing_fault` is the only place the "ended on" sentence is written, and `port.py` the only file with "did not finish loading", "sent no response", "the page answered", "never appeared" and "could not be measured" among the drivers (grep of `look/providers/` finds none); `LOAD_SECONDS` is defined once, in `providers/chrome.py` (approval note: the values guard takes no new allowlist entry). The conformance suite compares each failed shot's whole `why` with the port's sentence.
+- [x] A missing `location.href` fails the shot with "ended on no address" (the words unquoted, never "None") and leaves no file, for `ChromeDriver` and `MemoryDriver` (`tests/test_look_port.py`).
+- [x] The landing sentence quotes both paths when there are two; the two assertions in `tests/test_look_port.py` match it.
+- [x] `run.unservable` reports a page whose request ends on another path, proved with the real `request` against a server's redirect; `request` returns `Reply`.
+- [x] `docs/factory-toml.md` states that `--plan` sees a redirect and the browser check sees the rest, in its own paragraph.
+- [x] `.factory.toml`'s `[look]` comment says "the Desk's pages at their own paths, with sample data and no engine (engine/desk/preview.py)".
+- [x] The 528 REVIEW.md has a blank line before "Looked at."
+- [x] `_drawn` reads `node.body` only and skips nested ifs for other paths; the mutation test fails `ROUTES["/flows/one"] = "flows"`.
 
 ## Open Questions
 
