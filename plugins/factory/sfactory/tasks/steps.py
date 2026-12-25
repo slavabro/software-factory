@@ -509,8 +509,7 @@ def close(env: Mapping[str, str], cwd: Path) -> str:
     run, _, _, tracker = context(env, cwd)
     key = run.on("task")
     ready = (rollouts.HEALTHY, rollouts.NONE)
-    landed = next((e for e in lane_queue.entries(run.project)
-                   if e.by == run.id and e.state == lane_queue.LANDED and e.rollout_state in ready), None)
+    landed = next(iter(lane_queue.entries(run.project, (lane_queue.LANDED,), by=run.id, rollout_in=ready)), None)
     if landed is None:
         raise StepError(f"the lane has not landed this run's change with a healthy rollout: {key} stays open")
     try:

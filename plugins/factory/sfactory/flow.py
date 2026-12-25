@@ -2416,7 +2416,8 @@ def ruler(project: sdlc.Project, repo: Path, since: dt.datetime, until: dt.datet
     runs = [r for r in runlog.runs(project.cfg.project, process or None, since)
             if (runlog.parse_ts(r.started) or until) < until]
     waits = person_waits(project.cfg.project, runs, since, until)
-    lane = lane_queue.entries(project.cfg.project)
+    lane = lane_queue.entries(project.cfg.project, (lane_queue.LANDED,),  # the window's landings, and their reverts
+                              landed_since=since.astimezone(dt.timezone.utc).isoformat(timespec="microseconds"))
     flows: dict[str, Any] = {}
     for pid in sorted(project.processes):
         if process and pid != process:
