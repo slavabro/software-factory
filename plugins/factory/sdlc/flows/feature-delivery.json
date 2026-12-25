@@ -38,7 +38,7 @@
       "description": "Design review",
       "model": "opus",
       "budget_minutes": 60,
-      "instructions": "Say whether the person needs to see this design. Save auto-ok.md in your output folder (one line: why it is safe to build unseen) only when no blocking finding is left and the design, as it now reads, has none of the red flags the factory:triage-tasks skill lists (read its table). Otherwise make no such file: the person is then asked."
+      "instructions": "Say which red flags of the factory:triage-tasks skill's table the design, as it now reads, has: keep flags.json in your output folder, {\"flags\": [{\"flag\": \"interface\", \"why\": \"...\"}]}, [] when none. The rule after you decides from it and your findings whether the person sees the design."
     },
     {
       "id": "look-plan",
@@ -52,12 +52,24 @@
       }
     },
     {
+      "id": "design-unasked",
+      "block": "factory:design-unasked",
+      "description": "Build it unseen? Only with no blocking finding left and no red flag",
+      "inputs": {
+        "review": {
+          "from": "review",
+          "file": "review.json"
+        },
+        "flags": {
+          "from": "review",
+          "file": "flags.json"
+        }
+      }
+    },
+    {
       "id": "report",
-      "block": "factory:report",
-      "description": "Write the report",
-      "model": "sonnet",
-      "budget_minutes": 30,
-      "instructions": "Show the principal what they are approving: the design. The subject is task-$FACTORY_SUBJECT. Say briefly what the looks will cover (input `looks`): when they are not taken, say why and what stays unverified, in plain words.",
+      "block": "factory:design-brief",
+      "description": "Show the design",
       "inputs": {
         "looks": {
           "from": "look-plan",
@@ -92,7 +104,7 @@
       "preapproved": {
         "data": "design_preapproved",
         "if_kept": {
-          "from": "review",
+          "from": "design-unasked",
           "file": "auto-ok.md"
         }
       }
@@ -268,23 +280,24 @@
     },
     {
       "id": "report-merge",
-      "block": "factory:report",
-      "description": "Write the report",
-      "model": "sonnet",
-      "budget_minutes": 15,
-      "instructions": "Show the principal what they are approving: the merge. The subject is task-$FACTORY_SUBJECT. Say what the looks found (input `looks`) and show the pictures they judge by: one for each acceptance criterion citing `look:ID`, and any page wider than the screen or in a colour scheme the browser did not apply. When they were not taken, say why and what stays unverified, in plain words. Say what the checks found on the commit they ran on, naming it (input `checks`): that commit is the one the principal is asked about. Say whether the evals ran and how they ended, or that this change selected none (input `evals`).",
+      "block": "factory:merge-brief",
+      "description": "Show the merge",
       "inputs": {
-        "looks": {
-          "from": "look",
-          "file": "looks.md"
-        },
         "checks": {
           "from": "checks",
           "file": "checks.md"
         },
+        "looks": {
+          "from": "look",
+          "file": "looks.md"
+        },
         "evals": {
           "from": "evals",
           "file": "tiers.md"
+        },
+        "review": {
+          "from": "bar",
+          "file": "review-gate.md"
         }
       }
     },
