@@ -181,6 +181,23 @@ def show_inbox(as_json: bool) -> int:
     return 0
 
 
+def shown_inputs(cfg: config_mod.Config, run: Any, step: str) -> list[tuple[str, str]]:
+    """The inputs the running step is given, in its flow's order, each under the name of the step that made it (its
+    own name when given as text); by hand, with no run, the ones given ($FACTORY_IN_<NAME>), in name order."""
+    import os
+
+    from . import flow
+
+    if run is None:
+        return [(k.removeprefix("FACTORY_IN_").lower(), k.removeprefix("FACTORY_IN_").capitalize())
+                for k in sorted(os.environ) if k.startswith("FACTORY_IN_")]
+    with flow.at_ref(cfg.root, config_mod.governing_ref(cfg.root, cfg.default_branch, run.id)) as project:
+        entries = {e["id"]: e for e in flow.plan(project, run.process)}
+    made = entries.get(step, {}).get("inputs", {})
+    return [(name, entries[item["from"]]["name"] if isinstance(item, dict) and item.get("from") in entries
+             else name.capitalize()) for name, item in made.items()]
+
+
 def step(cfg: config_mod.Config, args: argparse.Namespace) -> int:
     """A delivery Script (sfactory/delivery.py) as a flow step: options, else the step's inputs ($FACTORY_IN_<NAME>);
     its result (summary and link) into $FACTORY_RESULT; exit 1 with the reason when it can't."""
@@ -258,7 +275,7 @@ def step(cfg: config_mod.Config, args: argparse.Namespace) -> int:
             out = Path(os.environ.get("FACTORY_OUT") or Path.cwd())
             try:
                 if args.action == "merge-brief":
-                    summary = approvalpage.merge(given, out)
+                    summary = approvalpage.merge(given, out, shown_inputs(cfg, run, os.environ.get("FACTORY_STEP", "")))
                 else:
                     key = run.on("task") if run else ""
                     if not key:

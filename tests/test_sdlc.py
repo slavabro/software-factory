@@ -180,7 +180,8 @@ class FactoryLayer(unittest.TestCase):
         catalog, blocks = sdlc.load_catalog(), sdlc.factory_blocks()
         for ref in ("factory:design-task", "factory:review-design"):
             with self.subTest(ref):  # one check that judges from the run: there, its looks, its scope
-                self.assertEqual([h["run"] for h in blocks[ref].defaults.get("after", [])][0], "factory task step scope")
+                self.assertEqual([h["run"] for h in blocks[ref].defaults.get("after", [])][:2],
+                                 ["factory task step scope", "factory task step review-files"])
         for name in sdlc.starters():
             for step in sdlc.shipped(name).get("steps", []):
                 if step.get("block") in ("factory:design-task", "factory:review-design"):
@@ -304,9 +305,47 @@ class Processes(Project):
         self.assertProblem("runs_in: unknown executor `ci`")
 
     def test_settings_are_checked_against_the_catalog(self):
-        self.proc("sample", process(steps=[{"id": "up", "block": "factory:upgrade", "model": "gpt", "budget_minutes": 0}]))
-        for needle in ("model: `gpt`", "budget_minutes"):
-            self.assertProblem(needle)
+        self.proc("sample", process(steps=[{"id": "up", "block": "factory:upgrade", "model": "gpt"}]))
+        self.assertProblem("model: `gpt`")
+
+    def test_nothing_the_factory_ships_sets_a_retired_setting(self):
+        import tomllib
+
+        root = Path(__file__).resolve().parents[1]
+        for path in sorted([*(root / "plugins/factory/sdlc").rglob("*.json"), *(root / "plugins/factory/sdlc").rglob("*.toml"),
+                            *(root / ".factory/processes").glob("*.json")]):
+            data = json.loads(path.read_text()) if path.suffix == ".json" else tomllib.loads(path.read_text())
+
+            def keys(node: object, at: str = "") -> set[str]:
+                if isinstance(node, dict):
+                    return {f"{at}{k}" for k in node} | {x for k, v in node.items() for x in keys(v, f"{at}{k}.")} \
+                        | {x for v in node.values() for x in keys(v)}
+                if isinstance(node, list):
+                    return {x for v in node for x in keys(v)}
+                return set()
+            with self.subTest(path=str(path.relative_to(root))):
+                self.assertEqual(keys(data) & set(sdlc.RETIRED_SETTINGS), set())
+
+    def test_nothing_the_factory_ships_caps_a_runs_cost(self):
+        """A run's cost cap is the person's (`limits.budget_usd`): a big task costs what it costs, so no flow, block or
+        process the factory ships sets one for them."""
+        root = Path(__file__).resolve().parents[1]
+        for path in sorted((root / "plugins/factory/sdlc").rglob("*.json")):
+            data = json.loads(path.read_text())
+            with self.subTest(path=str(path.relative_to(root))):
+                self.assertNotIn("budget_usd", data.get("limits", {}) if isinstance(data, dict) else {})
+                steps = data.get("steps", []) if isinstance(data, dict) else []
+                self.assertFalse([s.get("id") for s in steps if isinstance(s, dict) and "budget_usd" in s])
+
+    def test_a_retired_setting_loads_and_is_said_once_with_what_decides_instead(self):
+        """No wall time bounds an agent step now: a flow or block that still sets one loads, and the check says to
+        delete it, by the one table of retired settings (sdlc.RETIRED_SETTINGS)."""
+        self.proc("sample", {**process(steps=[{"id": "up", "block": "factory:upgrade", "budget_minutes": 0}]),
+                             "limits": {"budget_minutes": 30}})
+        report = sdlc.check(config.load(self.root))
+        self.assertEqual(report.errors, [])
+        for key in ("step `up`: budget_minutes", "limits.budget_minutes"):
+            self.assertEqual(sum(key in w and "no longer read" in w for w in report.warnings), 1, (key, report.warnings))
 
     def test_a_model_means_its_own_context(self):
         # a session-capable flow may name a model on any agent step: that step runs as a fresh subagent on it
@@ -550,8 +589,7 @@ class Preapproved(Project):
     def test_with_no_data_only_a_script_steps_file_may_pass_it(self):
         self.ask({"if_kept": {"from": "check", "file": "yes.md"}})  # a command applied the project's rule
         self.assertEqual(self.errors(), [])
-        self.proc("sample", process(steps=[{"id": "think", "block": "factory:quick-change", "model": "sonnet",
-                                            "budget_minutes": 5},
+        self.proc("sample", process(steps=[{"id": "think", "block": "factory:quick-change", "model": "sonnet"},
                                            {"id": "ask", "block": "factory:approve",
                                             "preapproved": {"if_kept": {"from": "think", "file": "yes.md"}}}]))
         self.assertProblem("with no `data`, `if_kept.from` names an earlier script step (`think` is not one)")
@@ -562,7 +600,7 @@ class Revisions(Project):
     offered at a decision only where a route leads to it."""
 
     STEPS = [
-        {"id": "design", "block": "factory:design-task", "model": "opus", "budget_minutes": 30, "makes": ["design.md"],
+        {"id": "design", "block": "factory:design-task", "model": "opus", "makes": ["design.md"],
          "instructions": "Write it."},
         {"id": "approve", "block": "factory:approve",
          "exits": {"revise": "revise-design", "changes": "design", "rejected": "end"}},
@@ -619,8 +657,8 @@ class Revisions(Project):
     def test_a_resume_step_takes_the_resumed_steps_settings_unless_it_sets_its_own(self):
         made = {s["id"]: s for s in sdlc.resumed_steps(self.STEPS)}
         revise = made["revise-design"]
-        self.assertEqual((revise["model"], revise["budget_minutes"], revise["makes"], revise["block"]),
-                         ("opus", 30, ["design.md"], "factory:design-task"))
+        self.assertEqual((revise["model"], revise["makes"], revise["block"]),
+                         ("opus", ["design.md"], "factory:design-task"))
         self.assertEqual(revise["instructions"], "Write it.\n\nOnly that.")  # the step's own after the resumed one's
         self.assertEqual(made["design"], self.STEPS[0])  # every other step as it was
         own = sdlc.resumed_steps([self.STEPS[0], {**self.STEPS[2], "model": "haiku", "instructions": ""}])
@@ -1014,6 +1052,8 @@ class Cli(Project):
         code, out, _ = self.run_cli("block", "factory:verify", "--json")
         used = json.loads(out)["used_by"]  # the project's flows, then the factory's own
         self.assertEqual(used[:2], ["sample:verify", "doctor:gate"])
+        self.assertEqual(json.loads(out)["role"], "verify")  # its part in a flow, seen where the block is
+        self.assertIn("Role:      verify", self.run_cli("block", "factory:verify")[1])
         self.assertTrue({"support-sync:verify", "test-suite:run"} <= set(used))
         self.assertFalse([u for u in used if u.split(":")[0] in ("feature-delivery", "quality-fix", "quick-change")])
         self.assertEqual(self.run_cli("block", "factory:nope")[0], 1)

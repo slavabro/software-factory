@@ -79,7 +79,6 @@ def _branch(cfg: Config, branch: str) -> str:
 
 KEPT_SHOWN = 6  # kept files named per step in the record: a step that kept a folder's worth is said so, not listed
 
-OPEN_PR = "factory:open-pr"  # the block whose step opens the run's PR: the PR whose body is the run's
 PR_LINK = re.compile(r"PR #\d+$")  # the label of the link Open the PR leaves: the run's PR
 TASK_LINK = re.compile(r"Task (\S+)$")  # the label of the link a task step leaves (`tasks.steps.record`)
 

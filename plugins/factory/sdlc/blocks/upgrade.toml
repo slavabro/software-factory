@@ -8,4 +8,3 @@ needs = ["verify"]
 needs_after = ["factory:task-file", "factory:open-pr"]
 [defaults]
 model = "sonnet"
-budget_minutes = 90

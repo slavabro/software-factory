@@ -13,11 +13,10 @@ import os
 import re
 import subprocess
 from collections.abc import Callable
-from concurrent.futures import ThreadPoolExecutor
 from dataclasses import asdict, dataclass, field
 from fnmatch import fnmatch
 
-from . import deprecations, gh, manifests, registries, runenv, versions
+from . import atonce, deprecations, gh, manifests, registries, runenv, versions
 from .config import Config
 
 
@@ -50,7 +49,7 @@ def _match(name: str, globs: list[str]) -> bool:
     return any(fnmatch(name, g) for g in globs)
 
 
-def scan(cfg: Config, fetch: registries.Fetch = registries.fetch_json, workers: int = 8) -> ScanResult:
+def scan(cfg: Config, fetch: registries.Fetch = registries.fetch_json, workers: int | None = None) -> ScanResult:
     up = cfg.upgrade
     deps = [d for d in manifests.read(cfg.root, up.manifests or None, up.ecosystems) if not _match(d.name, up.ignore)]
     pinned = {(d.ecosystem, d.name) for d in deps if not d.floor}
@@ -72,8 +71,7 @@ def scan(cfg: Config, fetch: registries.Fetch = registries.fetch_json, workers: 
         except Exception as exc:  # one registry hiccup must not lose the rest of the scan
             return key, None, f"{eco}:{name}: {exc}"
 
-    with ThreadPoolExecutor(max_workers=workers) as pool:
-        looked = list(pool.map(look, sorted(unique)))
+    looked = atonce.run(look, sorted(unique), workers if workers is not None else atonce.machine().remote)
     info = {k: v for k, v, _ in looked if v}
     errors = [e for _, _, e in looked if e]
 
