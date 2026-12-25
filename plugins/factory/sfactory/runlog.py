@@ -359,11 +359,17 @@ def take(run_id: str, slots: Slots) -> Place:
 
 
 def connect() -> sqlite3.Connection:
-    return _store(db_path(), SCHEMA)
+    return store(db_path(), SCHEMA)
 
 
-def _store(path: Path, schema: str) -> sqlite3.Connection:
-    """The run log, or the run-ids store beside it: a write waits this long for the one before it."""
+def beside(name: str) -> Path:
+    """The file of the store `name` in the run log's state folder (sfactory/stores.py)."""
+    return stores.path(_state(), name)
+
+
+def store(path: Path, schema: str) -> sqlite3.Connection:
+    """The run log, or a store beside it (the run-ids, the line's ended stops): a write waits this long for the one
+    before it."""
     return stores.open_db(path, schema, timeout=30)
 
 
@@ -497,7 +503,7 @@ def _named(con: sqlite3.Connection, run: Run) -> Run:
     taken = [row[0][len(prefix):] for row in
              con.execute("SELECT id FROM runs WHERE id >= ? AND id < ?", (prefix, prefix + "\x7f"))]
     here = max((int(s, 16) for s in taken if re.fullmatch(r"[0-9a-f]+", s)), default=-1) + 1
-    with contextlib.closing(_store(stores.path(_state(), "run-ids"), NUMBERS)) as numbers:
+    with contextlib.closing(store(stores.path(_state(), "run-ids"), NUMBERS)) as numbers:
         numbers.execute("BEGIN IMMEDIATE")
         last = numbers.execute("SELECT n FROM last WHERE prefix=?", (prefix,)).fetchone()
         n = max(here, last[0] + 1 if last else 0)

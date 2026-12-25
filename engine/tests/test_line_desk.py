@@ -45,6 +45,7 @@ class LineServedTest(unittest.TestCase, Isolated, Served):
 
     def test_a_crossed_limit_and_a_held_lane_are_the_finding_and_the_rest_says_why(self):
         reads = {"limits": ({"window": 20, "tasks": ["1.1", "1.2"], "until": "", "over": ["lead_hours"],
+                             "stops": ["lead_hours"], "ended": None,
                              "says": "lead time is 30.0 h, over its limit of 24 h",
                              "figures": [figure("lead_hours", 30.0, 24), figure("failed_percent", 50, 20, 1),
                                          figure("open_hours", None, 48)]}, ""),
@@ -61,6 +62,15 @@ class LineServedTest(unittest.TestCase, Isolated, Served):
         self.assertIn("#7", page)
         self.assertIn("queued · first", page)
         self.assertIn("no engine", page)  # a part that couldn't be read says why, in its place
+
+    def test_a_stop_the_person_ended_is_said_and_starts_tasks_again(self):
+        reading = {"window": 20, "tasks": ["1.1"], "until": "", "over": ["lead_hours"], "stops": [], "says": "",
+                   "ended": {"keys": ["lead_hours"], "by": "your answer to support", "at": "2026-12-25T06:00:00+00:00"},
+                   "figures": [figure("lead_hours", 30.0, 24)]}
+        page = line_pages.line_page(self.settings, PROJECT, "7d", {
+            "limits": (reading, ""), "landing": (None, "x"), "places": (None, "x"), "ruler": (None, "x")})
+        self.assertIn("Over a limit, but the stop was ended at 2026-12-25T06:00:00+00:00 (your answer to support)", page)
+        self.assertIn("Over, stop ended", page)
 
 
 if __name__ == "__main__":

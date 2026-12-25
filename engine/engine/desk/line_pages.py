@@ -21,8 +21,10 @@ from engine.settings import EngineSettings
 
 RULER_WINDOWS = ("7d", "2w", "30d")  # the windows the page offers; the read takes any (`since`)
 LIMITS_INFO = ("Over a limit, dispatch starts only a fix to the line (a task the release department owns), and "
-               "support opens a case in the Inbox. The stop ends when every number is back under its limit, when you "
-               "start a task by hand, or when you change a limit on the Settings tab and its PR merges.")
+               "support opens a case in the Inbox, which asks you whether to end the stop. The stop ends when every "
+               "number is back under its limit, when you say yes to that ask (for the numbers over then, while they "
+               "stay over), when you start a task by hand, or when you change a limit on the Settings tab and its PR "
+               "merges.")
 
 
 def line_url(project: str, since: str = "") -> str:
@@ -42,9 +44,9 @@ def figure_limit(f: dict[str, Any]) -> str:
 def limits_part(project: str, reading: dict[str, Any] | None, error: str) -> str:
     if reading is None:
         return part("Limits", alert("failed", "Not read", e(error)))
-    rows = []
+    rows, ended = [], set((reading.get("ended") or {}).get("keys", ()))
     for f in reading["figures"]:
-        state = (mark("failed", "Over") if f["over"] else mark("skipped", "Too few to judge")
+        state = (mark("paused", "Over, stop ended") if f["key"] in ended else mark("failed", "Over") if f["over"] else mark("skipped", "Too few to judge")
                  if f["value"] is not None and f["backing"] < f["least"] else mark("done", "Under")
                  if f["value"] is not None else mark("skipped", "Nothing to measure"))
         rows.append([e(f["words"]), figure_value(f), figure_limit(f), str(f["backing"]), state])
@@ -130,8 +132,10 @@ def line_page(settings: EngineSettings, project: str, since: str,
               reads: dict[str, tuple[Any | None, str]]) -> str:
     """`reads`: each part's read (limits, landing, places, ruler) as (value, why it is None)."""
     limits, limits_error = reads["limits"]
-    finding = (f"Over a limit: {limits['says']}. Only a fix to the line starts." if limits and limits["over"]
-               else "Under every limit." if limits else "The limits could not be read.")
+    finding = (f"Over a limit: {limits['says']}. Only a fix to the line starts." if limits and limits["stops"]
+               else "Under every limit." if limits and not limits["over"]
+               else f"Over a limit, but the stop was ended at {limits['ended']['at']} ({limits['ended']['by']}): "
+                    "tasks start while those numbers stay over." if limits else "The limits could not be read.")
     lane = reads["landing"][0]
     if lane and lane["held"]:
         finding += f" The lane holds: {lane['held']}."

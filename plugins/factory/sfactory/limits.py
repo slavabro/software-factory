@@ -14,8 +14,10 @@ from __future__ import annotations
 
 import dataclasses
 import datetime as dt
+import sqlite3
 import statistics
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Iterable, Iterator, Mapping, Sequence
+from contextlib import closing, contextmanager
 from dataclasses import dataclass
 from typing import Any
 
@@ -57,18 +59,58 @@ class Reading:
     tasks: tuple[str, ...]  # the window's tasks, oldest first
     until: str
     figures: tuple[Figure, ...]
+    ended: tuple[str, ...] = ()  # crossings a person ended the stop for (`end`) that are still over
+    ended_by: str = ""
+    ended_at: str = ""
 
     @property
     def over(self) -> tuple[Figure, ...]:
         return tuple(f for f in self.figures if f.over)
 
+    @property
+    def stops(self) -> tuple[Figure, ...]:
+        """The crossings that stop the line: those over that no person ended the stop for."""
+        return tuple(f for f in self.over if f.key not in self.ended)
+
     def says(self) -> str:
-        """Which limits are crossed, in words; "" when none is."""
-        return "; ".join(f.said() for f in self.over)
+        """Which limits stop the line, in words; "" when none does."""
+        return "; ".join(f.said() for f in self.stops)
 
     def as_dict(self) -> dict[str, Any]:
         return {"window": self.window, "tasks": list(self.tasks), "until": self.until,
-                "figures": [f.as_dict() for f in self.figures], "over": [f.key for f in self.over], "says": self.says()}
+                "figures": [f.as_dict() for f in self.figures], "over": [f.key for f in self.over],
+                "stops": [f.key for f in self.stops], "says": self.says(),
+                "ended": {"keys": list(self.ended), "by": self.ended_by, "at": self.ended_at} if self.ended else None}
+
+
+SCHEMA = "CREATE TABLE IF NOT EXISTS ended(project TEXT PRIMARY KEY, keys TEXT, by TEXT, at TEXT);"
+
+
+@contextmanager
+def _db() -> Iterator[sqlite3.Connection]:
+    with closing(runlog.store(runlog.beside("line"), SCHEMA)) as con:  # beside the run log, waiting as it does
+        with con:
+            yield con
+
+
+def end(project: str, keys: Iterable[str], by: str) -> None:
+    """A person ends the stop for these crossings: they stop nothing while they stay over."""
+    at = dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds")
+    with _db() as con:
+        con.execute("INSERT INTO ended(project, keys, by, at) VALUES (?, ?, ?, ?) ON CONFLICT(project) DO UPDATE SET "
+                    "keys=excluded.keys, by=excluded.by, at=excluded.at", (project, " ".join(sorted(keys)), by, at))
+
+
+def ended(project: str) -> tuple[tuple[str, ...], str, str]:
+    """(the crossings a person ended the stop for, who, when); ((), "", "") when none is."""
+    with _db() as con:
+        row = con.execute("SELECT keys, by, at FROM ended WHERE project=?", (project,)).fetchone()
+    return (tuple(row[0].split()), row[1], row[2]) if row else ((), "", "")
+
+
+def _spent(project: str) -> None:
+    with _db() as con:
+        con.execute("DELETE FROM ended WHERE project=?", (project,))
 
 
 def fixes(department: str) -> bool:
@@ -150,5 +192,10 @@ def read(project: sdlc.Project, until: dt.datetime | None = None) -> Reading:
     every: Iterable[runlog.Run] = [r for rs in runs.values() for r in rs]
     from .merge import queue as lane_queue
 
-    return judge(runs, plans, project.cfg.limits, until, flow.person_waits(project.cfg.project, every, None, until),
-                 lane_queue.entries(project.cfg.project))
+    reading = judge(runs, plans, project.cfg.limits, until,
+                    flow.person_waits(project.cfg.project, every, None, until), lane_queue.entries(project.cfg.project))
+    keys, by, at = ended(project.cfg.project)
+    still = tuple(k for k in keys if k in {f.key for f in reading.over})
+    if keys and not still:
+        _spent(project.cfg.project)  # none of them is over any more: the next crossing stops the line again
+    return dataclasses.replace(reading, ended=still, ended_by=by if still else "", ended_at=at if still else "")

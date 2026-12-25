@@ -38,7 +38,8 @@ clears = ["support.cleared"]
 
 # An operation: what it does (reads after "Tried:" and "Approve:"), the kinds it is for, when it runs with no model
 # asked (`known`: world, always or triage), the data a case must carry (`needs`), the raising events it fits
-# (`events`, else any of its kinds'), and data that must have these values (`when`).
+# (`events`, else any of its kinds'), data that must have these values (`when`), and what support may do with it
+# unless the project's `[support] operations` says otherwise (`mode`: auto, ask or off; auto when not given).
 [[operation]]
 id = "resume-run"
 says = "resume the run"
@@ -75,3 +76,11 @@ says = "bring the branch up to date"
 kinds = ["pr"]
 known = "always"
 needs = ["pr", "branch"]
+
+[[operation]]
+id = "end-stop"
+says = "end the stop: tasks start again while these numbers stay over their limits"
+kinds = ["reported"]
+known = "always"
+when = { key = "limits" }
+mode = "ask"  # the stop rule ends when the person says so (sfactory/limits.py `end`), never on support's own

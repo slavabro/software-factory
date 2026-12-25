@@ -424,9 +424,10 @@ def _standing(project: str, log: Any, now: dt.datetime, wanted: dict[str, str], 
 
 
 def _limits(settings: EngineSettings, project: str, log: Any, now: dt.datetime) -> list[EmitInput]:
-    """The stop rule's case (sfactory/limits.py): the line over a limit, until it is back under every limit."""
+    """The stop rule's case (sfactory/limits.py): the line stopped by a limit, until it is back under every limit or
+    the person ends the stop (the case's `end-stop`, asked)."""
     reading = ops.limits(settings, project)
-    wanted = {factory_limits.CASE_KEY: f"The line is over a limit: {reading.says()}"} if reading.over else {}
+    wanted = {factory_limits.CASE_KEY: f"The line is over a limit: {reading.says()}"} if reading.stops else {}
     return _standing(project, log, now, wanted, lambda key: key == factory_limits.CASE_KEY, "limits")
 
 
