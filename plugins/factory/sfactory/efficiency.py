@@ -1291,7 +1291,9 @@ def patterns(report: Report, max_tasks: int, show: Callable[[str], str]) -> dict
     then by how many sessions it recurs in: time lost is what the principal optimises, so its $ is shown beside and
     never ranked by (a pattern with no time measured ranks by recurrence). The first `max_tasks` kept (`left` says how
     many were not). Each carries its class of time lost (`LOST_CLASS`), its typical fix and the timeline of its worst
-    session (`show`). A scan error is a pattern of its own. `outcome` is `nothing` when there is none."""
+    session (`show`). The rest are folded into `later`, each on a line with no timeline: none is cut, and the work
+    stays one timeline per kept pattern however many there are. A scan error is a pattern of its own. `outcome` is
+    `nothing` when there is none."""
     groups: dict[tuple[str, str], list[Finding]] = {}
     for f in report.findings:
         groups.setdefault((f.department, f.detector), []).append(f)
@@ -1313,7 +1315,8 @@ def patterns(report: Report, max_tasks: int, show: Callable[[str], str]) -> dict
     for p in kept:
         p["worst"] = {"session": p["sessions"][0], "timeline": show(p["sessions"][0])} if p["sessions"] else None
     return {"since": report.since, "scope": report.scope, "sessions": report.sessions, "usd": report.usd,
-            "patterns": kept, "left": len(made) - len(kept), "outcome": "found" if kept else "nothing"}
+            "patterns": kept, "left": len(made) - len(kept), "later": made[max_tasks:],
+            "outcome": "found" if kept else "nothing"}
 
 
 def _minutes(seconds: float) -> str:
@@ -1340,6 +1343,10 @@ def write_patterns(made: dict, out) -> str:
         lines += [f"- {w}" for w in p["what"]]
         if p.get("worst"):
             lines += ["", f"Worst session `{p['worst']['session']}`:", "", "```", p["worst"]["timeline"], "```"]
+    if made.get("later"):
+        lines += ["", "## Left for the next run", ""]
+        lines += [f"- {p['department'] or 'The scan'}: {p['detector']} · {_minutes(p['seconds'])} · ${p['usd']:,.2f} · "
+                  f"{len(p['sessions'])} sessions" for p in made["later"]]
     (out / "patterns.md").write_text("\n".join(lines) + "\n")
     return f"{len(made['patterns'])} pattern{'s' if len(made['patterns']) != 1 else ''} to fix" + (
         f", {made['left']} left for the next run" if made["left"] else "")

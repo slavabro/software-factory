@@ -51,6 +51,10 @@ class Patterns(unittest.TestCase):
         self.assertEqual(first["worst"], {"session": "s1", "timeline": "timeline of s1"})
         self.assertIn("read once", first["fix"])
         self.assertEqual(made["left"], 1)  # big-read: no time measured; beyond max_tasks, said for the next run
+        later = made["later"]  # folded, not cut: each one kept on a line, without the worst session's timeline
+        self.assertEqual([(p["department"], p["detector"], p["sessions"]) for p in later],
+                         [("Engineering", "big-read", ["s4", "s6"])])
+        self.assertNotIn("worst", later[0])
         self.assertEqual(made["outcome"], "found")
 
     def test_a_scan_error_is_a_finding_of_its_own(self):
@@ -66,13 +70,13 @@ class Patterns(unittest.TestCase):
 
     def test_the_step_writes_the_patterns_for_the_review(self):
         out = Path(self.enterContext(tempfile.TemporaryDirectory()))
-        made = efficiency.patterns(report([found("polling", "Release", "s3", 4.0, seconds=300)]), max_tasks=5,
-                                   show=self.show)
+        made = efficiency.patterns(report([found("polling", "Release", "s3", 4.0, seconds=300),
+                                           found("big-read", "Engineering", "s4", 0.5)]), max_tasks=1, show=self.show)
         summary = efficiency.write_patterns(made, out)
         self.assertEqual(json.loads((out / "patterns.json").read_text())["patterns"][0]["detector"], "polling")
         text = (out / "patterns.md").read_text()
         for said in ("# Efficiency patterns", "since 2026-12-18", "Release", "polling", "timeline of s3",
-                     "Time at stake: 5 min (wait)", "$4.00"):
+                     "Time at stake: 5 min (wait)", "$4.00", "Left for the next run", "Engineering: big-read"):
             self.assertIn(said, text)
         self.assertIn("1 pattern", summary)
 
