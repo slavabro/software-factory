@@ -426,13 +426,9 @@ class FailedLog(Suite):
         self.assertIn("the last line", told)
         self.assertIn("run the tests you name", told)
 
-    def test_a_long_note_keeps_its_first_two_lines_and_its_end(self):
-        said = "what failed\nwhere\n" + "x" * 2000 + "\nthe end"
-        cut = flow._clip(said)
-        self.assertTrue(cut.startswith("what failed\nwhere\n…\n"))
-        self.assertTrue(cut.endswith("the end"))
-        self.assertLess(len(cut), 710)
-        self.assertEqual(flow._clip("short"), "short")
+    def test_a_step_is_told_a_failed_note_whole(self):
+        """A failed step's note already says where its full output is and quotes its kept end: it is told whole."""
+        self.assertFalse(hasattr(flow, "_clip"))
 
     def test_a_command_cut_off_by_its_limit_leaves_what_it_had_written(self):
         log = self.base / "out" / "log.txt"

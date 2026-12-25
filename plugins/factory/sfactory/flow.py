@@ -1110,8 +1110,6 @@ def task_file(run: runlog.Run, entry: dict[str, Any], attempt: int) -> Path | No
 
 
 REENTRY_FILES = ("feedback.md", "previous.md", "changes.md")  # what an agent step that runs again is given
-REASONS_SHOWN = 5  # what sent a step back since its last attempt, at most this many lines
-FILES_SHOWN = 20  # repo paths previous.md and changes.md list by name
 REENTRY_GIT_TIMEOUT = 30  # seconds for changes.md's git reads: flow_begin has 2 minutes, a hung git must not use them
 
 
@@ -1146,7 +1144,7 @@ def _reasons(project: sdlc.Project, run: runlog.Run, entry: dict[str, Any]) -> l
                 or prev.cause not in ((by.get(prev.step) or {}).get("exits") or {}):
             return []
         said = next((str(o.get("note") or "").strip() for o in runlog.outputs(run.id) if o["seq"] == prev.seq), "")
-        return [f"- {by[prev.step]['name']} failed" + (f": {_clip(said)}" if said else "") + "."]
+        return [f"- {by[prev.step]['name']} failed" + (f": {said}" if said else "") + "."]
     by = {e["id"]: e for e in plan(project, run.process)}
     written = runlog.outputs(run.id)
     notes = {o["seq"]: str(o.get("note") or "").strip() for o in written}
@@ -1163,11 +1161,11 @@ def _reasons(project: sdlc.Project, run: runlog.Run, entry: dict[str, Any]) -> l
                        "request's comments (`factory task show`, `gh pr view --comments`) and in the design's Open "
                        "Questions, then do that.")
         elif r.result in ("failed", "rejected"):
-            why.append(f"- {name} {r.result}" + (f": {_clip(said)}" if said else "") + ".")
+            why.append(f"- {name} {r.result}" + (f": {said}" if said else "") + ".")
         elif _routed(r, by):  # a passing word: what its command said is its summary
             said = summaries.get(r.seq) or said
-            why.append(f"- {name} reported {r.cause}" + (f": {_clip(said)}" if said else "") + ".")
-    return why[:REASONS_SHOWN]
+            why.append(f"- {name} reported {r.cause}" + (f": {said}" if said else "") + ".")
+    return why
 
 
 def _routed(row: runlog.StepRow, by: dict[str, dict[str, Any]]) -> bool:
@@ -1246,7 +1244,7 @@ def _previous_text(run: runlog.Run, last: runlog.StepRow, record: dict[str, Any]
     """previous.md: the step's last attempt as the run log has it."""
     kept = ", ".join(k["name"] for k in record.get("kept") or []) or "none"
     files = [f["path"] for f in record.get("files") or []]
-    changed = ", ".join(files[:FILES_SHOWN]) + (" …" if len(files) > FILES_SHOWN else "") if files else "nothing"
+    changed = ", ".join(files) if files else "nothing"
     commit = f" (commit {record['commit_sha'][:10]})" if record.get("commit_sha") else ""
     return "\n".join([
         "# Your last attempt", "",
@@ -1288,9 +1286,7 @@ def _changes_text(project: sdlc.Project, root: Path, base: str, now: str, now_he
     lines = [f"{len(files)} path(s) changed. The patch of one: `git diff {base} -- <path>` (a path added since and "
              "not committed shows no patch there: read the file itself).", *merged, ""]
     lines += [f"- {f['path']}: {f['change']}" + (f" (+{f['added']} -{f['removed']})" if f["added"] is not None else "")
-              for f in files[:FILES_SHOWN]]
-    if len(files) > FILES_SHOWN:
-        lines.append(f"- … and {len(files) - FILES_SHOWN} more: `git diff --stat {base}` lists them all.")
+              for f in files]
     return title + "\n".join(lines) + "\n"
 
 
@@ -1573,15 +1569,6 @@ def _why(results: list[dict[str, Any]]) -> str:
     if failed.get("log"):
         head += f"\nFull output: {failed['log']}"
     return head + (f":\n{said}" if said else "")[:1500]
-
-
-def _clip(said: str, limit: int = 700) -> str:
-    """A step's note as the next agent is told it: the first two lines (what failed, where its full output is) and
-    the end, where a test run says what broke."""
-    if len(said) <= limit:
-        return said
-    head = "\n".join(said.splitlines()[:2])[:limit // 2]
-    return f"{head}\n…\n{said[-(limit - len(head)):]}"
 
 
 CAUSE = re.compile(r"error|cannot|can't|not found|no such|no rule|failed|\bfail\b|refused|denied|missing|not permitted", re.I)

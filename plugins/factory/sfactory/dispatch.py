@@ -15,8 +15,6 @@ from . import flow, limits, outputs, runlog, sdlc, starts, targets
 from .config import Dispatch
 
 RETRYABLE = ("failed", "interrupted")
-ASK_CHARS = 1500  # of a task's body, for the choosing agent
-WHY_CHARS = 200
 SEES = ("ready", "free", "prs")  # the parts of queue.json a choice rests on
 PREAPPROVED = "design_preapproved"  # the run data the delivery flows' design approval reads
 LEVELS = ("simple", "standard", "complex")
@@ -119,7 +117,7 @@ def queue(cards: Iterable[board_mod.Card], flow_of: Callable[[str], str], main: 
         extra = tuple(f for f in cfg.flows if may and not ends and f not in full and can(f, task.key))
         flows = (*full, *extra)
         last = f"{ends[0].flow} {ends[0].result}" if ends else ""
-        ready.append(Candidate(task.key, task.title, task.kind, task.size, task.priority, task.body[:ASK_CHARS],
+        ready.append(Candidate(task.key, task.title, task.kind, task.size, task.priority, task.body,
                                flows, extra, tuple(f for f in flows if asks(f)), may, last))
     return Queue(tuple(ready), tuple(held), free, running, limit, cfg.auto_approve, tuple(cfg.ask_kinds),
                  tuple(cfg.flows), stop=stop)
@@ -236,5 +234,5 @@ def check(triage: Any, now: Queue) -> tuple[list[dict[str, Any]], dict[str, str]
             flags = f" ({', '.join(item['flags'])})" if item["flags"] else ""
             out.append({"action": "task.start", "subject": key, "flow": pid, "level": level,
                         "data": {PREAPPROVED: "yes"} if skips else {},
-                        "note": f"dispatch judged it {level}{flags}: {item['why'][:WHY_CHARS]}"})
+                        "note": f"dispatch judged it {level}{flags}: {item['why']}"})
     return out, refused

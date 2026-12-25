@@ -328,6 +328,13 @@ class HostileManifests(unittest.TestCase):
         cfg = repo_with(self, files=files, shipped=False)
         self.assertTrue(practices.marker_hit(practices.Repo(cfg), "content:**/*.conf:use widget"))
 
+    def test_a_content_marker_reads_every_matching_file_whatever_its_size(self):
+        """A marker answers for the repo: no count of files and no size of a file leaves one unread."""
+        files = {f"c/{i:04d}.conf": "x" for i in range(400)}
+        files["c/zz-last.conf"] = "x" * 1_200_000 + "\nuse widget\n"
+        cfg = repo_with(self, files=files, shipped=False)
+        self.assertTrue(practices.marker_hit(practices.Repo(cfg), "content:**/*.conf:use widget"))
+
 
 class TheWorkInHand(unittest.TestCase):
     def test_changed_sees_what_is_not_committed_yet(self):
