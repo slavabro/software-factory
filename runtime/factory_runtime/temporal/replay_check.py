@@ -15,8 +15,9 @@ filter, so a run whose type was removed or renamed fails here instead of failing
 - every schedule that starts a workflow on the definition's queues must start a registered type; a schedule on
   another queue that starts a type the definition registers by name fails, as a run there would.
 
-Open runs are listed until two listings agree (visibility lags behind runs that just started or closed); if they keep
-differing, the check couldn't check. Runs are matched to their replay by workflow id (one open run per id): a reset
+The open runs are the runs one listing names and those a schedule has running (visibility lags behind runs that
+just started or closed), each described, Temporal's consistent read of one run, and kept only while it is running
+now: no second listing, no wait for listings to agree. Runs are matched to their replay by workflow id (one open run per id): a reset
 run's history names the run it was reset from, so the report takes the run id from the listing.
 
 The report names each failure by kind, workflow id, type and run id with the error's message; it never holds payload
@@ -28,7 +29,7 @@ not given as flags come from `definition.settings`, else `localhost:7233` / `def
 from `definition.settings.api_key` or a non-empty `$TEMPORAL_API_KEY`, and turns TLS on unless `--no-tls`. The
 replayer is built from the definition before connecting. Exit 0: every open run passes; 1: runs would break, or the
 definition did not load or no replayer can be built from it: reject the release; 2: couldn't check (Temporal or
-visibility unreachable, or visibility kept changing): retry; 64: bad command line.
+visibility unreachable): retry; 64: bad command line.
 """
 
 from __future__ import annotations
@@ -46,7 +47,15 @@ from typing import Any, AsyncIterator, Awaitable, Callable, NoReturn, Sequence
 
 from temporalio import workflow
 from temporalio.api.history.v1 import HistoryEvent
-from temporalio.client import Client, ScheduleActionStartWorkflow, WorkflowExecution, WorkflowHistory
+from temporalio.client import (
+    Client,
+    ScheduleActionExecutionStartWorkflow,
+    ScheduleActionStartWorkflow,
+    WorkflowExecution,
+    WorkflowExecutionStatus,
+    WorkflowHistory,
+)
+from temporalio.service import RPCError, RPCStatusCode
 from temporalio.worker import (
     Interceptor,
     StartLocalActivityInput,
@@ -70,14 +79,8 @@ MISSING_HANDLER = "missing_handler"  # a signal or update the run received has n
 SCHEDULE_TYPE = "schedule_workflow_type"  # a schedule starts a type that is not registered
 OTHER_QUEUE = "other_queue"  # a run or schedule of a registered type sits on a queue the worker doesn't serve
 
-ERROR_CHARS = 500
-
 # Exit codes of the CLIs.
 EXIT_PASS, EXIT_REJECT, EXIT_RETRY, EXIT_USAGE = 0, 1, 2, 64
-
-# Listing open runs: up to this many listings after the first, this long apart, until two agree.
-LIST_ATTEMPTS = 5
-LIST_PAUSE_SECONDS = 1.0
 
 
 @dataclass(frozen=True)
@@ -202,39 +205,39 @@ class ReplayRecorder(Interceptor):
 # ---------------------------------------------------------------------------------------------------------------
 
 
-class VisibilityUnsettled(RuntimeError):
-    """Listings of the open runs kept differing: the check couldn't check."""
+async def list_open_runs(client: Client) -> list[WorkflowExecution]:
+    """Every open run in the client's namespace, of any type on any queue: the runs one listing names and those a
+    schedule has running (a run it just started may not be listed yet), each described and kept only while it runs.
+    A listed run that closed, or is gone, since the listing is no open run."""
+    ids: dict[str, str | None] = {run.id: run.run_id async for run in client.list_workflows(OPEN_RUNS_QUERY)}
+    async for listed in await client.list_schedules():
+        for action in (await client.get_schedule_handle(listed.id).describe()).info.running_actions:
+            if isinstance(action, ScheduleActionExecutionStartWorkflow):
+                ids.setdefault(action.workflow_id, None)  # the run running now, whichever run of the id that is
 
+    async def described(workflow_id: str, run_id: str | None) -> WorkflowExecution | None:
+        try:
+            run = await client.get_workflow_handle(workflow_id, run_id=run_id).describe()
+        except RPCError as e:
+            if e.status == RPCStatusCode.NOT_FOUND:
+                return None
+            raise
+        return run if run.status == WorkflowExecutionStatus.RUNNING else None
 
-async def list_open_runs(
-    client: Client, *, attempts: int = LIST_ATTEMPTS, pause: float = LIST_PAUSE_SECONDS
-) -> list[WorkflowExecution]:
-    """Every open run in the client's namespace, of any type on any queue: listed until two listings `pause` apart
-    agree on the open runs, at most `attempts` listings after the first (raises `VisibilityUnsettled`)."""
-
-    async def listing() -> list[WorkflowExecution]:
-        return [run async for run in client.list_workflows(OPEN_RUNS_QUERY)]
-
-    def ids(runs: list[WorkflowExecution]) -> set[tuple[str, str | None]]:
-        return {(run.id, run.run_id) for run in runs}
-
-    runs = await listing()
-    for _ in range(attempts):
-        await asyncio.sleep(pause)
-        again = await listing()
-        if ids(again) == ids(runs):
-            return again
-        runs = again
-    raise VisibilityUnsettled(f"the open runs listed kept changing over {attempts + 1} listings")
+    return [run for run in [await described(i, r) for i, r in ids.items()] if run is not None]
 
 
 def failure_text(error: BaseException) -> str:
-    """The message of a replay failure without stack traces: core wraps it in a `Failure { message: "…" }` dump."""
+    """The gist of a replay failure, its first and last lines, without stack traces: core wraps the message in a
+    `Failure { message: "…" }` dump."""
     text = str(error)
     match = re.search(r'message: "((?:[^"\\]|\\.)*)"', text)
     if match:
         text = re.sub(r"\\(.)", lambda m: {"n": "\n", "t": " "}.get(m.group(1), m.group(1)), match.group(1))
-    return text.strip().splitlines()[0][:ERROR_CHARS] if text.strip() else type(error).__name__
+    lines = [line.strip() for line in text.strip().splitlines() if line.strip()]
+    if not lines:
+        return type(error).__name__
+    return lines[0] if len(lines) == 1 else f"{lines[0]} … {lines[-1]}"  # what went wrong, and where it ended
 
 
 def replay_failure(result: WorkflowReplayResult, run: WorkflowExecution) -> RunFailure | None:
@@ -405,7 +408,7 @@ async def _schedule_failures(client: Client, definition: WorkerDefinition) -> tu
 
 async def check_open_runs(client: Client, definition: WorkerDefinition) -> ReplayReport:
     """Check every open run and schedule in the client's namespace against `definition` (module docstring). Raises
-    when Temporal or visibility can't be read, or visibility keeps changing."""
+    when Temporal or visibility can't be read."""
     report = ReplayReport(namespace=client.namespace, task_queues=definition.task_queues)
     registered, unregistered, elsewhere = served_runs(definition, await list_open_runs(client))
 
