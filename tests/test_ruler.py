@@ -290,9 +290,6 @@ class FailureClass(unittest.TestCase):
         self.assertEqual(flowstats.failure_class(self.run_of(("build", "ok", ""))), "world")
 
 
-if __name__ == "__main__":
-    unittest.main()
-
 
 class TimeLost(unittest.TestCase):
     """The machine time that brought no value, by class (flowstats.lost): decided from the run log, the outputs record
@@ -415,3 +412,7 @@ class TimeLost(unittest.TestCase):
                           for p in said["lost_parts"]],
                          [("repeated", "", "bar", "", 102, 4), ("failed", "bar", "change", "", 2, 2)])
         self.assertEqual([t["lost_parts"][0]["cause"] for t in said["tasks"]], ["one finding", "another finding"])
+
+
+if __name__ == "__main__":
+    unittest.main()
