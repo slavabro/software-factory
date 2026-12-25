@@ -78,6 +78,7 @@ class RepoActivitiesTest(unittest.IsolatedAsyncioTestCase):
         self.assertIn("report", delivered.message)
         cleaned = await self.env.run(repo_acts.remove_worktree, step)
         self.assertFalse(Path(plan.paths.worktree).exists(), cleaned.message)
+        self.assertTrue((await self.env.run(repo_acts.remove_worktree, step)).ok)  # repeat: nothing left is fine
 
     async def test_the_report_command_runs_until_it_ends_said_as_it_runs_and_a_stop_takes_its_group(self):
         """`[report] with` has no time of its own: its worker beats for it saying what it does (engine/liveness.py),
@@ -108,7 +109,7 @@ class RepoActivitiesTest(unittest.IsolatedAsyncioTestCase):
         await asyncio.sleep(0.5)
         self.assertFalse(alive_group(pid), "the report command outlived the stop")
         self.assertIn("agent ran", (out / "sent").read_text())
-        self.assertTrue((await self.env.run(repo_acts.remove_worktree, step)).ok)  # repeat: nothing left is fine
+
 
 class PrepareTest(unittest.IsolatedAsyncioTestCase):
     async def test_cancel_kills_the_setup_even_if_it_ignores_term(self):
