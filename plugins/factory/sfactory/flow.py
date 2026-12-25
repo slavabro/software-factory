@@ -1460,6 +1460,7 @@ def _actions(run: runlog.Run, seq: int, attempt: int, step: str, phase: str,
     results = []
     out = outputs.folder(run.id, step, attempt)
     log = out / ("log.txt" if phase == "run" else f"{phase}-log.txt")  # a failed command's whole output
+    log.unlink(missing_ok=True)  # each run of the phase says anew: one that now passes leaves no old failure's output
     for action in actions:
         result = run_action(Path(run.root), action, _env(run, step, phase, attempt, given), log, started)
         runlog.hook(run.id, seq, phase, str(result["name"]), result["kind"], result["code"], result["seconds"])
