@@ -173,8 +173,8 @@ section 3, run or carried forward, and one per consolidated finding of section 6
   "head": "<head.txt>", "base": "<base.txt>", "review": "full | incremental", "why": "<the reason>",
   "complete": true, "summary": "<what it changes, two or three sentences, as the reviewers understood it>",
   "lenses": [
-    {"name": "code", "reported": true, "attempt": 2, "looked_at": "<its Looked at>"},
-    {"name": "architect", "reported": true, "attempt": 1, "carried": true},
+    {"name": "code", "reported": true, "looked_at": "<its Looked at>"},
+    {"name": "architect", "reported": true, "carried": true},
     {"name": "designer", "reported": false, "why": "<why it gave no report>"}
   ],
   "skipped": [{"name": "workflows", "why": "<why factory lenses skipped it>"}],
