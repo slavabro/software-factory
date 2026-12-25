@@ -167,7 +167,7 @@ def refresh(project: Any, run: Any) -> Path | None:
     except flow_mod.FlowError:
         names = {}
     task = TaskStore().get(run.project, key) if kind == "task" else None
-    blocks = engine_blocks(run, lambda step: usual.usual(run.process, step), flows.get(run.process), names, runlog.hooks(run.id), task,
+    blocks = engine_blocks(run, lambda step: usual.usual(run.process, step), flows.get(run.process), names, runlog.checks(runlog.hooks(run.id)), task,
                            dt.datetime.now(dt.timezone.utc))
     blocks["runs"] = [run.id] + [r for r in before.get("runs", []) if r != run.id]  # the order the events came in, newest first
     model.set_blocks(path, blocks, create=(kind, key, task.title if task is not None else f"{kind.capitalize()} {key}"))
