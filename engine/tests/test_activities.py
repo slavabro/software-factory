@@ -306,15 +306,17 @@ result = "claude-stream"
         self.assertIn("pid", beats[0][0])
 
     async def kept_session(self, body: str, keys: str = SESSION_KEYS,
-                           result: str = DONE) -> tuple[StepInput, Path, Path]:
-        """A flow step's agent (its run and step named, so its session is kept) that records its argv, then runs
+                           result: str = DONE, prompted: bool = False) -> tuple[StepInput, Path, Path]:
+        """A flow step's agent (its run and step named, so its session is kept) that records its argv (with
+        `prompted`, its prompt first), then runs
         `body`, then prints `result` (the step's result, as a text client gives it on its last line); it waits for the
         returned `go` file where `body` says `$GO`. (step, calls log, go file)."""
         aside = Path(tempfile.mkdtemp())
         self.addCleanup(__import__("shutil").rmtree, aside, True)
         calls, go = aside / "calls.log", aside / "go"
         script = f'printf "%s\\n" "$0 $*" >> {calls}; GO={go}; {body}' + (f"; printf '%s\\n' '{result}'" if result else "")
-        self.repo, self.state, tmp = make_repo(self, "", agent_toml=f"command = [\"sh\", \"-c\", '''{script}''']\n{keys}")
+        prompt = ', "{prompt}"' if prompted else ""
+        self.repo, self.state, tmp = make_repo(self, "", agent_toml=f"command = [\"sh\", \"-c\", '''{script}'''{prompt}]\n{keys}")
         self.addCleanup(tmp.cleanup)
         self.env = ActivityEnvironment()
         plan = Plan(self.repo, "qa-20261221-0456")
@@ -353,6 +355,36 @@ result = "claude-stream"
             self.assertEqual(agentsession.latest(step.run_id, ["plan"], "custom"), "reported-0456")
             go.write_text("")
             self.assertTrue((await task).ok)
+
+    async def test_a_session_that_repeats_a_failing_call_is_told_once_then_the_person_is_asked(self):
+        """The session's own record shows a failing call made again, failing the same way, with nothing that could
+        change the work between (agentresult.Repeats): a cause under the one rule. The first time the session is
+        stopped and resumed, told so; the same again in the step asks the person. No time decides it."""
+        import shlex
+
+        def use(id_: str) -> str:
+            return json.dumps({"type": "assistant", "message": {"content": [
+                {"type": "tool_use", "id": id_, "name": "Bash", "input": {"command": "pytest -x"}}]}})
+
+        def failed(id_: str) -> str:
+            return json.dumps({"type": "user", "message": {"content": [
+                {"type": "tool_result", "tool_use_id": id_, "is_error": True, "content": "1 failed: test_a"}]}})
+        events = " ".join(shlex.quote(e) for e in (use("1"), failed("1"), use("2"), failed("2")))
+        step, calls, _ = await self.kept_session(f"printf '%s\\n' {events}; " + 'while [ ! -f "$GO" ]; do sleep 0.05; done',
+                                                 keys='result = "claude-stream"\n' + SESSION_KEYS, result="",
+                                                 prompted=True)
+        run = runlog.start("local/demo", str(self.repo), "qa")
+        runlog.begin(run.id, "plan")
+        step = step.model_copy(update={"run_id": run.id})
+        with mock.patch.object(agent, "HEARTBEAT_EVERY", 0.1):  # bounded, so a regression fails instead of holding CI
+            got = await asyncio.wait_for(self.env.run(agent.run_agent_session, step), 60)
+        made = calls.read_text().splitlines()
+        self.assertEqual(len(made), 2, made)  # stopped once, resumed once, stopped again
+        named = agentsession.latest(run.id, ["plan"], "custom")
+        self.assertIn(f"--resume {named}", made[1])
+        self.assertIn("failed the same way twice with nothing changed between", made[1])  # told, in its own session
+        self.assertEqual((got.ok, got.status), (True, "blocked"))
+        self.assertIn("`plan` failed the same way again", got.question)
 
     async def test_a_resume_that_failed_after_changing_a_file_does_not_run_again(self):
         for body, runs in (("echo half > changed.txt; exit 5", 1), ("exit 5", 2)):  # nothing changed: once more, fresh

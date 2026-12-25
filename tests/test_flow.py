@@ -385,6 +385,20 @@ class RunTests(Base):
             nxt = flow.advance(p, runlog.get(run.id))
             self.assertEqual((nxt["step"]["id"], nxt["how"], nxt["outcomes"]), ("design", "ask", ["continue", "stop"]))
 
+    def test_a_session_that_repeats_a_failing_call_is_a_cause_once_then_asks(self):
+        """The session's record says it made a failing call again with nothing changed (agentresult.Repeats): a cause
+        under the one rule, as a failing check is. The first time the session goes on, told; the same again asks."""
+        run = runlog.start(SHOP, str(self.repo), "feature")
+        fact = "`Bash pytest -x` failed the same way twice with nothing changed between: 1 failed"
+        with self.merged() as p:
+            flow.begin(p, run.id, "design")
+            self.assertEqual(flow.stuck(run.id, "design", fact), "")
+            asks = flow.stuck(run.id, "design", fact)
+            self.assertIn("`design` failed the same way again", asks)
+            self.assertIn("pytest -x", asks)
+            nxt = flow.advance(p, runlog.get(run.id))
+            self.assertEqual((nxt["step"]["id"], nxt["how"], nxt["outcomes"]), ("design", "ask", ["continue", "stop"]))
+
     def test_a_failed_checks_reason_keeps_its_output_bounded(self):
         tail = [f"line {n}" for n in range(1, 41)]
         why = flow._why([{"name": "gate", "code": 2, "blocking": True, "tail": tail}])
@@ -1364,6 +1378,45 @@ class PreapprovedTests(Base):
         self.assertEqual(self.next(run_id), "design")
         self.to_approval(run_id, 40)  # the review is satisfied now
         self.assertEqual(self.next(run_id), "approve")
+
+    def build_widens(self, run_id: str) -> None:
+        """The build ends done, having listed a rules file in the design's Scope; the step after it reports it."""
+        for step, cause, note in (("build", "", "built all but the eval cases' tier"),
+                                  ("scope", "widened", "the design's Scope now lists `.factory.toml`, which the "
+                                                       "approved design did not")):
+            self.assertEqual(self.next(run_id), step)
+            row = runlog.begin(run_id, step)
+            runlog.output_begin(run_id, row.seq, step, row.attempt, "")
+            runlog.output_end(run_id, row.seq, summary=note)
+            runlog.end(run_id, "ok", cause=cause)
+
+    def test_a_wider_scope_goes_to_the_person_even_where_the_design_passed_by_itself(self):
+        run_id = self.start(design_preapproved="yes")
+        self.to_approval(run_id, 40)
+        self.assertEqual(self.next(run_id), "build")  # the design passed by itself
+        self.build_widens(run_id)
+        self.assertEqual(self.next(run_id), "approve")  # asked: no auto pass for what the review never saw
+        self.assertFalse(any(r.step in ("docs", "complete", "gate", "bar") for r in runlog.get(run_id).steps))
+
+    def test_the_build_goes_on_in_its_own_session_once_the_wider_scope_is_approved(self):
+        run_id = self.start()
+        self.to_approval(run_id, None)
+        flow.answer(self.p, run_id, "approve", "approved", who="desk", person=True)
+        self.build_widens(run_id)
+        flow.answer(self.p, run_id, "approve", "approved", who="desk", person=True)
+        self.assertEqual(self.next(run_id), "build")
+        run = runlog.get(run_id)
+        build = {e["id"]: e for e in flow.plan(self.p, "feature-delivery")}["build"]
+        self.assertEqual(flow.unmet(self.p, run, build), "")  # the latest yes is the one that counts
+        said = flow.goes_on(self.p, run, build)
+        self.assertIn("`.factory.toml`, which the approved design did not", said)
+        self.assertFalse(flow.catches_up(self.p, run, build))  # nothing was sent back: no merge before it
+        # a build that is sent back (a failure, a person's changes) starts afresh, told why
+        row = runlog.begin(run_id, "build")
+        runlog.end(run_id, "ok")
+        runlog.begin(run_id, "approve-merge")
+        runlog.end(run_id, "changes", person=True)
+        self.assertEqual(flow.goes_on(self.p, runlog.get(run_id), build), "")
 
     def test_which_shipped_approvals_carry_the_rule(self):
         def rules(pid: str) -> dict:

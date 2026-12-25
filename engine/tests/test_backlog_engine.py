@@ -88,7 +88,7 @@ def make_backlog_repo(base: Path) -> Path:
     # a light variant of the main flow with a stage of its own: a flow the factory never heard of
     (repo / ".factory/processes/triage.json").write_text(json.dumps({
         "name": "Triage", "extends": "feature-delivery", "patch": {
-            "skip": ["design", "review", "look-plan", "design-unasked", "build", "docs", "open-pr", "checks", "complete", "gate", "bar",
+            "skip": ["design", "review", "look-plan", "design-unasked", "build", "scope", "docs", "open-pr", "checks", "complete", "gate", "bar",
                      "look", "evals", "name-in-pr", "unasked", "report", "report-merge", "approve-merge",
                      "queue", "landed"],
             "set": {"approve": {"stage": "Triage", "description": "You decide", "exits": {"rejected": "end"}}}}}))
@@ -601,11 +601,17 @@ class BacklogEngineTest(unittest.IsolatedAsyncioTestCase, Isolated, Served):
             page = (await get(headers["location"]))[2]
             for said in ("Dispatch is on: it is looking at the approved tasks now", ">On<", "Turn dispatch off"):
                 self.assertIn(said, page)
+            looked = self.client.get_workflow_handle(f"flow/{PROJECT}/dispatch/one")
             for _ in range(200):  # turned on, it looks at once
-                if any(r.ended for r in runlog.runs(PROJECT, "dispatch")):
-                    break
+                with contextlib.suppress(Exception):  # not started yet
+                    if (await looked.describe()).close_time is not None:
+                        break
                 await asyncio.sleep(0.1)
-            self.assertEqual([r.result for r in runlog.runs(PROJECT, "dispatch")], ["ok"])
+            got = await asyncio.wait_for(looked.result(), timeout=60)
+            said = got.model_dump() if hasattr(got, "model_dump") else dict(got)
+            # it looks at its trigger (sdlc.trigger_read): nothing approved, so no run is recorded
+            self.assertEqual((said["state"], said["summary"]), ("skipped", "nothing to do: nothing is approved"))
+            self.assertEqual(runlog.runs(PROJECT, "dispatch"), [])
             going = runlog.start(PROJECT, "", "feature-delivery", target="task", subject="T-9", data={runlog.SLOT: "yes"})
             status, headers, page = await post("pause", schedule=sid, to="backlog")
             self.assertEqual((status, headers["location"]), (303, f"{back}&done=pause"), page)

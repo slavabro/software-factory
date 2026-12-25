@@ -70,6 +70,10 @@ Use a file and line (`path:line`) for code, a section heading for a design. Word
   flag a timer or poll where an event exists, a timeout where the process ending tells, a retry count where the cause
   tells, a size cap where the view should choose, and a chosen value (a setting included) with no reason why those
   cannot work. Flag too a tuned or measured guess, and the same value declared twice or in code and in a setting.
+- **Code over agent** (`principles.code-over-agent`, engineering rules §7). An agent does only judgment. Flag an agent
+  step, skill or prompt given work code could do from state and typed outputs (a choice from state, a branch, a count,
+  a parse, a page or message rendered from outputs, filing, formatting, a commit, which files or lenses apply), and a
+  flow, shipped or made for a project, with an agent step where a script step or a before or after action belongs.
 - **Build right, no later refactor.** Flag a shape that will need a rewrite to reach the direction the project's
   docs state (its vision and roadmap). Do not ask for machinery for a scale the project does not have.
 - **Capability specs (when the repo has them:** `factory config` shows `[specs] dir` and the folder exists; otherwise

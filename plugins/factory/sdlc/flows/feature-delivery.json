@@ -149,6 +149,14 @@
       ]
     },
     {
+      "id": "scope",
+      "block": "factory:scope",
+      "description": "Check the build stayed in the approved scope",
+      "exits": {
+        "widened": "approve"
+      }
+    },
+    {
       "id": "docs",
       "block": "factory:sync-docs",
       "stage": "Land",

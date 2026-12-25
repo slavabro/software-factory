@@ -200,6 +200,7 @@ class FlowWorkflow:
     async def _once(self, inp: FlowInput) -> FlowResult:
         ref = inp.ref
         if not inp.run_id:
+            asked = self.looks  # before the start reads: an `again` that comes while its trigger read runs is kept
             started = await self._state("flow_start", inp, FlowStart)
             assert isinstance(started, FlowStart)
             if started.behind and not inp.coalesce:  # a coalesced flow's next start looks again
@@ -210,7 +211,9 @@ class FlowWorkflow:
                     await workflow.wait_condition(lambda: self.build_current)
                 workflow.continue_as_new(  # its first task goes to the current build, and is pinned there
                     inp, initial_versioning_behavior=workflow.ContinueAsNewVersioningBehavior.AUTO_UPGRADE)
-            self.again = False  # what asked until here is read by this pass; a refused start never repeats itself
+            # what asked until here is read by this pass; a refused start never repeats itself. A trigger read that
+            # found nothing to do read only what came before it: one that came while it read reads again
+            self.again = started.idle and self.looks != asked
             if not started.ok or started.paths is None:
                 return FlowResult(state="skipped", summary=started.reason)
             self.run_id = started.run_id

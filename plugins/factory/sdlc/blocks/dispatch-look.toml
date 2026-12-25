@@ -1,6 +1,6 @@
 kind = "script"
 name = "Read the approved queue"
-does = "Writes the approved tasks that can start, why each other one is held, and the free slots. Reports `idle` when nothing can start, or nothing changed since the last triage."
+does = "Writes the approved tasks that can start, why each other one is held, and the free slots. Reports `idle` when nothing can start, or nothing changed since the last triage. As the dispatch flow's first step it decides at the trigger: an event or a tick that finds nothing to start starts no run."
 run = ["factory dispatch look"]
 runs_in = ["engine"]
 checkout = false

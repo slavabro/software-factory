@@ -1853,6 +1853,22 @@ def trigger_words(view: ops.FlowView) -> str:
     return f'Starts {", ".join(words) or "by hand"} · runs in {where}'
 
 
+def trigger_read_html(view: ops.FlowView) -> str:
+    """A flow that decides at its trigger (sdlc.trigger_read): what that means, and what its reads found in the window.
+    Not a setting: it follows from the flow's first step, changed by changing that step."""
+    if not view.trigger_read:
+        return ""
+    said = (f"<p><strong>Decides at its trigger.</strong> Its step <code>{e(view.trigger_read)}</code> reads first when "
+            "a schedule or an event starts it; when it finds nothing to do, no run starts. A person's start always "
+            "runs.")
+    got = view.trigger_reads
+    if got is not None:
+        said += (f" In {ops.FLOW_WINDOW_DAYS} days it looked {e(plural(got.looked, 'time'))}: "
+                 f"{e(plural(got.started, 'started a run', 'started runs'))}, {got.idle} found nothing to do")
+        said += (f" (last {since_words(got.last_at)}: {e(got.last_said)})." if got.last_at else ".")
+    return said + "</p>"
+
+
 def run_url(view: ops.FlowView, run_id: str) -> str:
     return run_url_of(view.project_id, view.process, run_id)
 
@@ -2227,7 +2243,8 @@ def flow_page(settings: EngineSettings, view: ops.FlowView, prs: Reading[tuple[P
                                  {x["id"]: x["name"] for x in view.plan}, goals[0], goals[1],
                                  lambda key: figures.behind_url(view.process, key, project=view.project_id),
                                  ops.FLOW_WINDOW_DAYS)
-    body = (notice + lede(f"{finding} {info(explain)}") + (as_of(spend_read) if spend_read else "") + times
+    body = (notice + lede(f"{finding} {info(explain)}") + (as_of(spend_read) if spend_read else "")
+            + trigger_read_html(view) + times
             + flow_body(settings, view, prs, form, scheduled or [], just_added, refused))
     if form:
         body = draft_bar(view, form) + body
