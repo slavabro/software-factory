@@ -50,6 +50,10 @@ class StepError(Exception):
     """The step can't do its work; the message says why (the step fails with it)."""
 
 
+class NoTracker(StepError):
+    """The project keeps its tasks in no tracker: a run's task, if it names one, is no tracker's."""
+
+
 class WorldError(StepError):
     """The world kept the step from its work, not the run's change: it exits 75 and runs again (the catalog's
     `transient_exits`), never going back to the work before it."""
@@ -70,7 +74,7 @@ def context(env: Mapping[str, str], cwd: Path) -> tuple[runlog.Run, Path, TaskSe
     except SettingsError as e:
         raise StepError(str(e)) from None
     if settings is None:
-        raise StepError(f"{run.project} has no {cfg.sdlc.dir}/tasks.toml on {cfg.default_branch}: no tracker")
+        raise NoTracker(f"{run.project} has no {cfg.sdlc.dir}/tasks.toml on {cfg.default_branch}: no tracker")
     return run, root, settings, open_tracker(settings, root, run.project)
 
 
@@ -191,24 +195,37 @@ def start(env: Mapping[str, str], cwd: Path) -> str:
     return f"{task.key} {task.title}: in progress"
 
 
+NO_TASK_DESIGN = "not a task's design: nothing to check"
+
+
 def scope(env: Mapping[str, str], cwd: Path) -> str:
-    """The design's `## Scope` holds (designscope.read), and the tasks it is blocked by are links on the task: added to
-    its `blocked_by` through the tracker, none taken away. A design whose files make a page (designscope.pages) declares
-    a look. Run as the design step's check, so it writes no result."""
-    run, root, settings, tracker = context(env, cwd)
+    """The task's design holds, after every step that writes it (the design blocks' `after`): it is there, its looks
+    are declared and cited right (look/spec.py, in the words `factory look` gives), its `## Scope` holds
+    (designscope.read), a design whose files make a page (designscope.pages) declares a look, and the tasks it is
+    blocked by are links on the task: added to its `blocked_by` through the tracker, none taken away. A run on no
+    task, or in a project whose tasks live in no tracker, has no task's design: nothing to check. Writes no result."""
+    run_id = env.get("FACTORY_RUN", "")
+    found_run = runlog.get(run_id) if run_id else None
+    if found_run is not None and not found_run.on("task"):
+        return NO_TASK_DESIGN
+    try:
+        run, root, settings, tracker = context(env, cwd)
+    except NoTracker:
+        return NO_TASK_DESIGN
     key = run.on("task")
-    if not key:
-        raise StepError("the run has no task")
     task = tracker.get(key)
     path = board.find_design(cwd, settings.designs, task)
     if not path:
         raise StepError(f"task {key} has no design file ({settings.designs})")
     text = (cwd / path).read_text()
+    cfg = config_mod.governing(root, run.project, run.id)
+    looks, problems = look_spec.read(text, cfg.look)
+    if problems:
+        raise StepError(f"{path}: " + "; ".join(problems))
     found, problems = designscope.read(text)
     if found is None:
         raise StepError(f"{path}: " + "; ".join(problems))
-    cfg = config_mod.governing(root, run.project, run.id)
-    if (shown := designscope.pages(cfg, found.files)) and not look_spec.read(text, cfg.look)[0]:
+    if (shown := designscope.pages(cfg, found.files)) and not looks:
         raise StepError(f"{path}: `## Scope` changes page code ({', '.join(shown)}) and the design declares no look: "
                         "add a `## Looks` section with a [[look]] for each page it changes (`id`, `page` on the served "
                         "app), cite each as `look:ID` in an acceptance criterion, and check it with "
@@ -222,6 +239,41 @@ def scope(env: Mapping[str, str], cwd: Path) -> str:
         TaskStore().apply(run.project, tracker.where(), [task])
         said += f"; {key} is now blocked by " + ", ".join(task.blocked_by)
     return said
+
+
+def widened(env: Mapping[str, str], cwd: Path) -> str:
+    """After the build: the rules files the design's `## Scope` lists now and the approved design did not (the build
+    found it needs them, and the guard holds them until a person approves). Reports `widened`, naming them: the flow
+    takes the run back to the design approval, and the build goes on once the person approves the wider scope. A
+    file that is no rule needs no approval, so it is not named."""
+    run, root, settings, tracker = context(env, cwd)
+    key = run.on("task")
+    if not key:
+        raise StepError("the run has no task")
+    path = board.find_design(cwd, settings.designs, tracker.get(key))
+    if not path:
+        raise StepError(f"task {key} has no design file ({settings.designs})")
+    found, problems = designscope.read((cwd / path).read_text())
+    if found is None:
+        raise StepError(f"{path}: " + "; ".join(problems))
+    cfg = config_mod.governing(root, run.project, run.id)
+    opened = designscope.allowed(run.id, cwd, cfg.default_branch)
+    new = [f for f in designscope.rules(cfg, found.files) if f not in opened]
+    if not new:
+        said = "the build stayed within the approved scope"
+        _result(env, {"summary": said})
+        return said
+    named = ", ".join(f"`{f}`" for f in new)
+    said = (f"the design's Scope now lists {named}, which the approved design did not: the person approves the wider "
+            "scope, then the build writes " + ("it" if len(new) == 1 else "them") + " and what depends on "
+            + ("it" if len(new) == 1 else "them") + "; the rest of its last attempt stands")
+    _result(env, {"summary": said, "outcome": "widened"})
+    return said
+
+
+def _result(env: Mapping[str, str], result: Mapping[str, str]) -> None:
+    if path := env.get("FACTORY_RESULT"):
+        Path(path).write_text(json.dumps(dict(result)))
 
 
 KEPT_TASKS = "tasks.json"  # what a step leaves for later: {"tasks": [{"title", "body", "priority"?}]}
@@ -260,6 +312,33 @@ def kept_files(run: runlog.Run) -> list[Path]:
     return list(latest.values())
 
 
+FILED = "filed:"  # a task's marker when a run filed it: FILED<run>:<its title's slug> (`_file`)
+LEFT = "Left by the review of"  # the title of what a run's review left for later
+
+
+def first_subject(cfg: config_mod.Config, run: runlog.Run) -> targets.Subject | None:
+    """The work a run's subject came from: a task a run filed (its marker names that run) came from that run's subject,
+    and so on back to one no run filed. None when the subject cannot be read."""
+    found = targets.found(cfg, run.target, run.subject)
+    seen = {run.id}
+    while found is not None and (marker := found.fields.get("marker", "")).startswith(FILED):
+        origin = runlog.get(marker.removeprefix(FILED).split(":", 1)[0])
+        if origin is None or origin.id in seen:
+            break
+        seen.add(origin.id)
+        found = targets.found(cfg, origin.target, origin.subject) or found
+    return found
+
+
+def left_title(cfg: config_mod.Config, run: runlog.Run) -> str:
+    """The title of what the run's review left for later: the work it came from by its own title (`first_subject`: a
+    leftover of a leftover is never named by prefixing again) and the run's subject as shown, which it was left by."""
+    shown = targets.naming(cfg, run.target, run.subject)[0]
+    first = first_subject(cfg, run)
+    named = " ".join(p for p in (first.title if first else "", f"({shown})" if shown and first else shown) if p)
+    return f"{LEFT} {named or f'run {run.id}'}"
+
+
 def file_tasks(env: Mapping[str, str], cwd: Path) -> str:
     """The file-tasks step: every task the run's steps kept, filed (`file_kept`). Filing that fails fails the step."""
     run = runlog.get(env.get("FACTORY_RUN", ""))
@@ -293,7 +372,7 @@ def _file(run: runlog.Run, env: Mapping[str, str], cwd: Path) -> tuple[str, list
         open_ = {t.title.strip().lower(): t for t in known if not t.is_closed}
         for _, drafts in kept:
             for draft in drafts:
-                marker = f"filed:{run.id}:" + re.sub(r"[^a-z0-9]+", "-", draft.title.lower()).strip("-")
+                marker = f"{FILED}{run.id}:" + re.sub(r"[^a-z0-9]+", "-", draft.title.lower()).strip("-")
                 if (task := mine.get(marker)) is not None:
                     if task.body.strip() != draft.body:  # a later round: the task holds what is left now
                         made.append(tracker.update(task.key, Change({"body": draft.body})))
@@ -479,7 +558,7 @@ def intake_create(env: Mapping[str, str], cwd: Path) -> str:
 
 
 MOVE_PACE = 1.0  # seconds between writes: trackers rate-limit creation (GitHub's secondary limits)
-STEPS = {"apply": apply, "start": start, "scope": scope, "approved": approved, "file-tasks": file_tasks,
+STEPS = {"apply": apply, "start": start, "scope": scope, "widened": widened, "approved": approved, "file-tasks": file_tasks,
          "close": close, "move-check": move_check, "move": move, "intake-context": intake_context,
          "intake-check": intake_check, "intake-create": intake_create}
 

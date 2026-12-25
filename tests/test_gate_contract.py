@@ -78,7 +78,7 @@ class Contract(unittest.TestCase):
             "- [testing, minor] `tests/x.py`: a nit."])
 
     def test_the_block_is_rendered_from_the_report_alone(self):
-        block = lenses.render(REPORTED, ("blocking", "major"))
+        block = lenses.render(REPORTED, ("blocking", "major"), ran_at={"code": 1, "architect": 1})
         self.assertTrue(block.startswith("## Review gate\n\nReviewed `abc1234` against `def5678`. Full, because this is "
                                          "the first review. The bar: blocking, major."), block)
         for line in ("- code: ran at attempt 1: 1 finding (0 blocking, 1 major, 0 minor)",
@@ -87,6 +87,22 @@ class Contract(unittest.TestCase):
                      "- [testing, minor] `tests/x.py`: a nit."):
             self.assertIn(line, block)
         self.assertIn("Approve: no finding at the bar.", lenses.render(CLEAN, ("blocking", "major")))
+
+    def test_which_attempt_each_lens_ran_at_comes_from_the_run_not_the_report(self):
+        # the report says what each lens found; when it ran is the run's record: an agent's `attempt` is not read
+        block = lenses.render(REPORTED, ("blocking", "major"), ran_at={"code": 2, "architect": 1})
+        self.assertIn("- code: ran at attempt 2: 1 finding", block)
+        self.assertIn("- architect: carried forward from attempt 1: no findings", block)
+        bare = lenses.render(REPORTED, ("blocking", "major"))  # outside a run: no attempts to name
+        self.assertIn("- code: ran: 1 finding", bare)
+        self.assertIn("- architect: carried forward: no findings", bare)
+        self.assertEqual(lenses.ran_at([(1, REPORTED), (2, {**REPORTED, "lenses": [
+            {"name": "code", "reported": True}, {"name": "architect", "reported": True, "carried": True}]})]),
+            {"code": 2, "designer": 1, "testing": 1})  # architect never ran in these: it carries no attempt
+
+    def test_a_reason_that_ends_its_sentence_is_not_given_a_second_period(self):
+        block = lenses.render({**REPORTED, "review": "incremental", "why": "the build moved forward."}, ("blocking",))
+        self.assertIn("Incremental, because the build moved forward. The bar", block)
 
     def test_findings_left_open_at_the_bar_lead_the_block(self):
         block = lenses.render(REPORTED, ("blocking", "major"), open_at_bar=True)
@@ -178,8 +194,9 @@ class Bar(WithFactory):
         self.agent(run_id, "build", **{"code.py": "x = 1\n"})
         done = self.reviewed(run_id, CLEAN)
         self.assertTrue(done["ok"], done)
-        self.assertEqual(self.kept(run_id, "review-gate.md"),
-                         lenses.render(of_head(self.repo, CLEAN), ("blocking", "major")))
+        self.assertEqual(self.kept(run_id, "review-gate.md"),  # each lens that ran, at the gate's one attempt
+                         lenses.render(of_head(self.repo, CLEAN), ("blocking", "major"),
+                                       ran_at={"code": 1, "designer": 1, "testing": 1}))
         self.assertEqual(self.left(run_id), [lenses.lines([MINOR])])
         self.assertEqual(flow.advance(self.p, runlog.get(run_id))["step"]["id"], "approve-merge")
 
@@ -202,6 +219,21 @@ class Bar(WithFactory):
         self.assertEqual(self.left(run_id), [lenses.lines([MINOR, FINDING])])
         self.assertEqual(flow.advance(self.p, runlog.get(run_id))["step"]["id"], "approve-merge")
         self.assertNotEqual(runlog.get(run_id).steps[-1].result, "failed")
+
+    def test_the_block_names_the_attempt_each_lens_ran_at_from_the_runs_record(self):
+        run_id = self.start("gate")
+        self.agent(run_id, "build", **{"code.py": "x = 1\n"})
+        first = {**REPORTED, "lenses": [{"name": n, "reported": True} for n in ("code", "architect", "testing")]}
+        self.assertFalse(self.reviewed(run_id, first)["ok"])  # at the bar: back to the build
+        self.agent(run_id, "build", **{"code.py": "x = 2\n"})
+        again = {**CLEAN, "lenses": [{"name": "code", "reported": True, "attempt": 1},  # the agent's word is not read
+                                     {"name": "architect", "reported": True, "carried": True},
+                                     {"name": "testing", "reported": True, "carried": True}]}
+        done = self.reviewed(run_id, again)
+        self.assertTrue(done["ok"], done)
+        block = self.kept(run_id, "review-gate.md")
+        self.assertIn("- code: ran at attempt 2: no findings", block)
+        self.assertIn("- architect: carried forward from attempt 1: no findings", block)
 
 
 class MergeBrief(Session):

@@ -369,7 +369,7 @@ class FlowWorkflow:
             assert paths is not None
             agents += 1
             problem, cause, asks = "", "", ""
-            lost = False
+            lost, gave_up = False, ""
             prompt, resume, fallback = nxt.prompt, nxt.resume, nxt.fallback_prompt  # a person's answer continues its session
             done = began.discussed  # a person's own session did this step's work
             turns, asked_again = 0, False
@@ -398,6 +398,7 @@ class FlowWorkflow:
                     except ActivityError as e:  # the world's (not the change's)
                         result = "failed"
                         lost = is_lost(e)  # a heartbeat that stopped: the machine may have slept through it
+                        gave_up = workflow.now().isoformat()
                         problem, cause = str(e.cause or e)[:500], WORLD
                 done = False
                 if result != "ok" or asks:
@@ -430,7 +431,7 @@ class FlowWorkflow:
                 self.state = f"waiting for an answer to {nxt.step}"
                 return FlowResult(state="waiting", run_id=self.run_id, summary=f"{nxt.step} asks: {asks[:300]}")
             ended = await self._state("flow_end", this.model_copy(update={
-                "result": result, "problem": problem, "cause": cause, "lost": lost,
+                "result": result, "problem": problem, "cause": cause, "lost": lost, "gave_up": gave_up,
                 "checked": result == "ok" or bool(problem)}),
                 FlowStepResult)
             assert isinstance(ended, FlowStepResult)

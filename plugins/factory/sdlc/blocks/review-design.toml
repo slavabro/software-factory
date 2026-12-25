@@ -4,9 +4,6 @@ runs_in = ["engine", "session"]
 
 [defaults]
 # the design's own rules, after every step that writes it (design, revision, review): a failing check goes back to the
-# same session, before anything later reads the design
-after = [
-  { name = "the design is there", run = "factory task design-path --exists \"$FACTORY_SUBJECT\" > /dev/null" },
-  { name = "the looks are declared and cited right", run = "factory look --check \"$(factory task design-path \"$FACTORY_SUBJECT\")\"" },
-  { name = "the scope is declared, and the task's blockers are links on it", run = "factory task step scope" },
-]
+# same session, before anything later reads the design. It judges from the run: a run on no task's design has
+# nothing to check
+after = [{ name = "the design holds: it is there, its looks and its scope are declared right, and the task's blockers are links on it", run = "factory task step scope" }]

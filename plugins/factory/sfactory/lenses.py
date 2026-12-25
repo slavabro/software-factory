@@ -214,6 +214,7 @@ def judging_skills(cfg: config_mod.Config) -> list[str]:
 
 # ---- the review gate's report: the data the factory reads, and the block it renders for people --------------------
 
+BAR_BLOCK = "factory:review-bar"  # the step that holds the gate's report to the bar
 REPORT = "review.json"  # what the review gate keeps (review-code, "The report"): each lens it chose and its findings
 SEVERITIES = ("blocking", "major", "minor")
 
@@ -224,6 +225,41 @@ def chosen(cfg: config_mod.Config, root: Path) -> list[str]:
     found = diff(root, cfg.default_branch)
     paths, added = found if found is not None else (None, None)
     return [lens["name"] for lens in calls_for(cfg, "code", paths=paths, added=added)["lenses"]]
+
+
+def plan_review(chosen: list[dict[str, Any]], *, earlier: dict[str, Any] | None, asked_full: bool,
+                moved: list[str] | None, moved_calls: set[str], rules_moved: bool,
+                bar: tuple[str, ...]) -> dict[str, Any]:
+    """What a review gate that runs again reviews, decided from state, never by the reviewer: {review: full or
+    incremental, why, lenses: each chosen lens with `rerun` and why}. Full when no earlier review ended ok (`earlier`:
+    its report), the person asked for one (`asked_full`), or what moved since cannot be told (`moved` None). Otherwise
+    incremental: nothing moved carries every lens forward; else a lens runs again when it was not in the earlier
+    report, had a finding at the bar there (`bar`: what goes back to the build; one below it was filed, not fixed),
+    covers what moved (`moved_calls`: the lenses the branch's own move calls for), or the move changes the project's
+    rules (`rules_moved`); every other lens is carried forward as the earlier report has it."""
+    full = ("no earlier review ended ok" if earlier is None else
+            "the person asked for a full review" if asked_full else
+            "what moved since the last review cannot be told" if moved is None else "")
+    if full:
+        return {"review": "full", "why": full,
+                "lenses": [{"name": c["name"], "rerun": True, "why": c.get("why", "")} for c in chosen]}
+    assert earlier is not None and moved is not None
+    if not moved:
+        return {"review": "incremental", "why": "nothing moved since the last review",
+                "lenses": [{"name": c["name"], "rerun": False, "why": "nothing moved since the last review"}
+                           for c in chosen]}
+    reported = {e.get("name") for e in earlier.get("lenses", []) if isinstance(e, dict) and e.get("reported") is True}
+    planned = []
+    for c in chosen:
+        name = c["name"]
+        found = sum(name in f.get("lenses", []) for f in at_bar(earlier, bar))
+        why = ("it was not in the last review" if name not in reported else
+               f"it had {found} finding{'s' if found != 1 else ''} at the bar at the last review" if found else
+               "the move changes the project's rules" if rules_moved else
+               f"what moved is in its area ({c.get('why', '')})" if name in moved_calls else "")
+        planned.append({"name": name, "rerun": bool(why),
+                        "why": why or "no finding at the last review, and nothing it covers moved"})
+    return {"review": "incremental", "why": "an earlier review ended ok and the branch moved since", "lenses": planned}
 
 
 def read_report(path: Path) -> tuple[dict[str, Any] | None, str]:
@@ -303,22 +339,38 @@ def verdict(report: dict[str, Any], name: str) -> str:
     return f"{len(mine)} finding{'s' if len(mine) != 1 else ''} ({counts})"
 
 
-def render(report: dict[str, Any], bar: tuple[str, ...], open_at_bar: bool = False) -> str:
-    """The `## Review gate` block the PR's body carries, from the report alone: what was reviewed, each lens's verdict,
+def ran_at(reports: list[tuple[int, dict[str, Any]]]) -> dict[str, int]:
+    """The attempt each lens last ran at, from the gate's reports in the run (attempt, report), oldest first: the run's
+    record says when, never a report's own word. A lens carried forward keeps the attempt it ran at before."""
+    found: dict[str, int] = {}
+    for attempt, report in sorted(reports, key=lambda r: r[0]):
+        for e in report.get("lenses", []):
+            if isinstance(e, dict) and e.get("reported") is True and not e.get("carried"):
+                found[str(e.get("name"))] = attempt
+    return found
+
+
+def render(report: dict[str, Any], bar: tuple[str, ...], open_at_bar: bool = False,
+           ran_at: dict[str, int] | None = None) -> str:
+    """The `## Review gate` block the PR's body carries, from the report: what was reviewed, each lens's verdict,
     the findings at the bar and those left. `open_at_bar`: the same findings at the bar came back after a build and
-    remain, so they lead the block, for the person to decide at the merge question."""
+    remain, so they lead the block, for the person to decide at the merge question. `ran_at`: the attempt each lens
+    ran at, from the run (`ran_at`); without it (outside a run) no attempt is named."""
     at, below = at_bar(report, bar), below_bar(report, bar)
     head, base = report.get("head", "?"), report.get("base", "?")
-    how = (f" {str(report['review']).capitalize()}" + (f", because {report['why']}" if report.get("why") else "") + "."
+    why = str(report.get("why") or "").strip().rstrip(".")
+    how = (f" {str(report['review']).capitalize()}" + (f", because {why}" if why else "") + "."
            if report.get("review") else "")
+    when = ran_at or {}
     out = ["## Review gate", ""]
     if open_at_bar:
         out += ["**Open at the bar:** these findings came back the same after a build, and remain. You decide at "
                 "the merge question.", "", *lines(at), ""]
     out += [f"Reviewed `{head}` against `{base}`.{how} The bar: {', '.join(bar)}.", "", "**Lenses:**"]
     for e in report.get("lenses", []):
-        ran = f"carried forward from attempt {e.get('attempt', '?')}" if e.get("carried") else \
-            f"ran at attempt {e['attempt']}" if e.get("attempt") else "ran"
+        ran = "carried forward" if e.get("carried") else "ran"
+        if e["name"] in when:
+            ran += f" {'from' if e.get('carried') else 'at'} attempt {when[e['name']]}"
         out.append(f"- {e['name']}: {ran}: {verdict(report, e['name'])}")
     skipped = "; ".join(f"{s.get('name')}: {s.get('why', '')}" for s in report.get("skipped", []) if isinstance(s, dict))
     out.append(f"**Lenses skipped:** {skipped or 'none'}")
@@ -414,6 +466,8 @@ def main(argv: list[str], cfg: config_mod.Config, out: Callable[[str], None] = p
         got = diff(cfg.root, args.base)
         found = (calls_for(cfg, "code", paths=got[0], added=got[1], guidance=guidance) if got
                  else calls_for(cfg, "code", guidance=guidance))
+        if plan := _rereview(cfg, found["lenses"]):  # a gate that runs again: what it reviews, decided here
+            found["plan"] = plan
     if args.json:
         out(json.dumps(found, indent=2))
         return 0
@@ -423,4 +477,22 @@ def main(argv: list[str], cfg: config_mod.Config, out: Callable[[str], None] = p
         out(f"skipped  {lens['name']}: {lens['why']}")
     if not found["complete"]:
         out("incomplete: what the change touches could not be fully known, so the reviewers that need it run")
+    if plan := found.get("plan"):
+        out(f"{plan['review']}: {plan['why']}")
+        for lens in plan["lenses"]:
+            out(f"{'again' if lens['rerun'] else 'carried'}  {lens['name']}: {lens['why']}")
     return 0
+
+
+def _rereview(cfg: config_mod.Config, chosen: list[dict[str, Any]]) -> dict[str, Any] | None:
+    """In a flow's step that ran before (FACTORY_RUN, FACTORY_STEP): what it reviews again (`flow.review_plan`)."""
+    import os
+
+    from . import flow, runlog
+
+    run = runlog.get(os.environ.get("FACTORY_RUN", ""))
+    step = os.environ.get("FACTORY_STEP", "")
+    if run is None or not step:
+        return None
+    with flow.at_ref(cfg.root, config_mod.governing_ref(cfg.root, cfg.default_branch, run.id)) as project:
+        return flow.review_plan(project, run, step, cfg.root, chosen)
