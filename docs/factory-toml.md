@@ -88,9 +88,10 @@ result = "claude-stream"      # how its output is read (sfactory/agentresult.py;
                               # commands it was refused; the default command prints claude's JSON. A `command` you set here
                               # reads as "text" (no refusals known) unless this names a format
 on_denied = "fail"            # "fail": a step whose agent was refused commands AND produced nothing (the worktree and the
-                              # run's output folder unchanged) ends failed, naming the `extra_allowed_tools` that would
-                              # allow them; one that found another way and produced its work goes on, the refusals kept
-                              # in its log. "note": only recorded. An agent refused a command does not fail by
+                              # run's output folder unchanged) ends failed, naming what refused each command, read
+                              # against the rules the session was given: the factory's own deny list (no setting lifts
+                              # it), `disallowed_tools`, or the `extra_allowed_tools` that would allow it; one that found
+                              # another way and produced its work goes on, the refusals kept in its log. "note": only recorded. An agent refused a command does not fail by
                               # itself: it says so politely and exits 0, so a step would "succeed" having done nothing
 attribution = false           # whether the agent's commits and pull requests may carry the client's AI attribution (a
                               # Co-Authored-By trailer, a "Generated with" line). false: the run's settings hide it

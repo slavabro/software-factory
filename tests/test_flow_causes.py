@@ -357,10 +357,6 @@ class GateRuleTests(unittest.TestCase):
         self.assertEqual([e for e in self.errors([self.DEPLOY]) if "requires none" in e], [])
 
 
-if __name__ == "__main__":
-    unittest.main()
-
-
 class SleepTests(Cases):
     """A step the machine's sleep cut short has no verdict: it runs again after every sleep, and never asks (each cut
     is a new sleep, one the OS recorded inside the attempt). A run an earlier version ended interrupted can be resumed
@@ -469,3 +465,7 @@ class GoneStepTests(Cases):
         _, run = self.stopped_at_a_step_the_flow_lost()
         runlog.finish(run.id, "failed")
         self.assertTrue(runlog.resumable(runlog.get(run.id)))
+
+
+if __name__ == "__main__":
+    unittest.main()

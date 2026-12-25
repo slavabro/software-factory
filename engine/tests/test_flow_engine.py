@@ -1007,6 +1007,21 @@ class SleptTimeoutTest(EngineCase):
         self.assertIsNone(ops.run_slept(self.settings, run.id))
 
 
+    async def test_a_sleep_that_began_after_the_session_was_lost_is_not_why_it_was_lost(self):
+        self.nap = None  # a hang: the machine stayed awake until the server gave the session up
+        real, slept = flow_acts.FlowActivities._slept_through, []
+
+        def then_asleep(acts, inp):  # noqa: ANN001 — the machine sleeps after the loss, before the step's end reads it
+            if not slept:  # half a second, over before the rerun (the world's one-second pause here)
+                slept.append(time.time())
+                isolation.slept(slept[0], slept[0] + 0.5)
+            return real(acts, inp)
+
+        self.enterContext(mock.patch.object(flow_acts.FlowActivities, "_slept_through", then_asleep))
+        run = await self.ran()
+        self.assertEqual([(s.step, s.result, s.cause) for s in run.steps][0], ("look", "failed", runlog.WORLD))
+
+
 class OverBudgetTest(EngineCase):
     """A step past its budget is never killed silently: the agent is stopped where it is, its session kept, and the
     person is asked through the Inbox whether to go on. Continue resumes the same session with a fresh budget; stop
