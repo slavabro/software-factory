@@ -178,7 +178,8 @@ class FlowWorkflow:
         """The worktree could not be made: the run ends failed (an open one would hold its task and a slot), its
         worktree goes (unpushed work is kept), and the failure counts towards pausing the flow's schedules."""
         failed = await self._fail(step_in, why, permanent)
-        await self._state("remove_worktree", StepInput(repo=ref.repo, paths=paths), StepResult, timedelta(minutes=5))
+        await self._state("remove_worktree", StepInput(repo=ref.repo, paths=paths, run_id=self.run_id), StepResult,
+                          timedelta(minutes=5))
         await self._state("flow_close", step_in, FlowStepResult)
         return failed
 
@@ -303,14 +304,16 @@ class FlowWorkflow:
                 if paths is not None and agents:  # the run's report, once
                     try:
                         await workflow.execute_activity(
-                            "deliver_report", StepInput(repo=ref.repo, paths=paths), result_type=StepResult,
+                            "deliver_report", StepInput(repo=ref.repo, paths=paths, run_id=self.run_id),
+                            result_type=StepResult,
                             start_to_close_timeout=timedelta(minutes=5), retry_policy=ONCE,
                             summary="collect and send the run's report")
                     except ActivityError:
                         pass  # a report that couldn't be sent never changes the run's result
                 if paths is not None:
                     await workflow.execute_activity(
-                        "remove_worktree", StepInput(repo=ref.repo, paths=paths), result_type=StepResult,
+                        "remove_worktree", StepInput(repo=ref.repo, paths=paths, run_id=self.run_id),
+                        result_type=StepResult,
                         start_to_close_timeout=timedelta(minutes=5), retry_policy=ONCE,
                         summary="remove the run's worktree (keeps unpushed work)")
                 await self._state("flow_close", step_in, FlowStepResult)

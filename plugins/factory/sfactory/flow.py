@@ -70,6 +70,27 @@ def _drives(run: runlog.Run, workflow: str) -> None:
         raise Moved(run.id, run.workflow)
 
 
+@contextlib.contextmanager
+def driving(run_id: str, workflow: str) -> Iterator[runlog.Run]:
+    """The run, as it is, while `workflow` is the engine's workflow that moves it (Moved once another took it over),
+    under the run's lock: what is done to the run in the block, a take-over (`taking_over`) waits for."""
+    with _one(run_id):
+        run = _reload(run_id)
+        _drives(run, workflow)
+        yield run
+
+
+@contextlib.contextmanager
+def taking_over(run_id: str, workflow: str) -> Iterator[None]:
+    """A change that takes the run over for the engine's `workflow` (a person's answer, a resume), made under the run's
+    lock; once it is made, `workflow` is the run's, so the one that moved it before finds it gone on (Moved) at its
+    next read, wait or clean-up (`driving`). A change refused (it raised) takes nothing over. "" takes nothing over."""
+    with _one(run_id):
+        yield
+        if workflow:
+            runlog.set_workflow(run_id, workflow)
+
+
 # ---- the plan ------------------------------------------------------------------------------------------------------
 
 def invoked(block: sdlc.Block) -> str:
@@ -491,9 +512,7 @@ def advance(project: sdlc.Project, run: runlog.Run, workflow: str = "") -> dict[
     that asks `never` passes on its own; the end of the process finishes the run. Once the run has a PR, its record
     there is brought up to date (`delivery.keep_record`): every executor asks this after every step ends. `workflow`:
     the engine's workflow asking, which moves the run only while it is the run's (Moved)."""
-    with _one(run.id):
-        fresh = _reload(run.id)
-        _drives(fresh, workflow)
+    with driving(run.id, workflow) as fresh:
         nxt = _advance(project, fresh)
     delivery.keep_record(_reload(run.id))
     return nxt
@@ -1707,33 +1726,23 @@ def answer_refusal(outcomes: Sequence[str], approve_note: bool, outcome: str, pe
 
 
 def answer(project: sdlc.Project, run_id: str, step: str, outcome: str, who: str = "",
-           person: bool = False, note: str = "", again: bool = False, workflow: str = "") -> dict[str, Any]:
+           person: bool = False, note: str = "", workflow: str = "") -> dict[str, Any]:
     """A human step's answer: one of the step's outcomes, which picks its exit; recorded with who gave it and whether
     a person did (what a production step relies on). `note`: the person's words, kept with the step. With `approved`
     they go to later agent steps (not at a decision bound to the head: nothing is changed after it); `revise` needs
-    them and a person; with the others they are for the step that runs again (`feedback`). `again`: the engine is trying
-    the same answer a second time, so one already recorded stands. `workflow`: the engine's workflow the run goes on in
-    from here; an answer it takes records it as the run's, under the run's lock with the answer itself, so the one that
+    them and a person; with the others they are for the step that runs again (`feedback`). An answer is given once: a
+    second finds nothing waiting and is refused. `workflow`: the engine's workflow the run goes on in from here; an answer it takes records it as the run's, under the run's lock with the answer itself, so the one that
     drove the run before reads it gone on (Moved) whichever comes first: its wait, or the answer."""
-    with _one(run_id):
-        done = _answer(project, _reload(run_id), step, outcome, who, person, note, again)
-        if workflow:  # taken: the run goes on in this workflow now (a refused answer takes nothing over)
-            runlog.set_workflow(run_id, workflow)
-        return done
+    with taking_over(run_id, workflow):
+        return _answer(project, _reload(run_id), step, outcome, who, person, note)
 
 
-def _answer(project: sdlc.Project, run: runlog.Run, step: str, outcome: str, who: str, person: bool, note: str,
-            again: bool) -> dict[str, Any]:
+def _answer(project: sdlc.Project, run: runlog.Run, step: str, outcome: str, who: str, person: bool,
+            note: str) -> dict[str, Any]:
     run_id = run.id
-    if again and run.steps and (last := run.steps[-1]).ended and (last.step, last.result, last.who) == (step, outcome, who):
-        _keep_words(run_id, last, step, note)
-        return {"step": step, "ok": True, "result": outcome}
-    if again and outcome == STOP and run.steps and (last := run.steps[-1]).ended and last.step == step \
-            and last.cause == runlog.BUDGET:  # a stop already ended the step
-        return {"step": step, "ok": True, "result": outcome}
     entry = _expected(_advance(project, run), run, step, ("human", "agent", "script"))
     if entry["kind"] != "human":
-        return _answer_asked(project, run, step, outcome, who, person, note, again)
+        return _answer_asked(project, run, step, outcome, who, person, note)
     if said := answer_refusal(entry["outcomes"], takes_note(entry), outcome, person, note):
         raise FlowError(said)
     if run.open_step is None:
@@ -1751,12 +1760,12 @@ def asked_outcomes(run_id: str, step: str) -> list[str]:
         else [ANSWERED]
 
 
-def _answer_asked(project: sdlc.Project, run: runlog.Run, step: str, outcome: str, who: str, person: bool, note: str,
-                  again: bool) -> dict[str, Any]:
+def _answer_asked(project: sdlc.Project, run: runlog.Run, step: str, outcome: str, who: str, person: bool,
+                  note: str) -> dict[str, Any]:
     """The answer to the question an agent step is blocked on: kept for its session, which goes on with it; the step
     stays open, and its brief goes: it no longer waits. Past its budget, `stop` ends the step failed, class `budget`.
     The person's wait is kept in the run log (a `runlog.WAITED` hook of the step), where the ruler counts it as
-    theirs. Given again (the engine's retry), the answer already kept stands."""
+    theirs."""
     from . import brief
 
     kind = agentsession.waiting_kind(run.id, step)
@@ -1766,10 +1775,8 @@ def _answer_asked(project: sdlc.Project, run: runlog.Run, step: str, outcome: st
     words = note.strip()[:NOTE_LIMIT] or outcome
     kept = agentsession.answer(run.id, step, words, who)
     if kept is None:
-        last = (agentsession.asks(run.id, step) or [{}])[-1]
-        if not (again and last.get("answer") == words):
-            raise FlowError(f"step `{step}` asks nothing: it is not waiting for an answer")
-    elif (row := run.open_step) is not None:
+        raise FlowError(f"step `{step}` asks nothing: it is not waiting for an answer")
+    if (row := run.open_step) is not None:
         waited = flowstats.seconds(kept["asked"], kept["answered"]) or 0.0
         runlog.hook(run.id, row.seq, runlog.WAITED, "a person's answer to its question", "person", 0, waited)
         if kind == agentsession.OVER_BUDGET and outcome == CONTINUE:  # one more budget for the step in this run
@@ -3072,9 +3079,7 @@ def wait_for_person(run_id: str, step: str, project: sdlc.Project | None = None,
     workflow waiting, which records nothing once an answer took the run over (Moved)."""
     from . import brief
 
-    with _one(run_id):  # a second `next` waits here and opens nothing; so does an answer (`answer`), whichever is first
-        fresh = _reload(run_id)
-        _drives(fresh, workflow)
+    with driving(run_id, workflow) as fresh:  # a second `next`, and an answer (`answer`), wait here: whichever is first
         if question:
             if fresh.open_step is None or fresh.open_step.step != step:
                 raise FlowError(f"step `{step}` is not the open step of run `{run_id}`: it cannot ask")

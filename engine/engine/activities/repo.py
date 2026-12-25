@@ -4,10 +4,12 @@ report, clean up. Each is safe to repeat, and none blocks the worker's event loo
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 import subprocess
 import sys
 from pathlib import Path
+from collections.abc import AsyncIterator
 from typing import Any
 
 from temporalio import activity
@@ -15,11 +17,28 @@ from temporalio.exceptions import ApplicationError
 
 from engine import process, steps
 from engine.factory import config, runner
+from engine.factory import flow as factory_flow
 from engine.models import RunPaths, StepInput, StepResult
 
 NOT_OPTED_IN = steps.NOT_OPTED_IN
 HEARTBEAT_EVERY = 30.0
 RUN_PREFIX = 8  # a run's files and branch carry this much of its run ID
+
+
+@contextlib.asynccontextmanager
+async def gone_on(run_id: str) -> AsyncIterator[str]:
+    """Where an activity changes the run `run_id` only while its workflow is the run's (flow.driving): the run's lock is
+    taken on a thread and held for the block, so a take-over (an answer, a resume) waits for it. Yields "" while the
+    run is this workflow's, else the workflow it went on in, and the block then changes nothing. "" run_id: no run."""
+    stack = contextlib.ExitStack()
+    other = ""
+    if run_id:
+        try:
+            await asyncio.to_thread(stack.enter_context, factory_flow.driving(run_id, activity.info().workflow_id))
+        except factory_flow.Moved as e:
+            other = e.workflow
+    with stack:
+        yield other
 
 
 def run_env(cfg: Any, paths: RunPaths, run_name: str) -> dict[str, str]:
@@ -69,7 +88,8 @@ async def prepare_worktree(inp: StepInput) -> StepResult:
 
 @activity.defn(name="deliver_report")
 async def deliver_report(inp: StepInput) -> StepResult:
-    """The agent's digest (its report file, else its last message), sent with the repo's `[report] with`."""
+    """The agent's digest (its report file, else its last message), sent with the repo's `[report] with`; not once
+    another workflow took the run over (`gone_on`): that one sends it at its end."""
 
     def go() -> StepResult:
         cfg = _repo_config(inp.repo, Path(inp.paths.worktree).name)
@@ -81,13 +101,14 @@ async def deliver_report(inp: StepInput) -> StepResult:
             runner.deliver(cfg, report, Path(inp.paths.worktree), run_env(cfg, inp.paths, log.stem), log)
         return StepResult(ok=True, message=f"report {report}")
 
-    return await asyncio.to_thread(go)
+    async with gone_on(inp.run_id) as other:
+        return StepResult(ok=True, message=f"the run goes on in {other}") if other else await asyncio.to_thread(go)
 
 
 @activity.defn(name="remove_worktree")
 async def remove_worktree(inp: StepInput) -> StepResult:
     """Stop any agent still in the worktree, then remove it and its local branches unless a commit would be lost; a
-    missing worktree is success."""
+    missing worktree is success. Not once another workflow took the run over (`gone_on`): the worktree is that one's."""
 
     def go() -> StepResult:
         cfg = _repo_config(inp.repo, Path(inp.paths.worktree).name)
@@ -98,4 +119,5 @@ async def remove_worktree(inp: StepInput) -> StepResult:
                 log.write(f"\nfactory engine: stopped an agent still running in the worktree (pid {stale})\n")
             return StepResult(ok=True, message=runner.cleanup(cfg, Path(inp.paths.worktree), inp.paths.branch, log))
 
-    return await asyncio.to_thread(go)
+    async with gone_on(inp.run_id) as other:
+        return StepResult(ok=True, message=f"the run goes on in {other}") if other else await asyncio.to_thread(go)

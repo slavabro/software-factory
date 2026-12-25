@@ -55,7 +55,7 @@ from temporalio.service import RPCError, RPCStatusCode
 
 from engine import discuss, factory
 from engine import process, sleeps
-from engine.activities.repo import HEARTBEAT_EVERY
+from engine.activities.repo import HEARTBEAT_EVERY, gone_on
 from engine import settings as settings_mod
 from engine.recorded import recorded
 from engine.factory import agentsession, config, identity, install
@@ -442,7 +442,14 @@ class FlowActivities:
     async def flow_close(self, inp: FlowStepInput) -> FlowStepResult:
         """A run has ended: once it failed the way an earlier failed run of the process in a row did (once for each
         cause, flow.failed_before), pause its schedules with a note (a person looks, then resumes them). Then its end
-        is told, as events."""
+        is told, as events. Not once another workflow took the run over (a resume while this one cleaned up): the run,
+        its pin and its sessions are that one's (`gone_on`)."""
+        async with gone_on(inp.run_id) as other:
+            if other:
+                return FlowStepResult(ok=True, message=f"the run goes on in {other}")
+            return await self._closing(inp)
+
+    async def _closing(self, inp: FlowStepInput) -> FlowStepResult:
         try:
             closed = await self._close(inp)
             await self._freed(inp.ref, inp.run_id, "run.ended")
@@ -542,7 +549,8 @@ class FlowActivities:
     @activity.defn(name="flow_fail")
     async def flow_fail(self, inp: FlowStepInput) -> FlowStepResult:
         """The workflow failed outside any step. The run must not stay open (the Desk would say Running for ever and refuse a
-        new run on the work): its open step and the run end `failed`, and the reason is kept where a person reads it."""
+        new run on the work): its open step and the run end `failed`, and the reason is kept where a person reads it.
+        Not once another workflow took the run over (`gone_on`): the run goes on there."""
         def go() -> None:
             run = runlog.get(inp.run_id)
             if run is None or run.ended:
@@ -554,7 +562,10 @@ class FlowActivities:
             report_current(inp.ref, inp.run_id)
             factory_flow.unpin_run(Path(inp.ref.repo), inp.run_id)
 
-        await asyncio.to_thread(go)
+        async with gone_on(inp.run_id) as other:
+            if other:
+                return FlowStepResult(ok=True, message=f"the run goes on in {other}")
+            await asyncio.to_thread(go)
         await self.ended(inp)
         await self._freed(inp.ref, inp.run_id, "run.ended")
         return FlowStepResult(ok=True, message=inp.problem[:200])
@@ -563,12 +574,14 @@ class FlowActivities:
     async def flow_resume(self, inp: FlowStepInput) -> FlowStepResult:
         """A run the engine failed between steps goes on in this workflow, on the flow as merged now (its pin went
         when it ended). Tried again, it finds the run open and only says so again."""
+        workflow_id = activity.info().workflow_id
+
         def go() -> None:
-            try:
-                runlog.reopen(inp.run_id)
+            try:  # it takes the run over: a workflow still cleaning up after the run's end leaves it be (gone_on)
+                with factory_flow.taking_over(inp.run_id, workflow_id):
+                    runlog.reopen(inp.run_id)
             except runlog.RunLogError as e:
                 raise _flow_error(e) from None
-            runlog.set_workflow(inp.run_id, activity.info().workflow_id)
             factory_flow.pin_run(Path(inp.ref.repo), inp.run_id, f"origin/{config.default_branch(Path(inp.ref.repo))}")
             report_current(inp.ref, inp.run_id)
 
@@ -737,7 +750,7 @@ class FlowActivities:
             with merged(inp.ref, inp.run_id) as project:
                 try:  # the run goes on in this workflow now: the answer records it as the run's
                     factory_flow.answer(project, inp.run_id, inp.step, inp.outcome, inp.who, inp.person, inp.note,
-                                        again=activity.info().attempt > 1, workflow=activity.info().workflow_id)
+                                        workflow=activity.info().workflow_id)
                 except factory_flow.FlowError as e:
                     raise _flow_error(e) from None
             runlog.wait_for_place(inp.run_id)  # it goes on: it takes a run place again before it works (flow_place)
