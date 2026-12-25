@@ -245,14 +245,20 @@ def naming(cfg: Config, target: str, subject: str) -> tuple[str, str]:
     return found.display(subject), mention
 
 
+def found(cfg: Config, target: str, subject: str) -> Subject | None:
+    """The run's subject as its target finds it (a task's title and kind), None when it has none or it cannot be read."""
+    of = BY_KEY.get(target)
+    if of is None or of.find is None or not subject:
+        return None
+    with contextlib.suppress(*UNREAD):
+        return of.find(cfg, subject)
+    return None
+
+
 def title(cfg: Config, target: str, subject: str) -> str:
     """The subject's own title ("Export to CSV"), "" when it has none or it cannot be read."""
-    found = BY_KEY.get(target)
-    if found is None or found.find is None or not subject:
-        return ""
-    with contextlib.suppress(*UNREAD):
-        return str(found.find(cfg, subject).title)
-    return ""
+    got = found(cfg, target, subject)
+    return got.title if got else ""
 
 
 def port_of(target: Target, needs: str) -> Port | None:

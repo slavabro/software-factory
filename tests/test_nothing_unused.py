@@ -52,7 +52,7 @@ class Settings(unittest.TestCase):
     SECTIONS = {"upgrade": config.Upgrade, "merge": config.Merge, "dispatch": config.Dispatch,
                 "limits": config.Limits, "landing": config.Landing, "specs": config.Specs, "sdlc": config.Sdlc,
                 "files": config.Files, "review": config.Review, "efficiency": config.Efficiency,
-                "practices": config.Practices}
+                "practices": config.Practices, "commits": config.Commits}
 
     def test_the_sections_listed_are_every_section_the_loader_builds_from_a_dataclass(self):
         built = {s for s, keys in config.SECTIONS.items() if s in self.SECTIONS}
