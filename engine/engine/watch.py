@@ -21,10 +21,11 @@ held back by its debounce and by the open run, not by a timer:
 - **One at a time.** No event of a kind starts flows on an environment while a run an earlier one started there is open.
   A change either rule keeps from the flows is still sent to the project's support, whose case log joins it
   (`EmitInput.listeners`).
-- **At least once, never twice.** What was seen, and each event not yet sent, is kept in the engine's state
-  (`<state>/production-events.v<N>/<project>.json`, the folder named by sfactory/stores.py, written whole and
-  atomically) before anything is sent. An event that couldn't be sent is sent again next turn, under the same id,
-  which starts each listening flow at most once (flows.emit with an `id`). A file that can't be read is set aside and the next turn takes stock again: said once
+- **At least once, never twice.** Each event is kept in the engine's one outbox for news (`flows.owe`, the owed
+  folder a run's news uses too) before what was seen moves (`<state>/production-events.v<N>/<project>.json`, the
+  folder named by sfactory/stores.py, written whole and atomically), then sent (`flows.send_owed`). An event that
+  couldn't be sent is sent again next turn, or by the upkeep pass, under the same id, which starts each listening
+  flow at most once (flows.emit with an `id`). An older engine's `unsent` list is moved into the outbox once. A file that can't be read is set aside and the next turn takes stock again: said once
   in the action log, and a finding on the product's Production page.
 Every event names its `environment` and `instance`, so a trigger `"on": "environment"` runs on it.
 
@@ -151,7 +152,7 @@ def changes(views: Iterable[Any], state: dict[str, Any], now: datetime,
         seen[inst.key] = mine
         if {k: mine.get(k) for k in HELD} != before and inst.environment not in looks:
             looks.append(inst.environment)
-    return out, {"seen": seen, "unsent": list(state.get("unsent", [])), "looks": looks}
+    return out, {"seen": seen, "looks": looks}
 
 
 async def _with_asked(client: Any, root: Path, p: Any, said: list[str]) -> list[Any]:
@@ -253,7 +254,7 @@ async def _look(client: Any, project: str, environment: str) -> None:
 
 async def watch(client: Any, settings: EngineSettings, readings: Readings) -> list[str]:
     """One turn: every product a flow listens to production for, or whose record takes requests (a rollout reads what
-    is held of it), read, its changes kept, then every event not yet sent, sent, and every look. One product's failure
+    is held of it), read, its changes kept, then every event owed, sent, and every look. One product's failure
     is said and never stops the others."""
     from engine.activities import flows as flow_acts
     from engine.models import EmitInput
@@ -274,6 +275,7 @@ async def watch(client: Any, settings: EngineSettings, readings: Readings) -> li
     prod = await asyncio.to_thread(production.read, settings, readings, None, lambda project, d: project in roots,
                                    False)
     said: list[str] = []
+    owed: list[tuple[str, str]] = []  # (its id, what it is) of each event this turn kept to send
     for p in prod.products:
         if p.problem or p.project not in roots:
             continue
@@ -285,24 +287,15 @@ async def watch(client: Any, settings: EngineSettings, readings: Readings) -> li
             views = await _with_asked(client, root, p, said)
             events, state = changes(views, before, datetime.now(timezone.utc), quiet)
             events = events if listens else []  # held for its rollouts only: no flow takes them
-            for ev in events:
+            for ev in [*before.get("unsent", []), *events]:  # an older engine's unsent news, moved once, and the new
                 where = f"{p.project}/{ev['data']['environment']}/{ev['data']['instance']}"
-                ops.log_action(settings, "engine", "production-event", where, None, ev["event"])
-            state["unsent"] += events
-            _write(path, state)  # before sending: an event is kept until it is sent
-            left = []
-            for ev in state["unsent"]:
-                where = f"{p.project}/{ev['data']['environment']}/{ev['data']['instance']}"
-                try:
-                    started = await flow_acts.emit(client, settings, EmitInput(
-                        event=ev["event"], repo=str(root), data=ev["data"], id=ev["id"],
-                        at=ev.get("at", ""), listeners=ev.get("flows", True)))
-                except Exception as e:  # noqa: BLE001 — kept, and sent again next turn under the same id
-                    left.append(ev)
-                    said.append(f"{where}: {ev['event']} not sent yet: {str(e)[:200]}")
-                    continue
-                said.append(f"{where}: {ev['event']}, started {len(started.started)}"
-                            + (f" ({started.stopped})" if started.stopped else ""))
+                if ev in events:
+                    ops.log_action(settings, "engine", "production-event", where, None, ev["event"])
+                await asyncio.to_thread(flow_acts.owe, settings, EmitInput(
+                    event=ev["event"], repo=str(root), data=ev["data"], id=ev["id"], at=ev.get("at", ""),
+                    listeners=ev.get("flows", True)))  # kept before what was seen moves: sent at least once
+                owed.append((ev["id"], f"{where}: {ev['event']}"))
+            _write(path, state)
             waiting = []
             for environment in state["looks"]:
                 try:
@@ -310,8 +303,14 @@ async def watch(client: Any, settings: EngineSettings, readings: Readings) -> li
                 except Exception as e:  # noqa: BLE001 — kept, and sent again next turn
                     waiting.append(environment)
                     said.append(f"{p.project}/{environment}: look not sent yet: {str(e)[:200]}")
-            if left != state["unsent"] or waiting != state["looks"]:
-                _write(path, {**state, "unsent": left, "looks": waiting})
+            if waiting != state["looks"]:
+                _write(path, {**state, "looks": waiting})
         except Exception as e:  # noqa: BLE001 — one product's failure is said; the others go on
             said.append(f"{p.project}: production events not read: {str(e)[:300]}")
+    # Every product's news through the one outbox (flows.owed_folder), this turn's and what an earlier turn could not
+    # send: each under its own id, so a second send starts nothing twice; what fails stays owed for the next turn.
+    sent = set(await flow_acts.send_owed(client, settings))
+    if owed:
+        said += [f"{what}: {'sent' if event_id in sent else 'not sent yet, owed: sent at the next pass'}"
+                 for event_id, what in owed]
     return said

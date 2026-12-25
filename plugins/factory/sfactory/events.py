@@ -36,7 +36,6 @@ CI_HEADS = (FACTORY_HEADS, LANE_HEADS)  # the branches CI_BRANCH is about
 # Production's changes, sent by the engine's delivery control as it sees them (engine/watch.py), once per change
 PRODUCTION_EVENTS = ("production.down", "production.degraded", "production.recovered", "rollout.failed",
                      "rollout.succeeded", "release.paused")
-SEEN_LIMIT = 2000  # event ids a repo remembers
 FIRST_READ = "__read__:"  # + an event's name: it has been read once, so its later reads fire what is new
 SINCE = "__since__:"  # + a list's name, "=", and where its last read reached (GitHub's own time): read from there on
 
@@ -68,13 +67,18 @@ def commit_of(sha: str) -> str:
     return sha[:12]
 
 
-def _ci(runs: list[dict[str, Any]], names: tuple[str, str], branch: str, wanted: set[str], read_at: str) -> list[Event]:
+def _ci(runs: list[dict[str, Any]], names: tuple[str, str], branch: str, wanted: set[str], read_at: str,
+        ended_since: str = "") -> list[Event]:
     """The finished CI runs as the (failed, passed) events `names`. `branch`: the one they ran on ("": each its own,
-    only the factory's runs' and the lane's candidates'). A run tried again is news again."""
+    only the factory's runs' and the lane's candidates'). A run tried again is news again. `ended_since`: where the
+    last read's finished runs reached (GitHub's own time); a run that finished before it was told then, and is not
+    an event again however often its list shows it."""
     out = []
     for run in runs:
         head = branch or str(run.get("headBranch", ""))
         if run.get("status") != "completed" or not (branch or head.startswith(CI_HEADS)):
+            continue
+        if ended_since and str(run.get("updatedAt") or "") < ended_since:
             continue
         ended = str(run.get("conclusion", ""))
         name = names[1] if ended == "success" else names[0] if ended in (
@@ -116,7 +120,7 @@ def git_conflicts(root: Path) -> Conflicts:
     return ask
 
 
-PR_FIELDS = "number,state,headRefName,headRefOid,title,url,mergedAt,updatedAt"
+PR_FIELDS = "number,state,headRefName,headRefOid,title,url,mergedAt,closedAt,updatedAt"
 PR_ENDS = ("pr.merged", "pr.closed")  # how a pull request ends: merged, or closed without
 
 
@@ -125,10 +129,15 @@ def _pr_data(pr: dict[str, Any]) -> dict[str, str]:
             "url": str(pr.get("url", ""))}
 
 
-def _pr_ended(pr: dict[str, Any], wanted: set[str], read_at: str) -> list[Event]:
-    """`pr.merged` or `pr.closed` when the pull request ended so and the name is wanted; nothing while it is open."""
+def _pr_ended(pr: dict[str, Any], wanted: set[str], read_at: str, since: str = "") -> list[Event]:
+    """`pr.merged` or `pr.closed` when the pull request ended so and the name is wanted; nothing while it is open.
+    `since`: where the last read of the list reached; one that ended before it was told then, however often the list
+    shows it again (a comment on it, a label)."""
     name = "pr.merged" if pr.get("mergedAt") else "pr.closed" if pr.get("state") == "CLOSED" else ""
     if name not in wanted:
+        return []
+    ended = str(pr.get("mergedAt") or pr.get("closedAt") or pr.get("updatedAt") or "")
+    if since and ended < since:
         return []
     return [Event(name, f"{name}:#{pr['number']}", _pr_data(pr), str(pr.get("updatedAt") or read_at))]
 
@@ -183,7 +192,7 @@ def _pr_of(pr: dict[str, Any]) -> dict[str, Any]:
     state = "MERGED" if pr.get("merged_at") else str(pr.get("state", "")).upper()
     return {"number": pr["number"], "state": state, "headRefName": (pr.get("head") or {}).get("ref", ""),
             "title": pr.get("title", ""), "url": pr.get("html_url", ""), "mergedAt": pr.get("merged_at"),
-            "updatedAt": pr.get("updated_at"), "createdAt": pr.get("created_at")}
+            "closedAt": pr.get("closed_at"), "updatedAt": pr.get("updated_at"), "createdAt": pr.get("created_at")}
 
 
 def _reached(items: list[dict[str, Any]], stamp: str, before: str) -> str:
@@ -198,16 +207,36 @@ def _runs_reached(runs: list[dict[str, Any]], before: str) -> str:
     return min(going) if going else _reached(runs, "createdAt", before)
 
 
+def _ended_reached(runs: list[dict[str, Any]], before: str) -> str:
+    """Where a CI list's finished runs reached: the newest finish read, else where it was."""
+    return _reached([r for r in runs if r.get("status") == "completed"], "updatedAt", before)
+
+
+def _labeled(root: Path, gh: str, issue: dict[str, Any], since: str) -> list[str]:
+    """The issue's labels added at or after `since` and on it still, from its own timeline (GitHub's "labeled" events,
+    each with when it happened): a label it has had since before is not news however often the issue changes."""
+    on = {str(label.get("name", "")) for label in issue.get("labels") or []}
+    try:
+        timeline = gh_mod.api_all(root, f"repos/{{owner}}/{{repo}}/issues/{issue['number']}/events", run_=_runner(gh))
+    except gh_mod.GhError as e:
+        raise EventReadError(f"gh api issues/{issue['number']}/events failed: {e}") from None
+    added = {str((e.get("label") or {}).get("name", "")) for e in timeline
+             if isinstance(e, dict) and e.get("event") == "labeled" and str(e.get("created_at", "")) >= since}
+    return sorted(on & added)
+
+
 def read(root: Path, default_branch: str, wanted: set[str], gh: str = "gh",
-         conflicts: Conflicts | None = None, since: MutableMapping[str, str] | None = None,
-         waited: Iterable[int] = ()) -> list[Event]:
+         conflicts: Conflicts | None = None, since: MutableMapping[str, str] | None = None) -> list[Event]:
     """The GitHub events `wanted` names, as GitHub shows them now. A pull request the forge says conflicts is
     `pr.conflicted` only once git says so too (`conflicts`, default: git in `root`): one git merges clean is behind,
     and one git cannot be asked about yet fires nothing. `since` (since_of: where each list's last read reached) is
     where each list is read from, to its end, and is moved to where this read reached; none for a list: its newest
-    page, as its first read takes stock. What stands now (the open pull requests) is read whole each time. Each pull
-    request a run waits on (`waited`, by number) is read by itself too (`read_pr`), so it is heard however far back
-    it is."""
+    page, as its first read takes stock. What stands now (the open pull requests) is read whole each time.
+
+    An item a list shows again (a pull request or an issue changed since, a CI run read again while an older one
+    goes on) is news only for what happened to it since the last read reached: a pull request merged or closed, a
+    run finished (`<list>.ended`: where its finished runs reached), a label added (the issue's own timeline). So the
+    reader needs no memory of what it sent besides where each list reached."""
     out: list[Event] = []
     read_at = datetime.now(timezone.utc).isoformat(timespec="seconds")
     since = {} if since is None else since
@@ -218,17 +247,19 @@ def read(root: Path, default_branch: str, wanted: set[str], gh: str = "gh",
             if "pr.opened" in wanted and str(pr.get("createdAt") or "") >= since.get("pr", ""):  # opened since
                 out.append(Event("pr.opened", f"pr.opened:#{pr['number']}", _pr_data(pr),
                                  str(pr.get("updatedAt") or read_at)))
-            out += _pr_ended(pr, wanted, read_at)
+            out += _pr_ended(pr, wanted, read_at, since.get("pr", ""))
         since["pr"] = _reached(prs, "updated_at", since.get("pr", ""))
     if wanted & set(CI_MAIN):
         runs = _runs(root, gh, since.get("ci.main", ""), "run", "list", "--branch", default_branch, "--json",
                        CI_FIELDS)
-        out += _ci(runs, CI_MAIN, default_branch, wanted, read_at)
+        out += _ci(runs, CI_MAIN, default_branch, wanted, read_at, since.get("ci.main.ended", ""))
         since["ci.main"] = _runs_reached(runs, since.get("ci.main", ""))
+        since["ci.main.ended"] = _ended_reached(runs, since.get("ci.main.ended", ""))
     if wanted & set(CI_BRANCH):
         runs = _runs(root, gh, since.get("ci.branch", ""), "run", "list", "--json", CI_FIELDS)
-        out += _ci(runs, CI_BRANCH, "", wanted, read_at)
+        out += _ci(runs, CI_BRANCH, "", wanted, read_at, since.get("ci.branch.ended", ""))
         since["ci.branch"] = _runs_reached(runs, since.get("ci.branch", ""))
+        since["ci.branch.ended"] = _ended_reached(runs, since.get("ci.branch.ended", ""))
     if wanted & set(PR_STATES):
         for pr in gh_mod.every(lambda n: _gh(root, gh, "pr", "list", "--state", "open", "--limit", str(n), "--json",
                                              "number,url,headRefName,headRefOid,baseRefOid,mergeable,mergeStateStatus")):
@@ -249,17 +280,12 @@ def read(root: Path, default_branch: str, wanted: set[str], gh: str = "gh",
             if "issue.opened" in wanted and str(issue.get("created_at") or "") >= since.get("issue", ""):
                 out.append(Event("issue.opened", f"issue.opened:#{issue['number']}", data, at))
             if "issue.labeled" in wanted:
-                for label in issue.get("labels") or []:
-                    name = str(label.get("name", ""))
+                names = (_labeled(root, gh, issue, since["issue"]) if since.get("issue")
+                         else [str(label.get("name", "")) for label in issue.get("labels") or []])  # first: stock
+                for name in names:
                     out.append(Event("issue.labeled", f"issue.labeled:#{issue['number']}:{name}", {**data, "label": name},
                                      at))
         since["issue"] = _reached(issues, "updated_at", since.get("issue", ""))
-    have = {e.id for e in out}
-    for number in sorted(set(waited)):
-        for e in read_pr(root, number, wanted, gh):
-            if e.id not in have:  # the lists showed it already: the same event under the same id
-                have.add(e.id)
-                out.append(e)
     return out
 
 
@@ -281,28 +307,27 @@ def new(events: list[Event], seen: list[str], wanted: set[str],
         since: MutableMapping[str, str] | None = None) -> tuple[list[Event], list[str]]:
     """The events not fired before, and the seen list to keep, with where each list's read reached (`since`, as `read`
     moved it; None: as `seen` kept it). The first read of an event's name (`wanted`: the names read) fires nothing:
-    what is already there is history, not news. A name one of whose ids is kept has been read."""
+    what is already there is history, not news. A name one of whose ids is kept has been read.
+
+    The ids kept are this read's own: `read` gives an item's event again only while it lies where the last read
+    reached (the same second), so those are all a later read can repeat. The seen list holds what one read gives,
+    however long the repo's history is."""
     reached = since_of(seen) if since is None else since
     seen = [i for i in seen if not i.startswith(SINCE)]
     names = {i.partition(":")[0] for i in seen if not i.startswith(FIRST_READ)}
     read_before = names | {i.removeprefix(FIRST_READ) for i in seen if i.startswith(FIRST_READ)}
-    ids = dict.fromkeys(i for i in seen if ":" in i and not i.startswith(FIRST_READ))
-    last = {pr: i for i in ids if (pr := _stands(i)[0])}  # the newest of each pull request's
+    before = {i for i in seen if ":" in i and not i.startswith(FIRST_READ)}
+    last = {pr: i for i in before if (pr := _stands(i)[0])}  # how each open pull request stood when last read
+    ids: dict[str, None] = {}
     fresh = []
     for ev in events:
         pr, says = _stands(ev.id)
-        if pr:
-            known = pr in last and _stands(last[pr])[1] == says
-            ids.pop(last.get(pr, ""), None)  # one per pull request, the newest at the end: it outlives the limit
-            last[pr] = ev.id
-            ids.pop(ev.id, None)
-        else:
-            known = ev.id in ids
-        ids.setdefault(ev.id)
+        known = (pr in last and _stands(last[pr])[1] == says) if pr else ev.id in before
+        ids[ev.id] = None  # how a pull request stands is read whole each time: kept as this read says it
         if not known and ev.name in read_before:
             fresh.append(ev)
     return fresh, ([FIRST_READ + name for name in sorted(read_before | wanted)]
-                   + [f"{SINCE}{k}={v}" for k, v in sorted(reached.items()) if v] + list(ids)[-SEEN_LIMIT:])
+                   + [f"{SINCE}{k}={v}" for k, v in sorted(reached.items()) if v] + list(ids))
 
 
 def load_seen(path: Path) -> list[str]:

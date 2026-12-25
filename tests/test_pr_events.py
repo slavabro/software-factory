@@ -94,15 +94,16 @@ class ReadOnePullRequest(Base):
                 self.assertEqual([(e.id, e.data) for e in heard],
                                  [(e.id, e.data) for e in events.read(self.base, "main", wanted, gh=gh)])
 
-    def test_a_pull_request_a_run_waits_on_is_heard_by_the_poll_however_far_back_it_is(self):
-        # the lists hold only the newest; #4 is past them, and a run waits on it: the poll reads it by its number
-        gh = self.gh({"pr view": a_pr("MERGED"), "pr list": []})
+    def test_a_pull_request_merged_after_the_cursor_is_heard_by_the_list_however_far_down_it_is(self):
+        # the list is read from where its last read reached to its end: #4, merged since, is far down it, past the
+        # 30 a list once held
+        others = [{**a_listed_pr(), "number": n, "updated_at": "2026-12-01T09:30:00Z"} for n in range(100, 160)]
+        gh = self.gh({"api -X": [*others, a_listed_pr("MERGED")], "pr view": a_pr("MERGED")})
         wanted = {"pr.merged", "pr.closed"}
-        self.assertEqual(events.read(self.base, "main", wanted, gh=gh), [])  # the lists alone miss it
-        heard = events.read(self.base, "main", wanted, gh=gh, waited=[4])
+        heard = events.read(self.base, "main", wanted, gh=gh, since={"pr": "2026-12-01T08:30:00Z"})
         self.assertEqual([e.id for e in heard], ["pr.merged:#4"])
+        self.assertFalse(any(c.startswith("pr view") for c in self.calls()))  # no second read of it by its number
         self.assertEqual([(e.id, e.data) for e in heard], [(e.id, e.data) for e in events.read_pr(self.base, 4, wanted, gh=gh)])
-        self.assertEqual(heard, events.read(self.base, "main", wanted, gh=gh, waited=[4, 4]))  # each once
 
     def test_the_pull_requests_runs_wait_on_are_known_by_their_number(self):
         self.assertEqual(events.pr_numbers([URL, "https://github.com/acme/app/pull/12/", "https://x/issues/3", ""]),

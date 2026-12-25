@@ -49,6 +49,8 @@ FACTORY = ROOT / "plugins" / "factory"
 SDLC = FACTORY / "sdlc"
 CODE = [FACTORY / "sfactory", ROOT / "engine" / "engine", ROOT / "runtime" / "factory_runtime"]
 ALLOWLIST = Path(__file__).with_name("values_allowlist")  # one file per area
+# Areas whose numbers are all gone, by file and name: neither comes back (the allowlist only shrinks)
+CLOSED = {"caps-and-views": "Caps, sizes and what a view shows"}
 
 # Where a person's settings are declared: a field there may be a chosen value, with its reason.
 SETTINGS = [FACTORY / "sfactory" / p for p in (
@@ -365,6 +367,12 @@ class Guard(unittest.TestCase):
         self.assertEqual(len(names), len(set(names)), "one area per name")
         for area in allowlist():
             self.assertTrue(area.get("name") and area.get("mechanism") and area.get("entries"), area)
+
+    def test_a_closed_area_takes_no_entry_again(self):
+        names = {a.get("name") for a in allowlist()}
+        for stem, name in CLOSED.items():
+            self.assertFalse((ALLOWLIST / f"{stem}.toml").exists(), f"{stem}: its area is closed")
+            self.assertNotIn(name, names, f"{name}: its area is closed")
 
     def test_each_settings_declaration_named_is_there(self):
         for path in SETTINGS:

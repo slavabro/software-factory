@@ -301,7 +301,7 @@ class WatchTest(WithRecord):
         sent: list[Any] = []
         self.assertEqual(self.turn(settings, sent), [])  # taking stock
         self.record.kept["production/us"] = [failed("51")]
-        self.assertEqual(self.turn(settings, sent), ["local/demo/production/us: rollout.failed, started 1"])
+        self.assertEqual(self.turn(settings, sent), ["local/demo/production/us: rollout.failed: sent"])
         self.assertEqual(sent[0][2]["environment"], "production")  # `on: environment` runs on it
         self.assertEqual(self.turn(settings, sent), [])
         self.assertEqual(len(sent), 1)
@@ -315,11 +315,27 @@ class WatchTest(WithRecord):
         self.turn(settings, sent)
         self.record.kept["production/us"] = [failed("51")]
         said = self.turn(settings, sent, fail=True)
-        self.assertIn("rollout.failed not sent yet", said[0])
-        self.assertEqual(len(json.loads(watch.state_path(settings, PROJECT).read_text())["unsent"]), 1)
+        self.assertIn("rollout.failed: not sent yet", said[0])
+        self.assertEqual(len(list(flow_acts.owed_folder(settings).glob("*.json"))), 1)  # the one outbox keeps it
+        self.assertNotIn("unsent", json.loads(watch.state_path(settings, PROJECT).read_text()))
         self.turn(settings, sent)
         self.assertEqual([(e, i) for e, i, _ in sent], [("rollout.failed", "rollout.failed:production/us:51")])
-        self.assertEqual(json.loads(watch.state_path(settings, PROJECT).read_text())["unsent"], [])
+        self.assertEqual(list(flow_acts.owed_folder(settings).glob("*.json")), [])
+
+    def test_an_older_engines_unsent_news_moves_to_the_outbox_once_and_is_sent(self):
+        settings = self.settings()
+        sent: list[Any] = []
+        self.turn(settings, sent)  # taking stock
+        path = watch.state_path(settings, PROJECT)
+        kept = json.loads(path.read_text())
+        old = {"id": "rollout.failed:production/us:50", "event": "rollout.failed", "at": "2026-12-01T08:00:00+00:00",
+               "data": {"environment": "production", "instance": "us", "release": "50"}}
+        path.write_text(json.dumps({**kept, "unsent": [old]}))  # as an engine before the one outbox left it
+        self.turn(settings, sent)
+        self.assertEqual([i for _, i, _ in sent], ["rollout.failed:production/us:50"])
+        self.assertNotIn("unsent", json.loads(path.read_text()))  # moved once
+        self.turn(settings, sent)
+        self.assertEqual(len(sent), 1)  # never twice
 
     def test_an_unreadable_record_is_set_aside_said_once_and_stock_taken_again(self):
         settings = self.settings()
