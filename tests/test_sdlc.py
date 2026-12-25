@@ -1099,5 +1099,18 @@ class ProjectDefault(Project):
         self.assertIn("Sample (own), runs in engine\n", self.run_cli("show", "own")[1])
 
 
+class SupportResolve(unittest.TestCase):
+    def test_the_resolver_leaves_the_tests_to_the_verify_step_after_it(self):
+        """Engineering rules §7: the flow's next step runs the project's checks on the merge and sends a failure back,
+        so the agent is not told to run tests itself."""
+        steps = sdlc.shipped("support-sync")["steps"]
+        ids = [s["id"] for s in steps]
+        verify = steps[ids.index("resolve") + 1]
+        self.assertEqual((verify["block"], verify["on_fail"]), ("factory:verify", {"back_to": "resolve"}))
+        text = (Path(__file__).resolve().parents[1] / "plugins/factory/skills/support-resolve/SKILL.md").read_text()
+        self.assertNotRegex(text, r"(?i)\brun the tests\b")
+        self.assertIn("the next step runs the project's checks", text)
+
+
 if __name__ == "__main__":
     unittest.main()

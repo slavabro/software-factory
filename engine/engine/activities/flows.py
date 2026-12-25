@@ -297,6 +297,7 @@ class FlowActivities:
                 return FlowNext(state="done", result=str(nxt.get("result") or ""), paths=paths)
             entry = nxt["step"]
             after_world = not nxt["open"] and factory_flow.world_retry(run, entry["id"])
+            after_sleep = not nxt["open"] and factory_flow.slept_retry(run, entry["id"])
             prompt = model = resume_from = fallback = ""
             minutes = 30
             if entry["kind"] == "agent":
@@ -314,6 +315,8 @@ class FlowActivities:
                     prompt, fallback = answered, f"{prompt}\n\n{answered}"
                 elif after_world:  # the world failed its last try, not the work: its own session goes on from there
                     prompt, fallback = factory_flow.WORLD_GO_ON, prompt
+                elif after_sleep:  # the machine slept through its last try: its own session goes on, at once
+                    prompt, fallback = factory_flow.SLEPT_GO_ON, prompt
                 elif not nxt["open"] and (going_on := factory_flow.goes_on(project, run, entry)):
                     # back with nothing sent back (a wider scope a person approved): its session does what is left
                     prompt, fallback = going_on, prompt
