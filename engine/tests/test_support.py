@@ -1234,7 +1234,7 @@ class Sweeps(Department):
         run = runlog.start(PROJECT, str(self.repo), "works", executor="engine")
         pipe = {"id": 5, "name": "CI", "status": "in_progress", "conclusion": None, "head_branch": "main", "head_sha": "a",
                 "event": "push", "created_at": stamp(service.now() + dt.timedelta(minutes=1))}
-        (self.base / "gh.json").write_text(json.dumps({"actions/runs": {"workflow_runs": [pipe]}}))
+        (self.base / "gh.json").write_text(json.dumps({"actions/runs": {"workflow_runs": [pipe]}, "actions/runs/5": pipe}))
         for watch, event, data in ((f"run/{run.id}", "support.reported", {"key": "a", "title": "a"}),
                                    ("pipeline/5", "support.reported", {"key": "b", "title": "b"}),
                                    (model.NEXT, "run.failed", {"flow": "works"}),
@@ -1244,8 +1244,8 @@ class Sweeps(Department):
             self.log.move(case.id, lambda c, w=watch: model.waits(c, "r", model.VERIFY, at, self.support.policy, w, "it"))
         self.assertEqual((await self.facts()).ended, frozenset())
         runlog.finish(run.id, "failed")
-        (self.base / "gh.json").write_text(json.dumps({"actions/runs": {"workflow_runs": [
-            {**pipe, "status": "completed", "conclusion": "success"}]}}))
+        done = {**pipe, "status": "completed", "conclusion": "success"}
+        (self.base / "gh.json").write_text(json.dumps({"actions/runs": {"workflow_runs": [done]}, "actions/runs/5": done}))
         self.assertEqual((await self.facts()).ended,
                          {(1, f"run/{run.id}"), (2, "pipeline/5"), (3, model.NEXT), (4, model.NEXT)})
 

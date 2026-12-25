@@ -483,17 +483,19 @@ LANDED, NOT_LANDED, NOT_CHECKED = "landed", "not landed", "not checked"
 
 
 def merged_branches(root: str, refresh_hours: float = LANDED_REFRESH_HOURS, now: dt.datetime | None = None,
-                    gh: Callable[[str], list[dict] | None] | None = None) -> set[str] | None:
-    """Head branches of the repo's merged PRs (cached in the usage store), or None when `gh` can't tell."""
+                    gh: Callable[[str, str], list[dict] | None] | None = None) -> set[str] | None:
+    """Head branches of the repo's merged PRs (kept in the usage store), or None when `gh` can't tell. Each read asks
+    only for what merged since the day of the last good one (`gh(root, since)`, "" the first time) and adds it to
+    what is kept: the work follows what changed, not the repo's history."""
     now = now or dt.datetime.now(dt.timezone.utc)
     con = usage.connect()
     try:
         row = con.execute("SELECT fetched_at, ok FROM pr_fetch WHERE root=?", (root,)).fetchone()
         fresh = row and (now - dt.datetime.fromisoformat(row[0])).total_seconds() < refresh_hours * 3600
         if not fresh:
-            prs = (gh or _gh_merged)(root)
+            last = con.execute("SELECT fetched_at FROM pr_fetch WHERE root=? AND ok=1", (root,)).fetchone()
+            prs = (gh or _gh_merged)(root, last[0][:10] if last else "")
             if prs is not None:
-                con.execute("DELETE FROM prs WHERE root=?", (root,))
                 con.executemany("INSERT OR REPLACE INTO prs VALUES(?,?,?,?)",
                                 [(root, p["headRefName"], p.get("number"), p.get("mergedAt")) for p in prs])
             con.execute("INSERT OR REPLACE INTO pr_fetch VALUES(?,?,?)", (root, now.isoformat(), int(prs is not None)))
@@ -506,16 +508,18 @@ def merged_branches(root: str, refresh_hours: float = LANDED_REFRESH_HOURS, now:
         con.close()
 
 
-def _gh_merged(root: str) -> list[dict] | None:
+def _gh_merged(root: str, since: str) -> list[dict] | None:
+    """The pull requests merged on or after the day `since` ("": every one), all of them."""
     def read(limit: int) -> list[Any]:
         out = gh_mod.call(Path(root), "pr", "list", "--state", "merged", "--limit", str(limit), "--json",
-                          "number,headRefName,mergedAt", timeout=60)
+                          "number,headRefName,mergedAt", *(("--search", f"merged:>={since}") if since else ()),
+                          timeout=60)
         if out.returncode != 0:
             raise OSError(out.returncode)
         return list(json.loads(out.stdout))
 
     try:
-        return gh_mod.every(read)  # every merged one: a branch's pull request may be old
+        return gh_mod.every(read)
     except (OSError, ValueError, subprocess.TimeoutExpired):
         return None
 
