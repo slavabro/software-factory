@@ -207,6 +207,9 @@ def parser() -> argparse.ArgumentParser:
     dp = sub.add_parser("design-path", help="where the task's design lives (tasks.toml `designs`): the existing file, or the one to write")
     dp.add_argument("key")
     dp.add_argument("--exists", action="store_true", help="exit 1 unless the design file is there (a step that must leave one checks)")
+    dc = sub.add_parser("design-check", help="a design's shape: sections in order, status line, principles, and the "
+                        "files its checklist and examples change in its Files table; lists paths named, not in scope")
+    dc.add_argument("design", type=Path)
     st = sub.add_parser("step", help="what a task block runs inside a flow")
     st.add_argument("name", choices=sorted(steps.STEPS))
     return p
@@ -215,8 +218,6 @@ def parser() -> argparse.ArgumentParser:
 def design_path(cfg: Config, key: str, out=print, must_exist: bool = False) -> int:
     """`factory task design-path KEY`: the one owner of where a task's design is. The existing file when there is one, else the
     path to write, from tasks.toml's `designs` with the task's key and a slug of its title. 1 for a task not on the board."""
-    from .. import taskfiles
-
     settings = settings_mod.load(cfg)
     pattern = settings.designs if settings else settings_mod.DEFAULT_DESIGNS
     try:
@@ -227,18 +228,38 @@ def design_path(cfg: Config, key: str, out=print, must_exist: bool = False) -> i
     if task is None:
         print(f"factory task design-path: no {cfg.sdlc.dir}/tasks.toml, so no task `{key}`", file=sys.stderr)
         return 1
-    found = board_mod.find_design(cfg.root, pattern, task)
-    if must_exist and not found:
+    path, exists = board_mod.design_file(cfg.root, pattern, task)
+    if must_exist and not exists:
         print(f"factory task design-path: task {task.key} has no design file ({pattern})", file=sys.stderr)
         return 1
-    out(found or pattern.replace("{key}", task.key).replace("{slug}", taskfiles.slugify(task.title) or "task"))
+    out(path)
     return 0
+
+
+def design_check(cfg: Config, path: Path, out=print) -> int:
+    """`factory task design-check DESIGN`: what the design's check after each design step finds in its shape, as a
+    person reads it (the step keeps the same text as design-check.md). 1 when something is wrong."""
+    from .. import designcheck, designscope
+
+    if not path.is_file():
+        print(f"factory task design-check: no design file {path}", file=sys.stderr)
+        return 1
+    text = path.read_text()
+    found, problems = designscope.read(text, strict=True)  # a design written now: the table owns its files
+    if found is None:
+        out("\n".join(f"- {p}" for p in problems))
+        return 1
+    shape = designcheck.check(text, found.files, steps.principle_ids(cfg))
+    out(designcheck.said(shape, len(found.files)).rstrip("\n"))
+    return 1 if shape.problems else 0
 
 
 def main(argv: list[str], cfg: Config) -> int:
     a = parser().parse_args(argv)
     if a.cmd == "step":
         return steps.main(a.name)
+    if a.cmd == "design-check":
+        return design_check(cfg, a.design)
     if a.cmd == "design-path":
         return design_path(cfg, a.key.lstrip("#"), must_exist=a.exists)
     if a.cmd == "check":

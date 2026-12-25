@@ -568,6 +568,24 @@ def _deploy_source_keys(f: dict[str, str]) -> dict[str, str]:
     return keys
 
 
+def _deploy_source() -> dict[str, Any]:
+    try:
+        source = install.deploy_source_config()
+    except install.enginesource.SourceError as e:
+        raise Refused(str(e), 409, "refused") from None
+    return {**{s.key: getattr(source, s.field) for s in install.enginesource.SETTINGS}, "says": source.words()}
+
+
+def _engine_values(f: dict[str, str]) -> dict[str, str]:
+    """The engine settings the request gives, each one of ENGINE_SET."""
+    values = dict(f)
+    if bad := sorted(set(values) - set(ENGINE_SET)):
+        raise Refused(f"{bad[0]} can't be set here (these can: {', '.join(ENGINE_SET)})")
+    if not values:
+        raise Refused("give at least one of " + ", ".join(ENGINE_SET))
+    return values
+
+
 def _deploy_source_preview(ctx: Ctx, f: dict[str, str]) -> Any:
     keys = _deploy_source_keys(f)
     try:
@@ -591,6 +609,8 @@ SHOWN_ONLY = {
     "engine.toml:control_plane_url": "where a joined machine reaches the control plane: set with the machine's token "
                                      "when it joins (`factory fleet join`), never alone",
 }
+
+ENGINE_SET = ops.engine_changeable({k.split(":", 1)[1] for k in SHOWN_ONLY if k.startswith("engine.toml:")})
 
 P = Field("project", "the project's repository id, e.g. owner/repo")
 FLOW = Field("process", "the flow's id, e.g. feature-delivery")
@@ -618,6 +638,14 @@ ACTIONS: dict[str, Action] = {a.name: a for a in (
            lambda ctx, f: ops.set_deploy_source(ctx.settings, _deploy_source_keys(f), who=ctx.who),
            tuple(Field(k, DEPLOY_SOURCE_KEYS[k], False) for k in DEPLOY_SOURCE_KEYS), preview=_deploy_source_preview,
            settings=("deploy-source.toml:*",)),
+    Action("engine-set", "/engine/settings",
+           "set this machine's engine settings in engine.toml (a key left empty goes back to its default; the "
+           "Desk's address and the Temporal server's take hold once the engine restarts)",
+           lambda ctx, f: ops.set_engine_settings(ctx.settings, _engine_values(f), ENGINE_SET, who=ctx.who),
+           tuple(Field(k, f"engine.toml {k}", False) for k in ENGINE_SET),
+           preview=lambda ctx, f: {"changes": _rows(ops.engine_settings_preview(ctx.settings, _engine_values(f),
+                                                                                ENGINE_SET))},
+           settings=tuple(f"engine.toml:{k}" for k in ENGINE_SET)),
     Action("pause", "/schedules/pause", "pause a flow's schedule", _schedule(True),
            (Field("schedule", "the schedule's id"), Field("note", "why, for whoever resumes it", False))),
     Action("resume", "/schedules/resume", "resume a flow's schedule", _schedule(False),
@@ -867,6 +895,15 @@ def _run(ctx: Ctx, p: dict[str, str]) -> Any:
     return {"run": run, "actions": ops.run_actions(run.id), "outputs": ops.run_outputs(run.id)}
 
 
+def _kept(ctx: Ctx, p: dict[str, str]) -> Any:
+    run_id, seq, (name,) = _need(p, "id")[0], p.get("seq", ""), _need(p, "name")
+    paging = {k: int(p[k]) for k in ("offset", "limit") if p.get(k, "").isdigit()}
+    got = ops.kept_text(run_id, int(seq), name, **paging) if seq.isdigit() else None
+    if got is None:
+        raise Refused("no such kept file", 404, "not-found")
+    return got
+
+
 def _bounded(p: dict[str, str], key: str, default: int, most: int) -> int:
     try:
         return max(1, min(int(p.get(key) or default), most))
@@ -890,6 +927,8 @@ def _projects(ctx: Ctx, p: dict[str, str]) -> Any:
 READS: dict[str, Read] = {r.name: r for r in (
     Read("engine", "/engine", "the engine: builds, workers, schedules, settings",
          lambda ctx, p: ctx.on_engine(lambda c: ops.snapshot(c, ctx.settings)), settings=("engine.toml:*",)),
+    Read("deploy-source", "/engine/deploy-source", "where the engine's code comes from (deploy-source.toml): each "
+         "setting's value, and the whole in words", lambda ctx, p: _deploy_source(), settings=("deploy-source.toml:*",)),
     Read("machines", "/machines", "the fleet: every machine and its roles", lambda ctx, p: ops.fleet(ctx.settings)),
     Read("feeds", "/engine/feeds", "every feed: what it keeps current, how it learns of change (push or pull only, and "
          "why), its intervals and what it last read",
@@ -922,7 +961,12 @@ READS: dict[str, Read] = {r.name: r for r in (
     Read("pipeline", "/projects/{project}/ci/pipelines/{id}", "one CI run, as its stages", _pipeline),
     Read("runs", "/runs", "the latest flow runs (limit, up to 200)",
          lambda ctx, p: factory_runlog.recent(_bounded(p, "limit", 20, 200))),
-    Read("run", "/runs/{id}", "one run: its steps and what each did", _run),
+    Read("run", "/runs/{id}", "one run: its steps and what each did (actions: each command and its exit; a `woke` "
+         "row is the event a waiting step's wait was for, ts when it happened and seconds the lag to hear it), with "
+         "the files each step attempt kept (by name and size)", _run),
+    Read("kept", "/runs/{id}/kept/{seq}", "a file a step attempt kept, as text (name=: one its outputs list), e.g. "
+         "a verify step's tiers.md with its per-case table; offset= and limit= read it a page of lines at a time "
+         "(next_offset: where the next starts, 0 at the end; no limit: to the end)", _kept),
     Read("deploy", "/engine/deploys/{id}", "an engine deploy: its log and whether it has ended", _deploy),
     Read("templates", "/projects/{project}/templates", "every document template the project's flows can use",
          lambda ctx, p: ops.templates_view(ctx.settings, _project(ctx, p))),

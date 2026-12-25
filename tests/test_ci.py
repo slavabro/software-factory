@@ -488,6 +488,33 @@ class RouterTest(unittest.TestCase):
         from sfactory.merge import lane
         self.assertEqual(github.branch_problems(files, f"{lane.BRANCH}12"), [])
 
+    def test_a_pull_requests_superseded_runs_are_cancelled_and_a_pushs_never_are(self):
+        """Every workflow a pull request starts carries the factory's concurrency: a new push cancels that pull
+        request's older runs, and a push (the default branch, the lane's candidates) is its own group, never cancelled.
+        The reusable workflows the factory writes set none: their callers' group covers them."""
+        bare = {".github/workflows/ci.yml": "name: CI\non:\n  pull_request:\n  push:\n    branches: [main]\njobs: {}\n"}
+        [problem] = github.concurrency_problems(bare)
+        self.assertIn("ci.yml runs on pull requests", problem)
+        self.assertIn(github.CONCURRENCY, problem)  # what to add, word for word
+        given = {".github/workflows/ci.yml": "name: CI\non:\n  pull_request:\n" + github.CONCURRENCY + "jobs: {}\n"}
+        self.assertEqual(github.concurrency_problems(given), [])
+        pushes = {".github/workflows/main.yml": "on:\n  push:\n    branches: [main]\njobs: {}\n",
+                  ".github/workflows/short.yml": "on: [push]\njobs: {}\n"}
+        self.assertEqual(github.concurrency_problems(pushes), [])  # no pull request starts them: nothing to cancel
+        self.assertEqual(len(github.concurrency_problems({"a.yml": "on: [push, pull_request]\njobs: {}\n"})), 1)
+        self.assertIn("group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && format('pr-{0}', "
+                      "github.event.pull_request.number) || github.run_id }}", github.CONCURRENCY)
+        self.assertIn("cancel-in-progress: ${{ github.event_name == 'pull_request' }}", github.CONCURRENCY)
+        for text in (github.render_router(settings()), github.render_suite()):
+            self.assertNotIn("concurrency", text)
+        written = {**self.files(), github.SUITE_PATH: github.render_suite()}
+        self.assertEqual([p for p in github.concurrency_problems(written) if "factory-ci-" in p], [])
+
+    def test_this_repos_pull_request_runs_cancel_their_superseded_ones(self):
+        root = Path(__file__).resolve().parents[1]
+        files = {str(p.relative_to(root)): p.read_text() for p in (root / ".github" / "workflows").glob("*.yml")}
+        self.assertEqual(github.concurrency_problems(files), [])
+
     def test_a_pool_only_project_still_sends_forks_to_hosted_runners(self):
         s = parse({"order": ["pool"], "targets": {"pool": {"kind": "pool", "label": "p"}}}, "f", "x")
         text = github.render_router(s)
@@ -658,6 +685,15 @@ class ControlTest(unittest.TestCase):
         self.assertIn("! Stuck", text)
         data = control.summary(snap, NOW)
         self.assertEqual(data["pipelines"][0]["stages"][0]["checks"][0]["state"], "queued")
+        self.assertEqual(data["superseded"], [])
+        bare = {".github/workflows/ci.yml": "on:\n  pull_request:\njobs: {}\n"}
+        with mock.patch.object(FakeProvider, "ci_files", lambda self, ref: bare), \
+                mock.patch.object(FakeProvider, "concurrency_problems",
+                                  lambda self, files: github.concurrency_problems(files), create=True):
+            snap = control.snapshot(Path("."), p, NOW)
+        self.assertIn("ci.yml runs on pull requests", snap.superseded[0])  # the Desk, the API and status show it
+        self.assertIn("superseded   ✕ .github/workflows/ci.yml runs on pull requests", cli.status_text(snap, NOW))
+        self.assertEqual(len(control.summary(snap, NOW)["superseded"]), 1)
 
     def test_an_unusable_live_order_is_reported_and_the_file_order_holds(self):
         order, source, note = control.order_in_force(settings(), {"order": "gpu,pool"})

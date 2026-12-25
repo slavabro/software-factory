@@ -23,7 +23,8 @@ conflicts in it. You finish the resolution; the factory checks it, commits it an
 - Keep what both sides meant. Take one side whole only when it holds everything the other one wanted.
 - Change nothing the merge does not need: no tidying, no new behaviour.
 - A generated file (a lock file, a snapshot) is made again by its tool, never joined by hand.
-- Leave no conflict marker. Run the tests that cover the files you touched.
+- Leave no conflict marker. Run no tests: the next step runs the project's checks on the merge and sends a failure
+  back to you with its output.
 
 ## 3. When you must not
 

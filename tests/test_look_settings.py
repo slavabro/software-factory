@@ -28,8 +28,8 @@ class LookSettingsTest(unittest.TestCase):
                                                     "chromium"))
 
     def test_each_bad_value_names_its_key(self):
-        for raw, key in [({"widths": [100]}, "widths"), ({"widths": []}, "widths"), ({"widths": [True]}, "widths"),
-                         ({"schemes": ["sepia"]}, "schemes"), ({"settle_ms": 20000}, "settle_ms"),
+        for raw, key in [({"widths": [0]}, "widths"), ({"widths": []}, "widths"), ({"widths": [True]}, "widths"),
+                         ({"schemes": ["sepia"]}, "schemes"), ({"settle_ms": -1}, "settle_ms"),
                          ({"ready": "health"}, "ready"), ({"start_seconds": 0}, "start_seconds"),
                          ({"serve": 3}, "serve"), ({"colour": "x"}, "colour")]:
             with self.subTest(key=key, raw=raw), self.assertRaises(settings.LookSettingsError) as caught:
@@ -39,9 +39,13 @@ class LookSettingsTest(unittest.TestCase):
         with self.assertRaises(settings.LookSettingsError):
             settings.parse("serve", "x")
 
+    def test_a_width_and_a_settle_are_the_persons_to_choose(self):
+        got = settings.parse({"widths": [100, 5000], "settle_ms": 20000}, "x")
+        self.assertEqual((got.widths, got.settle_ms), ((100, 5000), 20000))
+
     def test_the_shared_value_checks(self):
         self.assertEqual(settings.widths_problem([200, 4000]), "")
-        self.assertTrue(settings.widths_problem([4001]))
+        self.assertTrue(settings.widths_problem([0]))
         self.assertTrue(settings.widths_problem("390"))
         self.assertEqual(settings.schemes_problem(("light",)), "")
         self.assertTrue(settings.schemes_problem([]))

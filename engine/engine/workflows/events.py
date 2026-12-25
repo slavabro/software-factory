@@ -13,7 +13,6 @@ with workflow.unsafe.imports_passed_through():
 
 
 PASS = timedelta(minutes=5)  # its one activity's time
-LONGEST = PASS  # the longest a run stays open (UPKEEP_LONGEST): one try, the next tick is the retry
 
 
 @workflow.defn(name="EventPoll", versioning_behavior=VersioningBehavior.PINNED)
