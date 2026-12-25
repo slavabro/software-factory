@@ -10,10 +10,11 @@ from factory_runtime.temporal.converter import ZLIB_ENCODING, CompressionCodec, 
 from factory_runtime.temporal.definition import WorkerDefinition, activity_names
 from factory_runtime.temporal.run_history import get_run_failure
 from factory_runtime.temporal.sandbox import BASE_PASSTHROUGH_MODULES, STRICT_IMPORT_POLICY, build_workflow_runner
-from factory_runtime.temporal.settings import TemporalSettings
+from factory_runtime.temporal.settings import BLOB_SIZE_WARN, TemporalSettings
 from factory_runtime.temporal.start import signal_with_start
 
 __all__ = [
+    "BLOB_SIZE_WARN",
     "BASE_PASSTHROUGH_MODULES",
     "DATA_SHAPE_ERRORS",
     "STRICT_IMPORT_POLICY",

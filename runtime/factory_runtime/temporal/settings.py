@@ -7,9 +7,9 @@ import os
 from dataclasses import dataclass, field, fields
 from typing import Any
 
-# The server refuses a payload over 2 MiB, and a workflow whose completion is refused retries its task for ever.
-DEFAULT_COMPRESS_MIN_BYTES = 64 * 1024
-DEFAULT_WARN_BYTES = 1024 * 1024
+# The size the Temporal server itself warns at; at `limit.blobSize.error` (2 MiB) it refuses the payload, and a workflow
+# whose completion is refused retries its task for ever.
+BLOB_SIZE_WARN = 512 * 1024  # source: Temporal server dynamic config `limit.blobSize.warn`, default 512 KiB
 
 
 @dataclass(frozen=True)
@@ -17,8 +17,9 @@ class TemporalSettings:
     task_queue: str
     server_url: str = "localhost:7233"
     namespace: str = "default"
-    compress_min_bytes: int = DEFAULT_COMPRESS_MIN_BYTES  # payloads at least this big are zlib-compressed
-    warn_bytes: int = DEFAULT_WARN_BYTES  # an encoded payload at least this big is logged as a warning
+    # The server's own warn size, as its dynamic config sets it (BLOB_SIZE_WARN when it is the server's default):
+    compress_min_bytes: int = BLOB_SIZE_WARN  # a payload the server would warn about is zlib-compressed
+    warn_bytes: int = BLOB_SIZE_WARN  # one still that big once compressed is logged as a warning
     tls: bool = False  # True for a server behind TLS (Temporal Cloud); mTLS: pass a TLSConfig to get_client
     api_key: str | None = field(default=None, repr=False)  # Temporal Cloud API key; implies TLS
 

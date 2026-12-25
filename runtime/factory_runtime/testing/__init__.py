@@ -25,7 +25,7 @@ from temporalio.worker import Worker
 
 from factory_runtime.temporal.converter import data_converter
 from factory_runtime.temporal.sandbox import STRICT_IMPORT_POLICY, build_workflow_runner
-from factory_runtime.temporal.settings import DEFAULT_COMPRESS_MIN_BYTES, DEFAULT_WARN_BYTES
+from factory_runtime.temporal.settings import BLOB_SIZE_WARN
 from factory_runtime.testing import servers
 from factory_runtime.testing.servers import local_env
 
@@ -45,7 +45,7 @@ def make_worker(client: Client, passthrough: Iterable[str] = (), **kwargs: Any) 
 
 
 async def time_skipping_env(
-    min_bytes: int = DEFAULT_COMPRESS_MIN_BYTES, warn_bytes: int = DEFAULT_WARN_BYTES,
+    min_bytes: int = BLOB_SIZE_WARN, warn_bytes: int = BLOB_SIZE_WARN,
     search_attributes: Iterable[SearchAttributeKey[Any]] = (),
 ) -> WorkflowEnvironment:
     """Start the time-skipping test server (downloaded on first use), guarded, with `search_attributes` registered;

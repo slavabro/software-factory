@@ -5,6 +5,7 @@ import unittest
 from unittest import mock
 
 from factory_runtime.temporal import (
+    BLOB_SIZE_WARN,
     TemporalSettings,
     cached_client,
     data_converter,
@@ -93,8 +94,8 @@ class ClientTest(unittest.TestCase):
 class ConverterIdentityTest(unittest.TestCase):
     def test_one_object_however_the_limits_are_spelled(self):
         c = data_converter()
-        self.assertIs(c, data_converter(64 * 1024, 1024 * 1024))
-        self.assertIs(c, data_converter(min_bytes=64 * 1024, warn_bytes=1024 * 1024))
+        self.assertIs(c, data_converter(BLOB_SIZE_WARN, BLOB_SIZE_WARN))
+        self.assertIs(c, data_converter(min_bytes=BLOB_SIZE_WARN, warn_bytes=BLOB_SIZE_WARN))
 
 
 if __name__ == "__main__":

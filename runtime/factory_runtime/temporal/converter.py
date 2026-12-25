@@ -6,7 +6,8 @@ through it, so the size limit is handled once instead of at each call site.
 
 Why compress: the server refuses a payload over 2 MiB, and a workflow whose completion (or a command it issues) is
 refused cannot complete; its workflow task is retried for ever (TMPRL1103 in the worker log). JSON compresses about
-tenfold. Payloads under `min_bytes` stay as they are, so everyday ones remain readable in the Temporal UI and CLI.
+tenfold. A payload is compressed once it reaches the size the server itself warns at (`limit.blobSize.warn`,
+settings.BLOB_SIZE_WARN); smaller ones stay as they are, so everyday ones remain readable in the Temporal UI and CLI.
 Decoding goes by the payload's own encoding, so uncompressed history (and a changed threshold) always decodes. A
 compressed payload shows as `binary/zlib` bytes; read it with `zlib.decompress(base64.b64decode(data))`, which gives
 a serialized `Payload` whose `data` is the JSON.
@@ -24,7 +25,7 @@ from temporalio.api.common.v1 import Payload
 from temporalio.contrib.pydantic import pydantic_data_converter
 from temporalio.converter import DataConverter, PayloadCodec
 
-from factory_runtime.temporal.settings import DEFAULT_COMPRESS_MIN_BYTES, DEFAULT_WARN_BYTES
+from factory_runtime.temporal.settings import BLOB_SIZE_WARN
 
 logger = logging.getLogger(__name__)
 
@@ -50,8 +51,8 @@ class CompressionCodec(PayloadCodec):
             size = encoded[-1].ByteSize()
             if size >= self._warn_bytes:
                 logger.warning(
-                    f"Temporal payload of {size} bytes ({len(raw)} before compression) is near "
-                    "the server's 2 MiB limit: a larger one would stall its workflow"
+                    f"Temporal payload of {size} bytes ({len(raw)} before compression) is past the size the "
+                    "server warns at, near its 2 MiB limit: a larger one would stall its workflow"
                 )
         return encoded
 
@@ -63,7 +64,7 @@ class CompressionCodec(PayloadCodec):
 
 
 def data_converter(
-    min_bytes: int = DEFAULT_COMPRESS_MIN_BYTES, warn_bytes: int = DEFAULT_WARN_BYTES
+    min_bytes: int = BLOB_SIZE_WARN, warn_bytes: int = BLOB_SIZE_WARN
 ) -> DataConverter:
     """The converter every `Client.connect` and `WorkflowEnvironment` passes: one object per limits pair, however
     the limits are spelled."""

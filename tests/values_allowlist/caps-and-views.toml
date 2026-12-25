@@ -6,10 +6,5 @@
 name = "Caps, sizes and what a view shows"
 mechanism = "Keep everything and let the view decide what fits (it pages, folds or says how many more), or read the outside API's own limit from the API; a cut in a record or a prompt keeps all of it where it is read in full."
 entries = [
-  "plugins/factory/sfactory/ci/view.py | const WAIT_FLAGGED",
-  "plugins/factory/sfactory/ci/view.py | const WAIT_SAID",
   "plugins/factory/sfactory/events.py | const SEEN_LIMIT",
-  "plugins/factory/sfactory/ui/fmt.py | compare 60",
-  "runtime/factory_runtime/temporal/settings.py | const DEFAULT_COMPRESS_MIN_BYTES",
-  "runtime/factory_runtime/temporal/settings.py | const DEFAULT_WARN_BYTES",
 ]
