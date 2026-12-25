@@ -1139,15 +1139,15 @@ def feed_form(views: list[Any], form: str) -> str:
 
 def readings_html(readers: list[dict[str, Any]], form: str) -> str:
     """Every reading the Desk keeps (Readings.overview): where it reads, how fresh it is kept, changed here (the
-    reading-set action; its own when unset), past what age a page calls it stale, and its keys kept and failed, with
-    Try again for those."""
+    reading-set action; its own when unset), past what age a page calls it stale (that and the liveness bound), and
+    its keys kept and failed, with Try again for those."""
     rows = []
     for r in readers:
         own = "" if r["fresh_seconds"] == r["declared_fresh_seconds"] else \
             f'<div class="note">its own: {ui_fmt.duration(r["declared_fresh_seconds"])}</div>'
         fresh = (f'<form class="inline" method="post" action="/act/reading-set"><input type="hidden" name="form" '
                  f'value="{e(form)}"><input type="hidden" name="kind" value="{e(r["kind"])}">'
-                 f'<input type="number" name="fresh_seconds" min="1" max="{int(r["stale_seconds"]) - 1}" '
+                 f'<input type="number" name="fresh_seconds" min="1" '
                  f'value="{int(r["fresh_seconds"])}" aria-label="seconds {e(r["kind"])} is kept"> s '
                  f'<button type="submit" class="quiet">Save</button></form>{own}')
         failed = (f'{r["failed"]} failed <button type="submit" class="quiet" form="{READ_AGAIN}" name="kind" '

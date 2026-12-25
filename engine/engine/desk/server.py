@@ -681,7 +681,8 @@ class Desk:
             settings = self.load_settings()
         except Exception as e:  # noqa: BLE001 — a broken engine.toml: say so, don't crash
             return refused(500, f"Solo Desk: engine.toml could not be read: {_short(e)}\n")
-        self.readings.tune(settings.readings)  # how fresh each reading is kept: engine.toml's, else its own
+        # how fresh each reading is kept (engine.toml's, else its own), stale the liveness bound after
+        self.readings.tune(settings.readings, settings.heartbeat_timeout_seconds)
         scheme = served_hosts(settings, port).get(host or "")
         if scheme is None:
             return refused(403, "Solo Desk: this host name is not served here; use the link `factory engine "

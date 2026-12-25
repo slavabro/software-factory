@@ -227,7 +227,7 @@ class KeptTest(unittest.TestCase):
     """A page waits only for a read it has never made; after that it gets the last answer at once."""
 
     def test_only_the_first_read_waits_and_a_stale_one_is_refreshed_behind_the_page(self):
-        kept: Kept[int] = Kept(Reader("t", "a test", fresh=0, stale=60))  # every read is due again at once
+        kept: Kept[int] = Kept(Reader("t", "a test", fresh=0, bound=60))  # every read is due again at once
         calls, gate = [], threading.Event()
 
         def fetch() -> int:
@@ -249,7 +249,7 @@ class KeptTest(unittest.TestCase):
         self.assertEqual((kept.peek("k").value, len(calls)), (2, 2))
 
     def test_a_failed_refresh_keeps_the_last_answer_with_why(self):
-        kept: Kept[str] = Kept(Reader("t", "a test", fresh=0, stale=60), background=False)
+        kept: Kept[str] = Kept(Reader("t", "a test", fresh=0, bound=60), background=False)
         self.assertEqual(kept.get("k", lambda: "good").value, "good")
 
         def broken() -> str:
@@ -294,7 +294,7 @@ class GitHubReadTest(unittest.TestCase):
         self.assertLess(max(asked), len(rows))  # no further than the commit before it
 
     def test_a_failed_read_keeps_the_last_value_and_is_cached(self):
-        readers = {k: Reader(k, "GitHub", fresh=60, stale=600) for k in ("github.ci", "github.prs")}
+        readers = {k: Reader(k, "GitHub", fresh=60, bound=540) for k in ("github.ci", "github.prs")}
         readings = Readings(background=False, readers=readers)
         gh = repos.GitHub(readings)
         with mock.patch.object(repos, "run_gh", return_value=[]), \

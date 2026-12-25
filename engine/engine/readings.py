@@ -1,8 +1,9 @@
 """Readings: every live read the Desk (and, next, the API) shows, the one way (docs/designs/platform.md §5).
 
 A reading is a value plus where it came from, when it was read, and why the last try failed (if it did). Each kind of
-reading is declared once in READERS: its source in the reader's words, how long it stays fresh, and past what age a
-page must call it stale. No page decides any of these.
+reading is declared once in READERS: its source in the reader's words and how long it stays fresh. A page calls it
+stale once its refresh has not come back within the liveness bound after that (engine.toml's
+`heartbeat_timeout_seconds`): no number of its own. No page decides any of these.
 
 No page waits a set time for a read. A key a person's change expired (`Readings.changed`) is read before the next
 page, to the read's end: they see what they did. Any other key with no value, or an old one, is read behind the
@@ -24,7 +25,7 @@ from contextlib import AbstractContextManager, nullcontext
 from dataclasses import dataclass, replace
 from typing import Any, Generic, TypeVar
 
-from engine.factory import atonce
+from engine.factory import atonce, install
 
 T = TypeVar("T")
 
@@ -35,47 +36,82 @@ class Reader:
     kind: str
     source: str  # where it comes from, as a page says it: "GitHub", "the session transcripts"
     fresh: float  # seconds: read again behind the page after this long
-    stale: float  # seconds: past this age a page calls the value stale (a refresh is failing or slow)
     local: bool = False  # read from the factory's own record: a change makes the next look read it again
     heavy: bool = False  # parses every transcript: shares the machine's `at_once.local` slots with the others
+    bound: float = install.Shared.heartbeat_timeout_seconds  # the liveness bound (`Readings.tune` gives engine.toml's)
+
+    @property
+    def stale(self) -> float:
+        """Past this age a page calls the value stale: its refresh, due at `fresh`, has not come back within the
+        liveness bound, so it is failing or slow. No number of its own."""
+        return self.fresh + self.bound
 
 
 # its builds, schedules and what waits for you
-ENGINE = Reader("engine.state", "the engine", fresh=60, stale=300, local=True)
+ENGINE = Reader("engine.state", "the engine",
+                fresh=60,  # chosen: the Desk hears its own writes, not a worker's: how old one may look is a person's
+                local=True)
 READERS: dict[str, Reader] = {r.kind: r for r in (
     replace(ENGINE, kind="flow.reads", local=False),  # a flow's reads at its trigger, counted: kept as the engine's state
     replace(ENGINE, kind="run.woke", local=False),  # the events that woke a run's waits, from its history: the same
     replace(ENGINE, kind="run.heard", local=False),  # what a run's running step was last heard doing: the same
-    Reader("github.ci", "GitHub", fresh=600, stale=1800),  # main's latest CI run, per project
-    Reader("github.prs", "GitHub", fresh=600, stale=1800),  # the factory's open PRs, per project
-    Reader("ci.snapshot", "GitHub Actions", fresh=30, stale=300),  # a project's CI: targets, runs, runners
-    Reader("flow.usage", "the session transcripts", fresh=120, stale=900, heavy=True),  # a project's spend, every flow's part
-    Reader("costs", "the session transcripts", fresh=120, stale=900, heavy=True),  # the costs page
-    Reader("flows.figures", "the session transcripts and the run log", fresh=120, stale=900, heavy=True),  # every flow's runs and spend
-    Reader("flows.catalogue", "the repos' flows", fresh=30, stale=300, local=True),  # every flow, at its merge
+    Reader("github.ci", "GitHub",  # main's latest CI run, per project
+           fresh=600),  # chosen: GitHub sends no change: its calls against a value's age are a person's
+    Reader("github.prs", "GitHub",  # the factory's open PRs, per project
+           fresh=600),  # chosen: GitHub sends no change: its calls against a value's age are a person's
+    Reader("ci.snapshot", "GitHub Actions",  # a project's CI: targets, runs, runners
+           fresh=30),  # chosen: GitHub Actions sends no change: its calls against a value's age are a person's
+    Reader("flow.usage", "the session transcripts", heavy=True,  # a project's spend, every flow's part
+           fresh=120),  # chosen: no event says new spend, and a read parses every transcript: a person's
+    Reader("costs", "the session transcripts", heavy=True,  # the costs page
+           fresh=120),  # chosen: no event says new spend, and a read parses every transcript: a person's
+    Reader("flows.figures", "the session transcripts and the run log", heavy=True,  # every flow's runs and spend
+           fresh=120),  # chosen: no event says new spend, and a read parses every transcript: a person's
+    Reader("flows.catalogue", "the repos' flows", local=True,  # every flow, at its merge
+           fresh=30),  # chosen: the Desk hears its own writes, not a worker's: how old one may look is a person's
     ENGINE,
-    Reader("engine.feeds", "the engine", fresh=60, stale=300, local=True),  # every running feed and what it last read
-    Reader("deploy.record", "the deploy record", fresh=120, stale=900, local=True),  # an instance's rollouts
-    Reader("rollout.run", "the engine", fresh=15, stale=120, local=True),  # an environment's rollout, as it goes
-    Reader("deploy.releases", "GitHub", fresh=60, stale=600),  # what can ship, with CI's verdict on each
-    Reader("deploy.paused", "the deploy record", fresh=60, stale=900, local=True),  # an instance paused, and why
-    Reader("deploy.inventory", "the deploy record", fresh=60, stale=900),  # the instances that joined
-    Reader("instance.health", "its health check", fresh=30, stale=180),  # an instance's health, from outside
-    Reader("flow.runs", "the run log", fresh=15, stale=120, local=True),  # a project's open flow runs, named
-    Reader("flow.steps", "the project's flows", fresh=300, stale=1800),  # each flow's step names, by id
-    Reader("environment.flows", "the project's flows and the run log", fresh=30, stale=300, local=True),  # Start… on one
-    Reader("machine.report", "each machine's own report", fresh=30, stale=300),  # silent past `stale`: said so
-    Reader("backlog.counts", "the tracker", fresh=60, stale=600, local=True),  # a project's tasks: open, waiting, blocked
-    Reader("production", "each product's record and health check", fresh=30, stale=300),  # every product, at once
-    Reader("frame", "the repos and the run log", fresh=15, stale=120, local=True),  # the sidebar and top bar
-    Reader("inbox", "the run log, the repos and the case logs", fresh=15, stale=120,
-           local=True),  # what waits for you, and every project's support
-    Reader("answered", "the action log", fresh=15, stale=120, local=True),  # decisions answered, by days back
-    Reader("overview.runs", "the run log", fresh=15, stale=120, local=True),  # the Overview's run trend
-    Reader("fleet", "the machine registry", fresh=15, stale=120, local=True),  # every machine and its roles
-    Reader("overview.plan", "the deploy record", fresh=15, stale=120, local=True),  # its deploy plan
-    Reader("frame.health", "the engine", fresh=30, stale=120),  # its health, on every page: not `local`, since
-    # a change would make every next page wait for the engine to answer
+    Reader("engine.feeds", "the engine", local=True,  # every running feed and what it last read
+           fresh=60),  # chosen: the Desk hears its own writes, not a worker's: how old one may look is a person's
+    Reader("deploy.record", "the deploy record", local=True,  # an instance's rollouts
+           fresh=120),  # chosen: the Desk hears its own writes, not a worker's: how old one may look is a person's
+    Reader("rollout.run", "the engine", local=True,  # an environment's rollout, as it goes
+           fresh=15),  # chosen: the Desk hears its own writes, not a worker's: how old one may look is a person's
+    Reader("deploy.releases", "GitHub",  # what can ship, with CI's verdict on each
+           fresh=60),  # chosen: GitHub sends no change: its calls against a value's age are a person's
+    Reader("deploy.paused", "the deploy record", local=True,  # an instance paused, and why
+           fresh=60),  # chosen: the Desk hears its own writes, not a worker's: how old one may look is a person's
+    Reader("deploy.inventory", "the deploy record",  # the instances that joined
+           fresh=60),  # chosen: a joining machine sends no change: its calls against a value's age are a person's
+    Reader("instance.health", "its health check",  # an instance's health, from outside
+           fresh=30),  # chosen: a health check sends no change: its calls against a value's age are a person's
+    Reader("flow.runs", "the run log", local=True,  # a project's open flow runs, named
+           fresh=15),  # chosen: the Desk hears its own writes, not a worker's: how old one may look is a person's
+    Reader("flow.steps", "the project's flows",  # each flow's step names, by id
+           fresh=300),  # chosen: a project's repo sends no change: its calls against a value's age are a person's
+    Reader("environment.flows", "the project's flows and the run log", local=True,  # Start… on one
+           fresh=30),  # chosen: the Desk hears its own writes, not a worker's: how old one may look is a person's
+    Reader("machine.report", "each machine's own report",  # silent past `stale`: said so
+           fresh=30),  # chosen: a machine sends no change: its calls against a value's age are a person's
+    Reader("backlog.counts", "the tracker", local=True,  # a project's tasks: open, waiting, blocked
+           fresh=60),  # chosen: the Desk hears its own writes, not a worker's: how old one may look is a person's
+    Reader("production", "each product's record and health check",  # every product, at once
+           fresh=30),  # chosen: a health check sends no change: its calls against a value's age are a person's
+    Reader("frame", "the repos and the run log", local=True,  # the sidebar and top bar
+           fresh=15),  # chosen: the Desk hears its own writes, not a worker's: how old one may look is a person's
+    Reader("inbox", "the run log, the repos and the case logs",  # what waits for you, and every project's support
+           local=True,
+           fresh=15),  # chosen: the Desk hears its own writes, not a worker's: how old one may look is a person's
+    Reader("answered", "the action log", local=True,  # decisions answered, by days back
+           fresh=15),  # chosen: the Desk hears its own writes, not a worker's: how old one may look is a person's
+    Reader("overview.runs", "the run log", local=True,  # the Overview's run trend
+           fresh=15),  # chosen: the Desk hears its own writes, not a worker's: how old one may look is a person's
+    Reader("fleet", "the machine registry", local=True,  # every machine and its roles
+           fresh=15),  # chosen: the Desk hears its own writes, not a worker's: how old one may look is a person's
+    Reader("overview.plan", "the deploy record", local=True,  # its deploy plan
+           fresh=15),  # chosen: the Desk hears its own writes, not a worker's: how old one may look is a person's
+    Reader("frame.health", "the engine",  # its health, on every page: not `local`, since a change would make every
+           fresh=30),  # chosen: the engine sends no change: its calls against a value's age are a person's
+    # next page wait for the engine to answer
 )}
 
 
@@ -295,9 +331,10 @@ class Kept(Generic[T]):
             self._expired.update(failed)
             return len(failed)
 
-    def tune(self, fresh: float) -> None:
-        """Read again behind the pages after `fresh` seconds: the engine's setting for this reader, or its own."""
-        self.reader, self.fresh = replace(self.declared, fresh=fresh), fresh
+    def tune(self, fresh: float, bound: float) -> None:
+        """Read again behind the pages after `fresh` seconds (the engine's setting for this reader, or its own), and
+        called stale `bound` seconds after that (the liveness bound)."""
+        self.reader, self.fresh = replace(self.declared, fresh=fresh, bound=bound), fresh
 
     def forget(self, key: Hashable) -> None:
         with self._lock:
@@ -346,12 +383,15 @@ class Readings:
         read before it is next shown. How many."""
         return sum(kept.again() for k, kept in self._kept.items() if not kind or k == kind)
 
-    def tune(self, table: Mapping[str, Mapping[str, int]]) -> None:
-        """How fresh each reading is kept: engine.toml's `[readings."<kind>"] fresh_seconds`, else the reader's own."""
+    def tune(self, table: Mapping[str, Mapping[str, int]], bound: float | None = None) -> None:
+        """How fresh each reading is kept: engine.toml's `[readings."<kind>"] fresh_seconds`, else the reader's own;
+        and the liveness bound past that a reading is stale (engine.toml's `heartbeat_timeout_seconds`), else the
+        reader's own."""
         for kind, kept in self._kept.items():
             fresh = (table.get(kind) or {}).get("fresh_seconds", kept.declared.fresh)
-            if fresh != kept.reader.fresh:  # changed since it was last tuned
-                kept.tune(fresh)
+            limit = kept.declared.bound if bound is None else bound
+            if (fresh, limit) != (kept.reader.fresh, kept.reader.bound):  # changed since it was last tuned
+                kept.tune(fresh, limit)
 
     def overview(self) -> list[dict[str, Any]]:
         """Each reader as it is in force: where it reads, how fresh it is kept (and its own), past what age it is
