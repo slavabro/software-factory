@@ -120,21 +120,43 @@ class DeadWorkerTest(unittest.IsolatedAsyncioTestCase):
 
     async def test_a_killed_workers_activity_is_lost_within_the_bound_not_left_pending(self):
         tag = uuid.uuid4().hex[:6]
-        flows, acts = f"flows-{tag}", f"acts-{tag}"
-        rule = Liveness.of(TemporalSettings(task_queue=flows, heartbeat_timeout_seconds=self.BOUND))
-        proc = await self.child(acts)
+        queue = f"q-{tag}"  # the workflow's own: its activities run here, on the child's worker
+        rule = Liveness.of(TemporalSettings(task_queue=queue, heartbeat_timeout_seconds=self.BOUND))
+        proc = await self.child(queue)
         self.assertEqual(await asyncio.wait_for(proc.stdout.readline(), 60), b"serving\n")
-        async with make_worker(self.env.client, task_queue=flows, workflows=[LostWorker], interceptors=[rule]):
-            handle = await self.env.client.start_workflow(LostWorker.run, acts, id=f"lost-{tag}", task_queue=flows)
+        async with make_worker(self.env.client, task_queue=queue, workflows=[LostWorker], interceptors=[rule]):
+            handle = await self.env.client.start_workflow(LostWorker.run, id=f"lost-{tag}", task_queue=queue)
             self.assertEqual(await asyncio.wait_for(proc.stdout.readline(), 60), b"started\n")
             await asyncio.sleep(self.BOUND * 2)  # real time, past its bound: the worker's beats keep it alive
             self.assertIsNone((await handle.describe()).close_time)
             proc.kill()
             await proc.wait()
             self.assertEqual(await asyncio.wait_for(handle.result(), 60), "lost: HEARTBEAT")
-            scheduled = [e.activity_task_scheduled_event_attributes async for e in handle.fetch_history_events()
-                         if e.event_type == EventType.EVENT_TYPE_ACTIVITY_TASK_SCHEDULED]
-        self.assertEqual(scheduled[0].heartbeat_timeout.ToTimedelta(), timedelta(seconds=self.BOUND))
+            scheduled = await self.scheduled(handle)
+        self.assertEqual(scheduled.heartbeat_timeout.ToTimedelta(), timedelta(seconds=self.BOUND))
+
+    async def test_an_activity_sent_to_another_queue_keeps_the_times_its_caller_gave(self):
+        """The rule vouches only for beats on its own worker: another queue's worker may not beat."""
+        tag = uuid.uuid4().hex[:6]
+        queue = f"q-{tag}"
+        rule = Liveness.of(TemporalSettings(task_queue=queue, heartbeat_timeout_seconds=self.BOUND))
+        async with make_worker(self.env.client, task_queue=queue, workflows=[LostWorker], interceptors=[rule]):
+            handle = await self.env.client.start_workflow(LostWorker.run, f"other-{tag}", id=f"else-{tag}",
+                                                          task_queue=queue)
+            scheduled = await self.scheduled(handle)
+            await handle.terminate()
+        self.assertEqual(scheduled.heartbeat_timeout.ToTimedelta(), timedelta(0))
+        self.assertEqual(scheduled.task_queue.name, f"other-{tag}")
+
+    async def scheduled(self, handle):  # noqa: ANN001
+        """Its activity's scheduled event, once the server has it."""
+        for _ in range(600):
+            found = [e.activity_task_scheduled_event_attributes async for e in handle.fetch_history_events()
+                     if e.event_type == EventType.EVENT_TYPE_ACTIVITY_TASK_SCHEDULED]
+            if found:
+                return found[0]
+            await asyncio.sleep(0.05)
+        self.fail("no activity was scheduled")
 
 
 if __name__ == "__main__":

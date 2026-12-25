@@ -2,8 +2,10 @@
 carries it (`interceptors=[Liveness(bound)]`; the factory's engine: `Liveness.of(settings)`, engine.toml
 `heartbeat_timeout_seconds`).
 
-Every activity is scheduled with no time of its own (UNTIL_IT_ENDS) and the worker's one chosen liveness bound: what a
-step takes is its own, a worker that died is noticed within the bound, and the activity goes to its retry policy.
+Every activity on the worker's own task queue is scheduled with no time of its own (UNTIL_IT_ENDS) and the worker's one
+chosen liveness bound: what a step takes is its own, a worker that died is noticed within the bound, and the activity
+goes to its retry policy. An activity sent to another queue keeps the times its caller gave: whether that queue's worker
+beats is not this rule's to know.
 While any activity runs, its worker beats for it, so a stop (a cancel, which Temporal delivers on a heartbeat)
 reaches every activity, and its children go with it (the engine's process.py).
 
@@ -24,7 +26,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
-from temporalio import activity
+from temporalio import activity, workflow
 from temporalio.worker import (
     ActivityInboundInterceptor,
     ActivityOutboundInterceptor,
@@ -103,6 +105,10 @@ class Liveness(Interceptor):
 
         class Outbound(WorkflowOutboundInterceptor):
             def start_activity(self, input: StartActivityInput) -> Any:
+                if input.task_queue and input.task_queue != workflow.info().task_queue:
+                    # another queue's worker runs it: whether that worker beats is not this rule's to know, so the
+                    # activity keeps exactly the times its caller gave
+                    return super().start_activity(input)
                 if not input.start_to_close_timeout:
                     input.start_to_close_timeout = UNTIL_IT_ENDS
                 input.heartbeat_timeout = input.heartbeat_timeout or bound
