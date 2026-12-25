@@ -92,10 +92,11 @@ def fit_body(record: str, extra: str, limit: int = gh_mod.BODY_CHARS) -> str:
         return record.rstrip() + tail + "\n"
     note = "\n\n_(the run's record is longer than a pull request body may be: the Desk's run page has all of it)_"
     room = limit - len(tail) - len(note) - 1
-    if room < 2_000:  # the review block alone fills it: keep its start, say so, and give the record no room
-        keep = extra[: limit - len(note) - 200].rsplit("\n", 1)[0]
-        return keep + "\n\n_(cut: the review block is longer than a pull request body may be)_" + note + "\n"
-    cut = record[:room].rsplit("\n", 1)[0]
+    cut = record[:room].rsplit("\n", 1)[0] if room > 0 else ""
+    if not cut:  # the review block leaves no room for a line of the record: keep its start, say so
+        said = "\n\n_(cut: the review block is longer than a pull request body may be)_"
+        keep = extra[: limit - len(note) - len(said) - 1].rsplit("\n", 1)[0]
+        return keep + said + note + "\n"
     return cut + note + tail + "\n"
 
 

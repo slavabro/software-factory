@@ -13,15 +13,6 @@
 | 1 | `engine/tests/test_flow_desk.py` | Modify | New test: `place_html` on `side_view()` with one stage holding `design`, `fix`, `fix2`, `approve`, `build` |
 | 2 | `engine/tests/test_flows_desk.py` | Modify | Narrow the shipped-flow test's docstring to the agreement with `flowgraph`; drop its label assertions that the new test owns |
 
-## Scope
-
-```toml
-files = [
-  "engine/tests/test_flow_desk.py",
-  "engine/tests/test_flows_desk.py",
-]
-```
-
 ## Technical Design
 
 Root cause: the label's behaviour (side step has no number, normal steps count only the normal pass) is pinned only through a real flow whose shape the test does not own. The class is "a rule of a page part is tested on a shipped flow"; the fix gives the rule a fixture the test controls. No product code changes.

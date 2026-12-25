@@ -92,6 +92,16 @@ class ABodyThatFitsTheForge(unittest.TestCase):
         self.assertIn("the Desk's run page has all of it", body)
         self.assertTrue(body.startswith("| step 0 | ok"))
 
+    def test_the_record_takes_whatever_room_the_review_block_leaves(self):
+        """No margin decides: a record that fits beside the review block in any room is kept up to it."""
+        note = "\n\n_(the run's record is longer than a pull request body may be: the Desk's run page has all of it)_"
+        gate = "## Review gate\n" + "x" * 9_000
+        record = "".join(f"line {i}\n" for i in range(1_000))
+        body = delivery.fit_body(record, gate, limit=len(gate) + len(note) + 500)
+        self.assertTrue(body.startswith("line 0\n"))
+        self.assertIn(gate, body)
+        self.assertLessEqual(len(body), len(gate) + len(note) + 500)
+
     def test_a_review_block_that_alone_is_too_long_is_cut_and_says_so(self):
         body = delivery.fit_body("record\n", "## Review gate\n" + "x\n" * 40_000, limit=10_000)
         self.assertLessEqual(len(body), 10_000)

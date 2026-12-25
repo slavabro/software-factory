@@ -15,19 +15,6 @@ The review gate of #484 left two minor findings in `manifests.py`. `is_requireme
 | 3 | `tests/test_practices.py` | Modify | miss cases for `is_requirements_file` |
 | 4 | `tests/test_sfactory.py` | Modify | the scan reads `requirements/base.txt` pins and skips `requirements/x.in` |
 
-## Scope
-
-```toml
-files = [
-  "plugins/factory/sfactory/manifests.py",
-  "plugins/factory/skills/upgrade/references/playbook.md",
-  "tests/test_practices.py",
-  "tests/test_sfactory.py",
-]
-```
-
-The playbook is a rules file; the build may change exactly it.
-
 ## Technical Design
 
 Decisions:

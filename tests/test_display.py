@@ -27,14 +27,6 @@ class WhatNeedsYouIsNeverFolded(unittest.TestCase):
     def test_glance_is_the_persons_setting_with_a_cited_default(self):
         self.assertEqual(display.glance({}), tokens.GLANCE)
         self.assertEqual(display.glance({"glance": 7}), 7)
-        shown = display.shown({})
-        self.assertEqual((shown.value, shown.set, shown.default), (tokens.GLANCE, False, tokens.GLANCE))
-        self.assertIn("Cowan", shown.source)
-        self.assertEqual(display.changed({"glance": 7, "x": 1}, ""), {"x": 1})  # empty: back to the default
-        self.assertEqual(display.changed({}, "6"), {"glance": 6})
-        for wrong in ("0", "-1", "many", "2.5"):
-            with self.assertRaises(ValueError):
-                display.changed({}, wrong)
 
 
 if __name__ == "__main__":

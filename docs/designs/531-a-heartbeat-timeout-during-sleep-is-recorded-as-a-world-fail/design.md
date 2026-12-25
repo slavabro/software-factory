@@ -24,22 +24,6 @@ reaches the workflow: the killed attempt writes its marker only when it wakes, w
 | 6 | `engine/tests/test_agent_budget.py` | Modify | the lost-route predicate |
 | 7 | `engine/tests/test_activities.py` | Modify | `slept_by_heartbeat` reads the heartbeat by the same rule as the marker |
 
-## Scope
-
-```toml
-files = [
-  "engine/engine/models.py",
-  "engine/engine/activities/agent.py",
-  "engine/engine/activities/flows.py",
-  "engine/engine/workflows/flow.py",
-  "engine/tests/test_flow_engine.py",
-  "engine/tests/test_agent_budget.py",
-  "engine/tests/test_activities.py",
-]
-```
-
-No rules file changes.
-
 ## Technical Design
 
 Root cause: the verdict "the machine slept, so there is no verdict" is taken in one route only (`flow_wait` with

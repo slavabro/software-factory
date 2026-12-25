@@ -1,0 +1,5 @@
+kind = "script"
+name = "Build the design unseen?"
+does = "Says whether the design may be built without the person seeing it (`factory task step design-unasked`), by a rule, not a judgement: only when no blocking finding of the review is left unapplied and the review named no red flag (the triage's list) for the design as it now reads. Keeps `auto-ok.md` with the reason when it may, which the design approval's `preapproved` reads with the run's own data; otherwise keeps nothing, and the person is asked."
+run = ["factory task step design-unasked"]
+runs_in = ["session", "engine"]

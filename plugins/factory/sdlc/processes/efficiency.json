@@ -16,12 +16,26 @@
   ],
   "steps": [
     {
+      "id": "patterns",
+      "block": "factory:efficiency-patterns",
+      "stage": "Review",
+      "description": "Find the patterns",
+      "exits": {
+        "nothing": "end"
+      }
+    },
+    {
       "id": "efficiency",
       "block": "factory:efficiency",
-      "stage": "Review",
       "makes": [
         "tasks.json"
-      ]
+      ],
+      "inputs": {
+        "patterns": {
+          "from": "patterns",
+          "file": "patterns.md"
+        }
+      }
     },
     {
       "id": "file-tasks",

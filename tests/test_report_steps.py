@@ -58,15 +58,18 @@ class ReportSteps(unittest.TestCase):
 
     def test_a_report_step_makes_the_page_and_the_next_approval_shows_it(self):
         seen = 0
+        blocks = sdlc.factory_blocks()
+        pages = {ref for ref, b in blocks.items() if "brief.html" in b.defaults.get("makes", [])}
+        self.assertTrue({"factory:design-brief", "factory:merge-brief"} <= pages)  # both approvals' pages are code's
         for name, flow in self.flows().items():
             steps = flow["steps"]
             for i, step in enumerate(steps):
-                if step["block"] != "factory:report":
+                if step["block"] not in pages:
                     continue
                 where = f"{name}.{step['id']}"
-                found = self.resolved(step)
-                self.assertEqual(found["makes"], MAKES, where)
-                self.assertEqual([h["run"] for h in found["after"]], [CHECK], where)
+                self.assertEqual(blocks[step["block"]].defaults["makes"], MAKES, where)
+                if step["block"] == "factory:report":  # an agent's page is checked to draw; code's is drawn by a test
+                    self.assertEqual([h["run"] for h in self.resolved(step)["after"]], [CHECK], where)
                 approval = next(s for s in steps[i + 1:] if s["block"] == "factory:approve")
                 self.assertIn({"from": step["id"], "file": "brief.html"}, approval.get("review", {}).get("files", []),
                               f"{where}: the approval '{approval['id']}' does not show the page")

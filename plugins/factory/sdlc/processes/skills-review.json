@@ -1,6 +1,6 @@
 {
   "name": "Skills review",
-  "description": "Keeps the repo's skills and CLAUDE.md files true to the code.",
+  "description": "Keeps the repo's skills and CLAUDE.md files true to the code: code takes the inventory, an agent reviews, you approve the fixes, an agent applies them and opens the PR.",
   "department": "upkeep",
   "runs_in": [
     "engine",
@@ -16,9 +16,89 @@
   ],
   "steps": [
     {
+      "id": "inventory",
+      "block": "factory:skills-inventory",
+      "stage": "Review",
+      "description": "Take the inventory"
+    },
+    {
       "id": "review",
       "block": "factory:skills-review",
-      "stage": "Review"
+      "description": "Review the skills",
+      "makes": [
+        "skills-review.md"
+      ],
+      "inputs": {
+        "inventory": {
+          "from": "inventory",
+          "file": "inventory.md"
+        }
+      },
+      "instructions": "Review and report only (sections 1 to 3): write skills-review.md and change no file. The person decides at the next step which fixes to apply."
+    },
+    {
+      "id": "approve",
+      "block": "factory:approve",
+      "stage": "Decide",
+      "description": "Approve the fixes",
+      "exits": {
+        "changes": "review",
+        "rejected": "end"
+      },
+      "review": {
+        "set": "document",
+        "files": [
+          {
+            "from": "review",
+            "file": "skills-review.md"
+          }
+        ]
+      }
+    },
+    {
+      "id": "apply",
+      "block": "factory:skills-review",
+      "stage": "Apply",
+      "description": "Apply the approved fixes",
+      "inputs": {
+        "report": {
+          "from": "review",
+          "file": "skills-review.md"
+        }
+      },
+      "instructions": "Apply the fixes the report (input `report`) proposes, section 4, except the groups the person's notes leave out. End with skillcheck at 0 findings."
+    },
+    {
+      "id": "moved",
+      "block": "factory:changed-since",
+      "description": "Is there a fix to land?",
+      "exits": {
+        "unchanged": "end"
+      }
+    },
+    {
+      "id": "open-pr",
+      "block": "factory:open-pr",
+      "stage": "Land",
+      "description": "Open the PR",
+      "inputs": {
+        "title": "Keep the skills true to the code",
+        "body": {
+          "from": "review",
+          "file": "skills-review.md"
+        }
+      }
+    },
+    {
+      "id": "checks",
+      "block": "factory:ci-checks",
+      "description": "Wait for the checks: red goes back to the fixes with the log",
+      "on_fail": {
+        "back_to": "apply"
+      },
+      "exits": {
+        "merged": "end"
+      }
     }
   ]
 }
