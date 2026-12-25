@@ -38,14 +38,13 @@ import re
 import shlex
 import sqlite3
 import subprocess
-import threading
 import tomllib
 from collections import defaultdict
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Callable, Iterable
 
-from . import identity, stores
+from . import identity, locks, stores
 from . import org as org_mod
 from .runner import HOME
 
@@ -447,17 +446,16 @@ def scan_file(con: sqlite3.Connection, path: Path, known: tuple | None = None) -
     return True
 
 
-_SCANNING = threading.Lock()  # one scan at a time in a process: the next one reads only what changed since
-
-
 def scan(projects: Path | None = None, db: Path | None = None, con: sqlite3.Connection | None = None) -> int:
     """Read what is new in every transcript; returns how many files were read. The store's row of every file it knows
     is read once, and a file whose size and modification time are those is not opened: the work is a stat per
-    transcript plus the bytes appended since the last scan. Scans in one process take turns (`_SCANNING`), so readers
-    that refresh together share the parsing: the second finds the first's rows."""
+    transcript plus the bytes appended since the last scan. Scans of one store take turns on its file lock, across
+    threads and processes (the Desk, the engine, a CLI), so readers that refresh together share the parsing: the
+    next finds the last one's rows."""
     projects = PROJECTS if projects is None else projects
     own = con is None
-    with _SCANNING:
+    store = DB if db is None else db
+    with locks.held(store.with_name(store.name + ".scan")):
         con = connect(db) if con is None else con
         read = 0
         try:

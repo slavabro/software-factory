@@ -22,7 +22,7 @@ from unittest import mock
 import isolation  # noqa: F401,E402 — the user's state is never touched (tests/isolation.py)
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "plugins" / "factory"))
 
-from sfactory import cli, config, cost, costconfig, costpage, org, runner, usage  # noqa: E402
+from sfactory import cli, config, cost, costconfig, costpage, locks, org, runner, usage  # noqa: E402
 
 UTC = dt.timezone.utc
 NOW = dt.datetime(2026, 11, 17, 12, 0, tzinfo=UTC)
@@ -183,6 +183,16 @@ class StoreTests(Sandbox):
                 t.join()
         self.assertEqual(most[0], 1)
         self.assertEqual(len(self.recs()), 1)
+        # the turn is the store's file lock, so another process (the Desk, the engine, a CLI) waits for it too
+        self.session([turn("m2", at(1), self.work)], name="s2")
+        store = self.base / "usage.db"
+        with locks.held(store.with_name(store.name + ".scan")):
+            other = threading.Thread(target=usage.scan)
+            other.start()
+            other.join(0.3)
+            self.assertTrue(other.is_alive())  # waiting for the holder
+        other.join()
+        self.assertEqual(len(self.recs()), 2)
 
     def test_since_until_and_the_shared_row_format(self):
         self.session([turn("m1", at(0, day=1), self.work), turn("m2", at(0), self.work)])
