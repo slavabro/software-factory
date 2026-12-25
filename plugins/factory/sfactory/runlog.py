@@ -38,7 +38,7 @@ import json
 import os
 import re
 import sqlite3
-from collections.abc import Iterable, Sequence
+from collections.abc import Iterable, Iterator, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -428,12 +428,9 @@ FIND_BY = ("process", "target", "subject", "executor", "execution")  # columns `
 FIND_DATA = ("handover",)  # keys of a run's data `find` matches (runs_handover)
 
 
-def find(project: str = "", *, since: dt.datetime | str | None = None, open_only: bool = False,
-         newest_first: bool = False, limit: int = 0, data: dict[str, str] | None = None, **match: str) -> list[Run]:
-    """The runs that match, through the run log's indexes, each with its steps (one read per batch): of `project`
-    ("" every project), started at `since` or later, only those not ended, the columns in `match` (FIND_BY) and
-    the data keys in `data` (FIND_DATA) equal; oldest first, or newest first; at most `limit` (0 all). The one way a
-    caller looks for runs, so what it reads grows with what it asks for, never with the log's history."""
+def _where(project: str, since: dt.datetime | str | None, open_only: bool, data: dict[str, str] | None,
+           match: dict[str, str]) -> tuple[str, list[Any]]:
+    """The WHERE clause of `find` and `each`, and its values."""
     if bad := set(match) - set(FIND_BY) | set(data or {}) - set(FIND_DATA):
         raise RunLogError(f"find matches {FIND_BY} and data {FIND_DATA}, not {sorted(bad)}")
     where, args = [], []
@@ -452,11 +449,35 @@ def find(project: str = "", *, since: dt.datetime | str | None = None, open_only
         args.append(when.astimezone(dt.timezone.utc).isoformat(timespec="microseconds"))
     if open_only:
         where.append("ended IS NULL")
-    sql = (f"SELECT {RUN_COLUMNS} FROM runs" + (" WHERE " + " AND ".join(where) if where else "")
-           + f" ORDER BY started{' DESC' if newest_first else ''}" + (" LIMIT ?" if limit else ""))
+    return (" WHERE " + " AND ".join(where) if where else ""), args
+
+
+def find(project: str = "", *, since: dt.datetime | str | None = None, open_only: bool = False,
+         newest_first: bool = False, limit: int = 0, data: dict[str, str] | None = None, **match: str) -> list[Run]:
+    """The runs that match, through the run log's indexes, each with its steps (one read per batch): of `project`
+    ("" every project), started at `since` or later, only those not ended, the columns in `match` (FIND_BY) and
+    the data keys in `data` (FIND_DATA) equal; oldest first, or newest first; at most `limit` (0 all). The one way a
+    caller looks for runs, so what it reads grows with what it asks for, never with the log's history."""
+    where, args = _where(project, since, open_only, data, match)
+    sql = (f"SELECT {RUN_COLUMNS} FROM runs{where} ORDER BY started{' DESC' if newest_first else ''}"
+           + (" LIMIT ?" if limit else ""))
     con = connect()
     try:
         return _loads(con, con.execute(sql, [*args, *([limit] if limit else [])]).fetchall())
+    finally:
+        con.close()
+
+
+def each(project: str = "", *, since: dt.datetime | str | None = None, data: dict[str, str] | None = None,
+         **match: str) -> Iterator[Run]:
+    """The runs `find` matches, newest first, read as the caller walks them: a run (and its steps) is read only when
+    it is reached, so a caller that stops at the first that differs reads what it looked at, however long the log."""
+    where, args = _where(project, since, False, data, match)
+    con = connect()
+    try:
+        rows = con.execute(f"SELECT {RUN_COLUMNS} FROM runs{where} ORDER BY started DESC", args)
+        for row in rows:
+            yield _load(con, row)
     finally:
         con.close()
 

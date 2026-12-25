@@ -124,10 +124,10 @@ def queue(cards: Iterable[board_mod.Card], flow_of: Callable[[str], str], main: 
 
 
 def of_project(project: sdlc.Project, open_runs: list[runlog.Run], waiting: Collection[str],
-               machine_max: int) -> Queue:
-    """The queue of a project as merged, from its board, the run log and the line's limits (the stop rule).
-    board.BoardError with no task settings."""
-    built, settings, bindings = board_mod.load(project, board_mod.Filters(days=None))
+               machine_max: int, runs: list[runlog.Run] | None = None) -> Queue:
+    """The queue of a project as merged, from its board, the run log and the line's limits (the stop rule); `runs`:
+    the board's runs when the caller has read them already (board.runs_of). board.BoardError with no task settings."""
+    built, settings, bindings = board_mod.load(project, board_mod.Filters(days=None), runs=runs)
     default = str(project.catalog.actions["task.start"]["flow"])
     cards = [c for lane in built.lanes for c in lane.cards.get(board_mod.APPROVED, [])]
     name, cfg = project.cfg.project, project.cfg.dispatch
@@ -166,12 +166,12 @@ def flow_id(project: sdlc.Project) -> str:
 def passed_over(project: str, flow_id: str, at: dt.datetime) -> dict[str, str]:
     """Task -> why the last triage of the past day (by the dispatch flow `flow_id`) left it where it is: skipped by the
     agent, refused by the guard, or chosen and not started."""
-    for run in reversed(runlog.runs(project, flow_id, at - dt.timedelta(days=1))):
+    for run in runlog.each(project, process=flow_id, since=at - dt.timedelta(days=1)):
         if run.ended and (triage := kept(run, "triage.json")) is not None:
             if run.result != "ok":
                 return {}
             since = runlog.parse_ts(run.started)
-            begun = {r.subject for r in runlog.runs(project, None, since) if r.target == "task"}  # started after all
+            begun = {r.subject for r in runlog.find(project, target="task", since=since)}  # started after all
             return {**{key: "it could not start: see dispatch's last run"
                        for s in triage["starts"] if (key := s["task"].lstrip("#")) not in begun},
                     **{str(s["task"]).lstrip("#"): f"passed over: {s['why']}" for s in triage.get("skipped", [])

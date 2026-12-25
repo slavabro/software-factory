@@ -12,7 +12,7 @@ import tempfile
 import unittest
 import sys
 import uuid
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from unittest import mock
 
@@ -22,6 +22,7 @@ from temporalio.service import RPCError
 from factory_runtime.temporal import data_converter
 from factory_runtime.testing import local_env
 from engine import cli, ops, schedules, settings as settings_mod
+from engine.activities import upkeep
 from engine.desk import overview, pages
 from engine.factory import flowstats as factory_flowstats
 from engine.factory import install, runlog
@@ -450,6 +451,33 @@ class EngineOffCliTest(unittest.TestCase, Isolated):
 
 def asyncio_run(coro):  # type: ignore[no-untyped-def]
     return asyncio.run(coro)
+
+
+class ActionsLogTest(unittest.TestCase):
+    """The actions log read newest first from its end: whole changes only, as read_actions reads them, and a reader
+    with a window stops at its edge."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.settings = mock.Mock(state=Path(tmp.name))
+        self.log = Path(tmp.name) / ops.ACTIONS_LOG
+
+    def write(self, changes: list[ops.Change], torn: bool = False) -> None:
+        with open(self.log, "a") as f:
+            for c in changes:
+                f.write(json.dumps(c.__dict__) + "\n")
+                if torn:
+                    f.write('{"time": "cut off' + "\n")
+
+    def test_it_reads_every_whole_change_newest_first_across_blocks(self):
+        self.assertEqual(list(ops.actions_newest(self.settings)), [])  # no log yet
+        block = os.stat(self.log.parent).st_blksize or io.DEFAULT_BUFFER_SIZE
+        changes = [ops.Change(f"2026-12-0{1 + i % 9}T00:00:{i % 60:02d}+00:00", "cli", "a", f"t{i}", None,
+                              "x" * (block * 3 if i == 7 else i)) for i in range(300)]  # one line spans blocks
+        self.write(changes, torn=True)
+        self.assertEqual(list(ops.actions_newest(self.settings)), ops.read_actions(self.settings)[::-1])
+        self.assertEqual(list(ops.actions_newest(self.settings)), changes[::-1])
 
 
 class SettingsKeysTest(unittest.TestCase):

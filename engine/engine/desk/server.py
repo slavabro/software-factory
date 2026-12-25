@@ -927,14 +927,15 @@ class Desk:
                 return Response(200, backlog_pages.new_task_page(settings, made, form, words))
             if path == "/backlog":
                 filters = factory_board.Filters.parse(backlog_pages.board_query(args))
-                shown = backlog.board(settings, project_id, filters)
-                whole = backlog.board(settings, project_id, backlog_pages.whole_filters(filters)).board  # the counts
+                runs = factory_board.runs_of(project_id)  # read once for the page's three builds
+                shown = backlog.board(settings, project_id, filters, runs)
+                whole = backlog.board(settings, project_id, backlog_pages.whole_filters(filters), runs).board  # counts
                 snap = self.live(settings).snap
                 dispatch = backlog.dispatch_flow(settings, project_id)
                 schedule = next((s for s in (snap.schedules if snap else []) if dispatch and s.project_id == project_id
                                  and s.name.startswith(f"flow-{dispatch}-")), None)
                 over = backlog.dispatch_passed_over(project_id, dispatch) if dispatch else {}
-                strip_html = backlog_pages.dispatch_strip(backlog.dispatch_queue(settings, project_id), over, schedule,
+                strip_html = backlog_pages.dispatch_strip(backlog.dispatch_queue(settings, project_id, runs), over, schedule,
                                                           snap is not None, settings.unattended, form)
                 return Response(200, backlog_pages.backlog_page(settings, shown, project_id, args, form, strip_html,
                                                                 whole))

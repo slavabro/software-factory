@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import io
 import json
 import os
 import re
@@ -24,7 +25,7 @@ import threading
 import time
 import uuid
 from collections import Counter
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import asdict, dataclass, field, replace
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -248,6 +249,36 @@ def read_actions(settings: EngineSettings) -> list[Change]:
         except (ValueError, TypeError):
             continue
     return out
+
+
+def actions_newest(settings: EngineSettings) -> Iterator[Change]:
+    """The log's changes newest first, read backwards from its end a file-system block at a time: a reader that wants
+    a recent window stops at its edge and reads that much, however long the log has grown. A line that isn't a whole
+    change is skipped, as `read_actions` skips it."""
+    path = settings.state / ACTIONS_LOG
+    try:
+        f = open(path, "rb")
+    except FileNotFoundError:
+        return
+    with f:
+        block = os.fstat(f.fileno()).st_blksize or io.DEFAULT_BUFFER_SIZE  # the file system's own read size
+        end = f.seek(0, os.SEEK_END)
+        rest = b""  # the start of a line whose beginning is in a block not read yet
+        while end > 0:
+            start = max(0, end - block)
+            f.seek(start)
+            lines = (f.read(end - start) + rest).split(b"\n")
+            end, rest = start, lines[0] if start else b""
+            for line in reversed(lines[1:] if start else lines):
+                if change := _change(line):
+                    yield change
+
+
+def _change(line: bytes) -> Change | None:
+    try:
+        return Change(**json.loads(line.decode(errors="replace")))
+    except (ValueError, TypeError):
+        return None
 
 
 @dataclass(frozen=True)
@@ -2499,7 +2530,7 @@ def answered(settings: EngineSettings, days: int | None = None) -> list[dict[str
     there."""
     since = None if days is None else datetime.now(timezone.utc) - timedelta(days=days)
     out = []
-    for c in reversed(read_actions(settings)):
+    for c in actions_newest(settings):
         if c.action != "flow-answer":
             continue
         try:

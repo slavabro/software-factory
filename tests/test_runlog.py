@@ -212,6 +212,37 @@ def write_run(rows: Sequence[Mapping[str, Any]], now: dt.datetime) -> list[runlo
     return out
 
 
+class EachTest(unittest.TestCase):
+    """runlog.each: the runs `find` matches, newest first, each read only when the walk reaches it."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        env = mock.patch.dict(os.environ, {"FACTORY_RUNS_DB": str(Path(tmp.name) / "runs.db")})
+        env.start()
+        self.addCleanup(env.stop)
+        now = dt.datetime.now(dt.timezone.utc)
+        write_run([{"id": "old", "process": "d", "started": 300, "ended": 290, "steps": [{"step": "s", "begun": 300}]},
+                   {"id": "other", "process": "x", "started": 200, "ended": 190},
+                   {"id": "new", "process": "d", "started": 100, "ended": None},
+                   {"id": "elsewhere", "project": "q", "process": "d", "started": 50, "ended": None}], now)
+        self.now = now
+
+    def test_it_walks_newest_first_through_what_matches(self):
+        self.assertEqual([r.id for r in runlog.each("p", process="d")], ["new", "old"])
+        self.assertEqual([r.id for r in runlog.each("p", since=self.now - dt.timedelta(seconds=250))], ["new", "other"])
+        self.assertEqual([s.step for s in list(runlog.each("p", process="d"))[1].steps], ["s"])  # with its steps
+        with self.assertRaises(runlog.RunLogError):
+            next(runlog.each("p", nothing="d"))
+
+    def test_a_walk_that_stops_reads_no_further(self):
+        with mock.patch.object(runlog, "_load", wraps=runlog._load) as load:
+            walk = runlog.each("p")
+            self.assertEqual(next(walk).id, "new")
+            walk.close()
+        self.assertEqual(load.call_count, 1)
+
+
 class ReasonsTest(unittest.TestCase):
     def setUp(self) -> None:
         tmp = tempfile.TemporaryDirectory()
