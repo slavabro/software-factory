@@ -1315,7 +1315,7 @@ def field_control(f: ops.Field, value: str, label_for: str) -> str:
         options = "".join(f'<option value="{e(v)}"{" selected" if v == value else ""}>{e(w)}</option>'
                           for v, w in f.options)
         return f'<select name="{e(name)}" id="{e(label_for)}">{options}</select>'
-    if f.widget == "longtext":
+    if f.widget in ("longtext", "value"):
         return f'<textarea name="{e(name)}" id="{e(label_for)}" rows="2">{e(value)}</textarea>'
     kind = "number" if f.widget == "number" else "text"
     step = ' step="0.01" min="0"' if f.unit == "$" else ' step="1" min="0"' if kind == "number" else ""
@@ -1329,10 +1329,24 @@ def field_label(f: ops.Field, default: bool = False) -> str:
     return f.label + (f" ({f.unit})" if f.unit else "") + (" · default" if default else "")
 
 
-def settings_form(view: ops.FlowView, entry: dict[str, Any] | None, form: str) -> str:
+def more_settings(view: ops.FlowView, entry: dict[str, Any] | None, form: str) -> str:
+    """Every other key of the step or the flow (ops.more_fields), each as the flow file writes it, closed: so a route,
+    a condition or a trigger is changed here like any setting (CLAUDE.md rule 12)."""
+    fields = ops.more_fields(view, entry)
+    if not fields:
+        return ""
+    set_here = [f.key for f in fields if ops.field_now(view, entry, f)[0] and not ops.field_now(view, entry, f)[1]]
+    return details("Every other setting", settings_form(view, entry, form, fields),
+                   e(", ".join(set_here) + " set here" if set_here else f"{len(fields)} at their defaults"))
+
+
+def settings_form(view: ops.FlowView, entry: dict[str, Any] | None, form: str,
+                  fields: list[ops.Field] | None = None) -> str:
     """The settings a person controls, as a form that goes to a confirm page (before → after, then one PR); read-only
-    without the form token."""
-    fields = ops.step_fields(view, entry) if entry is not None else ops.flow_fields(view)
+    without the form token. `fields`: these, not the step's or the flow's own (more_settings)."""
+    more = fields is not None  # the note on defaults is said once, by the own fields' form
+    if fields is None:
+        fields = ops.step_fields(view, entry) if entry is not None else ops.flow_fields(view)
     rows = ""
     tagged = False  # a setting shows the `default` tag
     for f in fields:
@@ -1340,7 +1354,7 @@ def settings_form(view: ops.FlowView, entry: dict[str, Any] | None, form: str) -
         fid = f"{entry['id'] if entry else 'flow'}-{f.key}".replace(".", "-")
         tag = bool(source and (value or f.widget == "choice"))
         tagged = tagged or tag
-        wide = f.widget == "longtext"
+        wide = f.widget in ("longtext", "value")
         if form:
             rows += ui_form.field(field_label(f, tag), field_control(f, value, fid), help=f.help, wide=wide, for_id=fid)
         else:
@@ -1348,7 +1362,7 @@ def settings_form(view: ops.FlowView, entry: dict[str, Any] | None, form: str) -
             rows += ui_form.field(field_label(f, tag), f"<span>{e(shown)}</span>", wide=wide)
     if not form:
         note = ('<p class="note">Default: set by the factory. A project may set its own.</p>'
-                if entry is not None and view.base and not view.home and tagged else "")
+                if entry is not None and view.base and not view.home and tagged and not more else "")
         return str(ui_form.form_grid([rows])) + note
     where = {"project": view.project_id, "process": view.process, "step": entry["id"] if entry else ""}
     return draft_form(where, rows, "Add to the draft", form,
@@ -1750,8 +1764,8 @@ def _panel(view: ops.FlowView, entry: dict[str, Any], spend: dict[str, Any], est
             trust = (f'<p class="note">Approves itself since {e(entry["trusted_since"])}.</p>{stop}')
     if not view.base:  # a project's runs: the base has none
         parts.append(time_section(view, entry))
-    parts.append(section("Settings", settings_fact(view, entry), settings_form(view, entry, form) + trust,
-                         opened=True))
+    parts.append(section("Settings", settings_fact(view, entry), settings_form(view, entry, form) + trust
+                         + more_settings(view, entry, form), opened=True))
     if entry["kind"] == "agent":
         parts.append(section("The skill", f'<code>/{e(entry.get("skill", ""))}</code>', skill_html(view, entry)))
         parts.append(section("What it’s asked", "", prompt_html(view, entry)))
@@ -2038,7 +2052,8 @@ def flow_settings_html(view: ops.FlowView, scheduled: list[ops.FlowSchedule], se
         facts_.append(f"cost cap ${float(view.limits['budget_usd']):g}")
     facts_.append("engine or session" if view.engine and view.session else "engine only" if view.engine
                   else "session only")
-    body = schedule_words(scheduled, settings, form) + settings_form(view, None, form)
+    body = (schedule_words(scheduled, settings, form) + settings_form(view, None, form)
+            + more_settings(view, None, form))
     return details("Flow settings", body, e(" · ".join(facts_)))
 
 

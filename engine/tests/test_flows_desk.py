@@ -523,6 +523,17 @@ class FlowsFiguresPageTest(Fixture, unittest.TestCase):
         plan = self.page_of({"view": "table"}, figures_of({("", "upgrade"): replace(SEEN, billed=0.0)}))
         self.assertNotIn("Billed", cells(plan, "Upgrade"))  # nothing billed on the page: no column
 
+    def test_a_flow_that_decides_at_its_trigger_says_what_its_reads_found_as_a_card_and_a_row(self):
+        """#593's reads at the trigger, on the list too (CLAUDE.md rule 12); a flow that reads none says nothing."""
+        got = ops.TriggerReads(looked=5, started=1, idle=4, last_at="2026-12-01T00:00:00+00:00", last_said="idle")
+        read = Reading(ops.FlowsFigures(datetime.now(timezone.utc) - timedelta(days=30), {("", "upgrade"): SEEN}, (),
+                                        reads={("", "upgrade"): got}), time.time())
+        said = "decides at its trigger: looked 5 times, 1 started a run, 4 found nothing to do"
+        self.assertIn(said.capitalize(), text(self.page_of({}, read)))
+        table = self.page_of({"view": "table"}, read)
+        self.assertIn(said, items(table)["Upgrade"][1])
+        self.assertNotIn("decides at its trigger", items(table)["Mine"][1])
+
     def test_a_flow_with_no_runs_says_so_never_a_zero(self):
         """Test 10."""
         none = factory_flow.Figures(counted=1)
@@ -900,6 +911,17 @@ class FlowsFiguresServedTest(Fixture, unittest.TestCase):
         self.assertIn("1 run · $8.00 · $8.00 a run", text(body))
         self.assertIn("A turn two flows share counts in each.", text(body))
         self.assertNotIn("<tfoot>", self.page("/flows?view=table"))  # no sum over flows
+
+    def test_the_reads_at_the_trigger_are_counted_in_each_project_and_summed(self):
+        """A flow that decides at its trigger (sdlc.trigger_read) in web and api: its reads in each, and the sum."""
+        got = ops.TriggerReads(looked=2, started=1, idle=1, last_at="2026-12-01T00:00:00+00:00", last_said="idle")
+        with mock.patch.object(ops.factory_sdlc, "trigger_read", lambda project, pid: {"id": "look"}
+                               if pid == "upgrade" else None), \
+                mock.patch.object(ops, "trigger_reads_figure", lambda project, pid, days: got):
+            figures = ops.flows_figures(self.settings, ops.flows_view(self.settings))
+        self.assertEqual(set(figures.reads), {("", "upgrade")})
+        self.assertEqual(figures.reads["", "upgrade"].looked, 4)
+        self.assertEqual(figures.reads_by_project[WEB, "", "upgrade"], got)
 
     def seed(self, now: datetime) -> None:
         """upgrade in web and api, two days before `now`: one turn of 1M Opus input tokens each, at $4 a million; one

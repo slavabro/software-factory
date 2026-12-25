@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import copy
 import json
 import os
 import re
@@ -383,6 +384,9 @@ class FlowsFigures:
     by_flow: dict[tuple[str, str], factory_flow.Figures]  # (home, id) → figures; `missing` names what was not counted
     unread: tuple[str, ...]  # "project: why", for a project whose spend could not be counted
     by_project: dict[tuple[str, str, str], factory_flow.Figures] = field(default_factory=dict)  # (project, home, id) → its own
+    # a flow that decides at its trigger (sdlc.trigger_read): what its reads found, summed and in each project
+    reads: dict[tuple[str, str], "TriggerReads"] = field(default_factory=dict)
+    reads_by_project: dict[tuple[str, str, str], "TriggerReads"] = field(default_factory=dict)
 
 
 def flows_figures(settings: EngineSettings, view: FlowsView, now: datetime | None = None) -> FlowsFigures:
@@ -393,6 +397,7 @@ def flows_figures(settings: EngineSettings, view: FlowsView, now: datetime | Non
     skills: dict[str, set[str]] = {}
     unread: list[str] = []
     per_project: dict[str, dict[str, factory_flow.Figures]] = {}
+    deciding: dict[str, set[str]] = {}  # the flows that decide at their trigger, by project
 
     def failed(project: str, why: Exception) -> None:  # the factory's own words, shown on the page
         unread.append(f"{factory_identity.label(project)}: {str(why)[:200]}")
@@ -410,6 +415,7 @@ def flows_figures(settings: EngineSettings, view: FlowsView, now: datetime | Non
         for project, opened in loaded.items():
             try:
                 per_project[project] = factory_flow.flow_figures(opened, reads[project])
+                deciding[project] = {pid for pid in opened.processes if factory_sdlc.trigger_read(opened, pid)}
             except Exception as err:  # noqa: BLE001
                 failed(project, err)
 
@@ -419,7 +425,16 @@ def flows_figures(settings: EngineSettings, view: FlowsView, now: datetime | Non
     by_project = {(u.project, x.home, x.id): one(u.project, x.id) for x in view.entries for u in x.uses}
     by_flow = {(x.home, x.id): sum((by_project[u.project, x.home, x.id] for u in x.uses), factory_flow.Figures())
                for x in view.entries}
-    return FlowsFigures(since, by_flow, tuple(unread), by_project)
+    looks = {(u.project, x.home, x.id): trigger_reads_figure(u.project, x.id, FIGURES_DAYS)
+             for x in view.entries for u in x.uses if x.id in deciding.get(u.project, ())}
+    summed = {}
+    for x in view.entries:
+        mine = [looks[u.project, x.home, x.id] for u in x.uses if (u.project, x.home, x.id) in looks]
+        if mine:
+            last = max(mine, key=lambda r: r.last_at)
+            summed[x.home, x.id] = TriggerReads(sum(r.looked for r in mine), sum(r.started for r in mine),
+                                                sum(r.idle for r in mine), last.last_at, last.last_said)
+    return FlowsFigures(since, by_flow, tuple(unread), by_project, summed, looks)
 
 
 @dataclass(frozen=True)
@@ -964,6 +979,7 @@ class FlowView:
     default_runs_in: tuple[str, ...] = ()  # the project's [sdlc] runs_in: where a flow that does not say may run
     trigger_read: str = ""  # the step a flow that decides at its trigger reads first (sdlc.trigger_read), "" none
     trigger_reads: TriggerReads | None = None  # what those reads found over the window; None: it reads none
+    raw: dict[str, Any] = field(default_factory=dict)  # the flow as its file writes it, its draft applied
 
     def title_of(self, flow_id: str) -> str:
         return self.calls.get(flow_id, flow_id)
@@ -1091,6 +1107,7 @@ def flow_view(settings: EngineSettings, project_id: str, process: str, with_draf
             models = tuple(project.catalog.models)
             name = str(project.processes[process].get("name", process))
             proc = project.processes[process]
+            raw = copy.deepcopy(proc)
             stages = tuple((name, tuple(ids)) for name, ids in
                            factory_sdlc.stages(factory_sdlc.process_steps(project, process, proc)["steps"]))
             calls = _call_names(project, plan)
@@ -1123,7 +1140,8 @@ def flow_view(settings: EngineSettings, project_id: str, process: str, with_draf
                     tuple((n, src.does) for n, src in factory_sources.SOURCES.items()), views, review_sets, review,
                     calls, department, editable=not base, runs_in_own=runs_in_own, default_runs_in=default_runs_in,
                     trigger_read=trigger_read,
-                    trigger_reads=trigger_reads_figure(project_id, process) if trigger_read and not base else None)
+                    trigger_reads=trigger_reads_figure(project_id, process) if trigger_read and not base else None,
+                    raw=raw)
 
 
 def base_flow_view(settings: EngineSettings, view: FlowsView, entry: factory_flowlib.Entry) -> FlowView:
@@ -1258,7 +1276,8 @@ def runs_behind(settings: EngineSettings, process: str, figure: str, step: str =
 class Field:
     key: str  # a step setting, or a flow setting (flow.PROCESS_SETTINGS, schedule.<n>)
     label: str
-    widget: Literal["choice", "number", "text", "longtext", "list"]  # list: names, comma-separated
+    widget: Literal["choice", "number", "text", "longtext", "list", "value"]  # list: names, comma-separated;
+    # value: any value as the flow file has it, JSON or plain text (flow.parse_value)
     help: str = ""
     unit: str = ""
     options: tuple[tuple[str, str], ...] = ()  # (form value, words); "" = the default
@@ -1267,6 +1286,26 @@ class Field:
 MAKES = Field("makes", "Must make", "list", "Files it must keep, comma-separated, e.g. notes.md: a run that ends "
               "without one fails, and later steps can be given them.")
 MODEL_HELP = "Opus: deepest, costliest · Sonnet: everyday · Haiku: fastest, cheapest"
+
+
+# A step's keys that change by an op of their own on the Desk and the API, not a field (form_changes, form_ops)
+STEP_BY_OP = {"inputs": "set-input and remove-input", "before": "add-action and remove-action",
+              "after": "add-action and remove-action", "review": "set-review",
+              "stage": "split-stage, rename-stage, merge-stage and move"}
+VALUE_HELP = "As the flow file has it: JSON (a list, a table, true, a number) or plain text. Empty: its default."
+
+
+def more_fields(view: FlowView, entry: dict[str, Any] | None) -> list[Field]:
+    """Every other key of the step (sdlc's for its kind, and flow.STEP_SETTINGS) or of the flow (flow.FLOW_SETTINGS),
+    each as its value: all but those with a field of their own (step_fields, flow_fields), those an op of its own
+    changes (STEP_BY_OP), those no change sets (flow.STEP_FIXED) and retired ones (sdlc.RETIRED_SETTINGS)."""
+    if entry is None:
+        own = {f.key for f in flow_fields(view)}
+        return [Field(k, k, "value", VALUE_HELP) for k in factory_flow.FLOW_SETTINGS if k not in own]
+    keys = (factory_sdlc.KIND_SETTINGS.get(entry["kind"], frozenset()) | set(factory_flow.STEP_SETTINGS)) - {
+        f.key for f in step_fields(view, entry)} - STEP_BY_OP.keys() - factory_flow.STEP_FIXED.keys() - (
+        factory_sdlc.RETIRED_SETTINGS.keys())
+    return [Field(k, k, "value", VALUE_HELP) for k in sorted(keys)]
 
 
 def step_fields(view: FlowView, entry: dict[str, Any]) -> list[Field]:
@@ -1326,6 +1365,14 @@ def flow_fields(view: FlowView) -> list[Field]:
 
 def field_now(view: FlowView, entry: dict[str, Any] | None, f: Field) -> tuple[str, str]:
     """(the form's value now, where it comes from: "" when set here, else "default")."""
+    if f.widget == "value":
+        if entry is None:
+            return (_as_written(view.raw[f.key]) if f.key in view.raw else ""), ""
+        mine = _raw_step(view, entry["id"])
+        if f.key in mine:
+            return _as_written(mine[f.key]), ""
+        held = entry["settings"].get(f.key, {})
+        return ("" if held.get("value") in (None, "", [], {}) else _as_written(held["value"])), "default"
     if entry is None:
         if f.key.startswith("schedule."):
             return str(factory_flow.schedule_triggers(view.triggers)[int(f.key.split(".")[1])]["schedule"]), ""
@@ -1346,6 +1393,19 @@ def field_now(view: FlowView, entry: dict[str, Any] | None, f: Field) -> tuple[s
     if f.widget == "list":
         return ", ".join(value or []), source
     return ("" if value in (None, "", [], {}) else str(value)), source
+
+
+def _as_written(value: Any) -> str:
+    """A value as its field shows it: text as it is, the rest as JSON (flow.parse_value reads it back)."""
+    return value if isinstance(value, str) else json.dumps(value)
+
+
+def _raw_step(view: FlowView, step: str) -> dict[str, Any]:
+    """The step as the flow file writes it ({} for a step a called flow brings, which its own flow sets)."""
+    try:
+        return factory_flow._find(view.raw, step) if view.raw else {}
+    except factory_flow.FlowError:
+        return {}
 
 
 def _number(f: Field, raw: str) -> int | float | None:
@@ -1404,7 +1464,7 @@ def form_changes(view: FlowView, step: str, form: dict[str, str]) -> list[Any]:
                 or (entry.get("trusted_since") and not entry.get("trust_lost"))):
             raise OpError("only a step that asks until trusted, and isn't trusted now, can be trusted")
         out.append(Change(step, "trusted_since", form["f.trusted_since"]))
-    for f in (step_fields(view, entry) if entry is not None else flow_fields(view)):
+    for f in [*(step_fields(view, entry) if entry is not None else flow_fields(view)), *more_fields(view, entry)]:
         raw = form.get(f"f.{f.key}")
         if raw is None or raw == field_now(view, entry, f)[0]:
             continue
@@ -1417,6 +1477,8 @@ def form_changes(view: FlowView, step: str, form: dict[str, str]) -> list[Any]:
             value = {"own": True, "conversation": False, "yes": True, "no": False}.get(raw, raw or None)
         elif f.widget == "list":
             value = [x.strip() for x in raw.split(",") if x.strip()] or None
+        elif f.widget == "value":
+            value = factory_flow.parse_value(raw.strip()) if raw.strip() else None
         else:
             value = raw.strip() or None
         if f.key == "on_fail":
@@ -1735,6 +1797,16 @@ class Choice:
     name: str
     kind: str
     does: str
+
+
+def blocks(settings: EngineSettings, project_id: str) -> list[dict[str, Any]]:
+    """Every block a step of the project's flows can be made of, as its default branch has them (the factory's, the
+    repo's own, its skills): what each is and does, where it runs, what it needs and reads, the words it may report and
+    its defaults. The add-step page lists these (step_choices)."""
+    root, cfg = _sdlc_repo(settings, project_id)
+    with factory_flow.at_ref(root, f"origin/{cfg.default_branch}") as project:
+        return [{k: v for k, v in asdict(b).items() if k != "path"} for b in sorted(project.blocks.values(),
+                                                                                     key=lambda b: b.ref)]
 
 
 def step_choices(settings: EngineSettings, project_id: str, process: str) -> list[tuple[str, list[Choice]]]:

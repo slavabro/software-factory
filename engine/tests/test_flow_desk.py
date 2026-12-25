@@ -4,6 +4,7 @@ transcripts and `gh` are local and synthetic; the engine's Temporal is down, whi
 
 from __future__ import annotations
 
+import dataclasses
 import hashlib
 import importlib.util
 import inspect
@@ -134,14 +135,14 @@ def pinned_view() -> ops.FlowView:
 # sha256 of the project page's HTML for pinned_view(), captured before #367 moved a line of it: a change that alters
 # a project's panel or body re-pins here, in the same change, on purpose
 PINNED = {
-    "build/": "ff8cbaabe17cf8f5fb7a56b3ee51be935a157403eb0162b80fe057f04fb29b7c",  # #434: on the design system's components; #450: Time and rework
-    "build/tok": "4ccd74133518fcff93810b485c3af57a86486015d9f8f9736a750b402b809cc3",  # #434: on the design system's components; #450: Time and rework
-    "approve/": "fea571eda04f5ec90274bb3c42290956b5532a6de71c648e3dda338bf60a7d21",  # #434: on the design system's components; #456: the Revise section; #450: Time and rework
-    "approve/tok": "711c24874aeece83c2645b64247faa02feb6ee3858be3d13592bf1336e1a230b",  # #434: on the design system's components; #456; #450: Time and rework
+    "build/": "3f125c111099b5ca0c9bbb559bb711279dbbe13b0760fedb5654e9f4bfe04fe1",  # #434: on the design system's components; #450: Time and rework; every other setting
+    "build/tok": "bffca409849f99dd7851251c9a80de35192fe995d47fd9b9dbafcbbecdb49149",  # #434: on the design system's components; #450: Time and rework; every other setting
+    "approve/": "122fe79dcbe8f554166454a67fa7a2af864d49ada78ee1274ccf9b29516f9c8b",  # #434: on the design system's components; #456: the Revise section; #450: Time and rework; every other setting
+    "approve/tok": "163f0a5f2ddaa8b8d25916a40f4bb06deef0de060dda15e99fca87c227ddc834",  # #434: on the design system's components; #456; #450: Time and rework; every other setting
     "check/": "75532f7c7ca41a71778a20d0efa909ed5c97e5121d3f5ae8fae0c4b1c6d97cde",  # #434: on the design system's components
     "check/tok": "b69e8769870a7c091f2614ac83c2786ab9c35777805c4fa080cb9101db1dce89",  # #434: on the design system's components
-    "body/": "e672eec22f0c486173849c7c3ff686cf8637153e67a6a0b9daa8443d88930971",  # #434: on the design system's components; #456; #450: Time and rework
-    "body/tok": "1b854c39185213ba9d6bc6269928839b7564e1812a1127e8eac97096bbb36b73",  # #434: on the design system's components; #456; #450: Time and rework
+    "body/": "510a9113733a059518081af8b3c29c57aa47e223a69238882032fa754ab8edbe",  # #434: on the design system's components; #456; #450: Time and rework; every other setting
+    "body/tok": "897780ae3d8ce99cc033510a45b89fa9e0f9ee39473c5752c436ef6f64938c4f",  # #434: on the design system's components; #456; #450: Time and rework; every other setting
 }
 
 
@@ -223,6 +224,43 @@ class TriggerReadTest(unittest.TestCase):
         self.assertIn("<strong>Decides at its trigger.</strong> Its step <code>look</code> reads first", html)
         self.assertIn("looked 5 times: 1 started a run, 4 found nothing to do (last ", html)
         self.assertIn(": nothing is approved).", html)
+
+
+class EveryKeyHasAFace(unittest.TestCase):
+    """CLAUDE.md rule 12, for flows: every key a step of each kind takes (sdlc.KIND_SETTINGS, sdlc.COMMON_KEYS) and
+    every key a flow takes (sdlc.PROCESS_KEYS) is a field of its form on the Desk and the API (step_fields,
+    flow_fields), an op of its own (ops.STEP_BY_OP, the structure ops), or says why no face changes it
+    (flow.STEP_FIXED, flow.FLOW_FIXED); a retired one is read by nothing (sdlc.RETIRED_SETTINGS)."""
+
+    def test_every_key_of_every_step_kind_and_of_the_flow_is_changed_by_a_face_or_says_why_not(self):
+        base = view()
+        for kind, keys in factory_sdlc.KIND_SETTINGS.items():
+            with self.subTest(kind):
+                entry = {"id": "x", "kind": kind, "name": "X", "settings": {}, "block": "repo:x"}
+                v = dataclasses.replace(base, plan=[*base.plan, entry], engine=True)
+                faced = ({f.key for f in [*ops.step_fields(v, entry), *ops.more_fields(v, entry)]}
+                         | ops.STEP_BY_OP.keys() | factory_flow.STEP_FIXED.keys() | factory_sdlc.RETIRED_SETTINGS.keys())
+                self.assertEqual((keys | factory_sdlc.COMMON_KEYS) - faced, set())
+        v = dataclasses.replace(base, engine=True)
+        flow_faced = ({f.key.split(".")[0] for f in [*ops.flow_fields(v), *ops.more_fields(v, None)]}
+                      | factory_flow.FLOW_FIXED.keys())
+        self.assertEqual(factory_sdlc.PROCESS_KEYS - flow_faced, set())
+
+    def test_a_route_a_condition_and_the_flows_triggers_are_fields_that_come_back_as_changes(self):
+        v = view()
+        verify = {"id": "verify", "kind": "script", "name": "Verify", "block": "factory:verify", "settings": {
+            "transient_exits": {"value": [75], "from": "catalog"}}}
+        v = dataclasses.replace(v, plan=[*v.plan, verify], raw={
+            "triggers": [{"manual": True}], "steps": [{"id": "verify", "block": "factory:verify", "when": "ready"}]})
+        fields = {f.key: f for f in ops.more_fields(v, verify)}
+        self.assertEqual(ops.field_now(v, verify, fields["when"]), ("ready", ""))  # as the file writes it
+        self.assertEqual(ops.field_now(v, verify, fields["transient_exits"]), ("[75]", "default"))
+        made = ops.form_changes(v, "verify", {"f.exits": '{"red": "build"}', "f.when": "ready", "f.side": "true"})
+        self.assertEqual([(c.key, c.value) for c in made], [("exits", {"red": "build"}), ("side", True)])
+        gone = ops.form_changes(v, "", {"f.triggers": '[{"manual": true}, {"event": "rollout.failed"}]'})
+        self.assertEqual([(c.key, c.value) for c in gone], [("triggers", [{"manual": True},
+                                                                          {"event": "rollout.failed"}])])
+        self.assertIn('name="f.exits"', pages.more_settings(v, verify, "tok"))
 
 
 class ScriptFieldsTest(unittest.TestCase):

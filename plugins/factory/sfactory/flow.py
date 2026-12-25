@@ -2441,6 +2441,17 @@ class Change:
 
 
 PROCESS_SETTINGS = ("limits.budget_usd", "limits.budget_minutes", "runs_in")  # and schedule.<n> (schedule_triggers)
+# Every key of a flow (sdlc.PROCESS_KEYS) a Change sets, besides PROCESS_SETTINGS; FLOW_FIXED says why the rest are not
+FLOW_SETTINGS = ("name", "description", "runs_in", "triggers", "starts_at", "coalesce")
+FLOW_FIXED = {"department": "read, not set from a page: a library flow's is the library's, which a project's patch "
+                            "or copy can't move (flowlib.department); a project's own flow names it in its file",
+              "steps": "its steps change one at a time: added, removed, moved (Insert, Remove, Move)",
+              "parallel": "a parallel group is added and taken apart as steps are (Insert, Remove)",
+              "copied_from": "where the flow was copied from, written when it was copied"}
+# Every key of a step (sdlc.COMMON_KEYS and its kind's KIND_SETTINGS) a Change sets; STEP_FIXED says why the rest are not
+STEP_SETTINGS = ("description", "stage", "when", "requires", "side")
+STEP_FIXED = {"id": "what routes, inputs and runs name the step by: a new id is a new step",
+              "block": "what the step does: another block is another step (Insert, then Remove)"}
 
 
 def _get(process: dict[str, Any], change: Change) -> Any:
@@ -2460,7 +2471,7 @@ def _set(process: dict[str, Any], change: Change, project: sdlc.Project) -> None
         target = _find(process, change.step)
         block = project.blocks.get(target.get("block", ""))
         kind = block.kind if block else "parallel"
-        allowed = sdlc.KIND_SETTINGS.get(kind, frozenset()) | {"description", "stage"}  # its name, its stage
+        allowed = sdlc.KIND_SETTINGS.get(kind, frozenset()) | set(STEP_SETTINGS)
         if change.key not in allowed:
             raise FlowError(f"`{change.key}` is not a setting of a {kind} step ({', '.join(sorted(allowed))})")
         if change.value is None:
@@ -2482,13 +2493,14 @@ def _set(process: dict[str, Any], change: Change, project: sdlc.Project) -> None
             limits.pop(change.key.split(".", 1)[1], None)
         else:
             limits[change.key.split(".", 1)[1]] = change.value
-    elif change.key in PROCESS_SETTINGS:
+    elif change.key in FLOW_SETTINGS:
         if change.value is None:  # back to the default: `runs_in` gone is the project's [sdlc] runs_in
             process.pop(change.key, None)
         else:
             process[change.key] = change.value
     else:
-        raise FlowError(f"`{change.key}` is not a flow setting ({', '.join(PROCESS_SETTINGS)}, schedule.<n>)")
+        raise FlowError(f"`{change.key}` is not a flow setting ({', '.join(FLOW_SETTINGS)}, limits.<key>, "
+                        "schedule.<n>)")
 
 
 # ---- a flow's structure: steps added, removed and moved; stages named, split and merged ------------------------

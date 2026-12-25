@@ -903,6 +903,9 @@ READS: dict[str, Read] = {r.name: r for r in (
          "last [limits] window tasks of the delivery flows, against its limit, with what it rests on; `over` names the "
          "crossed ones (dispatch then starts only a fix to the line)",
          _limits, settings=(".factory.toml:limits.*",)),
+    Read("blocks", "/projects/{project}/blocks", "every block a step can be made of: what it is and does, where it "
+         "runs, what it needs and reads, the words it may report, its defaults",
+         lambda ctx, p: ops.blocks(ctx.settings, _project(ctx, p))),
     Read("landing", "/projects/{project}/landing", "the lane onto the default branch: whether it holds and why, the "
          "changes in it in their order and the ones that left it last, each with its state and why (landed, put out "
          "with the reason and the failed log, the rollout that carries it)", _landing),

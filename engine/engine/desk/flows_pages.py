@@ -182,7 +182,9 @@ def department_words(entry: flowlib.Entry, names: Mapping[str, str]) -> str:
 
 
 def figures_columns(fig: Callable[[flowlib.Entry], flow.Figures | None], window: int, total: int, billed: bool,
-                    departments: Mapping[str, str], href: FigureHref) -> list[ui.ListCol[flowlib.Entry]]:
+                    departments: Mapping[str, str], href: FigureHref,
+                    looks: Callable[[flowlib.Entry], ops.TriggerReads | None] = lambda x: None
+                    ) -> list[ui.ListCol[flowlib.Entry]]:
     """The table's columns (billed only when any flow on the page has billed spend; `departments`: each one's name;
     `href`: where a timing figure's runs are listed)."""
     def number(label: str, key: str, sort: str = "", hint: str = "") -> ui.ListCol[flowlib.Entry]:
@@ -191,7 +193,8 @@ def figures_columns(fig: Callable[[flowlib.Entry], flow.Figures | None], window:
     return [ui.ListCol("Flow", lambda x: name_cell(x, fig(x)), sort="name"),
             ui.ListCol("Department", lambda x: e(department_words(x, departments)), band="department"),
             ui.ListCol("Projects", lambda x: flow_projects(x, total, "row")),
-            ui.ListCol("Starts", lambda x: e(starts_words(x)), fold=True),
+            ui.ListCol("Starts", lambda x: e(starts_words(x)) + (f'<div class="note">{e(reads_words(looks(x)))}</div>'
+                                                                 if looks(x) else ""), fold=True),
             number("Runs", "runs", "runs", f"Runs in the last {window} days"),
             number("Tokens", "tokens", "tokens"),
             number("Cost", "cost", "cost", "At API list rates"),
@@ -200,6 +203,14 @@ def figures_columns(fig: Callable[[flowlib.Entry], flow.Figures | None], window:
             *([number("Billed", "billed")] if billed else []),
             *(ui.ListCol(m.label, lambda x, m=m: time_cell(fig(x), m, href(x, m.key)), num=True, sort=m.key)
               for m in TIME_METRICS)]
+
+
+def reads_words(got: ops.TriggerReads | None) -> str:
+    """A flow that decides at its trigger: what its reads found in the window; "" for any other flow. Plain text."""
+    if got is None:
+        return ""
+    return (f"decides at its trigger: looked {plural(got.looked, 'time')}, {got.started} started a run, "
+            f"{got.idle} found nothing to do")
 
 
 def entry_url(entry: flowlib.Entry) -> str:
@@ -277,6 +288,12 @@ def flows_page(settings: EngineSettings, view: ops.FlowsView, github: dict[str, 
             return None
         return read.by_project.get((project, x.home, x.id)) if project else read.by_flow.get((x.home, x.id))
 
+    def looks(x: flowlib.Entry) -> ops.TriggerReads | None:
+        """What the flow's reads at its trigger found: in this project's place, else over every project."""
+        if read is None:
+            return None
+        return read.reads_by_project.get((project, x.home, x.id)) if project else read.reads.get((x.home, x.id))
+
     def href(x: flowlib.Entry, key: str) -> str:
         """A figure's runs: this project's on its own place, else every project the row sums (the catalogue flow's)."""
         return (fig_words.behind_url(x.id, key, project=project) if project
@@ -318,7 +335,8 @@ def flows_page(settings: EngineSettings, view: ops.FlowsView, github: dict[str, 
         return ui.FlowCard(entry_url(x), x.name, x.id, x.shape,
                            [" · ".join([*([] if state.group == "department" else [e(department_words(x, names))]),
                                         e(from_words(x)), flow_projects(x, len(view.projects), "card")]),
-                            f"Starts {e(starts_words(x))} · {steps_words(x)}", *map(e, composed(x, by_key)),
+                            f"Starts {e(starts_words(x))} · {steps_words(x)}",
+                            *([e(reads_words(looks(x)).capitalize())] if looks(x) else []), *map(e, composed(x, by_key)),
                             e(figures_words(fig(x), window, failed)),
                             *filter(None, [time_line(fig(x), lambda key: href(x, key))])],
                            (*banded(x), *(project_label(u.project) for u in x.uses)))
@@ -335,7 +353,8 @@ def flows_page(settings: EngineSettings, view: ops.FlowsView, github: dict[str, 
     else:
         billed = any((f := fig(x)) is not None and f.billed for x in state.shown(view.entries))
         page = state.paged(view.entries)
-        live += str(ui.list_table(state, page.bands, figures_columns(fig, window, len(view.projects), billed, names, href),
+        live += str(ui.list_table(state, page.bands,
+                                  figures_columns(fig, window, len(view.projects), billed, names, href, looks),
                                   "flow", page))
     if view.entries:
         body += live_region("flows-list", every, live)
