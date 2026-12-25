@@ -307,6 +307,22 @@ class FlowRenderTest(unittest.TestCase):
         self.assertIn("Runs <code>make deploy</code>; a failure stops the flow. It touches production.",
                       pages.step_sentence(v, prod, {}))
 
+    def test_the_run_page_says_first_where_its_machine_time_was_lost_and_marks_each_lost_attempt(self):
+        settings = settings_mod.EngineSettings(time_zone="UTC")
+        v = view()
+        run = dict(v.spend["runs"][0])
+        lost = (flowstats.Lost("feature-1", 2, "build", flowstats.REPEATED, 120.0, "bar", "Not done: 1 finding."),)
+        run["lost"] = flowstats.account(lost, 240.0)
+        html = pages.run_page(settings, v, run, [])
+        self.assertIn("<div class=\"lede\">2 min of 4 min lost: 2 min to a round sent back by bar "
+                      "(cause: Not done: 1 finding.)</div>", html)
+        self.assertLess(html.index("2 min of 4 min lost"), html.index("<dt>Flow</dt>"))  # the finding first
+        self.assertIn('<span class="note">Lost, repeated: to a round sent back by bar</span>', html)
+        self.assertNotIn("lost", pages.run_page(settings, v, v.spend["runs"][0], []).split("<main")[1].lower()
+                         .split("<table")[0])  # a run with no account says nothing of it
+        flow_html = pages.flow_page(settings, replace(v, spend={**v.spend, "lost": run["lost"]}), None)
+        self.assertIn("In the last 30 days: 2 min of 4 min lost: 2 min to a round sent back by bar", flow_html)
+
     def test_a_run_sleep_held_up_says_so_beside_how_long_it_took(self):
         settings = settings_mod.EngineSettings(time_zone="UTC")
         v = view()

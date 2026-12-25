@@ -2176,6 +2176,7 @@ def project_spend(project: sdlc.Project, pid: str, since: dt.datetime, read: Usa
     out = spend(project, pid, records, runs)
     out["since"] = read.since.isoformat(timespec="seconds")
     out["runs"] = run_timelines(runs, records)
+    out["lost"] = runs_lost(project, runs, {e["id"]: e["kind"] for e in entries}, read.since, reasons, out["runs"])
     times = flowstats.measure(runs, {e["id"]: e["kind"] for e in entries}, reasons)
     out["times"] = times
     for step in out["steps"]:
@@ -2185,6 +2186,50 @@ def project_spend(project: sdlc.Project, pid: str, since: dt.datetime, read: Usa
         read.worked_out.clear()
     read.worked_out[key] = out
     return out
+
+
+def runs_lost(project: sdlc.Project, runs: Sequence[runlog.Run], kinds: Mapping[str, str], since: dt.datetime,
+              reasons: Mapping[tuple[str, int], str], timelines: list[dict[str, Any]]) -> dict[str, Any]:
+    """Where the machine time of a flow's runs was lost (flowstats.lost): each run's `account` set on its timeline
+    (`timelines`, run_timelines' entries, as `lost`), and the window's, returned: its machine time, each class's seconds
+    and where it went, each sender's rounds summed. A run's repeats count the steps its task's earlier runs in the
+    window ran."""
+    now = dt.datetime.now(dt.timezone.utc)
+    found = {"outputs": {(t["id"], st["seq"]): st["outputs"] for t in timelines for st in t["steps"] if st["outputs"]},
+             "keys": cause_keys(runs), "reasons": reasons, "waits": person_waits(project.cfg.project, runs, since, now)}
+    by_id = {t["id"]: t for t in timelines}
+    ran: dict[str, set[str]] = {}
+    items: list[flowstats.Lost] = []
+    machine = 0.0
+    for run in sorted(runs, key=lambda r: r.started):
+        if run.result == "skipped":
+            continue
+        unit = run.subject if run.on("task") else run.id
+        before = ran.setdefault(unit, set())
+        mine = flowstats.lost(run, kinds, now, before, **found)
+        spent = flowstats.machine_time(run, kinds, now, found["waits"])
+        items.extend(mine)
+        machine += spent
+        before.update(s.step for s in run.steps)
+        if run.id in by_id:
+            by_id[run.id]["lost"] = flowstats.account(mine, spent)
+    window = flowstats.account(items, machine, by_cause=False)
+    return {k: v for k, v in window.items() if k != "attempts"}  # each run lists its own
+
+
+def run_account(project: sdlc.Project, run: runlog.Run) -> dict[str, Any]:
+    """Where one run's machine time was lost (flowstats.account), as the ruler counts it: its repeats count the steps
+    its task's earlier runs of the flow ran. What the engine's `/runs/{id}` read carries."""
+    now = dt.datetime.now(dt.timezone.utc)
+    kinds = {e["id"]: str(e["kind"]) for e in plan(project, run.process)}
+    earlier = [r for r in runlog.runs(project.cfg.project, run.process) if r.started < run.started
+               and r.result != "skipped" and (r.subject == run.subject if run.on("task") else False)]
+    pid = project.cfg.project
+    found = {"outputs": {(run.id, o["seq"]): o for o in runlog.outputs(run.id)}, "keys": cause_keys([run]),
+             "reasons": {k: v for k, v in runlog.reasons(pid, runlog.parse_ts(run.started)).items() if k[0] == run.id},
+             "waits": person_waits(pid, [run], runlog.parse_ts(run.started), now)}
+    items = flowstats.lost(run, kinds, now, {s.step for r in earlier for s in r.steps}, **found)
+    return flowstats.account(items, flowstats.machine_time(run, kinds, now, found["waits"]))
 
 
 def flow_figures(project: sdlc.Project, read: Usage) -> dict[str, Figures]:

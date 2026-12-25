@@ -339,8 +339,7 @@ class Elapsed:
 
     def as_dict(self) -> dict[str, Any]:
         plain = {f.name: getattr(self, f.name) for f in dataclasses.fields(self) if f.name != "lost"}
-        return {**plain, "queue": self.queue, "value": self.value, "lost": lost_by_class(self.lost),
-                "lost_parts": [p.as_dict() for p in parts(self.lost)]}
+        return {**plain, "queue": self.queue, **account(self.lost, self.machine)}
 
 
 @dataclass(frozen=True)
@@ -372,11 +371,9 @@ class Rule:
         return self.troubled / self.landings if self.landings else None
 
     def lost_dict(self) -> dict[str, Any]:
-        """The window's time lost: each class's seconds, where it went (each sender's rounds summed, `parts`), the
-        value (the machine time not lost) and the machine time it is a part of."""
-        items = [x for t in self.tasks for x in t.lost]
-        return {"machine": sum(t.machine for t in self.tasks), "value": sum(t.value for t in self.tasks),
-                "lost": lost_by_class(items), "lost_parts": [p.as_dict() for p in parts(items, by_cause=False)]}
+        """The window's time lost (`account`), each sender's rounds summed."""
+        found = account([x for t in self.tasks for x in t.lost], sum(t.machine for t in self.tasks), by_cause=False)
+        return {k: v for k, v in found.items() if k != "attempts"}  # each task lists its own
 
     def as_dict(self) -> dict[str, Any]:
         """Each figure, the tasks behind them, and each step's time and failures (by class)."""
@@ -514,8 +511,7 @@ def lost(run: runlog.Run, kinds: Mapping[str, str], until: dt.datetime, before: 
         seen.add(s.step)
         if _person_time(s, kind):
             continue
-        took = seconds(s.begun, s.ended or end) or 0.0
-        machine = took - min(waits.get((run.id, s.seq), 0.0), took)
+        machine = split(run, s, kinds, end, waits)[1]
         kept, before_kept = _kept(here), previous.get(s.step)
         if here is not None:
             previous[s.step] = kept
@@ -595,6 +591,33 @@ def lost_by_class(items: Iterable[Lost]) -> dict[str, float]:
     return total
 
 
+def split(run: runlog.Run, s: runlog.StepRow, kinds: Mapping[str, str], end: str,
+          waits: Mapping[tuple[str, int], float]) -> tuple[float, float]:
+    """An attempt's time as (a person's, the machine's): a human step that asked is a person's; an agent step's wait
+    for an answer (`waits`) is a person's; the rest is the machine's. An open attempt counts to the run's end or `end`."""
+    took = seconds(s.begun, s.ended or run.ended or end) or 0.0
+    if _person_time(s, kinds.get(s.step, "")):
+        return took, 0.0
+    asked = min(waits.get((run.id, s.seq), 0.0), took)
+    return asked, took - asked
+
+
+def machine_time(run: runlog.Run, kinds: Mapping[str, str], until: dt.datetime,
+                 waits: Mapping[tuple[str, int], float] | None = None) -> float:
+    """The machine's time in `run`, as the ruler counts it (`split`)."""
+    end = until.isoformat(timespec="microseconds")
+    return sum(split(run, s, kinds, end, waits or {})[1] for s in run.steps)
+
+
+def account(items: Sequence[Lost], machine: float, by_cause: bool = True) -> dict[str, Any]:
+    """Time lost as a reader outside Python gets it (the ruler, a run's page, the flow read): the machine time it is
+    part of, the value (the rest), each class's seconds, where it went (`parts`: one run's or task's rounds each with
+    its cause, `by_cause`; a window's summed by sender), and each lost attempt by run and seq (`attempts`)."""
+    return {"machine": machine, "value": max(machine - sum(x.seconds for x in items), 0.0),
+            "lost": lost_by_class(items), "lost_parts": [p.as_dict() for p in parts(items, by_cause)],
+            "attempts": [dataclasses.asdict(x) for x in items]}
+
+
 def rule(runs: Iterable[runlog.Run], entries: Iterable[Mapping[str, Any]], until: dt.datetime,
          waits: Mapping[tuple[str, int], float] | None = None, lane: Iterable[Any] = (),
          outputs: Mapping[tuple[str, int], Mapping[str, Any]] | None = None,
@@ -632,14 +655,9 @@ def rule(runs: Iterable[runlog.Run], entries: Iterable[Mapping[str, Any]], until
                 reverted += was_reverted
                 troubled += failed_rollout or was_reverted
             for s in r.steps:
-                took = seconds(s.begun, s.ended or r.ended or end_ts) or 0.0
-                if _person_time(s, kinds.get(s.step, "")):
-                    person += took
-                else:
-                    asked = min(waits.get((r.id, s.seq), 0.0), took)
-                    person += asked
-                    machine += took - asked
-                    repeated += took - asked if s.step in seen else 0.0
+                theirs, ours = split(r, s, kinds, end_ts, waits)
+                person, machine = person + theirs, machine + ours
+                repeated += ours if s.step in seen else 0.0
                 seen.add(s.step)
                 if r.id in landed_by:
                     continue

@@ -831,7 +831,8 @@ def _run(ctx: Ctx, p: dict[str, str]) -> Any:
     run = factory_runlog.get(_need(p, "id")[0])
     if run is None:
         raise Refused("no such run", 404, "not-found")
-    return {"run": run, "actions": ops.run_actions(run.id), "outputs": ops.run_outputs(run.id)}
+    return {"run": run, "actions": ops.run_actions(run.id), "outputs": ops.run_outputs(run.id),
+            "lost": ops.run_lost(ctx.settings, run)}
 
 
 def _bounded(p: dict[str, str], key: str, default: int, most: int) -> int:
@@ -870,7 +871,8 @@ READS: dict[str, Read] = {r.name: r for r in (
     Read("report", "/projects/{project}/reports/{subject}", "the engine's facts about one piece of work: its state, stage, step times against their usual and proof counts",
          lambda ctx, p: _work_report(ctx, p)),
     Read("flow", "/projects/{project}/flows/{process}", "one flow: its steps, spend and runs; spend.times and each step's times "
-         "hold each timing figure's value and backing, and a step's latest reasons", _flow),
+         "hold each timing figure's value and backing, and a step's latest reasons; spend.lost and each run's lost "
+         "say where machine time was lost", _flow),
     Read("ruler", "/projects/{project}/ruler", "the ruler over a window (since: 7d, 2w or a date, default 7d; until: "
          "a date, default now; process: one flow): per flow, each task's time split into machine, waiting for a "
          "person and in a queue, failed runs by class, the share of machine time on repeated steps, landings and "
@@ -890,7 +892,9 @@ READS: dict[str, Read] = {r.name: r for r in (
     Read("pipeline", "/projects/{project}/ci/pipelines/{id}", "one CI run, as its stages", _pipeline),
     Read("runs", "/runs", "the latest flow runs (limit, up to 200)",
          lambda ctx, p: factory_runlog.recent(_bounded(p, "limit", 20, 200))),
-    Read("run", "/runs/{id}", "one run: its steps and what each did", _run),
+    Read("run", "/runs/{id}", "one run: its steps and what each did, and where its machine time was lost (`lost`: "
+         "each class's seconds, `lost_parts` with each round's sender and cause, each lost attempt; null when its "
+         "flow can't be read)", _run),
     Read("deploy", "/engine/deploys/{id}", "an engine deploy: its log and whether it has ended", _deploy),
     Read("templates", "/projects/{project}/templates", "every document template the project's flows can use",
          lambda ctx, p: ops.templates_view(ctx.settings, _project(ctx, p))),

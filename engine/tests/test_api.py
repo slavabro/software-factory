@@ -342,6 +342,17 @@ class FlowsReadTest(Fixture, unittest.TestCase):
         with self.assertRaises(api.Refused):
             api.run(entry, ctx, {**values, "since": "soon"})
 
+    def test_the_run_read_says_where_its_machine_time_was_lost_as_the_ruler_does(self):
+        write_run([{"id": "w2", "project": "local/web", "process": "upgrade", "started": 3600, "ended": 3000,
+                    "result": "failed", "steps": [{"step": "upgrade", "begun": 3600, "ended": 3000, "result": "failed",
+                                                   "cause": "world"}]}], datetime.now(timezone.utc))
+        ctx = api.Ctx(self.settings, "cli", lambda op: self.fail("a read needs no engine"), readings=Readings())
+        entry, values, _ = api.match("GET", "/runs/w2")
+        lost = api.encode(api.run(entry, ctx, values))["lost"]
+        self.assertEqual((lost["machine"], lost["lost"]["failed"], lost["value"]), (600, 600, 0))
+        self.assertEqual([(p["kind"], p["step"], p["about"]) for p in lost["lost_parts"]],
+                         [("failed", "upgrade", "world")])
+
     def test_the_limits_read_says_which_limit_the_line_is_over(self):
         """Plan item 10: which limit is crossed is one read, the same function dispatch holds by; it needs no engine."""
         from sfactory import config as factory_config, flow as factory_flow, limits as factory_limits

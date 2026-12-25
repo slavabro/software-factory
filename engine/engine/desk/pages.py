@@ -1937,6 +1937,8 @@ def run_page(settings: EngineSettings, view: ops.FlowView, run: dict[str, Any], 
         did = "".join(f'<li>{e(a["phase"])}: {e(a["name"])} · exit {e(a["code"])} · {took(a["seconds"])}</li>'
                       for a in acts.get(int(s["seq"]), []))
         attempt = "" if s["attempt"] == 1 else f' <span class="note">(attempt {s["attempt"]})</span>'
+        if lost_here := figures.attempt_lost(run.get("lost"), int(s["seq"])):
+            attempt += f'<br><span class="note">{e(lost_here)}</span>'
         did_html = f'<ul class="plain">{did}</ul>' if did else ""
         rows.append([f'<a id="step-{e(s["seq"])}"></a>{e(s["seq"])}', f'<strong>{e(entry["name"])}</strong>{attempt}{did_html}', face(entry),
                      when(datetime.fromisoformat(s["begun"]), settings), took(s["seconds"]),
@@ -1971,7 +1973,8 @@ def run_page(settings: EngineSettings, view: ops.FlowView, run: dict[str, Any], 
     steps = table([Col("#", num=True, phone=False), Col("Step", phone=False), Col("Kind"), Col("Started"),
                    Col("Took", num=True), Col("Model"), Col("Tokens", num=True), Col("Cost", num=True),
                    Col("Result")], rows)
-    body = (ui.facts(facts_, grid=True) + because + why
+    lost = figures.lost_words(run.get("lost"))
+    body = ((lede(e(lost)) if lost else "") + ui.facts(facts_, grid=True) + because + why
             + part("Steps", (run_picture(plan, run["steps"]) if plan else "") + steps,
                    ui_detail.info(RUN_EXPLAINED.format(id=e(run["id"])))))
     menu_items = []
@@ -2226,7 +2229,7 @@ def flow_page(settings: EngineSettings, view: ops.FlowView, prs: Reading[tuple[P
     times = figures.flow_section(view.spend.get("times") or flowstats.FlowTimes(), kinds,
                                  {x["id"]: x["name"] for x in view.plan}, goals[0], goals[1],
                                  lambda key: figures.behind_url(view.process, key, project=view.project_id),
-                                 ops.FLOW_WINDOW_DAYS)
+                                 ops.FLOW_WINDOW_DAYS, view.spend.get("lost"))
     body = (notice + lede(f"{finding} {info(explain)}") + (as_of(spend_read) if spend_read else "") + times
             + flow_body(settings, view, prs, form, scheduled or [], just_added, refused))
     if form:
