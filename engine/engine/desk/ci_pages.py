@@ -84,8 +84,9 @@ def finding(snap: Snapshot) -> str:
     """The page's first sentence: where CI runs, whether that is healthy, and what needs a look."""
     if snap.error and not snap.health:
         return f"{e(snap.project)}'s CI could not be read: {e(snap.error)}"
-    # the newest run that ran: a workflow that skips by design (a retry on green) says nothing about main
-    main = next((p for p in snap.pipelines if p.branch in ("main", "master") and p.state is not State.SKIPPED), None)
+    # the newest run on the default branch that ran: a workflow that skips by design (a retry on green) says nothing
+    main = next((p for p in snap.pipelines if snap.default_branch and p.branch == snap.default_branch
+                 and p.state is not State.SKIPPED), None)
     where = (f"CI runs on {e(snap.current)}" if snap.current else
              "CI control has not chosen a target yet" if snap.steered else "CI runs where its workflows name")
     h = snap.health.get(snap.current)

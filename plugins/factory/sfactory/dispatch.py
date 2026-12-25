@@ -11,7 +11,7 @@ from itertools import takewhile
 from typing import Any
 
 from . import board as board_mod
-from . import flow, limits, outputs, runlog, sdlc, starts, targets
+from . import designscope, flow, limits, outputs, runlog, sdlc, starts, targets
 from .config import Dispatch
 
 FLOW = "dispatch"  # this flow's id
@@ -73,7 +73,8 @@ def delivery_ends(card: board_mod.Card, delivery: Collection[str]) -> list[Any]:
     return [m for m in card.runs if m.ended and m.flow in delivery and m.result != "skipped"]
 
 
-def held_because(card: board_mod.Card, delivery: Collection[str], cfg: Dispatch, stop: str = "") -> str:
+def held_because(card: board_mod.Card, delivery: Collection[str], cfg: Dispatch, stop: str = "",
+                 fixers: Collection[str] = ()) -> str:
     """Why an approved task is not started now; "" when it may be. `stop`: the limits the line is over (the stop
     rule): a task that is not a fix to the line waits until it is back under them."""
     if card.blocked:
@@ -84,7 +85,7 @@ def held_because(card: board_mod.Card, delivery: Collection[str], cfg: Dispatch,
         return "a run is going"
     if cfg.kinds and card.task.kind not in cfg.kinds:
         return "its kind is not dispatched"
-    if stop and not limits.fixes(card.department):
+    if stop and card.department not in fixers:
         return f"the line is over a limit, and only a fix to it starts: {stop}"
     ends = delivery_ends(card, delivery)
     if not ends:
@@ -103,10 +104,11 @@ def queue(cards: Iterable[board_mod.Card], flow_of: Callable[[str], str], main: 
     `task.start` runs by default. `can(flow, key)`: the flow may start on the task in the engine. `asks(flow)`: it shows
     a person the design. `stop`: the limits the line is over (limits.Reading.says), "" when none."""
     delivery = {flow_of(k) for k in (*kinds, "")} | {main} | set(cfg.flows)
+    fixers = limits.fixers() if stop else frozenset()  # read once, and only when the line is over a limit
     ready, held = [], []
     for card in cards:
         task = card.task
-        why = held_because(card, delivery, cfg, stop)
+        why = held_because(card, delivery, cfg, stop, fixers)
         bound = flow_of(task.kind)
         if not why and not can(bound, task.key):
             why = f"its flow `{bound}` cannot start here"
@@ -137,8 +139,7 @@ def of_project(project: sdlc.Project, open_runs: list[runlog.Run], waiting: Coll
     return queue(cards, lambda kind: bindings.flow("task.start", kind, default), default, settings.kind_ids, cfg,
                  lambda pid, key: pid in project.processes
                  and not starts.check(project, pid, "engine", "task", key),
-                 lambda pid: any(e["kind"] == "human" and e["review"].get("set") == "design"
-                                 for e in flow.plan(project, pid)),
+                 lambda pid: any(designscope.approves_design(project, e) for e in flow.plan(project, pid)),
                  slots.free(open_runs, name), slots.used(open_runs, name), limits.read(project).says())
 
 

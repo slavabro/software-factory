@@ -79,6 +79,8 @@ class IdentityTest(unittest.TestCase):
         self.assertEqual(identity.web("acme/shop", commit="abc1234"), "https://github.com/acme/shop/commit/abc1234")
         self.assertEqual(identity.web("acme/shop", file="docs/a.md", ref="dev"),
                          "https://github.com/acme/shop/blob/dev/docs/a.md")
+        self.assertEqual(identity.web("acme/shop", file="docs/a.md"),  # no branch named: whatever its default is
+                         "https://github.com/acme/shop/blob/HEAD/docs/a.md")
         self.assertEqual(identity.web("local/tool", pr=12), "")  # a local checkout has no page
         self.assertEqual(identity.web("local/tool", file="a.md"), "")
         self.assertEqual(identity.web("gitlab.com/g/app", pr=12), "")  # a forge whose pages the factory doesn't know

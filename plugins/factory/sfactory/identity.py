@@ -113,9 +113,10 @@ def is_local(project: str) -> bool:
     return project.startswith(f"{LOCAL}/")
 
 
-def web(project: str, pr: int | None = None, commit: str = "", file: str = "", ref: str = "main") -> str:
-    """Where a person reads the project's pull request `pr`, its commit `commit`, or its `file` at `ref`, on its forge;
-    "" where the id names no forge page the factory knows (a local checkout, a forge other than GitHub)."""
+def web(project: str, pr: int | None = None, commit: str = "", file: str = "", ref: str = "HEAD") -> str:
+    """Where a person reads the project's pull request `pr`, its commit `commit`, or its `file` at `ref` (by default
+    HEAD: the forge's default branch, whatever it is called), on its forge; "" where the id names no forge page the
+    factory knows (a local checkout, a forge other than GitHub)."""
     if is_local(project) or project.count("/") != 1 or not is_id(project):
         return ""
     base = f"https://{GITHUB}/{project}"

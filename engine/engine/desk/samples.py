@@ -219,7 +219,7 @@ def ci_snapshot() -> ci_model.Snapshot:
         (ci_model.Stuck(going, queued, "queued 18 min on hosted, where CI no longer runs",
                         "re-run it on the pool", True),),
         views={p.id: ci_view.build(p, _CI, ("Pick runner",)) for p in pipes},
-        fields=ci_write.to_fields(_CI), gate="CI OK")
+        fields=ci_write.to_fields(_CI), gate="CI OK", default_branch="main")
 
 
 def ci() -> str:

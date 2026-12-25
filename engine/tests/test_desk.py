@@ -284,6 +284,25 @@ class GitHubReadTest(unittest.TestCase):
             t.join()
         self.assertEqual(len(calls), 1)
 
+    def test_the_pins_read_are_of_the_repository_the_factorys_manifest_names(self):
+        """What a repo pins the factory by is the factory's own repository, as its plugin.json says: no name in code."""
+        from engine.factory import org
+
+        def git(*args: str) -> None:
+            subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@t", *args], cwd=self.root, check=True,
+                           capture_output=True)
+        git("init", "-q", "-b", "main")
+        (self.root / "requirements.txt").write_text("x @ git+https://github.com/o/plant@1234567abc\n"
+                                                    "y @ git+https://github.com/o/solo@7654321abc\n")
+        git("add", "-A")
+        git("commit", "-qm", "pins")
+        git("update-ref", "refs/remotes/origin/main", "HEAD")
+        self.assertEqual(org.factory_repository().rsplit("/", 1)[-1], "solo")
+        with mock.patch.object(repos, "default_branch", return_value="main"):
+            self.assertEqual(repos.factory_pins(self.root), ("7654321abc",))
+            with mock.patch.object(org, "factory_repository", return_value="https://github.com/o/plant"):
+                self.assertEqual(repos.factory_pins(self.root), ("1234567abc",))
+
     def test_only_factory_branches_are_factory_prs(self):
         rows = [{"number": 1, "title": "t", "url": "u", "headRefName": "factory/upgrade-1", "isDraft": False,
                  "createdAt": "2026-11-18T08:00:00Z"},

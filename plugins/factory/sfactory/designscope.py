@@ -145,6 +145,16 @@ def read(text: str, strict: bool = False) -> tuple[Scope | None, list[str]]:
                  tuple(dict.fromkeys(keys))), []
 
 
+VIEW = "scope"  # the review view this module makes (brief.VIEWS): the design's declared files
+
+
+def approves_design(project: "sdlc.Project", entry: dict[str, Any]) -> bool:
+    """Whether the step is a person approving a design: a human step whose effective review shows the design's scope."""
+    from . import sdlc
+
+    return entry.get("kind") == "human" and VIEW in sdlc.effective_review(project, entry)["views"]
+
+
 def rules(cfg: config_mod.Config, files: Iterable[str]) -> list[str]:
     """The files among `files` that hold the project's rules (config.protected_paths): what no step may change, unless
     an approved design names it."""

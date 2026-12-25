@@ -3084,7 +3084,7 @@ def init_flow(root: Path, pid: str, name: str, steps: list[tuple[str, str]]) -> 
     written = []
     toml = root / config_mod.CONFIG_NAME
     if not toml.is_file():
-        text = "# Solo config (reference: docs/factory-toml.md in solo).\n"
+        text = "# The factory's config (reference: `factory doc show factory-toml`).\n"
         if any(step.get("block") == "factory:verify" for step in process["steps"]):
             # the flow verifies, so the project says how: stated here, never assumed. Change it to what proves a change here.
             text += '\n[verify]\ncommands = ["make ci"]\n'
