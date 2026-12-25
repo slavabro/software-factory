@@ -20,6 +20,7 @@ from __future__ import annotations
 import contextlib
 import copy
 import datetime as dt
+import hashlib
 import io
 import json
 import math
@@ -301,13 +302,16 @@ SLEPT_GO_ON = ("Your session was cut off while the machine slept, not by your wo
 
 # ---- the one rule for trying again: once per cause -------------------------------------------------------------------
 
-# What differs between two tries of the same failure and is not the failure: a clock time, a temporary path, a number on
-# its own (a count, a duration, a line). An identifier with digits in it (test_3) stays. The state a failure was against
-# (main moved: a new conflict) is no word to guess at, since a commit can read as a number: the step says it as a fact
-# (outputs.read_facts), which `cause_key` keeps as it is.
+# What differs between two tries of the same failure and is not the failure: a clock time, a temporary path, a random id
+# (a UUID), a memory address, a number on its own or with its unit (a count, a pid, a duration: 3.2s, 12ms). An
+# identifier with digits in it (test_3, v1.4) stays. The state a failure was against (main moved: a new conflict) is no
+# word to guess at, since a commit can read as a number: the step says it as a fact (outputs.read_facts), which
+# `cause_key` keeps as it is.
 _VOLATILE = re.compile(r"\d{4}-\d\d-\d\d[T ][\d:.]+(?:Z|[+-]\d\d:?\d\d)?"
                        r"|(?:/private)?/(?:tmp|var/folders)/\S*"
-                       r"|(?<![\w.])\d+(?:\.\d+)?(?![\w])", re.I)
+                       r"|\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b"
+                       r"|\b0x[0-9a-f]+\b"
+                       r"|(?<![\w.])\d+(?:\.\d+)?(?:[a-zµ]{1,2})?(?![\w])", re.I)
 
 
 def normal(text: str) -> str:
@@ -317,10 +321,23 @@ def normal(text: str) -> str:
     return "\n".join(line for line in lines if line)
 
 
+def failure_cause(results: list[dict[str, Any]], problem: str = "", declared: str = "") -> str:
+    """What failed, as two tries are told apart (`cause_key`): the step's own words for it when its command declared
+    them (its result file's `cause`), else the blocking action that failed, its exit and the whole of what it printed
+    (`said`: its normal form's digest, made as it ran), else the problem as the caller gave it."""
+    if declared.strip():
+        return declared.strip()
+    failed = next((r for r in reversed(results) if r["code"] != 0 and r["blocking"]), None)
+    if failed is not None:
+        return f"`{failed['name']}` failed ({causes.said(failed['code'])}):\n{failed.get('said', '')}"
+    return problem
+
+
 def failure_text(results: list[dict[str, Any]], problem: str = "", declared: str = "") -> str:
-    """What failed, as two tries are told apart: the step's own words for it when its command declared them (its result
+    """What failed, as a person reads it: the step's own words for it when its command declared them (its result
     file's `cause`), else the blocking action that failed, its exit code and the end of what it printed, else the
-    problem as the caller gave it (an agent's message, the world's error)."""
+    problem as the caller gave it (an agent's message, the world's error). Two tries are told apart by
+    `failure_cause`."""
     if declared.strip():
         return declared.strip()
     failed = next((r for r in reversed(results) if r["code"] != 0 and r["blocking"]), None)
@@ -357,11 +374,17 @@ def _keep_cause(run_id: str, step: str, item: dict[str, Any]) -> None:
         f.write(json.dumps(item) + "\n")
 
 
+def said_digest(text: str) -> str:
+    """Words as two tries of one failure compare them: their normal form (`normal`), as a digest of fixed size however
+    much was said."""
+    return hashlib.sha256(normal(text).encode()).hexdigest()
+
+
 def cause_key(cls: str, text: str, facts: Mapping[str, str] | None = None) -> str:
-    """A failure's cause, as the rule compares two: its class, its words normalised (`normal`), and the facts the step
-    knows about it (outputs.read_facts: the commit it failed against) as they are: a mask is for free text, and a
+    """A failure's cause, as the rule compares two: its class, its words normalised (`said_digest`), and the facts the
+    step knows about it (outputs.read_facts: the commit it failed against) as they are: a mask is for free text, and a
     fact is the state it failed against, so two commits are two causes whatever their characters."""
-    return f"{cls}\n{normal(text)}" + "".join(f"\n{name}: {value}" for name, value in sorted((facts or {}).items()))
+    return f"{cls}\n{said_digest(text)}" + "".join(f"\n{name}: {value}" for name, value in sorted((facts or {}).items()))
 
 
 def seen(run_id: str, step: str, cls: str, text: str) -> bool:
@@ -1462,7 +1485,8 @@ def run_action(root: Path, action: dict[str, Any], env: dict[str, str], log: Pat
             runner.stop_group(proc)  # the step stopped under it: the command goes, with all it started
             raise
     result = {"name": name, "kind": kind, "code": code, "seconds": round(time.monotonic() - started_at, 3),
-              "blocking": action.get("blocking", True), "tail": output.splitlines()[-TAIL_LINES:]}
+              "blocking": action.get("blocking", True), "tail": output.splitlines()[-TAIL_LINES:],
+              "lines": len(output.splitlines()), "said": said_digest(output)}  # the whole of it, as two tries of one failure compare
     if log is not None and (code != 0 or always):  # `always`: a passing command's whole output is kept too
         with contextlib.suppress(OSError):
             log.parent.mkdir(parents=True, exist_ok=True)
@@ -1503,6 +1527,8 @@ def _why(results: list[dict[str, Any]]) -> str:
         return ""
     said = "\n".join(failed["tail"]).strip()
     head = f"`{failed['name']}` failed ({causes.said(failed['code'])})"
+    if failed.get("lines", 0) > len(failed["tail"]):
+        head += f", its last {len(failed['tail'])} of {failed['lines']} lines"
     if failed.get("log"):
         head += f"\nFull output: {failed['log']}"
     return head + (f":\n{said}" if said else "")[:1500]
@@ -1631,7 +1657,7 @@ def _end(project: sdlc.Project, run_id: str, step: str, result: str, problem: st
     if result == "ok" and not ok:
         result = "failed"
     cls = (cause or runlog.CHANGE) if result == "failed" else ""
-    asks = _failed_again(run_id, open_step, cls, failure_text(results, problem), problem, ends="failed") \
+    asks = _failed_again(run_id, open_step, cls, failure_cause(results, problem), problem, ends="failed") \
         if result == "failed" and _runs_again(entry, cls) else ""
     if asks:  # the same failure again: a person says whether it runs again; the step stays open until they do
         agentsession.ask(run_id, step, asks, AGAIN)
@@ -1670,7 +1696,7 @@ def check(project: sdlc.Project, run_id: str, step: str, attempt: int = 0,
                     ([f"write {', '.join(repo)} in the repo"] if repo else []) + ["change nothing else."]
                 said = "; ".join(parts)
                 said = said[0].upper() + said[1:]
-        asks = "" if ok else _failed_again(run.id, open_step, runlog.CHANGE, failure_text(results, why), why,
+        asks = "" if ok else _failed_again(run.id, open_step, runlog.CHANGE, failure_cause(results, why), why,
                                            ends="")
         if asks:
             agentsession.ask(run.id, step, asks, AGAIN)
@@ -1793,8 +1819,9 @@ def _execute(project: sdlc.Project, run_id: str, step: str, act: Act | None,
     out = outputs.folder(run.id, step, row.attempt)
     asks = ""
     if result in ("failed", "ok") and _runs_again(entry, why):  # ok: a word routed back, which runs work again too
-        text = failure_text(results, problem or found.get("note", ""), outputs.read_cause(out)) or why
-        asks = _failed_again(run.id, row, why, text, found.get("note", "") or text, ends=result,
+        text = failure_cause(results, problem or found.get("note", ""), outputs.read_cause(out)) or why
+        shown = failure_text(results, problem or found.get("note", ""), outputs.read_cause(out)) or why
+        asks = _failed_again(run.id, row, why, text, found.get("note", "") or shown, ends=result,
                              unbounded=_unbudgeted(plan(project, run.process), entry, why),
                              facts=outputs.read_facts(out))
     if asks:  # the same failure again: a person says whether it runs again; the step stays open until they do
