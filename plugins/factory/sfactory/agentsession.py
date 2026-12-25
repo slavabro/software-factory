@@ -112,29 +112,6 @@ def withdraw(run_id: str, step: str, kind: str) -> bool:
     return True
 
 
-def _heard_path(run_id: str, step: str) -> Path:
-    return folder(run_id) / f"{step}.heard.json"
-
-
-def hear(run_id: str, step: str, what: str, at: str, overdue: bool = False) -> None:
-    """What the step's session was last heard doing, and when (as the run log writes a time): what a face shows of a
-    session at work. `overdue`: the bound that state declared has passed with nothing heard since."""
-    path = _heard_path(run_id, step)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_suffix(".heard.tmp")
-    tmp.write_text(json.dumps({"what": what, "at": at, "overdue": overdue}))
-    tmp.replace(path)
-
-
-def heard(run_id: str, step: str) -> dict[str, object] | None:
-    """What the step's session was last heard doing ({"what", "at", "overdue"}); None when nothing was heard."""
-    try:
-        data = json.loads(_heard_path(run_id, step).read_text())
-    except (OSError, ValueError):
-        return None
-    return data if isinstance(data, dict) else None
-
-
 def waiting_since(run_id: str, step: str) -> str:
     """When the question the open step waits on was asked (as the run log writes a time); "" when none waits."""
     found = asks(run_id, step)

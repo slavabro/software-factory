@@ -59,6 +59,7 @@ from temporalio.service import RPCError, RPCStatusCode
 from engine import behind, discuss, factory
 from engine import prlisten, process, sleeps
 from engine.activities.repo import HEARTBEAT_EVERY, gone_on
+from engine.liveness import heard
 from engine import settings as settings_mod
 from engine.recorded import confirmed
 from engine.factory import agentsession, config, identity, install
@@ -679,10 +680,11 @@ class FlowActivities:
         # the commands run until they end: the activity says it is alive while they run, and a cancel (the run
         # stopped, the worker shutting down) takes the running command's whole group
         task = asyncio.ensure_future(asyncio.to_thread(go))
+        log = Path(flow_paths(self.settings, inp.ref, inp.run_id).log)
         try:
             while not task.done():
                 if activity.in_activity():  # called as a plain function too (a test, a step run again by hand)
-                    activity.heartbeat()
+                    activity.heartbeat(heard(f"running {inp.step}'s commands", log))
                 await asyncio.wait({task}, timeout=HEARTBEAT_EVERY)
         except asyncio.CancelledError:
             await asyncio.to_thread(process.kill_stale, record)

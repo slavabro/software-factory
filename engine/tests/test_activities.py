@@ -12,10 +12,12 @@ import subprocess
 import threading
 import time
 import unittest
+import uuid
 from pathlib import Path
 from unittest import mock
 
 from temporalio.exceptions import ApplicationError
+from temporalio import activity as temporal_activity, workflow as temporal_workflow
 from temporalio.testing import ActivityEnvironment
 
 from engine import process
@@ -87,6 +89,8 @@ class PrepareTest(unittest.IsolatedAsyncioTestCase):
         repo, _, tmp = make_repo(self, "true", extra_toml=f'\n[worktree]\nsetup = ["trap \\"\\" TERM; echo $$ > {marker}; sleep 60"]\n')
         self.addCleanup(tmp.cleanup)
         env = ActivityEnvironment()
+        beats: list[dict] = []
+        env.on_heartbeat = lambda *details: beats.append(details[0])
         plan = Plan(repo, "cafe1234")
         step = StepInput(repo=str(repo), paths=plan.paths, prompt=plan.prompt)
         with mock.patch.object(process, "KILL_GRACE", 2.0):
@@ -101,6 +105,7 @@ class PrepareTest(unittest.IsolatedAsyncioTestCase):
                 await task
         await asyncio.sleep(0.5)
         self.assertIsNone(process.started_at(setup_pid), "the setup kept running after the cancel")
+        self.assertEqual(beats[0]["what"], "making the worktree and running the repo's setup")  # the faces read it
 
     async def test_a_failed_fetch_raises_to_be_retried_and_not_opted_in_does_not(self):
         repo, _, tmp = make_repo(self, "true")
@@ -387,7 +392,7 @@ result = "claude-stream"
         self.assertIn("`plan` failed the same way again", got.question)
 
     async def test_a_call_past_its_own_declared_timeout_asks_once_and_hearing_again_withdraws_it(self):
-        """What the session was last heard doing is kept for the faces. A call that declared its own timeout and passed
+        """What the session was last heard doing goes in its heartbeat, where the faces read it. A call that declared its own timeout and passed
         it with nothing heard is overdue: the person is asked once, stop or keep waiting, and the run does not wait on
         them; the session heard again withdraws the question. No bound of ours."""
         import shlex
@@ -407,16 +412,20 @@ result = "claude-stream"
             while not check():
                 await asyncio.sleep(0.05)
 
+        beats: list[dict] = []
+        self.env.on_heartbeat = lambda *details: beats.append(details[0])
         with mock.patch.object(agent, "HEARTBEAT_EVERY", 0.1):
             task = asyncio.create_task(self.env.run(agent.run_agent_session, step))
             await asyncio.wait_for(until(lambda: agentsession.waiting_kind(run.id, "plan") == agentsession.OVERDUE), 60)
             self.assertIn("a Bash call in flight: make all", agentsession.asked(run.id, "plan"))
-            self.assertTrue((agentsession.heard(run.id, "plan") or {}).get("overdue"))
+            await asyncio.wait_for(until(lambda: bool(beats) and beats[-1]["overdue"]), 60)
+            self.assertEqual(beats[-1]["what"], "a Bash call in flight: make all")
             self.assertEqual(len(agentsession.asks(run.id, "plan")), 1)  # once for that call
             go.write_text("")
             await asyncio.wait_for(until(lambda: not agentsession.asked(run.id, "plan")), 60)
             self.assertEqual(agentsession.asks(run.id, "plan"), [])  # withdrawn: no one's wait
-            self.assertEqual((agentsession.heard(run.id, "plan") or {}).get("what"), "waiting on the model")
+            await asyncio.wait_for(until(lambda: beats[-1]["what"] == "waiting on the model"), 60)
+            self.assertFalse(beats[-1]["overdue"])
             Path(str(go) + ".2").write_text("")
             await asyncio.wait_for(task, 60)
 
@@ -458,6 +467,72 @@ result = "claude-stream"
             await self.env.run(agent.run_agent_session, self.step)
         stale.wait(timeout=5)
         self.assertIn("stopped a stale agent", Path(self.step.paths.log).read_text())
+
+
+@temporal_activity.defn(name="busy")
+async def _busy(words: bool) -> None:
+    """Says it runs (a heartbeat with what it does, or a bare one), then waits to be let go."""
+    from engine.liveness import heard
+
+    temporal_activity.heartbeat(heard("running the repo's setup", _Busy.log)) if words else temporal_activity.heartbeat()
+    _Busy.beaten.set()
+    await _Busy.go.wait()
+
+
+@temporal_workflow.defn(name="Busy", sandboxed=False)
+class _Busy:
+    log: Path
+    beaten: asyncio.Event
+    go: asyncio.Event
+
+    @temporal_workflow.run
+    async def run(self, words: bool) -> None:
+        from datetime import timedelta
+
+        await temporal_workflow.execute_activity("busy", words, start_to_close_timeout=timedelta(hours=1))
+
+
+class HeardTest(unittest.IsolatedAsyncioTestCase):
+    """Every face reads what a running activity was last heard doing from Temporal: its heartbeat's details, else its
+    last heartbeat. No file of ours keeps it."""
+
+    async def test_a_running_activitys_last_word_is_read_from_its_heartbeat(self):
+        from types import SimpleNamespace
+
+        from temporalio.worker import UnsandboxedWorkflowRunner, Worker
+
+        from engine import ops
+        from factory_runtime.testing import time_skipping_env
+
+        env = await time_skipping_env()
+        self.addAsyncCleanup(env.shutdown)
+        log = Path(tempfile.mkdtemp()) / "run.log"
+        log.write_text("cloning\n")
+        beaten, go = asyncio.Event(), asyncio.Event()
+        _Busy.log, _Busy.beaten, _Busy.go = log, beaten, go
+        busy, Busy = _busy, _Busy
+        queue = f"heard-{uuid.uuid4().hex[:6]}"
+        async with Worker(env.client, task_queue=queue, workflows=[Busy], activities=[busy],
+                          workflow_runner=UnsandboxedWorkflowRunner()):
+            for words, what in ((True, "running the repo's setup"), (False, "busy")):
+                beaten.clear()
+                go.clear()
+                wid = f"heard-{uuid.uuid4().hex[:6]}"
+                handle = await env.client.start_workflow("Busy", words, id=wid, task_queue=queue)
+                await asyncio.wait_for(beaten.wait(), 30)
+                run = SimpleNamespace(ended=None, open_step=SimpleNamespace(step="prepare"), workflow=wid)
+                got = None
+                for _ in range(100):  # the heartbeat reaches the server once the worker sends it
+                    if (got := await ops.run_heard(env.client, run)) is not None:
+                        break
+                    await asyncio.sleep(0.05)
+                assert got is not None
+                self.assertEqual((got.step, got.what, got.overdue), ("prepare", what, False))
+                self.assertGreaterEqual(got.seconds, 0)
+                go.set()
+                await handle.result()
+                self.assertIsNone(await ops.run_heard(env.client, run))  # nothing runs: nothing heard
+        self.assertIsNone(await ops.run_heard(env.client, SimpleNamespace(ended=None, open_step=None, workflow="x")))
 
 
 class ProcessTest(unittest.TestCase):

@@ -891,8 +891,11 @@ def _run(ctx: Ctx, p: dict[str, str]) -> Any:
     run = factory_runlog.get(_need(p, "id")[0])
     if run is None:
         raise Refused("no such run", 404, "not-found")
-    return {"run": run, "actions": ops.run_actions(run.id), "outputs": ops.run_outputs(run.id),
-            "heard": ops.run_heard(run)}
+    try:
+        heard = ctx.on_engine(lambda c: ops.run_heard(c, run))
+    except Exception:  # noqa: BLE001 — the engine not answering: the run is said without it
+        heard = None
+    return {"run": run, "actions": ops.run_actions(run.id), "outputs": ops.run_outputs(run.id), "heard": heard}
 
 
 def _kept(ctx: Ctx, p: dict[str, str]) -> Any:

@@ -48,6 +48,7 @@ from typing import Any, Literal, TypeVar, cast
 from urllib.parse import unquote, parse_qs, parse_qsl, urlencode, urlsplit
 
 from temporalio.client import Client
+from temporalio.service import RPCError
 
 from factory_runtime.temporal import get_client
 from engine import actions, api, backlog, hooks, ops, production, registry, reports, schedules, tokens
@@ -305,6 +306,14 @@ class Desk:
                 raise EngineDown(f"the engine's Temporal server is not answering ({_short(e)})") from None
             return await op(client)
         return self._on_loop(run(), timeout, what)
+
+    def _heard(self, settings: EngineSettings, run: Any) -> ops.Heard | None:
+        """What the run's running activity was last heard doing; None when the engine can't say (the page says the
+        rest without it)."""
+        try:
+            return self.on_engine(settings, lambda c: ops.run_heard(c, run), READ_TIMEOUT, "read")
+        except (EngineDown, TimeoutError, RPCError):
+            return None
 
     async def _client(self, settings: EngineSettings) -> Client:
         client = await asyncio.wait_for(get_client(settings.temporal), CONNECT_TIMEOUT)
@@ -776,7 +785,7 @@ class Desk:
             return Response(200, pages.run_page(settings, view, run, ops.run_actions(run["id"]),
                                                 ops.run_plan(settings, runlog.get(run["id"])),
                                                 ops.run_slept(settings, run["id"]),
-                                                ops.run_heard(runlog.get(run["id"]))))
+                                                self._heard(settings, runlog.get(run["id"]))))
         if path == "/flow":
             try:
                 view = self.flow(settings, args.get("project", ""), args.get("process", ""))

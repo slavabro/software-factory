@@ -535,8 +535,8 @@ def prepare_worktree(
         HOME / "envs" / identity.slug(cfg.project), wcfg.worktree_envs, worktree, env, log, process
     ):
         return _SETUP_FAILED, None
-    for cmd in wcfg.worktree_setup:
-        if _sh(cmd, worktree, env, log, timeout=1800):
+    for cmd in wcfg.worktree_setup:  # until it ends: the step shows it running and how long its output has been quiet
+        if _sh(cmd, worktree, env, log):
             log.write(f"worktree setup `{cmd}` failed\n")
             return _SETUP_FAILED, None
     return 0, wcfg
