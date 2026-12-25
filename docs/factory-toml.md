@@ -74,7 +74,8 @@ allowed_tools = [...]         # replaces the default list (sfactory/config.py DE
 extra_allowed_tools = []      # added to it — usually what a repo wants (its own scripts, make targets)
 disallowed_tools = [...]      # replaces the default deny list (merge, push to the default branch, force push, …)
 extra_disallowed_tools = []   # added to it
-timeout_minutes = 180         # the agent's whole process group is killed after this
+# timeout_minutes: no longer read (config.RETIRED_KEYS): no wall time bounds a session; a call past the timeout it
+# declared is said in the run's log, and the run's spend cap stops it as it replies
 isolation = "sandbox"         # how the agent is fenced. "sandbox" (default for the default command): the client's OS sandbox
                               # confines it (writes only in the worktree and the run's folders, network only to the domains
                               # below, credential folders unreadable) and everything inside is allowed, so no command ever
@@ -190,6 +191,7 @@ set = "code"                  # a starting set: quick (the default) · document 
 views = []                    # or the views themselves (factory sdlc check names them); empty: the set's
 detail = ""                   # short or everything; empty: the set's
 form = ""                     # a template whose questions are answered for you and whose boxes you tick
+lenses_at_once = 3            # lenses a review (the gate, a design review) runs at once; default: every one it chose
 
 [efficiency]                  # the efficiency scout (docs/tasks/F-32-efficiency-scout.md); when it runs is a flow
                               # (factory sdlc new efficiency --from efficiency); `factory efficiency scan` works either way
@@ -404,7 +406,8 @@ default, so a project without the section is complete.
 
 ```toml
 [dispatch]
-max_parallel = 2             # task runs working at once in this project, however started; one waiting for a person holds no place
+max_parallel = 3             # task runs working at once in this project, however started; one waiting for a person holds
+                             # no place. Default: none of its own, only the machine's
 kinds = []                   # the task kinds it takes ([[kinds]] ids); empty: every kind
 flows = ["quick-change"]     # besides the kind's own flow and the main one, for a simple task that may skip your approval;
                              # not given: every flow whose file says "simple": true (the factory's quick-change does)
@@ -417,13 +420,20 @@ The levels (`simple`, `standard`, `complex`) and the red flags that make any tas
 skipped only when the level allows it **and** the design review kept `auto-ok.md`; the merge approval is never skipped. Save it
 through a pull request with the `settings.change` action, kind `dispatch` (numbers as they are, lists space-separated).
 
-A machine has a limit of its own over every project on it: `max_parallel` in `engine.toml` (default 2). These are the
+A machine has a limit of its own over every project on it: `max_parallel` in `engine.toml` (default: its cores; each
+place holds a worktree, an agent session and the project's environment, so raising it costs that much more memory
+and disk at once). These are the
 **run places**, and they hold for every run on a task that needs the code, however it started (dispatch, a hand-over,
 the Desk, the command line) and when it goes on after a person's answer or a resume. Before a step that needs the code
 the run takes a place where both have one free; with none it waits its turn (a resume before a new start), and
 `factory engine get /places` names who holds them and who waits. A run holds none while it waits for a person, or at a
 script step that needs no code (`checkout = false`: the wait for its landing); put out of the lane, it takes one again
 before its sync or build works.
+
+Every other count of work at once on the machine is `engine.toml`'s `[at_once]`: work on its cores, calls to a forge,
+calls to Temporal, pull-request streams and the worker's slots, each with a default derived from the machine or from
+what is planned (`plugins/factory/sfactory/atonce.py`). The System page's *How many at once*, `factory engine at-once`
+and the API's `at-once` show each one and what its default comes from, and change it.
 
 ## The line's limits and the stop rule (`[limits]`)
 
@@ -768,7 +778,7 @@ monthly_spend_usd = 50
 Department, agent, task and all-spend budgets are **alert only** by default (steering targets). Over a hard limit,
 `factory run <capability>` and the engine's `check_budget` refuse a run the budget covers (all spend, the run's
 project, its department, its agent `run:<capability>` or its capability) and say which budget and where it is set; a
-`run_spend_usd` cap stops a `factory run` while it runs (its spend is checked every minute); a hard runtime budget is
+`run_spend_usd` cap stops a `factory run` while it runs (its spend is checked as the session replies); a hard runtime budget is
 shown and reported, and the product enforces it. The plugin's SessionStart hook (`factory cost hook`) prints one line
 per budget at its danger line or over, and nothing otherwise; it reads the state the last scan saved, never scans.
 

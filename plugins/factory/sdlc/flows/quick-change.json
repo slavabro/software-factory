@@ -25,7 +25,6 @@
       "block": "factory:quick-change",
       "description": "Build",
       "model": "sonnet",
-      "budget_minutes": 45,
       "makes": [
         "build.md"
       ],
@@ -42,7 +41,6 @@
       "stage": "Land",
       "description": "Review gate",
       "model": "sonnet",
-      "budget_minutes": 30,
       "instructions": "Gate mode: review as `/review-code --gate` does (non-interactive, the branch against the default branch).",
       "inputs": {
         "author": {
@@ -107,7 +105,6 @@
       "description": "Merge main and resolve the conflict",
       "side": true,
       "model": "sonnet",
-      "budget_minutes": 60,
       "instructions": "The lane found the branch in conflict with main (git could not merge it). This step does one thing: resolve the open merge. Resolve the conflicts `git status` shows, keeping both sides' intent, and change nothing else: fix no other finding, tick nothing, and run no full test suite, by the factory's command or the suite's own: at most the tests of the files you resolved (CI runs on the merged work once it is pushed, and the lane tests the merged work again). This overrides the skill's section on a step that runs again. If no merge is open, nothing is left to resolve: say so. Do not commit: the factory commits.",
       "exits": {
         "ok": "gate"

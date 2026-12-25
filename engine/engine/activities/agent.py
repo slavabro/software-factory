@@ -1,24 +1,26 @@
 """The agent session: a supervised process, not model calls inside workflow code (docs/designs/engine.md, section 3).
 
 - One session per worktree: an exclusive lock, held for the whole session. A stale agent a dead worker left behind
-  (the pidfile names it, with its start time) is stopped before the new one starts.
+  (the pidfile names it, with its start time) is stopped before the new one starts; a session still unwinding is
+  waited for until it ends (its end releases the lock), beating meanwhile, with no time of its own.
 - Its own process group, killed as a group on cancel; the activity ends only once the group is gone (the workflow
   waits: WAIT_CANCELLATION_COMPLETED).
 - Temporal's timeouts are server wall-clock timers; the worker keeps the machine awake meanwhile (engine/awake.py).
 - A heartbeat every 30 s with progress, which is also how a cancel arrives. A sleep is the machine's, not the
   step's: the worker keeps its record (engine/sleeps.py) and the step's end reads it (activities/flows.py).
-- The flow's budget is checked in that same loop, on a monotonic clock (a sleep does not spend it): past it the agent is
-  stopped and the step fails `AgentOverBudget`, which is not retried. An agent that exits failed (`AgentFailed`) or
-  is stopped by a signal (`AgentInterrupted`) is the world's failure, not the change's: Temporal tries a session once
-  (workflows/flow.py `agent_options`), and the flow runs the step again in its own session, once for each cause. Whatever the way out (done, budget, cancel,
-  signal) what the agent printed is settled into the run's digest first, so a stopped step keeps what it was doing.
+- No wall time bounds the session: the client bounds its own requests, and what it is doing is read from its own record
+  in that same loop (agentresult.Heard): kept for the faces, and a call past the timeout it declared asks the person,
+  stop or keep waiting. An agent that exits failed (`AgentFailed`) or is stopped by a signal (`AgentInterrupted`) is
+  the world's failure, not the change's: Temporal tries a session once (workflows/flow.py `AGENT_OPTIONS`), and the
+  flow runs the step again in its own session, once for each cause. Whatever the way out (done, cancel, signal, stuck)
+  what the agent printed is settled into the run's digest first, so a stopped step keeps what it was doing.
 - A failing call the session makes again, failing the same way, with nothing changed between (agentresult.Repeats,
   read from its own record as the heartbeat loop runs) is a cause under the one rule: the first time it is stopped and
   resumed in its own session, told so; the same again in the step asks the person (flow.stuck). No time decides it.
 - A flow step's session is kept by its ID (sfactory/agentsession.py) before the process starts when the factory names
   it, else as soon as the client's output reports it, so a worker that dies loses nothing. A check sent back resumes
   the step's own session by that ID; a revision the newest of its own and the step it revises. A resume that exits
-  failed having changed nothing runs once more, fresh, in the same budget: no client's error text is read.
+  failed having changed nothing runs once more, fresh: no client's error text is read.
 - A flow step's agent returns its result through the client's structured output (agentresult.SCHEMA): done, or blocked
   with a question, which the workflow takes to the person. None is the contract's failure (runlog.CONTRACT), with the
   prompt that asks the same session once more (agentresult.ASK_AGAIN): the workflow asks it, once.
@@ -44,8 +46,6 @@ from engine.factory import flow as factory_flow
 from engine.models import StepInput, StepResult
 
 HEARTBEAT_EVERY = 30.0
-CLOCK = time.monotonic  # the budget's clock; a test stands in its own, so no test sleeps
-LOCK_WAIT = 120.0  # a previous attempt still unwinding on this machine
 
 
 @activity.defn(name="run_agent_session")
@@ -93,17 +93,18 @@ async def run_agent_session(inp: StepInput) -> StepResult:
 
     lock = process.WorktreeLock(worktree)
     stale = await asyncio.to_thread(process.kill_stale, worktree)  # an agent a dead worker or attempt left running
-    if not await asyncio.to_thread(lock.acquire, LOCK_WAIT):
-        raise ApplicationError(f"another session holds {worktree}", type="WorktreeBusy")
+    if not await asyncio.to_thread(lock.acquire):  # a previous attempt still unwinding: its end lets this one in
+        with open(inp.paths.log, "a") as log:
+            log.write(f"\nfactory engine: waiting for the session that holds {worktree} to end\n")
+        await lock.held(lambda: activity.heartbeat({"waiting": "the worktree's earlier session"}), HEARTBEAT_EVERY)
     out_path = runner.agent_raw_path(Path(inp.paths.log))  # what the client printed; settled into the digest below
     log_path = Path(inp.paths.log)
     folder = outputs.root() / log_path.stem
     started = time.time()
-    deadline = CLOCK() + inp.budget_minutes * 60 if inp.budget_minutes > 0 else None
     before = await asyncio.to_thread(outputs.snapshot, worktree)  # what "the step produced something" is judged against
     # the rules as they stand as the step begins: what it changes is measured from here, never from how far the branch lags main
     rules_before = await asyncio.to_thread(rulesguard.snapshot, worktree, wcfg, inp.edits_rules)
-    stop: str | None = None  # why the engine stopped the agent: budget, cancelled, signal or stuck; None when it ended on its own
+    stop: str | None = None  # why the engine stopped the agent: cancelled, signal or stuck; None when it ended on its own
     # a failing call made again with nothing changed (agentresult.Repeats) is a cause: read from the session's own
     # record, for a flow step whose session can be told and go on
     watch = kept and bool(wcfg.agent_resume_args)
@@ -136,7 +137,7 @@ async def run_agent_session(inp: StepInput) -> StepResult:
 
             def settle() -> agentresult.AgentResult:
                 """A small file write, called straight (never awaited): a second cancel cannot skip it."""
-                return runner.settle_agent_output(wcfg, log_path, stop, began_at, attempt, inp.budget_minutes)
+                return runner.settle_agent_output(wcfg, log_path, stop, began_at, attempt)
 
             with open(inp.paths.log, "a") as log:
                 log.write(f"\nfactory engine: attempt {attempt}"
@@ -154,9 +155,6 @@ async def run_agent_session(inp: StepInput) -> StepResult:
                         stop = "signal" if code < 0 else None  # killed from outside: a shutdown, a reboot, a stop
                         break
                     except asyncio.TimeoutError:
-                        if deadline is not None and CLOCK() >= deadline:
-                            stop = "budget"
-                            break
                         if kept and not reported:  # the client names its own session: kept once its output says it
                             reported = await asyncio.to_thread(_keep_reported, wcfg.agent_result, out_path, began_at, keep)
                         if heard.reads:
@@ -175,9 +173,7 @@ async def run_agent_session(inp: StepInput) -> StepResult:
                         size = out_path.stat().st_size if out_path.exists() else 0
                         activity.heartbeat({"pid": proc.pid, "output_bytes": size, "seconds": int(time.time() - started)})
             except asyncio.CancelledError:
-                # Temporal's own timeout (the flow's budget plus its grace) arrives here too: past this activity's own deadline
-                # it is the budget, else a person or the engine cancelled
-                stop = "budget" if deadline is not None and CLOCK() >= deadline else "cancelled"
+                stop = "cancelled"  # a person or the engine cancelled
                 raise
             finally:
                 result = settle()  # first: nothing awaited before it can be cancelled away
@@ -211,11 +207,7 @@ async def run_agent_session(inp: StepInput) -> StepResult:
             invocation = again
     finally:
         lock.release()
-    if stop == "budget":
-        raise ApplicationError(
-            f"the agent ran past its {inp.budget_minutes}-minute budget and was stopped; what it did is in "
-            f"{runner.agent_output_path(log_path)}", type="AgentOverBudget", non_retryable=True)
-    assert code is not None  # a stop by the budget was raised above; every other way out has an exit code
+    assert code is not None  # a cancel was raised above; every other way out has an exit code
     if stop == "signal":  # not the agent's own failure, worth a retry
         raise ApplicationError(f"the agent was stopped by signal {-code}; output {out_path}", type="AgentInterrupted")
     if code != 0:  # the agent crashed (an API error, a limit): the world's, tried again after a pause
