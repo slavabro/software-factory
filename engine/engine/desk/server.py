@@ -35,7 +35,7 @@ import re
 import sys
 import threading
 import time
-from collections.abc import Callable, Coroutine
+from collections.abc import Callable, Coroutine, Hashable
 from concurrent.futures import Future
 from concurrent.futures import TimeoutError as FutureTimeout
 from dataclasses import dataclass, field, replace
@@ -64,6 +64,7 @@ from engine.factory import targets as factory_targets
 from engine.readings import Kept, Reading, Readings, Stamped, Unanswered
 from engine.factory import agent as factory_agent
 from engine.factory import flow as factory_flow
+from engine.factory import usage as factory_usage
 from engine.factory import install, keptpage, outputs, runlog, ui, ui_list
 from engine.models import FlowRef
 from engine.settings import EngineSettings
@@ -226,6 +227,25 @@ class EngineDown(Exception):
     """The engine's Temporal server can't be reached, so a change could not be made."""
 
 
+class BeingRead(Exception):
+    """A page's slow read has no value yet and none failed: the page says so and asks again when it ends."""
+
+    def __init__(self, title: str, what: str, back: str = "") -> None:
+        super().__init__(what)
+        self.title, self.what, self.back = title, what, back
+
+
+def transcripts_read() -> str:
+    """What a page whose transcript read is under way says it reads: the usage store, while it is rebuilt once after
+    an update (usage.rebuilding), else the transcripts."""
+    try:
+        rebuilt = factory_usage.rebuilding()
+    except Exception:  # noqa: BLE001 — the store can't be opened: the read itself says why when it ends
+        rebuilt = False
+    return ("the usage store, being rebuilt from the session transcripts (once, after an update)" if rebuilt
+            else "the session transcripts")
+
+
 @dataclass
 class Response:
     status: int
@@ -269,6 +289,9 @@ class Desk:
         self._flows_lock = threading.Lock()
         self._refused: dict[tuple[str, str, str], str] = {}  # a draft change refused: shown once, in its panel
         self._discussed: dict[str, dict[str, Any]] = {}  # run -> what Discuss answered: its notice, never from a URL
+        # what each transcript reading read last (usage.Kept), by its reading and key: its next read costs what changed
+        self._kept: dict[tuple[str, Hashable], factory_usage.Kept] = {}
+        self._kept_lock = threading.Lock()
         self._closing = threading.Event()
         self.loop = asyncio.new_event_loop()
         self._thread = threading.Thread(target=self.loop.run_forever, name="desk-temporal", daemon=True)
@@ -420,9 +443,12 @@ class Desk:
         """A process as merged, with its draft, and its spend worked out from its kept usage, every run's or over the
         `days` the person picked: one read per project and window, shared by all its flows (only a flow's first page
         waits for its transcripts; a change to the draft never reads them again)."""
-        got = self.readings.get("flow.usage", (project_id, days), lambda: ops.flow_usage(settings, project_id, days))
+        got = self.readings.get("flow.usage", (project_id, days), lambda: ops.flow_usage(
+            settings, project_id, days, self.usage_kept("flow.usage", (project_id, days))))
         if got.value is None:
-            raise ops.OpError(got.error)
+            if got.error:
+                raise ops.OpError(got.error)
+            raise BeingRead("Flow", transcripts_read(), pages.flow_url(project_id, process))
         view = ops.flow_view(settings, project_id, process, usage=got.value, days=days)
         if not view.trigger_read:
             return view
@@ -440,7 +466,7 @@ class Desk:
         """The catalogue's figures over the window, with what its deciding flows' reads at the trigger found, counted by
         the engine (`ops.flows_with_reads`); the engine not answering leaves the reads out, and the next read asks
         again."""
-        figures = ops.flows_figures(settings, catalogue, days=days)
+        figures = ops.flows_figures(settings, catalogue, days=days, kept=self.usage_kept("flows.figures", days))
         if not figures.deciding:
             return figures
         try:
@@ -458,9 +484,11 @@ class Desk:
 
     def costs(self, settings: EngineSettings, days: int | None) -> ops.CostsView:
         """Agent spend, every day or the person's window (`days`), kept and read again behind the pages."""
-        got = self.readings.get("costs", days, lambda: ops.costs_view(settings, days=days))
+        got = self.readings.get("costs", days, lambda: ops.costs_view(settings, days=days, kept=self.usage_kept("costs", days)))
         if got.value is None:
-            raise ops.OpError(got.error)
+            if got.error:
+                raise ops.OpError(got.error)
+            raise BeingRead("Costs", transcripts_read(), "/costs")
         return got.value
 
     def ci(self, settings: EngineSettings, project_id: str) -> Any:
@@ -492,8 +520,8 @@ class Desk:
             settings = self.load_settings()
         except Exception:  # noqa: BLE001 — a broken engine.toml is the pages' to say
             return
-        self.readings.of("costs").refresh(None, lambda: ops.costs_view(settings))
-        self.readings.of("costs").refresh(overview.SPEND_DAYS, lambda: ops.costs_view(settings, days=overview.SPEND_DAYS))
+        self.readings.of("costs").refresh(None, lambda: ops.costs_view(settings, kept=self.usage_kept("costs", None)))
+        self.readings.of("costs").refresh(overview.SPEND_DAYS, lambda: ops.costs_view(settings, days=overview.SPEND_DAYS, kept=self.usage_kept("costs", overview.SPEND_DAYS)))
         for _, name in ops.ci_projects(settings):
             self.readings.of("ci.snapshot").refresh(name, partial(ops.ci_snapshot, settings, name))
             self.readings.of("backlog.counts").refresh(name, partial(counted, settings, name))
@@ -512,9 +540,16 @@ class Desk:
             repo = schedules.read_committed(Path(entry))  # a repo that can't be read: its card says why
             if repo.processes:  # one read per project, whatever its number of flows
                 self.readings.of("flow.usage").refresh((repo.project, None),
-                                                       partial(ops.flow_usage, settings, repo.project))
+                                                       partial(ops.flow_usage, settings, repo.project, None,
+                                                               self.usage_kept("flow.usage", (repo.project, None))))
 
 
+
+    def usage_kept(self, kind: str, key: Hashable) -> factory_usage.Kept:
+        """What the reading `kind` read last for `key`, kept beside it: the readings run one read of a key at a time,
+        so each is brought up to date by one read at once."""
+        with self._kept_lock:
+            return self._kept.setdefault((kind, key), factory_usage.Kept())
 
     def production_read(self, settings: EngineSettings) -> production.Production:
         """Every product's production with each environment's next release decided (delivery.decide), which needs
@@ -552,7 +587,7 @@ class Desk:
                    for name in projects},  # each flow's step names, read behind the page
             ci={name: self.readings.ask("ci.snapshot", name, partial(ops.ci_snapshot, settings, name))
                 for name in projects},  # the engine's projects (ops.ci_projects, without reading each repo again)
-            costs=self.readings.ask("costs", overview.SPEND_DAYS, lambda: ops.costs_view(settings, days=overview.SPEND_DAYS)),
+            costs=self.readings.ask("costs", overview.SPEND_DAYS, lambda: ops.costs_view(settings, days=overview.SPEND_DAYS, kept=self.usage_kept("costs", overview.SPEND_DAYS))),
             production=self.readings.ask("production", "all", partial(self.production_read, settings)),
             backlog={name: self.readings.ask("backlog.counts", name, partial(counted, settings, name))
                      for name in projects},
@@ -693,7 +728,11 @@ class Desk:
             self.readings.settle()
             return Response(204, b"")
         args = {k: v[-1] for k, v in query.items()}
-        return self.page(parts.path, args, self.framed(settings, form_token(token)), form_token(token))
+        framed = self.framed(settings, form_token(token))
+        try:
+            return self.page(parts.path, args, framed, form_token(token))
+        except BeingRead as reading:  # a slow read's first answer is not in yet: said, and asked again when it is
+            return Response(200, pages.reading_page(framed, reading.title, reading.what, reading.back))
 
     def _frame_health(self, settings: EngineSettings) -> tuple[str, str]:
         """The engine's health as the top bar shows it: (key, word). While its first read is under way there is no
@@ -927,7 +966,7 @@ class Desk:
                     "production-retire": "Retired: nothing ships to it again; its history stays.",
                     }.get(args.get("done", ""), "")
             costs = self.readings.ask("costs", overview.SPEND_DAYS,  # never waits for it
-                                      lambda: ops.costs_view(settings, days=overview.SPEND_DAYS))
+                                      lambda: ops.costs_view(settings, days=overview.SPEND_DAYS, kept=self.usage_kept("costs", overview.SPEND_DAYS)))
             started = (pages.notice("running", "Started", f"{args.get('what', '')}: {args.get('flow_name', '')} runs "
                                     "now; Running now shows where it is.") if args.get("done") == "act" else "")
             if args.get("done") == "production-settings":  # its settings.change run opens the PR: not Done
@@ -952,6 +991,8 @@ class Desk:
             try:
                 days = ui_list.window(args.get("days"))  # every day until the person picks a window
                 spend = self.costs(settings, days)
+            except BeingRead:
+                raise
             except Exception as e:  # noqa: BLE001 — the reason, never a traceback
                 return Response(500, pages.error_page(settings, "Costs", _short(e)))
             return Response(200, pages.costs_page(settings, spend, self.readings.of("costs").peek(days), args,

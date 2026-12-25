@@ -568,10 +568,11 @@ class FlowsFigures:
 
 
 def flows_figures(settings: EngineSettings, view: FlowsView, now: datetime | None = None,
-                  days: int | None = None) -> FlowsFigures:
+                  days: int | None = None, kept: Any = None) -> FlowsFigures:
     """The figures behind the Flows page, every run's or over the last `days`: every readable project opened once at
     its merged commit, the usage store read once for all of them (flow.usage_of), each flow summed over `entry.uses`.
-    `now`: the clock, fixed by tests."""
+    `now`: the clock, fixed by tests; `kept`: what this reader read last (usage.Kept), so a read again costs what
+    changed."""
     since = window_since(days, now)
     loaded: dict[str, Any] = {}
     skills: dict[str, set[str]] = {}
@@ -591,7 +592,7 @@ def flows_figures(settings: EngineSettings, view: FlowsView, now: datetime | Non
                 loaded[project] = opened
             except Exception as err:  # noqa: BLE001
                 failed(project, err)
-        reads = factory_flow.usage_of(loaded, since, skills=skills)
+        reads = factory_flow.usage_of(loaded, since, skills=skills, kept=kept)
         for project, opened in loaded.items():
             try:
                 per_project[project] = factory_flow.flow_figures(opened, reads[project])
@@ -1238,15 +1239,16 @@ def repo_root(settings: EngineSettings, project_id: str) -> Path:
     return _sdlc_repo(settings, project_id)[0]
 
 
-def flow_usage(settings: EngineSettings, project_id: str, days: int | None = None) -> factory_flow.Usage:
+def flow_usage(settings: EngineSettings, project_id: str, days: int | None = None,
+               kept: Any = None) -> factory_flow.Usage:
     """What a project's flows' spend is worked out from, every turn or those in the last `days`: the slow read (the
     usage store), which the Desk keeps and refreshes behind its pages, one per project and window, shared by all its
-    flows; staged by the flows as merged, since that is what ran."""
+    flows; staged by the flows as merged, since that is what ran. `kept`: what this reader read last (usage.Kept)."""
     root, cfg = _sdlc_repo(settings, project_id)
     ref = f"origin/{cfg.default_branch}"
     try:
         with factory_flow.at_ref(root, ref) as project:
-            return factory_flow.usage(project, window_since(days))
+            return factory_flow.usage(project, window_since(days), kept)
     except factory_flow.FlowError as e:
         raise OpError(str(e)) from e
 
@@ -2975,21 +2977,22 @@ class CostsView:
     weeks: dict[str, tuple[float, float]] = field(default_factory=dict)  # project → (last 7×24 h, the 7×24 h before)
 
 
-def costs_view(settings: EngineSettings, days: int | None = None) -> CostsView:
+def costs_view(settings: EngineSettings, days: int | None = None, kept: Any = None) -> CostsView:
     """Agent spend, every day since the first or over the last `days`, as the costs page counts it, with this month's
-    budget meters."""
+    budget meters. `kept`: what this reader read last (usage.Kept), so a read again costs what changed."""
     cost = factory_cost
     now = datetime.now(settings.zone)  # a day is the engine's day, as everywhere on its pages
     midnight = now.replace(hour=0, minute=0, second=0, microsecond=0)
     cs = cost.load()
     week = timedelta(seconds=ui_fmt.WEEK)
     if days is None:
-        read = [r for r in cost.session_records(cs) if r.source == "session"]
+        read = [r for r in cost.session_records(cs, kept=kept) if r.source == "session"]
         since = min((r.ts.astimezone(now.tzinfo) for r in read), default=now).replace(
             hour=0, minute=0, second=0, microsecond=0)
     else:
         since = midnight - timedelta(days=days - 1)
-        read = [r for r in cost.session_records(cs, since=min(since, now - 2 * week)) if r.source == "session"]
+        read = [r for r in cost.session_records(cs, since=min(since, now - 2 * week), kept=kept)
+                if r.source == "session"]
     records = [r for r in read if r.ts >= since]
     _, found = cost.evaluate(cs, now)
     per_day: dict[str, float] = {(since.date() + timedelta(days=i)).isoformat(): 0.0

@@ -1633,7 +1633,7 @@ class FlowDeskTest(unittest.TestCase, Isolated, Served):
         with mock.patch.object(ops, "flow_usage", wraps=ops.flow_usage) as read:
             for process in ("feature", "caller", "feature"):
                 self.assertEqual(self.get(f"/flow?project=local/demo&process={process}")[0], 200)
-        self.assertEqual([c.args[1:] for c in read.call_args_list], [("local/demo", None)])  # one read, by the project and window
+        self.assertEqual([c.args[1:3] for c in read.call_args_list], [("local/demo", None)])  # one read, by the project and window
 
     def test_a_draft_change_never_reads_the_transcripts_again(self):
         self.assertEqual(self.get("/flow?project=local/demo&process=feature")[0], 200)  # the one slow read

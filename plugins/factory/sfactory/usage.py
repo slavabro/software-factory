@@ -38,6 +38,7 @@ import re
 import shlex
 import sqlite3
 import subprocess
+import sys
 import tomllib
 from collections import defaultdict
 from dataclasses import dataclass, field, replace
@@ -54,7 +55,7 @@ ENGINE_WORKTREES = Path(os.environ.get("FACTORY_ENGINE_STATE", "~/.local/state/s
 DB = HOME / "usage.db"
 CACHE = HOME / "usage"  # the page and the saved budget state
 PROJECTS = Path(os.environ.get("CLAUDE_CONFIG_DIR", "~/.claude")).expanduser() / "projects"
-SCHEMA_VERSION = "4"  # 4: a project is its repository id (sfactory/identity.py)
+SCHEMA_VERSION = "5"  # 4: a project is its repository id (sfactory/identity.py); 5: each row says the scan that wrote it
 _RUN_DIR = re.compile(r"^(?P<cap>.+)-\d{8}-\d{4}$")
 _COMMAND = re.compile(r"<command-name>/?([^<\s]+)\s*</command-name>")
 RESET_COMMANDS = {"clear"}  # a typed /clear starts a new context: the stage resets to Direct
@@ -301,34 +302,63 @@ CREATE TABLE IF NOT EXISTS files(path TEXT PRIMARY KEY, size INTEGER, mtime REAL
     subagent INTEGER, agent_type TEXT, agent_id TEXT);
 CREATE TABLE IF NOT EXISTS turns(message_id TEXT PRIMARY KEY, file TEXT, ts TEXT, session_id TEXT, agent_id TEXT,
     cwd TEXT, branch TEXT, model TEXT, input INTEGER, output INTEGER, cw5 INTEGER, cw1h INTEGER, cr INTEGER,
-    speed TEXT, geo TEXT, web_searches INTEGER, tools TEXT, sidechain INTEGER);
+    speed TEXT, geo TEXT, web_searches INTEGER, tools TEXT, sidechain INTEGER, gen INTEGER NOT NULL);
 CREATE INDEX IF NOT EXISTS turns_ts ON turns(ts);
 CREATE INDEX IF NOT EXISTS turns_file ON turns(file);
+CREATE INDEX IF NOT EXISTS turns_gen ON turns(gen);
+CREATE INDEX IF NOT EXISTS turns_session ON turns(session_id);
 CREATE TABLE IF NOT EXISTS events(file TEXT, session_id TEXT, agent_id TEXT, ts TEXT, kind TEXT, name TEXT,
-    PRIMARY KEY(file, ts, kind, name));
+    gen INTEGER NOT NULL, PRIMARY KEY(file, ts, kind, name));
+CREATE INDEX IF NOT EXISTS events_gen ON events(gen);
+CREATE INDEX IF NOT EXISTS events_session ON events(session_id);
 CREATE TABLE IF NOT EXISTS repos(cwd TEXT PRIMARY KEY, repo TEXT, capability TEXT, root TEXT);
 CREATE TABLE IF NOT EXISTS prs(root TEXT, branch TEXT, number INTEGER, merged_at TEXT, PRIMARY KEY(root, branch));
 CREATE TABLE IF NOT EXISTS pr_fetch(root TEXT PRIMARY KEY, fetched_at TEXT, ok INTEGER);
 """
 
 
-def connect(db: Path | None = None) -> sqlite3.Connection:
-    """The usage store, created on first use; an older schema is dropped and rebuilt from the transcripts."""
-    db = DB if db is None else db
-    con = stores.open_db(db, f"{SCHEMA}\nINSERT OR REPLACE INTO meta VALUES('schema', '{SCHEMA_VERSION}');")
-    con.execute("PRAGMA synchronous=NORMAL")
-    row = None
+def _version(con: sqlite3.Connection) -> str | None:
     try:
         row = con.execute("SELECT value FROM meta WHERE key='schema'").fetchone()
     except sqlite3.OperationalError:
-        pass
-    if row is None or row[0] != SCHEMA_VERSION:
-        for (name,) in con.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall():
-            con.execute(f'DROP TABLE IF EXISTS "{name}"')
-        con.executescript(SCHEMA)
-        con.execute("INSERT OR REPLACE INTO meta VALUES('schema', ?)", (SCHEMA_VERSION,))
-        con.commit()
+        return None
+    return row[0] if row else None
+
+
+def connect(db: Path | None = None) -> sqlite3.Connection:
+    """The usage store, created on first use. An older schema is dropped once, under the scan's lock (a process that
+    finds it dropped already leaves it), and the next scan rebuilds it from the transcripts: until that scan ends the
+    store says it is being rebuilt (`rebuilding`). Each store, new or rebuilt, has its own `made` mark, so a reader
+    that kept what it read (Kept) knows its rows are from another store."""
+    db = DB if db is None else db
+    con = stores.open_db(db, f"{SCHEMA}\nINSERT OR REPLACE INTO meta VALUES('schema', '{SCHEMA_VERSION}');")
+    con.execute("PRAGMA synchronous=NORMAL")
+    if _version(con) != SCHEMA_VERSION:
+        with locks.held(db.with_name(db.name + ".scan")):
+            if _version(con) != SCHEMA_VERSION:
+                for (name,) in con.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall():
+                    con.execute(f'DROP TABLE IF EXISTS "{name}"')
+                con.executescript(SCHEMA)
+                con.execute("INSERT OR REPLACE INTO meta VALUES('schema', ?)", (SCHEMA_VERSION,))
+                con.commit()
+    con.execute("INSERT OR IGNORE INTO meta VALUES('made', ?)", (os.urandom(8).hex(),))
+    con.commit()
     return con
+
+
+def _meta(con: sqlite3.Connection, key: str) -> str:
+    row = con.execute("SELECT value FROM meta WHERE key=?", (key,)).fetchone()
+    return str(row[0]) if row else ""
+
+
+def rebuilding(db: Path | None = None) -> bool:
+    """The store is new or was dropped for a new schema, and no scan has filled it yet: what it holds is not every
+    turn, and a page says it is being rebuilt."""
+    con = connect(db)
+    try:
+        return _meta(con, "filled") == ""
+    finally:
+        con.close()
 
 
 def transcripts(projects: Path) -> list[Path]:
@@ -384,11 +414,12 @@ def _events(d: dict, file: str, agent_id: str) -> list[tuple]:
     return out
 
 
-_UPSERT = """INSERT INTO turns VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+_UPSERT = """INSERT INTO turns VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
 ON CONFLICT(message_id) DO UPDATE SET input=max(input, excluded.input), output=max(output, excluded.output),
   cw5=max(cw5, excluded.cw5), cw1h=max(cw1h, excluded.cw1h), cr=max(cr, excluded.cr),
   web_searches=max(web_searches, excluded.web_searches),
-  tools=CASE WHEN excluded.tools = '' THEN tools WHEN tools = '' THEN excluded.tools ELSE tools || ',' || excluded.tools END
+  tools=CASE WHEN excluded.tools = '' THEN tools WHEN tools = '' THEN excluded.tools ELSE tools || ',' || excluded.tools END,
+  gen=excluded.gen
 WHERE turns.file = excluded.file"""
 
 
@@ -412,8 +443,10 @@ def scan_file(con: sqlite3.Connection, path: Path, known: tuple | None = None) -
             if f"{n}:{hashlib.sha256(first[:n]).hexdigest()}" == row[3]:
                 start = row[2]
         else:
-            con.execute("DELETE FROM turns WHERE file=?", (key,))
-            con.execute("DELETE FROM events WHERE file=?", (key,))
+            gone = con.execute("DELETE FROM turns WHERE file=?", (key,)).rowcount
+            gone += con.execute("DELETE FROM events WHERE file=?", (key,)).rowcount
+            if gone:  # rows went: a reader's kept rows may hold them, so it reads the store whole next (Kept)
+                con.execute("INSERT OR REPLACE INTO meta VALUES('cut', ?)", (str(int(_meta(con, "cut") or 0) + 1),))
         f.seek(start)
         data = f.read()
     end = data.rfind(b"\n") + 1
@@ -438,8 +471,9 @@ def scan_file(con: sqlite3.Connection, path: Path, known: tuple | None = None) -
                     t = (*t[:8], *(max(a, b) for a, b in zip(old[8:13], t[8:13])), *t[13:15], max(old[15], t[15]),
                          ",".join(sorted(set(filter(None, (old[16] + "," + t[16]).split(","))))), t[17])
                 turns[t[0]] = t
-    con.executemany(_UPSERT, list(turns.values()))
-    con.executemany("INSERT OR IGNORE INTO events VALUES(?,?,?,?,?,?)", events)
+    gen = int(_meta(con, "gen") or 0) + 1  # the scan under way: `scan` makes it the store's when it ends
+    con.executemany(_UPSERT, [(*t, gen) for t in turns.values()])
+    con.executemany("INSERT OR IGNORE INTO events VALUES(?,?,?,?,?,?,?)", [(*e, gen) for e in events])
     con.execute("INSERT OR REPLACE INTO files VALUES(?,?,?,?,?,?,?,?)",
                 (key, st.st_size, st.st_mtime, start + end, head, int(subagent),
                  _agent_type(path) if subagent else "", agent_id))
@@ -467,6 +501,9 @@ def scan(projects: Path | None = None, db: Path | None = None, con: sqlite3.Conn
                     continue  # vanished or unreadable between listing and reading
                 if read and read % 50 == 0:
                     con.commit()
+            if read:  # what this scan wrote is the store's newest generation: a reader past the last one reads it
+                con.execute("INSERT OR REPLACE INTO meta VALUES('gen', ?)", (str(int(_meta(con, "gen") or 0) + 1),))
+            con.execute("INSERT OR IGNORE INTO meta VALUES('filled', '1')")  # every transcript read once: whole
             con.commit()
         finally:
             if own:
@@ -517,17 +554,23 @@ class _Stages:
     project's processes run as steps), invoked in its session before it (/clear resets it); a subagent with no stage
     of its own inherits its parent's when it was spawned."""
 
-    def __init__(self, con: sqlite3.Connection, org: org_mod.Org, stage_skills: dict[str, set[str]] | None = None):
+    def __init__(self, con: sqlite3.Connection, org: org_mod.Org, stage_skills: dict[str, set[str]] | None = None,
+                 sessions: Iterable[str] = ()):
+        """`sessions`: the sessions whose turns are staged; only their events are read."""
         self.org = org
         self.stage_skills = stage_skills or {}
         self.streams: dict[tuple[str, str], tuple[list[str], list[tuple[str, str]]]] = {}
         grouped: dict[tuple[str, str], list[tuple[str, str, str]]] = defaultdict(list)
-        for sid, aid, ts, kind, name in con.execute("SELECT session_id, agent_id, ts, kind, name FROM events ORDER BY ts"):
+        among = json.dumps(sorted(set(sessions)))
+        for sid, aid, ts, kind, name in con.execute(
+                "SELECT session_id, agent_id, ts, kind, name FROM events "
+                "WHERE session_id IN (SELECT value FROM json_each(?)) ORDER BY ts", (among,)):
             grouped[(sid, aid)].append((ts, kind, name))
         for k, rows in grouped.items():
             self.streams[k] = ([r[0] for r in rows], [(r[1], r[2]) for r in rows])
         self.spawned = {(sid, aid): ts for sid, aid, ts in con.execute(
-            "SELECT session_id, agent_id, min(ts) FROM turns WHERE agent_id != '' GROUP BY session_id, agent_id")}
+            "SELECT session_id, agent_id, min(ts) FROM turns WHERE agent_id != '' "
+            "AND session_id IN (SELECT value FROM json_each(?)) GROUP BY session_id, agent_id", (among,))}
 
     def _walk(self, key: tuple[str, str], ts: str, project: str) -> tuple[bool, str]:
         """(decided, skill): decided is False when the stream holds nothing that sets or resets the stage."""
@@ -562,6 +605,23 @@ def task_of(branch: str, worktree: str, pattern: re.Pattern) -> str:
     return NO_TASK
 
 
+@dataclass
+class Kept:
+    """What a reader that reads again and again (a Desk reading, the engine) keeps of its last read, so the next one
+    reads only what changed: the turns written by a later scan, and every turn of a session one of whose events was.
+    A turn's record depends on its own row, its session's events and the reader's settings (`inputs`); when any of
+    those can have changed some other way (the store rebuilt, rows cut from a rewritten transcript, other settings, a
+    folder whose project is named otherwise now, an earlier window, an end to it) the read is whole again."""
+
+    mark: tuple[str, str] = ("", "")  # the store's `made` and `cut`
+    gen: int = -1  # the store's generation the last read saw
+    inputs: object = None  # what the records were attributed by
+    where: dict[str, Where] = field(default_factory=dict)  # each folder's project as the records name it (_where)
+    since: dt.datetime | None = None
+    records: dict[str, UsageRecord] = field(default_factory=dict)  # by message id
+    built: int = 0  # turns the last read built a record of (what it cost)
+
+
 def records(
     since: dt.datetime | None = None,
     until: dt.datetime | None = None,
@@ -573,9 +633,16 @@ def records(
     task_pattern: re.Pattern | Callable[[str], re.Pattern] | None = None,
     rescan: bool = True,
     stage_skills: dict[str, set[str]] | None = None,
+    kept: Kept | None = None,
+    inputs: object = None,
+    among: frozenset[str] | None = None,
 ) -> list[UsageRecord]:
     """Every assistant turn in [since, until), oldest first, attributed through `org` (default: the factory's).
-    `stage_skills`: project -> skills that set a turn's stage besides the org's (its processes' steps)."""
+    `stage_skills`: project -> skills that set a turn's stage besides the org's (its processes' steps). `kept`: what
+    this reader read last, brought up to date with what changed since (Kept); `inputs`: what the attribution depends
+    on besides the rows (the settings `org`, `prices` and `task_pattern` come from, `stage_skills` and `among`),
+    compared with what `kept` was read by. `among`: only these projects' turns (None: every project's), so a reader
+    keeps no record it does not show."""
     org = org_mod.load() if org is None else org
     price_for: Callable[[Where], Prices] = (
         (lambda _w: DEFAULT_PRICES) if prices is None else (lambda _w, p=prices: p) if isinstance(prices, Prices)
@@ -588,6 +655,11 @@ def records(
     try:
         if rescan:
             scan(projects, con=con)
+        mark, gen = (_meta(con, "made"), _meta(con, "cut")), int(_meta(con, "gen") or 0)  # before the rows: a row a
+        # scan writes meanwhile is newer than `gen`, and read again next time
+        whole = (kept is None or inputs is None or kept.mark != mark or kept.inputs != inputs or until is not None
+                 or (since is None) != (kept.since is None) or (since is not None and kept.since is not None
+                                                                and since < kept.since))
         sql = ("SELECT t.message_id, t.ts, t.session_id, t.agent_id, t.cwd, t.branch, t.model, t.input, t.output, t.cw5,"
                " t.cw1h, t.cr, t.speed, t.geo, t.web_searches, t.tools, t.sidechain, f.subagent, f.agent_type"
                " FROM turns t JOIN files f ON f.path = t.file WHERE 1=1")
@@ -599,19 +671,54 @@ def records(
         if until:
             sql += " AND t.ts < ?"
             args.append(_iso(until + dt.timedelta(seconds=1)))  # source: _iso writes whole seconds
-        rows = con.execute(sql + " ORDER BY t.ts", args).fetchall()
+        changed = (" AND (t.gen > ? OR t.session_id IN (SELECT DISTINCT session_id FROM events WHERE gen > ?))",
+                   [kept.gen, kept.gen] if kept is not None else [])
+        rows = con.execute(sql + ("" if whole else changed[0]) + " ORDER BY t.ts", args + ([] if whole else changed[1])
+                           ).fetchall()
         where = _where(con, (r[4] for r in rows))
-        stages = _Stages(con, org, stage_skills)
+        if not whole and kept is not None and any(where.get(c) != w for c, w in kept.where.items()):
+            whole = True  # a folder's project is named otherwise now (identity.canonical): every record is read again
+            rows = con.execute(sql + " ORDER BY t.ts", args).fetchall()
+            where = _where(con, (r[4] for r in rows))
+        stages = _Stages(con, org, stage_skills, (r[2] for r in rows))
         con.commit()
     finally:
         con.close()
+    built = _built(rows, since, until, org, where, stages, price_for, pattern_for, among)
+    if kept is None:
+        return built
+    if whole:
+        kept.records = {}
+    kept.records.update((r.message_id, r) for r in built)
+    if since is not None:
+        kept.records = {m: r for m, r in kept.records.items() if r.ts >= since}
+    kept.mark, kept.gen, kept.inputs, kept.since, kept.where, kept.built = mark, gen, inputs, since, where, len(rows)
+    return sorted(kept.records.values(), key=lambda r: (r.ts, r.message_id))
+
+
+def _one(value):
+    """A value many records share as one object: a string interned, anything else (a missing NULL) as it is."""
+    return sys.intern(value) if isinstance(value, str) else value
+
+
+def _built(rows: list[tuple], since: dt.datetime | None, until: dt.datetime | None, org: org_mod.Org,
+           where: dict[str, Where], stages: "_Stages", price_for: Callable[[Where], Prices],
+           pattern_for: Callable[[str], re.Pattern], among: frozenset[str] | None = None) -> list[UsageRecord]:
+    """A record of each turn row in [since, until) of a project `among` (None: any), attributed. A value many turns
+    share (a session, a folder, a model, a tool set) is one object in all of them (sys.intern), since a reader may keep
+    every record it read (Kept)."""
     out = []
+    tool_sets: dict[str, tuple[str, ...]] = {}
     for (mid, ts_text, sid, aid, cwd, branch, model, inp, outp, cw5, cw1h, cr, speed, geo, ws, tools, side,
          subagent, agent_type) in rows:
         ts = _ts(ts_text)
         if ts is None or (since and ts < since) or (until and ts >= until):
             continue
         w = where[cwd]
+        if among is not None and w.repo not in among:
+            continue
+        sid, aid, cwd, branch, model, speed, geo, agent_type = (
+            _one(v) for v in (sid, aid, cwd, branch, model, speed, geo, agent_type))
         is_sub = bool(subagent or side)
         if w.capability:
             agent = f"run:{w.capability}"
@@ -619,6 +726,7 @@ def records(
             agent = f"subagent:{agent_type or 'unknown'}"
         else:
             agent = INTERACTIVE
+        agent = _one(agent)
         skill = stages.at(sid, aid, ts_text, w.repo)
         dept, process = None, ""
         if w.capability and (dept := org.capability(w.capability, w.repo)):
@@ -630,10 +738,11 @@ def records(
         usd, priced = price_for(w).cost(model, inp, outp, cw5, cw1h, cr, speed, geo, ws)
         out.append(UsageRecord(
             ts=ts, project=w.repo, department=dept or org.direct, agent=agent, process=process,
-            task=task_of(branch, Path(cwd).name, pattern_for(w.repo)), model=model, input_tokens=inp,
+            task=_one(task_of(branch, Path(cwd).name, pattern_for(w.repo))), model=model, input_tokens=inp,
             output_tokens=outp, cache_write_tokens=cw5 + cw1h, cache_read_tokens=cr, cost_usd=usd, session_id=sid,
             skill=skill, subagent_type=agent_type if is_sub else "", capability=w.capability, branch=branch, cwd=cwd,
-            is_subagent=is_sub, tool_names=tuple(sorted(set(filter(None, tools.split(","))))), message_id=mid,
+            is_subagent=is_sub, message_id=mid,
+            tool_names=tool_sets.setdefault(tools, tuple(sys.intern(t) for t in sorted(set(filter(None, tools.split(",")))))),
             cache_write_1h=cw1h, priced=priced, speed=speed, geo=geo, web_searches=ws, repo_root=w.root,
         ))
     return out

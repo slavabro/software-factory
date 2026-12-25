@@ -2576,7 +2576,8 @@ document.querySelectorAll("form[data-dirty]").forEach((f) => {
 // unchanged), unless the focus is on a group's fold, which gets it back;
 // disclosures, folded groups, ticks and folded rows (data-keep) stay; a region with an open row menu waits; each region's new interval applies, and
 // "factory:updated" tells the other scripts. A region whose value is being read (data-every 0) is asked for again
-// when a read ends (/settled answers then), not on a timer. One refresh at a time; it backs off when the Desk doesn't answer.
+// when a read ends (/settled answers then), not on a timer; one marked data-reload that the page no longer has (a
+// page that was being read) brings the whole page back. One refresh at a time; it backs off when the Desk doesn't answer.
 (() => {
   const regions = () => [...document.querySelectorAll("[data-live]")];
   if (!regions().length) return;
@@ -2601,6 +2602,7 @@ document.querySelectorAll("form[data-dirty]").forEach((f) => {
         let all = true;
         for (const region of regions()) {
           const next = fresh.getElementById(region.id);
+          if (!next && "reload" in region.dataset) { location.reload(); return; }  // a page whose read came back
           if (!next) continue;
           const at = region.contains(document.activeElement) ? document.activeElement : null;
           if (at && !at.dataset.band) { all = false; continue; }
@@ -2762,6 +2764,14 @@ def message_page(settings: EngineSettings, title: str, text: str, back: str = ""
     """One sentence. `back`: the page it answers, whose place it is; a page that is not there has none."""
     here, project = place_of(back) if back else ("", "")
     return layout(title, here, settings, None, f"<p>{e(text)}</p>", project=project)
+
+
+def reading_page(settings: EngineSettings, title: str, what: str, back: str = "") -> str:
+    """A page whose slow read has not come back yet: it says what is read and asks again when a read ends (a live
+    region being read, data-every 0), never waits for it."""
+    here, project = place_of(back) if back else ("", "")
+    region = f'<div class="live" id="live-reading" data-live data-every="0" data-reload><p>{being_read(what)}</p></div>'
+    return layout(title, here, settings, None, region, project=project)  # once read, the page itself comes back
 
 
 def error_page(settings: EngineSettings, what: str, reason: str, back: str = "/") -> str:

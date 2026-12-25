@@ -136,9 +136,13 @@ def load(current: Path | None = None) -> Settings:
 
 
 def session_records(settings: Settings, since: dt.datetime | None = None, until: dt.datetime | None = None,
-                    **kw) -> list[UsageRecord]:
+                    kept: usage.Kept | None = None, **kw) -> list[UsageRecord]:
+    """The turns in [since, until), attributed by these settings; `kept`: what this reader read last (usage.Kept),
+    brought up to date with what changed, the settings it was attributed by compared with these."""
+    inputs = ((settings.user, settings.projects, settings.org, kw.get("stage_skills"), kw.get("among"))
+              if kept is not None else None)
     return usage.records(since, until, org=settings.org, prices=settings.prices, task_pattern=settings.task_pattern,
-                         rescan=False, **kw)
+                         rescan=False, kept=kept, inputs=inputs, **kw)
 
 
 def runtime_records(settings: Settings, since: dt.datetime) -> list[UsageRecord]:
