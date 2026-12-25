@@ -44,6 +44,7 @@ class World:
         self.places: list[str] = []  # the step before which each read of the run places came
         self.waits: list[FlowStepResult] = []  # what flow_wait answers, in order (then ok)
         self.waited: list[str] = []  # the step of each flow_wait
+        self.cleaned: list[tuple[str, str]] = []  # each clean-up of the worktree and report, and the run it names
 
     def activities(self) -> list:
         @activity.defn(name="flow_start")
@@ -104,6 +105,7 @@ class World:
             @activity.defn(name=name)
             async def done(inp: StepInput) -> StepResult:
                 self.calls.append(name)
+                self.cleaned.append((name, inp.run_id))
                 return StepResult(ok=True)
             return done
 
@@ -223,6 +225,11 @@ class FlowHoldTest(unittest.IsolatedAsyncioTestCase):
         got = await (await self.start(world)).result()
         self.assertEqual((got.state, world.nexts, world.waited, world.calls), ("moved", 2, ["verify"], []))
         self.assertIn("flow/acme/app/demo/run-1/verify-2", got.summary)
+
+    async def test_its_clean_up_names_the_run_so_it_acts_only_while_the_run_is_this_workflow_s(self):
+        world = World(on=True)
+        got = await (await self.start(world)).result()
+        self.assertEqual((got.state, world.cleaned), ("ok", [("deliver_report", "run-1"), ("remove_worktree", "run-1")]))
 
     async def test_an_agent_s_question_answered_before_its_wait_ends_this_workflow_there_too(self):
         world = World(on=True)

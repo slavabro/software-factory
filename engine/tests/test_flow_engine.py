@@ -37,6 +37,7 @@ import isolation
 from engine import actions, handover, ops, process, schedules
 from engine import worker as worker_mod
 from engine.activities import flows as flow_acts
+from engine.activities import repo as repo_acts
 from engine.cli import COMMANDS, parser, run_line
 from engine.activities import agent as agent_acts
 from engine.factory import agentsession, brief, dispatch, flowstats, install, outputs, runlog, tasks_model, tasks_store
@@ -44,7 +45,7 @@ from engine.factory import config as factory_config
 from engine.factory import flow as factory_flow
 from engine.factory import sdlc as factory_sdlc
 from engine.factory import starts as factory_starts
-from engine.models import CiControlResult, EmitInput, EmitResult, FlowInput, FlowRef, FlowStepInput, SweepResult
+from engine.models import CiControlResult, EmitInput, EmitResult, FlowInput, FlowRef, FlowStepInput, StepInput, SweepResult
 from engine.settings import NAMESPACE, TASK_QUEUE, EngineSettings
 from engine.worker import make_worker
 from engine.workflows import flow as flow_wf
@@ -368,7 +369,8 @@ class FlowEngineTest(EngineCase):
             # a step's activity fails outside the step's own result (here, the flow cannot be read): the run ends failed, not open for ever
             second = await self.result(await ops.run_flow(self.client, self.settings, str(self.repo), "demo", "task", "T-2"))
             self.assertEqual(second["state"], "waiting")
-            with mock.patch.object(factory_flow, "_advance", side_effect=factory_flow.FlowError("the flow cannot be read")):
+            # the answer is recorded, and the run is the answer's workflow's: its next read fails
+            with mock.patch.object(factory_flow, "advance", side_effect=factory_flow.FlowError("the flow cannot be read")):
                 ended = await self.result(await ops.answer_flow(self.client, self.settings, second["run_id"], "approve", "approved", ticked={0, 1}))
             self.assertEqual((ended["state"], ended["summary"].count("cannot be read")), ("failed", 1))
             run = runlog.get(second["run_id"])
@@ -377,12 +379,10 @@ class FlowEngineTest(EngineCase):
             self.assertIn("cannot be read", runlog.why(run))
             said = await ops.resume_run(self.client, self.settings, run.id)
             self.assertEqual(said["after"], "approve")
-            asked = await self.result(f"flow/local/demo/demo/{run.id}/resume-2")
-            self.assertEqual((asked["state"], asked["run_id"]), ("waiting", run.id))
-            done = await self.result(await ops.answer_flow(self.client, self.settings, run.id, "approve", "approved", ticked={0, 1}))
-            self.assertEqual(done["state"], "ok")
+            done = await self.result(f"flow/local/demo/demo/{run.id}/resume-2")
+            self.assertEqual((done["state"], done["run_id"]), ("ok", run.id))
             self.assertEqual([(s.step, s.result) for s in runlog.get(run.id).steps], [
-                ("plan", "ok"), ("approve", "failed"), ("approve", "approved")])  # the engine failed under the approval: asked again
+                ("plan", "ok"), ("approve", "approved")])  # the flow as merged now: its build and the rest are gone
             with self.assertRaisesRegex(ops.OpError, "ended ok on its own"):
                 ops.resume_preview(self.settings, run.id)
             third = await self.result(await ops.run_flow(self.client, self.settings, str(self.repo), "demo", "task", "T-2"))
@@ -1672,6 +1672,55 @@ class StartsAndWaits(unittest.TestCase):
         self.assertNotIn(nightly, wanted)  # a defaulted flow now runs in sessions only
         self.assertIn(after, wanted)  # a flow that says engine still does
 
+    @staticmethod
+    def in_workflow(workflow_id: str, act: Any, inp: Any) -> Any:
+        return asyncio.run(as_workflow(workflow_id).run(act, inp))
+
+    def test_a_workflow_still_cleaning_up_after_its_run_leaves_the_run_a_resume_took_over_be(self):
+        """The run ended, and a resume took it over while the workflow that ran it was still cleaning up: that one's
+        report, worktree removal, close and failure change nothing; the worktree, the pin and the open run are the
+        resume's."""
+        with flow_acts.merged(self.ref()) as project:
+            run = factory_starts.begin(project, "demo", "engine", target="task", subject="T-1", root=str(self.repo),
+                                       who="cli", workflow="first")
+        runlog.begin(run.id, "plan")
+        runlog.end(run.id, "failed", cause=runlog.CHANGE)
+        runlog.finish(run.id, "failed", says="it broke")
+        paths = flow_acts.flow_paths(self.settings, self.ref(), run.id)
+        kept = Path(paths.worktree) / "work.txt"
+        kept.parent.mkdir(parents=True)
+        kept.write_text("the resumed run's")
+        acts = flow_acts.FlowActivities(None, self.settings)  # type: ignore[arg-type]
+        at = FlowStepInput(ref=self.ref(), run_id=run.id)
+        self.assertTrue(self.in_workflow("resume", acts.flow_resume, at).ok)
+        step = StepInput(repo=str(self.repo), paths=paths, run_id=run.id)
+        for act, inp in ((repo_acts.deliver_report, step), (repo_acts.remove_worktree, step), (acts.flow_close, at),
+                         (acts.flow_fail, at.model_copy(update={"problem": "late"}))):
+            self.assertEqual(self.in_workflow("first", act, inp).message, "the run goes on in resume", act)
+        now = runlog.get(run.id)
+        self.assertEqual((bool(now.ended), now.workflow, kept.read_text()), (False, "resume", "the resumed run's"))
+        pins = subprocess.run(["git", "for-each-ref", "--format=%(refname)", "refs/factory/flows"], cwd=self.repo,
+                              capture_output=True, text=True, check=True).stdout.split()
+        self.assertIn(f"refs/factory/flows/{run.id}", pins)
+
+    def test_an_answer_that_failed_took_nothing_over_and_its_failure_leaves_the_run_waiting(self):
+        with flow_acts.merged(self.ref()) as project:
+            run = factory_starts.begin(project, "demo", "engine", target="task", subject="T-1", root=str(self.repo),
+                                       who="cli", workflow="first")
+        runlog.begin(run.id, "plan")
+        runlog.end(run.id, "ok")
+        acts = flow_acts.FlowActivities(None, self.settings)  # type: ignore[arg-type]
+        at = FlowStepInput(ref=self.ref(), run_id=run.id, step="approve")
+        self.assertTrue(self.in_workflow("first", acts.flow_wait, at).ok)
+        with mock.patch.object(factory_flow, "_advance", side_effect=factory_flow.FlowError("the flow cannot be read")):
+            with self.assertRaisesRegex(Exception, "cannot be read"):
+                self.in_workflow("answer", acts.flow_answer, at.model_copy(update={
+                    "outcome": "approved", "who": "cli", "person": True}))
+        failed = self.in_workflow("answer", acts.flow_fail, at.model_copy(update={"problem": "cannot be read"}))
+        self.assertEqual(failed.message, "the run goes on in first")
+        now = runlog.get(run.id)
+        self.assertEqual((now.workflow, bool(now.ended), now.open_step.step), ("first", False, "approve"))  # it waits
+
     def test_a_workflow_an_answer_took_the_run_from_moves_nothing_more(self):
         """The order the engine can't choose: the run's question answered, in a workflow of its own, before the one
         that drove it read on or waited. That one's wait and its next read find the run gone on and change nothing."""
@@ -1682,9 +1731,7 @@ class StartsAndWaits(unittest.TestCase):
         runlog.end(run.id, "ok")
         acts = flow_acts.FlowActivities(None, self.settings)  # type: ignore[arg-type]
         at = FlowStepInput(ref=self.ref(), run_id=run.id, step="approve")
-
-        def in_workflow(workflow_id: str, act: Any, inp: FlowStepInput) -> Any:
-            return asyncio.run(as_workflow(workflow_id).run(act, inp))
+        in_workflow = self.in_workflow
 
         self.assertTrue(in_workflow("first", acts.flow_wait, at).ok)
         self.assertTrue(in_workflow("answer", acts.flow_answer, at.model_copy(update={

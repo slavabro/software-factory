@@ -273,7 +273,6 @@ class RunTests(Base):
             with self.assertRaisesRegex(flow.FlowError, "your answer is its words"):
                 flow.answer(p, run.id, "design", "answered")
             flow.answer(p, run.id, "design", "answered", who="cli", person=True, note="The orders table")
-            flow.answer(p, run.id, "design", "answered", who="cli", person=True, note="The orders table", again=True)
             with self.assertRaisesRegex(flow.FlowError, "asks nothing"):
                 flow.answer(p, run.id, "design", "answered", who="cli", person=True, note="Another")
             self.assertIsNone(flow.waiting(p, runlog.get(run.id)))
@@ -305,7 +304,6 @@ class RunTests(Base):
             # past it again, and this time the person says stop: the step fails, class budget, and the run ends
             flow.wait_for_person(run.id, "design", p, question=flow.over_budget_question(45), over_budget=True)
             flow.answer(p, run.id, "design", "stop", who="cli", person=True)
-            flow.answer(p, run.id, "design", "stop", who="cli", person=True, again=True)  # the engine's retry
             self.assertEqual(flow.advance(p, runlog.get(run.id))["state"], "done")
         done = runlog.get(run.id)
         self.assertEqual(([(s.step, s.result, s.cause) for s in done.steps], done.result),
