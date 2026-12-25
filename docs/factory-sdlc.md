@@ -637,9 +637,11 @@ have before in the run runs the work again. A cause it already had asks you on t
 `factory sdlc run answer RUN STEP continue|stop`), naming both tries, their attempts and why: continue forgives that
 cause and the run goes on as the failure routes; stop stops the run there. A step the machine slept through never
 asks: each sleep is a new one. A run whose every try fails some new way goes on while the way round changes the work
-(the ruler shows the machine time spent on repeated steps); when it comes back to an agent step with the work exactly
-as that step's last attempt started on it (the same tree, by the outputs record) and nobody has answered since, it asks
-you, once per such return: continue runs the step, stop stops the run. Beyond that, the run's cost cap
+(the ruler shows the machine time spent on repeated steps); when it comes back to an agent step that would read
+exactly what that step's last attempt read (the same tree, by the outputs record, and each of its `inputs` the same:
+an earlier step's kept file such as the author's answer the review gate judges, a source, a template) and nobody has
+answered since, it asks you, once per such return: continue runs the step, stop stops the run. What sent it back is
+not something it reads: a new failure each round on unchanged work is still no progress. Beyond that, the run's cost cap
 (`limits.budget_usd`) and your Stop bound it.
 A way back with no agent or human step on the way round (scripts alone; the world failing a script,
 which runs it again) asks you each time round after the first, whatever the failure, and `factory sdlc check` warns of
