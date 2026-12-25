@@ -307,9 +307,36 @@ class Processes(Project):
         self.assertProblem("runs_in: unknown executor `ci`")
 
     def test_settings_are_checked_against_the_catalog(self):
-        self.proc("sample", process(steps=[{"id": "up", "block": "factory:upgrade", "model": "gpt", "budget_minutes": 0}]))
-        for needle in ("model: `gpt`", "budget_minutes"):
-            self.assertProblem(needle)
+        self.proc("sample", process(steps=[{"id": "up", "block": "factory:upgrade", "model": "gpt"}]))
+        self.assertProblem("model: `gpt`")
+
+    def test_nothing_the_factory_ships_sets_a_retired_setting(self):
+        import tomllib
+
+        root = Path(__file__).resolve().parents[1]
+        for path in sorted([*(root / "plugins/factory/sdlc").rglob("*.json"), *(root / "plugins/factory/sdlc").rglob("*.toml"),
+                            *(root / ".factory/processes").glob("*.json")]):
+            data = json.loads(path.read_text()) if path.suffix == ".json" else tomllib.loads(path.read_text())
+
+            def keys(node: object, at: str = "") -> set[str]:
+                if isinstance(node, dict):
+                    return {f"{at}{k}" for k in node} | {x for k, v in node.items() for x in keys(v, f"{at}{k}.")} \
+                        | {x for v in node.values() for x in keys(v)}
+                if isinstance(node, list):
+                    return {x for v in node for x in keys(v)}
+                return set()
+            with self.subTest(path=str(path.relative_to(root))):
+                self.assertEqual(keys(data) & set(sdlc.RETIRED_SETTINGS), set())
+
+    def test_a_retired_setting_loads_and_is_said_once_with_what_decides_instead(self):
+        """No wall time bounds an agent step now: a flow or block that still sets one loads, and the check says to
+        delete it, by the one table of retired settings (sdlc.RETIRED_SETTINGS)."""
+        self.proc("sample", {**process(steps=[{"id": "up", "block": "factory:upgrade", "budget_minutes": 0}]),
+                             "limits": {"budget_minutes": 30}})
+        report = sdlc.check(config.load(self.root))
+        self.assertEqual(report.errors, [])
+        for key in ("step `up`: budget_minutes", "limits.budget_minutes"):
+            self.assertEqual(sum(key in w and "no longer read" in w for w in report.warnings), 1, (key, report.warnings))
 
     def test_a_model_means_its_own_context(self):
         # a session-capable flow may name a model on any agent step: that step runs as a fresh subagent on it
@@ -553,8 +580,7 @@ class Preapproved(Project):
     def test_with_no_data_only_a_script_steps_file_may_pass_it(self):
         self.ask({"if_kept": {"from": "check", "file": "yes.md"}})  # a command applied the project's rule
         self.assertEqual(self.errors(), [])
-        self.proc("sample", process(steps=[{"id": "think", "block": "factory:quick-change", "model": "sonnet",
-                                            "budget_minutes": 5},
+        self.proc("sample", process(steps=[{"id": "think", "block": "factory:quick-change", "model": "sonnet"},
                                            {"id": "ask", "block": "factory:approve",
                                             "preapproved": {"if_kept": {"from": "think", "file": "yes.md"}}}]))
         self.assertProblem("with no `data`, `if_kept.from` names an earlier script step (`think` is not one)")
@@ -565,7 +591,7 @@ class Revisions(Project):
     offered at a decision only where a route leads to it."""
 
     STEPS = [
-        {"id": "design", "block": "factory:design-task", "model": "opus", "budget_minutes": 30, "makes": ["design.md"],
+        {"id": "design", "block": "factory:design-task", "model": "opus", "makes": ["design.md"],
          "instructions": "Write it."},
         {"id": "approve", "block": "factory:approve",
          "exits": {"revise": "revise-design", "changes": "design", "rejected": "end"}},
@@ -622,8 +648,8 @@ class Revisions(Project):
     def test_a_resume_step_takes_the_resumed_steps_settings_unless_it_sets_its_own(self):
         made = {s["id"]: s for s in sdlc.resumed_steps(self.STEPS)}
         revise = made["revise-design"]
-        self.assertEqual((revise["model"], revise["budget_minutes"], revise["makes"], revise["block"]),
-                         ("opus", 30, ["design.md"], "factory:design-task"))
+        self.assertEqual((revise["model"], revise["makes"], revise["block"]),
+                         ("opus", ["design.md"], "factory:design-task"))
         self.assertEqual(revise["instructions"], "Write it.\n\nOnly that.")  # the step's own after the resumed one's
         self.assertEqual(made["design"], self.STEPS[0])  # every other step as it was
         own = sdlc.resumed_steps([self.STEPS[0], {**self.STEPS[2], "model": "haiku", "instructions": ""}])

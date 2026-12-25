@@ -15,7 +15,6 @@ import os
 import signal
 import subprocess
 import sys
-import time
 from pathlib import Path
 from unittest import mock
 
@@ -23,7 +22,6 @@ from factory_runtime import host
 from temporalio.client import WorkflowExecutionStatus
 
 from engine import ops
-from engine.activities import agent as agent_acts
 from engine.factory import flow as factory_flow
 from engine.factory import outputs, runlog, tasks_model, tasks_store
 from engine.factory import lane_queue
@@ -42,7 +40,6 @@ TRACKER_OPS = ("tasks", "get", "create", "update", "changes", "buckets", "setup"
 # is the scenario's ($STANDIN_SCENARIO: {"T-1": ["ask", "red", ...]}), each behaviour once:
 #   ask    the build stops to ask a question first; the answer goes on in the same session
 #   crash  the build's agent crashes once (an API error: the world's)
-#   slow   the build runs past its budget once
 #   red    the build leaves a failing test (`ci-red`); sent back with the log, it fixes it
 #   flaky  the build's change has a flaky test (`ci-flaky`): its first CI run fails, a re-run passes
 #   world  the build's change has a CI job the world ends once (a runner lost): a re-run passes (`ci-world`)
@@ -92,8 +89,6 @@ if "ask" in does and "The person answered" not in prompt and once("ask"):
     sys.exit(0)
 if "crash" in does and once("crash"):
     sys.exit(1)
-if "slow" in does and once("slow"):
-    time.sleep(10)
 if "wait" in does:
     for _ in range(600):
         if (base / f"go-{task}").exists():
@@ -396,27 +391,6 @@ class Scenario(EngineCase):
         self.assertEqual([run.failures(s) for s in ("build", "checks")], [0, 0])
         self.assertEqual([(s.result, s.cause) for s in run.steps if s.step == "build"],
                          [("failed", runlog.WORLD), ("ok", "")])  # no lap through the build: the world's, then done
-
-    async def test_a_step_over_its_budget_is_parked_and_goes_on_when_continued(self):
-        self.behave(T_1=["slow"])
-        for patch in (mock.patch.object(agent_acts, "CLOCK", lambda: time.monotonic() * 1000),  # a fast agent clock
-                      mock.patch.object(agent_acts, "HEARTBEAT_EVERY", 0.2)):
-            patch.start()
-            self.addCleanup(patch.stop)
-        async with self.worker:
-            await self.current()
-            run_id = await self.start("T-1")
-            await self.watch(lambda: self.waits_at(run_id) == "build", "the build is parked", run_id)
-            [item] = [i for i in ops.inbox(self.settings) if i["run"] == run_id]
-            self.assertEqual(item["outcomes"], ["continue", "stop"])
-            await self.answer(run_id, "build", "continue")
-            await self.answer(run_id, "approve-merge")
-            await self.land(run_id)
-            await self.ended(run_id)
-        run = self.assert_landed(run_id, "T-1")
-        stopped, went_on = self.calls_of("T-1")[0], next(c for c in self.prompts() if c.startswith("You ran past"))
-        self.assertEqual(self.session(went_on), ("resume", self.session(stopped)[1]))
-        self.assertEqual((run.failures("build"), self.ran(run_id).count("build")), (0, 1))
 
     async def test_red_checks_go_back_to_the_build_with_the_log_and_then_land(self):
         self.behave(T_1=["red"])

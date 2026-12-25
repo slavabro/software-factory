@@ -55,7 +55,6 @@ from tests.repo_fixture import git
 AGENT = ("printf '%s\\036' \"$*\" >> \"$REPO/../agent-calls.log\"; "
          "case \"$*\" in *fail-resume*--resume*) exit 4 ;; esac; "  # a resume the client could not make
          # an agent that crashes on its first call (an API error: the world's), then works
-         "case \"$*\" in *slow-note*) sleep 30 ;; esac; "  # past any budget (a test's clock runs fast)
          "case \"$*\" in *crash-once*) test -e \"$REPO/../crashed\" || { touch \"$REPO/../crashed\"; exit 1; } ;; esac; "
          # an agent whose first session hangs (the machine asleep: no heartbeat reaches the server), then works
          "case \"$*\" in *hang-once*) test -e \"$REPO/../hung\" || { touch \"$REPO/../hung\"; sleep 60; } ;; esac; "
@@ -82,7 +81,6 @@ BLOCKS = {
     "ask.toml": 'kind = "agent"\nname = "Ask"\ndoes = "Asks."\nskill = "ask-note"\nruns_in = ["engine"]\n',
     "silent.toml": 'kind = "agent"\nname = "Silent"\ndoes = "Says nothing."\nskill = "say-nothing"\nruns_in = ["engine"]\n',
     "late.toml": 'kind = "agent"\nname = "Late"\ndoes = "Says it late."\nskill = "late-result"\nruns_in = ["engine"]\n',
-    "slow.toml": 'kind = "agent"\nname = "Slow"\ndoes = "Takes long."\nskill = "slow-note"\nruns_in = ["engine"]\n',
     "crash.toml": 'kind = "agent"\nname = "Crash"\ndoes = "Crashes once."\nskill = "crash-once"\nruns_in = ["engine"]\n',
     "hang.toml": 'kind = "agent"\nname = "Hang"\ndoes = "Hangs once."\nskill = "hang-once"\nruns_in = ["engine"]\n',
 }
@@ -93,8 +91,6 @@ RESULTS = {  # one agent step each: blocked until answered, then the run goes on
                "steps": [{"id": "look", "block": "repo:silent"}]},
     "late": {"name": "Late", "runs_in": ["engine"], "triggers": [{"manual": True}],
              "steps": [{"id": "look", "block": "repo:late"}]},
-    "slow": {"name": "Slow", "runs_in": ["engine"], "triggers": [{"manual": True}],
-             "steps": [{"id": "look", "block": "repo:slow"}]},
     "crash": {"name": "Crash", "runs_in": ["engine"], "triggers": [{"manual": True}],
               "steps": [{"id": "look", "block": "repo:crash"}]},
     "hang": {"name": "Hang", "runs_in": ["engine"], "triggers": [{"manual": True}],
@@ -147,8 +143,7 @@ REVISE = {  # a decision whose Revise resumes the plan's session; the review bet
 }
 CHECKED = {"checked": checked_flow(GATE), "passing": checked_flow("true"),
            "stubborn": checked_flow("echo 'line one of why'; echo 'the gate says no'; exit 3"),
-           "capped": checked_flow("echo 'the gate says no'; exit 3", budget_usd=1),
-           "brief": checked_flow("echo 'the gate says no'; exit 3", budget_minutes=1)}
+           "capped": checked_flow("echo 'the gate says no'; exit 3", budget_usd=1)}
 FAKE_GH = """#!/usr/bin/env python3
 import json, os, sys
 print(json.dumps(json.load(open(os.environ["FAKE_GH_STATE"])).get(" ".join(sys.argv[1:3]), [])))
@@ -164,7 +159,7 @@ def make_flow_repo(base: Path) -> Path:
     (repo / ".factory.toml").write_text(
         f'\n[verify]\ncommands = ["test -f built"]\n\n[agent]\n'
         f'command = ["sh", "-c", {json.dumps(AGENT)}, "agent", "{{prompt}}"]\n' + SESSION_ARGS)
-    for skill in ("write-plan", "build-note", "ask-note", "say-nothing", "late-result", "crash-once", "slow-note", "hang-once"):
+    for skill in ("write-plan", "build-note", "ask-note", "say-nothing", "late-result", "crash-once", "hang-once"):
         (repo / ".claude/skills" / skill).mkdir(parents=True)
         (repo / ".claude/skills" / skill / "SKILL.md").write_text(f"---\nname: {skill}\ndescription: x\n---\n")
     (repo / ".factory/blocks").mkdir(parents=True)
@@ -698,15 +693,6 @@ class FlowEngineTest(EngineCase):
         self.assertEqual((res["state"], len(self.prompts()), self.gates(run.id)), ("failed", 1, [3]))
         self.assertIn("the gate says no\n(the run's cost cap is reached)", res["summary"])
 
-    async def test_a_step_whose_attempts_used_its_budget_asks_before_another_session(self):
-        # every try failed some new way: its budget, which covers all its attempts in the run, is what is left of it
-        with mock.patch.object(factory_flow, "budget_left", lambda *a: 0):
-            res, run = await self.checked_run("brief")
-        self.assertEqual((res["state"], len(self.prompts()), self.gates(run.id)), ("waiting", 0, []))
-        [item] = ops.inbox(self.settings)
-        self.assertEqual((item["step"], item["outcomes"]), ("plan", ["continue", "stop"]))
-        self.assertIn("used its 1-minute time budget across its tries in this run", item["question"])
-
     async def revised(self, note: str, before: Callable[[str], None] = lambda run_id: None) -> runlog.Run:
         """A run of the revise flow: plan and review, then `revise` at the decision with `note` (after `before(run)`),
         then an approval once it asks again. The run, ended."""
@@ -931,7 +917,7 @@ class WorldTimeoutTest(EngineCase):
     Temporal's one try failed because of the world. The step runs again by itself after a pause, in its own session, and no person is asked."""
 
     async def asyncSetUp(self):
-        short = (mock.patch.object(flow_wf, "HEARTBEAT_TIMEOUT", timedelta(seconds=10)),
+        short = (mock.patch.dict(flow_wf.AGENT_OPTIONS, {"heartbeat_timeout": timedelta(seconds=10)}),
                  # the workflow's own numbers, read as it runs: outside the sandbox, which imports its own copy
                  mock.patch.object(worker_mod, "build_workflow_runner", lambda *_: UnsandboxedWorkflowRunner()))
         for patch in short:
@@ -977,7 +963,7 @@ class SleptTimeoutTest(EngineCase):
                 return
             real(*details)
 
-        patches = (mock.patch.object(flow_wf, "HEARTBEAT_TIMEOUT", timedelta(seconds=10)),
+        patches = (mock.patch.dict(flow_wf.AGENT_OPTIONS, {"heartbeat_timeout": timedelta(seconds=10)}),
                    mock.patch.object(worker_mod, "build_workflow_runner", lambda *_: UnsandboxedWorkflowRunner()),
                    mock.patch.object(agent_acts, "HEARTBEAT_EVERY", 0.5),
                    mock.patch.object(agent_acts.activity, "heartbeat", once))
@@ -1005,53 +991,6 @@ class SleptTimeoutTest(EngineCase):
         run = await self.ran()
         self.assertEqual([(s.step, s.result, s.cause) for s in run.steps][0], ("look", "failed", runlog.WORLD))
         self.assertIsNone(ops.run_slept(self.settings, run.id))
-
-
-class OverBudgetTest(EngineCase):
-    """A step past its budget is never killed silently: the agent is stopped where it is, its session kept, and the
-    person is asked through the Inbox whether to go on. Continue resumes the same session with a fresh budget; stop
-    fails the step, class budget."""
-
-    async def parked(self) -> str:
-        """A run of `slow`, parked past its budget (the agent's clock runs a thousand times fast): its run id."""
-        fast = (mock.patch.object(agent_acts, "CLOCK", lambda: time.monotonic() * 1000),
-                mock.patch.object(agent_acts, "HEARTBEAT_EVERY", 0.2))
-        for patch in fast:
-            patch.start()
-            self.addCleanup(patch.stop)
-        first = await self.result(await ops.run_flow(self.client, self.settings, str(self.repo), "slow"))
-        self.assertEqual(first["state"], "waiting")
-        run_id = first["run_id"]
-        self.assertEqual(runlog.get(run_id).open_step.step, "look")  # stopped, not failed: the step stays open
-        [item] = ops.inbox(self.settings)
-        self.assertEqual((item["step"], item["outcomes"]), ("look", ["continue", "stop"]))
-        self.assertIn("30-minute time budget", item["question"])
-        return run_id
-
-    async def test_continue_resumes_the_same_session_with_a_fresh_budget(self):
-        async with self.worker:
-            await self.current()
-            run_id = await self.parked()
-            done = await self.result(await ops.answer_flow(self.client, self.settings, run_id, "look", "continue"))
-        self.assertEqual(done["state"], "ok")
-        stopped, went_on = self.prompts()
-        self.assertEqual(self.session(went_on), ("resume", self.session(stopped)[1]))  # the same session, by its ID
-        self.assertTrue(went_on.startswith("You ran past this step's time budget"), went_on)
-        run = runlog.get(run_id)
-        self.assertEqual([(s.step, s.result) for s in run.steps], [("look", "ok")])  # one attempt, no try used
-        # the person's wait, kept, and their go-on: one more budget for the step in this run (flow.budget_left)
-        self.assertEqual(sorted(h["phase"] for h in runlog.hooks(run_id)), sorted([runlog.WAITED, runlog.GRANTED]))
-
-    async def test_stop_fails_the_step_with_the_budgets_class(self):
-        async with self.worker:
-            await self.current()
-            run_id = await self.parked()
-            done = await self.result(await ops.answer_flow(self.client, self.settings, run_id, "look", "stop"))
-        self.assertEqual(done["state"], "failed")
-        self.assertEqual(len(self.prompts()), 1)  # nothing ran after the stop
-        run = runlog.get(run_id)
-        self.assertEqual([(s.step, s.result, s.cause) for s in run.steps], [("look", "failed", runlog.BUDGET)])
-        self.assertEqual(flowstats.failure_class(run), "budget")
 
 
 WATCHER = {"name": "Watcher", "runs_in": ["engine"], "coalesce": True,

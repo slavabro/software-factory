@@ -1,7 +1,6 @@
-"""The one rule for running work again (sfactory/flow.py `_failed_again`, `budget_left`; docs/factory-sdlc.md, "A
-failure has a cause"): a failure runs work again once for each cause, a cause the step already had in the run goes to
-a person, and a step's budget covers all of its attempts in the run, so a run whose every try fails some new way stops
-at the budget question. No setting counts tries. Each test pins the principle, not an instance of it.
+"""The one rule for running work again (sfactory/flow.py `_failed_again`; docs/factory-sdlc.md, "A failure has a
+cause"): a failure runs work again once for each cause, and a cause the step already had in the run goes to a person.
+No setting counts tries, and no wall time bounds a step. Each test pins the principle, not an instance of it.
 Run: python3 -m unittest discover -s tests"""
 
 import ast
@@ -310,54 +309,9 @@ class Sleep(Base):
         self.assertEqual({s.result for s in runlog.get(run.id).steps if s.step == "verify"}, {"interrupted"})
 
 
-class Budget(Base):
-    """A step's budget covers all of its attempts in the run: a new cause each time still ends at the budget question."""
-
-    def test_each_attempt_spends_from_one_budget_and_a_person_s_continue_gives_one_more(self):
-        repo = make_project(self.base, {"feature": LOOP}, '[verify]\ncommands = ["exit 1"]\n')
-        run = runlog.start(SHOP, str(repo), "feature")
-        clock = [runlog.parse_ts("2026-12-25T10:00:00+00:00")]
-
-        def now() -> str:
-            return clock[0].isoformat(timespec="microseconds")
-
-        with mock.patch.object(runlog, "now", now), flow.at_ref(repo, "origin/main") as p:
-            entry = {e["id"]: e for e in flow.plan(p, "feature")}["build"]
-            budget = flow.step_minutes(entry, p.processes["feature"])
-            left = []
-            for _ in range(4):  # each build works a third of the budget, and the check after it fails a new way
-                runlog.begin(run.id, "build")
-                clock[0] += __import__("datetime").timedelta(minutes=budget / 3)
-                left.append(flow.budget_left(runlog.get(run.id), entry, p.processes["feature"]))
-                runlog.end(run.id, "failed", cause=runlog.CHANGE)
-            self.assertEqual(left, [budget - budget // 3, budget - 2 * budget // 3, 0, -(budget // 3)])
-            row = runlog.begin(run.id, "build")  # a person said go on past it: one more budget
-            runlog.hook(run.id, row.seq, runlog.GRANTED, "a person gave it a fresh budget", "person", 0, 0.0)
-            self.assertEqual(flow.budget_left(runlog.get(run.id), entry, p.processes["feature"]), budget - 4 * budget // 3
-                             + budget)
-
-    def test_a_person_s_wait_inside_an_attempt_is_not_spent(self):
-        repo = make_project(self.base, {"feature": LOOP}, '[verify]\ncommands = ["exit 1"]\n')
-        run = runlog.start(SHOP, str(repo), "feature")
-        with flow.at_ref(repo, "origin/main") as p:
-            entry = {e["id"]: e for e in flow.plan(p, "feature")}["build"]
-            row = runlog.begin(run.id, "build")
-            runlog.hook(run.id, row.seq, runlog.WAITED, "a person's answer to its question", "person", 0, 10 * 3600.0)
-            self.assertEqual(flow.budget_left(runlog.get(run.id), entry, p.processes["feature"]),
-                             flow.step_minutes(entry, p.processes["feature"]))
-
-    def test_the_machine_s_sleep_inside_an_attempt_is_not_spent(self):
-        repo = make_project(self.base, {"feature": LOOP}, '[verify]\ncommands = ["exit 1"]\n')
-        run = runlog.start(SHOP, str(repo), "feature")
-        with flow.at_ref(repo, "origin/main") as p:
-            entry = {e["id"]: e for e in flow.plan(p, "feature")}["build"]
-            budget = flow.step_minutes(entry, p.processes["feature"])
-            runlog.begin(run.id, "build")
-            began = runlog.get(run.id).open_step.begun
-            future = (runlog.parse_ts(began) + __import__("datetime").timedelta(hours=9)).isoformat()
-            with mock.patch.object(runlog, "now", lambda: future):  # nine hours on, every one of them asleep
-                self.assertEqual(flow.budget_left(runlog.get(run.id), entry, p.processes["feature"],
-                                                  lambda a, b: 9 * 3600.0), budget)
+class WayBack(Base):
+    """A way back runs the work again once for each cause; no wall time bounds the steps on it (a person's cost cap and
+    their Stop do), and a way round with no agent or person on it is said."""
 
     def test_a_way_back_through_scripts_alone_is_said_and_one_through_an_agent_is_not(self):
         bad = json.loads(json.dumps(FEATURE))

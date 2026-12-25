@@ -16,7 +16,6 @@ entries = [
   "engine/engine/recorded.py | const ASK_EVERY",
   "engine/engine/recorded.py | const EVERY",
   "engine/engine/recorded.py | const RECORD_WAIT",
-  "engine/engine/workflows/flow.py | timedelta(minutes=1)",
   "engine/engine/workflows/rollout.py | const DEPLOY_WITHIN",
   "engine/engine/workflows/rollout.py | const POLL",
   "engine/engine/workflows/rollout.py | const READ_TIME",

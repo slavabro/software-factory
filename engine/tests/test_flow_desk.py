@@ -497,8 +497,8 @@ class FlowSettingsTest(unittest.TestCase):
         C = factory_flow.Change
         self.assertEqual(ops.form_changes(v, "", {"f.schedule.0": "0 7 * * 1", "f.limits.budget_usd": "5",
                                                   "f.limits.budget_minutes": "45", "f.runs_in": "engine"}),
-                         [C("", "schedule.0", "0 7 * * 1"), C("", "limits.budget_minutes", 45),
-                          C("", "runs_in", ["engine"])])  # the cap is unchanged: left out
+                         [C("", "schedule.0", "0 7 * * 1"), C("", "runs_in", ["engine"])])
+        # the cap is unchanged: left out; a time budget is no field of the flow's (no wall time bounds a step)
         for form, reason in (({"f.limits.budget_usd": "0"}, "more than 0"), ({"f.limits.budget_usd": "x"}, "a number"),
                              ({"f.schedule.0": ""}, "pause it instead"), ({"f.runs_in": "cloud"}, "not one of"),
                              ({"f.runs_in": "both"}, "nothing changes")):
@@ -1206,7 +1206,7 @@ class TimingRenderTest(unittest.TestCase):
         self.assertIn('<a href="/run?project=demo&amp;process=feature&amp;id=d#step-2"><code>d</code></a>: '
                       "the tests did not pass", section)
         self.assertIn('<code>d</code></a>: <span class="note">no reason recorded</span>', section)
-        # a session flow: no time budget to offer (ops.step_fields), so none is named
+        # the settings that move these and are offered (ops.step_fields)
         self.assertIn("Settings that move these, just below: runs on, extra instructions, must make.", section)
         approve = page.split('id="step-approve"')[1].split('<aside class="drawer"')[0]
         mine = approve.split('<span class="sub-title">Time and rework</span>')[1]
