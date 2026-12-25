@@ -325,6 +325,17 @@ class Processes(Project):
             with self.subTest(path=str(path.relative_to(root))):
                 self.assertEqual(keys(data) & set(sdlc.RETIRED_SETTINGS), set())
 
+    def test_nothing_the_factory_ships_caps_a_runs_cost(self):
+        """A run's cost cap is the person's (`limits.budget_usd`): a big task costs what it costs, so no flow, block or
+        process the factory ships sets one for them."""
+        root = Path(__file__).resolve().parents[1]
+        for path in sorted((root / "plugins/factory/sdlc").rglob("*.json")):
+            data = json.loads(path.read_text())
+            with self.subTest(path=str(path.relative_to(root))):
+                self.assertNotIn("budget_usd", data.get("limits", {}) if isinstance(data, dict) else {})
+                steps = data.get("steps", []) if isinstance(data, dict) else []
+                self.assertFalse([s.get("id") for s in steps if isinstance(s, dict) and "budget_usd" in s])
+
     def test_a_retired_setting_loads_and_is_said_once_with_what_decides_instead(self):
         """No wall time bounds an agent step now: a flow or block that still sets one loads, and the check says to
         delete it, by the one table of retired settings (sdlc.RETIRED_SETTINGS)."""
