@@ -16,13 +16,17 @@ sys.path.insert(0, str(ROOT / "plugins" / "factory"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from sfactory import config, flow, lenses  # noqa: E402
+from test_designcheck import whole  # noqa: E402
 from test_flow import git, make_project  # noqa: E402
 
 SKILL = ROOT / "plugins/factory/skills/review-code/SKILL.md"
+DESIGN_SKILL = ROOT / "plugins/factory/skills/review-design/SKILL.md"
 CODE = {"severity": "major", "place": "a.py:1", "finding": "It hides the failure.", "fix": "Raise it."}
 
 
-class Gate(unittest.TestCase):
+class Repo(unittest.TestCase):
+    """A branch with work on it, and a folder for the review's plan and answers."""
+
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
@@ -43,12 +47,14 @@ class Gate(unittest.TestCase):
             (self.repo / ".factory.toml").write_text((self.repo / ".factory.toml").read_text() + toml)
         return config.load(self.repo)
 
-    def plan(self, toml: str = "", rereview: dict | None = None) -> dict:
-        return lenses.write_plan(self.cfg(toml), self.repo, self.out, rereview=lambda chosen: rereview)
-
     def answer(self, plan: dict, name: str, findings: list[dict], looked: str = "the diff") -> None:
         entry = next(e for e in plan["lenses"] if e["name"] == name)
         Path(entry["answer"]).write_text(json.dumps({"findings": findings, "looked_at": looked}))
+
+
+class Gate(Repo):
+    def plan(self, toml: str = "", rereview: dict | None = None) -> dict:
+        return lenses.write_plan(self.cfg(toml), self.repo, self.out, rereview=lambda chosen: rereview)
 
     def test_the_plan_names_every_chosen_lens_with_its_whole_prompt_and_all_in_one_batch(self):
         plan = self.plan()
@@ -163,6 +169,76 @@ class Gate(unittest.TestCase):
                 self.assertEqual([a["run"] for a in e["before"]], ['factory lenses --plan "$FACTORY_OUT"'])
                 self.assertEqual([a["run"] for a in e["after"]], ['factory lenses --check-lens "$FACTORY_OUT"',
                                                                   'factory lenses --report "$FACTORY_OUT"'])
+                self.assertIn(lenses.REPORT, e["makes"])
+
+
+class DesignReview(Repo):
+    """The design review is the same code around the same lenses (`write_plan(design=...)`): the design file is the
+    input, the lenses are the ones its Files table calls for, and the orchestrator applies the report's findings to
+    the design, which the code then holds it to."""
+
+    def setUp(self):
+        super().setUp()
+        self.design = self.repo / "docs/designs/7-x/design.md"
+        self.design.parent.mkdir(parents=True)
+        self.design.write_text(whole(("src/a.py", "tests/test_a.py")))
+        git("add", "-A", cwd=self.repo)
+        git("commit", "-qm", "design", cwd=self.repo)
+
+    def plan(self, toml: str = "", rereview: dict | None = None) -> dict:
+        return lenses.write_plan(self.cfg(toml), self.repo, self.out, design=self.design,
+                                 rereview=lambda chosen: rereview)
+
+    def test_the_plan_reviews_the_design_by_the_lenses_its_files_call_for(self):
+        plan = self.plan()
+        called = lenses.for_design(self.cfg(), self.design.read_text())
+        self.assertEqual((plan["mode"], plan["design"]), ("design", "docs/designs/7-x/design.md"))
+        self.assertEqual([e["name"] for e in plan["lenses"]], [c["name"] for c in called["lenses"]])
+        prompt = Path(plan["lenses"][0]["prompt"]).read_text()
+        for part in ("mode `design`", "docs/designs/7-x/design.md", "src/CLAUDE.md", plan["lenses"][0]["answer"],
+                     "section"):
+            self.assertIn(part, prompt)
+        self.assertNotIn("diff.patch", prompt)
+
+    def test_the_orchestrator_edits_the_design_and_its_applied_marks_survive_the_report_by_id(self):
+        plan = self.plan()
+        names = sum(plan["batches"], [])
+        for name in names:
+            self.answer(plan, name, [CODE] if name == names[0] else [])
+        report = lenses.build_report(self.cfg(), self.out)  # the orchestrator reads it, then applies the findings
+        [finding] = report["findings"]
+        self.assertEqual(finding["id"], lenses.finding_id(finding))  # a digest of its lenses, place and problem
+        self.design.write_text(self.design.read_text() + "\nApplied.\n")
+        finding.update(applied=True, why="", finding="reworded by the agent")
+        (self.out / lenses.REPORT).write_text(json.dumps(report))
+        self.assertEqual(lenses.check_lenses(self.out), [])  # the design moved: the review applies, it is not a gate
+        again = lenses.build_report(self.cfg(), self.out)  # the step's after: code's findings, the agent's marks by id
+        self.assertEqual((again["findings"][0]["finding"], again["findings"][0]["applied"]), (CODE["finding"], True))
+        finding["id"] = "not-a-finding"
+        (self.out / lenses.REPORT).write_text(json.dumps(report))
+        self.assertNotIn("applied", lenses.build_report(self.cfg(), self.out)["findings"][0])  # no id, no mark
+
+    def test_the_agent_only_launches_and_applies(self):
+        text = DESIGN_SKILL.read_text()
+        for gone in ("review-findings.md", "## 2b.", "half of its lines", "factory lenses --design FILE --json"):
+            self.assertNotIn(gone, text)
+        for kept in (lenses.PLAN, "factory lenses --plan", "factory lenses --report", "review-code/SKILL.md",
+                     "`applied`"):
+            self.assertIn(kept, text)
+
+    def test_every_flow_with_a_design_review_plans_checks_and_reports_the_same_way(self):
+        """By its block, never by a flow: any flow with a design review, a new one too, gets the same plan, check and
+        report as the gate, in design mode, and no flow overrides them."""
+        with flow.at_ref(self.repo, "origin/main") as project:
+            reviews = [(name, e) for name in project.processes for e in flow.plan(project, name)
+                       if e["block"] == "factory:review-design"]
+        self.assertTrue(reviews)
+        for name, e in reviews:
+            with self.subTest(flow=name, step=e["id"]):
+                self.assertEqual([a["run"] for a in e["before"]], ['factory lenses --plan "$FACTORY_OUT" --design "$(factory task design-path "$FACTORY_SUBJECT")"'])
+                runs = [a["run"] for a in e["after"]]
+                self.assertEqual(runs[1:3], ['factory lenses --check-lens "$FACTORY_OUT"',
+                                             'factory lenses --report "$FACTORY_OUT"'])
                 self.assertIn(lenses.REPORT, e["makes"])
 
 

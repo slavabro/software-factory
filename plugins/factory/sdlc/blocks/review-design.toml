@@ -3,12 +3,19 @@ skill = "review-design"
 runs_in = ["engine", "session"]
 
 [defaults]
-# its typed findings and the red flags it names, which the rule after it (`factory:design-unasked`) reads
+# its report (code builds it from the lenses' answers; the agent marks each finding applied or not, by its id) and the
+# red flags it names, which the rule after it (`factory:design-unasked`) reads
 makes = ["review.json", "flags.json"]
+# code plans the review of the run's design (the lenses that run, in batches, with their whole prompts), as the review
+# gate's is; the agent launches them and applies the findings
+before = [{ name = "plan the review", run = "factory lenses --plan \"$FACTORY_OUT\" --design \"$(factory task design-path \"$FACTORY_SUBJECT\")\"" }]
 # the design's own rules, after every step that writes it (design, revision, review): a failing check goes back to the
 # same session, before anything later reads the design. It judges from the run: a run on no task's design has
-# nothing to check. Then what the review keeps is in shape.
+# nothing to check. Then every planned lens answered, the report rebuilt from the answers keeping the agent's marks,
+# and every finding marked and the red flags in shape.
 after = [
   { name = "the design holds: it is there, its looks and its scope are declared right, and the task's blockers are links on it", run = "factory task step scope" },
-  { name = "its findings and red flags are kept in shape", run = "factory task step review-kept" },
+  { name = "every lens answered", run = "factory lenses --check-lens \"$FACTORY_OUT\"" },
+  { name = "the report", run = "factory lenses --report \"$FACTORY_OUT\"" },
+  { name = "every finding is marked applied or not, and the red flags are in shape", run = "factory task step review-kept" },
 ]

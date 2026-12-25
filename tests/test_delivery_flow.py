@@ -1017,7 +1017,7 @@ class TheShippedStageSkills(unittest.TestCase):
 
     def test_they_ask_the_factory_what_it_owns_and_do_not_build_it_themselves(self):
         self.assertIn("factory task design-path", skill_text("design-task"))
-        self.assertIn("factory lenses --design", skill_text("review-design"))
+        self.assertIn("factory lenses --plan --design", skill_text("review-design"))
         self.assertIn("factory lenses --plan", skill_text("review-code"))
         for name in STAGE_SKILLS:
             text = skill_text(name)

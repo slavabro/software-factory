@@ -108,8 +108,8 @@ leaves the resumed run be. An answer may carry
 a note (`--note`, the Desk's “What to change”): the step that runs again is told those words. Every agent step that runs again also gets the re-entry
 files (`flow.REENTRY_FILES`, named in its prompt: that paragraph, its last attempt, and what changed in the work since;
 `flow.reentry_files` owns them). The design review (`factory:review-design`) and the review gate (`factory:review-code`)
-use them to re-check only what changed and carry the other lenses forward; the words “full review” in the note ask for
-a full pass. The gate only reports, and changes nothing in the work: the bar step after it (`factory:review-bar`)
+re-check only what changed and carry the other lenses forward, as their plan decides from the run's record (below);
+the words “full review” in the note ask for a full pass. The gate only reports, and changes nothing in the work: the bar step after it (`factory:review-bar`)
 holds its report to the bar, the step input `fix` (the block's default `blocking major`). Findings at the bar go back
 to the build through the bar's `on_fail`, and the build fixes each or says in `build.md` why it stands; the next
 review reads that answer. The same findings at the bar after a build (a cause the bar already failed with) are not
@@ -553,7 +553,15 @@ the last review (`lenses.plan_review`, from the run's record), in batches of `[r
 whole prompt. The agent only launches them, on its own model. Its `after` check, `factory lenses --check-lens`, fails
 while a lens the plan runs has no valid answer file, launched or not, or while the work is not as the plan read it (HEAD
 moved, or the worktree holds a change); like any failing check it goes back to the same session, once for each cause.
-Then `factory lenses --report` builds `review.json` from the answers. The merge question's Tests and CI view says, from the report, how
+Then `factory lenses --report` builds `review.json` from the answers, each finding with a stable `id` (a digest of its
+lenses, place and problem). The design review is the same code in design mode, by its block for every flow that has
+it: `factory lenses --plan "$FACTORY_OUT" --design <the task's design>` plans the lenses the design's Files table calls
+for, with the design file as their input; the agent launches them, runs `--report`, applies each finding to the design
+with no research of its own, and marks it in `review.json` by its id (`applied`, and `why` when not); the after
+`--report` builds the report again from the answers and keeps only those marks. `--check-lens` does not hold a design
+review to an unmoved worktree, since it edits the design. In both modes what moved since the last review is counted
+from the commit its last ok attempt left (the run's record), so a design review's own applied findings are not a move.
+The merge question's Tests and CI view says, from the report, how
 many of the gate's lenses reported and its findings by severity; the bar step renders the PR's block
 (`review-gate.md`, `factory lenses --render`) from the report, for people, and no step parses it. A step's session runs its subagents in the foreground, so its turn, and with it the step,
 cannot end while a lens still runs.
