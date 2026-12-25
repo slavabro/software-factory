@@ -172,6 +172,24 @@ or ticked by its own key (`data-keep`).
 A page is three layers, in order: **the decision** (`lede` or the page head), **the meaning** (tables, facts, strips,
 each figure with what it is compared to), **the mechanics** (`mechanics`, folded).
 
+## What a short list shows
+
+A list in a tile, a panel or a line of text folds by state first: everything that needs the person (waiting on them,
+failing, held, overdue) is always shown, however many there are. Of the rest it shows `glance` items, and the others
+fold behind "N more", which opens them (`listview.fold`). `glance` is one display setting for every list, never a
+count per list: engine.toml `glance`. Its default is 4, which is how many items a person takes in at once (Cowan 2001,
+`ui.tokens.GLANCE`). It is shown and changed on System ("How lists show"), with `factory engine display` and through the
+API (`/engine/display`, the `glance-set` action), all through `ops.set_display`. A long list is paged, never cut: the Runs page
+reads every run, and the API's `/runs` and `/actions` take `per` and `page`.
+
+What the layout fixes, the layout decides:
+- Words that may run long (a step's name in its box, the reason a step went badly) are whole in the page. The
+  screen clamps them to two lines (`ui.clamp`, `.fc-title`); a hover (the title) or a tap shows all of it. Nothing
+  is cut at a count of characters.
+- The board places one column per cell (`grid-auto-flow: column`), so no count of columns is written down.
+- The exported costs page folds each cut, the department × project grid and its sessions past a glance, in plain
+  `<details>`. Nothing is merged into an "Other" row.
+
 ## A list page
 
 A page declares a `listview.Spec` (path, `Facet`s, `Grouping`s, `Sort`s, views, `Quick` views, the words a row is

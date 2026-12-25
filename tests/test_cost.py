@@ -32,6 +32,13 @@ def at(minute: int, day: int = 17) -> str:
     return f"2026-11-{day:02d}T10:{minute:02d}:00.000Z"
 
 
+def turn_record(project, sid, usd):
+    """One priced turn of `sid` in `project`, an hour ago: what the page is built from."""
+    return usage.UsageRecord(ts=NOW - dt.timedelta(hours=1), project=project, department="engineering", agent="claude",
+                             process="", task="", model="claude-opus-5-5", input_tokens=10, output_tokens=10,
+                             cache_write_tokens=0, cache_read_tokens=0, cost_usd=usd, session_id=sid)
+
+
 def turn(mid, ts, cwd, *, sid="s1", branch="main", model="claude-opus-5-5", inp=10, out=100, cw=0, cw1h=0, cr=0,
          tools=(), skill=None, speed="standard", geo="global", searches=0, side=False, agent_id=None):
     content = [{"type": "text", "text": SECRET}] + [
@@ -632,13 +639,37 @@ class CommandTests(Sandbox):
 
 
 class PageUnitTests(unittest.TestCase):
-    def test_fold_keeps_the_total_and_names_the_rest(self):
+    def test_a_cut_shows_a_glance_and_folds_the_rest_never_merging_them(self):
+        """A breakdown keeps every row with its share; the page shows a glance (display.glance) and the rest open
+        under "N more", each by name: no "Other" row hides what it holds."""
         rows = [(f"g{i}", cost.Totals(cost=10 - i, calls=1)) for i in range(9)]
-        folded = costpage.fold(rows, limit=6)
-        self.assertEqual(len(folded), 6)
-        self.assertEqual((folded[-1]["name"], folded[-1]["other"]), ("Other", 4))
-        self.assertAlmostEqual(sum(r["t"].cost for r in folded), sum(t.cost for _, t in rows))
-        self.assertEqual(costpage.share_title(folded, "x"), f"g0 drove {round(10 / 54 * 100)}% of spend")
+        shared = costpage.shares(rows)
+        self.assertEqual([r["name"] for r in shared], [f"g{i}" for i in range(9)])
+        self.assertAlmostEqual(sum(r["pct"] for r in shared), 100)
+        self.assertEqual(costpage.share_title(shared, "x"), f"g0 drove {round(10 / 54 * 100)}% of spend")
+        page = costpage.table("Task", shared, 2, glance=4)
+        shown, rest = page.split("<details", 1)
+        self.assertEqual(re.findall(r">(g\d)<", shown), ["g0", "g1", "g2", "g3"])
+        self.assertIn("5 more", rest)
+        self.assertEqual(re.findall(r">(g\d)<", rest), ["g4", "g5", "g6", "g7", "g8"])
+        self.assertIn(costpage.fmt_usd(54, 2), shown)  # the total is of every row, shown or folded
+        self.assertNotIn("Other", page)
+        self.assertNotIn("<details", costpage.table("Task", shared[:4], 2, glance=4))  # nothing to fold
+
+    def test_the_grid_and_the_sessions_fold_past_a_glance(self):
+        rows = [turn_record(f"p{i}", f"s{i}", 10 - i) for i in range(7)]
+        period = cost.Period(since=NOW - dt.timedelta(days=30), until=NOW + dt.timedelta(seconds=1),
+                             last="last 30 days", prior="the 30 days before")
+        model = costpage.Model.build(rows, [], [], cost.Settings(), period, NOW, landed=False, glance=3)
+        self.assertEqual(len(model.sessions), 7)  # every session, costliest first
+        grid = costpage.grid_section(model)
+        shown, rest = grid.split("<details", 1)
+        self.assertEqual(re.findall(r">(p\d)<", shown), ["p0", "p1", "p2"])
+        self.assertIn("4 more projects", rest)
+        self.assertNotIn("Other", grid)
+        sessions = costpage.sessions_section(model)
+        self.assertIn("The 3 costliest sessions took", sessions)
+        self.assertIn("4 more sessions", sessions)
 
     def test_the_export_is_drawn_by_the_design_system(self):
         """Test 13: the design system's sheets and the page's grid only; a budget's meter from detail.meter."""

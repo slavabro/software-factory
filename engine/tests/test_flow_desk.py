@@ -29,7 +29,7 @@ from engine.desk import server as desk_server
 from engine.desk.repos import PR
 from engine.readings import Reading
 from engine.factory import flow as factory_flow
-from engine.factory import flowstats, goals, install, runlog, tasks_model, tasks_store
+from engine.factory import display, flowstats, goals, install, runlog, tasks_model, tasks_store
 from engine.factory import usage as usage_mod
 from engine.factory import sdlc as factory_sdlc
 from tests.repo_fixture import git, make_repo
@@ -142,8 +142,8 @@ PINNED = {
     "approve/tok": "2e2cac615193ea224e9ae04028ad0cc83108a2d29c7e2b9f0651c544a3ff1774",  # #434: on the design system's components; #456; #450: Time and rework; values F: the window is the person's
     "check/": "d5c6043d8fbdb8be887714620894cee5896681e05e334c0282ed31be4f1efd29",  # #434: on the design system's components; values F: the window is the person's
     "check/tok": "5be4d1cd0e325db27cf4d29320d7d57f5890bd5378da89c642daba12fd018973",  # #434: on the design system's components; values F: the window is the person's
-    "body/": "447ba85d49ff39d2acf94d1f9798d6a35c49a758cb931774b774e983c1872338",  # #434: on the design system's components; #456; #450: Time and rework; values F: the window is the person's; code hands an agent step on a task its task file
-    "body/tok": "cb259b46b6afa469e4b54f50352f29374f541e72f4fb6a890732448241b81143",  # #434: on the design system's components; #456; #450: Time and rework; values F: the window is the person's; code hands an agent step on a task its task file
+    "body/": "c114a97cc00a323240e631a8572508350a6cadca713ff1778040c5c3169fba7e",  # #434: on the design system's components; #456; #450: Time and rework; values F: the window is the person's; code hands an agent step on a task its task file
+    "body/tok": "d14b49fa4c0fb057a164a1a4f6413f1329e8612ecab37522b7456c9e9001430f",  # #434: on the design system's components; #456; #450: Time and rework; values F: the window is the person's; code hands an agent step on a task its task file
 }
 
 
@@ -384,6 +384,13 @@ class FlowRenderTest(unittest.TestCase):
         self.assertIn('href="/kept?run=feature-1&amp;seq=2&amp;name=plan.md"', run_html)
         self.assertIn("Built the export.", run_html)
         self.assertIn('href="https://example.com/pr/4"', run_html)
+        glance = display.glance()  # every link is kept; a glance of them shows, the rest fold
+        build["outputs"]["links"] = [{"label": f"PR #{n}", "url": f"https://example.com/pr/{n}"} for n in range(glance + 3)]
+        out = pages.output_html("feature-1", build)
+        shown, rest = out.split("<details", 1)
+        self.assertEqual(len(re.findall(r'href="https://example.com/pr/', shown)), glance)
+        self.assertIn("3 more links", rest)
+        self.assertEqual(len(re.findall(r'href="https://example.com/pr/', rest)), 3)
         page = pages.flow_page(settings, v, None, form="tok")
         self.assertIn('<span class="sub-fact">last changed 1 code · 1 test</span>', page)  # in the step's panel
         self.assertIn('<span class="sub-fact">makes repo changes</span>', page)  # Design: nothing recorded yet
@@ -1032,7 +1039,7 @@ class InboxRenderTest(unittest.TestCase):
         said = "<p>Revised as you asked: Shortened the summary.</p>"
         panel = self.page([dict(self.item, case=revised)], "demo-1.approve")
         self.assertEqual(panel.count(said), 1)
-        self.assertLess(panel.index(said), panel.index('<p class="finding">Adds a CSV export button'))
+        self.assertLess(panel.index(said), panel.index('<p class="finding"><span class="clamp" title="Adds a CSV export button'))
         before, inside, _ = fold(self.drawn(revised="Shortened the summary."))
         self.assertIn(said, before)  # beside a report page: above the ask
         self.assertLess(before.index(said), before.index('<p class="finding">Approve the CSV export.'))
@@ -1242,7 +1249,8 @@ class TimingRenderTest(unittest.TestCase):
             self.assertIn(f'href="/runs?project=demo&amp;process=feature&amp;figure={key}&amp;step=build"', section)
         self.assertIn("<dt>Slowest</dt>", section)
         self.assertIn('<a href="/run?project=demo&amp;process=feature&amp;id=d#step-2"><code>d</code></a>: '
-                      "the tests did not pass", section)
+                      '<span class="clamp" title="the tests did not pass" tabindex="0">the tests did not pass</span>',
+                      section)  # the screen clamps a long reason, never a count of characters: all of it is there
         self.assertIn('<code>d</code></a>: <span class="note">no reason recorded</span>', section)
         # the settings that move these and are offered (ops.step_fields)
         self.assertIn("Settings that move these, just below: runs on, extra instructions, must make.", section)
@@ -1342,6 +1350,22 @@ class CostsRenderTest(unittest.TestCase):
         self.assertIn('href="/costs?days=3&amp;sort=tokens&amp;by=model"', models)  # a sort keeps the filter and the window
         by_tokens = pages.costs_page(settings, view, args={"sort": "tokens"})
         self.assertLess(by_tokens.index('<td class="title">Upkeep'), by_tokens.index('<td class="title">Engineering'))
+
+    def test_the_costs_view_keeps_every_group_and_the_list_pages_them(self):
+        """No cut is a count: every project, model and task the window spent on is in the view (and the API); the
+        Desk's list pages them."""
+        from engine.factory import cost as factory_cost, usage as factory_usage
+        settings = settings_mod.EngineSettings(time_zone="UTC")
+        now = datetime.now(timezone.utc)
+        records = [factory_usage.UsageRecord(ts=now, project=f"p{i:02}", department="engineering", agent="claude",
+                                             process="", task=f"T-{i}", model="claude-opus-5-5", input_tokens=1,
+                                             output_tokens=1, cache_write_tokens=0, cache_read_tokens=0,
+                                             cost_usd=float(i + 1), session_id=f"s{i}") for i in range(30)]
+        with mock.patch.object(factory_cost, "load", return_value=factory_cost.Settings()), \
+                mock.patch.object(factory_cost, "session_records", return_value=records), \
+                mock.patch.object(factory_cost, "evaluate", return_value=([], [])):
+            view = ops.costs_view(settings)
+        self.assertEqual((len(view.by_project), len(view.by_task)), (30, 30))
 
     def test_the_costs_view_states_the_finding_and_reads_by_day_and_department(self):
         settings = settings_mod.EngineSettings(time_zone="UTC")

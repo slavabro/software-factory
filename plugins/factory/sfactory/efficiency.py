@@ -37,7 +37,7 @@ from fnmatch import fnmatch
 from pathlib import Path
 from typing import Any
 
-from . import atonce, identity
+from . import atonce, display, identity
 from . import runner
 from . import sdlc, usage
 from . import config as config_mod
@@ -1174,7 +1174,6 @@ def scan(cfg: Config, since: str | None = None, all_repos: bool | None = None, p
 # ---------------------------------------------------------------------------------------------------- output
 
 
-PER_DETECTOR = 3
 
 
 def _cell(text: str) -> str:
@@ -1191,13 +1190,14 @@ def markdown(report: Report, top: int = 20) -> str:
     if report.runtime_calls:
         out.append(f"Runtime: {report.runtime_calls} model calls, ${report.runtime_usd:,.2f}")
     per: Counter = Counter()
+    each = display.glance()  # a glance of each detector's: the full list is --json
     priced = []
     for f in report.findings:  # sorted by $: keep the biggest few of each detector so one pattern can't fill the table
-        if f.detector not in COUNTED and per[f.detector] < PER_DETECTOR:
+        if f.detector not in COUNTED and per[f.detector] < each:
             per[f.detector] += 1
             priced.append(f)
     out += ["", "## Top findings", "",
-            f"At most {PER_DETECTOR} per detector; the full list is `--json`. At stake = what the pattern cost (an upper "
+            f"At most {each} per detector; the full list is `--json`. At stake = what the pattern cost (an upper "
             "bound on the saving; findings can overlap).", "",
             "| # | Detector | At stake | Tokens | Project | Department | Session | When | What | Top items |",
             "|---|---|---|---|---|---|---|---|---|---|"]

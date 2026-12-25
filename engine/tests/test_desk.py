@@ -187,6 +187,21 @@ class RenderTest(unittest.TestCase):
         self.assertIn('data-state="failed"><svg', pages.deploy_page(self.settings, deploy))
         self.assertIn("<span>Failed (exit 2)</span>", pages.deploy_page(self.settings, deploy))
 
+    def test_deploys_show_what_needs_you_then_a_glance_and_fold_the_rest(self):
+        """The newest deploy, failed, always shows; a deploy still running too; then a glance of the rest, newest
+        first, and every other one under "N more"."""
+        def deploy(n: int, state: str = "done") -> ops.DeployRun:
+            return ops.DeployRun(f"202611{n:02}T090000Z", "", state, 2 if state == "failed" else 0, {})
+        deploys = [deploy(20, "failed"), *(deploy(n) for n in range(19, 9, -1))]
+        plan = ops.DeployPlan("~/src", "a" * 40, "main", "b1", "a" * 40, None)
+        html = pages.source_section(plan, deploys, "f", glance=3)
+        shown, rest = html.split("<details", 1)
+        self.assertEqual(re.findall(r"id=(2026\d+)T", shown), ["20261120", "20261119", "20261118", "20261117"])
+        self.assertIn("7 more deploys", rest)
+        self.assertEqual(len(re.findall(r"id=2026\d+T", rest)), 7)
+        older_failure = [deploy(20), deploy(19, "failed"), *(deploy(n) for n in range(18, 9, -1))]
+        self.assertNotIn("20261119", pages.source_section(plan, older_failure, "f", glance=1).split("<details")[0])
+
     def test_a_gh_failure_reads_unknown_with_the_reason_and_the_last_value(self):
         never = pages.ci_mark(repos.Reading(error="gh failed: no network"))
         self.assertIn('data-state="unknown"', never)

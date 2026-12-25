@@ -9,6 +9,7 @@ unattended = true         # false: no flow starts an agent session (the spend sw
 max_parallel = 10         # run places: task runs working at once on this machine, over every project; default: its
                           # cores. Each holds a worktree, an agent session and the project's environment ([dispatch]
                           # max_parallel: a project's own)
+glance = 4                # items a list shows besides what needs you (always shown); default 4 (sfactory/display.py)
 world_pause_seconds = 60  # how long a step the outside world failed waits before its one rerun (its own Retry-After wins)
 stop_grace = 30           # seconds stopped work (an agent session, a setup command) gets to save before it is killed
 retention_days = 30       # how long Temporal keeps a closed run's history (the namespace's retention): how far back
@@ -53,7 +54,7 @@ from typing import Any
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from factory_runtime.temporal import TemporalSettings
-from engine.factory import atonce, install, terminals
+from engine.factory import atonce, install, terminals, ui_tokens
 
 
 
@@ -75,7 +76,8 @@ TASK_QUEUE = "factory"
 DEPLOYMENT = "factory-engine"
 KEYS = {
     "repos", "server_host", "server_port", "ui_port", "unattended", "time_zone", "machine", "listen", "public_url",
-    "network_encrypts", "feeds", "control_plane_url", "max_parallel", "discuss_in", "world_pause_seconds", "at_once",
+    "network_encrypts", "feeds", "control_plane_url", "max_parallel", "discuss_in", "world_pause_seconds", "glance",
+    "at_once",
     "readings",
     "stop_grace",
     "retention_days",
@@ -116,6 +118,7 @@ class EngineSettings:
     ui_port: int = 8243
     unattended: bool = True
     max_parallel: int = field(default_factory=atonce.cores)  # run places on this machine, over every project
+    glance: int = ui_tokens.GLANCE  # items a list shows besides what needs the person (sfactory/display.py)
     at_once: atonce.AtOnce = field(default_factory=atonce.AtOnce)  # how many of each kind of work (sfactory/atonce.py)
     # how long a step the outside world failed waits before its one rerun, when its failure gives no later Retry-After
     # chosen: how soon a service, a network or a tool outside the factory comes back can't be seen from here
@@ -272,6 +275,8 @@ def parse(raw: dict[str, Any], path: Path | str = "engine.toml") -> EngineSettin
         raise ValueError(f"{path}: discuss_in = {raw['discuss_in']!r}: one of {', '.join(terminals.OPENERS)}")
     if "max_parallel" in raw and (type(raw["max_parallel"]) is not int or raw["max_parallel"] < 1):
         raise ValueError(f"{path}: max_parallel is a whole number of at least 1")
+    if "glance" in raw and (type(raw["glance"]) is not int or raw["glance"] < 1):
+        raise ValueError(f"{path}: glance is a whole number of at least 1")
     raw["at_once"] = atonce.parse(raw.get("at_once"), str(path))
     if "retention_days" in raw and (type(raw["retention_days"]) is not int or raw["retention_days"] < 1):
         raise ValueError(f"{path}: retention_days is a whole number of days, at least 1")

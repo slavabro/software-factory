@@ -35,7 +35,7 @@ from engine.cli import COMMANDS, cmd_table, parser
 from engine.desk import flows_pages, pages, repos
 from engine.desk.server import Desk
 from engine.factory import flow as factory_flow
-from engine.factory import flowlib, flowstats, flowsteps, install, runlog, sdlc, ui_fmt
+from engine.factory import display, flowlib, flowstats, flowsteps, install, runlog, sdlc, ui_fmt
 from engine.readings import READERS, Reading
 from engine.settings import NAMESPACE, EngineSettings
 from engine.worker import make_worker
@@ -787,7 +787,9 @@ class FlowsFiguresPageTest(Fixture, unittest.TestCase):
 
         self.assertEqual([shown(n) for n in (0, 1, 2)], ["No project", "a", "a · b"])
         self.assertIn("5 of 5", shown(5).replace("All 5 projects", "5 of 5"))
-        self.assertTrue(shown(4).startswith("4 of 5 projects for Upgrade"))
+        glance = display.glance()  # by name up to a glance (the one display setting), a count past it
+        self.assertEqual(shown(glance), " · ".join("abcde"[:glance]))
+        self.assertRegex(shown(glance + 1), rf"^(All {glance + 1}|{glance + 1} of 5) projects for Upgrade")
         self.assertEqual(shown(2, flowlib.CHANGED), "a (changed here) · b")
         for missing, said in (("ab", "a, b not counted"), ("abc", "3 projects not counted")):
             cell = flows_pages.name_cell(upgrade, replace(SEEN, missing=tuple(f"local/{p}" for p in missing)))

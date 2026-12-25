@@ -1030,9 +1030,10 @@ def open_runs() -> list[Run]:
         con.close()
 
 
-def recent(limit: int = 20, project: str = "") -> list[Run]:
-    """The latest runs of every process on this machine, newest first; of one project when named."""
-    return find(project, newest_first=True, limit=limit)
+def recent(limit: int | None = None, project: str = "") -> list[Run]:
+    """The runs of every process on this machine, newest first (the latest `limit` when given); of one project when
+    named."""
+    return find(project, newest_first=True, limit=limit or 0)
 
 
 def started_since(when: dt.datetime) -> list[Run]:

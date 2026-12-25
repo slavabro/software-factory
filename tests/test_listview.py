@@ -15,6 +15,7 @@ ROOT = Path(__file__).resolve().parents[1]
 import isolation  # noqa: F401,E402 — the user's state is never touched (tests/isolation.py)
 sys.path.insert(0, str(ROOT / "plugins" / "factory"))
 
+from sfactory import display  # noqa: E402
 from sfactory.ui import html as ui, listview  # noqa: E402
 from sfactory.ui.listview import ONE_LIST, Band, Choice, Facet, Grouping, Quick, Sort, Spec, State  # noqa: E402
 
@@ -209,7 +210,8 @@ class ModelTest(unittest.TestCase):
 class ComponentsTest(unittest.TestCase):
     def test_a_new_dimension_is_a_registry_entry_and_long_ones_fold(self):
         """Test 4."""
-        for many, folds in ((7, False), (8, True), (80, True)):
+        glance = display.glance()  # the person's one display setting (tokens.GLANCE by default)
+        for many, folds in ((glance, False), (glance + 1, True), (80, True)):
             items = [Book(f"Book {i:02}", f"s{i}") for i in range(many)]
             spec = replace(SPEC, facets=(Facet("shelf", "Shelf", [Choice(f"s{i}", f"Shelf {i}") for i in range(many)],
                                                lambda x: (x.shelf,)),),

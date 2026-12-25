@@ -452,7 +452,7 @@ class RunCountTest(unittest.TestCase):
         self.assertIn('class="dashed"', trend)  # didn't start: a shape of its own
         self.assertIn("didn’t start</span>", trend)
         page = pages.runs_page(SETTINGS, day)
-        self.assertIn("5 recent runs: 2 didn’t finish, 1 didn’t start, 1 still open.", page)
+        self.assertIn("5 runs: 2 didn’t finish, 1 didn’t start, 1 still open.", page)
 
     def test_a_run_waiting_for_you_or_the_spend_switch_waits_outside_running(self):
         r = reads(waiting=[{"run": "d", "since": (NOW - timedelta(hours=1)).isoformat()}],
@@ -555,6 +555,31 @@ class TrendsTest(unittest.TestCase):
         self.assertIn('class="hollow"', three)
         self.assertIn("waiting for a runner", three)
         self.assertIn("a usual run", three)
+
+
+class FoldTest(unittest.TestCase):
+    """Values E: what needs the person always shows, however many; `glance` (the one display setting) of the rest."""
+
+    def test_every_waiting_decision_shows_on_the_overview(self):
+        items = [{"run": f"qa-{i}", "project": "local/demo", "process": "qa", "name": "QA", "target": "task",
+                  "subject": str(i), "step": "approve", "step_name": "Approve", "outcomes": ["approved", "rejected"],
+                  "since": NOW.isoformat(), "executor": "engine"} for i in range(9)]
+        html = overview.waiting_part(reads(waiting=items), SETTINGS, "f")
+        self.assertEqual(html.count('action="/act/answer"'), 9)  # every one waits on you: none folded
+
+    def test_the_runs_tile_shows_each_flows_failure_then_a_glance_of_the_rest(self):
+        failed = [run("failed", h, id=f"f{h}", process=f"p{h}") for h in (1, 2, 3)]
+        fine = [run("ok", 4 + h, id=f"ok{h}") for h in range(6)]
+        html = overview.runs_trend(reads(runs=failed + fine, glance=2), SETTINGS)
+        for x in failed:
+            self.assertIn(f"id={x.id}", html)
+        self.assertEqual(sum(f"id={x.id}" in html for x in fine), 2)
+        self.assertIn("4 more", html)
+
+    def test_no_list_keeps_a_count_of_its_own(self):
+        self.assertFalse(hasattr(overview, "STEPS_SHOWN") or hasattr(overview, "COMING_SHOWN")
+                         or hasattr(overview, "RUNS_SHOWN") or hasattr(overview, "WAITING_SHOWN")
+                         or hasattr(overview, "CI_SHOWN"))  # one display setting, no count per list
 
 
 if __name__ == "__main__":

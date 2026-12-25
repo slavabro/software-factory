@@ -851,7 +851,7 @@ criterion; the project's `.factory.toml [look]` says how its app starts ([factor
 step serves this checkout's app on a spare port (`$PORT`, with `FACTORY_LOOK=1`), drives a headless Chrome-family
 browser over the DevTools Protocol (`sfactory/look/`: a `Driver` port, its conformance suite, the Chrome adapter) at
 each page, width and scheme, and keeps in its folder:
-- `looks/<id>-<width>-<scheme>.png`: the image, at most 6000 px tall (a taller page is cut, and its line says where);
+- `looks/<id>-<width>-<scheme>.png`: the image, at most 8000 px tall, the most a model is sent in one image (a taller page is cut, and its line says where);
 - `looks.json`: the commit the pages were served from and, per shot, its status, whether the browser applied the scheme,
   sideways overflow, console errors (their count, and what the first five said, each cut short), the page's height
   and the cut;

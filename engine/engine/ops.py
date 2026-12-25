@@ -1080,8 +1080,9 @@ def read_deploy(settings: EngineSettings, deploy_id: str) -> DeployRun | None:
     return enginedeploy.read(settings.state, deploy_id)
 
 
-def recent_deploys(settings: EngineSettings, limit: int = 5) -> list[DeployRun]:
-    return list(enginedeploy.recent(settings.state, limit))
+def recent_deploys(settings: EngineSettings) -> list[DeployRun]:
+    """Every deploy, newest first: the Desk folds them (what needs you, then a glance), the API pages them."""
+    return list(enginedeploy.recent(settings.state))
 
 
 def deploy_plan(settings: EngineSettings) -> DeployPlan | None:
@@ -1254,13 +1255,10 @@ def limits(settings: EngineSettings, project_id: str) -> Any:
         raise OpError(str(e)) from e
 
 
-LANE_RECENT = 20  # changes that left the lane shown after the ones in it
-
-
 def landing(settings: EngineSettings, project_id: str) -> dict[str, Any]:
     """The lane onto the default branch now (sfactory/merge/queue.py, the record the landing flow keeps): whether it
-    holds and why, the changes in it in their order, and the ones that left it most recently, each with its state and
-    why."""
+    holds and why, the changes in it in their order, and every one that left it, newest first, each with its state and
+    why (the API pages them)."""
     _sdlc_repo(settings, project_id)  # one of the engine's projects
     held, since = lane_queue.held(project_id)
 
@@ -1269,7 +1267,7 @@ def landing(settings: EngineSettings, project_id: str) -> dict[str, Any]:
 
     done = tuple(s for s in lane_queue.STATES if s not in lane_queue.WAITING)
     return {"held": held, "since": since, "queue": [shown(e) for e in lane_queue.waiting(project_id)],
-            "recent": [shown(e) for e in lane_queue.entries(project_id, done, newest_first=True, limit=LANE_RECENT)]}
+            "recent": [shown(e) for e in lane_queue.entries(project_id, done, newest_first=True)]}
 
 
 def flow_view(settings: EngineSettings, project_id: str, process: str, with_draft: bool = True,
@@ -2907,8 +2905,8 @@ def costs_view(settings: EngineSettings, days: int | None = None) -> CostsView:
 
     names = {d.id: d.name or d.id for d in cs.org.departments}
 
-    def grouped(by: Any, limit: int = 12) -> list[tuple[str, dict[str, Any]]]:
-        return [(name or "—", t.as_dict()) for name, t in cost.group(records, by)[:limit]]
+    def grouped(by: Any) -> list[tuple[str, dict[str, Any]]]:  # every group: the Desk's list pages them
+        return [(name or "—", t.as_dict()) for name, t in cost.group(records, by)]
 
     tasks = [r for r in records if r.task and r.task != factory_usage.NO_TASK]
     shown_as = factory_identity.labels({r.project for r in records})
@@ -2917,7 +2915,7 @@ def costs_view(settings: EngineSettings, days: int | None = None) -> CostsView:
         by_day=sorted(per_day.items()),
         by_department=[(names.get(n, n), t) for n, t in grouped("department")], by_project=grouped("project"),
         by_model=grouped("model"), by_task=[(name, t.as_dict()) for name, t in cost.group(
-            tasks, lambda r: f"{shown_as.get(r.project, r.project)} · {r.task}")[:10]],
+            tasks, lambda r: f"{shown_as.get(r.project, r.project)} · {r.task}")],
         project_names=shown_as, weeks=weeks,
         meters=[{"label": m.label, "window": m.window, "state": m.state, "word": m.word, "shape": m.shape,
                  "used": m.figure(m.used), "limit": m.figure(m.limit), "pct": m.pct, "hard": m.hard} for m in found])
