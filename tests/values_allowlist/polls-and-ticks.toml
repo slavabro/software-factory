@@ -100,7 +100,6 @@ entries = [
   "plugins/factory/sfactory/supportsettings.py | setting verify_minutes=30 has no `# chosen:` reason",
   "plugins/factory/sfactory/tasks/steps.py | const MOVE_PACE",
   "runtime/factory_runtime/process/settings.py | catchup_window = timedelta(hours=1)",
-  "runtime/factory_runtime/process/settings.py | timedelta(minutes=5)",
   "runtime/factory_runtime/support/core/policy.py | reopen_hours = 24",
   "runtime/factory_runtime/support/core/policy.py | verify_minutes = 30",
 ]
