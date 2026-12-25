@@ -10,7 +10,7 @@ import unittest
 from dataclasses import replace
 from pathlib import Path
 
-from engine import cli, ops, registry
+from engine import cli, ops, registry, tokens
 from engine.settings import EngineSettings
 
 
@@ -24,6 +24,12 @@ class RegistryTest(unittest.TestCase):
         with registry._db(self.settings) as con:  # joining is phase 4's; here a second machine is put in directly
             con.execute("INSERT INTO machines (id, label, roles, joined_at) VALUES (?, ?, ?, '2026-12-05')",
                         (machine_id, machine_id, registry.json.dumps(roles)))
+
+    def test_the_registry_and_the_tokens_wait_on_a_busy_lock_for_the_liveness_bound(self):
+        bounded = replace(self.settings, heartbeat_timeout_seconds=7)
+        for db in (registry._db, tokens._db):
+            with db(bounded) as con:
+                self.assertEqual(con.execute("PRAGMA busy_timeout").fetchone()[0], 7000, db.__module__)
 
     def test_a_fleet_of_one_is_the_control_plane_itself(self):
         [me] = ops.fleet(self.settings)

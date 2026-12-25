@@ -381,7 +381,7 @@ def beside(name: str) -> Path:
 def store(path: Path, schema: str, indexes: str = "") -> sqlite3.Connection:
     """The run log, or a store beside it (the run-ids, the trigger-reads, the line's ended stops): a write waits this
     long for the one before it."""
-    return stores.open_db(path, schema, timeout=30, indexes=indexes)
+    return stores.open_db(path, schema, indexes=indexes)
 
 
 RUN_FIELDS = ("id", "project", "root", "process", "target", "subject", "who", "session", "executor", "billing",

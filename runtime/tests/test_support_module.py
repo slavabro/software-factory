@@ -304,15 +304,22 @@ class OnDisk(unittest.TestCase):
         return Path(tmp.name)
 
 
+BUSY = 30.0  # what a test's store waits on a busy lock: its caller's liveness bound in the engine
+
+
 class SqliteSupport(SupportCases, OnDisk):
     def make(self):
-        return SqliteCaseLog(self.folder() / "support.db")
+        return SqliteCaseLog(self.folder() / "support.db", BUSY)
 
 
 class SqliteLog(CaseLogCases, OnDisk):
     def make(self):
         self.path = self.folder() / "state" / "support.db"  # a folder that is not there yet
-        return SqliteCaseLog(self.path)
+        return SqliteCaseLog(self.path, BUSY)
+
+    def test_a_change_waits_on_a_busy_lock_for_the_bound_its_caller_gives(self):
+        with SqliteCaseLog(self.folder() / "support.db", 7.0)._open() as con:
+            self.assertEqual(con.execute("PRAGMA busy_timeout").fetchone()[0], 7000)
 
     def together(self, *calls):
         """Each call on a connection of its own, started at once."""
@@ -320,7 +327,7 @@ class SqliteLog(CaseLogCases, OnDisk):
 
         def go(i, call):
             gate.wait()
-            got[i] = call(SqliteCaseLog(self.path))
+            got[i] = call(SqliteCaseLog(self.path, BUSY))
         threads = [threading.Thread(target=go, args=(i, c)) for i, c in enumerate(calls)]
         [t.start() for t in threads]
         [t.join() for t in threads]

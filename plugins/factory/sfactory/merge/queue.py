@@ -85,7 +85,7 @@ def db_path() -> Path:
 
 @contextmanager
 def _db() -> Iterator[sqlite3.Connection]:
-    with closing(stores.open_db(db_path(), SCHEMA, timeout=30, indexes=INDEXES)) as con:
+    with closing(stores.open_db(db_path(), SCHEMA, indexes=INDEXES)) as con:
         with con:
             yield con
 

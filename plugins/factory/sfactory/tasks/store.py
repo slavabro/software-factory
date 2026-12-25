@@ -90,7 +90,7 @@ class TaskStore:
 
     @contextmanager
     def _db(self) -> Iterator[sqlite3.Connection]:
-        con = stores.open_db(self.path, f"{SCHEMA}\nPRAGMA user_version={SCHEMA_VERSION};", timeout=10)
+        con = stores.open_db(self.path, f"{SCHEMA}\nPRAGMA user_version={SCHEMA_VERSION};")
         try:
             if con.execute("PRAGMA user_version").fetchone()[0] != SCHEMA_VERSION:
                 with con:  # another schema: a projection is rebuilt, never migrated

@@ -6,8 +6,6 @@
 name = "Calls to outside systems"
 mechanism = "The outside system's own end state under its own timeout: git's and gh's network timeouts and exit, SQLite's busy handler waiting on the lock's release, the HTTP client's own; a call that never ends is the step's hang, caught by the step's declared wait. Each call names no time of its own."
 entries = [
-  "engine/engine/registry.py | timeout=10",
-  "engine/engine/tokens.py | timeout=10",
   "plugins/factory/sfactory/agent.py | const TIMEOUT",
   "plugins/factory/sfactory/agent.py | timeout=5",
   "plugins/factory/sfactory/agentprobe.py | timeout=15",
@@ -24,21 +22,15 @@ entries = [
   "plugins/factory/sfactory/hostos.py | timeout=120",
   "plugins/factory/sfactory/hostos.py | timeout=2",
   "plugins/factory/sfactory/machine/plan.py | timeout=60",
-  "plugins/factory/sfactory/merge/queue.py | timeout=30",
   "plugins/factory/sfactory/merge/settings.py | timeout=120",
   "plugins/factory/sfactory/merge/settings.py | timeout=60",
   "plugins/factory/sfactory/registries.py | timeout=20",
-  "plugins/factory/sfactory/runlog.py | timeout=30",
-  "plugins/factory/sfactory/stores.py | timeout=10",
   "plugins/factory/sfactory/tasks/providers/commands.py | const TIMEOUT",
   "plugins/factory/sfactory/tasks/providers/jira.py | const TIMEOUT",
-  "plugins/factory/sfactory/tasks/store.py | timeout=10",
   "plugins/factory/sfactory/usage.py | param timeout=120",
-  "plugins/factory/sfactory/usage.py | timeout=30",
   "runtime/factory_runtime/decisions/bindings/temporal/step.py | const PROCESS_DEFAULTS_TIMEOUT",
   "runtime/factory_runtime/decisions/bindings/temporal/step.py | const SUPERSEDE_TOPIC_TIMEOUT",
   "runtime/factory_runtime/process/steps.py | const DEFAULT_ACTIVITY_TIMEOUT_SECONDS",
   "runtime/factory_runtime/process/steps.py | const MAX_DURATION_SECONDS",
   "runtime/factory_runtime/support/bindings/command/operator.py | param timeout=600",
-  "runtime/factory_runtime/support/bindings/sqlite/store.py | const BUSY_SECONDS",
 ]

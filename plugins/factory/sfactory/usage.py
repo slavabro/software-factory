@@ -315,7 +315,7 @@ CREATE TABLE IF NOT EXISTS pr_fetch(root TEXT PRIMARY KEY, fetched_at TEXT, ok I
 def connect(db: Path | None = None) -> sqlite3.Connection:
     """The usage store, created on first use; an older schema is dropped and rebuilt from the transcripts."""
     db = DB if db is None else db
-    con = stores.open_db(db, f"{SCHEMA}\nINSERT OR REPLACE INTO meta VALUES('schema', '{SCHEMA_VERSION}');", timeout=30)
+    con = stores.open_db(db, f"{SCHEMA}\nINSERT OR REPLACE INTO meta VALUES('schema', '{SCHEMA_VERSION}');")
     con.execute("PRAGMA synchronous=NORMAL")
     row = None
     try:
