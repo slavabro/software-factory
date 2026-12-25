@@ -51,6 +51,7 @@ from engine.settings import NAMESPACE, TASK_QUEUE, EngineSettings
 from engine.worker import make_worker
 from engine.workflows import flow as flow_wf
 from tests.repo_fixture import git
+from tests import worker_fixture
 
 AGENT = ("printf '%s\\036' \"$*\" >> \"$REPO/../agent-calls.log\"; "
          "case \"$*\" in *fail-resume*--resume*) exit 4 ;; esac; "  # a resume the client could not make
@@ -216,15 +217,7 @@ class EngineCase(unittest.IsolatedAsyncioTestCase):
         self.worker = make_worker(self.client, self.settings, build=self.build)  # Pinned workflows need versioning
 
     async def current(self) -> None:
-        """Route new runs to this worker's build (the version exists once the worker has polled)."""
-        args = parser().parse_args(["set-current", "--build-id", self.build])
-        for _ in range(50):
-            try:
-                await COMMANDS["set-current"](self.client, self.settings, args)
-                return
-            except Exception:  # noqa: BLE001
-                await asyncio.sleep(0.2)
-        self.fail("the worker's build never became current")
+        await worker_fixture.current(self, self.client, self.settings, self.build)
 
     async def result(self, workflow_id: str) -> dict:
         handle = self.client.get_workflow_handle(workflow_id)
@@ -1030,6 +1023,9 @@ class SleptTimeoutTest(EngineCase):
         self.assertEqual((run.failures("look"), run.transients("look")), (0, 0))  # no failure of any class
         slept = ops.run_slept(self.settings, run.id)
         self.assertEqual(slept.step if slept else None, "look")  # the run page says it, from the same record
+        lost, again = self.prompts()
+        self.assertEqual(self.session(again), ("resume", self.session(lost)[1]))  # its own session goes on, by its ID
+        self.assertIn(factory_flow.SLEPT_GO_ON, again)
 
     async def test_a_session_lost_with_no_sleep_in_it_is_the_worlds_failure(self):
         self.nap = None  # a hang: the machine stayed awake

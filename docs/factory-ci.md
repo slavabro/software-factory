@@ -105,6 +105,20 @@ jobs:
 names its runner itself, which would leave it behind when CI moves. A reusable workflow takes the router's output as
 an input (`runs-on: ${{ fromJSON(inputs.runs-on) }}`).
 
+It also fails when a workflow a pull request starts lacks the factory's concurrency at its top level (the check prints
+it word for word):
+
+```yaml
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+```
+
+A new push to a pull request cancels its older runs. A push (the default branch, the lane's candidates) is a group of
+its own and is never cancelled, because each of those verdicts is read. The router and the suites set none: their
+caller's group covers them. A cancelled run is never red for the head after it: CI is judged on the head's own commit,
+where a run that goes or passed after the cancel stands for the check, and a cancelled run makes no CI event.
+
 `gh` is the only credential: the user's login on the machine that runs the engine (variables and re-runs need write
 access to the repo; reading runners needs admin, as GitHub requires).
 
@@ -134,7 +148,7 @@ A project without `[ci]` is shown, not steered: its page says what to add.
 | `factory ci use pool,hosted` · `factory ci use default` | the live order; CI control routes by it at once |
 | `factory ci tick` | one pass of CI control now (what the engine does every minute) |
 | `factory ci init` | write the router workflow from `[ci]`, and the suite workflow when `[ci.suites]` declares a suite |
-| `factory ci check` | `[ci]` is valid and every job follows the router; exit 1 with each problem |
+| `factory ci check` | `[ci]` is valid, every job follows the router and every pull request workflow cancels its superseded runs; exit 1 with each problem |
 
 ## Adding
 

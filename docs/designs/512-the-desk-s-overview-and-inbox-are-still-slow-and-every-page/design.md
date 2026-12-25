@@ -28,18 +28,6 @@ All from the code on `main` (541abf8). The numbers named here are what the build
 | 4 | `engine/tests/test_desk.py` | Modify | Engine down: one read, pages answer at once; the Overview makes no direct read; replace #479's "a failed read is not kept" test |
 | 5 | `docs/designs/platform.md` | Modify | §5's guarantee "a face never waits for a slow read it has made before" now says: a face waits at most a reader's `first`, whether or not it has read before |
 
-## Scope
-
-```toml
-files = [
-  "engine/engine/readings.py",
-  "engine/engine/desk/server.py",
-  "engine/tests/test_readings.py",
-  "engine/tests/test_desk.py",
-  "docs/designs/platform.md",
-]
-```
-
 ## Technical Design
 
 One layer owns every wait. After this change a Desk page never waits longer than `Reader.first` (0.5 s) for any read, whether the key was never read, expired by a change or is being refreshed; it shows the old value (or "being read") and the next look shows the new one. A read that finishes inside `first` (the common local one) is shown at once, so a person's own action still shows what it did.

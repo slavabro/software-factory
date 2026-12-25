@@ -24,21 +24,6 @@ preview and the Desk in step, so a renamed or new Desk page fails a test instead
 | 7 | `tests/test_look_port.py` | Modify | Conformance case: a page that lands elsewhere fails, with no image |
 | 8 | `docs/factory-toml.md` | Modify | One sentence under `[look]`: the page must end on the path it names |
 
-## Scope
-
-```toml
-files = [
-  "engine/engine/desk/samples.py",
-  "engine/engine/desk/preview.py",
-  "plugins/factory/sfactory/look/providers/chrome.py",
-  "plugins/factory/sfactory/look/providers/memory.py",
-  "plugins/factory/sfactory/look/port.py",
-  "engine/tests/test_desk_samples.py",
-  "tests/test_look_port.py",
-  "docs/factory-toml.md",
-]
-```
-
 ## Technical Design
 
 Cause (read in code): `preview.answer` sends `/` and `/design` to `design_page`; `server.py` sends `/` to the

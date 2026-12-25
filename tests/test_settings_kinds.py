@@ -55,6 +55,8 @@ CASES = {
     "landing": ("", {"candidates": "2", "ask_after_repair": "always", "unasked": "quick-change"},
                 {"candidates": "many"}),
     "review": ("", {"lenses_at_once": "2"}, {"lenses_at_once": "many"}),
+    "settings": ("", {"dispatch.max_parallel": "3", "merge.docs_only": "docs/**\n*.md", "agent.sandbox.local_binding": "yes"},
+                 {"dispatch.max_parallel": "many"}),
 }
 # a stand-in `gh`: `pr list` shows the PR it opened (none at first); `pr create` fails once when told to
 FAKE_GH = """
@@ -232,6 +234,46 @@ class EveryKindKeepsOneContract(Fixture):
         self.assertIsNone(config.load(tree).review.lenses_at_once)
         with self.assertRaisesRegex(settingskinds.REFUSALS, "at least 1"):
             kind.change(self.cfg, "", {"lenses_at_once": "0"})(tree)
+
+    def test_a_settings_change_writes_any_one_value_setting_by_its_name_and_leaves_tables_and_other_forms(self):
+        """The project's settings form: each `<section>.<key>` as its default's type, a list one item per line, an
+        empty field back to the default; what holds already changes nothing; tables and CI's or the delivery policy's
+        own settings are refused with where they change."""
+        tree = self.base / "tree"
+        git("worktree", "add", "-q", "--detach", str(tree), "origin/main", cwd=self.repo)
+        change = settingskinds.KINDS["settings"].change
+        paths, title, body = change(self.cfg, "", {"limits.window": "30", "landing.unasked": "quick-change\nfix",
+                                                   "agent.sandbox.tls_service": "no", "look.widths": "390\n1280",
+                                                   "dispatch.max_parallel": ""})(tree)  # empty, not written: as it holds
+        got = config.load(tree)
+        self.assertEqual((paths, title), ([".factory.toml"], "settings: 4 changes"))
+        self.assertEqual((got.limits.window, got.landing.unasked, got.agent_sandbox.tls_service, got.look.widths),
+                         (30, ["quick-change", "fix"], False, (390, 1280)))
+        self.assertNotIn("dispatch", (tree / ".factory.toml").read_text())
+        self.assertIn("- `limits.window`: default → 30", body)
+        change(self.cfg, "", {"limits.window": ""})(tree)  # empty: the key goes, its default holds
+        self.assertEqual(config.load(tree).limits.window, config.Limits().window)
+        for fields, said in (({"ci.gate": "CI"}, "its own form sets it"), ({"deploy.release": "tags"}, "own form"),
+                             ({"lens": "[]"}, "a table"), ({"limits.nope": "1"}, "no such setting"),
+                             ({"limits.window": "soon"}, "a whole number"), ({"agent.attribution": "maybe"}, "yes or no"),
+                             ({"commits.style": "loud"}, "commits.style"), ({}, "at least one setting"),
+                             ({"look.widths": "wide"}, "whole numbers")):
+            with self.subTest(fields), self.assertRaisesRegex(settingskinds.REFUSALS, said):
+                change(self.cfg, "", fields)(tree)
+        with self.assertRaisesRegex(settingskinds.KindError, "nothing to change"):
+            change(self.cfg, "", {"merge.hold_label": "hold"})(tree)
+
+    def test_every_one_value_setting_is_one_the_settings_kind_writes_and_has_a_value_in_force(self):
+        for name in config.declared():
+            with self.subTest(name):
+                config.in_force(self.cfg, name)  # every name resolves on Config
+                self.assertEqual(settingskinds.writable(name), name not in config.TABLES
+                                 and not name.startswith("ci.") and name != "deploy.release")
+        rows = {r["name"]: r for r in config.settings_shown(self.cfg, (self.repo / ".factory.toml").read_text())}
+        self.assertEqual(set(rows), set(config.declared()))
+        self.assertEqual(rows["deploy.record"]["written"], "github-deployments")
+        self.assertIsNone(rows["limits.window"]["written"])
+        self.assertEqual(rows["limits.window"]["value"], config.Limits().window)
 
     def test_a_tasks_change_reads_the_default_branch_not_the_checkout(self):
         (self.repo / ".factory/tasks.toml").write_text(TASKS.replace("engineering", "local-only"))  # never pushed

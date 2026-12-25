@@ -21,11 +21,14 @@ branch and applies the fields to that, never to a copy a face read earlier.
                    unasked flow ids, space-separated)
     review         [review] in .factory.toml: what a "You decide" step shows, and `lenses_at_once` (empty: every
                    lens a review chose)
+    settings       any one-value setting of .factory.toml, by `<section>.<key>` (`writable`): the project's settings
+                   form (a list one item per line; empty: back to its default)
 """
 
 from __future__ import annotations
 
 import dataclasses
+import fnmatch
 import tomllib
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -288,6 +291,94 @@ def _section(section: str, cls: type, what: str, reader: str) -> Callable[[Confi
     return kind
 
 
+# Settings another kind writes, for what it changes beyond the one key: [ci] rewrites the router workflow with it, and the
+# delivery policy is said in its own words. The project's settings form leaves them to those kinds' forms.
+ELSEWHERE = ("ci.*", "deploy.release")
+
+
+def writable(name: str) -> bool:
+    """Whether the `settings` kind writes this setting: one of config.declared(), one value, and no other kind's."""
+    return (name in config_mod.declared() and name not in config_mod.TABLES
+            and not any(fnmatch.fnmatchcase(name, p) for p in ELSEWHERE))
+
+
+def _typed(name: str, text: str, default: object) -> object:
+    """What a form typed for `name`, as its default's type: yes or no, a whole number, a list (one item per line), a
+    line; a setting with no default takes a number when it is one. "" is None: the key goes, and its default holds."""
+    text = text.strip()
+    if not text:
+        return None
+    if isinstance(default, bool):
+        if text not in ("yes", "no", "true", "false"):
+            raise KindError(f"{name}: yes or no")
+        return text in ("yes", "true")
+    if isinstance(default, int):
+        if not (text.isascii() and text.isdigit()):
+            raise KindError(f"{name}: a whole number")
+        return int(text)
+    if isinstance(default, (list, tuple)):
+        items = [line.strip() for line in text.splitlines() if line.strip()]
+        if default and all(isinstance(v, int) for v in default):
+            if not all(i.isascii() and i.isdigit() for i in items):
+                raise KindError(f"{name}: whole numbers, one per line")
+            return [int(i) for i in items]
+        return items
+    if default is None:
+        try:
+            return int(text) if text.isdigit() else float(text)
+        except ValueError:
+            return text
+    return text
+
+
+def apply(cfg: Config, text: str, fields: dict[str, str]) -> tuple[str, list[tuple[str, str, str]]]:
+    """`.factory.toml`'s text with the form's settings written (each `<section>.<key>`, writable), checked by the
+    reader every run uses, and (setting, before, after) for each that changes. KindError when a field can't be."""
+    if not fields:
+        raise KindError("give at least one setting, as <section>.<key>")
+    if bad := sorted(n for n in fields if not writable(n)):
+        why = ("no such setting (`factory engine get settings`)" if bad[0] not in config_mod.declared()
+               else "a table, which this form does not set" if bad[0] in config_mod.TABLES
+               else "its own form sets it (CI's settings, the delivery policy)")
+        raise KindError(f"{bad[0]} can't be set here: {why}")
+    defaults = Config(root=cfg.root)
+    new, rows = text, []
+    for name, typed in fields.items():
+        table, _, key = name.rpartition(".")
+        value = _typed(name, typed, config_mod.in_force(defaults, name))
+        written = config_mod.as_written(new, name)
+        if (value is None and written is None) or (
+                value is not None and value == config_mod.plain(config_mod.in_force(cfg, name, written))):
+            continue  # the form says what holds already (a whole form is sent, each field as it was shown)
+        after = tomledit.set_key(new, tuple(table.split(".")), key, value, create=True)  # type: ignore[arg-type]
+        if after != new:
+            before = config_mod.as_written(new, name)
+            rows.append((name, "default" if before is None else tomledit.value(before),
+                         "default" if value is None else tomledit.value(value)))  # type: ignore[arg-type]
+        new = after
+    parsed = config_mod.parse(cfg.root, new, cfg.root / CONFIG_NAME)  # what is written is what every run reads
+    if wrong := supportsettings.problems(parsed.support):
+        raise KindError(f"support: {'; '.join(wrong)}")
+    return new, rows
+
+
+def _settings(cfg: Config, name: str, fields: dict[str, str]) -> Change:
+    _no_name("settings", name)
+    apply(cfg, "", fields)  # a field it can't take is refused here, before a run makes a tree
+
+    def change(tree: Path) -> tuple[list[str], str, str]:
+        path = tree / CONFIG_NAME
+        text, rows = apply(cfg, path.read_text() if path.is_file() else "", fields)
+        if not rows:
+            raise KindError("nothing to change: .factory.toml already says that")
+        path.write_text(text)
+        lines = "\n".join(f"- `{n}`: {b} → {a}" for n, b, a in rows)
+        title = f"settings: {rows[0][0]} → {rows[0][2]}" if len(rows) == 1 else f"settings: {len(rows)} changes"
+        return [CONFIG_NAME], title, (f"Changes `{CONFIG_NAME}`, from the project's settings:\n\n{lines}\n\n"
+                                      "Runs read the default branch, so it applies once this merges.")
+    return change
+
+
 _limits = _section("limits", config_mod.Limits, "the stop rule's limits", "Dispatch and support")
 _landing = _section("landing", config_mod.Landing, "the lane onto the default branch", "The lane and the delivery flows")
 _review = _section("review", config_mod.Review, "what a review shows, and how many lenses it runs at once", "Reviews")
@@ -305,6 +396,7 @@ KINDS: dict[str, Kind] = {k.key: k for k in (
     Kind("limits", "factory/limits-settings", _limits),
     Kind("landing", "factory/landing-settings", _landing),
     Kind("review", "factory/review-settings", _review),
+    Kind("settings", "factory/settings", _settings),
 )}
 
 REFUSALS = (KindError, flow_mod.FlowError, tasks_settings.SettingsError, CiSettingsError, DeploySettingsError,
