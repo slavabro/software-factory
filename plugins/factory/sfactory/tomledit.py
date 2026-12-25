@@ -19,12 +19,12 @@ class TomlEditError(ValueError):
     pass
 
 
-def value(v: str | int | bool | list[str]) -> str:
+def value(v: str | int | float | bool | list[str]) -> str:
     """A scalar, or a list of text on one line, as TOML writes it."""
     if isinstance(v, bool):
         return "true" if v else "false"
-    if isinstance(v, int):
-        return str(v)
+    if isinstance(v, (int, float)):
+        return repr(v)
     if isinstance(v, list):
         return "[" + ", ".join(value(item) for item in v) + "]"
     return '"' + str(v).replace("\\", "\\\\").replace('"', '\\"') + '"'
@@ -59,7 +59,7 @@ def _expected(whole: dict[str, Any], table: tuple[str, ...], key: str,
     return out
 
 
-def set_key(text: str, table: tuple[str, ...], key: str, new: str | int | bool | list[str] | None,
+def set_key(text: str, table: tuple[str, ...], key: str, new: str | int | float | bool | list[str] | None,
             create: bool = False) -> str:
     """`text` with `key` in `[table]` set to `new`, or removed when None; the same text when nothing changes.
     `create`: a file without the table gets it at its end."""

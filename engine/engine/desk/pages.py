@@ -235,11 +235,11 @@ ACTIONS = ("production-deploy", "production-approve", "production-rollback", "pr
            "remove-repo", "deploy", "flow-change",
            "draft-add", "draft-undo", "draft-discard", "draft-publish",
            "sdlc-init", "answer", "discuss", "trust-stop", "flow-run", "flow-stop", "flow-resume", "template-override", "ci-use", "ci-tick", "ci-settings",
-           "act", "flow-projects", "task-sync", "tasks-settings", "settings-set")
+           "act", "flow-projects", "task-sync", "tasks-settings", "settings-set", "user-set")
 CONFIRM = ("production-deploy", "production-approve", "production-rollback", "production-pause", "production-retire",
            "production-resume", "production-settings", "deploy-source-set", "fleet-remove", "spend-on", "remove-repo", "deploy", "flow-change", "sdlc-init", "flow-run", "flow-stop", "flow-resume",
            "draft-publish", "template-override", "ci-use", "ci-settings", "act", "flow-projects", "tasks-settings",
-           "settings-set")
+           "settings-set", "user-set")
 
 
 def hidden(fields: dict[str, str]) -> str:
@@ -2508,7 +2508,7 @@ def budget_line(m: Mapping[str, Any]) -> str:
 
 
 def costs_page(settings: EngineSettings, view: ops.CostsView, read: Reading[Any] | None = None,
-               args: Mapping[str, str] | None = None) -> str:
+               args: Mapping[str, str] | None = None, yours: str = "") -> str:
     """Agent spend over the window: the finding, the figures, per day, the budgets, then where it went as one list,
     grouped and sorted through its toolbar (`args`: the address's choices)."""
     total = view.total
@@ -2544,7 +2544,7 @@ def costs_page(settings: EngineSettings, view: ops.CostsView, read: Reading[Any]
                                                      headings_sort=True))
                      + (str(ui.list_table(state, page.bands, costs_columns(whole), "row", page)) if page.bands
                         else empty("Nothing matches.", link(state.cleared_url(), "Show all"))))
-    return layout("Costs", "/costs", settings, None, body)
+    return layout("Costs", "/costs", settings, None, body + yours)
 
 
 def text_page(settings: EngineSettings, title: str, back: str, text: str, note: str = "",
@@ -2765,7 +2765,7 @@ def change_machine(m: Any, form: str) -> str:
 
 
 def fleet_page(settings: EngineSettings, machines: list[Any], form: str, now: float, code: dict[str, Any] | None = None,
-               notice_html: str = "") -> str:
+               notice_html: str = "", yours: str = "") -> str:
     """Every machine: what it is for (its roles), what it says about itself and how long ago; silent ones say so."""
     rows, silent = [], []
     for m in machines:
@@ -2806,7 +2806,7 @@ def fleet_page(settings: EngineSettings, machines: list[Any], form: str, now: fl
                                                                                   form, css="secondary")))
     body += mechanics([("Registry", f"<code>{e(install.home_form(settings.state / 'registry.db'))}</code>"),
                        ("Machines report", f"every minute; silent after {ui_fmt.duration(readings.READERS['machine.report'].stale)}")])
-    return layout("System", "/engine", settings, None, body)
+    return layout("System", "/engine", settings, None, body + yours)
 
 
 # ---- production: every product's environments, instances, releases and health (docs/designs/deployments.md) -------
@@ -3493,8 +3493,9 @@ CONFIRM_TITLES = {  # the question a confirm page asks, from its fields; the act
     "deploy-source-set": "Change where the engine deploys from?",
     "flow-projects": "Change which projects have {flow_name}?",
     "settings-set": "Open a PR for this change?",
+    "user-set": "Change your settings?",
 }
-CONFIRM_LABELS = {"production-settings": "Open the PR", "settings-set": "Open the PR",
+CONFIRM_LABELS = {"production-settings": "Open the PR", "settings-set": "Open the PR", "user-set": "Change them",
                   "deploy-source-set": "Change it",
                   "flow-projects": "Open the PRs"}  # the yes button, when "Yes, do it" says too little
 

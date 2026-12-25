@@ -787,6 +787,15 @@ ACTIONS: dict[str, Action] = {a.name: a for a in (
                                                                                   _all_but_project(f)))},
            settings=tuple(f".factory.toml:{n}" for n in factory_config.declared()
                           if factory_settingskinds.writable(n))),
+    Action("user-set", "/user/settings",
+           "change your own settings in ~/.config/solo/factory.toml (spend, budgets, the org, this machine's "
+           "[machine]), each <section>.<key>: written at once and logged",
+           lambda ctx, f: {"changes": _rows(ops.set_user_settings(ctx.settings, dict(f), who=ctx.who))},
+           (Field("<section>.<key>", "a setting and its value, e.g. cost.plan_monthly_usd=100; a table as its TOML "
+                                     "with its header; empty: back to the default. GET user-settings lists them",
+                  False),),
+           preview=lambda ctx, f: {"changes": _rows(ops.user_settings_preview(dict(f)))},
+           settings=("factory.toml:*",)),
     Action("tasks-settings", "/projects/{project}/settings/tasks",
            "change where the project's tasks live and how they map: opens a PR on .factory/tasks.toml",
            _saved(lambda ctx, f, c: backlog.settings_save(c, ctx.settings, _project(ctx, f), _settings_form(f),
@@ -956,6 +965,9 @@ READS: dict[str, Read] = {r.name: r for r in (
     Read("tasks-settings", "/projects/{project}/settings/tasks",
          "where the project's tasks live, how they map, the check and the feed",
          lambda ctx, p: backlog.settings_view(ctx.settings, _project(ctx, p)), settings=("tasks.toml:*",)),
+    Read("user-settings", "/user/settings", "your own settings in ~/.config/solo/factory.toml: spend, budgets, "
+         "the org and this machine's [machine], each with what the file says (null: the default holds) and a "
+         "table's TOML; user-set changes them", lambda ctx, p: ops.user_settings(), settings=("factory.toml:*",)),
     Read("routes", "/", "this table: every read and action", lambda ctx, p: describe()),
 )}
 
