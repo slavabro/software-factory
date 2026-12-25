@@ -574,8 +574,7 @@ resumed step keeps checking clean, without Revise there. The shipped flows' revi
 | feature-delivery, quick-change | approve-merge → `revise-merge` | build | gate (the review, the checks and the looks run again, and the approval binds the new head) |
 | design-to-main | approve-merge → `revise-merge` | design | complete |
 | quality-fix | approve → `revise-design` | design | report |
-| incident | approve → `revise-write` | write | approve |
-| architecture-doc, release-notes | approve → `revise-write` | write | check |
+| incident, architecture-doc, release-notes | approve → `revise-write` | write | check |
 | task-intake | approve → `revise-draft` | draft | check |
 
 A human step's panel on the Flow page has a **Revise** section to turn it on or off and pick who revises and where the
@@ -865,7 +864,8 @@ can start it, a human step that always asks comes before the production step.
 
 **The incident flow** (`incident`, the factory's, on `on = "environment"`, offered by the action **Write up an
 incident** on the Production page): Gather the production facts → Write the report (Fill a template
-`incident-report`, from the facts and what started the run) → Approve the report → Hold releases
+`incident-report`, from the facts and what started the run) → Check the report (every section of the template
+answered; back to the writer once) → Approve the report → Hold releases
 (`factory:production-pause`, only when the action's **Hold releases** is ticked: `"when": "hold_releases"`) → Add
 the report to the repo (into the action's **Report folder**, `docs/incidents/` when blank) → Open the PR. It is bound
 to no event. A project that wants it on production's events puts its own `incident` (same id: it replaces the
