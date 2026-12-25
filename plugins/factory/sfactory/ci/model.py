@@ -164,6 +164,7 @@ class Snapshot:
     error: str = ""
     views: dict = field(default_factory=dict)  # pipeline id → its meaning (sfactory/ci/view.py View), for those read
     fields: dict = field(default_factory=dict)  # the project's [ci] as a settings form shows it (sfactory/ci/write.py)
+    superseded: tuple[str, ...] = ()  # workflows a pull request starts whose older runs a new push leaves going
 
 
 @dataclass(frozen=True)

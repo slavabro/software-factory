@@ -1,5 +1,5 @@
 """The engine's own upkeep leaves an old build at a deploy (engine/workflows/__init__.py, UPKEEP; ops.move_upkeep,
-ops.wait_drained), against a real local Temporal server with two Pinned workers: a feed continues as new onto the
+ops.build_status), against a real local Temporal server with two Pinned workers: a feed continues as new onto the
 new build, a scheduled pass ends on the old one, and then nothing holds the old build. A feed outlives a read that
 fails. Stand-in activities say which build ran them."""
 
@@ -116,15 +116,14 @@ class UpkeepMovesTest(unittest.IsolatedAsyncioTestCase):
                                  (self.b2, VersioningBehavior.VERSIONING_BEHAVIOR_PINNED))
                 self.assertEqual(await ops.move_upkeep(self.client), [])  # on the current build: left alone
 
-                waiting = asyncio.create_task(ops.wait_drained(self.client, [self.b1], patience=60, every=0.2,
-                                                               grace=0))
-                await asyncio.sleep(1)
-                self.assertFalse(waiting.done())  # the CI pass still runs on the old build: waited for
                 self.ci_go.set()
                 await ci.result()
-                drained = (await asyncio.wait_for(waiting, 60))[self.b1]
-                self.assertTrue(drained.may_stop)
-                self.assertEqual((drained.pinned, drained.upkeep), (0, 0))
+
+                async def free() -> bool:
+                    s = await ops.build_status(self.client, self.b1)
+                    return (s.pinned, s.upkeep) == (0, 0)
+
+                await eventually(free, "nothing open on the old build")  # the server's DRAINED follows, at its pace
 
                 current = await ops.build_status(self.client, self.b2)
                 self.assertFalse(current.may_stop)  # the current build never stops
@@ -151,23 +150,20 @@ class UpkeepMovesTest(unittest.IsolatedAsyncioTestCase):
             await eventually(paused, "the pass paused")
             async with self.worker(self.b2):
                 await self.current(self.b2)
-                status = (await ops.wait_drained(self.client, [self.b1], patience=2, every=0.2, grace=0))[self.b1]
+                status = await ops.build_status(self.client, self.b1)
                 self.assertEqual(status.pinned, 1)  # paused is open: it holds the build
                 self.assertFalse(status.may_stop)
             self.ci_go.set()
 
-    async def test_a_build_replaced_moments_ago_is_not_trusted_until_the_grace_is_over(self):
+    async def test_a_build_replaced_moments_ago_is_not_drained_until_the_server_says_so(self):
         async with self.worker(self.b1):
             await self.current(self.b1)
             async with self.worker(self.b2):
                 await self.current(self.b2)
-                status = await ops.build_status(self.client, self.b1)  # the real grace: minutes
+                status = await ops.build_status(self.client, self.b1)  # the server's own grace: minutes
                 self.assertEqual((status.pinned, status.settled, status.settling, status.may_stop),
                                  (0, False, True, False))
-                started = asyncio.get_running_loop().time()
-                status = (await ops.wait_drained(self.client, [self.b1], patience=30, every=0.2, grace=2))[self.b1]
-                self.assertTrue(status.may_stop)  # waited out the grace, then free
-                self.assertGreaterEqual(asyncio.get_running_loop().time() - started, 1)
+                self.assertTrue(status.since)  # when it was replaced: what the kept line says
 
     async def test_a_feed_outlives_a_read_that_fails(self):
         feed = FeedRef(repo="/nowhere", project_id="o/f", pull_seconds=3600)
@@ -225,6 +221,18 @@ class ForgetVersionsTest(unittest.IsolatedAsyncioTestCase):
             return []
         return sorted(v.deployment_version.build_id for v in d.worker_deployment_info.version_summaries)
 
+    async def test_a_replaced_build_may_stop_once_the_server_calls_it_drained(self):
+        async with make_worker(self.client, self.settings, build="first", activities=[]):
+            await self.current("first")
+            async with make_worker(self.client, self.settings, build="second", activities=[]):
+                await self.current("second")
+                self.assertFalse((await ops.build_status(self.client, "first")).may_stop)
+
+                async def drained() -> bool:
+                    return (await ops.build_status(self.client, "first")).may_stop
+
+                await eventually(drained, "the server's own drainage (its grace: a second here)")
+
     async def test_the_servers_records_of_old_builds_go_once_drained_and_unpolled_never_the_current_or_installed(self):
         for build in ("never", "kept"):  # workers that polled, never current: one no longer installed, one still is
             async with make_worker(self.client, self.settings, build=build, activities=[]):
@@ -252,58 +260,51 @@ class ForgetVersionsTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(await ops.forget_versions(self.client, {"kept"}), ops.Forgotten((), ()))
 
 
-class WaitDrainedTest(unittest.IsolatedAsyncioTestCase):
-    async def statuses(self, *seq: ops.BuildStatus) -> tuple[ops.BuildStatus, int]:
-        calls = iter(seq)
-        seen = 0
-
-        async def build_status(client: Client, build: str, grace: float) -> ops.BuildStatus:
-            nonlocal seen
-            seen += 1
-            return next(calls)
-
-        with mock.patch.object(ops, "build_status", build_status):
-            got = await ops.wait_drained(mock.Mock(), ["b1"], patience=30, every=0)
-        return got["b1"], seen
-
-    async def test_only_upkeep_is_waited_for(self):
-        upkeep = ops.BuildStatus("b1", True, False, pinned=1, upkeep=1)
-        done = ops.BuildStatus("b1", True, False)
-        self.assertEqual(await self.statuses(upkeep, upkeep, done), (done, 3))
-
-    async def test_a_persons_or_a_flows_run_is_not_waited_for(self):
-        flow = ops.BuildStatus("b1", True, False, pinned=2, upkeep=1)  # one is a flow's run: it ends when it ends
-        self.assertEqual(await self.statuses(flow), (flow, 1))
-        self.assertFalse(flow.may_stop)
-        current = ops.BuildStatus("b1", True, True)
-        self.assertEqual(await self.statuses(current), (current, 1))
-        self.assertFalse(current.may_stop)
-        self.assertTrue(ops.BuildStatus("b1", False, False).may_stop)  # never ran: nothing to wait for
-
-    async def test_a_build_replaced_moments_ago_is_waited_for(self):
-        settling = ops.BuildStatus("b1", True, False, settled=False)
-        done = ops.BuildStatus("b1", True, False)
-        self.assertEqual(await self.statuses(settling, done), (done, 2))
-
-    async def test_builds_share_one_deadline(self):
-        held = ops.BuildStatus("b", True, False, pinned=1, upkeep=1)
-
-        async def build_status(client: Client, build: str, grace: float) -> ops.BuildStatus:
-            return held
-
-        started = asyncio.get_running_loop().time()
-        with mock.patch.object(ops, "build_status", build_status):
-            got = await ops.wait_drained(mock.Mock(), ["b1", "b2", "b3"], patience=1, every=0.1)
-        self.assertLess(asyncio.get_running_loop().time() - started, 2)  # in parallel, not 1 s each
-        self.assertEqual(set(got), {"b1", "b2", "b3"})
-
-    def test_the_patience_is_the_longest_upkeep_run_and_a_minute(self):
+class DrainedTest(unittest.TestCase):
+    def test_drained_reads_each_build_once_and_nothing_waits_or_sizes_a_wait(self):
+        """The server says when a replaced build is drained (its own grace): a deploy reads that once, and a build not
+        drained yet stays up, idle, until an upgrade that finds it drained. No patience, no grace, no look again."""
         import sys
-        from engine.workflows import UPKEEP, UPKEEP_LONGEST
+        from engine import cli, workflows
+        from engine.workflows import UPKEEP
 
-        longest = [sys.modules[w.__module__].LONGEST for w in UPKEEP]
-        self.assertEqual(UPKEEP_LONGEST, max(longest))
-        self.assertEqual(ops.upkeep_patience(), UPKEEP_LONGEST.total_seconds() + 60)
+        for gone in ("wait_drained", "upkeep_patience", "VISIBILITY_GRACE"):
+            self.assertFalse(hasattr(ops, gone), gone)
+        self.assertFalse(hasattr(workflows, "UPKEEP_LONGEST"))
+        for w in UPKEEP:
+            self.assertFalse(hasattr(sys.modules[w.__module__], "LONGEST"), w.__name__)
+        with self.assertRaises(SystemExit), mock.patch("sys.stderr"):
+            cli.parser().parse_args(["drained", "--build-id", "b1", "--wait"])
+
+    def test_the_builds_kept_are_said_with_how_long_the_oldest_has_waited(self):
+        from datetime import datetime, timedelta, timezone
+
+        now = datetime.now(timezone.utc)
+        view = [ops.BuildView("b3", "c", True, ops.BuildStatus("b3", True, True)),
+                ops.BuildView("b2", "c", False, ops.BuildStatus("b2", True, False, settled=False,
+                                                                since=(now - timedelta(hours=1)).isoformat())),
+                ops.BuildView("b1", "c", False, ops.BuildStatus("b1", True, False, pinned=1,
+                                                                since=(now - timedelta(hours=3)).isoformat())),
+                ops.BuildView("b0", "c", False, ops.BuildStatus("b0", True, False, since=now.isoformat()))]
+        self.assertEqual(ops.kept_words(view), "kept: 2 builds draining (oldest since 3 h ago); 1 drained, "
+                                               "retired at the next upgrade")
+        self.assertEqual(ops.kept_words(view[:1]), "")
+        # where a person sees it: the System page's builds and `factory engine status`
+        import contextlib
+        import io
+
+        from engine import cli
+        from engine.desk import pages
+        snap = mock.Mock(builds=tuple(view), repos=(), schedules=(), settings=mock.Mock(unattended=True))
+        self.assertIn("kept: 2 builds draining", pages.build_rows(pages.Live(snap)))
+        out = io.StringIO()
+        with mock.patch.object(ops, "snapshot", mock.AsyncMock(return_value=snap)), \
+                mock.patch.object(cli.runlog, "recent", lambda n: []), \
+                mock.patch.object(ops, "test_server_sweeps", lambda s: ops.TestServerSweeps()), \
+                mock.patch.object(cli, "desk_line", lambda s: "desk"), \
+                mock.patch.object(cli.install, "settings_problem", lambda p: ""), contextlib.redirect_stdout(out):
+            asyncio.run(cli.cmd_status(mock.Mock(), EngineSettings(), cli.parser().parse_args(["status"])))
+        self.assertIn("kept: 2 builds draining (oldest since 3 h ago)", out.getvalue())
 
 
 if __name__ == "__main__":

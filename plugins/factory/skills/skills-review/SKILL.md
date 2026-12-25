@@ -14,13 +14,12 @@ earn its tokens. Arguments: `$ARGUMENTS` (default: the current repo).
 
 ## 1. Inventory and lint
 
-1. List what loads: `<repo>/.claude/skills/*/SKILL.md`, legacy `<repo>/.claude/commands/*.md`, `.claude/agents/*.md`,
-   every `CLAUDE.md`, `~/.claude/skills/*` (follow symlinks), installed plugins (`claude plugin list`). Skip
-   vendor-managed skills (`~/.claude/skills/synced/`, Anthropic or Orca stubs) except to note overlaps.
-2. Run `skillcheck --strict <repo>` and `skillcheck --scope user ~/.claude/skills`, and `claude plugin validate --strict`
-   on each skills dir. Their findings are facts; don't re-derive them.
-3. Measure cost per skill: SKILL.md and references in tokens (bytes / 4), who loads it (model-invocable listing, other
-   skills that read it, review lenses). Note any workflow that loads many skills into one context.
+Code takes the inventory: your input `inventory` (`factory step skills-inventory`, which writes `inventory.md` where
+you run it by hand) lists every file that loads here, its tokens with its references, the files that name each
+skill, and skillcheck's findings. They are facts: don't list, measure or lint again. Judge from them: which workflow
+loads many skills into one context, which skill nothing names. Run by hand, with the user's say, add their own
+skills: `skillcheck --scope user ~/.claude/skills` and installed plugins (`claude plugin list`); skip vendor-managed
+ones (`~/.claude/skills/synced/`, Anthropic or Orca stubs) except to note overlaps.
 
 ## 2. Verify against reality (fan out)
 
@@ -52,11 +51,14 @@ config file); it never restates it.** It keeps only judgement — what to check,
 
 ## 4. Ask, then apply
 
-Ask the user with AskUserQuestion which groups of fixes to apply. Ask separately only about real policy choices the
-review surfaced (e.g. attribution rules, whether a workflow should auto-chain). Then apply:
+In a flow the review step stops after the report: the person approves at a human step, and their notes say which
+groups to leave out; the apply step gets the report (input `report`) and those notes. Run by hand, ask the user with
+AskUserQuestion which groups of fixes to apply, and separately only about real policy choices the review surfaced
+(e.g. attribution rules, whether a workflow should auto-chain). Then apply:
 - parallel subagents (forks) on disjoint skill groups; you take the workflow commands and cross-file references
 - migrate `.claude/commands/*.md` to `.claude/skills/<name>/SKILL.md` and fix every path that pointed at them
 - add each recurring drift pattern to the repo's `.skillcheck.toml` `[[banned]]` list with the true replacement
-- finish with `skillcheck --strict` at 0 findings, then land through the repo's PR procedure
+- finish with `skillcheck --strict` at 0 findings; in a flow its next steps open the PR, run by hand land through the
+  repo's PR procedure
 
 User-level skills are edited only when the user says so; propose them otherwise.

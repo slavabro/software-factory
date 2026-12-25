@@ -7,6 +7,7 @@ deterministic commands around its steps. The one record every executor writes (a
     set_subject(run_id, target, subject)        what a run acts on, once it has it (a run that made its task)
     set_workflow(run_id, workflow) / hold(run_id, why)   the engine's workflow running it; what it waits for besides a
                                                 step ("spend": its next agent step waits for the spend switch)
+    of_workflow(workflow) -> Run | None         the run a workflow runs, by its id (a face reads back what it started)
     await_event(run_id, events, match) / waiting(run)   its open script step waits for an event (held "event")
     begin(run_id, step, model) -> StepRow       a step starts (its attempt counted); one step is open at a time
     end(run_id, result) -> StepRow              the open step ends: ok, failed, or a human step's outcome
@@ -53,6 +54,7 @@ CREATE TABLE IF NOT EXISTS runs(id TEXT PRIMARY KEY, project TEXT, root TEXT, pr
     trigger TEXT NOT NULL, person INTEGER NOT NULL, says TEXT NOT NULL, execution TEXT NOT NULL);
 CREATE INDEX IF NOT EXISTS runs_project ON runs(project, process, started);
 CREATE INDEX IF NOT EXISTS runs_subject ON runs(project, target, subject);
+CREATE INDEX IF NOT EXISTS runs_workflow ON runs(workflow);
 CREATE TABLE IF NOT EXISTS steps(run TEXT, seq INTEGER, step TEXT, attempt INTEGER, begun TEXT, ended TEXT,
     result TEXT, model TEXT, auto INTEGER NOT NULL, who TEXT NOT NULL, person INTEGER NOT NULL,
     cause TEXT NOT NULL DEFAULT '', basis TEXT NOT NULL DEFAULT '', PRIMARY KEY(run, seq));
@@ -564,6 +566,18 @@ def started_by(execution: str) -> Run | None:
         con.close()
 
 
+def of_workflow(workflow: str) -> Run | None:
+    """The run the engine's workflow `workflow` (its id) runs; None while it has not recorded it. By key: it reads
+    one run, however long the log."""
+    con = connect()
+    try:
+        row = con.execute(f"SELECT {RUN_COLUMNS} FROM runs WHERE workflow=? ORDER BY started DESC LIMIT 1",
+                          (workflow,)).fetchone()
+        return _load(con, row) if row else None
+    finally:
+        con.close()
+
+
 def set_workflow(run_id: str, workflow: str) -> None:
     """The engine's workflow that runs it (a signal reaches the run through it)."""
     _set(run_id, workflow=workflow)
@@ -619,17 +633,48 @@ def end(run_id: str, result: str, auto: bool = False, who: str = "", person: boo
     return row
 
 
-def hook(run_id: str, seq: int, phase: str, name: str, kind: str, code: int, seconds: float) -> None:
+def hook(run_id: str, seq: int, phase: str, name: str, kind: str, code: int, seconds: float, at: str = "") -> None:
+    """A row of what a step did around its work; `at`: when it happened, when that is not now (an event's own time)."""
     con = connect()
     try:
-        con.execute("INSERT INTO hooks VALUES(?,?,?,?,?,?,?,?)", (run_id, seq, phase, name, kind, code, seconds, now()))
+        con.execute("INSERT INTO hooks VALUES(?,?,?,?,?,?,?,?)",
+                    (run_id, seq, phase, name, kind, code, seconds, at or now()))
         con.commit()
+    finally:
+        con.close()
+
+
+def woke(run_id: str, seq: int, event: str, at: str = "") -> None:
+    """The event step `seq` waited for came (`at`: when it happened, by its source; "" now): a WOKE hook at that time,
+    its seconds how long after it the engine heard it, the wait's dead part. The same event at the same time again
+    (a send repeated) adds nothing."""
+    heard = now()
+    try:
+        happened = parse_ts(at) or parse_ts(heard)
+    except ValueError:  # a source's time that can't be read: when it was heard, with no lag
+        happened, at = parse_ts(heard), ""
+    assert happened is not None
+    at = at or heard
+    lag = max((parse_ts(heard) - happened).total_seconds(), 0.0)  # type: ignore[operator]
+    con = connect()
+    try:
+        with con:
+            if con.execute("SELECT 1 FROM hooks WHERE run=? AND seq=? AND phase=? AND name=? AND ts=?",
+                           (run_id, seq, WOKE, event, at)).fetchone() is None:
+                con.execute("INSERT INTO hooks VALUES(?,?,?,?,?,?,?,?)", (run_id, seq, WOKE, event, "event", 0, lag, at))
     finally:
         con.close()
 
 
 WAITED = "waited"  # a hook phase: inside an agent step, a person's answer to its question was waited for (`seconds`)
 GRANTED = "granted"  # a hook phase: a person gave the step one more time budget in this run (flow.budget_left)
+WOKE = "woke"  # a hook phase: the event a step waited for came; its time is the event's own, its seconds the lag to hear it
+NOT_CHECKS = (WAITED, GRANTED, WOKE)  # hook phases that record a step's time, not a command it ran
+
+
+def checks(hooks: list[dict]) -> list[dict]:
+    """The hooks that are commands a step ran (its checks), without those that record its time (NOT_CHECKS)."""
+    return [h for h in hooks if h["phase"] not in NOT_CHECKS]
 
 
 def waits(project: str, since: dt.datetime | None = None) -> dict[tuple[str, int], float]:

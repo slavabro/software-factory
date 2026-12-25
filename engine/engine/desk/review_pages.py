@@ -13,7 +13,7 @@ from __future__ import annotations
 from typing import Any
 from urllib.parse import urlencode
 
-from engine.desk.pages import (Col, alert, change_started, details, e, empty, info, layout, lede, notice, part, plural,
+from engine.desk.pages import (Col, alert, change_started, details, e, empty, info, layout, lede, part, plural,
                                project_label, system_tabs, table)
 from engine.factory import ui_form
 from engine.settings import EngineSettings
@@ -92,15 +92,14 @@ def practice_part(project: str, practice: dict[str, Any], form: str, lines: int)
 
 
 def review_page(settings: EngineSettings, project: str, practices: dict[str, Any] | None,
-                lenses: dict[str, Any] | None, error: str, form: str, done: str, pr: str) -> str:
+                lenses: dict[str, Any] | None, error: str, form: str, done: str, workflow: str = "") -> str:
     title = f"{project_label(project)} · Review"
     if practices is None or lenses is None:
         return layout(title, "/projects", settings, None, alert("failed", "Not read", e(error)), project=project,
                       tab="review")
     note = ""
     if done == "practice-set":
-        note = notice("running", "PR opened", f"the change is {pr}; it applies once you merge it") if pr \
-            else change_started()
+        note = change_started(workflow=workflow)  # read back from its run, as every settings save is
     found = practices["practices"]
     applying = sum(1 for p in found if p["applies"])
     waived = sum(1 for p in found for r in p["rules"] if r["waived"])

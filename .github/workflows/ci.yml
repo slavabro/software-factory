@@ -3,6 +3,10 @@ on:
   pull_request:
   push:
     branches: [main, 'lane/**']  # lane/<n>: the lane tests a change on main before it lands (sfactory/merge/lane.py)
+# a new push cancels the pull request's older runs; a push to main or lane/** is never cancelled (#545)
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 permissions:
   contents: read
   actions: read  # the suites' plan job reads the last run's timings (factory-ci-suite.yml)

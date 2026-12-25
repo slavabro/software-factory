@@ -527,11 +527,12 @@ class ProductionActionsTest(unittest.TestCase, Isolated, Served):
         from engine.models import RolloutProgress
         client = mock.AsyncMock()
 
-        async def none(c, project, env):  # none until it is started; then it has read its plan (production.deploy waits)
+        async def none(c, project, env):  # none until it is started
             return RolloutProgress(version="", by="", doing="asking") if client.start_workflow.called else None
 
         decide = delivery.decide
-        with mock.patch.object(production, "rollout_run", none):
+        with mock.patch.object(production, "rollout_run", none), \
+                mock.patch.object(production, "confirmed", mock.AsyncMock(return_value=True)):  # its own Update
             self.assertEqual(asyncio.run(delivery.deliver(client, self.settings, Readings(background=False))), [])
             client.start_workflow.assert_not_called()  # gate ask: nothing ships by itself
             with mock.patch.object(delivery, "decide", lambda p: decide(self.product("auto"))), \
@@ -572,12 +573,9 @@ class ProductionActionsTest(unittest.TestCase, Isolated, Served):
         with mock.patch.object(flow, "publish_change", publish):
             done = self.follow("production-settings", project="local/demo", confirmed="yes",
                                **{"production.gate": "auto"})
-        self.assertIn("https://example/pull/7; the change applies once you merge it", done)
-        self.assertNotIn("Done", done)  # a PR to merge, not a finished change
-        going = self.get("/production/project?" + urlencode({"project": "local/demo", "done": "production-settings"}))[2]
-        self.assertIn("its PR is opened in a moment", going)  # its run still going when the page came back: started,
-        self.assertIn('<a href="/runs">Runs</a> shows its run', going)  # with where to see it,
-        self.assertNotIn("Done", going)  # and not done
+        self.assertIn("its PR is opened in a moment", done)  # started: the page never waits on its run,
+        self.assertIn('<a href="/runs">Runs</a> shows its run', done)  # says where to see it,
+        self.assertNotIn("Done", done)  # and not done
         self.assertEqual((made["paths"], made["title"]), ([".factory.toml"], "deploy(production): release gate → "
                                                                               "ships by itself"))
         self.assertIn('gate = "auto"', made["text"])
@@ -886,26 +884,34 @@ class RolloutLineTest(unittest.TestCase):
 
 
 class RolloutRunTest(unittest.TestCase):
-    """rollout_run: a run as a page shows it, in each state the engine can be in."""
+    """rollout_run: a run as a page shows it, in each state the engine can be in. Read from what the server keeps
+    (its memo, its result): a worker that is away answers nothing and is never asked, so no read is timed."""
 
-    def run_of(self, status, **handle):
-        from temporalio.client import WorkflowExecutionStatus  # noqa: F401
+    def run_of(self, status, memo=None, **handle):
+        desc = mock.Mock(status=status)
+        desc.memo_value = mock.AsyncMock(return_value=memo)
         h = mock.MagicMock()
-        h.describe = mock.AsyncMock(return_value=mock.Mock(status=status))
-        h.query = mock.AsyncMock(**handle.get("query", {"side_effect": RuntimeError("no worker")}))
+        h.describe = mock.AsyncMock(return_value=desc)
+        h.query = mock.AsyncMock(side_effect=AssertionError("a query needs a worker: never asked"))
         h.result = mock.AsyncMock(**handle.get("result", {}))
         client = mock.Mock(get_workflow_handle=mock.Mock(return_value=h))
-        return asyncio.run(production.rollout_run(client, "acme/app", "production"))
+        got = asyncio.run(production.rollout_run(client, "acme/app", "production"))
+        for call in (h.describe.call_args, h.result.call_args):
+            self.assertNotIn("rpc_timeout", call.kwargs if call else {})
+        return got
 
     def test_each_state_is_said_in_words(self):
         from temporalio.client import WorkflowExecutionStatus as W
         from engine.models import RolloutProgress
         going = RolloutProgress(version="v1", by="desk", doing="soaking")
-        self.assertEqual(self.run_of(W.RUNNING, query={"return_value": going}).doing, "soaking")
+        self.assertEqual(self.run_of(W.RUNNING, going).doing, "soaking")
         done = RolloutProgress(version="v1", by="desk", outcome="done", doing="ended")
         self.assertEqual(self.run_of(W.COMPLETED, result={"return_value": done}).outcome, "done")
-        stopped = self.run_of(W.TERMINATED)
-        self.assertEqual((stopped.outcome, stopped.says), ("stopped", "it was stopped by hand on the engine"))
+        stopped = self.run_of(W.TERMINATED, going)
+        self.assertEqual((stopped.outcome, stopped.says, stopped.version),
+                         ("stopped", "it was stopped by hand on the engine", "v1"))
+        older = self.run_of(W.RUNNING)  # a run of a build before the memo: running, where unknown
+        self.assertEqual(older.outcome, "running")
 
     def test_none_when_it_never_had_one(self):
         from temporalio.service import RPCError, RPCStatusCode
@@ -913,6 +919,52 @@ class RolloutRunTest(unittest.TestCase):
         h.describe = mock.AsyncMock(side_effect=RPCError("not found", RPCStatusCode.NOT_FOUND, b""))
         client = mock.Mock(get_workflow_handle=mock.Mock(return_value=h))
         self.assertIsNone(asyncio.run(production.rollout_run(client, "acme/app", "production")))
+
+
+class RequestWaitsTest(unittest.TestCase):
+    def test_a_request_that_waits_for_a_running_deploy_beats_until_it_is_made_and_has_no_time_of_its_own(self):
+        """A rollout's request may wait as long as the deploy already running (the engine's own record waits for its
+        end): the activity beats meanwhile, so a worker that dies is the heartbeat's to find, and the rollout gives it
+        no start-to-close time of its own."""
+        import ast
+        import inspect
+        import threading
+        from pathlib import Path
+
+        from temporalio.testing import ActivityEnvironment
+
+        from engine.activities import production as production_acts
+        from engine.workflows import rollout
+
+        free, asked = threading.Event(), []
+
+        class Waits:
+            def request(self, root, record_name, version, rollback, by, wait=False):  # noqa: ANN001
+                asked.append(wait)
+                free.wait(10)
+                return {"id": "d1"}
+
+            def paused(self, root, record_name):  # noqa: ANN001
+                return None
+
+        beats: list[object] = []
+        env = ActivityEnvironment()
+        env.on_heartbeat = lambda *details: beats.append(details)
+        inst = mock.Mock(record_name="production/engine")
+        with mock.patch.object(production_acts, "_setup", lambda s, p: (Path("."), object(), Waits())), \
+                mock.patch.object(production_acts, "_instance", lambda *a: inst), \
+                mock.patch.object(production, "asks", lambda r, d: None), \
+                mock.patch.object(production_acts, "HEARTBEAT_EVERY", 0.05):
+            threading.Timer(0.5, free.set).start()
+            got = asyncio.run(env.run(production_acts.ProductionActivities(lambda: None).request,  # type: ignore[arg-type]
+                                      "acme/app", "production/engine", "v1", "delivery"))
+        self.assertEqual((got, asked), ("d1", [True]))
+        self.assertGreater(len(beats), 2)
+        call = next(n for n in ast.walk(ast.parse(inspect.getsource(rollout)))
+                    if isinstance(n, ast.Call) and n.args and isinstance(n.args[0], ast.Constant)
+                    and n.args[0].value == "production_request")
+        given = {k.arg: ast.unparse(k.value) for k in call.keywords}
+        self.assertEqual((given["start_to_close_timeout"], given["heartbeat_timeout"]), ("UNTIL_IT_ENDS", "HEARTBEAT_TIMEOUT"))
 
 
 if __name__ == "__main__":

@@ -113,8 +113,9 @@ plan has none.
 - **No gap at a handover.** A run that waits on a person, or one not begun, holds nothing until the worker's first
   activity. Every face's start and signal (an answer, a resume, a start by hand, an action, an event, the spend switch,
   a rollout and its yes) waits for its record (`engine/recorded.py`, read your writes), and that wait holds the
-  machine; the record is written by the worker's activity, which holds it by then. A test pins that every such
-  service function waits there.
+  machine; the record is written by the worker's activity, which holds it by then. A flow's own `recorded` Update
+  says when its record shows the change (`confirmed`); with no worker polling, the face is told at once that it is
+  not yet seen. A test pins that every such service function waits there, and that no page waits on a run.
 - **Held through a dark wake, woken from one only where it may be.** A Mac that slept anyway wakes for maintenance
   every few minutes and goes straight back, and holding off idle sleep (`-i`) does not stop that. So a hold also asks
   for no system sleep (`-s`), which macOS honours on AC only; with no gap between holds, that keeps a Mac that is
@@ -314,16 +315,13 @@ breaks a run in flight and needs no patching. A run that waits for a person has 
     production on another machine is already managed from the Desk through its record and delivery policy
     (deployments.md §4), not through this.
 
-- **Retire:** a build may stop once it isn't Current, stopped being Current at least `VISIBILITY_GRACE` ago (3
-  minutes, from its version's routing change: the server's visibility can lag a run just started on it), and no open
-  run is pinned to it, counted at that moment from the server's visibility in every open status (Running, Paused,
-  and any other that isn't closed: `ops.pinned_query`); the server's own drainage status is re-checked only every
-  few minutes, so it is not used. Its worker is stopped and its directory and worker log deleted. Every old build is
-  asked at once against one deadline (`drained --wait`): a build only the engine's upkeep holds, or one replaced
-  within the grace, is waited for, at most `ops.upkeep_patience()` (the longest upkeep run, `workflows.UPKEEP_LONGEST`
-  from each workflow's own activity timeouts, and a minute); a build a person's or a flow's run is pinned to is kept,
-  and retired at the first upgrade after that run ends (runs are bounded by their steps' budgets). When reconcile
-  failed, upkeep wasn't moved, so nothing is waited for and the output says so.
+- **Retire:** a build may stop once it isn't Current, the server calls it drained (its own drainage status, which
+  waits out its visibility's lag after the build stopped being Current) and no open run is pinned to it, counted at
+  that moment from the server's visibility in every open status (Running, Paused, and any other that isn't closed:
+  `ops.pinned_query`). Its worker is stopped and its directory and worker log deleted. Each old build is read once
+  (`drained`): one not drained yet, including the build the deploy just replaced, stays up, idle, and is retired at
+  the first upgrade that finds it drained; nothing waits for it. `factory engine status` and the System page say
+  which are kept ("kept: N builds draining (oldest since T)").
 - **The server forgets old builds** (`factory engine forget-versions`, `ops.forget_versions`, run by upgrade after
   retire): every version of Worker Deployment `factory-engine` that is neither Current nor installed on this machine,
   drained (or never Current) and with no run pinned to it is deleted from the server. The server refuses a version

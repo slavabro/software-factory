@@ -674,7 +674,7 @@ def main(argv: list[str], cfg: config_mod.Config, out: Callable[[str], None] = p
                 out(f"factory practices: no design file {args.design}")
                 return 1
             text = args.design.read_text()
-            called = lenses.calls_for(cfg, "design", paths=lenses.named_paths(text), text=text)
+            called = lenses.for_design(cfg, text)  # the same lenses the design review runs
         elif args.changed:
             got = lenses.diff(cfg.root, args.base, work_tree=True)  # a builder's edits are not committed yet
             called = lenses.calls_for(cfg, "code", paths=got[0], added=got[1]) if got else lenses.calls_for(cfg, "code")
