@@ -22,12 +22,13 @@ from .machine.core import MachineError
 
 # A cost setting whose reader takes a table, and one whose reader takes a number, from CostSettings' own types
 _COST_TYPES = typing.get_type_hints(costconfig.CostSettings)
+# Every name and its kind from the readers' own declarations, so a key a reader adds has its face with no code here
 TABLES = frozenset({*(f"cost.{k}" for k in costconfig.COST_KEYS if typing.get_origin(_COST_TYPES[k]) is dict),
-                    "budgets", "org.departments", *(f"org.{k}" for k in org.MAP_KEYS),
+                    *costconfig.TABLE_SECTIONS, *(f"org.{k}" for k in org.TABLE_KEYS),
                     *(f"machine.{k}" for k in machine_settings.SHARED)})
 NUMBERS = frozenset(f"cost.{k}" for k in costconfig.COST_KEYS if float in typing.get_args(_COST_TYPES[k]))
-NAMES = (*sorted(f"cost.{k}" for k in costconfig.COST_KEYS), "budgets", *sorted(f"org.{k}" for k in org.ORG_KEYS),
-         *sorted(f"machine.{k}" for k in machine_settings.LOCAL_KEYS))
+NAMES = (*sorted(f"cost.{k}" for k in costconfig.COST_KEYS), *costconfig.TABLE_SECTIONS,
+         *sorted(f"org.{k}" for k in org.ORG_KEYS), *sorted(f"machine.{k}" for k in machine_settings.LOCAL_KEYS))
 
 
 class UserSettingsError(ValueError):

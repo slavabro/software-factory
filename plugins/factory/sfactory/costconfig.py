@@ -21,7 +21,8 @@ SCOPES = ("department", "project", "agent", "task", "capability")
 LIMITS = ("daily_spend_usd", "monthly_spend_usd", "monthly_call_count", "daily_tokens", "monthly_tokens", "run_spend_usd")
 BUDGET_KEYS = {"name", "warn", "danger", "hard", "runtime", *SCOPES, *LIMITS}
 REPO_ORG_KEYS = org_mod.MAP_KEYS  # a repo's [org] only maps its own skills; the org itself is the user file's
-SECTIONS = ("cost", "org", "budgets")  # [efficiency] belongs to config.Efficiency, which checks its keys; we read runtime_usage
+TABLE_SECTIONS = ("budgets",)  # a section that is an array of tables ([[budgets]]), not a table of keys
+SECTIONS = ("cost", "org", *TABLE_SECTIONS)  # [efficiency] belongs to config.Efficiency, which checks its keys; we read runtime_usage
 
 
 class CostConfigError(ValueError):
