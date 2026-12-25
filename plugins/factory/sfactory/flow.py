@@ -385,6 +385,38 @@ def failed_before(row: Sequence[runlog.Run | None]) -> runlog.Run | None:
 AGAIN = "again"  # an ask's kind (agentsession): the step failed the same way it did before in this run: go on or stop
 
 
+NO_PROGRESS = "no-progress"  # a cause line's key: an agent step came back to the work exactly as its last attempt had it
+
+
+def _no_progress(project: sdlc.Project, run_id: str, row: runlog.StepRow) -> str:
+    """The question when this attempt of an agent step starts on exactly the tree its last attempt in the run started
+    on (the outputs record's `base`), with no answer since (at a human step, or to a question): the way round changed
+    nothing, so going on cannot either. A loop that changes the work each round is working (the ruler shows its repeated time); one that does not
+    is stuck, decided exactly, with no count and no time. A rerun of the same attempt (the world failed it, or the
+    machine slept through it) is no return. Asked once per return, through the step's ask (`AGAIN`): continue runs
+    the step, stop stops the run. "" when the work moved, or someone answered since."""
+    run = _reload(run_id)
+    earlier = [r for r in run.steps if r.step == row.step and r.seq < row.seq]
+    if not earlier or earlier[-1].result == "interrupted" or causes.class_of(earlier[-1].cause) == runlog.WORLD:
+        return ""
+    last = earlier[-1]
+    bases = {o["seq"]: o.get("base") or "" for o in runlog.outputs(run_id)}
+    if not bases.get(last.seq) or bases.get(last.seq) != bases.get(row.seq):
+        return ""
+    kinds = {e["id"]: e["kind"] for e in plan(project, run.process)}
+    if any(kinds.get(s.step) == "human" and not s.auto for s in run.steps if s.seq > last.seq) or \
+            any(h["phase"] == runlog.WAITED and h["seq"] > last.seq for h in runlog.hooks(run_id)):  # answered since
+        return ""
+    question = (f"Came back to `{row.step}` with nothing changed since its last attempt (attempt {last.attempt}): "
+                "the work is exactly as that attempt started on it.\nContinue (it runs again), or stop (the run stops "
+                "here)?")
+    # its own cause line, ending nothing: a person's continue forgives it and the step runs in its open row
+    _keep_cause(run_id, row.step, {"cause": NO_PROGRESS, "class": runlog.CHANGE, "why": question.split("\n")[0],
+                                   "attempt": row.attempt, "ends": ""})
+    agentsession.ask(run_id, row.step, question, AGAIN)
+    return question
+
+
 def _gist(why: str) -> str:
     """A try's why in one line of the question that names it: its first line (what failed) and its last (where a
     command says why, at the end of what it printed), when they differ. The whole of it is the step's note."""
@@ -398,7 +430,7 @@ def _failed_again(run_id: str, row: runlog.StepRow, cls: str, text: str, why: st
     in this run, the question a person is asked instead of running the work again, naming both tries, their attempts
     and why; else "". `ends`: the result the row ends with once the person says go on (`failed`, or `ok` for a word a
     passing script routes back), or "" for an agent's check, whose session goes on. `unbounded`: the step the work
-    goes back to, when no budget is on the way round (`_unbudgeted`): then any time round after the first asks,
+    goes back to, when no agent step or person is on the way round (`_scripts_round`): then any time round after the first asks,
     whatever its cause, since nothing else would end it. `facts`: what the step knows about it (`cause_key`)."""
     key = cause_key(cls, text, facts)
     earlier = next((c for c in _since_go_on(run_id, row.step) if c.get("cause") == key
@@ -410,15 +442,16 @@ def _failed_again(run_id: str, row: runlog.StepRow, cls: str, text: str, why: st
     if earlier is None:
         return ""
     head = f"`{row.step}` failed the same way again." if earlier.get("cause") == key else \
-        (f"`{row.step}` failed again, and its way back to `{unbounded}` has no agent step, whose budget would end it, "
+        (f"`{row.step}` failed again, and its way back to `{unbounded}` has no agent step, whose return with nothing changed would ask you, "
          "nor a person: each time round after the first is yours to allow.")
     return (f"{head}\nTry {earlier['try']} (attempt {earlier['attempt']}): {earlier['why']}\nTry {tries} (attempt "
             f"{row.attempt}): {said}\nContinue (it runs again), or stop (the run stops here)?")
 
 
-def _unbudgeted(entries: list[dict[str, Any]], entry: dict[str, Any], cls: str) -> str:
+def _scripts_round(entries: list[dict[str, Any]], entry: dict[str, Any], cls: str) -> str:
     """The step a script's failure of this cause sends the work back to (itself for the world's), when no agent step
-    and no person who asks is on the way round, so no budget ends the loop; "" when one is, or the route goes on."""
+    and no person who asks is on the way round, so nothing else would end the loop (`_no_progress` asks at an agent
+    step); "" when one is, or the route goes on."""
     order = [e["id"] for e in entries]
     target = entry["id"] if cls == runlog.WORLD else str(entry["on_fail"]["back_to"]) \
         if cls == runlog.CHANGE and isinstance(entry.get("on_fail"), dict) else str((entry.get("exits") or {}).get(cls, ""))
@@ -1439,6 +1472,9 @@ def _begin(project: sdlc.Project, run_id: str, step: str, model: str, own_sessio
     row = runlog.begin(run_id, step, used)
     _open_outputs(run, row, base)  # after the merge: what it brought in is not this step's change
     _write_reentry(project, run, entry, row)  # from the tree _open_outputs recorded, after the merge
+    if not base and (asks := _no_progress(project, run_id, row)):  # the way round changed nothing: a person says go on or stop
+        return {"step": step, "ok": False, "model": used, "attempt": row.attempt, "hooks": [], "asks": asks,
+                "out": str(outputs.folder(run.id, step, row.attempt)), "context": context(project, entry, run, row.attempt)}
     given, problem = prepare_inputs(project, run, entry, row.attempt)
     problem = behind or problem
     ok, results = (False, []) if problem else _actions(run, row.seq, row.attempt, step, "before", entry["before"],
@@ -1648,7 +1684,7 @@ def _execute(project: sdlc.Project, run_id: str, step: str, act: Act | None,
     if result in ("failed", "ok") and _runs_again(entry, why):  # ok: a word routed back, which runs work again too
         text = failure_text(results, problem or found.get("note", ""), outputs.read_cause(out)) or why
         asks = _failed_again(run.id, row, why, text, found.get("note", "") or text, ends=result,
-                             unbounded=_unbudgeted(plan(project, run.process), entry, why),
+                             unbounded=_scripts_round(plan(project, run.process), entry, why),
                              facts=outputs.read_facts(out))
     if asks:  # the same failure again: a person says whether it runs again; the step stays open until they do
         agentsession.ask(run.id, step, asks, AGAIN)

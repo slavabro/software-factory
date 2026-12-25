@@ -631,8 +631,11 @@ is another cause whatever its commit's characters. A cause the step did not
 have before in the run runs the work again. A cause it already had asks you on the step itself (the Inbox, the Desk,
 `factory sdlc run answer RUN STEP continue|stop`), naming both tries, their attempts and why: continue forgives that
 cause and the run goes on as the failure routes; stop stops the run there. A step the machine slept through never
-asks: each sleep is a new one. A run whose every try fails some new way is bounded by what a person set: the run's
-cost cap (`limits.budget_usd`) and their Stop; the ruler shows the machine time spent on repeated steps.
+asks: each sleep is a new one. A run whose every try fails some new way goes on while the way round changes the work
+(the ruler shows the machine time spent on repeated steps); when it comes back to an agent step with the work exactly
+as that step's last attempt started on it (the same tree, by the outputs record) and nobody has answered since, it asks
+you, once per such return: continue runs the step, stop stops the run. Beyond that, the run's cost cap
+(`limits.budget_usd`) and your Stop bound it.
 A way back with no agent or human step on the way round (scripts alone; the world failing a script,
 which runs it again) asks you each time round after the first, whatever the failure, and `factory sdlc check` warns of
 one. With [support](#support) on for the project, that question is support's case (`run.again`), not a second item

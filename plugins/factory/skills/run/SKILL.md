@@ -31,7 +31,7 @@ Every `factory sdlc run` command prints the step it did and `next`. Follow `next
 with `open: true` was already begun: finish it, never begin it again. Act on `next.how`:
 
 - **`conversation`**: `factory sdlc run begin RUN STEP --model <your model: opus, sonnet or haiku>`. If `ok` is false,
-  show the failed actions (`hooks[].name`, `code`, `tail`) and stop. Otherwise invoke the step's `skill` here with the
+  show the failed actions (`hooks[].name`, `code`, `tail`) and stop; with `asks`, follow `next` (an `ask`). Otherwise invoke the step's `skill` here with the
   task (`/<skill> <task>`), add its `instructions` and the `context` `begin` printed (where to keep files, what the
   step must make), and follow the skill to its end. Leave repo changes uncommitted: the factory commits
   them after the step, named after it, and a step during which HEAD moved fails. Then
@@ -62,7 +62,8 @@ with `open: true` was already begun: finish it, never begin it again. Act on `ne
   `factory sdlc run answer RUN STEP <outcome>`. The wait is
   already recorded when `next` names this step: it stays in `factory inbox` and on the Desk until answered, from
   here or later with the command the inbox prints (docs/factory-sdlc.md, "Where a run executes").
-  On an agent or script step, `ask` carries `next.question`: the step failed the same way again, or used its budget.
+  On an agent or script step, `ask` carries `next.question`: the step failed the same way again, or the run came
+  back to it with nothing changed since its last attempt.
   Show the question as it is, ask with its `outcomes` (`continue`, `stop`), and answer with
   `factory sdlc run answer RUN STEP <outcome>`.
 

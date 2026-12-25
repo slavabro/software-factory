@@ -124,7 +124,8 @@ TRIGGER_KINDS = ("event", "schedule", "manual")
 LIMIT_KEYS = frozenset({"budget_usd", "budget_minutes", "check_retries"})  # the last two: RETIRED_SETTINGS
 # Settings a flow may still carry that are no longer read, and what decides instead: `factory sdlc check` says so, and a
 # flow that has one still loads. Add a row when a setting is removed. One rule now decides whether work runs again: once
-# for each cause, a cause already seen in the run asks a person, and a step's budget covers all its attempts in the run.
+# for each cause, a cause already seen in the run asks a person, and an agent step the run comes back to with nothing
+# changed since its last attempt asks a person.
 RETIRED_SETTINGS = {
     "transient_retries": "a failure of the world runs the step again once for each cause; the same cause again asks you",
     "on_fail.retries": "a failure goes back once for each cause; the same cause again asks you",
@@ -566,7 +567,7 @@ def with_guidance(project: "Project", block: Block, instructions: str) -> str:
 def skill_blocks(cfg: Config) -> dict[str, Block]:
     """Every skill of the repo as an agent block, `skill:<name>`: a step names a skill directly, and the skill's own
     SKILL.md stays the one owner of what it does (no block file restating it). A repo block (`repo:<id>`) is only
-    for defaults of its own (a model, a budget) on top of a skill."""
+    for defaults of its own (a model, instructions) on top of a skill."""
     out: dict[str, Block] = {}
     for d in cfg.sdlc.skills_dirs:
         for md in sorted((cfg.root / d).glob("*/SKILL.md")):
@@ -1605,7 +1606,7 @@ def preceding(ids: Sequence[Any], side: Container[Any], at: Any) -> list[Any]:
 def lap_problems(steps: list[Any], project: Project) -> list[str]:
     """A lap nothing bounds: steps that lead back round to themselves when each passes (an agent's or a script's next
     step, or its `exits.ok`), with no person in it (a human step that always asks and is never skipped). A failure's
-    way back is bounded (it runs through an agent step, whose budget covers all its attempts in the run, or a person:
+    way back is bounded (it runs through an agent step, whose return with nothing changed asks a person, or a person:
     `back_problems`) and a person's answer is theirs; a pass is
     neither, so such a lap would run, and pay, without end. Any other step (a person who may not be asked, a call)
     passes on. Only a lap through what #365 added is checked (a side step, an `exits.ok`): a lap of a person's
@@ -1649,9 +1650,9 @@ def lap_problems(steps: list[Any], project: Project) -> list[str]:
 def back_notes(steps: list[Any], project: Project) -> list[str]:
     """A way back only its causes bound: a step's route to an earlier step (its `on_fail.back_to`, or a word its `exits`
     route) with neither an agent step nor a person's step on the way round. No route counts its tries: a failure whose
-    cause came before goes to a person, and an agent step's budget covers all its attempts in the run, so a way back
-    through one ends at its budget question however each try fails. Scripts alone have no budget, so each time round
-    after the first asks the person (flow._unbudgeted): said, so the flow's author knows."""
+    cause came before goes to a person, and an agent step the run comes back to with nothing changed asks a person
+    (flow._no_progress). Scripts alone change nothing to tell by, so each time round after the first asks the person
+    (flow._scripts_round): said, so the flow's author knows."""
     order: list[dict[str, Any]] = []
     for step in steps:
         if isinstance(step, dict):
@@ -1670,7 +1671,7 @@ def back_notes(steps: list[Any], project: Project) -> list[str]:
             way = order[ids.index(target):at + 1]
             if not any(kind(s) in ("agent", "human", "flow") for s in way):
                 found.append(f"step `{step.get('id')}` goes back to `{target}` with no agent or person's step on the way "
-                             "round, so no budget ends it: each time round after the first asks you, whatever the "
+                             "round, so nothing tells a round that works from one that does not: each time round after the first asks you, whatever the "
                              "failure. Put the agent step that fixes it on the way round to let it go on by itself")
     return found
 
