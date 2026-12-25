@@ -24,15 +24,17 @@ reconcile_seconds = 3600  # read everything this often (at least 1)
 ```
 
 The file is machine-written (`sfactory/engine.py`'s settings writer: install, the CLI and the desk), so it keeps no
-comments: this docstring is its reference. Every build reads it and refuses keys it doesn't know, and old builds keep
-running while their runs drain, so nothing the factory writes by itself adds a new key: a new key (like `listen`)
-is set by hand, and only once every build still installed knows it. Machine state that isn't a setting (the current
-build, the checkout it came from) lives next to the builds in the share dir instead.
+comments: this docstring is its reference. What is written is checked by the writer (each setting's own action) and by
+the current build's reader, which refuses a key it doesn't know. Old builds keep running while their runs drain and
+read the same file; one of them leaves a key it doesn't know aside and says so in its log (`current_reader`): a newer
+setting is the current build's to act on. Machine state that isn't a setting (the current build, the checkout it came
+from) lives next to the builds in the share dir instead.
 """
 
 from __future__ import annotations
 
 import ipaddress
+import logging
 import os
 import re
 import tomllib
@@ -198,14 +200,30 @@ def reading_problem(kind: str, values: Any) -> str:
     return ""
 
 
+log = logging.getLogger(__name__)
+
+
+def current_reader(here: Path | None = None) -> bool:
+    """This reader is the current build's, or no installed build's (a checkout: the CLI, tests): it refuses a key it
+    doesn't know. False for an older build's, kept while its runs drain."""
+    here = (here or Path(__file__)).resolve()
+    builds = install.BUILDS.resolve()
+    if builds not in here.parents:
+        return True
+    return bool(here.relative_to(builds).parts[0] == install.current_build())
+
+
 def load(path: Path | None = None) -> EngineSettings:
     path = path or config_path()
     if not path.is_file():
         return EngineSettings()
     raw = tomllib.loads(path.read_text())
     unknown = set(raw) - KEYS
-    if unknown:
+    if unknown and current_reader():
         raise ValueError(f"{path}: unknown key(s) {', '.join(sorted(unknown))} (known: {', '.join(sorted(KEYS))})")
+    if unknown:  # a newer build's setting: this build is draining and doesn't act on it
+        log.warning("%s: left aside, newer than this build: %s", path, ", ".join(sorted(unknown)))
+        raw = {k: v for k, v in raw.items() if k in KEYS}
     if "repos" in raw:
         raw["repos"] = tuple(str(r) for r in raw["repos"])
     for project, feed in raw.get("feeds", {}).items():
