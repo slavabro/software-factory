@@ -1702,7 +1702,7 @@ class FlowDeskTest(unittest.TestCase, Isolated, Served):
                                                            "process": "tidy", "name": "T",
                                                            "steps": "write-plan, factory:skillcheck"}))
         self.assertEqual(status, 200, body)
-        self.assertIn("Script: code runs factory:skillcheck", body)
+        self.assertIn("Code: Skillcheck", body)  # a script step, by its block's name
         # a step that is no skill of the repo, and a flow that exists, are refused on the preview
         for steps, process in (("write-plan,nope", "quick"), ("write-plan", "feature")):
             status, _, _ = self.get("/confirm?" + urlencode({"action": "sdlc-init", "project": "local/demo", "process": process,
@@ -1713,6 +1713,10 @@ class FlowDeskTest(unittest.TestCase, Isolated, Served):
         self.assertEqual(status, 303)
         status, _, body = self.get(headers["location"])
         self.assertIn("Agent, on its own context · Haiku", body)
+        # each step is named by its block: the PR step every flow ends with is code opening the PR, not a verify check
+        self.assertIn("You decide", body)
+        self.assertIn("Code: Open the PR", body)
+        self.assertNotIn("[verify] commands", body)
         self.assertNotIn('"create"', self.gh_log.read_text())
         body = self.follow("sdlc-init", confirmed="yes", **fields)
         self.assertIn("PR opened", body)  # on the project's Setup, where the flow will show

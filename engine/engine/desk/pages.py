@@ -2400,17 +2400,16 @@ def setup_page(settings: EngineSettings, project_id: str, skills: dict[str, str]
 
 def confirm_setup(settings: EngineSettings, project_id: str, values: dict[str, str], process: dict[str, Any],
                   form: str) -> str:
-    rows = []
+    rows, blocks = [], sdlc.factory_blocks()
     for i, step in enumerate(process["steps"], 1):
-        if step["block"].startswith("skill:"):
+        block = blocks.get(step["block"])  # a step is named by its block's kind and name; a skill is an agent step as is
+        if block is None or block.kind == "agent":
             how = (f'Agent, on its own context · {e(model_word(step["model"]))}' if step.get("model")
                    else "Agent, in your conversation")
-        elif step["block"] == "factory:approve":
-            how = "You decide"
-        elif step["block"] == "factory:verify":
-            how = "Check: the repo’s [verify] commands"
+        elif block.kind == "human":
+            how = e(block.name)
         else:
-            how = f"Script: code runs {step['block']}"
+            how = f"Code: {e(block.name)}"
         rows.append([str(i), f'<strong>{e(step["id"])}</strong>', how])
     body = (f'<p>Set up <strong>{e(values["name"])}</strong> (<code>{e(values["process"])}</code>) in '
             f'<strong>{e(project_id)}</strong>:</p>'
