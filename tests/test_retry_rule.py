@@ -266,10 +266,10 @@ class CauseFromStructure(unittest.TestCase):
 
     def test_what_a_person_reads_says_where_it_was_cut(self):
         done = self.failed("".join(f"line {n}\n" for n in range(100)))
-        why = flow._why([done])
-        self.assertIn(f"its last {flow.TAIL_LINES} of 100 lines", why)
+        why = flow._why([done], 20)
+        self.assertIn("last 20 of 100 lines", why)
         self.assertTrue(why.endswith("line 99"), why)
-        self.assertNotIn("of 3 lines", flow._why([self.failed("a\nb\nc\n")]))  # nothing cut: nothing said
+        self.assertNotIn("of 3 lines", flow._why([self.failed("a\nb\nc\n")], 20))  # nothing cut: nothing said
 
     def test_a_cause_is_the_same_size_whatever_the_output(self):
         small, large = self.key("FAILED x\n"), self.key("".join(f"line {chr(97 + n % 26)}\n" for n in range(20000)))
