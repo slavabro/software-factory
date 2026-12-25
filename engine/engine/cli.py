@@ -671,7 +671,7 @@ async def run(argv: list[str]) -> int:
             code = cmd_spend(settings, a)
             if a.state == "on":  # held runs read it again on their own; told at once when the server answers
                 try:
-                    told = await ops.release_held(await get_client(settings.temporal))
+                    told = await ops.release_held(await get_client(settings.temporal), settings)
                     if told:
                         print(f"told {len(told)} held run(s) to go on: " + ", ".join(told))
                 except Exception:  # noqa: BLE001 — the server down: the upkeep pass tells each held run

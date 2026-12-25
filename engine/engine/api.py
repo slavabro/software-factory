@@ -181,7 +181,7 @@ def _spend(on: bool) -> Callable[[Ctx, dict[str, str]], Any]:
         change = ops.set_unattended(ctx.settings, on, who=ctx.who)
         if on:  # a run held at an agent step for the switch goes on now
             try:
-                ctx.on_engine(lambda c: ops.release_held(c))
+                ctx.on_engine(lambda c: ops.release_held(c, ctx.settings))
             except Exception:  # noqa: BLE001 — the engine not answering: the upkeep pass tells each held run
                 pass
         return change

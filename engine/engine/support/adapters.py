@@ -192,7 +192,7 @@ class EngineOperator:
         run = runlog.get(id)
         if run is None or run.held != "spend":
             return Outcome(False, f"run {id} is not held")
-        if id not in self._wait(ops.release_held(self.client)):
+        if id not in self._wait(ops.release_held(self.client, self.settings)):
             return Outcome(False, f"run {id} could not be told: no workflow runs it")
         return self._runs(f"released run {id}", id)
 

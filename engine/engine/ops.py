@@ -893,11 +893,11 @@ async def _tell_held(client: Client) -> dict[str, str]:
     return told
 
 
-async def release_held(client: Client) -> list[str]:
+async def release_held(client: Client, settings: EngineSettings) -> list[str]:
     """The switch was turned on: tell every run held for it, and see each read it (its workflow's `recorded`). Says
     which."""
     told = await _tell_held(client)
-    await asyncio.gather(*(confirmed(client, workflow) for workflow in told.values()))
+    await fanout.gather(settings.at_once.temporal, (confirmed(client, workflow) for workflow in told.values()))
     return list(told)
 
 

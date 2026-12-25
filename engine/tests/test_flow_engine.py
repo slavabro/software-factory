@@ -474,7 +474,7 @@ class FlowEngineTest(EngineCase):
             [run] = held()
             self.assertEqual((run.open_step, self.calls()), (None, []))  # no agent session started
             self.toml.write_text(f'repos = ["{self.repo}"]\ntime_zone = "UTC"\nunattended = true\n')
-            self.assertEqual(await ops.release_held(self.client), [run.id])
+            self.assertEqual(await ops.release_held(self.client, self.settings), [run.id])
             res = await self.result(wid)
             self.assertEqual(res["state"], "waiting")  # it went on: the agent ran, then the decision waits
             self.assertEqual(self.calls(), ["/write-plan T-4 --model sonnet"])
