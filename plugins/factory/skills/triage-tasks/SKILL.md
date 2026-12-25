@@ -43,15 +43,15 @@ When in doubt, take the higher level.
 
 ## Route
 
-- Use the first of the task's `flows`: its own.
-- `complex`: the first of `flows` that is also in `asks`, the ones that show the principal the design.
-- `simple`: one from `simple_only` when its description (`factory sdlc show FLOW`) fits plainly.
+Name no `flow`: the next step routes by the level (a complex task to a flow that shows the principal the design, the
+rest to their own). Name one only for a `simple` task whose ask fits a `simple_only` flow plainly (its description:
+`factory sdlc show FLOW`).
 
 ## Write `triage.json` in the output folder
 
 ```json
-{"starts": [{"task": "12", "flow": "feature-delivery", "level": "standard", "flags": [],
-             "why": "a new column beside five like it"}],
+{"starts": [{"task": "12", "level": "standard", "flags": [], "why": "a new column beside five like it"},
+            {"task": "13", "level": "simple", "flags": [], "flow": "quick-change", "why": "a copy fix"}],
  "skipped": [{"task": "14", "why": "changes the same page as 12"}]}
 ```
 

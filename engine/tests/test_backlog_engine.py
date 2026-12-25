@@ -45,6 +45,7 @@ from engine.factory import tasks_store
 from engine.settings import NAMESPACE, EngineSettings
 from engine.worker import make_worker
 from tests.repo_fixture import git
+from tests import worker_fixture
 from tests.test_desk import Isolated, Served
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -88,7 +89,7 @@ def make_backlog_repo(base: Path) -> Path:
     # a light variant of the main flow with a stage of its own: a flow the factory never heard of
     (repo / ".factory/processes/triage.json").write_text(json.dumps({
         "name": "Triage", "extends": "feature-delivery", "patch": {
-            "skip": ["design", "review", "look-plan", "build", "docs", "open-pr", "checks", "complete", "gate", "bar",
+            "skip": ["design", "review", "look-plan", "design-unasked", "build", "scope", "docs", "open-pr", "checks", "complete", "gate", "bar",
                      "look", "evals", "name-in-pr", "unasked", "report", "report-merge", "approve-merge",
                      "queue", "landed"],
             "set": {"approve": {"stage": "Triage", "description": "You decide", "exits": {"rejected": "end"}}}}}))
@@ -200,14 +201,7 @@ class BacklogEngineTest(unittest.IsolatedAsyncioTestCase, Isolated, Served):
             self.assertEqual(tasks_store.TaskStore().get(PROJECT, keys["product"]).status, "open")  # nothing changed
 
     async def current(self) -> None:
-        args = parser().parse_args(["set-current", "--build-id", self.build])
-        for _ in range(50):
-            try:
-                await COMMANDS["set-current"](self.client, self.settings, args)
-                return
-            except Exception:  # noqa: BLE001
-                await asyncio.sleep(0.2)
-        self.fail("the worker's build never became current")
+        await worker_fixture.current(self, self.client, self.settings, self.build)
 
     async def result(self, workflow_id: str) -> dict:
         res = await asyncio.wait_for(self.client.get_workflow_handle(workflow_id).result(), timeout=120)
@@ -360,25 +354,33 @@ class BacklogEngineTest(unittest.IsolatedAsyncioTestCase, Isolated, Served):
             replaced = report_model.read(path)
             self.assertEqual((replaced["schema"], "finding" in replaced, replaced["runs"]), (report_model.SCHEMA, False, [waiting["run_id"]]))
 
-    async def test_the_desk_creates_a_task_on_one_submit_and_opens_its_card(self):
+    async def posted(self, **fields: str) -> str:
+        """A Desk form posted as the browser posts it; the page it redirects to, at once. Then its run, to its end: the
+        page never waits on it (engine/recorded.py), the test does."""
+        before = {r.id for r in runlog.runs(PROJECT)}
+        status, headers, page = await asyncio.to_thread(partial(self.post, "act", **fields))
+        self.assertEqual(status, 303, page)
+        status, _, page = self.get(headers["location"])
+        self.assertEqual(status, 200, page)
+        for run in [r for r in runlog.runs(PROJECT) if r.id not in before]:  # on record before the redirect
+            await self.result(run.workflow)
+        return page
+
+    async def test_the_desk_creates_a_task_on_one_submit(self):
         async with self.worker:
             await self.current()
             self.serve(self, self.settings)
             self.sign_in()
             page = self.get(f"/backlog/new?project={PROJECT}")[2]
             fields = dict(re.findall(r'<input type="hidden" name="([^"]+)" value="([^"]*)">', page))
-            status, headers, page = await asyncio.to_thread(
-                partial(self.post, "act", **{k: html.unescape(v) for k, v in fields.items() if k != "form"},
-                        **{"in.title": "One press"}))
-            self.assertEqual(status, 303, page)
-            [task] = tasks_store.TaskStore().tasks(PROJECT)  # made before the redirect, not after it
-            where = headers["location"]
-            self.assertIn(f"task={task.key}", where)
-            status, _, page = self.get(where)
+            page = await self.posted(**{k: html.unescape(v) for k, v in fields.items() if k != "form"},
+                                     **{"in.title": "One press"})
+            self.assertIn("runs now. The board shows it as it moves.", page)
+            [task] = tasks_store.TaskStore().tasks(PROJECT)
+            status, _, page = self.get(f"/backlog?project={PROJECT}&task={task.key}")
             self.assertEqual(status, 200, page)
             self.assertIn('class="drawer is-open', page)
             self.assertIn("One press", page)
-            self.assertIn("finished.", page)
 
     async def test_a_task_from_your_words_is_drafted_redrafted_on_your_note_and_made_when_you_approve(self):
         async with self.worker:
@@ -435,14 +437,11 @@ class BacklogEngineTest(unittest.IsolatedAsyncioTestCase, Isolated, Served):
             fields = {k: html.unescape(v) for k, v in
                       re.findall(r'<input type="hidden" name="([^"]+)" value="([^"]*)"', change) if k != "form"}
             sent = {"in.title": "New title", "in.kind": "feature", "in.body": "one\r\ntwo"}  # as a browser sends it
-            status, _, page = await asyncio.to_thread(partial(self.post, "act", **fields, **sent))
-            self.assertEqual(status, 303, page)
+            await self.posted(**fields, **sent)
             now = tasks_store.TaskStore().get(PROJECT, task.key)
             self.assertEqual((now.title, now.body), ("New title", "one\ntwo"))
-            status, _, page = await asyncio.to_thread(partial(
-                self.post, "act", project=PROJECT, act="task.drop", task=task.key, confirmed="yes",
-                **{"in.reason": "not needed"}))
-            self.assertEqual(status, 303, page)
+            await self.posted(project=PROJECT, act="task.drop", task=task.key, confirmed="yes",
+                              **{"in.reason": "not needed"})
             self.assertEqual(tasks_store.TaskStore().get(PROJECT, task.key).status, "dropped")
 
     def tracker(self, op: str, req: dict) -> dict:
@@ -495,8 +494,7 @@ class BacklogEngineTest(unittest.IsolatedAsyncioTestCase, Isolated, Served):
             confirm = self.get(html.unescape(re.search(rf'{data}="([^"]+)"', card).group(1)))[2]
             fields = {k: html.unescape(v) for k, v in
                       re.findall(r'<input type="hidden" name="([^"]+)" value="([^"]*)"', confirm) if k != "form"}
-            status, _, said = await asyncio.to_thread(partial(self.post, "act", **fields))
-            self.assertEqual(status, 303, said)
+            await self.posted(**fields)
 
         async with self.worker:
             await self.current()
@@ -601,11 +599,17 @@ class BacklogEngineTest(unittest.IsolatedAsyncioTestCase, Isolated, Served):
             page = (await get(headers["location"]))[2]
             for said in ("Dispatch is on: it is looking at the approved tasks now", ">On<", "Turn dispatch off"):
                 self.assertIn(said, page)
+            looked = self.client.get_workflow_handle(f"flow/{PROJECT}/dispatch/one")
             for _ in range(200):  # turned on, it looks at once
-                if any(r.ended for r in runlog.runs(PROJECT, "dispatch")):
-                    break
+                with contextlib.suppress(Exception):  # not started yet
+                    if (await looked.describe()).close_time is not None:
+                        break
                 await asyncio.sleep(0.1)
-            self.assertEqual([r.result for r in runlog.runs(PROJECT, "dispatch")], ["ok"])
+            got = await asyncio.wait_for(looked.result(), timeout=60)
+            said = got.model_dump() if hasattr(got, "model_dump") else dict(got)
+            # it looks at its trigger (sdlc.trigger_read): nothing approved, so no run is recorded
+            self.assertEqual((said["state"], said["summary"]), ("skipped", "nothing to do: nothing is approved"))
+            self.assertEqual(runlog.runs(PROJECT, "dispatch"), [])
             going = runlog.start(PROJECT, "", "feature-delivery", target="task", subject="T-9", data={runlog.SLOT: "yes"})
             status, headers, page = await post("pause", schedule=sid, to="backlog")
             self.assertEqual((status, headers["location"]), (303, f"{back}&done=pause"), page)

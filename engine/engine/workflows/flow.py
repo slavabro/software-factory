@@ -41,6 +41,7 @@ is open signals `again`, and it continues as new once its pass ends (flow_wake h
 from __future__ import annotations
 
 from datetime import timedelta
+from collections.abc import Callable
 from typing import Any
 
 from temporalio import workflow
@@ -139,6 +140,12 @@ class FlowWorkflow:
         self.looks = 0  # how many times it came: a step that waits for an event reads again on each
         self.woken = False  # the `event` signal came: an event the run's script step waits for
         self.build_current = False  # the `build_current` signal came: a new build is current (engine/behind.py)
+        # what `recorded` answers by: the start, answer or resume is written; the wait the run is at, and whether what
+        # woke it is still being read; the workflow ends (it has written all it will)
+        self.written = False
+        self.waking: Callable[[], bool] | None = None
+        self.reading = False
+        self.done = False
 
     @workflow.signal(name="spend_on")
     def spend_switch_on(self) -> None:
@@ -164,9 +171,26 @@ class FlowWorkflow:
     def status(self) -> dict[str, str]:
         return {"state": self.state, "run": self.run_id}
 
+    @workflow.update(name="recorded")
+    async def recorded(self) -> None:
+        """Answers once the run log shows what this workflow was told: its start, answer or resume is written, and a
+        signal that woke the wait it is at has been read (engine/recorded.py `confirmed`: a face reads its own write).
+        A step at work is not waited for: it was told nothing. No time decides it: the workflow's own state does."""
+        await workflow.wait_condition(lambda: self.done or self.written and not self.reading
+                                      and not (self.waking is not None and self.waking()))
+
+    async def _until(self, woke: Callable[[], bool]) -> None:
+        """Wait until `woke`; the read that follows is unread until it returns (`recorded`)."""
+        self.waking = woke
+        await workflow.wait_condition(woke)
+        self.waking, self.reading = None, True
+
     async def _state(self, name: str, arg: object, result_type: type, timeout: timedelta = STATE) -> object:
-        return await workflow.execute_activity(name, arg, result_type=result_type, start_to_close_timeout=timeout,
-                                               retry_policy=ONCE, summary=name.replace("_", " "))
+        try:
+            return await workflow.execute_activity(name, arg, result_type=result_type, start_to_close_timeout=timeout,
+                                                   retry_policy=ONCE, summary=name.replace("_", " "))
+        finally:
+            self.reading = False
 
     @workflow.signal(name="again")
     def look_again(self) -> None:
@@ -185,6 +209,13 @@ class FlowWorkflow:
 
     @workflow.run
     async def run(self, inp: FlowInput) -> FlowResult:
+        try:
+            return await self._run(inp)
+        finally:  # it has written all it will: every `recorded` asked of it answers before it ends or goes on as new
+            self.done = True
+            await workflow.wait_condition(workflow.all_handlers_finished)
+
+    async def _run(self, inp: FlowInput) -> FlowResult:
         if inp.coalesce and inp.trigger == "schedule" and not workflow.info().workflow_id.endswith("/one"):
             # a Schedule appends the time to the ID, so its tick hands itself to the flow's one run
             await self._state("flow_wake", inp, type(None))
@@ -200,17 +231,21 @@ class FlowWorkflow:
     async def _once(self, inp: FlowInput) -> FlowResult:
         ref = inp.ref
         if not inp.run_id:
+            asked = self.looks  # before the start reads: an `again` that comes while its trigger read runs is kept
             started = await self._state("flow_start", inp, FlowStart)
             assert isinstance(started, FlowStart)
+            self.written = True  # the run is in the run log, or why it made none is the result
             if started.behind and not inp.coalesce:  # a coalesced flow's next start looks again
                 # the repo is ahead of this build: its wait is recorded (engine/behind.py), and the deploy that makes a
                 # new build current tells it, unless the server says one already is. No time ends it; it holds nothing.
                 self.state = "waiting: the engine is catching up with this repo"
                 if not workflow.info().is_target_worker_deployment_version_changed():
-                    await workflow.wait_condition(lambda: self.build_current)
+                    await self._until(lambda: self.build_current)
                 workflow.continue_as_new(  # its first task goes to the current build, and is pinned there
                     inp, initial_versioning_behavior=workflow.ContinueAsNewVersioningBehavior.AUTO_UPGRADE)
-            self.again = False  # what asked until here is read by this pass; a refused start never repeats itself
+            # what asked until here is read by this pass; a refused start never repeats itself. A trigger read that
+            # found nothing to do read only what came before it: one that came while it read reads again
+            self.again = started.idle and self.looks != asked
             if not started.ok or started.paths is None:
                 return FlowResult(state="skipped", summary=started.reason)
             self.run_id = started.run_id
@@ -233,12 +268,13 @@ class FlowWorkflow:
         assert isinstance(placed, FlowHold)
         while not placed.go:
             self.state = placed.says
-            await workflow.wait_condition(lambda: self.place_free)
+            await self._until(lambda: self.place_free)
             self.place_free = False
             placed = await self._state("flow_place", step_in, FlowHold)
             assert isinstance(placed, FlowHold)
 
     async def _exec(self, this: FlowStepInput) -> FlowStepResult:
+        self.reading = False  # the step takes up what woke it: its work is not what a face waits for
         done: FlowStepResult = await workflow.execute_activity(
             "flow_exec", this, result_type=FlowStepResult, start_to_close_timeout=UNTIL_IT_ENDS,
             heartbeat_timeout=HEARTBEAT_TIMEOUT, retry_policy=ONCE,
@@ -265,7 +301,7 @@ class FlowWorkflow:
                 recorded = (done.waits.get("events"), done.waits.get("match"))
                 continue
             self.state = f"{this.step}: {done.message}"
-            await workflow.wait_condition(lambda: self.woken or self.looks != looked)
+            await self._until(lambda: self.woken or self.looks != looked)
             if code:
                 await self._place(this)
                 placed, recorded = True, None  # held for a place meanwhile: its wait is recorded and read again
@@ -284,6 +320,7 @@ class FlowWorkflow:
         if inp.trigger == "answer" and inp.answer_step:
             await self._state("flow_answer", step_in.model_copy(update={
                 "step": inp.answer_step, "outcome": inp.answer, "who": inp.who, "person": inp.person, "note": inp.answer_note}), FlowStepResult)
+        self.written = True  # the resume or the answer is in the run log
         paths: RunPaths | None = None
         placed = False  # the run took its run place in this workflow (flow_place)
         agents = 0  # agent sessions this workflow ran: a run that had one delivers its report
@@ -369,7 +406,7 @@ class FlowWorkflow:
             assert isinstance(held, FlowHold)
             while not held.go:
                 self.state = f"{nxt.step}: {held.says}"
-                await workflow.wait_condition(lambda: self.spend_on)  # a missed one: the upkeep pass sends it again
+                await self._until(lambda: self.spend_on)  # a missed one: the upkeep pass sends it again
                 self.spend_on = False
                 held = await self._state("flow_hold", this, FlowHold)
                 assert isinstance(held, FlowHold)

@@ -251,6 +251,26 @@ def step(cfg: config_mod.Config, args: argparse.Namespace) -> int:
 
             out = Path(os.environ["FACTORY_OUT"]) if os.environ.get("FACTORY_OUT") else Path.cwd()
             summary, links = skillsinventory.write(cfg.root, out), []
+        elif args.action in ("merge-brief", "design-brief"):
+            from . import approvalpage
+
+            out = Path(os.environ.get("FACTORY_OUT") or Path.cwd())
+            try:
+                if args.action == "merge-brief":
+                    summary = approvalpage.merge(given, out)
+                else:
+                    key = run.on("task") if run else ""
+                    if not key:
+                        raise approvalpage.PageError("the design's page is asked on a task: run it on one")
+                    from .tasks import cli as tasks_cli
+
+                    found: list[str] = []
+                    if tasks_cli.design_path(cfg, key, found.append, must_exist=True):
+                        raise approvalpage.PageError(f"task {key} has no design to approve")
+                    summary = approvalpage.design(given, cfg.root / found[0], key, out)
+            except approvalpage.PageError as e:
+                raise delivery.DeliveryError(str(e)) from None
+            links = []
         elif args.action == "deprecations":
             from . import upgrade
 
@@ -559,6 +579,10 @@ def main(argv: list[str] | None = None) -> int:
     st.add_parser("bar", help="hold the change to the review's bar (inputs review, fix): findings at it go back to the build")
     st.add_parser("skills-inventory", help="what loads into an agent's context here, its token cost, what names each "
                   "skill and skillcheck's findings, for the skills review")
+    st.add_parser("merge-brief", help="the merge question's page and sentence from the run's records (inputs checks, "
+                  "looks, evals, review)")
+    st.add_parser("design-brief", help="the design approval's page and sentence from the design's REVIEW.md and the "
+                  "looks plan (input looks)")
     st.add_parser("deprecations", help="run [upgrade] deprecation_check; fails on a deprecation from our code")
     ef = sub.add_parser("efficiency").add_subparsers(dest="action", required=True)
     es = ef.add_parser("scan")
