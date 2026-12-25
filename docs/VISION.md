@@ -83,7 +83,7 @@ Every process that merges or deploys passes the project's two gates. Upkeep team
 | UX design | UX designer | flows, screens and a mockup, reviewed against the repo's design rules | approves screens that change what users see |
 | Technical design | architect + domain reviewers (fresh context each) | design per task, reviewed | approves designs above a size threshold |
 | Build | implementer | code + tests on a branch, `make ci` green | — |
-| Review | code / architect / designer lenses (fresh context) | gate block: fixed or rebutted findings | — |
+| Review | code / architect / designer lenses (fresh context) | review.json: findings by severity, held to the bar by the next step | — |
 | QA | QA agent | the app run end to end against the acceptance criteria | — |
 | Land | lander + tower gate | PR, CI green, merged when the rules say MERGE | OKs only ASK merges |
 | Deploy | release agent | staging → health check → production → watch, rolled back on failure | OKs production while the record is short |
