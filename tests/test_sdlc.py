@@ -947,6 +947,53 @@ class ProjectLayer(Project):
             config.load(self.root)
 
 
+class CodeOverAgent(Project):
+    """Engineering rules §7: what code can do is never an agent's work. The one case a check tells without guessing: an
+    agent told to run a command its own step's before or after action already runs."""
+
+    def warnings(self):
+        return sdlc.check(config.load(self.root)).warnings
+
+    def test_an_agent_told_to_run_what_its_after_action_runs_is_flagged(self):
+        self.write(".claude/skills/tidy/SKILL.md", "---\nname: tidy\ndescription: Tidies.\n---\n\nTidy the code. "
+                                                   "Run `make lint FILES` before you finish, and fix what it reports.\n")
+        after = [{"name": "lint", "run": "make lint \"$FACTORY_SUBJECT\" > /dev/null"}]
+        self.proc("sample", process(runs_in=["session"], steps=[{"id": "tidy", "block": "skill:tidy", "after": after}]))
+        flagged = [w for w in self.warnings() if "`make lint`" in w]
+        self.assertEqual(len(flagged), 1, self.warnings())
+        self.assertIn("step `tidy`", flagged[0])
+        self.assertIn("after", flagged[0])
+        self.assertEqual(self.errors(), [])
+
+    def test_instructions_count_and_other_commands_do_not(self):
+        self.write(".claude/skills/tidy/SKILL.md", "---\nname: tidy\ndescription: Tidies.\n---\n\nNever run `make lint`"
+                                                   " yourself. Run `make format` first.\n")
+        after = [{"name": "lint", "run": "make lint"}]
+        self.proc("sample", process(runs_in=["session"], steps=[{"id": "tidy", "block": "skill:tidy", "after": after}]))
+        self.assertEqual([w for w in self.warnings() if "already runs" in w], [])  # a ban is not an order; format is not lint
+        self.proc("sample", process(runs_in=["session"], steps=[{"id": "tidy", "block": "skill:tidy", "after": after,
+                                                                 "instructions": "Run `make lint` at the end."}]))
+        self.assertEqual(len([w for w in self.warnings() if "already runs" in w]), 1)
+
+    def test_what_check_says_of_one_flow_is_what_its_page_shows(self):
+        self.write(".claude/skills/tidy/SKILL.md", "---\nname: tidy\ndescription: Tidies.\n---\n\nRun `make lint`.\n")
+        after = [{"name": "lint", "run": "make lint"}]
+        self.proc("sample", process(runs_in=["session"], steps=[{"id": "tidy", "block": "skill:tidy", "after": after}]))
+        self.proc("other", process(runs_in=["session"]))
+        found = sdlc.flow_findings(config.load(self.root), "sample")
+        self.assertEqual(found["errors"], [])
+        self.assertEqual(len(found["warnings"]), 1)
+        self.assertTrue(found["warnings"][0].startswith("step `tidy`"), found)  # in the flow's own words, no path
+        self.assertEqual(sdlc.flow_findings(config.load(self.root), "other"), {"errors": [], "warnings": []})
+
+    def test_no_shipped_flow_asks_an_agent_to_run_its_own_actions(self):
+        project = sdlc.load(config.load(self.root))
+        for name in sdlc.starters():
+            with self.subTest(flow=name):
+                data = sdlc.shipped(name)
+                self.assertEqual(sdlc.agent_runs_its_actions(project, data), [])
+
+
 class Cli(Project):
     def test_new_from_a_template_then_check_and_show(self):
         code, out, _ = self.run_cli("new", "upgrade", "--from", "upgrade")
@@ -1071,6 +1118,19 @@ class ProjectDefault(Project):
         self.proc("own", process())
         self.assertIn("Sample (sample), runs in session (project default)", self.run_cli("show", "sample")[1])
         self.assertIn("Sample (own), runs in engine\n", self.run_cli("show", "own")[1])
+
+
+class SupportResolve(unittest.TestCase):
+    def test_the_resolver_leaves_the_tests_to_the_verify_step_after_it(self):
+        """Engineering rules §7: the flow's next step runs the project's checks on the merge and sends a failure back,
+        so the agent is not told to run tests itself."""
+        steps = sdlc.shipped("support-sync")["steps"]
+        ids = [s["id"] for s in steps]
+        verify = steps[ids.index("resolve") + 1]
+        self.assertEqual((verify["block"], verify["on_fail"]), ("factory:verify", {"back_to": "resolve"}))
+        text = (Path(__file__).resolve().parents[1] / "plugins/factory/skills/support-resolve/SKILL.md").read_text()
+        self.assertNotRegex(text, r"(?i)\brun the tests\b")
+        self.assertIn("the next step runs the project's checks", text)
 
 
 if __name__ == "__main__":

@@ -16,7 +16,6 @@ from typing import Any
 
 from .model import PRIORITIES, SIZES, Task
 
-TITLE_LIMIT = 120  # characters: a title is a line, the rest is the body
 CLOSED_SHOWN = 40  # the latest closed tasks the agent sees, to say "this was already done"
 BODY_SHOWN = 400  # characters of each open task's body it sees
 FIELDS = ("title", "kind", "bucket", "priority", "size", "parent", "body")
@@ -65,8 +64,8 @@ def check(draft: Mapping[str, Any], tasks: Sequence[Task], kinds: Sequence[str],
     title = draft.get("title", "").strip()
     if not title:
         problems.append("title is required")
-    elif len(title) > TITLE_LIMIT or "\n" in title:
-        problems.append(f"title: one line of at most {TITLE_LIMIT} characters")
+    elif "\n" in title:  # a title is a line, the rest is the body
+        problems.append("title: one line (the rest is the body)")
     if not draft.get("body", "").strip():
         problems.append("body is required: the problem, the outcome, how we know it's done")
     for name, allowed in (("kind", kinds), ("bucket", buckets), ("priority", PRIORITIES), ("size", SIZES)):
