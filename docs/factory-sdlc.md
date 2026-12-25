@@ -846,7 +846,7 @@ preview, and Override as a PR.
 **Every key of a step and a flow has a face.** Besides the fields with words of their own, a step's panel and the
 flow's settings have *Every other setting*: each other key its kind takes (`exits`, `when`, `requires`, `side`, `env`,
 `transient_exits`, `shows`, `binds`, `preapproved`, `resume`, …) and each other key of the flow (`name`,
-`description`, `triggers`, `starts_at`, `coalesce`), as the flow file writes it: JSON or plain text,
+`description`, `triggers`, `starts_at`, `coalesce`, `simple`), as the flow file writes it: JSON or plain text,
 empty for its default. They go into the draft like any change, through the same `draft-add` action the API and the
 CLI use, and are checked as `factory sdlc check` checks them. A key no change sets says why (`flow.STEP_FIXED`,
 `flow.FLOW_FIXED`: a step's id and block, the flow's steps and department), and a test keeps every key in one of those places. The
